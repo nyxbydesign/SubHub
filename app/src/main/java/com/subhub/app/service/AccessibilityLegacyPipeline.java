@@ -238,6 +238,8 @@ final class AccessibilityLegacyPipeline {
     private final AtomicBoolean hardcoreGuardRefreshQueued = new AtomicBoolean();
     private final AtomicBoolean textRefreshRequested = new AtomicBoolean(true);
     private final AtomicBoolean textRefreshRunning = new AtomicBoolean();
+    private final Object textSubmissionLock = new Object();
+    private volatile boolean textCleanupFailed;
     private final AtomicBoolean contentTextRefreshScheduled = new AtomicBoolean();
     private final AtomicInteger textContentEvents = new AtomicInteger();
     private final AtomicInteger textContentChangeTypes = new AtomicInteger();
@@ -719,7 +721,7 @@ final class AccessibilityLegacyPipeline {
         if (labCensorSubscription != null) { labCensorSubscription.close(); labCensorSubscription = null; }
         if (scrollLookup != null) scrollLookup.close();
         stopExperimentalAnchorSampler();
-        discardPendingInference(); clearQualityBackfill(); cancelPendingTextConfirmation();
+        discardPendingInference(); clearQualityBackfill(); retireTextWorker();
         retireVisualWorkers();
         LatestFrameBroker<PendingScenePresentation> presenter = scenePresenter; scenePresenter = null;
         if (presenter != null) presenter.close();
@@ -738,7 +740,7 @@ final class AccessibilityLegacyPipeline {
         // An attachment rejected before it became this service's owner constructed no resources.
         // Do not adopt or wait on another attachment's (or the compatibility pipeline's) state.
         if (managedAttachment != exact) return true;
-        if (!managedCloseStarted || pipelineCallbacks.failed() || !visualRetirement.drained()
+        if (!managedCloseStarted || pipelineCallbacks.failed() || !visualRetirement.drained() || !textWorkerRetired()
                 || screenRetirementFailed || !failedVisualModels.isEmpty()) return false;
         if (!retiredOverlaysDrained()) return false;
         for (OcrTextSmutDetector retired : retiredOcr) if (!retired.managedResourcesDrained()) return false;
@@ -4527,9 +4529,43 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void cancelPendingTextConfirmation() {
-        AccessibilityTextSmutDetector.ScanResult pending =
-                pendingTextConfirmation.getAndSet(null);
-        if (pending != null) pending.close();
+        closeTextScan(pendingTextConfirmation.getAndSet(null));
+    }
+
+    private void closeTextScan(AccessibilityTextSmutDetector.ScanResult scan) {
+        if (scan == null) return;
+        try { scan.close(); }
+        catch (RuntimeException | Error failure) { failTextCleanup(failure); }
+    }
+
+    private void failTextCleanup(Throwable failure) {
+        textCleanupFailed = true;
+        if (managedAttachment != null) managedAttachment.fail();
+        Log.e(TAG, "Accessibility text resources could not retire", failure);
+    }
+
+    private void retireTextWorker() {
+        synchronized (textSubmissionLock) {
+            if (textWorker != null) textWorker.shutdown();
+        }
+        cancelPendingTextConfirmation();
+    }
+
+    private boolean textWorkerRetired() {
+        return (textWorker == null || textWorker.isTerminated())
+                && !textRefreshRunning.get() && pendingTextConfirmation.get() == null && !textCleanupFailed;
+    }
+
+    private boolean submitTextWork(Runnable action, long delayMillis) {
+        synchronized (textSubmissionLock) {
+            if (!running || textCleanupFailed || textWorker == null || textWorker.isShutdown()) return false;
+            textWorker.schedule(action, delayMillis, TimeUnit.MILLISECONDS);
+            return true;
+        }
+    }
+
+    private boolean isCurrentTextRequest(long epoch, TextSmutConfig config) {
+        return !textCleanupFailed && isCurrentCapture(epoch) && config == textSmutConfig;
     }
 
     private synchronized void invalidateAccessibilityTextSnapshot() {
@@ -4546,9 +4582,15 @@ final class AccessibilityLegacyPipeline {
     }
 
     private synchronized void cacheAccessibilityText(TextDetectionSnapshot snapshot) {
-        cachedAccessibilityText = snapshot == null ? TextDetectionSnapshot.EMPTY : snapshot;
+        if (snapshot != TextDetectionSnapshot.EMPTY && !currentNativeTextSnapshot(snapshot)) return;
+        cachedAccessibilityText = snapshot;
         accessibilityTextInvalidatedAtUptime = 0L;
         main.removeCallbacks(staleAccessibilityTextExpiry);
+    }
+
+    private boolean currentNativeTextSnapshot(TextDetectionSnapshot snapshot) {
+        return snapshot.config != null && isCurrentTextRequest(snapshot.epoch, snapshot.config)
+                && snapshot.sceneGeneration == textSceneGeneration.get();
     }
 
     /** Capture geometry and its consumed camera together; pending motion is not applied here. */
@@ -4737,7 +4779,7 @@ final class AccessibilityLegacyPipeline {
 
     private void requestTextRefresh() {
         TextSmutConfig config = textSmutConfig;
-        if (!running || !recognitionActive || textWorker == null || config == null
+        if (!running || !recognitionActive || textCleanupFailed || textWorker == null || config == null
                 || !config.isEnabled() || !textRefreshRequested.get()) return;
         long nowUptime = SystemClock.uptimeMillis();
         long contentWait = contentTextRefreshDelayMs(
@@ -4761,7 +4803,11 @@ final class AccessibilityLegacyPipeline {
         long epoch = captureEpoch.token();
         int captureWidth = latestCaptureWidth;
         int captureHeight = latestCaptureHeight;
-        textWorker.execute(() -> {
+        Runnable work = () -> {
+            if (!isCurrentTextRequest(epoch, config)) {
+                textRefreshRunning.set(false);
+                return;
+            }
             long scanStartedUptime = SystemClock.uptimeMillis();
             long scanMotionGeneration = motionGeneration.get();
             long scanSceneGeneration = textSceneGeneration.get();
@@ -4773,16 +4819,16 @@ final class AccessibilityLegacyPipeline {
             AccessibilityNodeInfo root = null;
             AccessibilityTextSmutDetector.ScanResult scan = null;
             try {
+                if (!isCurrentTextRequest(epoch, config)) return;
                 root = accessibilityTextRoot();
                 long rootReadyUptime = SystemClock.uptimeMillis();
-                if (root == null || !isCurrentCapture(epoch)) return;
+                if (root == null || !isCurrentTextRequest(epoch, config)) return;
                 Rect screen = screenBounds();
                 scan = accessibilityText.detectWithMetrics(
                         root, config, screen.width(), screen.height(),
                         usesSemanticTextModel(detectorConfig),
                         usesScreenshotOcr(detectorConfig),
-                        () -> !isCurrentCapture(epoch)
-                                || config != textSmutConfig
+                        () -> !isCurrentTextRequest(epoch, config)
                                 || motionGeneration.get() != scanMotionGeneration
                                 || textSceneGeneration.get() != scanSceneGeneration);
                 long detectionCompleteUptime = SystemClock.uptimeMillis();
@@ -4790,7 +4836,7 @@ final class AccessibilityLegacyPipeline {
                         scan.getDetections(), screen.width(), screen.height(),
                         captureWidth, captureHeight);
                 long mappedUptime = SystemClock.uptimeMillis();
-                if (!isCurrentCapture(epoch) || config != textSmutConfig) return;
+                if (!isCurrentTextRequest(epoch, config)) return;
                 long currentMotionGeneration = motionGeneration.get();
                 long currentContentGeneration = textContentGeneration.get();
                 ScrollPosition currentScroll = currentScrollPosition();
@@ -4838,9 +4884,13 @@ final class AccessibilityLegacyPipeline {
                         scanStartedUptime, lastMotionUptime,
                         Math.max(contentChangedAtStart, lastTextContentChangeUptime))
                         && !bestEffortContentSnapshot;
-                TextDetectionStabilizer.UpdateResult scene =
-                        accessibilityTextStabilizer.updateWithMetrics(
-                        mapped, bridgeConfirmedMiss);
+                TextDetectionStabilizer.UpdateResult scene;
+                synchronized (accessibilityTextStabilizer) {
+                    if (!isCurrentTextRequest(epoch, config)
+                            || motionGeneration.get() != scanMotionGeneration
+                            || textSceneGeneration.get() != scanSceneGeneration) return;
+                    scene = accessibilityTextStabilizer.updateWithMetrics(mapped, bridgeConfirmedMiss);
+                }
                 int candidateScan = accessibilityCandidateScans.incrementAndGet();
                 accessibilityTextCandidatesPresent = !mapped.isEmpty();
                 if (accessibilityTextCandidatesPresent) clearCachedOcr();
@@ -4880,21 +4930,25 @@ final class AccessibilityLegacyPipeline {
                 } else if (scene.getPendingCandidates() == 0) {
                     cacheAccessibilityText(new TextDetectionSnapshot(
                             scene.getStableDetections(), captureWidth, captureHeight,
-                            scanScroll.scrollX, scanScroll.scrollY));
+                            scanScroll.scrollX, scanScroll.scrollY, SystemClock.uptimeMillis(),
+                            epoch, scanSceneGeneration, config));
                     publishTextLane(epoch, "accessibility",
                             scanMotionGeneration, scanSceneGeneration,
                             currentContentGeneration);
                 }
-                if (!targetedConfirmation && scene.getPendingCandidates() > 0
+                if (isCurrentTextRequest(epoch, config) && !targetedConfirmation && scene.getPendingCandidates() > 0
                         && (candidateScan < 2 || bestEffortContentSnapshot)) {
                     textRefreshRequested.set(true);
                     main.postDelayed(settledTextRefresh, MIN_TEXT_REFRESH_MS);
                 }
+            } catch (AccessibilityTextSmutDetector.NodeCleanupFailure | Error failure) {
+                failTextCleanup(failure);
             } finally {
-                if (root != null) root.recycle();
-                if (scan != null) scan.close();
+                try { if (root != null) root.recycle(); }
+                catch (RuntimeException | Error failure) { failTextCleanup(failure); }
+                closeTextScan(scan);
                 textRefreshRunning.set(false);
-                if (textRefreshRequested.get()) {
+                if (textRefreshRequested.get() && isCurrentTextRequest(epoch, config)) {
                     long retryNowUptime = SystemClock.uptimeMillis();
                     long retryDelay = textRefreshDelayAfterMotion(
                             retryNowUptime, lastMotionUptime);
@@ -4902,7 +4956,14 @@ final class AccessibilityLegacyPipeline {
                     main.postDelayed(settledTextRefresh, retryDelay);
                 }
             }
-        });
+        };
+        try {
+            if (!submitTextWork(work, 0L)) textRefreshRunning.set(false);
+        } catch (RuntimeException | Error uncertain) {
+            // A throwing dispatcher may already have accepted the exact task.
+            failTextCleanup(uncertain);
+            textRefreshRunning.set(false);
+        }
     }
 
     private void scheduleTextCandidateConfirmation(
@@ -4917,27 +4978,32 @@ final class AccessibilityLegacyPipeline {
             long scanSceneGeneration,
             long scanContentGeneration,
             ScrollPosition scanScroll) {
-        ScheduledExecutorService executor = textWorker;
-        if (executor == null || executor.isShutdown()) {
-            scan.close();
+        if (!isCurrentTextRequest(epoch, config)) {
+            closeTextScan(scan);
             return;
         }
         AccessibilityTextSmutDetector.ScanResult replaced =
                 pendingTextConfirmation.getAndSet(scan);
-        if (replaced != null && replaced != scan) replaced.close();
+        if (replaced != scan) closeTextScan(replaced);
         try {
-            executor.schedule(() -> {
+            boolean queued = submitTextWork(() -> {
                 if (!pendingTextConfirmation.compareAndSet(scan, null)) return;
+                if (!isCurrentTextRequest(epoch, config)) {
+                    closeTextScan(scan);
+                    return;
+                }
                 if (!textRefreshRunning.compareAndSet(false, true)) {
-                    scan.close();
-                    textRefreshRequested.set(true);
-                    main.post(settledTextRefresh);
+                    closeTextScan(scan);
+                    if (isCurrentTextRequest(epoch, config)) {
+                        textRefreshRequested.set(true);
+                        main.post(settledTextRefresh);
+                    }
                     return;
                 }
                 long startedUptime = SystemClock.uptimeMillis();
                 try {
                     ScrollPosition currentScroll = currentScrollPosition();
-                    if (config != textSmutConfig || !isCurrentCapture(epoch)
+                    if (!isCurrentTextRequest(epoch, config)
                             || textSceneGeneration.get() != scanSceneGeneration
                             || textContentGeneration.get() != scanContentGeneration
                             || !shouldPublishTextScan(
@@ -4951,18 +5017,18 @@ final class AccessibilityLegacyPipeline {
                                     scan, config, screenWidth, screenHeight,
                                     usesSemanticTextModel(detectorConfig),
                                     usesScreenshotOcr(detectorConfig),
-                                    () -> !isCurrentCapture(epoch)
+                                    () -> !isCurrentTextRequest(epoch, config)
                                             || motionGeneration.get() != scanMotionGeneration
                                             || textContentGeneration.get()
                                                     != scanContentGeneration
                                             || textSceneGeneration.get()
                                                     != scanSceneGeneration);
-                    if (confirmation.isCancelled() || !isCurrentCapture(epoch)) return;
+                    if (confirmation.isCancelled() || !isCurrentTextRequest(epoch, config)) return;
                     List<Detection> mapped = TextDetectionCoordinateMapper.screenToCapture(
                             confirmation.getDetections(), screenWidth, screenHeight,
                             captureWidth, captureHeight);
                     currentScroll = currentScrollPosition();
-                    if (!shouldPublishTextScan(
+                    if (!isCurrentTextRequest(epoch, config) || !shouldPublishTextScan(
                             scanMotionGeneration, motionGeneration.get(),
                             scanScroll.scrollX, scanScroll.scrollY,
                             currentScroll.scrollX, currentScroll.scrollY)
@@ -4970,11 +5036,18 @@ final class AccessibilityLegacyPipeline {
                             || textSceneGeneration.get() != scanSceneGeneration) {
                         return;
                     }
-                    TextDetectionStabilizer.UpdateResult scene =
-                            accessibilityTextStabilizer.confirmSubset(mapped);
+                    TextDetectionStabilizer.UpdateResult scene;
+                    synchronized (accessibilityTextStabilizer) {
+                        if (!isCurrentTextRequest(epoch, config)
+                                || motionGeneration.get() != scanMotionGeneration
+                                || textContentGeneration.get() != scanContentGeneration
+                                || textSceneGeneration.get() != scanSceneGeneration) return;
+                        scene = accessibilityTextStabilizer.confirmSubset(mapped);
+                    }
                     cacheAccessibilityText(new TextDetectionSnapshot(
                             scene.getStableDetections(), captureWidth, captureHeight,
-                            scanScroll.scrollX, scanScroll.scrollY));
+                            scanScroll.scrollX, scanScroll.scrollY, SystemClock.uptimeMillis(),
+                            epoch, scanSceneGeneration, config));
                     DiagnosticsRepository.recordAccessibilityText(
                             DIAGNOSTICS_MODE, confirmation.getConfirmedNodes(),
                             scene.getStableDetections().size());
@@ -4995,19 +5068,21 @@ final class AccessibilityLegacyPipeline {
                             && accessibilityCandidateScans.get() < 2) {
                         textRefreshRequested.set(true);
                     }
+                } catch (AccessibilityTextSmutDetector.NodeCleanupFailure | Error failure) {
+                    failTextCleanup(failure);
                 } finally {
-                    scan.close();
+                    closeTextScan(scan);
                     textRefreshRunning.set(false);
-                    if (textRefreshRequested.get()) {
+                    if (textRefreshRequested.get() && isCurrentTextRequest(epoch, config)) {
                         main.removeCallbacks(settledTextRefresh);
                         main.post(settledTextRefresh);
                     }
                 }
-            }, TEXT_CANDIDATE_CONFIRM_MS, TimeUnit.MILLISECONDS);
-        } catch (RuntimeException error) {
-            pendingTextConfirmation.compareAndSet(scan, null);
-            scan.close();
-            Log.w(TAG, "Could not schedule targeted text confirmation", error);
+            }, TEXT_CANDIDATE_CONFIRM_MS);
+            if (!queued && pendingTextConfirmation.compareAndSet(scan, null)) closeTextScan(scan);
+        } catch (RuntimeException | Error uncertain) {
+            failTextCleanup(uncertain);
+            if (pendingTextConfirmation.compareAndSet(scan, null)) closeTextScan(scan);
         }
     }
 
@@ -5088,7 +5163,7 @@ final class AccessibilityLegacyPipeline {
             int width, int height, long requestedScrollX, long requestedScrollY) {
         long nowUptime = SystemClock.uptimeMillis();
         TextDetectionSnapshot accessibilitySnapshot = cachedAccessibilityText;
-        List<Detection> accessibility = isAccessibilityTextSnapshotFresh(
+        List<Detection> accessibility = currentNativeTextSnapshot(accessibilitySnapshot) && isAccessibilityTextSnapshotFresh(
                 nowUptime, accessibilitySnapshot.capturedAtUptimeMillis,
                 accessibilityTextInvalidatedAtUptime)
                 ? shiftTextSource(accessibilitySnapshot,
@@ -5629,10 +5704,14 @@ final class AccessibilityLegacyPipeline {
     private void warmTextModels(DetectorConfig config) {
         if (censorScreen == null || !censorScreen.eligible()) return;
         long generation = censorScreen.generation();
-        ScheduledExecutorService accessibilityExecutor = textWorker;
-        if (accessibilityExecutor != null && !accessibilityExecutor.isShutdown()
-                && usesSemanticTextModel(config) && smutTextClassifier != null) {
-            accessibilityExecutor.execute(() -> { if (censorScreen.isCurrent(generation)) smutTextClassifier.warmSemanticModel(); });
+        if (usesSemanticTextModel(config) && smutTextClassifier != null) {
+            try {
+                submitTextWork(() -> {
+                    if (running && !textCleanupFailed && censorScreen.isCurrent(generation)) {
+                        smutTextClassifier.warmSemanticModel();
+                    }
+                }, 0L);
+            } catch (RuntimeException | Error uncertain) { failTextCleanup(uncertain); }
         }
         ScheduledExecutorService currentOcrWorker = ocrWorker;
         if (currentOcrWorker != null && !currentOcrWorker.isShutdown()
@@ -7205,16 +7284,8 @@ final class AccessibilityLegacyPipeline {
         private final long scrollX;
         private final long scrollY;
         private final long capturedAtUptimeMillis;
-
-        private TextDetectionSnapshot(
-                List<Detection> detections,
-                int width,
-                int height,
-                long scrollX,
-                long scrollY) {
-            this(detections, width, height, scrollX, scrollY,
-                    SystemClock.uptimeMillis());
-        }
+        private final long epoch, sceneGeneration;
+        private final TextSmutConfig config;
 
         private TextDetectionSnapshot(
                 List<Detection> detections,
@@ -7223,12 +7294,29 @@ final class AccessibilityLegacyPipeline {
                 long scrollX,
                 long scrollY,
                 long capturedAtUptimeMillis) {
+            this(detections, width, height, scrollX, scrollY, capturedAtUptimeMillis,
+                    Long.MIN_VALUE, Long.MIN_VALUE, null);
+        }
+
+        private TextDetectionSnapshot(
+                List<Detection> detections,
+                int width,
+                int height,
+                long scrollX,
+                long scrollY,
+                long capturedAtUptimeMillis,
+                long epoch,
+                long sceneGeneration,
+                TextSmutConfig config) {
             this.detections = detections == null ? Collections.emptyList() : detections;
             this.width = Math.max(1, width);
             this.height = Math.max(1, height);
             this.scrollX = scrollX;
             this.scrollY = scrollY;
             this.capturedAtUptimeMillis = Math.max(0L, capturedAtUptimeMillis);
+            this.epoch = epoch;
+            this.sceneGeneration = sceneGeneration;
+            this.config = config;
         }
     }
 
@@ -7364,7 +7452,7 @@ final class AccessibilityLegacyPipeline {
         OcrTextSmutDetector ocr = screenshotText;
         screenshotText = null;
         closeOcrDetector(ocr);
-        if (textWorker != null) textWorker.shutdownNow();
+        retireTextWorker();
         if (hardcoreSettingsGuard != null) hardcoreSettingsGuard.clear();
         hardcoreSettingsGuard = null;
         if (subliminalOverlay != null) subliminalOverlay.close();

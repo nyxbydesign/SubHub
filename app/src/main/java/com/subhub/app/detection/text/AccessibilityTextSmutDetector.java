@@ -92,72 +92,91 @@ public final class AccessibilityTextSmutDetector {
         int textNodes = 0;
         int classifiedNodes = 0;
         boolean wasCancelled = false;
-        while (!pending.isEmpty() && visited < MAX_NODES) {
-            if (cancelled != null && cancelled.getAsBoolean()) {
-                wasCancelled = true;
-                break;
-            }
-            AccessibilityNodeInfo node = pending.removeFirst();
-            visited++;
-            boolean ownsNode = node != root;
+        try {
             try {
-                if (!node.isVisibleToUser()) continue;
-                String text = textOf(node);
-                if (!text.isEmpty()) {
-                    textNodes++;
-                    Rect bounds = new Rect();
-                    node.getBoundsInScreen(bounds);
-                    if (isUsefulTextRegion(node, bounds, width, height)) {
-                        classifiedNodes++;
-                        SmutTextClassifier.Match match = factory.classify(
-                                text, config, semanticEnabled);
-                        // Character-location extras cross the Accessibility Binder boundary and
-                        // can cost several milliseconds per node. Safe text needs no geometry at
-                        // all, so only ask Android for exact character bounds after classification
-                        // has produced a real censor candidate.
-                        if (!match.isMatched()) continue;
-                        Rect characterBounds = AccessibilityTextGeometry.resolve(
-                                node, text, match, width, height);
-                        if (characterBounds == null
-                                && (!isPlausibleTextRegion(text, bounds, width)
-                                || (exactGeometryPreferred
-                                && !isTightEstimatedRegion(bounds, width)))) continue;
-                        Detection detection = characterBounds == null
-                                ? factory.create(text, bounds, match, width, height,
-                                        "TEXT_SMUT_ACCESSIBILITY_")
-                                : factory.createExact(characterBounds, match, width, height,
-                                        "TEXT_SMUT_ACCESSIBILITY_");
-                        if (detection != null) {
-                            detection = detection.withObservation(
-                                    Detection.ObservationSource.ACCESSIBILITY,
-                                    characterBounds == null
-                                            ? Detection.GeometryQuality.ESTIMATED
-                                            : Detection.GeometryQuality.EXACT,
-                                    anchorFor(node, text));
-                            result.add(detection);
-                            AccessibilityNodeInfo probeNode = copyNode(node);
-                            if (probeNode != null) {
-                                confirmationProbes.add(new ConfirmationProbe(
-                                        probeNode, detection.getAnchorKey()));
+                while (!pending.isEmpty() && visited < MAX_NODES) {
+                    if (cancelled != null && cancelled.getAsBoolean()) {
+                        wasCancelled = true;
+                        break;
+                    }
+                    AccessibilityNodeInfo node = pending.removeFirst();
+                    visited++;
+                    boolean ownsNode = node != root;
+                    try {
+                        if (!node.isVisibleToUser()) continue;
+                        String text = textOf(node);
+                        if (!text.isEmpty()) {
+                            textNodes++;
+                            Rect bounds = new Rect();
+                            node.getBoundsInScreen(bounds);
+                            if (isUsefulTextRegion(node, bounds, width, height)) {
+                                classifiedNodes++;
+                                SmutTextClassifier.Match match = factory.classify(
+                                        text, config, semanticEnabled);
+                                // Character-location extras cross the Accessibility Binder boundary and
+                                // can cost several milliseconds per node. Safe text needs no geometry at
+                                // all, so only ask Android for exact character bounds after classification
+                                // has produced a real censor candidate.
+                                if (!match.isMatched()) continue;
+                                if (cancelled != null && cancelled.getAsBoolean()) {
+                                    wasCancelled = true;
+                                    break;
+                                }
+                                Rect characterBounds = AccessibilityTextGeometry.resolve(
+                                        node, text, match, width, height);
+                                if (characterBounds == null
+                                        && (!isPlausibleTextRegion(text, bounds, width)
+                                        || (exactGeometryPreferred
+                                        && !isTightEstimatedRegion(bounds, width)))) continue;
+                                Detection detection = characterBounds == null
+                                        ? factory.create(text, bounds, match, width, height,
+                                                "TEXT_SMUT_ACCESSIBILITY_")
+                                        : factory.createExact(characterBounds, match, width, height,
+                                                "TEXT_SMUT_ACCESSIBILITY_");
+                                if (detection != null) {
+                                    detection = detection.withObservation(
+                                            Detection.ObservationSource.ACCESSIBILITY,
+                                            characterBounds == null
+                                                    ? Detection.GeometryQuality.ESTIMATED
+                                                    : Detection.GeometryQuality.EXACT,
+                                            anchorFor(node, text));
+                                    result.add(detection);
+                                    AccessibilityNodeInfo probeNode = copyNode(node);
+                                    if (probeNode != null) {
+                                        confirmationProbes.add(new ConfirmationProbe(
+                                                probeNode, detection.getAnchorKey()));
+                                    }
+                                }
                             }
                         }
+                        for (int index = 0; index < node.getChildCount(); index++) {
+                            AccessibilityNodeInfo child = childWithPrefetch(node, index);
+                            if (child != null) pending.addLast(child);
+                        }
+                    } finally {
+                        if (ownsNode) recycleNode(node);
                     }
                 }
-                for (int index = 0; index < node.getChildCount(); index++) {
-                    AccessibilityNodeInfo child = childWithPrefetch(node, index);
-                    if (child != null) pending.addLast(child);
-                }
             } finally {
-                if (ownsNode) node.recycle();
+                NodeCleanupFailure failure = null;
+                while (!pending.isEmpty()) {
+                    AccessibilityNodeInfo abandoned = pending.removeFirst();
+                    if (abandoned != root) failure = recycleNode(abandoned, failure);
+                }
+                if (failure != null) throw failure;
             }
+            return new ScanResult(Collections.unmodifiableList(
+                    DetectionFusion.merge(Collections.emptyList(), result)),
+                    confirmationProbes, visited, textNodes, classifiedNodes, wasCancelled);
+        } catch (RuntimeException | Error failure) {
+            // No ScanResult took the copies. Release them even when traversal or mapping failed.
+            try { recycleProbes(confirmationProbes, 0); }
+            catch (NodeCleanupFailure cleanupFailure) {
+                cleanupFailure.addSuppressed(failure);
+                throw cleanupFailure;
+            }
+            throw failure;
         }
-        while (!pending.isEmpty()) {
-            AccessibilityNodeInfo abandoned = pending.removeFirst();
-            if (abandoned != root) abandoned.recycle();
-        }
-        return new ScanResult(Collections.unmodifiableList(
-                DetectionFusion.merge(Collections.emptyList(), result)),
-                confirmationProbes, visited, textNodes, classifiedNodes, wasCancelled);
     }
 
     /** Revalidates only nodes that matched in the full scan, avoiding a second tree traversal. */
@@ -192,23 +211,56 @@ public final class AccessibilityTextSmutDetector {
                     AccessibilityNodeInfo node = probe.node;
                     if (!node.refresh()) continue;
                     refreshed++;
+                    if (cancelled != null && cancelled.getAsBoolean()) {
+                        wasCancelled = true;
+                        break;
+                    }
                     Detection detection = detectionForNode(node, config, width, height,
                             semanticEnabled, exactGeometryPreferred);
                     if (detection != null && probe.anchorKey.equals(detection.getAnchorKey())) {
                         confirmed.add(detection);
                     }
                 } finally {
-                    probe.node.recycle();
+                    recycleNode(probe.node);
                 }
             }
         } finally {
-            for (int index = processed; index < probes.size(); index++) {
-                probes.get(index).node.recycle();
-            }
+            recycleProbes(probes, processed);
         }
         return new ConfirmResult(Collections.unmodifiableList(
                 DetectionFusion.merge(Collections.emptyList(), confirmed)),
                 attempted, refreshed, confirmed.size(), wasCancelled);
+    }
+
+    public static final class NodeCleanupFailure extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        NodeCleanupFailure(Throwable cause) {
+            super("Could not release an Accessibility text node", cause);
+        }
+    }
+
+    private static void recycleProbes(List<ConfirmationProbe> probes, int start) {
+        NodeCleanupFailure failure = null;
+        for (int index = start; index < probes.size(); index++) {
+            failure = recycleNode(probes.get(index).node, failure);
+        }
+        if (failure != null) throw failure;
+    }
+
+    private static void recycleNode(AccessibilityNodeInfo node) {
+        NodeCleanupFailure failure = recycleNode(node, null);
+        if (failure != null) throw failure;
+    }
+
+    private static NodeCleanupFailure recycleNode(AccessibilityNodeInfo node, NodeCleanupFailure failure) {
+        try {
+            node.recycle();
+        } catch (RuntimeException | Error uncertain) {
+            if (failure == null) return new NodeCleanupFailure(uncertain);
+            failure.addSuppressed(new NodeCleanupFailure(uncertain));
+        }
+        return failure;
     }
 
     public static final class ScanResult {
@@ -254,7 +306,7 @@ public final class AccessibilityTextSmutDetector {
         }
 
         public void close() {
-            for (ConfirmationProbe probe : takeProbes()) probe.node.recycle();
+            recycleProbes(takeProbes(), 0);
         }
     }
 

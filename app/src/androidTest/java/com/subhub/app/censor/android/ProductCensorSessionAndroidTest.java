@@ -2124,6 +2124,55 @@ public final class ProductCensorSessionAndroidTest {
         assertTrue("Old visual lane eventually closes", inference.awaitTermination(8, TimeUnit.SECONDS));
     }
 
+    @Test public void ordinaryAccessibilityUnbindDrainsQueuedTextWithoutInterruptingOwner() throws Exception {
+        assertTrue(qualification.edit().putBoolean("enabled", false)
+                .putBoolean(ProductCensorQualification.CANDIDATE_SELECTION, false).commit());
+        String component = new ComponentName(context, ScreenshotAccessibilityService.class).flattenToString();
+        secure(previousServices == null || previousServices.isEmpty() ? component : previousServices + ":" + component, 1);
+        await("Ordinary Accessibility service active", ScreenshotAccessibilityService::isRecognitionActive);
+        Object pipeline = boundCensorService();
+        await("Ordinary screenshots are being acquired", () -> legacyHasCapture(pipeline));
+        var text = (java.util.concurrent.ExecutorService) censorField(pipeline, "textWorker");
+        var refreshRunning = (AtomicBoolean) censorField(pipeline, "textRefreshRunning");
+        var pending = (AtomicReference<?>) censorField(pipeline, "pendingTextConfirmation");
+        Hold held = hold();
+        CountDownLatch returned = new CountDownLatch(1);
+        AtomicBoolean interrupted = new AtomicBoolean();
+        text.execute(() -> {
+            held.entered.countDown();
+            try { assertTrue(held.release.await(15, TimeUnit.SECONDS)); }
+            catch (InterruptedException error) {
+                interrupted.set(true);
+                Thread.currentThread().interrupt();
+            } finally { returned.countDown(); }
+        });
+        try {
+            assertTrue(held.entered.await(8, TimeUnit.SECONDS));
+            Object lastRefresh = censorField(pipeline, "lastTextRefreshMillis");
+            literalTarget("porn");
+            assertTrue(preferences.edit().putBoolean(SettingsRepository.KEY_TEXT_SMUT_ENABLED, true).commit());
+            await("An ordinary scheduled refresh sits behind the entered text work", refreshRunning::get);
+
+            ui = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_USE_ACCESSIBILITY);
+            secure(previousServices, previousEnabled);
+            await("Framework unbind seals the exact text lane", text::isShutdown);
+            assertFalse(text.isTerminated());
+            assertFalse(interrupted.get());
+            assertEquals("Entered text work still owns its return", 1L, returned.getCount());
+            assertTrue("The queued refresh still owes its return", refreshRunning.get());
+
+            held.release.countDown();
+            assertTrue(returned.await(5, TimeUnit.SECONDS));
+            assertTrue(text.awaitTermination(8, TimeUnit.SECONDS));
+            assertFalse(interrupted.get());
+            assertFalse("Stale queued refresh returns through its own relay", refreshRunning.get());
+            assertNull(pending.get());
+            assertEquals("Retired refresh produces no new native text observation",
+                    lastRefresh, censorField(pipeline, "lastTextRefreshMillis"));
+            assertEquals(Boolean.FALSE, censorField(pipeline, "textCleanupFailed"));
+        } finally { held.release.countDown(); }
+    }
+
     @Test public void directReplacementRebindWaitsForTheHeldLookupToDrain() throws Exception {
         connect(); awaitPaint();
         CensorProductSession old = session;
