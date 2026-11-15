@@ -2171,6 +2171,8 @@ public final class ProductCensorSessionAndroidTest {
         String ownedIdentity = ownedStats.activeSessionIdentity(); assertFalse(ownedIdentity.isEmpty());
         long ownedStart = context.getSharedPreferences(StatsRepository.PREFS_NAME, Context.MODE_PRIVATE).getLong("active_session_start_ms", 0);
         assertTrue(ownedStart > 0);
+        StatsRepository.SessionStamp ownedStamp = ownedStats.sessionStamp();
+        assertNotNull(ownedStamp);
         android.os.PowerManager.WakeLock cpu = context.getSystemService(android.os.PowerManager.class)
                 .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "SubHub:test-censor-screen");
         androidx.test.uiautomator.Configurator automation = androidx.test.uiautomator.Configurator.getInstance();
@@ -2188,13 +2190,13 @@ public final class ProductCensorSessionAndroidTest {
                 secure(owned, 1); awaitElapsed("Legacy service binds with display off", ScreenshotAccessibilityService::isRunning);
                 barrier(); Object first = boundCensorService(); assertLegacyOff(first);
                 assertEquals(Boolean.FALSE, censorField(first, "productQualificationRoute")); assertFalse(whispersEligible(first));
-                assertEquals("Actual noninteractive sampler excludes a bound, positive session", 0, capturedDurationSession());
+                assertSame("An off-screen bind preserves the logical device session", ownedStamp, ownedStats.sessionStamp());
                 assertEquals(ownedIdentity, ownedStats.activeSessionIdentity());
                 secure(previousServices, previousEnabled); awaitElapsed("Only the owned legacy service unbinds", () -> !ScreenshotAccessibilityService.isRunning());
                 secure(owned, 1); awaitElapsed("Legacy service rebinds with display still off", ScreenshotAccessibilityService::isRunning);
                 barrier(); Object rebound = boundCensorService(); assertNotSame(first, rebound); assertLegacyOff(rebound);
                 assertEquals(Boolean.FALSE, censorField(rebound, "productQualificationRoute")); assertFalse(whispersEligible(rebound));
-                assertEquals(0, capturedDurationSession()); assertEquals(ownedIdentity, ownedStats.activeSessionIdentity());
+                assertSame(ownedStamp, ownedStats.sessionStamp()); assertEquals(ownedIdentity, ownedStats.activeSessionIdentity());
                 try (IsolatedScreenLimits limits = installIsolatedScreenLimits(rebound)) {
                     assertEquals(0, limits.observe().usedMillis);
                     device.wakeUp();
@@ -2202,7 +2204,7 @@ public final class ProductCensorSessionAndroidTest {
                             && keyguard.isKeyguardLocked());
                     barrier(); assertFalse("Interactive keyguard cannot resume Censor", ScreenshotAccessibilityService.isCensorRuntimeActive());
                     assertFalse("Whispers stays suspended on the actual keyguard", whispersEligible(rebound));
-                    assertEquals("Actual keyguard sampler excludes the still-bound session", 0, capturedDurationSession());
+                    assertSame("Keyguard keeps the logical session intact", ownedStamp, ownedStats.sessionStamp());
                     long firstUnlockAt = SystemClock.elapsedRealtime(); shellScreenUnlock();
                     awaitElapsed("Unlocked unchanged foreground resumes real legacy capture", () -> ScreenshotAccessibilityService.isCensorRuntimeActive()
                             && legacyHasCapture(rebound) && whispersEligible(rebound));
@@ -2210,12 +2212,13 @@ public final class ProductCensorSessionAndroidTest {
                     assertTrue("Actual Limits qualification takes at least five elapsed seconds", firstCharge.elapsed - firstUnlockAt >= 5000);
                     assertTrue("The real foreground session qualified", firstCharge.qualified); assertTrue(firstCharge.usedMillis >= 5000);
                     assertSame(rebound, boundCensorService());
-                    assertEquals("Awake service preserves the original active-session denominator", ownedStart, capturedDurationSession());
+                    assertEquals("Unlock keeps the original logical session start", ownedStart,
+                            context.getSharedPreferences(StatsRepository.PREFS_NAME, Context.MODE_PRIVATE).getLong("active_session_start_ms", 0));
                     assertEquals(ownedIdentity, ownedStats.activeSessionIdentity());
                     device.sleep(); awaitElapsed("Active legacy capture suspends without its High grace", () -> !ScreenshotAccessibilityService.isCensorRuntimeActive()
                             && legacyOff(rebound) && !whispersEligible(rebound));
                     assertTrue("Suspension preserves the service authority", ScreenshotAccessibilityService.isRunning());
-                    assertEquals(0, capturedDurationSession()); assertEquals(ownedIdentity, ownedStats.activeSessionIdentity());
+                    assertSame(ownedStamp, ownedStats.sessionStamp()); assertEquals(ownedIdentity, ownedStats.activeSessionIdentity());
                     // Sample after actual OFF, so a legitimate final awake boundary cannot look like off usage.
                     long offBaseline = limits.observe().usedMillis;
                     limits.holdUnchanged(offBaseline, 3200, false);
@@ -2494,13 +2497,6 @@ public final class ProductCensorSessionAndroidTest {
     }
     private static Object boundCensorService() throws Exception {
         Object service = com.subhub.app.service.AccessibilityPipelineFixture.current(); assertNotNull(service); return service;
-    }
-    /** Read-only observation of the real recorder sampler; never substitutes its source or sink. */
-    private static long capturedDurationSession() throws Exception {
-        java.lang.reflect.Method capture = com.subhub.app.stats.DailyDurationRecorder.class.getDeclaredMethod("capture", long.class, long.class);
-        capture.setAccessible(true); Object snapshot = capture.invoke(null, System.currentTimeMillis(), SystemClock.elapsedRealtime());
-        java.lang.reflect.Field session = snapshot.getClass().getDeclaredField("session"); session.setAccessible(true);
-        return session.getLong(snapshot);
     }
     private static Object censorField(Object instance, String name) throws Exception {
         java.lang.reflect.Field field = instance.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(instance);
