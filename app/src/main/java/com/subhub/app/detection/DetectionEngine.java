@@ -508,7 +508,8 @@ public final class DetectionEngine implements AutoCloseable {
                         + " durationMs=" + nanosToMillis(nativeEnded - runtimeStarted)
                         + " uptimeNanos=" + nativeEnded);
             }
-            try (OutputLease lease = new OutputLease(nativeResult, cancellationBinding != null)) {
+            try (OutputLease lease = new OutputLease(nativeResult,
+                    strictResourceCleanup || cancellationBinding != null)) {
                 OrtSession.Result result = lease.result;
                 long runtimeFinished = SystemClock.elapsedRealtimeNanos();
                 if (inferenceRun != null && inferenceRun.isCancellationRequested()) {
@@ -932,12 +933,12 @@ public final class DetectionEngine implements AutoCloseable {
 
     private static final class OutputLease implements AutoCloseable {
         final OrtSession.Result result;
-        final boolean controlled;
-        OutputLease(OrtSession.Result result, boolean controlled) { this.result = result; this.controlled = controlled; }
+        final boolean strict;
+        OutputLease(OrtSession.Result result, boolean strict) { this.result = result; this.strict = strict; }
         @Override public void close() {
             try { result.close(); }
             catch (RuntimeException cleanupFailure) {
-                if (controlled) throw new ResourceCleanupFailure(cleanupFailure);
+                if (strict) throw new ResourceCleanupFailure(cleanupFailure);
                 throw cleanupFailure;
             }
         }

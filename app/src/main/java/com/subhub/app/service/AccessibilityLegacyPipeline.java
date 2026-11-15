@@ -94,8 +94,10 @@ final class AccessibilityLegacyPipeline {
         if (internal != null) internal.requireHost(host);
     }
     private DetectionEngine createDetector(DetectorConfig configuration, boolean latencyPriority) {
-        return internal == null ? new DetectionEngine(host, configuration, latencyPriority)
+        DetectionEngine model = internal == null ? new DetectionEngine(host, configuration, latencyPriority)
                 : internal.detector(host, configuration, latencyPriority);
+        model.requireStrictResourceCleanup();
+        return model;
     }
     void dumpRenderLayout(java.io.PrintWriter writer) {
         if (overlay == null) writer.println("SUBHUB_RENDER_LAYOUT {\"schemaVersion\":1,\"active\":false}");
@@ -307,7 +309,8 @@ final class AccessibilityLegacyPipeline {
     private android.content.BroadcastReceiver managedPowerReceiver;
     private android.content.SharedPreferences.OnSharedPreferenceChangeListener managedPreferences;
     private boolean managedPowerAttempted, managedPreferencesAttempted;
-    private final java.util.List<DetectionEngine> failedManagedModels = new java.util.ArrayList<>();
+    private final java.util.Queue<DetectionEngine> failedVisualModels = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private final AccessibilityVisualRetirement visualRetirement = new AccessibilityVisualRetirement();
     private static volatile AccessibilityLegacyPipeline censorInstance;
     private com.subhub.app.censor.android.CensorScreenState censorScreen;
     private boolean screenSuspended;
@@ -332,8 +335,8 @@ final class AccessibilityLegacyPipeline {
                 if (productSession != null) productSession.powerPolicyChanged();
             } else {
                 scheduleIdleRetirement();
-                refreshDetectorPowerPolicy(inferenceWorker, true);
-                refreshDetectorPowerPolicy(qualityInferenceWorker, false);
+                refreshDetectorPowerPolicy(inferenceWorker, true, false);
+                refreshDetectorPowerPolicy(qualityInferenceWorker, false, false);
             }
         }
     };
@@ -570,14 +573,8 @@ final class AccessibilityLegacyPipeline {
         closeOcrDetector(retiredText); // Its lease defers SDK close until callbacks release pixels.
         // The capture barrier precedes each lane's retirement and any later wake initialization.
         worker.execute(() -> {
-            inferenceWorker.execute(() -> {
-                DetectionEngine retired = fastDetector; fastDetector = null;
-                closeScreenDetector(retired);
-            });
-            qualityInferenceWorker.execute(() -> {
-                DetectionEngine retired = detector; detector = null;
-                closeScreenDetector(retired);
-            });
+            inferenceWorker.execute(() -> retireScreenDetector(true));
+            qualityInferenceWorker.execute(() -> retireScreenDetector(false));
         });
     }
     private void closeOcrDetector(OcrTextSmutDetector retired) {
@@ -586,13 +583,63 @@ final class AccessibilityLegacyPipeline {
         retiredOcr.add(retired);
         retired.close();
     }
-    private void closeScreenDetector(DetectionEngine retired) {
-        try { if (retired != null) retired.close(); }
+    private DetectionEngine detachVisualDetector(boolean fast) {
+        DetectionEngine retired = fast ? fastDetector : detector;
+        if (fast) fastDetector = null; else detector = null;
+        return retired;
+    }
+
+    private void closeVisualDetector(DetectionEngine retired) {
+        if (retired == null) return;
+        try { retired.close(); }
         catch (RuntimeException | Error failure) {
-            screenRetirementFailed = true;
-            if (managedAttachment != null) { failedManagedModels.add(retired); managedAttachment.fail(); }
-            DiagnosticsRepository.fail(DIAGNOSTICS_MODE, failure);
-            main.post(this::deactivateRecognition);
+            failedVisualModels.add(retired);
+            throw failure;
+        }
+    }
+
+    private void retireScreenDetector(boolean fast) {
+        try { closeVisualDetector(detachVisualDetector(fast)); }
+        catch (RuntimeException | Error failure) { failVisualRetirement(failure); }
+    }
+
+    private void quarantineVisualDetector(DetectionEngine model, Throwable failure) {
+        if (model != null) failedVisualModels.add(model);
+        failVisualRetirement(failure);
+    }
+
+    private void failVisualRetirement(Throwable failure) {
+        screenRetirementFailed = true;
+        if (managedAttachment != null) managedAttachment.fail();
+        DiagnosticsRepository.fail(DIAGNOSTICS_MODE, failure);
+        Log.e(TAG, "Accessibility visual resources could not retire", failure);
+        if (running) main.post(this::deactivateRecognition);
+    }
+
+    private void retireVisualWorkers() {
+        DeviceAccessibilityAttachment exact = managedAttachment;
+        visualRetirement.start(worker, () -> {
+            // A screenshot callback may have passed its stale fence before running became false.
+            // This barrier is before payload drain, since QUALITY may still own that payload.
+            discardPendingInference();
+            clearQualityBackfill();
+        }, inferenceWorker, () -> closeVisualLane(exact, true),
+                qualityInferenceWorker, () -> closeVisualLane(exact, false), this::failVisualRetirement);
+    }
+
+    private void closeVisualLane(DeviceAccessibilityAttachment exact, boolean fast) {
+        Runnable close = () -> {
+            try {
+                if (!fast) qualityBackfillRunner.close();
+            } finally {
+                closeVisualDetector(detachVisualDetector(fast));
+            }
+        };
+        try {
+            if (exact == null) close.run(); else exact.cleanup(close);
+        } finally {
+            ScheduledExecutorService lane = fast ? inferenceWorker : qualityInferenceWorker;
+            if (exact == null && lane != null) lane.shutdown();
         }
     }
 
@@ -673,6 +720,7 @@ final class AccessibilityLegacyPipeline {
         if (scrollLookup != null) scrollLookup.close();
         stopExperimentalAnchorSampler();
         discardPendingInference(); clearQualityBackfill(); cancelPendingTextConfirmation();
+        retireVisualWorkers();
         LatestFrameBroker<PendingScenePresentation> presenter = scenePresenter; scenePresenter = null;
         if (presenter != null) presenter.close();
         if (overlay != null) { retireOverlay(overlay); overlay = null; }
@@ -690,7 +738,8 @@ final class AccessibilityLegacyPipeline {
         // An attachment rejected before it became this service's owner constructed no resources.
         // Do not adopt or wait on another attachment's (or the compatibility pipeline's) state.
         if (managedAttachment != exact) return true;
-        if (!managedCloseStarted || pipelineCallbacks.failed() || !failedManagedModels.isEmpty()) return false;
+        if (!managedCloseStarted || pipelineCallbacks.failed() || !visualRetirement.drained()
+                || screenRetirementFailed || !failedVisualModels.isEmpty()) return false;
         for (OverlayController retired : retiredManagedOverlays)
             if (!retired.managedResourcesDrained() || !retired.nativeResourcesRetired()) return false;
         for (OcrTextSmutDetector retired : retiredOcr) if (!retired.managedResourcesDrained()) return false;
@@ -708,12 +757,9 @@ final class AccessibilityLegacyPipeline {
             Runnable dispose = () -> {
               try { exact.cleanup(() -> {
                 if (Build.VERSION.SDK_INT >= 29 && gpuBitmapPreparer != null) { gpuBitmapPreparer.close(); gpuBitmapPreparer = null; }
-                if (detector != null) { detector.close(); detector = null; }
-                if (fastDetector != null) { fastDetector.close(); fastDetector = null; }
                 if (motionEstimator != null) { motionEstimator.close(); motionEstimator = null; }
                 if (preparedFrameRecorder != null) { preparedFrameRecorder.close(); preparedFrameRecorder = null; }
                 if (chromeGeometryProbe != null) { chromeGeometryProbe.close(); chromeGeometryProbe = null; }
-                qualityBackfillRunner.close();
                 managedBackReturned = true;
               }); } catch (RuntimeException | Error uncertain) {
                 exact.fail(); // FutureTask may swallow the exception; failed retirement stays owned.
@@ -973,6 +1019,7 @@ final class AccessibilityLegacyPipeline {
     private void initializePipeline() {
         if (!running || screenRetirementFailed || !censorScreen.eligible() || !initializing.compareAndSet(false, true)) return;
         long screenGeneration = censorScreen.generation();
+        long epoch = captureEpoch.token();
         try {
             DetectorConfig config = settings.loadDetectorConfig();
             if (!recognitionActive && (config.getInferenceThreads() < 4 || powerSaveEnabled())) return;
@@ -993,6 +1040,7 @@ final class AccessibilityLegacyPipeline {
                         // while NNAPI remains exclusively available to the 512px quality lane.
                         fastDetector.initializeForProvider("CPU");
                     } catch (Exception cpuUnavailable) {
+                        if (DetectionEngine.resourceCleanupFailed(cpuUnavailable)) throw cpuUnavailable;
                         Log.w(TAG, "Dedicated CPU fast topology unavailable; benchmarking fallback",
                                 cpuUnavailable);
                         fastDetector.initialize();
@@ -1004,7 +1052,8 @@ final class AccessibilityLegacyPipeline {
                 fastDetector.setConfig(fastConfig);
             }
             fastDetector.refreshPowerPolicy();
-            if (!censorScreen.isCurrent(screenGeneration)) return;
+            if (!running || screenRetirementFailed || captureEpoch.token() != epoch
+                    || !censorScreen.isCurrent(screenGeneration)) return;
             qualityConcurrencyGovernor.reset();
             Log.i(TAG, "STARTUP session=" + startupSession
                     + " phase=fast-init-end durationMs="
@@ -1022,20 +1071,24 @@ final class AccessibilityLegacyPipeline {
             }
             String provider = fastDetector.getActiveProvider(), model = fastDetector.getActiveModel();
             main.post(() -> {
-                if (!running || !recognitionActive || !censorScreen.isCurrent(screenGeneration)) return;
+                if (screenRetirementFailed || !isCurrentCapture(epoch)
+                        || !censorScreen.isCurrent(screenGeneration)) return;
                 DiagnosticsRepository.begin(DIAGNOSTICS_MODE, config.getInferenceResolution());
                 DiagnosticsRepository.ready(DIAGNOSTICS_MODE, provider, model, fastConfig.getInferenceResolution());
                 screenshotScheduler.start();
             });
-        } catch (Exception error) {
-            if (detector != null) detector.close();
-            detector = null;
-            if (fastDetector != null) fastDetector.close();
-            fastDetector = null;
+        } catch (Exception | Error error) {
+            if (error instanceof Error || DetectionEngine.resourceCleanupFailed(error)) {
+                quarantineVisualDetector(detachVisualDetector(true), error);
+            } else {
+                retireScreenDetector(true);
+            }
             tracker = null;
             if (recognitionActive) DiagnosticsRepository.fail(DIAGNOSTICS_MODE, error);
             Log.e(TAG, "Could not initialize accessibility capture", error);
-            main.post(this::deactivateRecognition);
+            main.post(() -> {
+                if (isCurrentCapture(epoch)) deactivateRecognition();
+            });
         } finally {
             initializing.set(false);
         }
@@ -1049,8 +1102,11 @@ final class AccessibilityLegacyPipeline {
                 || !qualityInitializing.compareAndSet(false, true)) return;
         try {
             long generation = censorScreen.generation();
+            long epoch = captureEpoch.token();
             worker.execute(() -> qualityWorker.execute(() -> {
-                if (censorScreen.isCurrent(generation)) initializeQualityDetector(requestedConfig);
+                if (censorScreen.isCurrent(generation) && isCurrentCapture(epoch)) {
+                    initializeQualityDetector(requestedConfig, epoch);
+                }
                 else qualityInitializing.set(false);
             }));
         } catch (RejectedExecutionException rejected) {
@@ -1060,8 +1116,8 @@ final class AccessibilityLegacyPipeline {
     }
 
     /** Warms optional refinement without holding time-to-first-censor behind provider setup. */
-    private void initializeQualityDetector(DetectorConfig requestedConfig) {
-        if (!censorScreen.eligible()) { qualityInitializing.set(false); return; }
+    private void initializeQualityDetector(DetectorConfig requestedConfig, long epoch) {
+        if (screenRetirementFailed || !isCurrentCapture(epoch)) { qualityInitializing.set(false); return; }
         long screenGeneration = censorScreen.generation();
         optionalInferenceLock.lock();
         DetectionEngine candidate = null;
@@ -1083,7 +1139,8 @@ final class AccessibilityLegacyPipeline {
             DetectionEngine realtime = fastDetector;
             candidate.initializeWithoutBenchmark(
                     realtime == null ? "CPU" : realtime.getActiveProvider());
-            if (!running || !censorScreen.isCurrent(screenGeneration)) return;
+            if (screenRetirementFailed || !isCurrentCapture(epoch)
+                    || !censorScreen.isCurrent(screenGeneration)) return;
             DetectorConfig latestConfig = detectorConfig;
             if (latestConfig != null) candidate.setConfig(qualityDetectorConfig(latestConfig));
             detector = candidate;
@@ -1098,11 +1155,17 @@ final class AccessibilityLegacyPipeline {
                     + " phase=quality-init-end durationMs="
                     + (SystemClock.uptimeMillis() - started)
                     + " uptimeMs=" + SystemClock.uptimeMillis());
-        } catch (Exception error) {
+        } catch (Exception | Error error) {
+            if (error instanceof Error || DetectionEngine.resourceCleanupFailed(error)) {
+                quarantineVisualDetector(candidate != null ? candidate : detachVisualDetector(false), error);
+                candidate = null;
+            }
             Log.w(TAG, "Quality refinement will remain unavailable", error);
         } finally {
             try {
-                if (candidate != null) candidate.close();
+                closeVisualDetector(candidate);
+            } catch (RuntimeException | Error failure) {
+                failVisualRetirement(failure);
             } finally {
                 qualityInitializing.set(false);
                 releaseOptionalInferenceResource();
@@ -1393,12 +1456,12 @@ final class AccessibilityLegacyPipeline {
             if (!isCurrentCapture(requestedEpoch)) return;
             int inferenceResolution = currentConfig == null
                     ? FAST_INFERENCE_RESOLUTION : currentConfig.getInferenceResolution();
-            boolean streamingFast = usesAtomicScenePipeline(currentConfig)
-                    && fastDetector != null;
+            DetectionEngine readyFast = fastDetector;
+            DetectionEngine readyQuality = detector;
+            boolean streamingFast = usesAtomicScenePipeline(currentConfig) && readyFast != null;
             boolean streamingQualityReady = streamingFast
-                    && detector != null && detector != fastDetector
-                    && usesSplitHardwareQuality(
-                    fastDetector.getActiveProvider(), detector.getActiveProvider());
+                    && readyQuality != null
+                    && usesSplitHardwareQuality(readyFast.getActiveProvider(), readyQuality.getActiveProvider());
             boolean concurrentQuality = streamingQualityReady
                     && concurrentQualityAllowed(nowUptime);
             // Once motion settles both engines may observe this exact screenshot, but only the
@@ -1414,7 +1477,7 @@ final class AccessibilityLegacyPipeline {
                     firstFrameReported.get(), false,
                     lastSuccessfulQualityDurationMs, pendingInference.get() != null, false));
             int fastFrameResolution = fastInferenceFrameResolution(
-                    currentConfig, fastDetector != null, overlayNeedsSourceFrame);
+                    currentConfig, readyFast != null, overlayNeedsSourceFrame);
             traceCaptureStage(requestedAtUptimeMillis, "prepare-start");
             InferenceBitmapPreparer.Prepared prepared = null;
             if (gpuPreparationExperiment && gpuPreparationReady && Build.VERSION.SDK_INT >= 29) {
@@ -2032,6 +2095,11 @@ final class AccessibilityLegacyPipeline {
         qualityInferenceExecuting.set(true);
         try {
             runStreamingQualityInference(candidate, sourceStamp);
+        } catch (Exception | Error failure) {
+            if (failure instanceof Error || DetectionEngine.resourceCleanupFailed(failure)) {
+                quarantineVisualDetector(detachVisualDetector(false), failure);
+            }
+            throw failure;
         } finally {
             qualityInferenceExecuting.set(false);
         }
@@ -2712,7 +2780,10 @@ final class AccessibilityLegacyPipeline {
                             || (!candidate.continuousMotionInference
                             && candidate.motionGeneration != motionGeneration.get())) continue;
                     runInference(candidate);
-                } catch (Exception error) {
+                } catch (Exception | Error error) {
+                    if (error instanceof Error || DetectionEngine.resourceCleanupFailed(error)) {
+                        quarantineVisualDetector(detachVisualDetector(true), error);
+                    }
                     DiagnosticsRepository.fail(DIAGNOSTICS_MODE, error);
                     Log.w(TAG, "Could not process detector frame", error);
                 } finally {
@@ -2721,7 +2792,7 @@ final class AccessibilityLegacyPipeline {
             }
         } finally {
             inferenceDraining.set(false);
-            if (pendingInference.get() != null && inferenceWorker != null
+            if (running && pendingInference.get() != null && inferenceWorker != null
                     && !inferenceWorker.isShutdown()
                     && inferenceDraining.compareAndSet(false, true)) {
                 try {
@@ -2737,8 +2808,11 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void runInference(InferenceFrame candidate) throws Exception {
-        DetectionEngine realtime = fastDetector == null ? detector : fastDetector;
-        if (realtime == null) return;
+        DetectionEngine realtime = fastDetector;
+        if (realtime == null) {
+            invalidateScene(candidate.scene, "fast-model-unavailable");
+            return;
+        }
         FastPriorityInferenceGate.FastDemand fastDemand = candidate.fastDemand;
         if (fastDemand == null) {
             // CPU fast and NNAPI quality own distinct sessions/providers. They may execute at the
@@ -2772,6 +2846,7 @@ final class AccessibilityLegacyPipeline {
             }
             // The fast lane is the sole presentation authority, including source-frame effects.
             // Optional quality runs only through runStreamingQualityInference's cache-only path.
+            if (!isCurrentCapture(candidate.epoch)) return;
             runInferencePass(candidate, realtime, true, true);
         }
     }
@@ -2838,6 +2913,7 @@ final class AccessibilityLegacyPipeline {
                 }
                 return result;
             } catch (RuntimeException | ai.onnxruntime.OrtException failure) {
+                if (DetectionEngine.resourceCleanupFailed(failure)) throw failure;
                 rectangularFastInputDisabled.set(true);
                 Log.w(TAG, "Rectangular fast input rejected; keeping square fallback", failure);
             }
@@ -5493,7 +5569,8 @@ final class AccessibilityLegacyPipeline {
     }
 
     private boolean isCurrentCapture(long requestedEpoch) {
-        return censorScreen != null && censorScreen.eligible() && captureEpoch.accepts(requestedEpoch, running, recognitionActive);
+        return !screenRetirementFailed && censorScreen != null && censorScreen.eligible()
+                && captureEpoch.accepts(requestedEpoch, running, recognitionActive);
     }
 
     private void reloadSettings() {
@@ -5533,10 +5610,8 @@ final class AccessibilityLegacyPipeline {
         warmTextModels(config);
         if (!usesScreenshotOcr(config)) cachedOcrText = TextDetectionSnapshot.EMPTY;
         textRefreshRequested.set(true);
-        if (detector != null) detector.setConfig(qualityDetectorConfig(config));
-        if (fastDetector != null) fastDetector.setConfig(fastDetectorConfig(config));
-        refreshDetectorPowerPolicy(inferenceWorker, true);
-        refreshDetectorPowerPolicy(qualityInferenceWorker, false);
+        refreshDetectorPowerPolicy(inferenceWorker, true, true);
+        refreshDetectorPowerPolicy(qualityInferenceWorker, false, true);
         if (usesAtomicScenePipeline(config) && detector == null
                 && firstOverlayReported.get()) {
             scheduleQualityDetectorInitialization(config);
@@ -6504,16 +6579,33 @@ final class AccessibilityLegacyPipeline {
         return manager != null && manager.isPowerSaveMode();
     }
 
-    private void refreshDetectorPowerPolicy(ScheduledExecutorService executor, boolean fast) {
-        if (!recognitionActive || executor == null || executor.isShutdown()) return;
-        executor.execute(() -> {
-            DetectionEngine selected = fast ? fastDetector : detector;
-            try { if (selected != null) selected.refreshPowerPolicy(); }
-            catch (Exception failure) {
-                Log.e(TAG, "Could not apply detector power policy", failure);
-                main.post(this::deactivateRecognition);
-            }
-        });
+    private void refreshDetectorPowerPolicy(ScheduledExecutorService executor, boolean fast,
+                                            boolean reloadConfig) {
+        if (!running || screenRetirementFailed || (!recognitionActive && !reloadConfig)
+                || executor == null || executor.isShutdown()) return;
+        try {
+            executor.execute(() -> {
+                if (!running || screenRetirementFailed) return;
+                DetectionEngine selected = fast ? fastDetector : detector;
+                if (selected == null) return;
+                try {
+                    if (reloadConfig) {
+                        DetectorConfig latest = detectorConfig;
+                        selected.setConfig(fast ? fastDetectorConfig(latest) : qualityDetectorConfig(latest));
+                    }
+                    if (recognitionActive) selected.refreshPowerPolicy();
+                } catch (Exception | Error failure) {
+                    if (failure instanceof Error || DetectionEngine.resourceCleanupFailed(failure)) {
+                        quarantineVisualDetector(detachVisualDetector(fast), failure);
+                    } else {
+                        Log.e(TAG, "Could not configure Accessibility detector", failure);
+                        main.post(this::deactivateRecognition);
+                    }
+                }
+            });
+        } catch (RejectedExecutionException stopping) {
+            if (running) throw stopping;
+        }
     }
 
     private void scheduleIdleRetirement() {
@@ -6527,13 +6619,13 @@ final class AccessibilityLegacyPipeline {
             if (!running || recognitionActive || idleGeneration != generation || worker == null || worker.isShutdown()) return;
             worker.execute(() -> {
                 if (!running || recognitionActive || idleGeneration != generation) return;
-                DetectionEngine oldFast = fastDetector;
-                fastDetector = null;
-                if (oldFast != null) inferenceWorker.execute(() -> closeScreenDetector(oldFast));
+                inferenceWorker.execute(() -> {
+                    if (!running || recognitionActive || idleGeneration != generation) return;
+                    retireScreenDetector(true);
+                });
                 qualityInferenceWorker.execute(() -> {
                     if (!running || recognitionActive || idleGeneration != generation) return;
-                    DetectionEngine oldQuality = detector; detector = null;
-                    if (oldQuality != null) closeScreenDetector(oldQuality);
+                    retireScreenDetector(false);
                 });
             });
         };
@@ -7253,20 +7345,14 @@ final class AccessibilityLegacyPipeline {
         }
         // Android delivers both terminals on this worker. Its shutdown follows retirement
         // of accepted SDK callbacks and result buffers, including frames held by QUALITY.
+        retireVisualWorkers();
         nativeScreenshotRequests.seal(this::retireLegacyCaptureWorker);
-        discardPendingInference();
-        if (inferenceWorker != null) inferenceWorker.shutdownNow();
-        qualityBackfillRunner.close();
-        if (qualityInferenceWorker != null) qualityInferenceWorker.shutdownNow();
         // Keep the delivery lane alive until queued input and result owners return.
         screenshotOcrRequests.seal(() -> { if (ocrWorker != null) ocrWorker.shutdown(); });
         OcrTextSmutDetector ocr = screenshotText;
         screenshotText = null;
         closeOcrDetector(ocr);
         if (textWorker != null) textWorker.shutdownNow();
-        if (detector != null) detector.close();
-        if (fastDetector != null) fastDetector.close();
-        fastDetector = null;
         if (hardcoreSettingsGuard != null) hardcoreSettingsGuard.clear();
         hardcoreSettingsGuard = null;
         if (subliminalOverlay != null) subliminalOverlay.close();
