@@ -282,7 +282,8 @@ final class AccessibilityLegacyPipeline {
     private String lastWorldCacheQuerySurface = "";
     
     private AccessibilityTaskQueues pipelineCallbacks = new AccessibilityTaskQueues();
-    private final AtomicInteger nativeScreenshotRequests = new AtomicInteger();
+    private final OwnedCaptureLifetime nativeScreenshotRequests = new OwnedCaptureLifetime();
+    private boolean legacyCloseStarted;
     private final PipelineMain main = new PipelineMain();
     private final class PipelineMain {
         boolean post(Runnable action) { return post(action, () -> {}); }
@@ -653,6 +654,7 @@ final class AccessibilityLegacyPipeline {
         managedCloseStarted = true;
         if (censorInstance == this) censorInstance = null;
         screenshotScheduler.stop();
+        nativeScreenshotRequests.seal(() -> { });
         main.removeCallbacks(timerTick); main.removeCallbacks(anchorTelemetry);
         main.removeCallbacks(settledHardcoreGuardRefresh); main.removeCallbacks(settledTextRefresh);
         main.removeCallbacks(contentTextRefresh); main.removeCallbacks(staleAccessibilityTextExpiry);
@@ -689,7 +691,7 @@ final class AccessibilityLegacyPipeline {
         for (OverlayController retired : retiredManagedOverlays)
             if (!retired.managedResourcesDrained() || !retired.nativeResourcesRetired()) return false;
         for (OcrTextSmutDetector retired : retiredManagedOcr) if (!retired.managedResourcesDrained()) return false;
-        if (nativeScreenshotRequests.get() != 0 || pipelineCallbacks.outstanding() != 0) return false;
+        if (!nativeScreenshotRequests.drained() || pipelineCallbacks.outstanding() != 0) return false;
         if (managedPopups != null && !managedPopups.managedResourcesDrained()) return false;
         if (hardcoreSettingsGuard != null && !hardcoreSettingsGuard.managedResourcesDrained()) return false;
         if (subliminalOverlay != null && !subliminalOverlay.managedResourcesDrained()) return false;
@@ -1185,7 +1187,20 @@ final class AccessibilityLegacyPipeline {
             }
             long requestedDocumentEpoch = visualDocumentEpoch.get();
             boolean captureWindow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && activeWindowId >= 0;
-            AtomicBoolean terminalReturned = new AtomicBoolean();
+            if (!running || !recognitionActive || !isCurrentCapture(requestedEpoch)
+                    || !screenshotScheduler.dispatched(requestId, SystemClock.uptimeMillis())) {
+                finishScreenshotRequest(requestId);
+                return;
+            }
+            AccessibilityScreenshotLease lease = AccessibilityScreenshotLease.begin(nativeScreenshotRequests);
+            if (lease == null) {
+                finishScreenshotRequest(requestId);
+                return;
+            }
+            java.util.function.Consumer<HardwareBuffer> releaseBuffer = value -> {
+                value.close();
+                lease.bufferReleased();
+            };
             AccessibilityService.TakeScreenshotCallback callback = new AccessibilityService.TakeScreenshotCallback() {
                 @Override
                 public void onSuccess(AccessibilityService.ScreenshotResult result) {
@@ -1194,27 +1209,27 @@ final class AccessibilityLegacyPipeline {
                         // A late native result belongs to this captured attachment, never whatever
                         // owner the still-bound OS service may select next. Discard the SDK resource
                         // only after its actual close returns; terminal accounting stays in finally.
-                        if (requestAttachment != null && requestAttachment.sealed()) {
-                            try { result.getHardwareBuffer().close(); }
+                        if (!lease.current() || requestAttachment != null && requestAttachment.sealed()) {
+                            try { releaseBuffer.accept(result.getHardwareBuffer()); }
                             catch (RuntimeException | Error uncertain) {
-                                requestAttachment.fail();
+                                if (requestAttachment != null) requestAttachment.fail();
                                 throw uncertain;
                             }
                             return;
                         }
-                        process(result, captureWindow, HardwareBuffer::close, requestedEpoch, requestedScrollX, requestedScrollY,
+                        process(result, captureWindow, releaseBuffer, requestedEpoch, requestedScrollX, requestedScrollY,
                                 requestedGeneration, requestUptime,
                                 activeWindowId, requestedDocumentEpoch, requestId, requestedLabCensor);
                     } finally {
                         traceCaptureStage(requestUptime, "callback-exit");
-                        if (terminalReturned.compareAndSet(false, true)) nativeScreenshotRequests.decrementAndGet();
+                        lease.callbackReturned();
                     }
                 }
 
                 @Override
                 public void onFailure(int errorCode) {
                     try {
-                    if (requestAttachment != null && requestAttachment.sealed()) return;
+                    if (!lease.current() || requestAttachment != null && requestAttachment.sealed()) return;
                     traceCaptureStage(requestUptime, "callback-failure-" + errorCode);
                     if (errorCode != AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT) {
                         DiagnosticsRepository.failCode(
@@ -1224,22 +1239,17 @@ final class AccessibilityLegacyPipeline {
                     traceCaptureAdmission("failure", requestId, "platform-" + errorCode);
                     finishScreenshotRequest(requestId);
                     } finally {
-                        if (terminalReturned.compareAndSet(false, true)) nativeScreenshotRequests.decrementAndGet();
+                        lease.bufferReleased(); // The platform returned a failure without a result buffer.
+                        lease.callbackReturned();
                     }
                 }
             };
             // Android 14+ can capture the foreground app window directly. Unlike a display capture,
             // this excludes SubHub's own accessibility overlay, so a censor stays continuously visible
             // without becoming part of the next detector input.
-            if (!running || !recognitionActive || !isCurrentCapture(requestedEpoch)
-                    || !screenshotScheduler.dispatched(requestId, SystemClock.uptimeMillis())) {
-                finishScreenshotRequest(requestId);
-                return;
-            }
             traceCaptureStage(requestUptime, "dispatch");
-            // An ambiguous SDK throw is not a terminal callback. Keep this source occupied until
-            // its actual result callback returns; queued worker execution is independently counted.
-            nativeScreenshotRequests.incrementAndGet();
+            // An ambiguous SDK throw cannot discharge the lease. Only the actual callback and
+            // buffer close can release it, including a payload transferred to QUALITY.
             sdkInvocationAttempted = true;
             try {
                 if (captureWindow && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -7154,7 +7164,7 @@ final class AccessibilityLegacyPipeline {
             return ScreenshotAccessibilityService.LegacyParking.BLOCKED;
         main.removeCallbacks(timerTick);
         if (idleRetirement != null) main.removeCallbacks(idleRetirement);
-        if (nativeScreenshotRequests.get() != 0 || pipelineCallbacks.outstanding() != 0 || hasPendingScrollLookup()) {
+        if (nativeScreenshotRequests.outstanding() != 0 || pipelineCallbacks.outstanding() != 0 || hasPendingScrollLookup()) {
             main.postDelayed(timerTick, 1000L);
             return ScreenshotAccessibilityService.LegacyParking.BUSY;
         }
@@ -7180,6 +7190,8 @@ final class AccessibilityLegacyPipeline {
             
             return;
         }
+        if (legacyCloseStarted) return;
+        legacyCloseStarted = true;
         if (censorInstance == this) censorInstance = null;
         idleGeneration++;
         if (idleRetirement != null) main.removeCallbacks(idleRetirement);
@@ -7191,6 +7203,7 @@ final class AccessibilityLegacyPipeline {
         com.subhub.app.appmode.ForegroundAppState.clear();
         accountForegroundUsage(System.currentTimeMillis());
         running = false;
+        screenshotScheduler.stop();
         durationChanged();
         if (scrollLookup != null) scrollLookup.close();
         if (scrollLookupWorker != null) scrollLookupWorker.shutdown();
@@ -7216,15 +7229,9 @@ final class AccessibilityLegacyPipeline {
             }
             return;
         }
-        if (worker != null) {
-            worker.execute(() -> {
-                if (Build.VERSION.SDK_INT >= 29 && gpuBitmapPreparer != null) {
-                    gpuBitmapPreparer.close();
-                    gpuBitmapPreparer = null;
-                }
-            });
-            worker.shutdown();
-        }
+        // Android delivers both terminals on this worker. Its shutdown follows retirement
+        // of accepted SDK callbacks and result buffers, including frames held by QUALITY.
+        nativeScreenshotRequests.seal(this::retireLegacyCaptureWorker);
         discardPendingInference();
         if (inferenceWorker != null) inferenceWorker.shutdownNow();
         qualityBackfillRunner.close();
@@ -7239,10 +7246,6 @@ final class AccessibilityLegacyPipeline {
         if (detector != null) detector.close();
         if (fastDetector != null) fastDetector.close();
         fastDetector = null;
-        if (motionEstimator != null) motionEstimator.close();
-        motionEstimator = null;
-        if (preparedFrameRecorder != null) preparedFrameRecorder.close();
-        if (chromeGeometryProbe != null) chromeGeometryProbe.close();
         if (hardcoreSettingsGuard != null) hardcoreSettingsGuard.clear();
         hardcoreSettingsGuard = null;
         if (subliminalOverlay != null) subliminalOverlay.close();
@@ -7257,5 +7260,25 @@ final class AccessibilityLegacyPipeline {
         tapTracker.clear();
         recognitionActive = false;
         
+    }
+
+    private void retireLegacyCaptureWorker() {
+        ScheduledExecutorService capture = worker;
+        if (capture == null) return;
+        capture.execute(() -> {
+            try {
+                if (Build.VERSION.SDK_INT >= 29 && gpuBitmapPreparer != null) {
+                    gpuBitmapPreparer.close();
+                    gpuBitmapPreparer = null;
+                }
+                if (motionEstimator != null) motionEstimator.close();
+                motionEstimator = null;
+                if (preparedFrameRecorder != null) preparedFrameRecorder.close();
+                if (chromeGeometryProbe != null) chromeGeometryProbe.close();
+            } catch (RuntimeException | Error failure) {
+                DiagnosticsRepository.fail(DIAGNOSTICS_MODE, failure);
+                Log.e(TAG, "Legacy capture worker cleanup was incomplete", failure);
+            } finally { capture.shutdown(); }
+        });
     }
 }

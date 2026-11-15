@@ -118,6 +118,18 @@ class RuntimeCaptureHostInventoryTest(unittest.TestCase):
         self.assertIn('selected.retire()', attach)
         self.assertIn('productQualificationRoute = managedAttachment != null', self.pipeline)
 
+    def test_compatibility_capture_worker_stays_available_for_accepted_callbacks(self):
+        close = body(self.pipeline, 'void destroyLegacy()')
+        self.assertIn('nativeScreenshotRequests.seal(this::retireLegacyCaptureWorker)', close)
+        self.assertNotIn('worker.shutdown()', close)
+        retire = body(self.pipeline, 'private void retireLegacyCaptureWorker()')
+        self.assertIn('capture.execute(', retire)
+        self.assertIn('capture.shutdown()', retire)
+        request = body(self.pipeline, 'private void requestScreenshot()')
+        self.assertLess(request.index('AccessibilityScreenshotLease.begin'), request.index('host.takeScreenshotOfWindow'))
+        self.assertIn('lease.bufferReleased()', request)
+        self.assertIn('lease.callbackReturned()', request)
+
     def test_only_the_temporary_demo_factory_installs_a_gateway(self):
         for path in (ROOT / 'app/src/main/java').rglob('*.java'):
             source = path.read_text(encoding='utf-8')
