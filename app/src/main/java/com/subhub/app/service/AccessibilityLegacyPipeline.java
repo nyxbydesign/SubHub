@@ -115,7 +115,7 @@ final class AccessibilityLegacyPipeline {
     DeviceAccessibilityAttachment managedAttachment;
     private boolean managedModulesOnly;
     private PopupStormManager.ServiceParticipation managedPopups;
-    private final java.util.List<OverlayController> retiredManagedOverlays = new java.util.ArrayList<>();
+    private final java.util.List<OverlayController> retiredOverlays = new java.util.ArrayList<>();
     private final java.util.List<OcrTextSmutDetector> retiredOcr = new java.util.ArrayList<>();
     private final java.util.List<ScheduledExecutorService> ownedManagedWorkers = new java.util.ArrayList<>();
     private volatile boolean managedCloseStarted, managedBackStarted, managedBackReturned;
@@ -740,8 +740,7 @@ final class AccessibilityLegacyPipeline {
         if (managedAttachment != exact) return true;
         if (!managedCloseStarted || pipelineCallbacks.failed() || !visualRetirement.drained()
                 || screenRetirementFailed || !failedVisualModels.isEmpty()) return false;
-        for (OverlayController retired : retiredManagedOverlays)
-            if (!retired.managedResourcesDrained() || !retired.nativeResourcesRetired()) return false;
+        if (!retiredOverlaysDrained()) return false;
         for (OcrTextSmutDetector retired : retiredOcr) if (!retired.managedResourcesDrained()) return false;
         if (!nativeScreenshotRequests.drained() || !screenshotOcrRequests.drained()
                 || pipelineCallbacks.outstanding() != 0) return false;
@@ -6474,6 +6473,7 @@ final class AccessibilityLegacyPipeline {
 
     private void activateRecognition() {
         if (recognitionActive || !running || screenRetirementFailed || worker == null || !censorScreen.eligible()) return;
+        retiredOverlaysDrained(); // Discard only controllers with both real terminal receipts.
         captureEpoch.invalidate();
         activeStartupSession = startupSessionSequence.incrementAndGet();
         Log.i(TAG, "STARTUP session=" + activeStartupSession
@@ -6486,7 +6486,9 @@ final class AccessibilityLegacyPipeline {
             resetScrollCompensation();
             if (managedAttachment == null) {
                 legacyCaptureWindowAttempted = true;
-                overlay = new OverlayController(host, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY);
+                ScheduledExecutorService artwork = newScheduledWorker("SubHub-censor-artwork", Process.THREAD_PRIORITY_BACKGROUND);
+                overlay = OverlayController.accessibility(host, settings,
+                        new com.subhub.app.capture.CustomImageManager(host), tapTracker, artwork);
             } else {
                 DeviceAccessibilityAttachment exact = managedAttachment;
                 ScheduledExecutorService artwork = newScheduledWorker("SubHub-censor-artwork", Process.THREAD_PRIORITY_BACKGROUND);
@@ -6536,9 +6538,19 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void retireOverlay(OverlayController retired) {
-        if (managedAttachment == null) { retired.close(); return; }
-        retiredManagedOverlays.add(retired); // Retain before a native attempt can throw.
-        retired.seal(); retired.closeFromFreshMainQueue();
+        retiredOverlaysDrained();
+        retiredOverlays.add(retired); // Retain before a native attempt can throw.
+        try { retired.closeFromFreshMainQueue(); }
+        catch (RuntimeException | Error failure) {
+            if (managedAttachment != null) throw failure;
+            DiagnosticsRepository.fail(DIAGNOSTICS_MODE, failure);
+            Log.e(TAG, "Could not request Accessibility window retirement", failure);
+        }
+    }
+
+    private boolean retiredOverlaysDrained() {
+        retiredOverlays.removeIf(retired -> retired.nativeResourcesRetired() && retired.managedResourcesDrained());
+        return retiredOverlays.isEmpty();
     }
 
     private void deactivateRecognition() {

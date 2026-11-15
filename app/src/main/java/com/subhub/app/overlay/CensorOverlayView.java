@@ -856,7 +856,10 @@ final class CensorOverlayView extends View {
         super.onDraw(canvas);
         if (!dependencies.tryNormal(() -> {
             customImages.draw(drawing -> {
-                if (canvas.isHardwareAccelerated()) nativeHardwareDrawSeen = true;
+                if (canvas.isHardwareAccelerated() && !nativeHardwareDrawSeen) {
+                    nativeHardwareDrawSeen = true;
+                    if (dependencies.ordinaryAccessibility()) customImages.abandonSubmittedImages();
+                }
                 artworkDraw = drawing;
                 try { drawAdmitted(canvas); }
                 finally { artworkDraw = null; }
@@ -1793,7 +1796,7 @@ final class CensorOverlayView extends View {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             postExpectedPresentationCallback(++frameCallbackGeneration);
         } else {
-            if (!dependencies.managed()) Choreographer.getInstance().postFrameCallback(frameCallback);
+            if (!dependencies.tracksNativeRetirement()) Choreographer.getInstance().postFrameCallback(frameCallback);
             else dependencies.callbacks.<Long>dispatch(frameCallback, value -> deliverFrameCallback(() -> frameCallback.doFrame(value)), callback -> {
                 Choreographer.getInstance().postFrameCallback(callback::accept); return true;
             });
@@ -1810,7 +1813,7 @@ final class CensorOverlayView extends View {
             invalidate();
             scheduleNextFrame(presentationFrameTimeMillis);
         };
-        if (!dependencies.managed()) Choreographer.getInstance().postVsyncCallback(action::accept);
+        if (!dependencies.tracksNativeRetirement()) Choreographer.getInstance().postVsyncCallback(action::accept);
         else dependencies.callbacks.<Choreographer.FrameData>dispatch(frameCallback, value -> deliverFrameCallback(() -> action.accept(value)), callback -> {
             Choreographer.getInstance().postVsyncCallback(callback::accept); return true;
         });
@@ -1868,7 +1871,7 @@ final class CensorOverlayView extends View {
     private void stopFrameCallback() {
         if (!frameCallbackPosted) return;
         frameCallbackGeneration++;
-        if (dependencies.managed()) dependencies.callbacks.cancel(frameCallback);
+        if (dependencies.tracksNativeRetirement()) dependencies.callbacks.cancel(frameCallback);
         else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             Choreographer.getInstance().removeFrameCallback(frameCallback);
         }
@@ -1876,7 +1879,7 @@ final class CensorOverlayView extends View {
     }
 
     private void removeRenderCallback(Runnable action) {
-        if (dependencies.managed()) dependencies.callbacks.cancel(action);
+        if (dependencies.tracksNativeRetirement()) dependencies.callbacks.cancel(action);
         else removeCallbacks(action);
     }
 
@@ -1888,7 +1891,7 @@ final class CensorOverlayView extends View {
     }
 
     private boolean postRenderDelayed(Runnable action, long delay) {
-        if (!dependencies.managed()) return postDelayed(action, delay);
+        if (!dependencies.tracksNativeRetirement()) return postDelayed(action, delay);
         return dependencies.callbacks.dispatch(action, ignored -> {
             if (!dependencies.tryNormal(action)) dependencies.deferRendering();
         }, callback -> renderCallbacks.postDelayed(() -> callback.accept(null), delay));
@@ -1902,16 +1905,16 @@ final class CensorOverlayView extends View {
     }
 
     private void releaseResources(boolean terminal) {
-        if (terminal && dependencies.managed()) dependencies.close();
+        if (terminal && dependencies.tracksNativeRetirement()) dependencies.close();
         tapTracker.clearDisplayed(this);
         removeRenderCallback(refreshDisplayedTapGeometry);
         clearPersonCoverage();
         stopFrameCallback();
         releaseFrame();
-        if (!dependencies.nativeRetiring() && effectScratch != null && !effectScratch.isRecycled()) effectScratch.recycle();
+        if (mayRecycleViewBitmap() && effectScratch != null && !effectScratch.isRecycled()) effectScratch.recycle();
         effectScratch = null;
         effectCanvas = null;
-        if (!dependencies.nativeRetiring() && noiseBitmap != null && !noiseBitmap.isRecycled()) noiseBitmap.recycle();
+        if (mayRecycleViewBitmap() && noiseBitmap != null && !noiseBitmap.isRecycled()) noiseBitmap.recycle();
         noiseBitmap = null;
         noisePixels = null;
         if (terminal) customImages.close();
@@ -1934,7 +1937,11 @@ final class CensorOverlayView extends View {
         frameRelease = null;
         if (owned == null || owned.isRecycled()) return;
         if (release != null) release.run();
-        else if (!dependencies.nativeRetiring()) owned.recycle();
+        else if (mayRecycleViewBitmap()) owned.recycle();
+    }
+
+    private boolean mayRecycleViewBitmap() {
+        return !dependencies.nativeRetiring() && !(dependencies.ordinaryAccessibility() && nativeHardwareDrawSeen);
     }
 
     @Override
@@ -1942,7 +1949,14 @@ final class CensorOverlayView extends View {
         nativeAttachDepth++;
         nativeAttachSequence = Math.addExact(nativeAttachSequence, 1);
         if (dependencies.nativeRetiring()) nativeAttachAfterSeal = true;
-        try { super.onAttachedToWindow(); scheduleNextFrame(SystemClock.uptimeMillis()); }
+        try {
+            super.onAttachedToWindow();
+            if (nativeAttachSequence > 1 && dependencies.ordinaryAccessibility() && dependencies.open()
+                    && appearance.getType() == CensorAppearance.Type.CUSTOM) {
+                dependencies.appearanceChanged(this::postInvalidate);
+            }
+            scheduleNextFrame(SystemClock.uptimeMillis());
+        }
         finally { nativeAttachDepth--; }
     }
 
@@ -1956,7 +1970,7 @@ final class CensorOverlayView extends View {
                 tapTracker.clearDisplayed(this); removeRenderCallback(refreshDisplayedTapGeometry); stopFrameCallback();
             } else {
                 // Existing same-owner transient detach/re-attach semantics remain unchanged.
-                release(!dependencies.managed() || !dependencies.open());
+                release(!dependencies.tracksNativeRetirement() || !dependencies.open());
             }
             super.onDetachedFromWindow(); returned = true;
         } finally {
@@ -1968,6 +1982,7 @@ final class CensorOverlayView extends View {
         return nativeAttachDepth == 0 && nativeDetachDepth == 0 && !nativeAttachAfterSeal
                 && nativeDetachedSequence == nativeAttachSequence;
     }
+    long nativeAttachSequence() { return nativeAttachSequence; }
     boolean neverHadNativeWindowOrDraw() { return nativeAttachSequence == 0 && !nativeHardwareDrawSeen; }
 
     @Override protected void onVisibilityChanged(View changedView, int visibility) {

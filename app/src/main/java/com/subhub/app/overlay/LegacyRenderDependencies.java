@@ -28,6 +28,7 @@ public final class LegacyRenderDependencies implements AutoCloseable {
     final CustomImagePool images;
     final CensorTapTracker taps;
     private final boolean internal, managed;
+    private final AccessibilityArtwork accessibilityArtwork;
     private final java.util.function.BooleanSupplier sourceEligible;
     private volatile DeviceOwned selectedDevice;
     private volatile DeviceArtwork wantedDeviceArtwork, loadedDeviceArtwork;
@@ -62,9 +63,25 @@ public final class LegacyRenderDependencies implements AutoCloseable {
         final DetectionPreset preset;
         DeviceArtwork(DeviceOwned owner, DetectionPreset preset) { this.owner = owner; this.preset = preset; }
     }
+    private static final class AccessibilityArtwork {
+        final Context host;
+        final SettingsRepository settings;
+        final CustomImageManager source;
+
+        AccessibilityArtwork(Context host, SettingsRepository settings, CustomImageManager source) {
+            this.host = Objects.requireNonNull(host);
+            this.settings = Objects.requireNonNull(settings);
+            this.source = Objects.requireNonNull(source);
+        }
+    }
     /** The default DEVICE constructor preserves the old unbound image/settings/shared-tap path. */
     static LegacyRenderDependencies device(Context context) {
         return new LegacyRenderDependencies(new CustomImagePool(context), CensorTapTracker.shared(), null, null);
+    }
+    static LegacyRenderDependencies accessibility(Context host, SettingsRepository settings,
+            CustomImageManager source, CensorTapTracker taps, ExecutorService loader) {
+        return new LegacyRenderDependencies(CustomImagePool.owned(loader), Objects.requireNonNull(taps),
+                null, null, () -> true, new AccessibilityArtwork(host, settings, source));
     }
     /** Caller owns this exclusive executor until managedResourcesDrained; no editor Context. */
     public static LegacyRenderDependencies owned(RuntimeCaptureHost.InternalRequest request, ExecutorService loader) {
@@ -96,18 +113,27 @@ public final class LegacyRenderDependencies implements AutoCloseable {
     }
     private LegacyRenderDependencies(CustomImagePool images, CensorTapTracker taps, Owned owned, DeviceOwned device,
             java.util.function.BooleanSupplier sourceEligible) {
+        this(images, taps, owned, device, sourceEligible, null);
+    }
+    private LegacyRenderDependencies(CustomImagePool images, CensorTapTracker taps, Owned owned, DeviceOwned device,
+            java.util.function.BooleanSupplier sourceEligible, AccessibilityArtwork accessibilityArtwork) {
         this.sourceEligible = Objects.requireNonNull(sourceEligible);
+        this.accessibilityArtwork = accessibilityArtwork;
         this.images = images; this.taps = taps; selected = owned; selectedDevice = device;
         internal = owned != null; managed = internal || device != null;
         acknowledged = owned == null ? null : owned.configuration;
         renderDemand.set(managed);
     }
     void requireMain() {
-        if (managed && android.os.Looper.myLooper() != android.os.Looper.getMainLooper())
+        if (tracksNativeRetirement() && android.os.Looper.myLooper() != android.os.Looper.getMainLooper())
             throw new IllegalStateException("Owned legacy renderer belongs on main");
     }
     void requireHost(Context context) {
         requireMain();
+        if (accessibilityArtwork != null) {
+            if (accessibilityArtwork.host != context) throw new SecurityException("Different Accessibility host");
+            return;
+        }
         RuntimeCaptureHost.Request request = internal ? requireOwned().request : requireDevice().request;
         Context expected = request.connection.kind == RuntimeCaptureHost.Kind.PROJECTION
                 ? request.connection.projection().service() : request.connection.accessibility().service();
@@ -131,6 +157,8 @@ public final class LegacyRenderDependencies implements AutoCloseable {
     }
     boolean internal() { return internal; }
     boolean managed() { return managed; }
+    boolean ordinaryAccessibility() { return accessibilityArtwork != null; }
+    boolean tracksNativeRetirement() { return managed || ordinaryAccessibility(); }
     boolean open() { return callbacks.open(); }
     boolean labActive() { return !internal && CensorLabCensorSession.isActive(); }
     void trace(String tag, String message) { if (!internal) CensorLabLog.i(tag, message); }
@@ -169,6 +197,13 @@ public final class LegacyRenderDependencies implements AutoCloseable {
             // The old displayed set stays available until the next admitted decode is ready.
             images.supersedePending();
             wantedDeviceArtwork = next;
+        } else if (accessibilityArtwork != null) {
+            DetectionPreset preset = accessibilityArtwork.settings.loadDetectionPreset();
+            images.loadOwnedAsync(obsolete -> obsolete.getAsBoolean() ? Collections.emptyList()
+                    : accessibilityArtwork.source.loadEnabledBitmaps(
+                            preset.getCustomImageDimension(), preset.getCustomImageCount()), () -> {
+                if (callbacks.open() && ready != null) ready.run();
+            });
         } else images.reloadAsync(ready);
     }
     /**
@@ -291,7 +326,7 @@ public final class LegacyRenderDependencies implements AutoCloseable {
                 });
             }
         }); } catch (RuntimeException | Error uncertain) {
-            if (managed) cleanupUncertain();
+            if (tracksNativeRetirement()) cleanupUncertain();
             throw uncertain;
         }
         return ran.get();
@@ -314,7 +349,7 @@ public final class LegacyRenderDependencies implements AutoCloseable {
     boolean needsRenderReconciliation() { return renderDemand.get(); }
     /** Immediate fence only; already admitted draw/load/callback work stays counted. */
     public void seal() {
-        if (managed) { nativeRetiring = true; images.abandonSubmittedImages(); }
+        if (tracksNativeRetirement()) { nativeRetiring = true; images.abandonSubmittedImages(); }
         callbacks.seal(); selected = null; selectedDevice = null;
         acknowledged = null; loaded = null; wantedDeviceArtwork = null; loadedDeviceArtwork = null; renderDemand.set(false);
     }
@@ -325,7 +360,12 @@ public final class LegacyRenderDependencies implements AutoCloseable {
         loaded = null; loadedDeviceArtwork = null;
         images.invalidate();
     }
-    void cleanupUncertain() { if (managed) { resourceFailure.set(true); fail(); } }
+    void cleanupUncertain() {
+        if (!tracksNativeRetirement()) return;
+        resourceFailure.set(true);
+        if (managed) fail();
+        else seal();
+    }
     public boolean cleanupFailed() { return resourceFailure.get() || images.cleanupFailed(); }
     public boolean managedResourcesDrained() {
         return !resourceFailure.get() && callbacks.drained() && images.managedResourcesDrained();

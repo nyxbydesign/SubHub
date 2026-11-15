@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.PixelFormat;
 import android.os.Build;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.WindowManager;
 
@@ -20,6 +21,7 @@ public final class OverlayController implements AutoCloseable {
     private final CensorOverlayView view;
     private final int windowType;
     private boolean attached, windowAttempted;
+    private long attachSequenceBeforeAdd;
     private volatile boolean closureStarted, closureFailed, windowClosed;
     private final android.os.Handler nativeCloseHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private NativeRemoval nativeRemoval;
@@ -31,18 +33,19 @@ public final class OverlayController implements AutoCloseable {
     }
 
     public OverlayController(Context context, int windowType) {
+        this(context, windowType, LegacyRenderDependencies.device(context));
+    }
+
+    private OverlayController(Context context, int windowType, LegacyRenderDependencies dependencies) {
+        if (dependencies.tracksNativeRetirement()) dependencies.requireHost(context);
         windowManager = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
-        dependencies = LegacyRenderDependencies.device(context);
+        this.dependencies = dependencies;
         view = new CensorOverlayView(context, dependencies);
         this.windowType = windowType;
     }
 
     private OverlayController(Context context, int windowType, LegacyRenderDependencies dependencies, boolean device) {
-        dependencies.requireHost(context);
-        this.dependencies = dependencies;
-        windowManager = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
-        view = new CensorOverlayView(context, dependencies);
-        this.windowType = windowType;
+        this(context, windowType, dependencies);
         // STARTUP construction, not a NORMAL command or a new adoption/ACK transaction.
         // Install before this controller can escape. CUSTOM only records artwork demand here.
         try {
@@ -69,6 +72,15 @@ public final class OverlayController implements AutoCloseable {
     /** Explicit DEVICE attachment renderer; its inputs already belong to the selected DEVICE. */
     public static OverlayController managedDevice(Context physicalHost, int windowType, LegacyRenderDependencies dependencies) {
         return new OverlayController(physicalHost, windowType, dependencies, true);
+    }
+
+    /** Ordinary Accessibility settings and artwork, with an exact client-window lifetime. */
+    public static OverlayController accessibility(Context host,
+            com.subhub.app.settings.SettingsRepository settings,
+            com.subhub.app.capture.CustomImageManager source, com.subhub.app.penance.CensorTapTracker taps,
+            java.util.concurrent.ExecutorService loader) {
+        return new OverlayController(host, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                LegacyRenderDependencies.accessibility(host, settings, source, taps, loader));
     }
 
     public void show() {
@@ -135,9 +147,13 @@ public final class OverlayController implements AutoCloseable {
             }
             WindowManager.LayoutParams params = createLayoutParams(windowType);
             windowAttempted = true;
+            attachSequenceBeforeAdd = view.nativeAttachSequence();
             try { windowManager.addView(view, params); }
             catch (RuntimeException | Error uncertain) {
-                if (dependencies.managed()) { closureFailed = true; dependencies.fail(); }
+                if (dependencies.tracksNativeRetirement()) {
+                    closureFailed = true;
+                    dependencies.cleanupUncertain();
+                }
                 throw uncertain;
             }
             attached = true;
@@ -518,7 +534,7 @@ public final class OverlayController implements AutoCloseable {
      */
     public void closeFromFreshMainQueue() {
         dependencies.requireMain();
-        if (!dependencies.managed()) throw new IllegalStateException("Unbound renderer has no native owner receipt");
+        if (!dependencies.tracksNativeRetirement()) throw new IllegalStateException("Unbound renderer has no native owner receipt");
         if (nativeCloseRequested) return;
         if (closureStarted) throw new IllegalStateException("CPU-only closure cannot be upgraded into native proof");
         nativeCloseRequested = true; dependencies.seal();
@@ -531,7 +547,11 @@ public final class OverlayController implements AutoCloseable {
                         && (windowAttempted || view.neverHadNativeWindowOrDraw());
                 if (!lifecycle || closureFailed) throw new IllegalStateException("Native window retirement witnesses incomplete");
                 nativeWindowRetired = true;
-            } catch (RuntimeException | Error uncertain) { closureFailed = true; throw uncertain; }
+            } catch (RuntimeException | Error uncertain) {
+                closureFailed = true;
+                if (dependencies.managed()) throw uncertain;
+                Log.e("OverlayController", "Accessibility window retirement was incomplete", uncertain);
+            }
             finally { nativeRemoving = false; }
         });
         try { nativeRemoval.post(nativeCloseHandler::post); }
@@ -587,13 +607,17 @@ public final class OverlayController implements AutoCloseable {
         closureStarted = true;
         dependencies.seal();
         try {
-            if (attached || dependencies.managed() && windowAttempted) {
+            if (attached || dependencies.tracksNativeRetirement() && windowAttempted) {
                 try {
                     windowManager.removeViewImmediate(view);
                     attached = false;
                 } catch (IllegalArgumentException missing) {
-                    if (dependencies.managed()) closureFailed = true;
-                    else attached = false; // Existing DEVICE missing-window behavior.
+                    if (dependencies.ordinaryAccessibility() && view.nativeAttachSequence() > attachSequenceBeforeAdd
+                            && !view.isAttachedToWindow() && view.getWindowToken() == null
+                            && view.nativeWindowCallbacksRetired()) {
+                        attached = false; // Android already removed this exact attempted window.
+                    } else if (dependencies.tracksNativeRetirement()) closureFailed = true;
+                    else attached = false;
                 } catch (RuntimeException | Error uncertain) {
                     closureFailed = true;
                 }

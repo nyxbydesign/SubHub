@@ -2042,6 +2042,88 @@ public final class ProductCensorSessionAndroidTest {
         assertEquals(0, models.get()); assertFalse(ProductCensorQualification.enabled(context));
     }
 
+    @Test public void ordinaryAccessibilityWindowRetiresBeforeItsHeldArtwork() throws Exception {
+        int marker = Color.rgb(207, 34, 169);
+        java.nio.file.Path pack = java.nio.file.Files.createTempDirectory(
+                context.getCacheDir().toPath(), "ordinary-overlay-artwork-");
+        java.nio.file.Path image = pack.resolve("marker.png");
+        Bitmap pixels = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888);
+        try (java.io.OutputStream output = java.nio.file.Files.newOutputStream(image)) {
+            pixels.eraseColor(marker);
+            assertTrue(pixels.compress(Bitmap.CompressFormat.PNG, 100, output));
+        } finally { pixels.recycle(); }
+        assertTrue(qualification.edit().putBoolean("enabled", false)
+                .putBoolean(ProductCensorQualification.CANDIDATE_SELECTION, false).commit());
+        assertTrue(preferences.edit().putString(SettingsRepository.KEY_CENSOR_TYPE, "custom")
+                .putString(com.subhub.app.capture.CustomImageManager.PACK_DIR_KEY, pack.toString()).commit());
+        String component = new ComponentName(context, ScreenshotAccessibilityService.class).flattenToString();
+        secure(previousServices == null || previousServices.isEmpty() ? component : previousServices + ":" + component, 1);
+        await("Ordinary Accessibility recognition activates in the fixture", ScreenshotAccessibilityService::isRecognitionActive);
+        Object pipeline = boundCensorService();
+        var overlay = (com.subhub.app.overlay.OverlayController) censorField(pipeline, "overlay");
+        assertNotNull(overlay);
+        var view = (android.view.View) censorField(overlay, "view");
+        var pool = (com.subhub.app.capture.CustomImagePool) censorField(view, "customImages");
+        var loader = (java.util.concurrent.ExecutorService) censorField(censorField(pool, "state"), "loader");
+        var inference = (java.util.concurrent.ExecutorService) censorField(pipeline, "inferenceWorker");
+        await("Actually attached Accessibility overlay with decoded fixture artwork", () -> {
+            AtomicBoolean attached = new AtomicBoolean();
+            main(() -> attached.set(view.isAttachedToWindow() && view.getWindowToken() != null));
+            return attached.get() && legacyHasCapture(pipeline) && !pool.isEmpty() && !pool.pending();
+        });
+
+        Hold fast = hold(), artwork = hold();
+        inference.execute(fast::run);
+        try {
+            assertTrue(fast.entered.await(8, TimeUnit.SECONDS));
+            AtomicReference<Bitmap> submitted = new AtomicReference<>();
+            CountDownLatch frameCommit = new CountDownLatch(1);
+            AtomicBoolean hardware = new AtomicBoolean();
+            main(() -> {
+                int width = view.getWidth(), height = view.getHeight();
+                assertTrue(width > 0 && height > 0);
+                var tracker = new com.subhub.app.detection.ObjectTracker(new SettingsRepository(context).loadDetectorConfig());
+                var tracks = tracker.update(Collections.singletonList(new Detection("FACE_FEMALE", "face", .99f,
+                        new BBox(width / 4, height / 4, width / 2, height / 2), false, true)));
+                assertFalse(tracks.isEmpty());
+                pool.draw(drawing -> submitted.set(drawing.imageFor(tracks.get(0).getId()).bitmap()));
+                overlay.update(tracks, width, height, null);
+                hardware.set(view.isHardwareAccelerated());
+                if (hardware.get()) view.getViewTreeObserver().registerFrameCommitCallback(frameCommit::countDown);
+                view.invalidate();
+            });
+            if (hardware.get()) assertTrue("Fresh hardware frame submitted", frameCommit.await(3, TimeUnit.SECONDS));
+            composed("ordinary-custom-before-retirement", marker);
+
+            loader.execute(artwork::run);
+            assertTrue(artwork.entered.await(8, TimeUnit.SECONDS));
+            main(() -> {
+                overlay.setAppearance(new SettingsRepository(context).loadAppearance());
+                assertTrue("An exact second artwork operation is queued", pool.pending());
+            });
+            ui = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_USE_ACCESSIBILITY);
+            secure(previousServices, previousEnabled);
+            await("The real old window returns from removal", overlay::nativeResourcesRetired);
+            main(() -> {
+                assertFalse(view.isAttachedToWindow());
+                assertNull(view.getWindowToken());
+            });
+            assertFalse("The window cannot acknowledge the old loader", overlay.managedResourcesDrained());
+            assertFalse("The old inference lane still owns its entered work", inference.isTerminated());
+            assertFalse("Submitted artwork is abandoned without recycling", submitted.get().isRecycled());
+            artwork.release.countDown();
+            await("Old renderer owns no entered callbacks or artwork", overlay::managedResourcesDrained);
+            assertFalse(submitted.get().isRecycled());
+            assertTrue(loader.isTerminated());
+            java.nio.file.Files.delete(image);
+            java.nio.file.Files.delete(pack);
+        } finally {
+            fast.release.countDown();
+            artwork.release.countDown();
+        }
+        assertTrue("Old visual lane eventually closes", inference.awaitTermination(8, TimeUnit.SECONDS));
+    }
+
     @Test public void directReplacementRebindWaitsForTheHeldLookupToDrain() throws Exception {
         connect(); awaitPaint();
         CensorProductSession old = session;
