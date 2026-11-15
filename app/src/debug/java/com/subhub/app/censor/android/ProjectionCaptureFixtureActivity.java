@@ -8,29 +8,39 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.view.WindowManager;
 
-/** Explicit, fresh system consent for the debug source fixture, never product capture settings. */
+import com.subhub.app.capture.MediaProjectionLeaseRegistry;
+import com.subhub.app.service.ScreenCaptureService;
+
+/** Explicit, fresh system consent for debug capture fixtures. */
 public final class ProjectionCaptureFixtureActivity extends Activity {
     private static final int CONSENT = 1;
+    static final String PRODUCT_POPUP_HANDOFF = "productPopupHandoff";
     static volatile ProjectionCaptureFixtureActivity current;
     String runId;
     volatile boolean denied;
     private boolean requested;
+    private boolean productPopupHandoff;
 
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         runId = getIntent().getStringExtra("runId");
-        if (android.os.Build.VERSION.SDK_INT < 34 || runId == null || saved != null) {
+        productPopupHandoff = getIntent().getBooleanExtra(PRODUCT_POPUP_HANDOFF, false);
+        if (Build.VERSION.SDK_INT < 34 || runId == null || saved != null
+                || (productPopupHandoff && (!(Build.FINGERPRINT.contains("generic")
+                        || Build.MODEL.contains("sdk_gphone")) || ScreenCaptureService.isRunning()
+                        || MediaProjectionLeaseRegistry.owner() != null))) {
             denied = true;
             finish();
             return;
         }
         showMarkers(this, false);
         current = this;
-        // The grant belongs only to the service below; never pass the recorder's consumed grant.
+        // The recipient receives its own fresh grant exactly once.
         requested = true;
         startActivityForResult(getSystemService(MediaProjectionManager.class).createScreenCaptureIntent(
                 MediaProjectionConfig.createConfigForDefaultDisplay()), CONSENT);
@@ -41,6 +51,14 @@ public final class ProjectionCaptureFixtureActivity extends Activity {
         if (request != CONSENT || !requested) return;
         requested = false;
         if (result != RESULT_OK || data == null) { denied = true; return; }
+        if (productPopupHandoff) {
+            if (ScreenCaptureService.isRunning() || MediaProjectionLeaseRegistry.owner() != null) {
+                denied = true;
+                return;
+            }
+            startForegroundService(ScreenCaptureService.startIntent(this, result, data));
+            return;
+        }
         startForegroundService(new Intent(this, ProjectionCaptureFixtureService.class)
                 .putExtra("runId", runId).putExtra("resultCode", result).putExtra("grant", data));
     }

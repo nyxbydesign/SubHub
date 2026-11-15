@@ -17,12 +17,15 @@ import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.view.View;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SdkSuppress;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.appmode.AppTimerManager;
+import com.subhub.app.appmode.ForegroundAppState;
+import com.subhub.app.capture.MediaProjectionLeaseRegistry;
 import com.subhub.app.censor.engine.CensorEngine;
 import com.subhub.app.censor.engine.NativeTextFrame;
 import com.subhub.app.censor.engine.NativeTextResult;
@@ -44,9 +47,11 @@ import com.subhub.app.penance.PayPalCredentialStore;
 import com.subhub.app.popup.PopupStormManager;
 import com.subhub.app.popup.PopupStormSettings;
 import com.subhub.app.popup.ScopedDetectionHints;
+import com.subhub.app.runtime.AppRuntimeGateway;
 import com.subhub.app.stats.StatsRepository;
 import com.subhub.app.stats.AchievementManager;
 import com.subhub.app.security.HardcoreModeManager;
+import com.subhub.app.service.ScreenCaptureService;
 import com.subhub.app.service.ScreenshotAccessibilityService;
 import com.subhub.app.settings.*;
 import org.json.JSONArray;
@@ -1825,6 +1830,175 @@ public final class ProductCensorSessionAndroidTest {
         assertEquals(1, writes.get()); assertEquals(0, committedDwell()); assertOnlyDwell(1);
         assertEquals(0, new StatsRepository(context).load().getTributeEvents());
         assertFalse(actualPopupHints().isEmpty()); assertTrue(session.isActive()); assertBinding();
+    }
+
+    @Test public void consentedWholeScreenPopupTransfersBothWaysOnTheSameGrant() throws Exception {
+        assertNull(AppRuntimeGateway.current(context));
+        assertNull(MediaProjectionLeaseRegistry.owner());
+        assertFalse(ScreenCaptureService.isRunning());
+        assertNull(observeMain(ProductCensorSessionAndroidTest::liveProjection));
+        assertFalse(ScreenCaptureService.legacyProjectionNeedsHandoff());
+        assertFalse(PopupStormManager.physicalResourcesOccupied());
+        assertFalse(CensorLabCensorSession.isActive());
+        assertTrue(CensorScreenState.interactiveUnlocked(context));
+        assertEquals(CaptureMethod.APP_MODE, new SettingsRepository(context).loadCaptureMethod());
+        String overlayOp = context.getPackageName() + " SYSTEM_ALERT_WINDOW";
+        String oldOverlay = popupOverlayMode(overlayOp);
+        boolean grantOverlay = !Settings.canDrawOverlays(context);
+        String runId = UUID.randomUUID().toString();
+
+        try {
+            if (grantOverlay) screenShell("cmd appops set " + overlayOp + " allow");
+            assertTrue("The owned guest can attach native Popup windows", Settings.canDrawOverlays(context));
+            assertTrue(preferences.edit().putBoolean(PopupStormSettings.K_ENABLED, true)
+                    .putBoolean(PopupStormSettings.K_ACK, true).commit());
+            connect();
+
+            context.startActivity(new Intent(context, ProjectionCaptureFixtureActivity.class)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                    .putExtra("runId", runId)
+                    .putExtra(ProjectionCaptureFixtureActivity.PRODUCT_POPUP_HANDOFF, true));
+            await("Exact debug consent activity", () -> ProjectionCaptureFixtureActivity.current != null
+                    && runId.equals(ProjectionCaptureFixtureActivity.current.runId));
+            ProjectionCaptureSourceAndroidTest.consent(ui, true);
+            await("Production Protection lease after system consent", () -> ScreenCaptureService.isRunning()
+                    && MediaProjectionLeaseRegistry.owner() == MediaProjectionLeaseRegistry.Owner.PROTECTION);
+            ScreenCaptureService projection = observeMain(ProductCensorSessionAndroidTest::liveProjection);
+            ScreenCaptureService.StopTarget activation = ScreenCaptureService.observedStopTarget(context);
+            assertNotNull(activation);
+            Object grant = observeMain(() -> censorField(projection, "projection"));
+            assertNotNull(grant);
+            target(false);
+            await("The included synthetic app is foreground with active Projection capture", () ->
+                    TARGET.equals(ForegroundAppState.snapshot().packageName) && ScreenCaptureService.isCensorRuntimeActive());
+
+            // Establish the predecessor after consent and the Protection statistics identity settle.
+            Object accessibility = serviceStaticField("replacementOwner");
+            assertNotNull(accessibility);
+            PopupStormManager.ServiceParticipation original = awaitAttachedPopup(accessibility);
+            View originalStop = observeMain(() -> popupStop(original));
+            assertNull(observeMain(() -> popupParticipation(projection)));
+            try (AutoCloseable held = observeMain(() -> holdPopupWork(original))) {
+                setPopupCaptureMethod(CaptureMethod.SCREEN_RECORDING);
+                await("Old Accessibility Stop view detaches under held Popup work", () -> popupDetached(originalStop));
+                assertFalse(original.independentResourcesDrained());
+                assertNull("Projection cannot acquire the held physical slot", observeMain(() -> popupParticipation(projection)));
+            }
+
+            await("Old Accessibility owner actually drains", original::independentResourcesDrained);
+            PopupStormManager.ServiceParticipation wholeScreen = awaitAttachedPopup(projection);
+            assertSame(PopupStormManager.get(), wholeScreen.manager());
+            View projectionStop = observeMain(() -> popupStop(wholeScreen));
+            assertNotSame(originalStop, projectionStop);
+            assertLivePopupGrant(projection, activation, grant);
+
+            setPopupCaptureMethod(CaptureMethod.APP_MODE);
+            await("Projection Stop view detaches while its capture grant stays live", () -> popupDetached(projectionStop));
+            PopupStormManager.ServiceParticipation resumed = awaitAttachedPopup(accessibility);
+            assertNotSame(original, resumed);
+            assertNotSame(projectionStop, observeMain(() -> popupStop(resumed)));
+            assertNull(observeMain(() -> popupParticipation(projection)));
+            assertLivePopupGrant(projection, activation, grant);
+            assertBinding();
+        } finally {
+            try {
+                stopOwnedPopupProjection(runId);
+            } finally {
+                try {
+                    CensorProductSession connected = session == null ? ProductCensorQualification.current() : session;
+                    if (connected != null) disconnectCandidate(connected);
+                } finally {
+                    if (grantOverlay) screenShell("cmd appops set " + overlayOp + " " + oldOverlay);
+                    assertEquals(oldOverlay, popupOverlayMode(overlayOp));
+                }
+            }
+        }
+    }
+
+    private void setPopupCaptureMethod(CaptureMethod method) {
+        assertTrue(preferences.edit().putString(SettingsRepository.KEY_CAPTURE_METHOD, method.preferenceValue()).commit());
+    }
+
+    private String popupOverlayMode(String operation) throws Exception {
+        String observed = screenShell("cmd appops get " + operation);
+        var mode = java.util.regex.Pattern.compile("SYSTEM_ALERT_WINDOW: (allow|deny|ignore|default|foreground)").matcher(observed);
+        if (mode.find()) return mode.group(1);
+        assertTrue("Unknown overlay AppOp mode", observed.contains("No operations"));
+        return "default";
+    }
+
+    private void assertLivePopupGrant(ScreenCaptureService projection, ScreenCaptureService.StopTarget activation,
+            Object grant) {
+        assertEquals(MediaProjectionLeaseRegistry.Owner.PROTECTION, MediaProjectionLeaseRegistry.owner());
+        assertSame(projection, observeMain(ProductCensorSessionAndroidTest::liveProjection));
+        assertSame(grant, observeMain(() -> censorField(projection, "projection")));
+        assertEquals(Boolean.FALSE, observeMain(() -> censorField(projection, "projectionRevoked")));
+        ScreenCaptureService.StopTarget current = ScreenCaptureService.observedStopTarget(context);
+        assertNotNull(current);
+        assertEquals(activation.identity(), current.identity());
+        assertEquals(TARGET, ForegroundAppState.snapshot().packageName);
+    }
+
+    private void stopOwnedPopupProjection(String runId) throws Exception {
+        main(() -> {
+            ProjectionCaptureFixtureActivity fixture = ProjectionCaptureFixtureActivity.current;
+            if (fixture != null && runId.equals(fixture.runId)) fixture.finish();
+        });
+        ScreenCaptureService started = observeMain(ProductCensorSessionAndroidTest::liveProjection);
+        ScreenCaptureService.StopTarget owned = ScreenCaptureService.observedStopTarget(context);
+        if (owned != null) assertTrue(ScreenCaptureService.requestStop(owned));
+        else if (started != null) context.stopService(new Intent(context, ScreenCaptureService.class));
+        await("Owned product Projection has actually retired", () -> !ScreenCaptureService.isRunning()
+                && MediaProjectionLeaseRegistry.owner() == null
+                && (started == null || Boolean.TRUE.equals(observeMain(() -> censorField(started, "destructionComplete")))));
+        if (owned != null) assertTrue("Owned native shutdown acknowledged", owned.isClosed());
+    }
+
+    private static ScreenCaptureService liveProjection() throws Exception {
+        var field = ScreenCaptureService.class.getDeclaredField("liveInstance");
+        field.setAccessible(true);
+        return (ScreenCaptureService) field.get(null);
+    }
+
+    private static PopupStormManager.ServiceParticipation popupParticipation(Object captureOwner) throws Exception {
+        return (PopupStormManager.ServiceParticipation) censorField(captureOwner, "popupParticipation");
+    }
+
+    private static View popupStop(PopupStormManager.ServiceParticipation participation) throws Exception {
+        return (View) censorField(participation.manager(), "stopControl");
+    }
+
+    private static PopupStormManager.ServiceParticipation awaitAttachedPopup(Object owner) throws Exception {
+        AtomicReference<PopupStormManager.ServiceParticipation> attached = new AtomicReference<>();
+        await("Exact service owns an attached Popup Stop window", () -> observeMain(() -> {
+            PopupStormManager.ServiceParticipation participation = popupParticipation(owner);
+            View stop = participation == null ? null : popupStop(participation);
+            if (stop == null || !stop.isAttachedToWindow() || stop.getWindowToken() == null) return false;
+            attached.set(participation);
+            return true;
+        }));
+        return attached.get();
+    }
+
+    private static boolean popupDetached(View stop) {
+        return observeMain(() -> !stop.isAttachedToWindow() && stop.getWindowToken() == null);
+    }
+
+    private static AutoCloseable holdPopupWork(PopupStormManager.ServiceParticipation participation) throws Exception {
+        Object work = censorField(participation.manager(), "deviceWork");
+        var begin = work.getClass().getDeclaredMethod("begin");
+        begin.setAccessible(true);
+        AutoCloseable held = (AutoCloseable) begin.invoke(work);
+        assertNotNull("Hold one exact Accessibility Popup work ticket", held);
+        return held;
+    }
+
+    private static <T> T observeMain(Callable<T> reader) {
+        FutureTask<T> observed = new FutureTask<>(reader);
+        main(observed);
+        try { return observed.get(); }
+        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new AssertionError(interrupted); }
+        catch (ExecutionException failure) { throw new AssertionError(failure.getCause()); }
     }
 
     @Test public void actualPopupCoverAndAvoidUseCurrentWindowHintsWithoutStatisticsOrParticipationMutation() throws Exception {

@@ -519,7 +519,7 @@ public final class ProjectionCaptureSourceAndroidTest {
     }
 
     @Test public void declinedSystemConsentStartsNoSourceOrProjectionOwner() throws Exception {
-        launch(); consent(false);
+        launch(); consent(automation, false);
         await("declined consent result", () -> activity.denied, 2_000);
         ProjectionCaptureFixtureService.Session latest = ProjectionCaptureFixtureService.latest;
         assertTrue(latest == null || !latest.runId.equals(runId));
@@ -537,7 +537,7 @@ public final class ProjectionCaptureSourceAndroidTest {
     }
 
     private void startGranted() throws Exception {
-        launch(); consent(true);
+        launch(); consent(automation, true);
         await("foreground source host", () -> {
             ProjectionCaptureFixtureService.Session selected = ProjectionCaptureFixtureService.latest;
             return selected != null && selected.runId.equals(runId);
@@ -690,7 +690,7 @@ public final class ProjectionCaptureSourceAndroidTest {
         target.startActivity(intent, ActivityOptions.makeCustomAnimation(target, 0, 0).toBundle());
     }
 
-    private void consent(boolean allow) {
+    static void consent(UiAutomation automation, boolean allow) {
         long deadline = SystemClock.uptimeMillis() + 4_000;
         List<String> observed = new ArrayList<>();
         while (SystemClock.uptimeMillis() < deadline) {
@@ -716,7 +716,7 @@ public final class ProjectionCaptureSourceAndroidTest {
         fail("System consent control unavailable; no permission bypass: " + observed);
     }
 
-    private AccessibilityNodeInfo findConsent(AccessibilityNodeInfo node, boolean allow, List<String> observed) {
+    private static AccessibilityNodeInfo findConsent(AccessibilityNodeInfo node, boolean allow, List<String> observed) {
         CharSequence label = node.getText();
         String text = label == null ? "" : label.toString();
         if (observed.size() < 64 && !text.isEmpty() && !observed.contains(text)) observed.add(text);
