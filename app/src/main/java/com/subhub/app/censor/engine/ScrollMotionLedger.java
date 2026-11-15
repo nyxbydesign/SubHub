@@ -231,10 +231,31 @@ public final class ScrollMotionLedger implements AutoCloseable {
         }
     }
 
+    /** A single credit for a companion callback that cannot itself report an owner. */
+    private static final class CompanionCredit {
+        final Sample absolute;
+        final long dx, dy;
+
+        CompanionCredit(Sample absolute, long dx, long dy) {
+            this.absolute = absolute; this.dx = dx; this.dy = dy;
+        }
+
+        boolean matches(Sample sample) {
+            return sample.owner == 0 && sample.producer > 0 && sample.producer != absolute.producer
+                    && sample.reportedViewport == null
+                    && sample.x.valid && !sample.x.absoluteKnown && sample.x.deltaKnown && sample.x.delta == dx
+                    && sample.y.valid && !sample.y.absoluteKnown && sample.y.deltaKnown && sample.y.delta == dy
+                    && ScrollCompanionTiming.timely(sample.sourceAtMillis, sample.receivedAtMillis)
+                    && ScrollCompanionTiming.follows(absolute.sourceAtMillis, absolute.receivedAtMillis,
+                            sample.sourceAtMillis, sample.receivedAtMillis);
+        }
+    }
+
     private final int maximumSources, maximumProducers, maximumIntervals;
     private final Map<Long, Producer> producers = new LinkedHashMap<>();
     private final Map<Long, Origin> origins = new LinkedHashMap<>();
     private Scope scope;
+    private CompanionCredit companionCredit;
     private long generation, lastDeliveryIdentity, lastSourceSequence, lastSourceAdmission;
     private boolean closed;
 
@@ -247,6 +268,7 @@ public final class ScrollMotionLedger implements AutoCloseable {
     public synchronized void reset(Scope next) {
         if (closed) throw new IllegalStateException("closed scroll ledger");
         scope = Objects.requireNonNull(next); advanceGeneration(); producers.clear(); origins.clear();
+        companionCredit = null;
         lastDeliveryIdentity = 0; lastSourceSequence = 0; lastSourceAdmission = 0;
     }
 
@@ -276,6 +298,13 @@ public final class ScrollMotionLedger implements AutoCloseable {
             return receipt(sample, Admission.STALE, Refusal.SCOPE, admittedAtMillis);
         if (sample.deliveryIdentity <= 0) return failed(sample, Refusal.ORDER, admittedAtMillis);
         if (!sample.clocksValid(admittedAtMillis)) return failed(sample, Refusal.CLOCK, admittedAtMillis);
+        CompanionCredit credit = companionCredit;
+        companionCredit = null; // Only the next observation can consume this credit.
+        if (credit != null && sample.deliveryIdentity > lastDeliveryIdentity && credit.matches(sample)
+                && producers.values().stream().allMatch(producer -> producer.owner == credit.absolute.owner)) {
+            lastDeliveryIdentity = sample.deliveryIdentity;
+            return receipt(sample, Admission.DUPLICATE, Refusal.NONE, admittedAtMillis);
+        }
         if (sample.owner <= 0 || sample.producer <= 0) return failed(sample, Refusal.OWNER, admittedAtMillis);
         if (!sample.x.valid || !sample.y.valid) return failed(sample, Refusal.INVALID_COORDINATE, admittedAtMillis);
         Producer previous = producers.get(sample.producer);
@@ -299,17 +328,28 @@ public final class ScrollMotionLedger implements AutoCloseable {
         catch (CoordinateConflict failure) { return failed(sample, Refusal.CONFLICT, admittedAtMillis); }
         catch (InvalidPosition failure) { return failed(sample, Refusal.INVALID_COORDINATE, admittedAtMillis); }
         catch (ArithmeticException failure) { return failed(sample, Refusal.OVERFLOW, admittedAtMillis); }
-        previous.intervals.addLast(new Interval(previous.latest.sourceAtMillis, sample.sourceAtMillis, dx, dy));
+        Sample prior = previous.latest;
+        previous.intervals.addLast(new Interval(prior.sourceAtMillis, sample.sourceAtMillis, dx, dy));
         previous.latest = sample;
         lastDeliveryIdentity = sample.deliveryIdentity;
         while (previous.intervals.size() > maximumIntervals) previous.evictedThrough = previous.intervals.removeFirst().end;
+        // The old renderer could keep tracking through a paired low-confidence callback. Issue
+        // a credit only from a directly resolved owner with complete absolute movement evidence.
+        // A matched companion contributes no motion and never becomes a producer or owner.
+        if (sample.owner == sample.producer && dx != null && dy != null && (dx != 0 || dy != 0)
+                && (dx == 0 || prior.x.absoluteKnown && sample.x.absoluteKnown)
+                && (dy == 0 || prior.y.absoluteKnown && sample.y.absoluteKnown)
+                && sample.reportedViewport != null && Sample.sameViewport(prior.reportedViewport, sample.reportedViewport)
+                && ScrollCompanionTiming.timely(sample.sourceAtMillis, sample.receivedAtMillis)) {
+            companionCredit = new CompanionCredit(sample, dx, dy);
+        }
         return receipt(sample, dx == null || dy == null ? Admission.UNKNOWN : Admission.RECORDED,
                 dx == null || dy == null ? Refusal.UNKNOWN_AXIS : Refusal.NONE, admittedAtMillis);
     }
 
     /** Missing observations invalidate earlier origins; resumed samples do not bridge that gap. */
     public synchronized void gap() {
-        if (!closed) { advanceGeneration(); producers.clear(); }
+        if (!closed) { advanceGeneration(); producers.clear(); companionCredit = null; }
     }
 
     /** A missing/failed lookup preserves unknown read clocks rather than fabricating a read. */
@@ -359,7 +399,9 @@ public final class ScrollMotionLedger implements AutoCloseable {
     public synchronized int intervalCount() {
         int count = 0; for (Producer producer : producers.values()) count += producer.intervals.size(); return count;
     }
-    @Override public synchronized void close() { closed = true; scope = null; producers.clear(); origins.clear(); }
+    @Override public synchronized void close() {
+        closed = true; scope = null; companionCredit = null; producers.clear(); origins.clear();
+    }
 
     private Receipt failed(Sample sample, Refusal refusal, long admittedAt) {
         lastDeliveryIdentity = Math.max(lastDeliveryIdentity, sample.deliveryIdentity);

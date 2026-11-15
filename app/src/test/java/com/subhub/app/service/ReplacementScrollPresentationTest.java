@@ -132,6 +132,62 @@ public final class ReplacementScrollPresentationTest {
         assertEquals(500, top(1, 2000), .001);
         position(300, 200); assertEquals(400, top(1, 2000), .001);
     }
+    @Test public void unresolvedBrowserCompanionKeepsEachSourceAlignedThroughReversals() {
+        presentation.configureNativeContext("org.chromium.chrome.stable", 1, .015f);
+        captured(1, 50); ownerPosition(100, 0);
+        long previous = 0;
+        for (int step = 1; step <= 24; step++) {
+            long now = 100L + step * 350L;
+            long next = step % 2 == 1 ? 500 : 0;
+            ScrollMotionLedger.Receipt absolute = ownerPosition(now, next);
+            long revision = presentation.revision();
+            ScrollMotionLedger.Receipt companion = unresolvedCompanion(11, now + 8, next - previous);
+            assertEquals(ScrollMotionLedger.Admission.DUPLICATE, companion.admission);
+            assertEquals(absolute.generation, companion.generation);
+            assertEquals(absolute.intervalCount, companion.intervalCount);
+            assertEquals(absolute.producerCount, companion.producerCount);
+            assertEquals(revision, presentation.revision());
+            previous = next;
+        }
+        assertEquals(600, top(1, 12_000), .001);
+        ownerPosition(9_000, 225);
+        assertEquals(375, top(1, 12_000), .001);
+    }
+    @Test public void unresolvedCompanionConsumesOnlyOneCredit() {
+        ownerPosition(100, 0); ownerPosition(200, 100);
+        assertEquals(ScrollMotionLedger.Admission.DUPLICATE, unresolvedCompanion(11, 205, 100).admission);
+        assertEquals(ScrollMotionLedger.Admission.GAP, unresolvedCompanion(12, 208, 100).admission);
+    }
+    @Test public void unknownInvalidLateOrDifferentMovementStillClearsContinuity() {
+        for (long[] sample : new long[][]{{0, 201, 100}, {10, 201, 100}, {11, 233, 100}, {11, 201, -100}}) {
+            presentation.reset(42, 7); ledger.reset(SCOPE); delivery = 0;
+            captured(1, 50); ownerPosition(100, 0); ownerPosition(200, 100);
+            assertEquals(ScrollMotionLedger.Admission.GAP, unresolvedCompanion(sample[0], sample[1], sample[2]).admission);
+            assertNull(presentation.pose(mask(1, BOX), 2000));
+        }
+    }
+    @Test public void ambiguousOwnersPreventOwnerlessCompanionReuse() {
+        ownerPosition(100, 0);
+        event(20, 20, 150, 150, ScrollMotionLedger.Coordinate.absolute(0),
+                ScrollMotionLedger.Coordinate.absolute(0), new SceneEngine.Region(0, 400, 1000, 2200));
+        ownerPosition(200, 100);
+        assertEquals(ScrollMotionLedger.Admission.GAP, unresolvedCompanion(11, 205, 100).admission);
+    }
+    @Test public void explicitInputLossCannotConsumeCompanionCredit() {
+        ownerPosition(100, 0); ownerPosition(200, 100);
+        ScrollMotionLedger.Sample lost = new ScrollMotionLedger.Sample(SCOPE, ++delivery, 0, 11,
+                205, 205, -1, -1, ScrollMotionLedger.Coordinate.delta(0), ScrollMotionLedger.Coordinate.delta(100), null);
+        assertEquals(ScrollMotionLedger.Refusal.EXPLICIT_GAP, ledger.gap(lost, 208).refusal);
+        assertEquals(ScrollMotionLedger.Admission.GAP, unresolvedCompanion(12, 209, 100).admission);
+    }
+    private ScrollMotionLedger.Receipt ownerPosition(long time, long y) {
+        return event(10, 10, time, time, ScrollMotionLedger.Coordinate.delta(0),
+                ScrollMotionLedger.Coordinate.absolute(y), OWNER);
+    }
+    private ScrollMotionLedger.Receipt unresolvedCompanion(long producer, long time, long dy) {
+        return event(producer, 0, time, time, ScrollMotionLedger.Coordinate.delta(0),
+                ScrollMotionLedger.Coordinate.delta(dy), null);
+    }
     @Test public void sameDeliveryDoesNotDoubleMotion() {
         captured(1, 50); position(100, 0);
         ScrollMotionLedger.Receipt receipt = event(1, 10, 200, 200,
