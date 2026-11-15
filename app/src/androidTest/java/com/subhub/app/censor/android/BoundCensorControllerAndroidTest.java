@@ -3,6 +3,7 @@ package com.subhub.app.censor.android;
 import static org.junit.Assert.*;
 
 import android.Manifest;
+import android.accessibilityservice.AccessibilityService;
 import android.app.Instrumentation;
 import android.app.ActivityOptions;
 import android.app.UiAutomation;
@@ -11,12 +12,14 @@ import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.hardware.HardwareBuffer;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Process;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.view.Display;
 import android.view.MotionEvent;
 import android.view.View;
 
@@ -56,6 +59,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -485,6 +489,71 @@ public final class BoundCensorControllerAndroidTest {
             assertEquals(-1, h.posts.get(h.posts.size() - 1).compositorAtMillis);
             assertSpacing(h.traces); assertBinding();
         }
+    }
+
+    @Test public void displayScreenshotContainsTheComposedMaskWhileWindowSourceRemainsClean() throws Exception {
+        try (Harness h = new Harness("display-overlay-feedback", false, () -> { });
+                ActivityScenario<BoundCensorFixtureActivity> activity = ActivityScenario.launch(BoundCensorFixtureActivity.class)) {
+            AccessibilityWindowReader.Window window = h.window();
+            int x = window.displayWidth / 2, y = window.displayHeight / 2;
+            int uncoveredY = window.displayHeight * 3 / 4;
+            int underneath = BoundCensorFixtureActivity.UNDERLYING;
+            composed("display-control-uncovered", x, y, underneath);
+            assertArrayEquals(new int[]{underneath, underneath},
+                    displaySamples(h.service, window, x, y, uncoveredY, "display-source-uncovered"));
+
+            h.start(window, 10, config(2, true, .3f), null, false);
+            main(() -> h.controller.host().canvasSamplingControls(true));
+            h.awaitVisual(10);
+            composed("display-control-covered", x, y, COVER);
+            long lastBeforeDisplay = h.latestSource();
+            int[] display = displaySamples(h.service, window, x, y, uncoveredY, "display-source-covered");
+            composed("display-control-still-covered", x, y, COVER);
+            await("A new window capture under the composed mask", () -> h.latestSource() > lastBeforeDisplay);
+            try (CensorEngine<PixelFrame>.RenderView view = h.controller.host().acquireRenderView()) {
+                assertNotNull(view);
+                PixelFrame pixels = view.canvasPixels();
+                assertNotNull(pixels);
+                save(pixels.bitmap, "display-window-source-control");
+                assertEquals(PixelFrame.Kind.ACCESSIBILITY_WINDOW, pixels.kind);
+                assertEquals(underneath, pixels.bitmap.getPixel(pixels.bitmap.getWidth() / 2, pixels.bitmap.getHeight() / 2));
+            }
+            assertArrayEquals(new int[]{COVER, underneath}, display);
+            assertBinding();
+        }
+    }
+
+    private int[] displaySamples(AccessibilityService service, AccessibilityWindowReader.Window window,
+            int x, int y, int uncoveredY, String label) throws Exception {
+        CompletableFuture<int[]> samples = new CompletableFuture<>();
+        main(() -> service.takeScreenshot(Display.DEFAULT_DISPLAY, Runnable::run,
+                new AccessibilityService.TakeScreenshotCallback() {
+                    @Override public void onSuccess(AccessibilityService.ScreenshotResult result) {
+                        int[] pixels;
+                        try (HardwareBuffer buffer = result.getHardwareBuffer()) {
+                            Bitmap hardware = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
+                            assertNotNull(hardware);
+                            try {
+                                Bitmap readable = hardware.copy(Bitmap.Config.ARGB_8888, false);
+                                assertNotNull(readable);
+                                try {
+                                    save(readable, label);
+                                    assertEquals(window.displayWidth, readable.getWidth());
+                                    assertEquals(window.displayHeight, readable.getHeight());
+                                    pixels = new int[]{readable.getPixel(x, y), readable.getPixel(x, uncoveredY)};
+                                } finally { readable.recycle(); }
+                            } finally { hardware.recycle(); }
+                        } catch (Exception | AssertionError failure) {
+                            samples.completeExceptionally(failure);
+                            return;
+                        }
+                        samples.complete(pixels);
+                    }
+                    @Override public void onFailure(int errorCode) {
+                        samples.completeExceptionally(new AssertionError("Display screenshot failed with code " + errorCode));
+                    }
+                }));
+        return samples.get(8, TimeUnit.SECONDS);
     }
 
     @Test public void actualScrollCaptureAndSurfaceCollectSameFrameWitnessAlignmentWithControlledColorModel() throws Exception {
