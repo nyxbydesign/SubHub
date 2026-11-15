@@ -9,7 +9,14 @@ import com.subhub.app.censor.android.SnapshotCensorSurface;
 
 /** Sanitized primitives only. These receipts never claim physical motion or compositor arrival. */
 public final class ReplacementEngineTelemetry {
+    private static final java.util.concurrent.atomic.AtomicLong CONNECTIONS = new java.util.concurrent.atomic.AtomicLong();
     private ReplacementEngineTelemetry() { }
+
+    public static long nextConnection() {
+        long connection = CONNECTIONS.incrementAndGet();
+        if (connection <= 0) throw new IllegalStateException("Replacement connection capacity");
+        return connection;
+    }
 
     public static String nativeCostStart(long connection, com.subhub.app.censor.engine.NativeReadCost.Start value) {
         if (connection <= 0) throw new IllegalArgumentException("Replacement connection identity");

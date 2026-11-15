@@ -97,6 +97,12 @@ public final class ProductCensorQualification {
     }
     @RequiresApi(34)
     public static CensorProductSession connect(AccessibilityService service, CensorTapTracker taps, CensorProductSession.Observer observer) {
+        return connect(service, taps, observer, () -> { });
+    }
+
+    @RequiresApi(34)
+    public static CensorProductSession connect(AccessibilityService service, CensorTapTracker taps,
+            CensorProductSession.Observer observer, Runnable constructionStarted) {
         if (current != null && current.managedResourcesDrained()) current = null;
         if (!enabled(service) || current != null) throw new IllegalStateException("One qualification owner required");
         // Reuse the existing bound-controller fixture policy. These are not accepted product retention settings.
@@ -131,6 +137,7 @@ public final class ProductCensorQualification {
             @Override public void drained() { observer.drained(); probe.drained(); }
             @Override public void executorsTerminated(boolean disposed) { observer.executorsTerminated(disposed); probe.executorsTerminated(disposed); }
         };
+        constructionStarted.run();
         current = new CensorProductSession(service, policy, taps, delivery,
                 models == null ? VisualDetectorWorker::initialize : models, fixtureSelectionObserved, fixtureStatistics, fixturePenance,
                 fixtureNativeReadSelected);

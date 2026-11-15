@@ -8,6 +8,7 @@ final class PopupRunOwnership {
     private long generation;
     private long previewDeadline;
     private String serviceSignature = "";
+    private Object serviceOwner;
 
     synchronized long beginPreview(long now, long durationMillis) {
         if (durationMillis <= 0) throw new IllegalArgumentException("Preview duration must be positive");
@@ -22,16 +23,25 @@ final class PopupRunOwnership {
     }
 
     synchronized long adoptService(String signature) {
+        return adoptService(signature, null);
+    }
+
+    synchronized long adoptService(String signature, Object exactOwner) {
         if (signature == null) throw new IllegalArgumentException("Missing service signature");
-        if (owner != Owner.SERVICE || !serviceSignature.equals(signature)) ++generation;
+        if (serviceToken(signature, exactOwner) == 0) ++generation;
         owner = Owner.SERVICE;
         serviceSignature = signature;
+        serviceOwner = exactOwner;
         previewDeadline = 0;
         return generation;
     }
 
     synchronized long serviceToken(String signature) {
-        return owner == Owner.SERVICE && serviceSignature.equals(signature) ? generation : 0;
+        return serviceToken(signature, null);
+    }
+
+    synchronized long serviceToken(String signature, Object exactOwner) {
+        return owner == Owner.SERVICE && serviceOwner == exactOwner && serviceSignature.equals(signature) ? generation : 0;
     }
 
     synchronized long stopService(long token) {
@@ -41,6 +51,7 @@ final class PopupRunOwnership {
     synchronized long stop() {
         owner = Owner.NONE;
         serviceSignature = "";
+        serviceOwner = null;
         previewDeadline = 0;
         return ++generation;
     }
@@ -60,6 +71,8 @@ final class PopupRunOwnership {
     }
 
     synchronized boolean hasOwner() { return owner != Owner.NONE; }
+    synchronized boolean isServiceOwner(Object exactOwner) { return owner == Owner.SERVICE && serviceOwner == exactOwner; }
+    synchronized boolean isIndependentService() { return owner == Owner.SERVICE && serviceOwner != null; }
     synchronized boolean isService() { return owner == Owner.SERVICE; }
     synchronized boolean isPreview() { return owner == Owner.PREVIEW; }
     synchronized long previewToken() { return owner == Owner.PREVIEW ? generation : 0; }

@@ -42,11 +42,13 @@ public final class HardcoreSettingsGuard {
     private final List<View> retiringBadges = new ArrayList<>();
     private final List<Rect> pendingBadgeBounds = new ArrayList<>();
     private int pendingSampleWindowId;
+    private long badgeRevision;
     private volatile boolean managedSealed, managedClosed, managedFailed, managedWindowsClosed;
     private final java.util.concurrent.atomic.AtomicInteger managedCallbacks = new java.util.concurrent.atomic.AtomicInteger();
     private final AccessibilityService service;
     private final Context overlayContext;
     private final WindowManager windows;
+    private final boolean exactWindows;
     private final List<View> badges = new ArrayList<>();
     private final List<Rect> guardedBounds = new ArrayList<>();
     private final List<Rect> sampledBounds = new ArrayList<>();
@@ -54,9 +56,20 @@ public final class HardcoreSettingsGuard {
     private boolean legacyWindowAttempted;
 
     public HardcoreSettingsGuard(AccessibilityService service) {
+        this(service, false);
+    }
+
+    private HardcoreSettingsGuard(AccessibilityService service, boolean exactWindows) {
         this.service = service;
+        this.exactWindows = exactWindows;
         overlayContext = createOverlayContext(service);
         windows = overlayContext.getSystemService(WindowManager.class);
+    }
+
+    /** The ordinary Accessibility owner holds its admission permit until these windows drain. */
+    public static HardcoreSettingsGuard forDeviceOwner(AccessibilityService host) {
+        requireManagedMain();
+        return new HardcoreSettingsGuard(host, true);
     }
 
     /** Construct under the exact DEVICE component's STARTUP permission. */
@@ -65,7 +78,7 @@ public final class HardcoreSettingsGuard {
             com.subhub.app.runtime.DeviceRuntimeEffects.DeviceComponent component) {
         requireManagedMain();
         if (!request.owner().equals(component.owner())) throw new SecurityException("Hardcore owner mismatch");
-        HardcoreSettingsGuard guard = new HardcoreSettingsGuard(host);
+        HardcoreSettingsGuard guard = new HardcoreSettingsGuard(host, true);
         guard.deviceComponent = component;
         return guard;
     }
@@ -76,7 +89,7 @@ public final class HardcoreSettingsGuard {
     /** Call inside real Cleanup, from a fresh main Handler dispatch outside traversal. */
     public void closeFromFreshMainQueue() {
         requireManagedMain();
-        if (deviceComponent == null) throw new IllegalStateException("Not a managed Hardcore guard");
+        if (!exactWindows) throw new IllegalStateException("Not an exact Hardcore guard");
         seal();
         if (managedClosed) return;
         managedClosed = true;
@@ -90,7 +103,7 @@ public final class HardcoreSettingsGuard {
 
     /** Actual cached receipts; no main-thread View inspection or generic sentinel. */
     public boolean managedResourcesDrained() {
-        return deviceComponent != null && managedClosed && managedWindowsClosed && !managedFailed
+        return exactWindows && managedClosed && managedWindowsClosed && !managedFailed
                 && managedCallbacks.get() == 0 && !backgroundSampleRunning.get();
     }
 
@@ -125,7 +138,7 @@ public final class HardcoreSettingsGuard {
             if (!managedSealed) deviceComponent.normal(() -> {
                 if (!managedSealed) refreshNow(foregroundPackage, root);
             });
-        } else refreshNow(foregroundPackage, root);
+        } else if (!managedSealed) refreshNow(foregroundPackage, root);
     }
     private void refreshNow(String foregroundPackage, AccessibilityNodeInfo root) {
         boolean hardcore = new HardcoreModeManager(service).isEnabled();
@@ -147,13 +160,18 @@ public final class HardcoreSettingsGuard {
         }
         List<Rect> controls = new ArrayList<>();
         collectControls(root, controls, new int[]{0});
-        if (deviceComponent != null) pendingSampleWindowId = root.getWindowId();
+        if (exactWindows && pendingSampleWindowId != root.getWindowId()) {
+            pendingSampleWindowId = root.getWindowId();
+            badgeRevision++;
+            sampledBounds.clear();
+        }
         updateBadges(controls);
         requestBackgroundSample(root.getWindowId());
     }
 
     public void clear() {
-        if (deviceComponent != null) {
+        badgeRevision++;
+        if (exactWindows) {
             requireManagedMain();
             if (managedSealed) return;
             pendingBadgeBounds.clear();
@@ -167,7 +185,7 @@ public final class HardcoreSettingsGuard {
                     boolean finished = true;
                     try {
                         if (managedSealed) return;
-                        if (!deviceComponent.normal(() -> {
+                        if (!applyOwned(() -> {
                             if (!managedSealed) {
                                 for (View badge : removed)
                                     if (retiringBadges.contains(badge)) retireBadge(badge);
@@ -201,6 +219,12 @@ public final class HardcoreSettingsGuard {
         sampledBounds.clear();
     }
 
+    private boolean applyOwned(Runnable action) {
+        if (deviceComponent != null) return deviceComponent.normal(action);
+        action.run();
+        return true;
+    }
+
     private static boolean sameBounds(List<Rect> left, List<Rect> right) {
         int size = Math.min(MAX_BADGES, left.size());
         if (size != right.size()) return false;
@@ -217,6 +241,7 @@ public final class HardcoreSettingsGuard {
             if (bounds != null) clipped.add(bounds);
         }
         if (sameBounds(clipped, guardedBounds)) return;
+        badgeRevision++;
         sampledBounds.clear();
         if (clipped.size() == badges.size()) {
             try {
@@ -231,7 +256,7 @@ public final class HardcoreSettingsGuard {
             }
         }
         clear();
-        if (deviceComponent != null && !retiringBadges.isEmpty()) {
+        if (exactWindows && !retiringBadges.isEmpty()) {
             // Keep only the latest desired layout; do not accumulate native windows while queued.
             for (Rect bounds : clipped) pendingBadgeBounds.add(new Rect(bounds));
             return;
@@ -378,7 +403,7 @@ public final class HardcoreSettingsGuard {
         // Neutral fallback is visible only until the Settings-window sample arrives.
         badge.setBackground(new ColorDrawable(0xFF211E24));
         badge.setOnTouchListener((view, event) -> {
-            if (deviceComponent != null && managedSealed) return true;
+            if (managedSealed || exactWindows && !badges.contains(view)) return true;
             if (event.getActionMasked() == MotionEvent.ACTION_UP) {
                 Runnable blocked = () -> {
                 Log.i(TAG, "Blocked protected App Info action at " + bounds);
@@ -392,16 +417,15 @@ public final class HardcoreSettingsGuard {
         });
 
         try {
-            if (deviceComponent == null) legacyWindowAttempted = true;
-            if (deviceComponent != null) {
+            if (exactWindows) {
                 managedWindows.adding(badge);
                 badges.add(badge); // Keep even a failed/partial add until verified cleanup.
-            }
+            } else legacyWindowAttempted = true;
             windows.addView(badge, layoutParams(bounds));
-            if (deviceComponent == null) badges.add(badge);
+            if (!exactWindows) badges.add(badge);
             return true;
         } catch (RuntimeException error) {
-            if (deviceComponent != null) markManagedFailure();
+            if (exactWindows) markManagedFailure();
             Log.w(TAG, "Could not attach Hardcore Settings guard", error);
             return false;
         }
@@ -409,14 +433,15 @@ public final class HardcoreSettingsGuard {
 
     public boolean canParkLegacy() {
         requireManagedMain();
-        return deviceComponent == null && !legacyWindowAttempted && !backgroundSampleRunning.get();
+        return !exactWindows && !legacyWindowAttempted && !backgroundSampleRunning.get();
     }
 
     private void requestBackgroundSample(int windowId) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE
                 || badges.isEmpty() || sameBounds(guardedBounds, sampledBounds)
                 || !backgroundSampleRunning.compareAndSet(false, true)) return;
-        if (deviceComponent != null && managedSealed) { backgroundSampleRunning.set(false); return; }
+        if (managedSealed) { backgroundSampleRunning.set(false); return; }
+        long revision = badgeRevision;
         try {
         service.takeScreenshotOfWindow(windowId, service.getMainExecutor(),
                 new AccessibilityService.TakeScreenshotCallback() {
@@ -427,7 +452,7 @@ public final class HardcoreSettingsGuard {
                         try {
                             wrapped = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
                             if (wrapped != null) readable = wrapped.copy(Bitmap.Config.ARGB_8888, false);
-                            if (readable != null && !managedSealed) {
+                            if (readable != null && !managedSealed && badgeRevision == revision) {
                                 if (deviceComponent == null) applySampledBackgrounds(readable);
                                 else {
                                     Bitmap sample = readable;
@@ -440,7 +465,7 @@ public final class HardcoreSettingsGuard {
                                 if (wrapped != null) wrapped.recycle();
                                 buffer.close();
                             } catch (RuntimeException | Error uncertain) {
-                                if (deviceComponent != null) markManagedFailure();
+                                if (exactWindows) markManagedFailure();
                                 throw uncertain;
                             } finally { backgroundSampleRunning.set(false); }
                         }
@@ -452,7 +477,7 @@ public final class HardcoreSettingsGuard {
                     }
                 });
         } catch (RuntimeException | Error uncertain) {
-            if (deviceComponent != null) markManagedFailure();
+            if (exactWindows) markManagedFailure();
             backgroundSampleRunning.set(false);
             throw uncertain;
         }

@@ -99,13 +99,24 @@ class RuntimeCaptureHostInventoryTest(unittest.TestCase):
             self.assertNotIn(banned, pipeline_neutral)
 
     def test_accessibility_api_guard_and_neutral_event_fence(self):
-        connect = body(self.accessibility, 'private void connectLegacy()')
+        connect = body(self.accessibility, 'private void connectOrdinaryDevice()')
         self.assertLess(connect.index('Build.VERSION_CODES.R'), connect.index('initializeDeviceRuntime()'))
         self.assertNotIn('MainThreadSampler', connect)
         events = body(self.accessibility, 'public void onAccessibilityEvent(')
         self.assertLess(events.index('if (managedShell)'), events.index('p.onLegacyAccessibilityEvent(event)'))
         legacy = body(self.pipeline, 'void onLegacyAccessibilityEvent(')
         self.assertLess(legacy.index('if (!deviceInitialized || legacyParked) return'), legacy.index('refreshCensorScreen'))
+
+    def test_selected_ordinary_replacement_skips_legacy_construction(self):
+        connect = body(self.accessibility, 'private void connectOrdinaryDevice()')
+        selected = 'else if (Build.VERSION.SDK_INT >= 34 && ProductCensorQualification.enabled(this))'
+        self.assertLess(connect.index('AppRuntimeGateway.beginLegacyWork'), connect.index(selected))
+        self.assertIn('attachReplacementDevice(admission)', body(connect, selected))
+        self.assertLess(connect.index(selected), connect.index('new AccessibilityLegacyPipeline'))
+        attach = body(self.accessibility, 'private void attachReplacementDevice(')
+        self.assertNotIn('AccessibilityLegacyPipeline', attach)
+        self.assertIn('selected.retire()', attach)
+        self.assertIn('productQualificationRoute = managedAttachment != null', self.pipeline)
 
     def test_only_the_temporary_demo_factory_installs_a_gateway(self):
         for path in (ROOT / 'app/src/main/java').rglob('*.java'):

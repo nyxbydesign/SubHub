@@ -7,6 +7,19 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 public final class PopupRunOwnershipTest {
+    @Test public void exactAccessibilityClaimCannotStopTheSameSessionProjectionClaim() {
+        PopupRunOwnership ownership = new PopupRunOwnership();
+        Object accessibility = new Object();
+        long accessibilityToken = ownership.adoptService("session", accessibility);
+        assertTrue(ownership.isServiceOwner(accessibility));
+        assertEquals(0, ownership.serviceToken("session"));
+        long projectionToken = ownership.adoptService("session");
+        assertTrue(accessibilityToken != projectionToken);
+        assertFalse(ownership.isServiceOwner(accessibility));
+        assertEquals(0, ownership.stopService(accessibilityToken));
+        assertEquals(projectionToken, ownership.serviceToken("session"));
+    }
+
     @Test public void previewExpiresAtItsOriginalDeadlineIncludingPreparationTime() {
         PopupRunOwnership ownership = new PopupRunOwnership();
         long preview = ownership.beginPreview(1_000, 10_000);

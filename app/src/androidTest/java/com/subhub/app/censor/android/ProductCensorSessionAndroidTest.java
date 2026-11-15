@@ -2038,7 +2038,57 @@ public final class ProductCensorSessionAndroidTest {
         try { await("Actual non-candidate service binding", ScreenshotAccessibilityService::isRunning); }
         catch (AssertionError failure) { retainBindingFailure(); throw failure; }
         main(() -> assertNull("Neither candidate nor fixture selected", ProductCensorQualification.current()));
+        assertNotNull("Unselected bind still starts the compatibility pipeline", boundCensorService());
         assertEquals(0, models.get()); assertFalse(ProductCensorQualification.enabled(context));
+    }
+
+    @Test public void directReplacementRebindWaitsForTheHeldLookupToDrain() throws Exception {
+        connect(); awaitPaint();
+        CensorProductSession old = session;
+        ScreenshotAccessibilityService oldShell = (ScreenshotAccessibilityService) old.service();
+        int initialized = models.get();
+        Hold held = hold();
+        readHold.set(held);
+        main(old::request);
+        assertTrue("Old owner has an entered framework lookup", held.entered.await(8, TimeUnit.SECONDS));
+        try {
+            ui = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_USE_ACCESSIBILITY);
+            secure(previousServices, previousEnabled);
+            await("Old framework owner sealed on unbind", () -> !ScreenshotAccessibilityService.isRunning() && !old.isActive());
+            assertFalse("A still-held lookup prevents actual drain", old.managedResourcesDrained());
+            posts.clear();
+            ui = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+            String component = new ComponentName(context, ScreenshotAccessibilityService.class).flattenToString();
+            secure(previousServices == null || previousServices.isEmpty() ? component : previousServices + ":" + component, 1);
+            await("A different Android shell connected while the old owner remains held", () -> {
+                assertFalse("Held lookup may not time out before the successor is observed", old.managedResourcesDrained());
+                AtomicBoolean connected = new AtomicBoolean();
+                main(() -> {
+                    try {
+                        var field = ScreenshotAccessibilityService.class.getDeclaredField("liveShell");
+                        field.setAccessible(true);
+                        Object next = field.get(null);
+                        if (next == null || next == oldShell) return;
+                        assertNull(censorField(next, "pipeline"));
+                        assertNull(censorField(next, "replacementDevice"));
+                        assertTrue((Boolean) censorField(next, "managedOsConnected"));
+                        connected.set(true);
+                    } catch (Exception failure) { throw new AssertionError(failure); }
+                });
+                return connected.get();
+            });
+            assertSame("Only old owner occupies replacement admission", old, ProductCensorQualification.current());
+            assertEquals("Successor model cannot initialize over held old lookup", initialized, models.get());
+            assertNull("No compatibility owner constructed while waiting", com.subhub.app.service.AccessibilityPipelineFixture.current());
+        } finally { held.release.countDown(); }
+        await("The real rebound owner appears after the original drains", () -> {
+            CensorProductSession current = ProductCensorQualification.current();
+            return old.managedResourcesDrained() && current != null && current != old && ScreenshotAccessibilityService.isRunning();
+        });
+        session = ProductCensorQualification.current();
+        assertNotSame(oldShell, session.service());
+        awaitPaint(); assertBinding(); assertEquals(initialized + 1, models.get());
+        assertFalse(earlyClose.get());
     }
 
     @Test public void replacementTraceReachesTheExplicitLabBufferWithoutCompositorClaims() throws Exception {
@@ -3393,6 +3443,11 @@ public final class ProductCensorSessionAndroidTest {
         assertEquals(Process.myPid(), actual.qualificationBoundPid());
         assertEquals(ScreenshotAccessibilityService.class.getName(), actual.getServiceInfo().getResolveInfo().serviceInfo.name);
         assertTrue(actual.legacyCensorRuntimeAbsentForQualification());
+        try {
+            assertNull("Exact shell must have no compatibility pipeline", censorField(actual, "pipeline"));
+            assertNull("Exact shell must have no parked compatibility pipeline", censorField(actual, "parkedLegacy"));
+            assertNull("No compatibility pipeline owns the ordinary replacement", com.subhub.app.service.AccessibilityPipelineFixture.current());
+        } catch (Exception failure) { throw new AssertionError(failure); }
         assertTrue(actual.getServiceInfo().getCanRetrieveWindowContent());
         assertTrue((actual.getServiceInfo().getCapabilities() & android.accessibilityservice.AccessibilityServiceInfo.CAPABILITY_CAN_TAKE_SCREENSHOT) != 0);
         assertTrue(Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)

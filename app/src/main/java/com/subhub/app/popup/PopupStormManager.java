@@ -465,11 +465,22 @@ public final class PopupStormManager {
     public ServiceParticipation startOwned(Context source, String expectedSignature) {
         if (deviceRequest != null) throw new IllegalStateException("Use exact managed participation");
         try (var admitted = com.subhub.app.runtime.AppRuntimeGateway.tryBeginLegacyWork(source)) {
-            return admitted == null ? null : startLegacyParticipation(source, expectedSignature);
+            return admitted == null ? null : startLegacyParticipation(source, expectedSignature, null);
         }
     }
 
-    private ServiceParticipation startLegacyParticipation(Context source, String expectedSignature) {
+    /** Ordinary owners take a distinct claim and leave an existing preview or capture owner alone. */
+    public ServiceParticipation startIndependentService(Context source, Object owner) {
+        requireMain();
+        if (deviceRequest != null || internalEffects != null) throw new IllegalStateException("Not an ordinary Popup renderer");
+        java.util.Objects.requireNonNull(owner);
+        try (var admitted = com.subhub.app.runtime.AppRuntimeGateway.tryBeginLegacyWork(source)) {
+            String signature = com.subhub.app.appmode.RuntimeSessionIdentity.componentSignature(source);
+            return admitted == null ? null : startLegacyParticipation(source, signature, owner);
+        }
+    }
+
+    private ServiceParticipation startLegacyParticipation(Context source, String expectedSignature, Object exactOwner) {
         // Claim before posting so an already queued preview timeout cannot stop
         // an effect that a real service has adopted from another thread.
         long token;
@@ -481,9 +492,11 @@ public final class PopupStormManager {
             synchronized (ownership) {
                 // Runtime is released before these locks, which also guard rendering ownership.
                 if (!observed.isCurrent()) return null;
-                token = ownership.serviceToken(expectedSignature);
+                token = ownership.serviceToken(expectedSignature, exactOwner);
                 if (token != 0) return new ServiceParticipation(token, expectedSignature);
-                token = ownership.adoptService(expectedSignature);
+                if (exactOwner != null && !ownership.isServiceOwner(exactOwner)
+                        && (ownership.hasOwner() || physicalWindowsOutstanding)) return null;
+                token = ownership.adoptService(expectedSignature, exactOwner);
                 startRequested = true;
             }
         }
@@ -509,6 +522,17 @@ public final class PopupStormManager {
             if (stopped != 0) startRequested = false;
         }
         if (stopped != 0) stopAfterClaim(stopped);
+    }
+
+    /** A synchronous ordinary withdrawal receipt for the supplied token only. */
+    public boolean retireIndependentService(ServiceParticipation participation) {
+        requireMain();
+        if (participation == null) return true;
+        synchronized (ownership) {
+            if (!ownership.isService(participation.token)) return true;
+            stopOwnedService(participation);
+            return !physicalWindowsOutstanding;
+        }
     }
 
     /** Starts at most ten seconds of editor preview without changing service state. */
@@ -859,6 +883,7 @@ public final class PopupStormManager {
                 throw error;
             }
             Log.w(TAG, "Could not attach popup", error);
+            if (ownership.isIndependentService() && (view.isAttachedToWindow() || view.getParent() != null)) return live;
             return null;
         }
     }
@@ -966,6 +991,7 @@ public final class PopupStormManager {
                 throw error;
             }
             physicalWindowsOutstanding = stop.isAttachedToWindow() || stop.getParent() != null;
+            if (physicalWindowsOutstanding && ownership.isIndependentService()) stopControl = stop;
             Log.w(TAG, "Persistent stop control unavailable; aborting Popup Storm", error);
         }
     }

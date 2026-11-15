@@ -1,7 +1,6 @@
 package com.subhub.app.service;
 
 import android.accessibilityservice.AccessibilityService;
-import android.accessibilityservice.AccessibilityServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.hardware.HardwareBuffer;
@@ -57,7 +56,6 @@ import com.subhub.app.penance.PenanceInfraction;
 import com.subhub.app.penance.PenanceManager;
 import com.subhub.app.popup.PopupStormManager;
 import com.subhub.app.security.ControllerPinManager;
-import com.subhub.app.security.HardcoreModeManager;
 import com.subhub.app.security.HardcoreSettingsGuard;
 import com.subhub.app.settings.CensorAppearance;
 import com.subhub.app.settings.FeatureModuleManager;
@@ -350,7 +348,6 @@ final class AccessibilityLegacyPipeline {
             };
     private CensorLabCensorSession.Subscription labCensorSubscription;
     private int qualificationBoundPid = -1;
-    private static final java.util.concurrent.atomic.AtomicLong PRODUCT_CONNECTIONS = new java.util.concurrent.atomic.AtomicLong();
     private CensorProductSession productSession;
     private ScheduledExecutorService worker;
     private final RowMotionObserver rowMotionObserver = new RowMotionObserver();
@@ -457,8 +454,7 @@ final class AccessibilityLegacyPipeline {
     // An OS accessibility connection is not authority to construct another owner's data.
     private CensorTapTracker tapTracker;
     private boolean deviceInitialized;
-    private long lastMatchedTapUptimeMillis;
-    private long lastMatchedTapEventUptimeMillis;
+    private AccessibilityCensoredTaps censoredTaps;
     private HardcoreSettingsGuard hardcoreSettingsGuard;
     private ScrollFrameMotionEstimator motionEstimator;
     private SubliminalOverlayController subliminalOverlay;
@@ -770,7 +766,8 @@ final class AccessibilityLegacyPipeline {
         }
         stats = new StatsRepository(host);
         penance = new PenanceManager(host);
-        productQualificationRoute = !managedModulesOnly && ProductCensorQualification.enabled(host);
+        censoredTaps = new AccessibilityCensoredTaps(host, penance, tapTracker);
+        productQualificationRoute = managedAttachment != null && !managedModulesOnly && ProductCensorQualification.enabled(host);
         limits = new AccessibilityAppLimits(host, stats, this::suspendForAppLimit, !productQualificationRoute);
         if (managedAttachment == null) {
             hardcoreSettingsGuard = new HardcoreSettingsGuard(host);
@@ -790,7 +787,7 @@ final class AccessibilityLegacyPipeline {
                         @Override public void failed() { exact.fail(); }
                     });
         }
-        configureAccessibilityCadence(settings.loadDetectorConfig());
+        AccessibilityServiceCadence.apply(host, settings.loadDetectorConfig());
         if (managedModulesOnly) {
             registerRuntimePreferences();
             running = true; durationChanged(); main.post(timerTick);
@@ -875,8 +872,7 @@ final class AccessibilityLegacyPipeline {
 
     @RequiresApi(34)
     private void connectProductQualification() {
-        final long connection = PRODUCT_CONNECTIONS.incrementAndGet();
-        if (connection <= 0) throw new IllegalStateException("Replacement connection capacity");
+        final long connection = com.subhub.app.diagnostics.ReplacementEngineTelemetry.nextConnection();
         productSession = ProductCensorQualification.connect(host, tapTracker, new CensorProductSession.Observer() {
             @Override public void nativeReadCostStarted(com.subhub.app.censor.engine.NativeReadCost.Start value) {
                 if (CensorLabRecorder.isActive()) CensorLabLog.i(TAG,
@@ -5498,7 +5494,7 @@ final class AccessibilityLegacyPipeline {
                 overlay.setMaxExtrapolationMs(0f);
             }
         });
-        configureAccessibilityCadence(config);
+        AccessibilityServiceCadence.apply(host, config);
         textSmutConfig = settings.loadTextSmutConfig();
         textSceneGeneration.incrementAndGet();
         accessibilityCandidateScans.set(0);
@@ -5544,7 +5540,7 @@ final class AccessibilityLegacyPipeline {
     private void reloadProductSettings(String key) {
         main.post(() -> {
             if (Build.VERSION.SDK_INT < 34 || !running || productSession == null) return;
-            configureAccessibilityCadence(settings.loadDetectorConfig());
+            AccessibilityServiceCadence.apply(host, settings.loadDetectorConfig());
             if (key == null) productSession.ownershipChanged(); else productSession.settingsChanged(key);
             popupManager().reloadSettings(host);
             if (subliminalOverlay != null) subliminalOverlay.updateSettings();
@@ -6078,45 +6074,8 @@ final class AccessibilityLegacyPipeline {
     }
 
     private ForegroundWindowResolver.Candidate resolveLiveApplicationWindow() {
-        if (censorScreen == null || !censorScreen.eligible()) return null;
-        List<ForegroundWindowResolver.Candidate> candidates = new ArrayList<>();
-        List<AccessibilityWindowInfo> windows = host.getWindows();
-        if (windows != null) {
-            for (AccessibilityWindowInfo window : windows) {
-                if (window == null || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) {
-                    continue;
-                }
-                AccessibilityNodeInfo root = window.getRoot();
-                try {
-                    String packageName = root != null && root.getPackageName() != null
-                            ? root.getPackageName().toString() : "";
-                    candidates.add(new ForegroundWindowResolver.Candidate(
-                            packageName, window.getId(), window.isActive(), window.isFocused(),
-                            window.getLayer()));
-                } finally {
-                    if (root != null) root.recycle();
-                }
-            }
-        }
-        AppModeManager mode = new AppModeManager(host);
-        ForegroundWindowResolver.Candidate selected = ForegroundWindowResolver.select(
-                candidates, mode.inputMethodPackage(),
-                recognitionActive ? foregroundPackage : "");
-        if (selected != null) return selected;
-
-        // Some OEMs briefly omit the interactive-window list during transitions. Keep the old
-        // active-root fallback for that narrow gap; the next event/tick will retry the full list.
-        AccessibilityNodeInfo root = host.getRootInActiveWindow();
-        try {
-            String packageName = root != null && root.getPackageName() != null
-                    ? root.getPackageName().toString() : "";
-            if (!AppModePolicy.shouldAcceptLiveForegroundPackage(
-                    packageName, mode.inputMethodPackage())) return null;
-            return new ForegroundWindowResolver.Candidate(
-                    packageName, root.getWindowId(), true, true, 0);
-        } finally {
-            if (root != null) root.recycle();
-        }
+        return censorScreen == null || !censorScreen.eligible() ? null
+                : AccessibilityDeviceWindows.application(host, recognitionActive ? foregroundPackage : "");
     }
 
     private void acceptForegroundPackage(String packageName, long now) {
@@ -6195,53 +6154,8 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void recordCensoredTap(AccessibilityEvent event, String packageName) {
-        if (event == null || event.getEventType() != AccessibilityEvent.TYPE_VIEW_CLICKED
-                || (!recognitionActive && !ScreenCaptureService.isRunning())
-                || packageName.isEmpty() || !packageName.equals(foregroundPackage)
-                || penance == null || CensorLabCensorSession.isActive()
-                || ControllerPinManager.isDomModeActive()) return;
-        long nowUptime = SystemClock.uptimeMillis();
-        long eventUptime = event.getEventTime();
-        if (eventUptime <= lastMatchedTapEventUptimeMillis
-                || (lastMatchedTapUptimeMillis > 0L
-                && nowUptime - lastMatchedTapUptimeMillis < 500L)) return;
-        int activeWindow = activeApplicationWindowId.get();
-        if (activeWindow >= 0 && event.getWindowId() != activeWindow) return;
-        if (matchesTapSource(event.getSource(), packageName, eventUptime, nowUptime)) {
-            chargeCensoredTap(System.currentTimeMillis(), eventUptime, nowUptime);
-        }
-    }
-
-    private void chargeCensoredTap(long nowMillis, long eventUptime, long nowUptime) {
-        if (CensorLabCensorSession.isActive()
-                || ControllerPinManager.isDomModeActive() || penance == null
-                || eventUptime <= lastMatchedTapEventUptimeMillis
-                || (lastMatchedTapUptimeMillis > 0L
-                && nowUptime - lastMatchedTapUptimeMillis < 500L)) return;
-        lastMatchedTapUptimeMillis = nowUptime;
-        lastMatchedTapEventUptimeMillis = eventUptime;
-        int charged = penance.recordInfraction(PenanceInfraction.CENSORED_TAP, 1, nowMillis);
-        PenanceChargeNotifier.show(host, penance,
-                PenanceInfraction.CENSORED_TAP, charged, nowMillis);
-    }
-
-    private boolean matchesTapSource(
-            AccessibilityNodeInfo source,
-            String packageName,
-            long eventUptime,
-            long nowUptime) {
-        if (source == null) return false;
-        Rect bounds = new Rect();
-        try {
-            if (!source.isVisibleToUser() || source.getPackageName() == null
-                    || !packageName.contentEquals(source.getPackageName())) return false;
-            source.getBoundsInScreen(bounds);
-            // Source bounds contain no finger coordinates. Never substitute an ancestor or a
-            // companion record when this clicked target is empty or only partly censored.
-            return tapTracker.matchesClickAt(bounds.left, bounds.top, bounds.right, bounds.bottom,
-                    eventUptime, nowUptime);
-        } finally {
-            source.recycle();
+        if (censoredTaps != null) {
+            censoredTaps.record(event, packageName, foregroundPackage, activeApplicationWindowId.get(), recognitionActive);
         }
     }
 
@@ -6317,55 +6231,7 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void refreshHardcoreSettingsGuard() {
-        if (hardcoreSettingsGuard == null) return;
-        boolean hardcore = new HardcoreModeManager(host).isEnabled();
-        boolean domMode = ControllerPinManager.isDomModeActive();
-        if (!hardcore || domMode) {
-            hardcoreSettingsGuard.clear();
-            return;
-        }
-        String expectedPackage = guardForegroundPackage;
-        // Window-state events can be coalesced while Settings restores a Compose page. In
-        // Hardcore/Sub mode, resolve the actual application window instead of trusting
-        // host.getRootInActiveWindow(): once our concealment overlay is attached, some Android builds
-        // report that overlay as the active root while navigating from App info to Storage.
-        AccessibilityNodeInfo root = resolveHardcoreGuardApplicationRoot();
-        if (root == null) root = host.getRootInActiveWindow();
-        try {
-            String activePackage = root != null && root.getPackageName() != null
-                    ? root.getPackageName().toString() : expectedPackage;
-            hardcoreSettingsGuard.refresh(activePackage, root);
-        } finally {
-            if (root != null) root.recycle();
-        }
-    }
-
-    private AccessibilityNodeInfo resolveHardcoreGuardApplicationRoot() {
-        List<AccessibilityWindowInfo> available = host.getWindows();
-        if (available == null || available.isEmpty()) return null;
-        AccessibilityNodeInfo bestRoot = null;
-        int bestScore = Integer.MIN_VALUE;
-        for (AccessibilityWindowInfo window : available) {
-            if (window == null || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) {
-                continue;
-            }
-            AccessibilityNodeInfo candidate = window.getRoot();
-            if (candidate == null) continue;
-            String packageName = candidate.getPackageName() == null
-                    ? "" : candidate.getPackageName().toString();
-            int score = (window.isActive() ? 1_000 : 0)
-                    + (window.isFocused() ? 500 : 0)
-                    + (HardcoreSettingsGuard.isSettingsPackage(packageName) ? 100 : 0)
-                    + window.getLayer();
-            if (score > bestScore) {
-                if (bestRoot != null) bestRoot.recycle();
-                bestRoot = candidate;
-                bestScore = score;
-            } else {
-                candidate.recycle();
-            }
-        }
-        return bestRoot;
+        AccessibilityDeviceWindows.refreshHardcoreGuard(host, hardcoreSettingsGuard, guardForegroundPackage);
     }
 
     private void queueHardcoreSettingsGuardRefresh(long delayMillis) {
@@ -6691,18 +6557,6 @@ final class AccessibilityLegacyPipeline {
         textRefreshRequested.set(true);
         main.removeCallbacks(settledTextRefresh);
     }
-
-    private void configureAccessibilityCadence(DetectorConfig config) {
-        AccessibilityServiceInfo info = host.getServiceInfo();
-        if (info == null) return;
-        boolean ultra = config != null && config.getInferenceThreads() >= 4;
-        info.notificationTimeout = ultra ? 0L : 16L;
-        if (ultra) info.flags |= AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
-        else info.flags &= ~AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
-        host.setServiceInfo(info);
-    }
-
-    
 
     private void refreshDiagnosticsOverlay() {
         main.post(() -> { if (overlay != null) publishDiagnostics(diagnosticsOverlayText()); });
