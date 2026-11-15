@@ -20,9 +20,8 @@ import org.junit.runner.RunWith;
 
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 @RunWith(AndroidJUnit4.class)
@@ -39,30 +38,47 @@ public final class OcrTextSmutDetectorAndroidTest {
         paint.setTextSize(52f);
         canvas.drawText("I want to feel your body pressed against mine tonight", 30f, 150f, paint);
 
-        ExecutorService callbackExecutor = Executors.newSingleThreadExecutor();
         OcrTextSmutDetector detector = new OcrTextSmutDetector(
                 new SmutTextClassifier(context));
-        CountDownLatch finished = new CountDownLatch(1);
+        CountDownLatch queued = new CountDownLatch(1);
+        AtomicReference<Runnable> delivery = new AtomicReference<>();
+        AtomicBoolean drainedDuringDelivery = new AtomicBoolean();
         AtomicReference<List<Detection>> result = new AtomicReference<>();
         AtomicReference<Exception> failure = new AtomicReference<>();
-        detector.detect(bitmap, config, bitmap.getWidth(), bitmap.getHeight(), callbackExecutor,
+        detector.detect(bitmap, config, bitmap.getWidth(), bitmap.getHeight(), callback -> {
+                    delivery.set(callback);
+                    queued.countDown();
+                },
                 new OcrTextSmutDetector.Callback() {
+                    @Override public void onRecognitionFinished() {
+                        bitmap.recycle();
+                    }
+
                     @Override public void onComplete(List<Detection> detections) {
                         result.set(detections);
-                        finished.countDown();
+                        drainedDuringDelivery.set(detector.managedResourcesDrained());
                     }
 
                     @Override public void onFailure(Exception error) {
                         failure.set(error);
-                        finished.countDown();
+                        drainedDuringDelivery.set(detector.managedResourcesDrained());
                     }
                 });
 
-        assertTrue("OCR timed out", finished.await(15, TimeUnit.SECONDS));
-        assertNull(failure.get());
-        assertFalse(result.get().isEmpty());
-        detector.close();
-        callbackExecutor.shutdownNow();
-        bitmap.recycle();
+        try {
+            assertTrue("OCR timed out", queued.await(15, TimeUnit.SECONDS));
+            assertTrue("OCR still owns pixels at delivery", bitmap.isRecycled());
+            detector.close();
+            assertFalse("Drain reported with delivery queued", detector.managedResourcesDrained());
+            delivery.getAndSet(null).run();
+            assertFalse("Drain reported before delivery returned", drainedDuringDelivery.get());
+            assertTrue("Recognizer did not retire after delivery", detector.managedResourcesDrained());
+            assertNull(failure.get());
+            assertFalse(result.get().isEmpty());
+        } finally {
+            detector.close();
+            Runnable pending = delivery.getAndSet(null);
+            if (pending != null) pending.run();
+        }
     }
 }

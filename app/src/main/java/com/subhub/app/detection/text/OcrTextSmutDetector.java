@@ -3,6 +3,8 @@ package com.subhub.app.detection.text;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
 
+import com.google.android.gms.tasks.OnCompleteListener;
+import com.google.android.gms.tasks.Task;
 import com.google.mlkit.vision.common.InputImage;
 import com.google.mlkit.vision.text.Text;
 import com.google.mlkit.vision.text.TextRecognition;
@@ -13,6 +15,9 @@ import com.subhub.app.detection.Detection;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -30,6 +35,7 @@ public final class OcrTextSmutDetector implements AutoCloseable {
     private final TextSmutDetectionFactory factory;
     private final AtomicBoolean warmupRequested = new AtomicBoolean();
     private final OcrRecognizerLease lifetime;
+    private final Map<OnCompleteListener<Text>, Bitmap> submittedPixels = new ConcurrentHashMap<>();
 
     public OcrTextSmutDetector(SmutTextClassifier classifier) {
         recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
@@ -42,21 +48,23 @@ public final class OcrTextSmutDetector implements AutoCloseable {
         if (callbackExecutor == null || !warmupRequested.compareAndSet(false, true)) return;
         OcrRecognizerLease.Operation operation = lifetime.begin();
         if (operation == null) return;
-        Bitmap warmup = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888);
-        warmup.eraseColor(android.graphics.Color.WHITE);
+        Bitmap warmup = null;
+        InputImage input;
         try {
-            // Recycling this tiny fixture requires no classifier work or service-owned executor.
-            // Completion also runs for cancellation, including close during model warmup.
-            recognizer.process(InputImage.fromBitmap(warmup, 0))
-                    .addOnCompleteListener(Runnable::run, ignored -> {
-                        try { warmup.recycle(); }
-                        finally { operation.close(); }
-                    });
-        } catch (RuntimeException error) {
-            warmup.recycle();
+            warmup = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888);
+            warmup.eraseColor(android.graphics.Color.WHITE);
+            input = InputImage.fromBitmap(warmup, 0);
+        } catch (RuntimeException | Error preparationFailure) {
+            if (warmup != null) warmup.recycle();
             operation.close();
-            throw error;
+            throw preparationFailure;
         }
+        Bitmap pixels = warmup;
+        // Warm-up has no caller delivery. It releases pixels on the SDK terminal thread.
+        recognize(pixels, input, ignored -> {
+            pixels.recycle();
+            operation.close();
+        });
     }
 
     public void detect(
@@ -77,35 +85,66 @@ public final class OcrTextSmutDetector implements AutoCloseable {
             callback.onFailure(new IllegalStateException("OCR detector is closed"));
             return;
         }
+        InputImage input;
         try {
-            recognizer.process(InputImage.fromBitmap(bitmap, 0))
-                .addOnCompleteListener(Runnable::run, task -> {
-                    try { callback.onRecognitionFinished(); }
-                    finally { operation.close(); }
-                    OcrCallbackDispatcher.dispatch(
-                        callbackExecutor, () -> {
-                            if (!task.isSuccessful()) {
-                                Exception error = task.isCanceled()
-                                        ? new CancellationException("OCR task cancelled") : task.getException();
-                                callback.onFailure(error != null ? error
-                                        : new IllegalStateException("OCR task completed without a result"));
-                                return;
-                            }
-                            List<Detection> mapped;
-                            try {
-                                mapped = mapDetections(task.getResult(), config,
-                                        ocrWidth, ocrHeight, sourceWidth, sourceHeight);
-                            } catch (RuntimeException error) {
-                                callback.onFailure(error);
-                                return;
-                            }
-                            callback.onComplete(mapped);
-                        }, callback::onFailure);
-                });
-        } catch (RuntimeException error) {
-            operation.close();
-            throw error;
+            input = InputImage.fromBitmap(bitmap, 0);
+        } catch (RuntimeException preparationFailure) {
+            deliver(operation, () -> callback.onFailure(preparationFailure));
+            return;
+        } catch (Error preparationFailure) {
+            // No SDK request owns the pixels. Settle the caller before propagating the error.
+            deliver(operation, () -> callback.onFailure(
+                    new IllegalStateException("OCR input preparation failed", preparationFailure)));
+            throw preparationFailure;
         }
+        recognize(bitmap, input, task -> {
+            callback.onRecognitionFinished();
+            OcrCallbackDispatcher.dispatch(callbackExecutor,
+                    () -> deliver(operation, () -> {
+                        if (!task.isSuccessful()) {
+                            Exception error = task.isCanceled()
+                                    ? new CancellationException("OCR task cancelled") : task.getException();
+                            callback.onFailure(error != null ? error
+                                    : new IllegalStateException("OCR task completed without a result"));
+                            return;
+                        }
+                        List<Detection> mapped;
+                        try {
+                            mapped = mapDetections(task.getResult(), config,
+                                    ocrWidth, ocrHeight, sourceWidth, sourceHeight);
+                        } catch (RuntimeException error) {
+                            callback.onFailure(error);
+                            return;
+                        }
+                        callback.onComplete(mapped);
+                    }),
+                    rejected -> deliver(operation, () -> callback.onFailure(rejected)));
+        });
+    }
+
+    private void recognize(Bitmap pixels, InputImage input, OnCompleteListener<Text> complete) {
+        submittedPixels.put(complete, pixels);
+        // A synchronous SDK throw is not a terminal result. Until there is an exact receipt,
+        // the recognizer and its pixels remain owned.
+        Task<Text> task = Objects.requireNonNull(recognizer.process(input));
+        AtomicBoolean terminal = new AtomicBoolean();
+        OnCompleteListener<Text> once = result -> {
+            if (!terminal.compareAndSet(false, true)) return;
+            submittedPixels.remove(complete);
+            complete.onComplete(result);
+        };
+        try {
+            task.addOnCompleteListener(Runnable::run, once);
+        } catch (RuntimeException | Error registrationFailure) {
+            // Registration may have succeeded. Observe the exact task without adding a listener.
+            if (!terminal.get() && task.isComplete()) once.onComplete(task);
+            throw registrationFailure;
+        }
+    }
+
+    private static void deliver(OcrRecognizerLease.Operation operation, Runnable callback) {
+        try { callback.run(); }
+        finally { operation.close(); }
     }
 
     private List<Detection> mapDetections(
@@ -149,9 +188,7 @@ public final class OcrTextSmutDetector implements AutoCloseable {
         return factory.create(text, bounds, match, width, height, "TEXT_SMUT_OCR_");
     }
 
-    /** Includes warm-up/detection SDK tasks and the actual recognizer.close return.
-     * This is model retirement only; the caller separately owns queued result callbacks and pixels.
-     */
+    /** Includes SDK completion, result delivery after input release, and recognizer.close return. */
     public boolean managedResourcesDrained() { return lifetime.managedResourcesDrained(); }
 
     @Override public void close() {

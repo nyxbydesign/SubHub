@@ -11,15 +11,15 @@ final class OcrCallbackDispatcher {
 
     static void dispatch(Executor worker, Runnable work,
                          Consumer<RejectedExecutionException> rejectedCleanup) {
-        AtomicBoolean started = new AtomicBoolean();
+        AtomicBoolean claimed = new AtomicBoolean();
         try {
             worker.execute(() -> {
-                started.set(true);
-                work.run();
+                if (claimed.compareAndSet(false, true)) work.run();
             });
         } catch (RejectedExecutionException rejected) {
             // A direct executor's callback error is not an executor-admission failure.
-            if (started.get()) throw rejected;
+            // If a rejected executor did enqueue the relay, it can no longer deliver a result.
+            if (!claimed.compareAndSet(false, true)) throw rejected;
             rejectedCleanup.accept(rejected);
         }
     }

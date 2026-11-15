@@ -41,4 +41,16 @@ public final class OcrCallbackDispatcherTest {
             fail("Callback exception missing");
         } catch (RejectedExecutionException actual) { assertSame(expected, actual); }
     }
+
+    @Test public void rejectAfterEnqueueCannotDeliverTwice() {
+        AtomicReference<Runnable> queued = new AtomicReference<>();
+        AtomicInteger work = new AtomicInteger(), rejected = new AtomicInteger();
+        OcrCallbackDispatcher.dispatch(command -> {
+            queued.set(command);
+            throw new RejectedExecutionException();
+        }, work::incrementAndGet, error -> rejected.incrementAndGet());
+        queued.get().run();
+        assertEquals(0, work.get());
+        assertEquals(1, rejected.get());
+    }
 }
