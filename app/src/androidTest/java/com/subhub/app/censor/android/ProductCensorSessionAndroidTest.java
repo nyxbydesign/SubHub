@@ -2292,7 +2292,7 @@ public final class ProductCensorSessionAndroidTest {
 
     /** Real manager/session/timer, with only its per-app ledger redirected to new fixture-owned storage. */
     private final class IsolatedScreenLimits implements AutoCloseable {
-        final Object actualService;
+        final Object actualLimits;
         final AppTimerManager original;
         final java.lang.reflect.Field timersField;
         final String usageName = "censor_screen_limits_" + UUID.randomUUID().toString().replace("-", "") + "_usage";
@@ -2302,11 +2302,11 @@ public final class ProductCensorSessionAndroidTest {
         boolean attached, closed, cleanupQuarantined;
 
         IsolatedScreenLimits(Object actualService) throws Exception {
-            this.actualService = actualService;
+            this.actualLimits = censorField(actualService, "limits");
             assertFalse("Fixture setup leaves ordinary budgets disabled", preferences.getBoolean(AppTimerManager.KEY_PER_APP_ENABLED, false));
             assertFalse(preferences.getBoolean(AppTimerManager.KEY_TOTAL_ENABLED, false));
-            original = (AppTimerManager) censorField(actualService, "timers");
-            timersField = actualService.getClass().getDeclaredField("timers"); timersField.setAccessible(true);
+            original = (AppTimerManager) censorField(actualLimits, "timers");
+            timersField = actualLimits.getClass().getDeclaredField("timers"); timersField.setAccessible(true);
             assertTrue(usageName.matches("censor_screen_limits_[a-f0-9]{32}_usage"));
             assertFalse("Never borrow an existing usage database", context.getDatabasePath(databaseName).exists());
             assertTrue("Never borrow existing usage preferences", context.getSharedPreferences(usageName, Context.MODE_PRIVATE).getAll().isEmpty());
@@ -2324,7 +2324,7 @@ public final class ProductCensorSessionAndroidTest {
                 assertSame(context.getSharedPreferences(usageName, Context.MODE_PRIVATE), censorField(timers, "usagePreferences"));
                 assertSame(history, censorField(timers, "suppliedHistory"));
                 main(() -> {
-                    try { timersField.set(actualService, timers); attached = true; resetUsageObservation(actualService); }
+                    try { timersField.set(actualLimits, timers); attached = true; resetUsageObservation(actualLimits); }
                     catch (Exception failure) { throw new AssertionError(failure); }
                 });
                 timers.updateAllowances(Collections.singletonMap(TARGET, 37));
@@ -2342,7 +2342,7 @@ public final class ProductCensorSessionAndroidTest {
             assertTrue(attached && !closed); AtomicReference<LimitsObservation> observed = new AtomicReference<>();
             main(() -> {
                 try {
-                    Object usage = censorField(actualService, "usageSession");
+                    Object usage = censorField(actualLimits, "usageSession");
                     observed.set(new LimitsObservation(timers.snapshot(TARGET, System.currentTimeMillis()).appUsedMillis,
                             SystemClock.elapsedRealtime(), (Long) censorField(usage, "lastObserved"),
                             (Long) censorField(usage, "pendingMillis"), (Boolean) censorField(usage, "qualified")));
@@ -2397,16 +2397,16 @@ public final class ProductCensorSessionAndroidTest {
                                 .putBoolean(AppTimerManager.KEY_TOTAL_ENABLED, false).commit());
                     } finally {
                         try {
-                            timersField.set(actualService, original);
-                            assertSame(original, timersField.get(actualService));
-                            resetUsageObservation(actualService); attached = false;
+                            timersField.set(actualLimits, original);
+                            assertSame(original, timersField.get(actualLimits));
+                            resetUsageObservation(actualLimits); attached = false;
                         }
                         catch (Exception failure) { throw new AssertionError(failure); }
                     }
                 });
                 main(() -> {
                     assertFalse("Never close a ledger still attached to the service", attached);
-                    try { assertSame("Verify the exact original producer before ledger shutdown", original, timersField.get(actualService)); }
+                    try { assertSame("Verify the exact original producer before ledger shutdown", original, timersField.get(actualLimits)); }
                     catch (Exception failure) { throw new AssertionError(failure); }
                 });
                 history.flush();
@@ -2433,8 +2433,8 @@ public final class ProductCensorSessionAndroidTest {
         }
     }
 
-    private static void resetUsageObservation(Object service) throws Exception {
-        Object usage = censorField(service, "usageSession");
+    private static void resetUsageObservation(Object limits) throws Exception {
+        Object usage = censorField(limits, "usageSession");
         java.lang.reflect.Method reset = usage.getClass().getDeclaredMethod("reset"); reset.setAccessible(true); reset.invoke(usage);
     }
     private static final class LimitsObservation {

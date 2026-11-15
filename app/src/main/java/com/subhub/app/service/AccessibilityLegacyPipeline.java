@@ -16,7 +16,6 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
-import android.widget.Toast;
 
 import androidx.annotation.RequiresApi;
 
@@ -27,8 +26,6 @@ import com.subhub.app.censor.android.AccessibilityWindowReader;
 import com.subhub.app.censor.engine.SceneEngine;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.appmode.AppModePolicy;
-import com.subhub.app.appmode.AppTimerManager;
-import com.subhub.app.appmode.AppTimerRuntimePolicy;
 import com.subhub.app.detection.BBox;
 import com.subhub.app.detection.CensorCoverage;
 import com.subhub.app.detection.Detection;
@@ -322,8 +319,7 @@ final class AccessibilityLegacyPipeline {
             if (android.content.Intent.ACTION_SCREEN_OFF.equals(intent.getAction())
                     || android.content.Intent.ACTION_SCREEN_ON.equals(intent.getAction())
                     || android.content.Intent.ACTION_USER_PRESENT.equals(intent.getAction())) {
-                usageSession.reset();
-                usageForegroundPackage = "";
+                if (limits != null) limits.resetUsage();
                 refreshCensorScreen(intent.getAction());
                 if (running) {
                     if (!productQualificationRoute && censorScreen.eligible()) syncForegroundFromActiveRoot(System.currentTimeMillis());
@@ -454,9 +450,8 @@ final class AccessibilityLegacyPipeline {
     private final Map<Integer, BBox> lastPublishedVisualBoxes = new HashMap<>();
     private volatile boolean overlayNeedsSourceFrame;
     private volatile String foregroundPackage = "";
-    private final ForegroundLimitHandoff foregroundLimitHandoff = new ForegroundLimitHandoff();
     private volatile String guardForegroundPackage = "";
-    private AppTimerManager timers;
+    private AccessibilityAppLimits limits;
     private PenanceManager penance;
     private final DwellInfractionTracker dwellTracker = new DwellInfractionTracker();
     // An OS accessibility connection is not authority to construct another owner's data.
@@ -464,11 +459,6 @@ final class AccessibilityLegacyPipeline {
     private boolean deviceInitialized;
     private long lastMatchedTapUptimeMillis;
     private long lastMatchedTapEventUptimeMillis;
-    private final ForegroundUsageSession usageSession = new ForegroundUsageSession();
-    private final ForegroundLimitHandoff usageLimitHandoff = new ForegroundLimitHandoff();
-    private String usageForegroundPackage = "";
-    private String lastBlockedPackage = "";
-    private long lastBlockedAtMillis;
     private HardcoreSettingsGuard hardcoreSettingsGuard;
     private ScrollFrameMotionEstimator motionEstimator;
     private SubliminalOverlayController subliminalOverlay;
@@ -779,9 +769,9 @@ final class AccessibilityLegacyPipeline {
                     androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED);
         }
         stats = new StatsRepository(host);
-        timers = new AppTimerManager(host);
         penance = new PenanceManager(host);
         productQualificationRoute = !managedModulesOnly && ProductCensorQualification.enabled(host);
+        limits = new AccessibilityAppLimits(host, stats, this::suspendForAppLimit, !productQualificationRoute);
         if (managedAttachment == null) {
             hardcoreSettingsGuard = new HardcoreSettingsGuard(host);
             subliminalOverlay = new SubliminalOverlayController(host);
@@ -868,8 +858,7 @@ final class AccessibilityLegacyPipeline {
         labCensorSubscription = observeLab(() -> {
             if (!running || labCensorSubscription == null) return;
             // Detach usage at the session boundary; Lab must not count as normal Limits time.
-            usageSession.reset();
-            usageForegroundPackage = "";
+            limits.resetUsage();
             captureEpoch.invalidate();
             invalidateWorldCache("lab-boundary");
             resetTextSnapshots();
@@ -921,7 +910,7 @@ final class AccessibilityLegacyPipeline {
                 syncProductParticipation();
             }
             @Override public void activeChanged(boolean active) {
-                if (active && !foregroundLimitHandoff.effectsAllowed()) {
+                if (active && !limits.effectsAllowed()) {
                     if (productSession != null) productSession.stop();
                     return;
                 }
@@ -954,8 +943,7 @@ final class AccessibilityLegacyPipeline {
         });
         labCensorSubscription = observeLab(() -> {
             if (!running || productSession == null) return;
-            usageSession.reset();
-            usageForegroundPackage = "";
+            limits.resetUsage();
             dwellTracker.clear(); tapTracker.clear();
             productSession.ownershipChanged();
             syncProductParticipation(); reevaluateSubliminals();
@@ -966,7 +954,7 @@ final class AccessibilityLegacyPipeline {
     private void syncProductParticipation() {
         AppModeManager mode = new AppModeManager(host);
         syncPopupParticipation(
-                foregroundEffectsEligible() && foregroundLimitHandoff.effectsAllowed() && !HardcoreSettingsGuard.isSettingsPackage(foregroundPackage) && mode.shouldShowPopups(foregroundPackage));
+                foregroundEffectsEligible() && limits.effectsAllowed() && !HardcoreSettingsGuard.isSettingsPackage(foregroundPackage) && mode.shouldShowPopups(foregroundPackage));
     }
 
     /** Read-only native qualification assertion; field construction does not mean a legacy runtime started. */
@@ -6135,7 +6123,7 @@ final class AccessibilityLegacyPipeline {
         if (packageName == null || (!productQualificationRoute && packageName.isEmpty())
                 || packageName.equals(foregroundPackage)) return;
         accountForegroundUsage(now);
-        foregroundLimitHandoff.observed(packageName);
+        limits.foregroundChanged(packageName);
         if (!productQualificationRoute) captureEpoch.invalidate();
         activeApplicationWindowId.set(-1);
         String activityPreviousPackage = foregroundPackage;
@@ -6258,113 +6246,24 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void accountForegroundUsage(long nowMillis) {
-        usageForegroundPackage = "";
-        if (timers == null || !appTimerRuntimeActive(nowMillis)
-                || !timers.loadSettings().anyEnabled()) {
-            usageSession.reset();
-            return;
-        }
-        AppModeManager mode = new AppModeManager(host);
-        String observed;
-        try {
-            observed = resolveUsageForegroundPackage(mode.inputMethodPackage());
-        } catch (RuntimeException unavailable) {
-            // A failed observation cannot extend a previously visible app's lifetime.
-            usageSession.reset();
-            throw unavailable;
-        }
-        usageForegroundPackage = observed;
-        // Missing/locked windows are unknown, not proof that a requested Home completed.
-        if (!observed.isEmpty()) usageLimitHandoff.observed(observed);
-        Set<String> selected = mode.timerScopeForForeground(observed);
-        if (observed.isEmpty() || !selected.contains(observed)
-                || !usageLimitHandoff.accountingAllowed()) {
-            usageSession.reset();
-            return;
-        }
-        long elapsed = usageSession.observe(observed, SystemClock.elapsedRealtime());
-        if (elapsed > 0L) timers.recordUsage(observed, elapsed, selected, nowMillis);
+        if (limits != null) limits.account(nowMillis);
     }
 
-    private String resolveUsageForegroundPackage(String inputMethodPackage) {
-        android.os.PowerManager power = host.getSystemService(android.os.PowerManager.class);
-        android.app.KeyguardManager keyguard = host.getSystemService(android.app.KeyguardManager.class);
-        boolean interactive = power != null && power.isInteractive();
-        boolean locked = keyguard == null || keyguard.isKeyguardLocked();
-        return ForegroundUsageWindowReader.read(interactive && !locked ? host.getWindows() : null,
-                inputMethodPackage, interactive, locked);
-    }
-
-    /** Returns true while a confirmed app's spent budget suspends participation. */
     private boolean enforceForegroundLimit(long nowMillis) {
-        if (timers == null || !appTimerRuntimeActive(nowMillis)
-                || !timers.loadSettings().anyEnabled()) {
-            usageLimitHandoff.budgetReached(false);
-            foregroundLimitHandoff.budgetReached(false);
-            lastBlockedPackage = "";
-            lastBlockedAtMillis = 0L;
-            return false;
-        }
-        if (usageForegroundPackage.isEmpty()) {
-            if (!usageLimitHandoff.accountingAllowed()) return true;
-            foregroundLimitHandoff.budgetReached(false);
-            return false;
-        }
-        AppModeManager mode = new AppModeManager(host);
-        String blockedPackage = usageForegroundPackage;
-        Set<String> selected = mode.timerScopeForForeground(blockedPackage);
-        AppTimerManager.LimitStatus status = timers.limitStatus(
-                blockedPackage, selected, nowMillis);
-        usageLimitHandoff.budgetReached(status != AppTimerManager.LimitStatus.NONE);
-        if (status == AppTimerManager.LimitStatus.NONE
-                || (usageLimitHandoff.accountingAllowed() && !usageSession.qualified(blockedPackage))) {
-            foregroundLimitHandoff.budgetReached(false);
-            return false;
-        }
+        return limits.enforce(foregroundPackage, nowMillis);
+    }
 
-        foregroundLimitHandoff.budgetReached(blockedPackage.equals(foregroundPackage));
-        if (!usageLimitHandoff.accountingAllowed()) return true;
+    private void suspendForAppLimit() {
         deactivateRecognition();
         reevaluateSubliminals();
-        syncPopupParticipation( false);
-        boolean repeated = blockedPackage.equals(lastBlockedPackage)
-                && nowMillis - lastBlockedAtMillis < 3_000L;
-        lastBlockedPackage = blockedPackage;
-        lastBlockedAtMillis = nowMillis;
-        int message = status == AppTimerManager.LimitStatus.PER_APP
-                ? com.subhub.app.R.string.app_timer_blocked_app
-                : com.subhub.app.R.string.app_timer_blocked_total;
-        if (!repeated) {
-            Toast.makeText(host, message, Toast.LENGTH_LONG).show();
-            com.subhub.app.remote.ExtraTimeNotifications.reached(host, blockedPackage);
-            stats.recordLimitIntervention();
-        }
-        if (!productQualificationRoute) com.subhub.app.remote.RemoteActivityRecorder.limit(blockedPackage,
-                status == AppTimerManager.LimitStatus.PER_APP,
-                status == AppTimerManager.LimitStatus.PER_APP ? timers.allowanceMinutes(blockedPackage) : timers.loadSettings().totalMinutes,
-                selected, nowMillis);
-        Log.i(TAG, "Daily app limit enforced for " + blockedPackage + " (" + status + ")");
-        if (host.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)) {
-            // A Home request is not an observed app exit; stale roots must not create another entry.
-            foregroundLimitHandoff.homeRequested();
-            usageLimitHandoff.homeRequested();
-            usageSession.reset();
-        }
-        return true;
-    }
-
-    private boolean appTimerRuntimeActive(long nowMillis) {
-        if (CensorLabCensorSession.isActive()) return false;
-        boolean armed = new AppModeManager(host).isEffectivelyArmed(nowMillis);
-        boolean limitsEnabled = new FeatureModuleManager(host).isLimitsEnabled();
-        return AppTimerRuntimePolicy.shouldRun(armed, limitsEnabled);
+        syncPopupParticipation(false);
     }
 
     private void reevaluateRecognition() {
         if (!running || settings == null) return;
         refreshCensorScreen(null);
         if (managedModulesOnly) {
-            boolean eligible = foregroundEffectsEligible() && foregroundLimitHandoff.effectsAllowed()
+            boolean eligible = foregroundEffectsEligible() && limits.effectsAllowed()
                     && !HardcoreSettingsGuard.isSettingsPackage(foregroundPackage)
                     && new AppModeManager(host).shouldShowPopups(foregroundPackage);
             syncPopupParticipation(eligible); return;
@@ -6376,7 +6275,7 @@ final class AccessibilityLegacyPipeline {
         }
         if (productQualificationRoute) {
             if (Build.VERSION.SDK_INT >= 34 && productSession != null) {
-                if (foregroundLimitHandoff.effectsAllowed()) productSession.request(); else productSession.stop();
+                if (limits.effectsAllowed()) productSession.request(); else productSession.stop();
             }
             syncProductParticipation();
             return;
@@ -6388,7 +6287,7 @@ final class AccessibilityLegacyPipeline {
         FeatureModuleManager modules = new FeatureModuleManager(host);
         ForegroundWindowResolver.Candidate live = resolveLiveApplicationWindow();
         boolean shouldRun = live != null && live.packageName.equals(foregroundPackage)
-                && foregroundLimitHandoff.effectsAllowed() && !settingsPackage && appMode.shouldRecognize(foregroundPackage);
+                && limits.effectsAllowed() && !settingsPackage && appMode.shouldRecognize(foregroundPackage);
         Log.i(TAG, "RECOGNITION_DECISION package=" + foregroundPackage
                 + " active=" + recognitionActive
                 + " shouldRun=" + shouldRun
@@ -6402,7 +6301,7 @@ final class AccessibilityLegacyPipeline {
         else if (!shouldRun && recognitionActive) deactivateRecognition();
         syncPopupParticipation(
                 live != null && live.packageName.equals(foregroundPackage) && censorScreen.eligible()
-                        && foregroundLimitHandoff.effectsAllowed() && !settingsPackage && appMode.shouldShowPopups(foregroundPackage));
+                        && limits.effectsAllowed() && !settingsPackage && appMode.shouldShowPopups(foregroundPackage));
     }
 
     private boolean foregroundEffectsEligible() {
@@ -6412,7 +6311,7 @@ final class AccessibilityLegacyPipeline {
 
     private void reevaluateSubliminals() {
         if (!running || subliminalOverlay == null) return;
-        boolean shouldRun = foregroundEffectsEligible() && foregroundLimitHandoff.effectsAllowed() && !HardcoreSettingsGuard.isSettingsPackage(foregroundPackage)
+        boolean shouldRun = foregroundEffectsEligible() && limits.effectsAllowed() && !HardcoreSettingsGuard.isSettingsPackage(foregroundPackage)
                 && new AppModeManager(host).shouldShowSubliminal(foregroundPackage);
         subliminalOverlay.setEligible(shouldRun);
     }
