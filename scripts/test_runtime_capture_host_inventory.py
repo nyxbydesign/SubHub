@@ -92,8 +92,9 @@ class RuntimeCaptureHostInventoryTest(unittest.TestCase):
         self.assertIn('finally { super.onDestroy(); }', shell)
         self.assertNotIn('initializeDeviceRuntime', shell)
         pipeline_cleanup = body(self.pipeline, 'void destroyLegacy()')
-        pipeline_neutral = body(pipeline_cleanup, 'if (!deviceInitialized)')
-        self.assertIn('return;', pipeline_neutral)
+        early_return = 'if (!deviceInitialized) return;'
+        pipeline_neutral = pipeline_cleanup[:pipeline_cleanup.index(early_return)]
+        self.assertLess(pipeline_cleanup.index(early_return), pipeline_cleanup.index('running = false'))
         for banned in ('stats', 'tapTracker', 'PopupStormManager', 'ForegroundAppState', 'AppModeManager'):
             self.assertNotIn(banned, neutral)
             self.assertNotIn(banned, pipeline_neutral)
@@ -124,11 +125,18 @@ class RuntimeCaptureHostInventoryTest(unittest.TestCase):
         self.assertNotIn('worker.shutdown()', close)
         retire = body(self.pipeline, 'private void retireLegacyCaptureWorker()')
         self.assertIn('capture.execute(', retire)
-        self.assertIn('capture.shutdown()', retire)
+        self.assertIn('disposeLegacy(capture::shutdown)', retire)
         request = body(self.pipeline, 'private void requestScreenshot()')
         self.assertLess(request.index('AccessibilityScreenshotLease.begin'), request.index('host.takeScreenshotOfWindow'))
         self.assertIn('lease.bufferReleased()', request)
         self.assertIn('lease.callbackReturned()', request)
+
+    def test_compatibility_core_requires_actual_capture_cleanup_and_terminated_lanes(self):
+        drain = body(self.pipeline, 'boolean legacyCoreResourcesDrained()')
+        self.assertIn('!legacyCaptureCleanupReturned', drain)
+        self.assertIn('!diagnosticCaptureRetired()', drain)
+        self.assertLess(drain.index('lane.isTerminated()'), drain.index('pipelineCallbacks.seal'))
+        self.assertIn('pipelineCallbacks.drained() && !legacyCloseFailed', drain)
 
     def test_only_the_temporary_demo_factory_installs_a_gateway(self):
         for path in (ROOT / 'app/src/main/java').rglob('*.java'):

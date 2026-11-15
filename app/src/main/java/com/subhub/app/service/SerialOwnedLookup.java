@@ -30,7 +30,7 @@ public final class SerialOwnedLookup<T> implements AutoCloseable {
     private final ArrayDeque<Entry> pending = new ArrayDeque<>();
     private long generation;
     private int outstanding;
-    private boolean draining, closed;
+    private boolean draining, closed, disposalFailed;
 
     public SerialOwnedLookup(int capacity, Executor executor, Processor<T> processor,
             Consumer<T> disposer, BiConsumer<T, RuntimeException> failure) {
@@ -69,12 +69,13 @@ public final class SerialOwnedLookup<T> implements AutoCloseable {
                 }
             }
         }
-        for (Entry entry : abandoned) entry.release();
-        if (result == Offer.FULL || result == Offer.CLOSED) disposer.accept(resource);
+        releaseAll(abandoned);
+        if (result == Offer.FULL || result == Offer.CLOSED) dispose(resource);
         return result;
     }
 
     public synchronized int outstanding() { return outstanding; }
+    synchronized boolean drained() { return closed && !draining && outstanding == 0 && !disposalFailed; }
 
     /** Queued resources close now; a blocking lookup or posted UI delivery closes on completion. */
     public void invalidate() {
@@ -84,7 +85,7 @@ public final class SerialOwnedLookup<T> implements AutoCloseable {
             abandoned = new ArrayList<>(pending);
             pending.clear();
         }
-        for (Entry entry : abandoned) entry.release();
+        releaseAll(abandoned);
     }
 
     @Override public void close() {
@@ -128,7 +129,28 @@ public final class SerialOwnedLookup<T> implements AutoCloseable {
                     }
                 }
             }
-            for (Entry entry : abandoned) entry.release();
+            releaseAll(abandoned);
+        }
+    }
+
+    private void releaseAll(List<Entry> entries) {
+        Throwable first = null;
+        for (Entry entry : entries) {
+            try { entry.release(); }
+            catch (RuntimeException | Error failure) {
+                if (first == null) first = failure;
+                else if (first != failure) first.addSuppressed(failure);
+            }
+        }
+        if (first instanceof RuntimeException failure) throw failure;
+        if (first instanceof Error failure) throw failure;
+    }
+
+    private void dispose(T resource) {
+        try { disposer.accept(resource); }
+        catch (RuntimeException | Error failure) {
+            synchronized (this) { disposalFailed = true; }
+            throw failure;
         }
     }
 
@@ -147,7 +169,7 @@ public final class SerialOwnedLookup<T> implements AutoCloseable {
         }
         @Override public void release() {
             if (!released.compareAndSet(false, true)) return;
-            try { disposer.accept(resource); }
+            try { dispose(resource); }
             finally {
                 synchronized (SerialOwnedLookup.this) { outstanding--; }
             }

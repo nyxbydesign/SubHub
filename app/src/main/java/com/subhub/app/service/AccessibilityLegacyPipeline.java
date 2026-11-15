@@ -117,7 +117,7 @@ final class AccessibilityLegacyPipeline {
     private PopupStormManager.ServiceParticipation managedPopups;
     private final java.util.List<OverlayController> retiredOverlays = new java.util.ArrayList<>();
     private final java.util.List<OcrTextSmutDetector> retiredOcr = new java.util.ArrayList<>();
-    private final java.util.List<ScheduledExecutorService> ownedManagedWorkers = new java.util.ArrayList<>();
+    private final java.util.List<ScheduledExecutorService> ownedWorkerLanes = new java.util.ArrayList<>();
     private volatile boolean managedCloseStarted, managedBackStarted, managedBackReturned;
     private boolean managedCallbacksSealed;
     // Compatibility teardown has no whole-resource drain proof. Retain bootstrap occupancy for
@@ -289,6 +289,8 @@ final class AccessibilityLegacyPipeline {
     private final OwnedCaptureLifetime nativeScreenshotRequests = new OwnedCaptureLifetime();
     private final OwnedCaptureLifetime screenshotOcrRequests = new OwnedCaptureLifetime();
     private boolean legacyCloseStarted;
+    private boolean legacyCallbacksSealed;
+    private volatile boolean legacyCloseFailed, legacyCaptureCleanupReturned;
     private final PipelineMain main = new PipelineMain();
     private final class PipelineMain {
         boolean post(Runnable action) { return post(action, () -> {}); }
@@ -746,6 +748,7 @@ final class AccessibilityLegacyPipeline {
         for (OcrTextSmutDetector retired : retiredOcr) if (!retired.managedResourcesDrained()) return false;
         if (!nativeScreenshotRequests.drained() || !screenshotOcrRequests.drained()
                 || pipelineCallbacks.outstanding() != 0) return false;
+        if (scrollLookup != null && !scrollLookup.drained()) return false;
         if (managedPopups != null && !managedPopups.managedResourcesDrained()) return false;
         if (hardcoreSettingsGuard != null && !hardcoreSettingsGuard.managedResourcesDrained()) return false;
         if (subliminalOverlay != null && !subliminalOverlay.managedResourcesDrained()) return false;
@@ -771,13 +774,13 @@ final class AccessibilityLegacyPipeline {
             if (worker == null) dispose.run(); else worker.execute(dispose);
             return false;
         }
-        if (!managedBackReturned || pipelineCallbacks.outstanding() != 0) return false;
+        if (!managedBackReturned || !diagnosticCaptureRetired() || pipelineCallbacks.outstanding() != 0) return false;
         if (!managedCallbacksSealed) {
             managedCallbacksSealed = true; pipelineCallbacks.seal(() -> {});
-            for (ScheduledExecutorService lane : ownedManagedWorkers) lane.shutdown();
+            for (ScheduledExecutorService lane : ownedWorkerLanes) lane.shutdown();
         }
         if (!pipelineCallbacks.drained()) return false;
-        for (ScheduledExecutorService lane : ownedManagedWorkers) if (!lane.isTerminated()) return false;
+        for (ScheduledExecutorService lane : ownedWorkerLanes) if (!lane.isTerminated()) return false;
         return true;
     }
 
@@ -823,7 +826,7 @@ final class AccessibilityLegacyPipeline {
         productQualificationRoute = managedAttachment != null && !managedModulesOnly && ProductCensorQualification.enabled(host);
         limits = new AccessibilityAppLimits(host, stats, this::suspendForAppLimit, !productQualificationRoute);
         if (managedAttachment == null) {
-            hardcoreSettingsGuard = new HardcoreSettingsGuard(host);
+            hardcoreSettingsGuard = HardcoreSettingsGuard.forDeviceOwner(host);
             subliminalOverlay = new SubliminalOverlayController(host);
         } else {
             DeviceAccessibilityAttachment exact = managedAttachment;
@@ -3942,9 +3945,9 @@ final class AccessibilityLegacyPipeline {
             thread.setDaemon(true);
             return thread;
         });
-        if (managedAttachment == null) return pipelineCallbacks.wrapLegacy(executor);
         ScheduledExecutorService lane = pipelineCallbacks.wrap(executor);
-        ownedManagedWorkers.add(lane);
+        ownedWorkerLanes.removeIf(ScheduledExecutorService::isTerminated);
+        ownedWorkerLanes.add(lane);
         return lane;
     }
 
@@ -6535,7 +6538,11 @@ final class AccessibilityLegacyPipeline {
         experimentalAnchorSampler = null;
         if (sampler != null) {
             try { sampler.close(); }
-            catch (RuntimeException failure) { Log.w(TAG, "ANCHOR_ASYNC_CLOSE_FAILED", failure); }
+            catch (RuntimeException | Error failure) {
+                if (managedAttachment != null) managedAttachment.fail();
+                else legacyCloseFailed = true;
+                Log.w(TAG, "ANCHOR_ASYNC_CLOSE_FAILED", failure);
+            }
         }
         if ((sampler != null || presenter != null) && overlay != null) overlay.clearMeasuredViewport();
     }
@@ -7399,93 +7406,143 @@ final class AccessibilityLegacyPipeline {
     }
 
     void destroyLegacy() {
-        if (!deviceInitialized) {
-            // Unsupported/unselected OS shells have no DEVICE state to account, stop or clear.
-            
-            return;
-        }
+        requireLegacyCleanupMain();
         if (legacyCloseStarted) return;
         legacyCloseStarted = true;
+        if (!deviceInitialized) return;
+        running = false;
+        captureEpoch.invalidate();
         if (censorInstance == this) censorInstance = null;
+        if (hardcoreSettingsGuard != null) hardcoreSettingsGuard.seal();
+
         idleGeneration++;
         if (idleRetirement != null) main.removeCallbacks(idleRetirement);
-        if (powerReceiverRegistered) { host.unregisterReceiver(powerReceiver); powerReceiverRegistered = false; }
-        if (labCensorSubscription != null) {
+        if (powerReceiverRegistered) disposeLegacy(() -> {
+            host.unregisterReceiver(powerReceiver);
+            powerReceiverRegistered = false;
+        });
+        if (labCensorSubscription != null) disposeLegacy(() -> {
             labCensorSubscription.close();
             labCensorSubscription = null;
-        }
+        });
+        if (settings != null) disposeLegacy(() ->
+                settings.preferences().unregisterOnSharedPreferenceChangeListener(listener));
         com.subhub.app.appmode.ForegroundAppState.clear();
-        accountForegroundUsage(System.currentTimeMillis());
-        running = false;
-        screenshotScheduler.stop();
-        durationChanged();
-        if (scrollLookup != null) scrollLookup.close();
-        if (scrollLookupWorker != null) scrollLookupWorker.shutdown();
+        disposeLegacy(() -> accountForegroundUsage(System.currentTimeMillis()));
+        disposeLegacy(this::durationChanged);
+
+        disposeLegacy(screenshotScheduler::stop);
+        if (scrollLookup != null) disposeLegacy(scrollLookup::close);
+        if (scrollLookupWorker != null) disposeLegacy(scrollLookupWorker::shutdown);
         main.removeCallbacks(timerTick);
-        deactivateRecognition();
-        popupManager().stop();
-        if (settings != null) {
-            settings.preferences().unregisterOnSharedPreferenceChangeListener(listener);
+        disposeLegacy(this::deactivateRecognition);
+        disposeLegacy(this::stopExperimentalAnchorSampler);
+        if (scenePresenter != null) {
+            LatestFrameBroker<PendingScenePresentation> retired = scenePresenter;
+            scenePresenter = null;
+            disposeLegacy(retired::close);
         }
-        if (productQualificationRoute && Build.VERSION.SDK_INT >= 34) {
-            CensorProductSession selected = productSession;
-            productSession = null;
-            try { if (selected != null) selected.close(); }
-            finally {
-                if (selected != null) ProductCensorQualification.disconnected(selected);
-                if (hardcoreSettingsGuard != null) hardcoreSettingsGuard.clear();
-                hardcoreSettingsGuard = null;
-                if (subliminalOverlay != null) subliminalOverlay.close();
-                subliminalOverlay = null;
-                main.removeCallbacks(settledHardcoreGuardRefresh);
-                hardcoreGuardRefreshQueued.set(false);
-                
-            }
-            return;
+        if (overlay != null) {
+            OverlayController retired = overlay;
+            overlay = null;
+            disposeLegacy(() -> retireOverlay(retired));
         }
-        // Android delivers both terminals on this worker. Its shutdown follows retirement
-        // of accepted SDK callbacks and result buffers, including frames held by QUALITY.
-        retireVisualWorkers();
-        nativeScreenshotRequests.seal(this::retireLegacyCaptureWorker);
-        // Keep the delivery lane alive until queued input and result owners return.
-        screenshotOcrRequests.seal(() -> { if (ocrWorker != null) ocrWorker.shutdown(); });
+        // The shared Popup manager has its own ownership and is outside the core drain below.
+        disposeLegacy(() -> popupManager().stop());
+
+        disposeLegacy(this::retireTextWorker);
+        // End the last visual producer before dropping frame mailboxes. The accepted screenshot
+        // callback/bitmap releases keep their lane until Android and QUALITY have returned.
+        disposeLegacy(this::retireVisualWorkers);
+        disposeLegacy(() -> nativeScreenshotRequests.seal(this::retireLegacyCaptureWorker));
+        disposeLegacy(() -> screenshotOcrRequests.seal(() -> {
+            if (ocrWorker != null) ocrWorker.shutdown();
+        }));
         OcrTextSmutDetector ocr = screenshotText;
         screenshotText = null;
-        closeOcrDetector(ocr);
-        retireTextWorker();
-        if (hardcoreSettingsGuard != null) hardcoreSettingsGuard.clear();
-        hardcoreSettingsGuard = null;
-        if (subliminalOverlay != null) subliminalOverlay.close();
-        subliminalOverlay = null;
+        disposeLegacy(() -> closeOcrDetector(ocr));
+
+        if (hardcoreSettingsGuard != null) disposeLegacy(() -> {
+            if (!main.post(() -> disposeLegacy(hardcoreSettingsGuard::closeFromFreshMainQueue)))
+                throw new IllegalStateException("Hardcore window cleanup dispatch refused");
+        });
+        if (subliminalOverlay != null) disposeLegacy(subliminalOverlay::close);
         main.removeCallbacks(settledHardcoreGuardRefresh);
-        hardcoreGuardRefreshQueued.set(false);
         main.removeCallbacks(settledTextRefresh);
         main.removeCallbacks(contentTextRefresh);
         main.removeCallbacks(staleAccessibilityTextExpiry);
+        main.removeCallbacks(settledScrollTrace);
+        hardcoreGuardRefreshQueued.set(false);
         contentTextRefreshScheduled.set(false);
         dwellTracker.clear();
         tapTracker.clear();
         recognitionActive = false;
-        
+    }
+
+    /** Capture, renderer, Hardcore and Whispers only. The shell must also retire exact Popup work. */
+    boolean legacyCoreResourcesDrained() {
+        requireLegacyCleanupMain();
+        if (!legacyCloseStarted) return false;
+        if (!deviceInitialized) return true;
+        if (legacyCloseFailed || screenRetirementFailed || pipelineCallbacks.failed()
+                || !legacyCaptureCleanupReturned || !visualRetirement.drained() || !textWorkerRetired()
+                || !nativeScreenshotRequests.drained() || !screenshotOcrRequests.drained()
+                || (scrollLookup != null && !scrollLookup.drained())) return false;
+        if (!diagnosticCaptureRetired()) return false;
+        if (!retiredOverlaysDrained()) return false;
+        for (OcrTextSmutDetector retired : retiredOcr) if (!retired.managedResourcesDrained()) return false;
+        if (hardcoreSettingsGuard != null && !hardcoreSettingsGuard.managedResourcesDrained()) return false;
+        if (subliminalOverlay != null && !subliminalOverlay.managedResourcesDrained()) return false;
+        for (ScheduledExecutorService lane : ownedWorkerLanes) if (!lane.isTerminated()) return false;
+        if (!legacyCallbacksSealed) {
+            // No worker may need to post a last cleanup continuation after this point.
+            if (pipelineCallbacks.outstanding() != 0) return false;
+            legacyCallbacksSealed = true;
+            pipelineCallbacks.seal(() -> {});
+        }
+        return pipelineCallbacks.drained() && !legacyCloseFailed;
+    }
+
+    private boolean diagnosticCaptureRetired() {
+        return (preparedFrameRecorder == null || preparedFrameRecorder.terminated())
+                && (chromeGeometryProbe == null || chromeGeometryProbe.terminated());
     }
 
     private void retireLegacyCaptureWorker() {
         ScheduledExecutorService capture = worker;
-        if (capture == null) return;
-        capture.execute(() -> {
+        Runnable release = () -> {
             try {
-                if (Build.VERSION.SDK_INT >= 29 && gpuBitmapPreparer != null) {
-                    gpuBitmapPreparer.close();
-                    gpuBitmapPreparer = null;
-                }
-                if (motionEstimator != null) motionEstimator.close();
-                motionEstimator = null;
-                if (preparedFrameRecorder != null) preparedFrameRecorder.close();
-                if (chromeGeometryProbe != null) chromeGeometryProbe.close();
-            } catch (RuntimeException | Error failure) {
-                DiagnosticsRepository.fail(DIAGNOSTICS_MODE, failure);
-                Log.e(TAG, "Legacy capture worker cleanup was incomplete", failure);
-            } finally { capture.shutdown(); }
-        });
+                disposeLegacy(() -> {
+                    if (Build.VERSION.SDK_INT >= 29 && gpuBitmapPreparer != null) {
+                        gpuBitmapPreparer.close();
+                        gpuBitmapPreparer = null;
+                    }
+                });
+                disposeLegacy(() -> {
+                    if (motionEstimator != null) motionEstimator.close();
+                    motionEstimator = null;
+                });
+                if (preparedFrameRecorder != null) disposeLegacy(preparedFrameRecorder::close);
+                if (chromeGeometryProbe != null) disposeLegacy(chromeGeometryProbe::close);
+                legacyCaptureCleanupReturned = true;
+            } finally {
+                if (capture != null) disposeLegacy(capture::shutdown);
+            }
+        };
+        if (capture == null) release.run(); else capture.execute(release);
+    }
+
+    private void disposeLegacy(Runnable cleanup) {
+        try { cleanup.run(); }
+        catch (RuntimeException | Error failure) {
+            legacyCloseFailed = true;
+            DiagnosticsRepository.fail(DIAGNOSTICS_MODE, failure);
+            Log.e(TAG, "Legacy Accessibility cleanup could not be confirmed", failure);
+        }
+    }
+
+    private static void requireLegacyCleanupMain() {
+        if (Looper.myLooper() != Looper.getMainLooper())
+            throw new IllegalStateException("Legacy Accessibility cleanup requires main");
     }
 }

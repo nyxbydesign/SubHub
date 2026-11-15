@@ -2062,6 +2062,7 @@ public final class ProductCensorSessionAndroidTest {
         Object pipeline = boundCensorService();
         var overlay = (com.subhub.app.overlay.OverlayController) censorField(pipeline, "overlay");
         assertNotNull(overlay);
+        assertFalse(legacyCoreRetired(pipeline));
         var view = (android.view.View) censorField(overlay, "view");
         var pool = (com.subhub.app.capture.CustomImagePool) censorField(view, "customImages");
         var loader = (java.util.concurrent.ExecutorService) censorField(censorField(pool, "state"), "loader");
@@ -2110,11 +2111,13 @@ public final class ProductCensorSessionAndroidTest {
             });
             assertFalse("The window cannot acknowledge the old loader", overlay.managedResourcesDrained());
             assertFalse("The old inference lane still owns its entered work", inference.isTerminated());
+            assertFalse("Window removal alone cannot retire the old core", legacyCoreRetired(pipeline));
             assertFalse("Submitted artwork is abandoned without recycling", submitted.get().isRecycled());
             artwork.release.countDown();
             await("Old renderer owns no entered callbacks or artwork", overlay::managedResourcesDrained);
             assertFalse(submitted.get().isRecycled());
             assertTrue(loader.isTerminated());
+            assertFalse("The core still owns entered FAST work after artwork returns", legacyCoreRetired(pipeline));
             java.nio.file.Files.delete(image);
             java.nio.file.Files.delete(pack);
         } finally {
@@ -2122,6 +2125,7 @@ public final class ProductCensorSessionAndroidTest {
             artwork.release.countDown();
         }
         assertTrue("Old visual lane eventually closes", inference.awaitTermination(8, TimeUnit.SECONDS));
+        await("Old capture, auxiliary windows and callback queues retire", () -> legacyCoreRetired(pipeline));
     }
 
     @Test public void ordinaryAccessibilityUnbindDrainsQueuedTextWithoutInterruptingOwner() throws Exception {
@@ -2681,6 +2685,20 @@ public final class ProductCensorSessionAndroidTest {
     }
     private static Object censorField(Object instance, String name) throws Exception {
         java.lang.reflect.Field field = instance.getClass().getDeclaredField(name); field.setAccessible(true); return field.get(instance);
+    }
+
+    private static boolean legacyCoreRetired(Object pipeline) {
+        AtomicBoolean observed = new AtomicBoolean();
+        main(() -> {
+            try {
+                var method = pipeline.getClass().getDeclaredMethod("legacyCoreResourcesDrained");
+                method.setAccessible(true);
+                observed.set((Boolean) method.invoke(pipeline));
+            } catch (ReflectiveOperationException failure) {
+                throw new AssertionError(failure);
+            }
+        });
+        return observed.get();
     }
     private static boolean legacyOff(Object service) {
         try {

@@ -96,6 +96,8 @@ final class PreparedFrameRecorder implements AutoCloseable {
 
     @Override public synchronized void close() { writer.shutdown(); }
 
+    boolean terminated() { return writer.isTerminated(); }
+
     boolean awaitFinished(long timeoutMillis) throws InterruptedException {
         return writer.awaitTermination(timeoutMillis, TimeUnit.MILLISECONDS);
     }

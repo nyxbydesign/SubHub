@@ -18,6 +18,12 @@ import java.util.Set;
 @SuppressWarnings("deprecation")
 final class ChromeGeometryProbe implements AutoCloseable {
     private volatile boolean closed;
+    private final Thread worker;
+
+    private ChromeGeometryProbe(AccessibilityService service) {
+        worker = new Thread(() -> run(service), "SubHub-chrome-geometry");
+        worker.setDaemon(true);
+    }
 
     static ChromeGeometryProbe startIfArmed(AccessibilityService service) {
         if (!BuildConfig.DEBUG || !(Build.HARDWARE.contains("ranchu")
@@ -26,10 +32,8 @@ final class ChromeGeometryProbe implements AutoCloseable {
                 "chrome_geometry_probe", Context.MODE_PRIVATE);
         if (!prefs.getBoolean("enabled", false)) return null;
         prefs.edit().remove("enabled").apply();
-        ChromeGeometryProbe probe = new ChromeGeometryProbe();
-        Thread thread = new Thread(() -> probe.run(service), "SubHub-chrome-geometry");
-        thread.setDaemon(true);
-        thread.start();
+        ChromeGeometryProbe probe = new ChromeGeometryProbe(service);
+        probe.worker.start();
         return probe;
     }
 
@@ -132,4 +136,6 @@ final class ChromeGeometryProbe implements AutoCloseable {
     }
 
     @Override public void close() { closed = true; }
+
+    boolean terminated() { return closed && !worker.isAlive(); }
 }

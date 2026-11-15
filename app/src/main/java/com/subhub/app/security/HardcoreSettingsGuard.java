@@ -417,10 +417,11 @@ public final class HardcoreSettingsGuard {
         });
 
         try {
+            legacyWindowAttempted = true;
             if (exactWindows) {
                 managedWindows.adding(badge);
                 badges.add(badge); // Keep even a failed/partial add until verified cleanup.
-            } else legacyWindowAttempted = true;
+            }
             windows.addView(badge, layoutParams(bounds));
             if (!exactWindows) badges.add(badge);
             return true;
@@ -433,7 +434,8 @@ public final class HardcoreSettingsGuard {
 
     public boolean canParkLegacy() {
         requireManagedMain();
-        return !exactWindows && !legacyWindowAttempted && !backgroundSampleRunning.get();
+        return deviceComponent == null && !managedSealed && !legacyWindowAttempted
+                && managedCallbacks.get() == 0 && !backgroundSampleRunning.get();
     }
 
     private void requestBackgroundSample(int windowId) {
@@ -448,8 +450,9 @@ public final class HardcoreSettingsGuard {
                     @Override public void onSuccess(AccessibilityService.ScreenshotResult result) {
                         Bitmap wrapped = null;
                         Bitmap readable = null;
-                        HardwareBuffer buffer = result.getHardwareBuffer();
+                        HardwareBuffer buffer = null;
                         try {
+                            buffer = result.getHardwareBuffer();
                             wrapped = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
                             if (wrapped != null) readable = wrapped.copy(Bitmap.Config.ARGB_8888, false);
                             if (readable != null && !managedSealed && badgeRevision == revision) {
@@ -459,11 +462,20 @@ public final class HardcoreSettingsGuard {
                                     deviceComponent.normal(() -> applySampledBackgrounds(sample));
                                 }
                             }
+                        } catch (RuntimeException | Error uncertain) {
+                            if (exactWindows) markManagedFailure();
+                            throw uncertain;
                         } finally {
                             try {
-                                if (readable != null) readable.recycle();
-                                if (wrapped != null) wrapped.recycle();
-                                buffer.close();
+                                try {
+                                    if (readable != null) readable.recycle();
+                                } finally {
+                                    try {
+                                        if (wrapped != null) wrapped.recycle();
+                                    } finally {
+                                        if (buffer != null) buffer.close();
+                                    }
+                                }
                             } catch (RuntimeException | Error uncertain) {
                                 if (exactWindows) markManagedFailure();
                                 throw uncertain;

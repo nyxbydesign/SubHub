@@ -85,6 +85,24 @@ public final class SerialOwnedLookupTest {
         assertEquals(SerialOwnedLookup.Offer.CLOSED, closed.offer(3));
         assertEquals(List.of(1, 2, 3), disposed);
         assertEquals(0, closed.outstanding());
+        assertTrue(closed.drained());
+    }
+
+    @Test public void failedDisposalStillReleasesLaterInputsAndRefusesDrain() {
+        ManualExecutor worker = new ManualExecutor();
+        List<Integer> disposed = new ArrayList<>();
+        SerialOwnedLookup<Integer> queue = new SerialOwnedLookup<>(2, worker,
+                (value, lease) -> fail("Closed pending work must not execute"), value -> {
+                    disposed.add(value);
+                    if (value == 1) throw new IllegalStateException("Could not release first input");
+                }, (value, error) -> fail("No physical lookup entered"));
+        queue.offer(1);
+        queue.offer(2);
+        assertThrows(IllegalStateException.class, queue::close);
+        worker.run();
+        assertEquals(List.of(1, 2), disposed);
+        assertEquals(0, queue.outstanding());
+        assertFalse(queue.drained());
     }
 
     @Test public void failedLookupCannotLeakResourceOrStopLaterWork() {

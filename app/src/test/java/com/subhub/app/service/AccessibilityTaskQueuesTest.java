@@ -67,10 +67,20 @@ public final class AccessibilityTaskQueuesTest {
         owner.seal(() -> {}); assertTrue(owner.outstanding() > 0); raw.run();
         assertEquals(0, owner.outstanding()); assertFalse(owner.drained());
     }
-    @Test public void legacyShutdownNowPreservesInterruptCallWithoutClaimingDrain() {
+    @Test public void abruptShutdownRequestLeavesAcceptedWorkDrainable() {
         AccessibilityTaskQueues owner = new AccessibilityTaskQueues(); ManualScheduler raw = new ManualScheduler();
-        ScheduledExecutorService lane = owner.wrapLegacy(raw); lane.execute(() -> {}); lane.shutdownNow();
-        assertEquals(1, raw.immediateShutdowns); owner.seal(() -> {}); assertFalse(owner.drained());
+        ScheduledExecutorService lane = owner.wrap(raw);
+        AtomicInteger ran = new AtomicInteger();
+        lane.execute(ran::incrementAndGet);
+        assertTrue(lane.shutdownNow().isEmpty());
+        assertEquals(0, raw.immediateShutdowns);
+        owner.seal(() -> {});
+        assertFalse(owner.drained());
+        assertFalse(lane.isTerminated());
+        raw.run();
+        assertEquals(1, ran.get());
+        assertTrue(owner.drained());
+        assertTrue(lane.isTerminated());
     }
     @Test public void cancelledScheduledBodyStillOwnsRunningNativeWork() throws Exception {
         AccessibilityTaskQueues owner = new AccessibilityTaskQueues(); ManualScheduler raw = new ManualScheduler();

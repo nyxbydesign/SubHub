@@ -55,11 +55,10 @@ final class AccessibilityTaskQueues {
         for (Task task : snapshot) task.cancelPayload();
     }
     void seal(Runnable afterActualCallbacks) { work.seal(afterActualCallbacks); }
-    boolean drained() { return !failed && work.drained(); }
+    boolean drained() { return work.drained() && !failed; }
     int outstanding() { return work.outstanding(); }
     boolean failed() { return failed; }
-    Lane wrap(ScheduledExecutorService exclusive) { return new Lane(exclusive, false); }
-    Lane wrapLegacy(ScheduledExecutorService exclusive) { return new Lane(exclusive, true); }
+    Lane wrap(ScheduledExecutorService exclusive) { return new Lane(exclusive); }
 
     /** A queued platform callback holds only this detachable relay, never an enclosing owner. */
     private static final class Relay implements Runnable {
@@ -140,10 +139,7 @@ final class AccessibilityTaskQueues {
     final class Lane extends AbstractExecutorService implements ScheduledExecutorService {
         private final ScheduledExecutorService executor;
         private volatile boolean shutdown;
-        private final boolean legacyInterrupts;
-        Lane(ScheduledExecutorService executor, boolean legacyInterrupts) {
-            this.executor = Objects.requireNonNull(executor); this.legacyInterrupts = legacyInterrupts;
-        }
+        Lane(ScheduledExecutorService executor) { this.executor = Objects.requireNonNull(executor); }
         @Override public void execute(Runnable command) { schedule(command, 0, TimeUnit.MILLISECONDS); }
         @Override public ScheduledFuture<?> schedule(Runnable command, long delay, TimeUnit unit) {
             Objects.requireNonNull(command); return schedule(java.util.concurrent.Executors.callable(command, null), delay, unit);
@@ -186,15 +182,7 @@ final class AccessibilityTaskQueues {
         }
         @Override public void shutdown() { shutdown = true; executor.shutdown(); }
         @Override public List<Runnable> shutdownNow() {
-            // No false claim from Future cancellation: queued wrappers still return at their
-            // scheduled deadlines, running work is not treated as terminated. Managed consumers
-            // must use asynchronous drain; the legacy service preserves its own stop fences.
-            if (legacyInterrupts) {
-                shutdown = true;
-                // Preserve old compatibility behavior, but deliberately do not manufacture
-                // callback returns from the cancellation list. Legacy teardown remains unqualified.
-                return executor.shutdownNow();
-            }
+            // Keep the accepted callback owners drainable. Executor termination is observed separately.
             shutdown(); return Collections.emptyList();
         }
         @Override public boolean isShutdown() { return shutdown; }
