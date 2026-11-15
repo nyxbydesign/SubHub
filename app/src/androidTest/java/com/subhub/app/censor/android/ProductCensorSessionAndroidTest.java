@@ -2177,6 +2177,101 @@ public final class ProductCensorSessionAndroidTest {
         } finally { held.release.countDown(); }
     }
 
+    @Test public void compatibilityToReplacementWaitsForTheOldFrameworkOwner() throws Exception {
+        assertTrue(qualification.edit().putBoolean("enabled", false)
+                .putBoolean(ProductCensorQualification.CANDIDATE_SELECTION, false).commit());
+        String component = new ComponentName(context, ScreenshotAccessibilityService.class).flattenToString();
+        String enabled = previousServices == null || previousServices.isEmpty() ? component : previousServices + ":" + component;
+        secure(enabled, 1);
+        await("Actual compatibility recognition", ScreenshotAccessibilityService::isRecognitionActive);
+        Object old = boundCensorService();
+        await("Compatibility accepted screenshot work", () -> legacyHasCapture(old));
+        Object oldShell = serviceStaticField("liveShell");
+        Object oldBinding = serviceStaticField("legacyOwner");
+        assertSame(old, censorField(oldBinding, "pipeline"));
+        var lane = (java.util.concurrent.ExecutorService) censorField(old, "textWorker");
+        Hold held = hold();
+        lane.execute(held::run);
+        AtomicReference<Object> incoming = new AtomicReference<>();
+        try {
+            assertTrue(held.entered.await(8, TimeUnit.SECONDS));
+            ui = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_USE_ACCESSIBILITY);
+            secure(previousServices, previousEnabled);
+            await("Actual old framework unbind has sealed the text lane", lane::isShutdown);
+            assertFalse(lane.isTerminated());
+            assertFalse(legacyCoreRetired(old));
+            assertTrue(qualification.edit().putBoolean("enabled", true).commit());
+            ui = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+            secure(enabled, 1);
+            await("A real new framework shell stays neutral while compatibility retires", () -> {
+                Object next = serviceStaticField("liveShell");
+                if (next == null || next == oldShell) return false;
+                main(() -> {
+                    try {
+                        assertTrue((Boolean) censorField(next, "managedOsConnected"));
+                        assertNull(censorField(next, "pipeline"));
+                        assertNull(censorField(next, "replacementDevice"));
+                    } catch (Exception error) { throw new AssertionError(error); }
+                });
+                assertSame(oldBinding, serviceStaticField("legacyOwner"));
+                incoming.set(next);
+                return true;
+            });
+            assertFalse(legacyCoreRetired(old));
+            assertNull(ProductCensorQualification.current());
+            assertEquals(0, models.get());
+        } finally { held.release.countDown(); }
+        await("Replacement connected after exact compatibility retirement", () ->
+                ProductCensorQualification.current() != null && ScreenshotAccessibilityService.isRunning());
+        assertTrue(legacyCoreRetired(old));
+        assertNull(serviceStaticField("legacyOwner"));
+        session = ProductCensorQualification.current();
+        assertSame(incoming.get(), session.service());
+        awaitPaint();
+        assertBinding();
+        composed("replacement-after-compatibility-drain", COVER);
+    }
+
+    @Test public void idleDemoParkResumeReturnsTheExactLegacyAdmission() throws Exception {
+        assertTrue(qualification.edit().putBoolean("enabled", false)
+                .putBoolean(ProductCensorQualification.CANDIDATE_SELECTION, false).commit());
+        assertTrue(preferences.edit().putBoolean(AppModeManager.KEY_ARMED, false).commit());
+        String component = new ComponentName(context, ScreenshotAccessibilityService.class).flattenToString();
+        secure(previousServices == null || previousServices.isEmpty() ? component : previousServices + ":" + component, 1);
+        await("Idle ordinary service bound", ScreenshotAccessibilityService::isRunning);
+        Object old = boundCensorService();
+        Object first = serviceStaticField("legacyOwner");
+        android.app.Application application = (android.app.Application) context.getApplicationContext();
+        AtomicReference<ScreenshotAccessibilityService.LegacyParking> parked = new AtomicReference<>();
+        await("Quiescent legacy pipeline can park", () -> {
+            main(() -> parked.set(ScreenshotAccessibilityService.parkLegacyForDemo(application)));
+            assertNotEquals(ScreenshotAccessibilityService.LegacyParking.BLOCKED, parked.get());
+            return parked.get() == ScreenshotAccessibilityService.LegacyParking.PARKED;
+        });
+        try {
+            assertNull(serviceStaticField("legacyOwner"));
+            Object ticket = censorField(first, "admission");
+            assertEquals(Boolean.TRUE, censorField(censorField(ticket, "counted"), "returned"));
+        } finally { main(() -> ScreenshotAccessibilityService.resumeLegacySource(application)); }
+        Object resumed = serviceStaticField("legacyOwner");
+        assertNotNull(resumed);
+        assertNotSame(first, resumed);
+        assertSame(old, boundCensorService());
+        assertSame(old, censorField(resumed, "pipeline"));
+    }
+
+    private static Object serviceStaticField(String name) {
+        AtomicReference<Object> observed = new AtomicReference<>();
+        main(() -> {
+            try {
+                var field = ScreenshotAccessibilityService.class.getDeclaredField(name);
+                field.setAccessible(true);
+                observed.set(field.get(null));
+            } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
+        });
+        return observed.get();
+    }
+
     @Test public void directReplacementRebindWaitsForTheHeldLookupToDrain() throws Exception {
         connect(); awaitPaint();
         CensorProductSession old = session;

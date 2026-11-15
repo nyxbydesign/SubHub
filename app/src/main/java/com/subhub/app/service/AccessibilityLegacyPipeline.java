@@ -7454,9 +7454,11 @@ final class AccessibilityLegacyPipeline {
         });
         if (settings != null) disposeLegacy(() ->
                 settings.preferences().unregisterOnSharedPreferenceChangeListener(listener));
-        com.subhub.app.appmode.ForegroundAppState.clear();
-        disposeLegacy(() -> accountForegroundUsage(System.currentTimeMillis()));
-        disposeLegacy(this::durationChanged);
+        if (!legacyParked) {
+            com.subhub.app.appmode.ForegroundAppState.clear();
+            disposeLegacy(() -> accountForegroundUsage(System.currentTimeMillis()));
+            disposeLegacy(this::durationChanged);
+        }
 
         disposeLegacy(screenshotScheduler::stop);
         if (scrollLookup != null) disposeLegacy(scrollLookup::close);
@@ -7501,7 +7503,7 @@ final class AccessibilityLegacyPipeline {
         hardcoreGuardRefreshQueued.set(false);
         contentTextRefreshScheduled.set(false);
         dwellTracker.clear();
-        tapTracker.clear();
+        if (!legacyParked) tapTracker.clear();
         recognitionActive = false;
     }
 

@@ -9,6 +9,7 @@ import android.view.accessibility.AccessibilityEvent;
 import com.subhub.app.censor.android.ProductCensorQualification;
 import com.subhub.app.detection.Detection;
 import com.subhub.app.detection.DetectorConfig;
+import com.subhub.app.runtime.AppRuntimeGateway;
 
 import java.util.List;
 
@@ -18,7 +19,8 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
     private volatile AccessibilityLegacyPipeline pipeline;
     private static volatile ReplacementAccessibilityDevice replacementOwner;
     private ReplacementAccessibilityDevice replacementDevice;
-    private boolean waitingForReplacementDrain;
+    private static LegacyOwner legacyOwner;
+    private boolean waitingForOrdinaryDrain;
     private AccessibilityLegacyPipeline parkedLegacy;
     private static ScreenshotAccessibilityService liveShell;
     private java.util.concurrent.CompletableFuture<Void> retiringDemoSource;
@@ -30,9 +32,22 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
 
     private com.subhub.app.runtime.AppRuntimeGateway.ServiceAccess managedServiceAccess;
 
-    private com.subhub.app.runtime.AppRuntimeGateway.LegacyWork legacyServiceWork;
-
     private final android.os.Handler osMain = new android.os.Handler(android.os.Looper.getMainLooper());
+
+    /** Main-confined real compatibility owner, independent of the newest connected OS shell. */
+    private static final class LegacyOwner {
+        final ScreenshotAccessibilityService shell;
+        final AccessibilityLegacyPipeline pipeline;
+        final AppRuntimeGateway.LegacyWork admission;
+        boolean retiring, uncertain;
+
+        LegacyOwner(ScreenshotAccessibilityService shell, AccessibilityLegacyPipeline pipeline,
+                AppRuntimeGateway.LegacyWork admission) {
+            this.shell = shell;
+            this.pipeline = pipeline;
+            this.admission = admission;
+        }
+    }
 
     @Override
     protected void onServiceConnected() {
@@ -51,12 +66,13 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
     }
 
     private void connectCurrentSource() {
-        if (pipeline != null || (replacementDevice != null && !waitingForReplacementDrain)) return;
-        if (replacementOwner != null) {
-            waitingForReplacementDrain = true;
+        if (liveShell != this || !managedOsConnected || pipeline != null
+                || (replacementDevice != null && !waitingForOrdinaryDrain)) return;
+        if (legacyOwner != null || replacementOwner != null) {
+            waitingForOrdinaryDrain = true;
             return;
         }
-        waitingForReplacementDrain = false;
+        waitingForOrdinaryDrain = false;
         com.subhub.app.runtime.AppRuntimeGateway.ServiceAccess access;
         try {
             access = com.subhub.app.runtime.AppRuntimeGateway.services(this);
@@ -92,16 +108,70 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
         AccessibilityLegacyPipeline previous = parkedLegacy;
         parkedLegacy = null;
         if (previous != null) {
-            legacyServiceWork = admission;
-            pipeline = previous;
-            previous.resumeParkedLegacy();
+            attachLegacyDevice(previous, admission, true);
         } else if (Build.VERSION.SDK_INT >= 34 && ProductCensorQualification.enabled(this)) {
             attachReplacementDevice(admission);
         } else {
-            legacyServiceWork = admission;
-            pipeline = new AccessibilityLegacyPipeline(this);
-            pipeline.initializeDeviceRuntime();
+            AccessibilityLegacyPipeline selected;
+            try { selected = new AccessibilityLegacyPipeline(this); }
+            catch (RuntimeException failure) {
+                // The constructor has not registered effects or started workers.
+                admission.close();
+                Log.e(TAG, "Legacy Accessibility allocation failed", failure);
+                return;
+            }
+            attachLegacyDevice(selected, admission, false);
         }
+    }
+
+    private void attachLegacyDevice(AccessibilityLegacyPipeline selected,
+            AppRuntimeGateway.LegacyWork admission, boolean resume) {
+        LegacyOwner exact = new LegacyOwner(this, selected, admission);
+        legacyOwner = exact;
+        pipeline = selected;
+        try {
+            if (resume) selected.resumeParkedLegacy(); else selected.initializeDeviceRuntime();
+        } catch (RuntimeException | Error failure) {
+            exact.uncertain = true;
+            Log.e(TAG, "Legacy Accessibility startup could not be confirmed", failure);
+            retireLegacyDevice();
+        }
+    }
+
+    private void retireLegacyDevice() {
+        LegacyOwner exact = legacyOwner;
+        if (exact == null || exact.shell != this || exact.retiring) return;
+        exact.retiring = true;
+        if (pipeline == exact.pipeline) pipeline = null;
+        try { exact.pipeline.destroyLegacy(); }
+        catch (RuntimeException | Error failure) {
+            exact.uncertain = true;
+            Log.e(TAG, "Legacy Accessibility shutdown could not be confirmed", failure);
+        }
+        if (!exact.uncertain && !osMain.post(() -> awaitLegacyDrain(exact))) {
+            exact.uncertain = true;
+            Log.e(TAG, "Legacy Accessibility drain observation was refused");
+        }
+    }
+
+    private void awaitLegacyDrain(LegacyOwner exact) {
+        if (legacyOwner != exact || !exact.retiring || exact.uncertain) return;
+        try {
+            if (!exact.pipeline.legacyCoreResourcesDrained()) {
+                if (!osMain.postDelayed(() -> awaitLegacyDrain(exact), 32L)) {
+                    exact.uncertain = true;
+                    Log.e(TAG, "Legacy Accessibility drain observation was refused");
+                }
+                return;
+            }
+            exact.admission.close();
+        } catch (RuntimeException | Error failure) {
+            exact.uncertain = true;
+            Log.e(TAG, "Legacy Accessibility drain could not be confirmed", failure);
+            return;
+        }
+        legacyOwner = null;
+        connectWaitingOrdinaryShell();
     }
 
     @androidx.annotation.RequiresApi(34)
@@ -120,8 +190,12 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
         if (replacementOwner != replacementDevice) return;
         replacementOwner = null;
         replacementDevice = null;
+        connectWaitingOrdinaryShell();
+    }
+
+    private static void connectWaitingOrdinaryShell() {
         ScreenshotAccessibilityService connected = liveShell;
-        if (connected != null && connected.managedOsConnected && connected.waitingForReplacementDrain) {
+        if (connected != null && connected.managedOsConnected && connected.waitingForOrdinaryDrain) {
             connected.connectCurrentSource();
         }
     }
@@ -132,18 +206,20 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
     public static LegacyParking parkLegacyForDemo(android.app.Application physical) {
         requireShellMain();
         if (replacementOwner != null) return LegacyParking.BLOCKED;
+        LegacyOwner exact = legacyOwner;
+        if (exact != null && exact.retiring) return exact.uncertain ? LegacyParking.BLOCKED : LegacyParking.BUSY;
         ScreenshotAccessibilityService shell = liveShell;
-        if (shell == null) return LegacyParking.PARKED;
+        if (shell == null) return exact == null ? LegacyParking.PARKED : LegacyParking.BLOCKED;
         if (shell.getApplication() != physical || shell.managedShell) return LegacyParking.BLOCKED;
         AccessibilityLegacyPipeline current = shell.pipeline;
-        if (current == null) return shell.legacyServiceWork == null ? LegacyParking.PARKED : LegacyParking.BLOCKED;
-        if (shell.legacyServiceWork == null) return LegacyParking.BLOCKED;
+        if (current == null) return exact == null ? LegacyParking.PARKED : LegacyParking.BLOCKED;
+        if (exact == null || exact.shell != shell || exact.pipeline != current) return LegacyParking.BLOCKED;
         LegacyParking parking = current.parkLegacy();
         if (parking != LegacyParking.PARKED) return parking;
         shell.parkedLegacy = current;
         shell.pipeline = null;
-        shell.legacyServiceWork.close();
-        shell.legacyServiceWork = null;
+        exact.admission.close();
+        legacyOwner = null;
         return LegacyParking.PARKED;
     }
 
@@ -152,7 +228,7 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
         requireShellMain();
         ScreenshotAccessibilityService shell = liveShell;
         if (shell == null || !shell.managedOsConnected) return;
-        if (shell.getApplication() != physical || replacementOwner != null || shell.pipeline != null || shell.legacyServiceWork != null)
+        if (shell.getApplication() != physical || replacementOwner != null || legacyOwner != null || shell.pipeline != null)
             throw new SecurityException("Accessibility still owns a legacy source");
         if (shell.managedConnection != null) {
             if (shell.managedServiceAccess != access) throw new SecurityException("Accessibility gateway changed");
@@ -183,7 +259,7 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
         requireShellMain();
         ScreenshotAccessibilityService shell = liveShell;
         if (shell == null || !shell.managedOsConnected) return;
-        if (shell.getApplication() != physical || replacementOwner != null || shell.pipeline != null || shell.legacyServiceWork != null) return;
+        if (shell.getApplication() != physical || replacementOwner != null || legacyOwner != null || shell.pipeline != null) return;
         if (shell.managedConnection != null && !shell.managedConnection.retired())
             throw new SecurityException("Accessibility Demo source still owns callbacks");
         shell.managedConnection = null;
@@ -198,7 +274,7 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
     }
 
     private void registerManagedSource() {
-        if (!managedOsConnected || managedServiceAccess == null) return;
+        if (liveShell != this || !managedOsConnected || managedServiceAccess == null) return;
         com.subhub.app.runtime.AppRuntimeGateway.ServiceAccess access = managedServiceAccess;
         managedConnection = new AccessibilityServiceConnection(() -> this,
                 new AccessibilityServiceConnection.Port() {
@@ -236,7 +312,7 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
         pipeline = null; // Exact old selection/resource/gateway receipts returned even if OS disconnected.
         if (!managedOsConnected && liveShell == this) liveShell = null;
         if (retiringDemoSource != null) retiringDemoSource.complete(null);
-        else if (managedOsConnected) registerManagedSource();
+        else if (liveShell == this && managedOsConnected) registerManagedSource();
     }
 
     public RuntimeCaptureHost.Attachment prepareDeviceAttachment(RuntimeCaptureHost.DeviceRequest request) {
@@ -248,9 +324,9 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
     public boolean onUnbind(android.content.Intent intent) {
         managedOsConnected = false;
         if (Build.VERSION.SDK_INT >= 34 && replacementDevice != null) {
-            waitingForReplacementDrain = true;
+            waitingForOrdinaryDrain = true;
             replacementDevice.retire();
-        }
+        } else if (!managedShell) retireLegacyDevice();
         AccessibilityServiceConnection exact = managedConnection;
         try { if (exact != null) exact.disconnect(); }
         catch (RuntimeException failure) { Log.e(TAG, "Managed Accessibility disconnect failed", failure); }
@@ -480,7 +556,8 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
         super.dump(fd, writer, args);
     }
     void attachManagedDevice(DeviceAccessibilityAttachment exact) {
-        if (pipeline != null || replacementOwner != null) throw new SecurityException("Accessibility service still owns an earlier pipeline");
+        if (pipeline != null || replacementOwner != null || legacyOwner != null)
+            throw new SecurityException("Accessibility service still owns an earlier pipeline");
         AccessibilityLegacyPipeline prepared = new AccessibilityLegacyPipeline(this);
         pipeline = prepared;
         prepared.attachManagedDevice(exact);
@@ -512,7 +589,7 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
         try {
             if (managedShell) { AccessibilityServiceConnection exact = managedConnection; if (exact != null) exact.disconnect(); }
             else if (Build.VERSION.SDK_INT >= 34 && replacementDevice != null) replacementDevice.retire();
-            else { AccessibilityLegacyPipeline p = pipeline; if (p != null) p.destroyLegacy(); }
+            else retireLegacyDevice();
         } finally {
             if (liveShell == this && managedConnection == null) liveShell = null;
             AccessibilityLegacyPipeline dormant = parkedLegacy;

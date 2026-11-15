@@ -88,7 +88,7 @@ class RuntimeCaptureHostInventoryTest(unittest.TestCase):
         self.assertIn('super.onDestroy()', neutral)
         self.assertIn('return;', neutral)
         shell = body(self.accessibility, 'public void onDestroy()')
-        self.assertIn('if (p != null) p.destroyLegacy()', shell)
+        self.assertIn('else retireLegacyDevice()', shell)
         self.assertIn('finally { super.onDestroy(); }', shell)
         self.assertNotIn('initializeDeviceRuntime', shell)
         pipeline_cleanup = body(self.pipeline, 'void destroyLegacy()')
@@ -101,7 +101,7 @@ class RuntimeCaptureHostInventoryTest(unittest.TestCase):
 
     def test_accessibility_api_guard_and_neutral_event_fence(self):
         connect = body(self.accessibility, 'private void connectOrdinaryDevice()')
-        self.assertLess(connect.index('Build.VERSION_CODES.R'), connect.index('initializeDeviceRuntime()'))
+        self.assertLess(connect.index('Build.VERSION_CODES.R'), connect.index('attachLegacyDevice('))
         self.assertNotIn('MainThreadSampler', connect)
         events = body(self.accessibility, 'public void onAccessibilityEvent(')
         self.assertLess(events.index('if (managedShell)'), events.index('p.onLegacyAccessibilityEvent(event)'))
@@ -118,6 +118,19 @@ class RuntimeCaptureHostInventoryTest(unittest.TestCase):
         self.assertNotIn('AccessibilityLegacyPipeline', attach)
         self.assertIn('selected.retire()', attach)
         self.assertIn('productQualificationRoute = managedAttachment != null', self.pipeline)
+
+    def test_compatibility_binding_holds_exact_admission_until_real_drain(self):
+        connect = body(self.accessibility, 'private void connectCurrentSource()')
+        self.assertIn('legacyOwner != null || replacementOwner != null', connect)
+        self.assertLess(connect.index('legacyOwner != null'), connect.index('AppRuntimeGateway.services'))
+        attach = body(self.accessibility, 'private void attachLegacyDevice(')
+        self.assertLess(attach.index('legacyOwner = exact'), attach.index('initializeDeviceRuntime'))
+        unbind = body(self.accessibility, 'public boolean onUnbind(')
+        self.assertIn('retireLegacyDevice()', unbind)
+        retirement = body(self.accessibility, 'private void awaitLegacyDrain(')
+        self.assertLess(retirement.index('legacyCoreResourcesDrained()'), retirement.index('exact.admission.close()'))
+        self.assertLess(retirement.index('exact.admission.close()'), retirement.index('legacyOwner = null'))
+        self.assertLess(retirement.index('legacyOwner = null'), retirement.index('connectWaitingOrdinaryShell()'))
 
     def test_compatibility_capture_worker_stays_available_for_accepted_callbacks(self):
         close = body(self.pipeline, 'void destroyLegacy()')
