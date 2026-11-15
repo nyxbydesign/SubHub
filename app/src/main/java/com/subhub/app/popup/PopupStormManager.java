@@ -22,6 +22,7 @@ import com.subhub.app.R;
 import com.subhub.app.detection.BBox;
 import com.subhub.app.detection.TrackedObject;
 import com.subhub.app.stats.StatsRepository;
+import com.subhub.app.appmode.RuntimeSessionIdentity;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -41,6 +42,7 @@ public final class PopupStormManager {
     private static final Object PHYSICAL = new Object();
     private static volatile PopupStormManager internalOwner;
     private static volatile PopupStormManager managedDeviceOwner;
+    private static volatile PopupStormManager independentOwner;
     private static final PopupStormManager INSTANCE = new PopupStormManager();
     /** Only the admitted binding can create an INTERNAL instance; DEVICE keeps the singleton. */
     interface InternalEffects {
@@ -50,6 +52,9 @@ public final class PopupStormManager {
         void requestStop();
     }
     private final InternalEffects internalEffects;
+    private final Object independentIdentity;
+    private ServiceParticipation independentParticipation;
+    private RuntimeSessionIdentity.ComponentObservation independentObservation;
     private com.subhub.app.service.RuntimeCaptureHost.DeviceRequest deviceRequest;
     private com.subhub.app.runtime.DeviceRuntimeEffects.DeviceComponent deviceComponent;
     private final PopupWorkScope deviceWork = new PopupWorkScope();
@@ -59,6 +64,7 @@ public final class PopupStormManager {
     private final List<View> deviceRetiringViews = new ArrayList<>();
     private PopupWorkScope.Ticket deviceFrameTicket;
     private boolean deviceWorkSealed, deviceCloseStarted;
+    private boolean independentCloseRequested;
     private boolean removingFromFreshMainQueue;
 
     private OwnedPopupArtwork ownedArtwork;
@@ -75,7 +81,7 @@ public final class PopupStormManager {
     private final ScopedDetectionHints<RectF> detectionHints = new ScopedDetectionHints<>();
     private Context context;
     private PopupBitmapCache bitmapCache;
-    private PopupLibrary library;
+    private volatile PopupLibrary library;
     private volatile PopupStormSettings settings;
     private WindowManager windowManager;
     private TextView stopControl;
@@ -98,21 +104,30 @@ public final class PopupStormManager {
             PopupWorkScope.Ticket delivered = deviceFrameTicket;
             deviceFrameTicket = null;
             try {
-            if (deviceRequest != null && !deviceAllowsEffects()) return;
-            if (!running || internalClosed || internalEffects != null && !internalEligible) return;
-            if (deviceRequest != null) deviceComponent.normal(PopupStormManager.this::tick);
-            else if (internalEffects == null) tick();
-            else internalEffects.run(PopupStormManager.this::tick);
-            if (running && !internalClosed && (internalEffects == null || internalEligible)) postFrame();
+                if (isIndependentRun() && !independentCurrent()) return;
+                if (deviceRequest != null && !deviceAllowsEffects()) return;
+                if (!running || internalClosed || internalEffects != null && !internalEligible) return;
+                if (deviceRequest != null) deviceComponent.normal(PopupStormManager.this::tick);
+                else if (internalEffects == null) tick();
+                else internalEffects.run(PopupStormManager.this::tick);
+                if (running && !internalClosed && (internalEffects == null || internalEligible)) postFrame();
+            } catch (RuntimeException | Error failure) {
+                if (isIndependentRun()) failIndependent(failure); else throw failure;
             } finally { if (delivered != null) delivered.close(); }
         }
     };
 
-    private PopupStormManager() { internalEffects = null; }
+    private PopupStormManager() { this(null); }
+
+    private PopupStormManager(Object independentIdentity) {
+        internalEffects = null;
+        this.independentIdentity = independentIdentity;
+    }
 
     private PopupStormManager(Context physicalHost, PopupStormSettings initial,
             InternalEffects effects) {
         internalEffects = java.util.Objects.requireNonNull(effects);
+        independentIdentity = null;
         context = java.util.Objects.requireNonNull(physicalHost).getApplicationContext();
         windowManager = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
         settings = java.util.Objects.requireNonNull(initial);
@@ -125,7 +140,8 @@ public final class PopupStormManager {
         requireMain();
         synchronized (PHYSICAL) {
             synchronized (INSTANCE.ownership) {
-                if (internalOwner != null || managedDeviceOwner != null || INSTANCE.running || INSTANCE.startRequested
+                if (internalOwner != null || managedDeviceOwner != null || independentOwner != null
+                        || INSTANCE.running || INSTANCE.startRequested
                         || INSTANCE.physicalWindowsOutstanding || INSTANCE.ownership.hasOwner())
                     throw new IllegalStateException("Physical Popup renderer is already owned");
                 return internalOwner = new PopupStormManager(physicalHost, initial, effects);
@@ -208,6 +224,11 @@ public final class PopupStormManager {
     void drawPopup(Runnable draw) {
         if (deviceRequest != null) {
             if (deviceAllowsEffects()) deviceComponent.normal(draw);
+        } else if (isIndependentRun()) {
+            PopupWorkScope.Ticket ticket = deviceWork.begin();
+            if (ticket == null) return;
+            try { draw.run(); }
+            finally { ticket.close(); }
         } else if (internalEffects == null) draw.run();
         else if (!internalClosed && internalEligible) internalEffects.run(draw);
     }
@@ -222,15 +243,15 @@ public final class PopupStormManager {
             throw new IllegalStateException("Popup windows require the main thread");
     }
     private void postFrame() {
-        if (deviceRequest != null) {
-            if (!deviceAllowsEffects()) return;
+        if (hasOwnedWindows()) {
+            if (deviceRequest != null && !deviceAllowsEffects()) return;
             deviceFrameTicket = deviceWork.begin();
             if (deviceFrameTicket == null) return;
         }
         framePosted = true;
         try { Choreographer.getInstance().postFrameCallback(frameCallback); }
         catch (RuntimeException | Error uncertain) {
-            if (deviceRequest != null) { deviceWork.failed(); if (deviceFrameTicket != null) deviceFrameTicket.close(); }
+            if (hasOwnedWindows()) { deviceWork.failed(); if (deviceFrameTicket != null) deviceFrameTicket.close(); }
             throw uncertain;
         }
     }
@@ -238,10 +259,17 @@ public final class PopupStormManager {
 
     /** Pure physical-occupancy witness for shared admission. No Context, disk or platform calls. */
     public static boolean physicalResourcesOccupied() {
-        return internalOwner != null || managedDeviceOwner != null || INSTANCE.startRequested || INSTANCE.physicalWindowsOutstanding;
+        return internalOwner != null || managedDeviceOwner != null || independentOwner != null
+                || INSTANCE.startRequested || INSTANCE.physicalWindowsOutstanding;
     }
 
-    public boolean isRunning() { return running; }
+    private boolean isIndependentRun() { return independentIdentity != null; }
+    private boolean hasOwnedWindows() { return deviceRequest != null || isIndependentRun(); }
+
+    public boolean isRunning() {
+        PopupStormManager exact = this == INSTANCE ? independentOwner : null;
+        return exact == null ? running : exact.running;
+    }
     public boolean isPreviewing() { return ownership.isPreview(); }
     /** Foreground/service reevaluation must not reset a preview or restart image I/O each event. */
     public void syncServiceParticipation(Context source, boolean eligible) {
@@ -260,9 +288,22 @@ public final class PopupStormManager {
     public long remainingPreviewMillis() {
         return ownership.remainingPreviewMillis(SystemClock.uptimeMillis());
     }
-    public int libraryImageCount() { return internalEffects != null ? ownedArtwork.count() : library == null ? 0 : library.count(); }
+    public int libraryImageCount() {
+        PopupStormManager exact = this == INSTANCE ? independentOwner : null;
+        if (exact != null) return exact.libraryImageCount();
+        PopupLibrary current = library;
+        return internalEffects != null ? ownedArtwork.count() : current == null ? 0 : current.count();
+    }
 
     public void reloadSettings(Context source) {
+        PopupStormManager exact = this == INSTANCE ? independentOwner : null;
+        if (exact != null) { exact.reloadSettings(source); return; }
+        if (isIndependentRun()) {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                if (deviceWork.isOpen()) reloadSettingsNow(source);
+            } else postIndependent(() -> reloadSettingsNow(source));
+            return;
+        }
         if (deviceRequest != null) {
             if (!deviceWork.isOpen()) return;
             if (!deviceComponent.normal(() -> { if (deviceWork.isOpen()) reloadSettingsNow(source); }))
@@ -342,11 +383,11 @@ public final class PopupStormManager {
                 closed = true;
                 for (ServiceParticipation participant : owner.deviceParticipants) allClosed &= participant.closed;
             }
-            if (allClosed) owner.closeManagedDeviceFromFreshMainQueue();
+            if (allClosed) owner.closeOwnedFromFreshMainQueue();
             else if (!owner.deviceAllowsEffects()) {
                 // A registered but ineligible sibling is not permission to leave our windows up.
                 // This is withdrawal under the caller's real CLEANUP, not terminal owner ACK.
-                owner.withdrawManagedDeviceFromFreshMainQueue();
+                owner.withdrawOwnedFromFreshMainQueue();
             }
         }
         /** Cached actual receipts only; safe for the owner's off-main drain observation. */
@@ -359,6 +400,10 @@ public final class PopupStormManager {
             }
             return true;
         }
+
+        public boolean independentResourcesDrained() {
+            return manager != null && manager.isIndependentRun() && manager.deviceWork.isDrained();
+        }
     }
 
     /** Caller holds this exact component's STARTUP permit; no current-runtime lookup occurs. */
@@ -370,7 +415,7 @@ public final class PopupStormManager {
         synchronized (PHYSICAL) {
             PopupStormManager owner = managedDeviceOwner;
             if (owner == null) {
-                if (internalOwner != null || INSTANCE.running || INSTANCE.startRequested
+                if (internalOwner != null || independentOwner != null || INSTANCE.running || INSTANCE.startRequested
                         || INSTANCE.physicalWindowsOutstanding || INSTANCE.ownership.hasOwner())
                     throw new IllegalStateException("Popup renderer already occupied");
                 owner = new PopupStormManager();
@@ -427,18 +472,71 @@ public final class PopupStormManager {
         } catch (RuntimeException | Error uncertain) { deviceWork.failed(); ticket.close(); throw uncertain; }
     }
 
-    private void closeManagedDeviceFromFreshMainQueue() {
+    private void postIndependent(Runnable action) {
+        PopupWorkScope.Ticket ticket = deviceWork.begin();
+        if (ticket == null) return;
+        try {
+            if (!main.post(() -> {
+                try { if (ticket.isCurrent() && independentCurrent()) action.run(); }
+                catch (RuntimeException | Error failure) { failIndependent(failure); }
+                finally { ticket.close(); }
+            })) {
+                ticket.close();
+                failIndependent(new IllegalStateException("Popup callback was refused"));
+            }
+        } catch (RuntimeException | Error failure) {
+            failIndependent(failure);
+        }
+    }
+
+    private boolean independentCurrent() {
+        if (!deviceWork.isOpen()) return false;
+        if (independentObservation.isCurrent()) return true;
+        closeIndependent();
+        return false;
+    }
+
+    private void failIndependent(Throwable failure) {
+        deviceWork.failed();
+        Log.e(TAG, "Accessibility Popup work could not be confirmed", failure);
+        if (Looper.myLooper() == Looper.getMainLooper()) closeIndependent();
+        else main.post(this::closeIndependent);
+    }
+
+    private void closeIndependent() {
+        requireMain();
+        if (independentCloseRequested) return;
+        independentCloseRequested = true;
+        startRequested = false;
+        PopupWorkScope.Ticket removal = deviceWork.begin();
+        deviceWork.close(() -> {
+            synchronized (PHYSICAL) {
+                if (independentOwner == this) independentOwner = null;
+            }
+        });
+        try {
+            if (!main.post(() -> {
+                try { closeOwnedFromFreshMainQueue(); }
+                catch (RuntimeException | Error failure) { failIndependent(failure); }
+                finally { if (removal != null) removal.close(); }
+            })) failIndependent(new IllegalStateException("Popup removal was refused"));
+        } catch (RuntimeException | Error failure) {
+            failIndependent(failure);
+        }
+    }
+
+    private void closeOwnedFromFreshMainQueue() {
         if (deviceCloseStarted) return;
         deviceCloseStarted = true;
-        withdrawManagedDeviceFromFreshMainQueue();
+        withdrawOwnedFromFreshMainQueue();
         try {
-            bitmapCache.clear(); // Reference-only cache eviction; never recycle View-submitted pixels.
+            if (bitmapCache != null) bitmapCache.clear(); // Reference-only eviction for submitted pixels.
             library = null;
             deviceWork.windowsClosed();
         } catch (RuntimeException | Error uncertain) { deviceWork.failed(); throw uncertain; }
     }
 
-    private void withdrawManagedDeviceFromFreshMainQueue() {
+    private void withdrawOwnedFromFreshMainQueue() {
         startRequested = false;
         removingFromFreshMainQueue = true;
         try {
@@ -454,7 +552,7 @@ public final class PopupStormManager {
     private void retireDeviceWindow(View view) {
         deviceWindows.removeFromFreshMainQueue(windowManager, view);
         deviceRetiringViews.remove(view);
-        if (deviceWork.isOpen() && deviceAllowsEffects()) startIfReady();
+        if (deviceWork.isOpen() && (isIndependentRun() || deviceAllowsEffects())) startIfReady();
     }
 
     public ServiceParticipation startOwned(Context source) {
@@ -465,7 +563,7 @@ public final class PopupStormManager {
     public ServiceParticipation startOwned(Context source, String expectedSignature) {
         if (deviceRequest != null) throw new IllegalStateException("Use exact managed participation");
         try (var admitted = com.subhub.app.runtime.AppRuntimeGateway.tryBeginLegacyWork(source)) {
-            return admitted == null ? null : startLegacyParticipation(source, expectedSignature, null);
+            return admitted == null ? null : startLegacyParticipation(source, expectedSignature);
         }
     }
 
@@ -475,12 +573,37 @@ public final class PopupStormManager {
         if (deviceRequest != null || internalEffects != null) throw new IllegalStateException("Not an ordinary Popup renderer");
         java.util.Objects.requireNonNull(owner);
         try (var admitted = com.subhub.app.runtime.AppRuntimeGateway.tryBeginLegacyWork(source)) {
-            String signature = com.subhub.app.appmode.RuntimeSessionIdentity.componentSignature(source);
-            return admitted == null ? null : startLegacyParticipation(source, signature, owner);
+            if (admitted == null || !Settings.canDrawOverlays(source)) return null;
+            RuntimeSessionIdentity.ComponentObservation observed = RuntimeSessionIdentity.componentObservation(source);
+            PopupStormManager exact;
+            synchronized (PHYSICAL) {
+                if (!observed.isCurrent()) return null;
+                PopupStormManager current = independentOwner;
+                if (current != null) {
+                    return current.independentIdentity == owner && current.deviceWork.isOpen()
+                            ? current.independentParticipation : null;
+                }
+                synchronized (INSTANCE.ownership) {
+                    if (internalOwner != null || managedDeviceOwner != null || INSTANCE.ownership.hasOwner()
+                            || INSTANCE.startRequested || INSTANCE.physicalWindowsOutstanding) return null;
+                    exact = new PopupStormManager(owner);
+                    exact.independentParticipation = new ServiceParticipation(exact);
+                    exact.independentObservation = observed;
+                    independentOwner = exact;
+                }
+            }
+            try {
+                exact.initialize(source);
+                exact.startRequested = true;
+                exact.rescanAsync();
+            } catch (RuntimeException | Error failure) {
+                exact.failIndependent(failure);
+            }
+            return exact.independentParticipation;
         }
     }
 
-    private ServiceParticipation startLegacyParticipation(Context source, String expectedSignature, Object exactOwner) {
+    private ServiceParticipation startLegacyParticipation(Context source, String expectedSignature) {
         // Claim before posting so an already queued preview timeout cannot stop
         // an effect that a real service has adopted from another thread.
         long token;
@@ -489,14 +612,22 @@ public final class PopupStormManager {
         if (!observed.signature.equals(expectedSignature)) return null;
         synchronized (PHYSICAL) {
             if (internalOwner != null || managedDeviceOwner != null) return null;
+            PopupStormManager current = independentOwner;
+            if (current != null) {
+                if (source instanceof com.subhub.app.service.ScreenCaptureService && observed.isCurrent()) {
+                    current.postIndependent(() -> {
+                        if (observed.isCurrent() && com.subhub.app.service.ScreenCaptureService.isRunning())
+                            current.closeIndependent();
+                    });
+                }
+                return null;
+            }
             synchronized (ownership) {
                 // Runtime is released before these locks, which also guard rendering ownership.
                 if (!observed.isCurrent()) return null;
-                token = ownership.serviceToken(expectedSignature, exactOwner);
+                token = ownership.serviceToken(expectedSignature);
                 if (token != 0) return new ServiceParticipation(token, expectedSignature);
-                if (exactOwner != null && !ownership.isServiceOwner(exactOwner)
-                        && (ownership.hasOwner() || physicalWindowsOutstanding)) return null;
-                token = ownership.adoptService(expectedSignature, exactOwner);
+                token = ownership.adoptService(expectedSignature);
                 startRequested = true;
             }
         }
@@ -524,15 +655,14 @@ public final class PopupStormManager {
         if (stopped != 0) stopAfterClaim(stopped);
     }
 
-    /** A synchronous ordinary withdrawal receipt for the supplied token only. */
-    public boolean retireIndependentService(ServiceParticipation participation) {
+    /** Seal only the supplied Accessibility owner, then remove its windows on a fresh dispatch. */
+    public void retireIndependentService(ServiceParticipation participation) {
         requireMain();
-        if (participation == null) return true;
-        synchronized (ownership) {
-            if (!ownership.isService(participation.token)) return true;
-            stopOwnedService(participation);
-            return !physicalWindowsOutstanding;
-        }
+        if (participation == null) return;
+        PopupStormManager exact = participation.manager();
+        if (!exact.isIndependentRun() || exact.independentParticipation != participation)
+            throw new IllegalArgumentException("Not the exact Accessibility Popup owner");
+        exact.closeIndependent();
     }
 
     /** Starts at most ten seconds of editor preview without changing service state. */
@@ -551,7 +681,7 @@ public final class PopupStormManager {
         if (!settings.isAcknowledged()
                 || !Settings.canDrawOverlays(source)) return PreviewResult.UNAVAILABLE;
         synchronized (PHYSICAL) {
-            if (internalOwner != null || managedDeviceOwner != null) return PreviewResult.ALREADY_RUNNING;
+            if (internalOwner != null || managedDeviceOwner != null || independentOwner != null) return PreviewResult.ALREADY_RUNNING;
             synchronized (ownership) {
                 if (running || ownership.hasOwner()) return PreviewResult.ALREADY_RUNNING;
                 long token = ownership.beginPreview(SystemClock.uptimeMillis(), PREVIEW_DURATION_MS);
@@ -574,6 +704,13 @@ public final class PopupStormManager {
     }
 
     public void stop() {
+        PopupStormManager exact = this == INSTANCE ? independentOwner : null;
+        if (exact != null) { exact.stop(); return; }
+        if (isIndependentRun()) {
+            if (Looper.myLooper() == Looper.getMainLooper()) closeIndependent();
+            else postIndependent(this::closeIndependent);
+            return;
+        }
         if (deviceRequest != null) {
             if (!deviceWork.isOpen()) return;
             // Stop intent cannot disappear merely because the effect permit is busy. Revoke
@@ -620,7 +757,7 @@ public final class PopupStormManager {
     }
 
     public void updateDetections(List<RectF> boxes) {
-        if (deviceRequest != null && !deviceWork.isOpen()) return;
+        if (hasOwnedWindows() && !deviceWork.isOpen()) return;
         List<RectF> copies = new ArrayList<>();
         for (RectF box : boxes) copies.add(new RectF(box));
         detections = Collections.unmodifiableList(copies);
@@ -634,7 +771,7 @@ public final class PopupStormManager {
     }
 
     public void updateTrackedObjects(List<TrackedObject> tracks, int frameWidth, int frameHeight) {
-        if (deviceRequest != null && !deviceWork.isOpen()) return;
+        if (hasOwnedWindows() && !deviceWork.isOpen()) return;
         if (frameWidth <= 0 || frameHeight <= 0) return;
         float scaleX = screenWidth / (float) frameWidth;
         float scaleY = screenHeight / (float) frameHeight;
@@ -651,15 +788,18 @@ public final class PopupStormManager {
     void onPopupTapped(Popup target) {
         Runnable tapped = () -> {
             if (internalClosed) return;
+            LivePopup selected = null;
+            for (LivePopup live : popups) if (live.popup == target) { selected = live; break; }
+            if (selected == null) return;
             PopupStormSettings current = settings;
             if (current != null && current.isClickDismissesAll()) clearPopups();
-            else for (LivePopup live : popups) if (live.popup == target) {
-                remove(live);
-                popups.remove(live);
-                break;
+            else {
+                remove(selected);
+                popups.remove(selected);
             }
         };
         if (deviceRequest != null) postDevice(tapped);
+        else if (isIndependentRun()) postIndependent(tapped);
         else if (internalEffects == null) main.post(tapped);
         else internalEffects.post(tapped);
     }
@@ -681,8 +821,8 @@ public final class PopupStormManager {
         String signature = snapshot.getPackImageDir() + "\n" + String.join("\n", snapshot.getFolders());
         if (signature.equals(scheduledLibrarySignature)) return;
         scheduledLibrarySignature = signature;
-        PopupWorkScope.Ticket scanTicket = deviceRequest == null ? null : deviceWork.begin();
-        if (deviceRequest != null && scanTicket == null) return;
+        PopupWorkScope.Ticket scanTicket = hasOwnedWindows() ? deviceWork.begin() : null;
+        if (hasOwnedWindows() && scanTicket == null) return;
         Thread scan = new Thread(() -> {
             try {
                 if (scanTicket == null || scanTicket.isCurrent()) {
@@ -690,11 +830,13 @@ public final class PopupStormManager {
                     else if (!deviceComponent.normal(() -> {
                         if (scanTicket.isCurrent()) target.rescan(snapshot.getPackImageDir(), snapshot.getFolders());
                     })) { scheduledLibrarySignature = ""; postDevice(this::rescanAsync); return; }
-                    if (deviceRequest == null) main.post(this::startIfReady);
+                    if (isIndependentRun()) postIndependent(this::startIfReady);
+                    else if (deviceRequest == null) main.post(this::startIfReady);
                     else postDevice(this::startIfReady);
                 }
             } catch (RuntimeException | Error uncertain) {
-                if (deviceRequest != null) deviceWork.failed();
+                if (isIndependentRun()) failIndependent(uncertain);
+                else if (deviceRequest != null) deviceWork.failed();
                 else throw uncertain;
             } finally { if (scanTicket != null) scanTicket.close(); }
         }, "PopupStorm-library");
@@ -716,8 +858,9 @@ public final class PopupStormManager {
                 return;
             }
             if (deviceRequest != null && (!deviceAllowsEffects() || !deviceRetiringViews.isEmpty())) return;
+            if (isIndependentRun() && (!deviceWork.isOpen() || !deviceRetiringViews.isEmpty())) return;
             if (running || internalClosed || !startRequested
-                    || (internalEffects == null && deviceRequest == null && !ownership.hasOwner())
+                    || (internalEffects == null && !hasOwnedWindows() && !ownership.hasOwner())
                     || context == null || (!ownership.isPreview() && !settings.isEnabled())
                     || !canRender(context)) return;
             updateDisplayBounds();
@@ -733,9 +876,12 @@ public final class PopupStormManager {
     }
 
     private void stopOnMain() {
-        if (running || framePosted) Choreographer.getInstance().removeFrameCallback(frameCallback);
-        framePosted = false;
-        if (deviceFrameTicket != null) { deviceFrameTicket.close(); deviceFrameTicket = null; }
+        if (!isIndependentRun()) {
+            if (running || framePosted) Choreographer.getInstance().removeFrameCallback(frameCallback);
+            framePosted = false;
+            if (deviceFrameTicket != null) { deviceFrameTicket.close(); deviceFrameTicket = null; }
+        }
+        // An independent frame already extracted by Choreographer still owns its actual return.
         running = false;
         clearPopups();
         if (stopControl != null) {
@@ -791,7 +937,7 @@ public final class PopupStormManager {
 
     private boolean spawnOne(PopupStormSettings current, long now) {
         // Include queued retirements, not just the active list, in the physical window bound.
-        if (deviceRequest != null && deviceWindows.count() >= current.getMaxSimultaneous() + 1) return false;
+        if (hasOwnedWindows() && deviceWindows.count() >= current.getMaxSimultaneous() + 1) return false;
         PopupLibrary.BitmapSource source = internalEffects == null
                 ? library.randomBitmap() : ownedArtwork.randomBitmap();
         if (source == null) return false;
@@ -827,7 +973,10 @@ public final class PopupStormManager {
                 current.getFadeInMs(), current.getFadeOutMs(), position[0], position[1],
                 velocityX, velocityY);
         LivePopup live = attach(popup);
-        if (live == null) { popup.recycleDerived(); return false; }
+        if (live == null) {
+            if (!isIndependentRun()) popup.recycleDerived();
+            return false;
+        }
         popups.add(live);
         if (internalEffects == null) new StatsRepository(context).recordPopupImpression();
         else internalEffects.recordImpression();
@@ -872,10 +1021,15 @@ public final class PopupStormManager {
         WindowManager.LayoutParams params = paramsFor(popup);
         LivePopup live = new LivePopup(popup, view, params);
         try {
-            if (deviceRequest != null) deviceWindows.adding(view);
+            if (hasOwnedWindows()) deviceWindows.adding(view);
             windowManager.addView(view, params);
             return live;
         } catch (RuntimeException error) {
+            if (isIndependentRun()) {
+                popups.add(live);
+                failIndependent(error);
+                return null;
+            }
             if (internalEffects != null || deviceRequest != null) {
                 if (deviceRequest != null) deviceWork.failed();
                 // Retain even a partially attached window until its real detach is acknowledged.
@@ -883,7 +1037,6 @@ public final class PopupStormManager {
                 throw error;
             }
             Log.w(TAG, "Could not attach popup", error);
-            if (ownership.isIndependentService() && (view.isAttachedToWindow() || view.getParent() != null)) return live;
             return null;
         }
     }
@@ -920,13 +1073,16 @@ public final class PopupStormManager {
     }
 
     private void detach(View view) {
-        if (deviceRequest != null) {
+        if (hasOwnedWindows()) {
             if (!deviceRetiringViews.contains(view)) deviceRetiringViews.add(view);
             if (removingFromFreshMainQueue) retireDeviceWindow(view);
-            else postDevice(() -> {
+            else {
+                Runnable removal = () -> {
                 // A sibling's fresh Cleanup may already have withdrawn this exact window.
-                if (deviceRetiringViews.contains(view)) retireDeviceWindow(view);
-            });
+                    if (deviceRetiringViews.contains(view)) retireDeviceWindow(view);
+                };
+                if (isIndependentRun()) postIndependent(removal); else postDevice(removal);
+            }
             return;
         }
         if (internalEffects == null) {
@@ -941,7 +1097,7 @@ public final class PopupStormManager {
 
     private void remove(LivePopup live) {
         detach(live.view);
-        if (deviceRequest == null) live.popup.recycleDerived(); // Managed View pixels use native refcount retirement.
+        if (!hasOwnedWindows()) live.popup.recycleDerived();
     }
 
     private void clearPopups() {
@@ -965,7 +1121,7 @@ public final class PopupStormManager {
         background.setStroke(dp(2), context.getColor(R.color.accent));
         background.setCornerRadius(dp(24));
         stop.setBackground(background);
-        stop.setOnClickListener(view -> stop());
+        stop.setOnClickListener(view -> { if (stopControl == view) stop(); });
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT, dp(48),
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -979,19 +1135,22 @@ public final class PopupStormManager {
         params.y = dp(STOP_MARGIN);
         try {
             physicalWindowsOutstanding = true;
-            if (internalEffects != null || deviceRequest != null) stopControl = stop;
-            if (deviceRequest != null) deviceWindows.adding(stop);
+            if (internalEffects != null || hasOwnedWindows()) stopControl = stop;
+            if (hasOwnedWindows()) deviceWindows.adding(stop);
             windowManager.addView(stop, params);
             stopControl = stop;
             reservedTop = dp(80);
         } catch (RuntimeException error) {
             running = false;
+            if (isIndependentRun()) {
+                failIndependent(error);
+                return;
+            }
             if (internalEffects != null || deviceRequest != null) {
                 if (deviceRequest != null) deviceWork.failed();
                 throw error;
             }
             physicalWindowsOutstanding = stop.isAttachedToWindow() || stop.getParent() != null;
-            if (physicalWindowsOutstanding && ownership.isIndependentService()) stopControl = stop;
             Log.w(TAG, "Persistent stop control unavailable; aborting Popup Storm", error);
         }
     }

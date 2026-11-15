@@ -90,6 +90,8 @@ public final class CensorProductSession implements AutoCloseable {
     private final BoundedLatestWork<DwellInput> dwellAccounting;
     private final ViewportDwellEpisode dwellEpisode = new ViewportDwellEpisode();
     private ScopedDetectionHints<RectF>.Binding popupHints;
+    private boolean popupOwnedByHost;
+    private com.subhub.app.popup.PopupStormManager popupOwner;
     private final BoundedLatestWork<CapturedEvidence> evidenceAdmission;
     private CensorProductData.Ledger penance; // Migration/construction stays in the explicit lookup adapter.
     private volatile String preferredPackage = "";
@@ -420,7 +422,7 @@ public final class CensorProductSession implements AutoCloseable {
         }
         dwellAccounting.invalidate(); dwellEpisode.reset();
         selected = value; protection = desiredProtection; active = true;
-        if (popupHints == null) popupHints = data.bindPopupHints(this::readPopupHints);
+        bindCurrentPopupHints();
         try {
             int threads = value.detector.getInferenceThreads();
             controller.start(new AccessibilityCensorController.Configuration(++scopeToken, value.window, value.detector,
@@ -499,6 +501,22 @@ public final class CensorProductSession implements AutoCloseable {
         }
         return participationCurrent(value) && controller.coverageCurrent(coverage) ? hints : Collections.emptyList();
     }
+    /** The ordinary service can bind geometry only to the Popup instance it currently owns. */
+    public void setPopupHintOwner(com.subhub.app.popup.PopupStormManager owner) {
+        onMain();
+        if (popupOwnedByHost && popupOwner == owner) return;
+        releasePopupHints();
+        popupOwnedByHost = true;
+        popupOwner = owner;
+        if (active && !closed && !failed) bindCurrentPopupHints();
+    }
+
+    private void bindCurrentPopupHints() {
+        if (popupHints != null) return;
+        if (!popupOwnedByHost) popupHints = data.bindPopupHints(this::readPopupHints);
+        else if (popupOwner != null) popupHints = popupOwner.bindDetectionHints(this::readPopupHints);
+    }
+
     private void releasePopupHints() {
         if (popupHints != null) { popupHints.close(); popupHints = null; }
     }

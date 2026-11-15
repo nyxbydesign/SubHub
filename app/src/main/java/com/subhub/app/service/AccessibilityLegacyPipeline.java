@@ -115,6 +115,7 @@ final class AccessibilityLegacyPipeline {
     DeviceAccessibilityAttachment managedAttachment;
     private boolean managedModulesOnly;
     private PopupStormManager.ServiceParticipation managedPopups;
+    private volatile PopupStormManager.ServiceParticipation legacyPopups;
     private final java.util.List<OverlayController> retiredOverlays = new java.util.ArrayList<>();
     private final java.util.List<OcrTextSmutDetector> retiredOcr = new java.util.ArrayList<>();
     private final java.util.List<ScheduledExecutorService> ownedWorkerLanes = new java.util.ArrayList<>();
@@ -668,11 +669,37 @@ final class AccessibilityLegacyPipeline {
     }
 
     private PopupStormManager popupManager() {
-        return managedPopups == null ? PopupStormManager.get() : managedPopups.manager();
+        PopupStormManager.ServiceParticipation exact = managedPopups == null ? legacyPopups : managedPopups;
+        return exact == null ? null : exact.manager();
+    }
+
+    private void updatePopupTracks(List<TrackedObject> tracks, int width, int height) {
+        PopupStormManager owner = popupManager();
+        if (owner != null) owner.updateTrackedObjects(tracks, width, height);
+    }
+
+    private void clearPopupDetections() {
+        PopupStormManager owner = popupManager();
+        if (owner != null) owner.updateDetections(Collections.emptyList());
+    }
+
+    private void reloadPopupSettings() {
+        PopupStormManager owner = popupManager();
+        if (owner != null) owner.reloadSettings(host);
     }
     private void syncPopupParticipation(boolean eligible) {
-        if (managedPopups == null) PopupStormManager.get().syncServiceParticipation(host, eligible);
-        else managedPopups.setEligible(eligible);
+        if (managedPopups != null) {
+            managedPopups.setEligible(eligible);
+            return;
+        }
+        if (legacyPopups != null && legacyPopups.independentResourcesDrained()) legacyPopups = null;
+        if (settings.loadCaptureMethod() == com.subhub.app.settings.CaptureMethod.SCREEN_RECORDING
+                && ScreenCaptureService.isRunning()) eligible = false;
+        if (eligible && running && legacyPopups == null) {
+            legacyPopups = PopupStormManager.get().startIndependentService(host, this);
+        } else if (!eligible && legacyPopups != null) {
+            PopupStormManager.get().retireIndependentService(legacyPopups);
+        }
     }
 
     
@@ -3430,7 +3457,7 @@ final class AccessibilityLegacyPipeline {
                     PenanceInfraction.CENSORED_DWELL, charged, now);
         }
         if (recordNormalEffects) {
-            popupManager().updateTrackedObjects(tracks, width, height);
+            updatePopupTracks(tracks, width, height);
         }
         DiagnosticsRepository.Snapshot diagnostics = DiagnosticsRepository.recordFrame(
                 DIAGNOSTICS_MODE, inferenceMs, preprocessMs, runtimeMs, postprocessMs,
@@ -3796,7 +3823,7 @@ final class AccessibilityLegacyPipeline {
             PenanceChargeNotifier.show(host, penance,
                     PenanceInfraction.CENSORED_DWELL, charged, now);
         }
-        popupManager().updateTrackedObjects(tracks, width, height);
+        updatePopupTracks(tracks, width, height);
     }
 
     static long captureDelayMs(DetectorConfig config) {
@@ -5653,7 +5680,7 @@ final class AccessibilityLegacyPipeline {
     private void reloadSettings() {
         if (settings == null) return;
         if (managedModulesOnly) {
-            popupManager().reloadSettings(host);
+            reloadPopupSettings();
             if (subliminalOverlay != null) subliminalOverlay.updateSettings();
             reevaluateRecognition(); reevaluateSubliminals(); durationChanged(); return;
         }
@@ -5694,7 +5721,7 @@ final class AccessibilityLegacyPipeline {
             scheduleQualityDetectorInitialization(config);
         }
         if (tracker != null) tracker.setConfig(accessibilityTrackerConfig(config));
-        popupManager().reloadSettings(host);
+        reloadPopupSettings();
         main.post(() -> {
             if (subliminalOverlay != null) subliminalOverlay.updateSettings();
             reevaluateRecognition();
@@ -5729,7 +5756,7 @@ final class AccessibilityLegacyPipeline {
             if (Build.VERSION.SDK_INT < 34 || !running || productSession == null) return;
             AccessibilityServiceCadence.apply(host, settings.loadDetectorConfig());
             if (key == null) productSession.ownershipChanged(); else productSession.settingsChanged(key);
-            popupManager().reloadSettings(host);
+            reloadPopupSettings();
             if (subliminalOverlay != null) subliminalOverlay.updateSettings();
             syncProductParticipation(); reevaluateSubliminals();
             durationChanged();
@@ -6297,7 +6324,7 @@ final class AccessibilityLegacyPipeline {
         }
         if (overlay != null) overlay.clear();
         reevaluateSubliminals();
-        popupManager().updateDetections(Collections.emptyList());
+        clearPopupDetections();
         if (enforceForegroundLimit(System.currentTimeMillis())) return;
         if (!productQualificationRoute) reevaluateRecognition();
     }
@@ -6643,7 +6670,7 @@ final class AccessibilityLegacyPipeline {
         if (productQualificationRoute) {
             if (Build.VERSION.SDK_INT >= 34 && productSession != null) productSession.stop();
             recognitionActive = false;
-            popupManager().updateDetections(Collections.emptyList());
+            clearPopupDetections();
             durationChanged();
             dwellTracker.clear(); tapTracker.clear();
             return;
@@ -6664,7 +6691,7 @@ final class AccessibilityLegacyPipeline {
         DiagnosticsRepository.stop(DIAGNOSTICS_MODE);
         if (overlay != null) retireOverlay(overlay);
         overlay = null;
-        popupManager().updateDetections(Collections.emptyList());
+        clearPopupDetections();
         dwellTracker.clear();
         tapTracker.clear();
         resetTextSnapshots();
@@ -7447,8 +7474,7 @@ final class AccessibilityLegacyPipeline {
             overlay = null;
             disposeLegacy(() -> retireOverlay(retired));
         }
-        // The shared Popup manager has its own ownership and is outside the core drain below.
-        disposeLegacy(() -> popupManager().stop());
+        disposeLegacy(() -> syncPopupParticipation(false));
 
         disposeLegacy(this::retireTextWorker);
         // End the last visual producer before dropping frame mailboxes. The accepted screenshot
@@ -7479,7 +7505,7 @@ final class AccessibilityLegacyPipeline {
         recognitionActive = false;
     }
 
-    /** Capture, renderer, Hardcore and Whispers only. The shell must also retire exact Popup work. */
+    /** Actual return of the ordinary Accessibility pipeline and its owned effects. */
     boolean legacyCoreResourcesDrained() {
         requireLegacyCleanupMain();
         if (!legacyCloseStarted) return false;
@@ -7493,6 +7519,7 @@ final class AccessibilityLegacyPipeline {
         for (OcrTextSmutDetector retired : retiredOcr) if (!retired.managedResourcesDrained()) return false;
         if (hardcoreSettingsGuard != null && !hardcoreSettingsGuard.managedResourcesDrained()) return false;
         if (subliminalOverlay != null && !subliminalOverlay.managedResourcesDrained()) return false;
+        if (legacyPopups != null && !legacyPopups.independentResourcesDrained()) return false;
         for (ScheduledExecutorService lane : ownedWorkerLanes) if (!lane.isTerminated()) return false;
         if (!legacyCallbacksSealed) {
             // No worker may need to post a last cleanup continuation after this point.

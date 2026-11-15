@@ -72,7 +72,6 @@ final class PopupRunOwnership {
 
     synchronized boolean hasOwner() { return owner != Owner.NONE; }
     synchronized boolean isServiceOwner(Object exactOwner) { return owner == Owner.SERVICE && serviceOwner == exactOwner; }
-    synchronized boolean isIndependentService() { return owner == Owner.SERVICE && serviceOwner != null; }
     synchronized boolean isService() { return owner == Owner.SERVICE; }
     synchronized boolean isPreview() { return owner == Owner.PREVIEW; }
     synchronized long previewToken() { return owner == Owner.PREVIEW ? generation : 0; }

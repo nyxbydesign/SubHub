@@ -130,6 +130,7 @@ final class ReplacementAccessibilityDevice {
         settings.preferences().registerOnSharedPreferenceChangeListener(preferencesChanged);
         preferencesRegistered = true;
         connect();
+        session.setPopupHintOwner(null);
         connectingSession = false;
         labSubscription = CensorLabCensorSession.observe(() -> main.post(this::labChanged));
         running = true;
@@ -296,7 +297,7 @@ final class ReplacementAccessibilityDevice {
         AccessibilityServiceCadence.apply(host, settings.loadDetectorConfig());
         if (key == null) session.ownershipChanged();
         else session.settingsChanged(key);
-        PopupStormManager.get().reloadSettings(host);
+        if (popupParticipation != null) popupParticipation.manager().reloadSettings(host);
         whispers.updateSettings();
         syncPopupParticipation();
         reevaluateWhispers();
@@ -318,16 +319,23 @@ final class ReplacementAccessibilityDevice {
     }
 
     private void syncPopupParticipation() {
-        boolean eligible = effectsEligible() && new AppModeManager(host).shouldShowPopups(foregroundPackage);
-        if (eligible && !cleanupFailed) {
+        if (popupParticipation != null && popupParticipation.independentResourcesDrained()) {
+            popupParticipation = null;
+            session.setPopupHintOwner(null);
+        }
+        boolean projectionOwnsPopup = settings.loadCaptureMethod() == com.subhub.app.settings.CaptureMethod.SCREEN_RECORDING
+                && ScreenCaptureService.isRunning();
+        boolean eligible = !projectionOwnsPopup && effectsEligible() && new AppModeManager(host).shouldShowPopups(foregroundPackage);
+        if (eligible && !cleanupFailed && popupParticipation == null) {
             popupParticipation = PopupStormManager.get().startIndependentService(host, this);
-        } else withdrawPopups();
+            if (popupParticipation != null) session.setPopupHintOwner(popupParticipation.manager());
+        } else if (!eligible) withdrawPopups();
     }
 
     private void withdrawPopups() {
         if (popupParticipation == null) return;
-        if (!PopupStormManager.get().retireIndependentService(popupParticipation)) cleanupFailed = true;
-        popupParticipation = null;
+        PopupStormManager.get().retireIndependentService(popupParticipation);
+        if (session != null) session.setPopupHintOwner(null);
     }
 
     private void reevaluateWhispers() {
@@ -396,6 +404,7 @@ final class ReplacementAccessibilityDevice {
 
     private void awaitDrain() {
         if ((session != null && !session.managedResourcesDrained())
+                || (popupParticipation != null && !popupParticipation.independentResourcesDrained())
                 || (hardcore != null && !hardcore.managedResourcesDrained())
                 || (whispers != null && !whispers.managedResourcesDrained())) {
             main.postDelayed(this::awaitDrain, 32L);

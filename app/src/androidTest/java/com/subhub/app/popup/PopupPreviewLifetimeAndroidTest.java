@@ -215,6 +215,72 @@ public final class PopupPreviewLifetimeAndroidTest {
         assertFalse(new AppModeManager(context).isArmed());
     }
 
+    @Test public void independentWindowRetirementWaitsForWorkAndRefusesStaleStop() throws Exception {
+        PopupStormManager shared = PopupStormManager.get();
+        AtomicReference<PopupStormManager.ServiceParticipation> first = new AtomicReference<>();
+        AtomicReference<PopupStormManager.ServiceParticipation> second = new AtomicReference<>();
+        AtomicReference<android.view.View> oldStop = new AtomicReference<>();
+        AtomicReference<PopupWorkScope.Ticket> held = new AtomicReference<>();
+        var instrumentation = InstrumentationRegistry.getInstrumentation();
+        instrumentation.runOnMainSync(() -> first.set(shared.startIndependentService(context, new Object())));
+        org.junit.Assert.assertNotNull(first.get());
+        try {
+            await(() -> {
+                instrumentation.runOnMainSync(() ->
+                        oldStop.set((android.view.View) popupField(first.get().manager(), "stopControl")));
+                return oldStop.get() != null && oldStop.get().isAttachedToWindow();
+            }, 4_000);
+            instrumentation.runOnMainSync(() -> {
+                PopupStormManager old = first.get().manager();
+                oldStop.set((android.view.View) popupField(old, "stopControl"));
+                assertTrue(oldStop.get().isAttachedToWindow());
+                PopupWorkScope scope = (PopupWorkScope) popupField(old, "deviceWork");
+                held.set(scope.begin());
+                org.junit.Assert.assertNotNull(held.get());
+                shared.retireIndependentService(first.get());
+                assertFalse(first.get().independentResourcesDrained());
+                assertEquals(PopupStormManager.PreviewResult.ALREADY_RUNNING, shared.preview(context));
+                org.junit.Assert.assertNull(shared.startOwned(context));
+            });
+            await(() -> !first.get().manager().isRunning(), 4_000);
+            instrumentation.runOnMainSync(() -> {
+                assertFalse(oldStop.get().isAttachedToWindow());
+                org.junit.Assert.assertNull(oldStop.get().getWindowToken());
+                assertFalse("Real detach is independent of the held work", first.get().independentResourcesDrained());
+                assertTrue(PopupStormManager.physicalResourcesOccupied());
+            });
+            held.getAndSet(null).close();
+            await(first.get()::independentResourcesDrained, 4_000);
+            instrumentation.runOnMainSync(() -> second.set(shared.startIndependentService(context, new Object())));
+            org.junit.Assert.assertNotNull(second.get());
+            await(shared::isRunning, 4_000);
+            instrumentation.runOnMainSync(() -> {
+                oldStop.get().performClick();
+                shared.retireIndependentService(first.get());
+                assertTrue("A retired Stop control cannot stop its successor", second.get().manager().isRunning());
+            });
+        } finally {
+            PopupWorkScope.Ticket ticket = held.getAndSet(null);
+            if (ticket != null) ticket.close();
+            instrumentation.runOnMainSync(() -> {
+                shared.retireIndependentService(first.get());
+                shared.retireIndependentService(second.get());
+            });
+            await(first.get()::independentResourcesDrained, 4_000);
+            if (second.get() != null) await(second.get()::independentResourcesDrained, 4_000);
+        }
+    }
+
+    private static Object popupField(PopupStormManager owner, String name) {
+        try {
+            var field = PopupStormManager.class.getDeclaredField(name);
+            field.setAccessible(true);
+            return field.get(owner);
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
+    }
+
     @Test public void disabledStormPreviewsFromTheButtonSurvivesReloadAndExpiresWithoutEnablingService() {
         preferences.edit().putBoolean(PopupStormSettings.K_ENABLED, false).commit();
         PopupStormManager manager = PopupStormManager.get();
