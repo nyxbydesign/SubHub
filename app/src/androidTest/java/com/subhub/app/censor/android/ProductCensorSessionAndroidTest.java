@@ -1869,8 +1869,11 @@ public final class ProductCensorSessionAndroidTest {
             Object grant = observeMain(() -> censorField(projection, "projection"));
             assertNotNull(grant);
             target(false);
-            await("The included synthetic app is foreground with active Projection capture", () ->
-                    TARGET.equals(ForegroundAppState.snapshot().packageName) && ScreenCaptureService.isCensorRuntimeActive());
+            await("The included synthetic app returned to foreground",
+                    () -> TARGET.equals(ForegroundAppState.snapshot().packageName));
+            // First start can benchmark the actual native providers before VirtualDisplay creation.
+            await("Cold production Projection starts active capture", 30_000, ScreenCaptureService::isCensorRuntimeActive);
+            assertLivePopupGrant(projection, activation, grant);
 
             // Establish the predecessor after consent and the Protection statistics identity settle.
             Object accessibility = serviceStaticField("replacementOwner");
@@ -3909,7 +3912,10 @@ public final class ProductCensorSessionAndroidTest {
     }
     private void barrier() { main(() -> { }); }
     private static void await(String label, BooleanSupplier condition) throws Exception {
-        long until = SystemClock.uptimeMillis() + 12000;
+        await(label, 12_000, condition);
+    }
+    private static void await(String label, long timeoutMillis, BooleanSupplier condition) throws Exception {
+        long until = SystemClock.uptimeMillis() + timeoutMillis;
         while (!condition.getAsBoolean()) { assertTrue(label, SystemClock.uptimeMillis() < until); Thread.sleep(10); }
     }
     /** Bookkeeping control: request fresh real provider reads; never invent source witnesses. */
