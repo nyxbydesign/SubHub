@@ -55,6 +55,7 @@ import com.subhub.app.security.HardcoreModeManager;
 import com.subhub.app.security.ProtectionStopPolicy;
 
 import com.subhub.app.settings.CensorAppearance;
+import com.subhub.app.settings.CaptureMethod;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.stats.AchievementManager;
 import com.subhub.app.stats.StatsRepository;
@@ -256,18 +257,31 @@ public final class ScreenCaptureService extends Service {
     }
 
     private void syncPopupParticipation(String observed) {
-        boolean eligible = !projectionRevoked && censorScreen.eligible() && !observed.isEmpty()
-                && observed.equals(ForegroundAppState.snapshot().packageName) && ownsCurrentRuntime()
-                && new AppModeManager(this).shouldShowPopups(observed);
+        ForegroundAppState.Snapshot foreground = ForegroundAppState.snapshot();
+        boolean eligible = popupEligible(observed, foreground);
         if (managedAttachment != null) {
             if (managedPopup != null) managedPopup.setEligible(eligible);
             return;
         }
-        if (eligible) popupParticipation = PopupStormManager.get().startOwned(this, popupSignature());
-        else {
+        if (eligible && settings.loadCaptureMethod() == CaptureMethod.SCREEN_RECORDING) {
+            CaptureRunOwnership.Token requestedOwner = captureOwner;
+            long screenGeneration = censorScreen.generation();
+            PopupStormManager.ServiceParticipation admitted = PopupStormManager.get().startProjectionService(
+                    this, popupSignature(), () -> captureOwner == requestedOwner
+                            && censorScreen.isCurrent(screenGeneration) && ForegroundAppState.isCurrent(foreground)
+                            && settings.loadCaptureMethod() == CaptureMethod.SCREEN_RECORDING
+                            && popupEligible(ScreenshotAccessibilityService.observedCensorForeground(), foreground));
+            if (admitted != null) popupParticipation = admitted;
+        } else {
             PopupStormManager.get().stopOwnedService(popupParticipation);
             popupParticipation = null;
         }
+    }
+
+    private boolean popupEligible(String observed, ForegroundAppState.Snapshot foreground) {
+        return !projectionRevoked && censorScreen.eligible() && !observed.isEmpty()
+                && observed.equals(foreground.packageName) && ownsCurrentRuntime()
+                && new AppModeManager(this).shouldShowPopups(observed);
     }
 
     private void pauseCensorPipeline(boolean retireNative) {

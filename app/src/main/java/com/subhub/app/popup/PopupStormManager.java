@@ -30,6 +30,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 
 /** Safe, bounded reconstruction of the licensed multi-window popup renderer. */
@@ -561,9 +562,29 @@ public final class PopupStormManager {
 
     /** A capture instance passes its original signature rather than adopting whatever replaced it. */
     public ServiceParticipation startOwned(Context source, String expectedSignature) {
+        return startOwned(source, expectedSignature, null);
+    }
+
+    /** The caller supplies eligibility for this exact Projection request, including deferred delivery. */
+    public ServiceParticipation startProjectionService(Context source, String expectedSignature,
+            BooleanSupplier stillRequested) {
+        requireMain();
+        return startOwned(source, expectedSignature, java.util.Objects.requireNonNull(stillRequested));
+    }
+
+    private ServiceParticipation startOwned(Context source, String expectedSignature, BooleanSupplier stillRequested) {
         if (deviceRequest != null) throw new IllegalStateException("Use exact managed participation");
         try (var admitted = com.subhub.app.runtime.AppRuntimeGateway.tryBeginLegacyWork(source)) {
-            return admitted == null ? null : startLegacyParticipation(source, expectedSignature);
+            if (admitted == null || (stillRequested != null && !projectionRequestCurrent(stillRequested))) return null;
+            return startLegacyParticipation(source, expectedSignature, stillRequested);
+        }
+    }
+
+    private static boolean projectionRequestCurrent(BooleanSupplier stillRequested) {
+        try { return stillRequested.getAsBoolean(); }
+        catch (RuntimeException unavailable) {
+            Log.w(TAG, "Could not confirm Projection Popup eligibility", unavailable);
+            return false;
         }
     }
 
@@ -603,7 +624,8 @@ public final class PopupStormManager {
         }
     }
 
-    private ServiceParticipation startLegacyParticipation(Context source, String expectedSignature) {
+    private ServiceParticipation startLegacyParticipation(Context source, String expectedSignature,
+            BooleanSupplier stillRequested) {
         // Claim before posting so an already queued preview timeout cannot stop
         // an effect that a real service has adopted from another thread.
         long token;
@@ -614,9 +636,9 @@ public final class PopupStormManager {
             if (internalOwner != null || managedDeviceOwner != null) return null;
             PopupStormManager current = independentOwner;
             if (current != null) {
-                if (source instanceof com.subhub.app.service.ScreenCaptureService && observed.isCurrent()) {
+                if (stillRequested != null && observed.isCurrent()) {
                     current.postIndependent(() -> {
-                        if (observed.isCurrent() && com.subhub.app.service.ScreenCaptureService.isRunning())
+                        if (observed.isCurrent() && projectionRequestCurrent(stillRequested))
                             current.closeIndependent();
                     });
                 }

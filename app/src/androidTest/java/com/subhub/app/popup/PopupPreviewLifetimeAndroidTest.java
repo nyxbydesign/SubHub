@@ -5,6 +5,7 @@ import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
@@ -20,6 +21,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.subhub.app.NativeUiActions;
 import com.subhub.app.appmode.AppModeManager;
+import com.subhub.app.appmode.RuntimeSessionIdentity;
 import com.subhub.app.R;
 import com.subhub.app.security.ControllerPinManager;
 
@@ -33,6 +35,9 @@ import java.io.FileInputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
@@ -221,6 +226,9 @@ public final class PopupPreviewLifetimeAndroidTest {
         AtomicReference<PopupStormManager.ServiceParticipation> second = new AtomicReference<>();
         AtomicReference<android.view.View> oldStop = new AtomicReference<>();
         AtomicReference<PopupWorkScope.Ticket> held = new AtomicReference<>();
+        AtomicBoolean projectionCurrent = new AtomicBoolean(true);
+        CountDownLatch staleDemandObserved = new CountDownLatch(1);
+        String signature = RuntimeSessionIdentity.componentSignature(context);
         var instrumentation = InstrumentationRegistry.getInstrumentation();
         instrumentation.runOnMainSync(() -> first.set(shared.startIndependentService(context, new Object())));
         org.junit.Assert.assertNotNull(first.get());
@@ -237,10 +245,26 @@ public final class PopupPreviewLifetimeAndroidTest {
                 PopupWorkScope scope = (PopupWorkScope) popupField(old, "deviceWork");
                 held.set(scope.begin());
                 org.junit.Assert.assertNotNull(held.get());
-                shared.retireIndependentService(first.get());
+                assertNull(shared.startProjectionService(context, signature, () -> {
+                    boolean current = projectionCurrent.get();
+                    if (!current) staleDemandObserved.countDown();
+                    return current;
+                }));
+                // Revoke on this dispatch, before the queued contender reaches its predecessor.
+                projectionCurrent.set(false);
+            });
+            assertTrue("Queued Projection demand was rechecked", staleDemandObserved.await(4, TimeUnit.SECONDS));
+            instrumentation.runOnMainSync(() -> {
+                assertTrue("A stale contender cannot seal an attached Accessibility mask",
+                        oldStop.get().isAttachedToWindow() && first.get().manager().isRunning());
+                PopupWorkScope scope = (PopupWorkScope) popupField(first.get().manager(), "deviceWork");
+                assertTrue(scope.isOpen());
+
+                projectionCurrent.set(true);
+                assertNull(shared.startProjectionService(context, signature, projectionCurrent::get));
                 assertFalse(first.get().independentResourcesDrained());
                 assertEquals(PopupStormManager.PreviewResult.ALREADY_RUNNING, shared.preview(context));
-                org.junit.Assert.assertNull(shared.startOwned(context));
+                assertNull(shared.startOwned(context));
             });
             await(() -> !first.get().manager().isRunning(), 4_000);
             instrumentation.runOnMainSync(() -> {
