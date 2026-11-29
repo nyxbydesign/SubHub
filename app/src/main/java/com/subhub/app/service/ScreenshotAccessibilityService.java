@@ -14,6 +14,16 @@ import java.util.List;
 
 /** Neutral OS and exact-selection shell; each pipeline is a fresh resource owner. */
 public final class ScreenshotAccessibilityService extends AccessibilityService {
+    /** Read-only, text-free native image admission facts for explicit diagnostics. */
+    public static java.util.Map<String, Object> nativeImageSizeDiagnostics() {
+        return AccessibilityLegacyPipeline.nativeImageSizeDiagnostics();
+    }
+
+    /** Actual post-inference boundary for deterministic debug qualification, disabled in release. */
+    public static void setNativeImageQualityOutputHookForTest(
+            java.util.function.Consumer<java.util.Map<String, Object>> hook) {
+        AccessibilityLegacyPipeline.setNativeImageQualityOutputHookForTest(hook);
+    }
     private static final String TAG = "ScreenshotA11y";
     private volatile AccessibilityLegacyPipeline pipeline;
     private AccessibilityLegacyPipeline parkedLegacy;
@@ -413,6 +423,12 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
 
     static boolean isTextRelevantContentChange(int changeTypes) { return AccessibilityLegacyPipeline.isTextRelevantContentChange(changeTypes); }
     @Override protected void dump(java.io.FileDescriptor fd, java.io.PrintWriter writer, String[] args) {
+        if (args != null && args.length == 1 && "native-image-size".equals(args[0])) {
+            AccessibilityLegacyPipeline p = pipeline;
+            if (p == null) writer.println("SUBHUB_NATIVE_IMAGE_SIZE {\"schema\":1,\"active\":false}");
+            else p.dumpNativeImageSize(writer);
+            return;
+        }
         if (args != null && args.length == 1 && "render-layout".equals(args[0])) {
             AccessibilityLegacyPipeline p = pipeline;
             if (p == null) writer.println("SUBHUB_RENDER_LAYOUT {\"schemaVersion\":1,\"active\":false}");

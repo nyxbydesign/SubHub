@@ -1,0 +1,123 @@
+package com.subhub.app.censor.android;
+
+import static org.junit.Assert.*;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import org.junit.Test;
+
+public final class NativeImageSizePolicyTest {
+    private final Object owner = new Object(), configuration = new Object();
+    private NativeImageSizeSnapshot.Bounds box(int x, int y, int w, int h) {
+        return new NativeImageSizeSnapshot.Bounds(x, y, x + w, y + h);
+    }
+    private NativeImageSizeSnapshot.Scope scope(long content) {
+        return new NativeImageSizeSnapshot.Scope(new NativeImageSizeSnapshot.Source(owner, configuration, 7, 11, content, 13),
+                "arbitrary.installed.app", 17, 320, 640, box(0, 0, 320, 640), NativeImageSizePolicy.REQUIRED_NATIVE_FLAGS);
+    }
+    private NativeImageSizeSnapshot.Node node(int parent, int ordinal, int children, String name, NativeImageSizeSnapshot.Bounds bounds) {
+        return new NativeImageSizeSnapshot.Node(parent, ordinal, children, name, true, false, bounds, bounds, bounds);
+    }
+    private NativeImageSizeSnapshot.Node root(int children) { return node(-1, -1, children, "android.widget.FrameLayout", box(0, 0, 320, 640)); }
+    private List<NativeImageSizeSnapshot.Node> image(String name, int w, int h) {
+        return Arrays.asList(root(1), node(0, 0, 0, name, box(20, 180, w, h)));
+    }
+    private NativeImageSizeSnapshot snapshot(NativeImageSizeSnapshot.Scope scope, List<NativeImageSizeSnapshot.Node> nodes, boolean before) {
+        return new NativeImageSizeSnapshot(NativeImageSizeSnapshot.Status.COMPLETE_REPORTED_TREE, scope, before ? 1 : 2,
+                before ? 100 : 140, before ? 110 : 150, nodes);
+    }
+    private NativeImageSizePolicy.Capture capture(NativeImageSizeSnapshot.Scope scope) {
+        return new NativeImageSizePolicy.Capture(scope, 3, 120, 130, 320, 640, true, true);
+    }
+    private NativeImageRasterWitness.Raster flat() {
+        int[] pixels = new int[160 * 320]; Arrays.fill(pixels, 0xffffffff);
+        return new NativeImageRasterWitness.Raster(pixels, 160, 320, 320, 640);
+    }
+    private NativeImageRasterWitness.Raster photo() {
+        int[] pixels = new int[160 * 320];
+        for (int y = 0; y < 320; y++) for (int x = 0; x < 160; x++) pixels[y * 160 + x] =
+                0xff000000 | (((x * 9 + y * 5) & 255) << 16) | (((x * 3 + y * 11) & 255) << 8) | ((x * 7 + y * 13) & 255);
+        return new NativeImageRasterWitness.Raster(pixels, 160, 320, 320, 640);
+    }
+    private NativeImageSizePolicy.Result evaluate(List<NativeImageSizeSnapshot.Node> nodes, NativeImageRasterWitness.Raster raster) {
+        NativeImageSizeSnapshot.Scope scope = scope(5);
+        return NativeImageSizePolicy.evaluate(snapshot(scope, nodes, true), capture(scope), snapshot(scope, nodes, false), 1000, raster);
+    }
+    @Test public void smallWholeNativeImageSkipsOnlyWithCapturedRaster() {
+        assertFalse(evaluate(image("android.widget.ImageView", 47, 47), flat()).requiresImageAnalysis());
+        assertEquals(NativeImageSizePolicy.Reason.RASTER_UNKNOWN, evaluate(image("android.widget.ImageView", 47, 47), null).reason);
+    }
+    @Test public void wholeThresholdAndPaddedLargeImageAlwaysAnalyzeWithoutRaster() {
+        assertEquals(NativeImageSizePolicy.Decision.ANALYZE_WHOLE_IMAGE, evaluate(image("android.widget.ImageView", 48, 48), null).decision);
+        assertEquals(NativeImageSizePolicy.Decision.ANALYZE_WHOLE_IMAGE, evaluate(image("android.widget.ImageView", 200, 200), flat()).decision);
+        assertEquals(NativeImageSizePolicy.Decision.ANALYZE_WHOLE_IMAGE, evaluate(image("android.widget.ImageButton", 200, 200), null).decision);
+    }
+    @Test public void smallAvatarsEmojiAndReplyBoundsDoNotRequireImageModels() {
+        List<NativeImageSizeSnapshot.Node> nodes = Arrays.asList(root(3),
+                node(0, 0, 0, "android.widget.ImageView", box(8, 8, 40, 40)),
+                node(0, 1, 0, "android.widget.TextView", box(55, 8, 220, 60)),
+                node(0, 2, 0, "android.widget.TextView", box(55, 72, 80, 100)));
+        int[] pixels = new int[160 * 320]; Arrays.fill(pixels, 0xff202020);
+        for (int y = 4; y < 24; y++) for (int x = 4; x < 24; x++) pixels[y * 160 + x] = 0xff000000 | ((x * y * 137) & 0xffffff);
+        assertFalse(evaluate(nodes, new NativeImageRasterWitness.Raster(pixels, 160, 320, 320, 640)).requiresImageAnalysis());
+    }
+    @Test public void ordinaryNativeContainerPhotoBackgroundKeepsModelsDespiteSmallImage() {
+        assertEquals(NativeImageSizePolicy.Reason.UNEXPLAINED_RASTER,
+                evaluate(image("android.widget.ImageView", 40, 40), photo()).reason);
+    }
+    @Test public void noReportedImagesNeedsIndependentRasterWitness() {
+        List<NativeImageSizeSnapshot.Node> nodes = Collections.singletonList(root(0));
+        assertTrue(evaluate(nodes, null).requiresImageAnalysis());
+        assertFalse(evaluate(nodes, flat()).requiresImageAnalysis());
+        assertTrue(evaluate(nodes, photo()).requiresImageAnalysis());
+    }
+    @Test public void wrongOrCroppedRasterCannotSupplyCoverage() {
+        assertEquals(NativeImageSizePolicy.Reason.RASTER_UNKNOWN, evaluate(Collections.singletonList(root(0)),
+                new NativeImageRasterWitness.Raster(new int[100], 10, 10, 320, 640)).reason);
+        assertEquals(NativeImageSizePolicy.Reason.RASTER_UNKNOWN, evaluate(Collections.singletonList(root(0)),
+                new NativeImageRasterWitness.Raster(new int[160 * 320], 160, 320, 321, 640)).reason);
+    }
+    @Test public void largeCustomCanvasAndWebSurfaceRetainModels() {
+        assertTrue(evaluate(image("android.view.View", 120, 120), flat()).requiresImageAnalysis());
+        assertTrue(evaluate(image("android.webkit.WebView", 120, 120), flat()).requiresImageAnalysis());
+        assertFalse(evaluate(image("custom.Decoration", 40, 40), flat()).requiresImageAnalysis());
+    }
+    @Test public void hugeTextOrMasksCoveringMostWindowCannotHideRaster() {
+        assertTrue(evaluate(image("android.widget.TextView", 300, 300), flat()).requiresImageAnalysis());
+        java.util.ArrayList<NativeImageSizeSnapshot.Node> nodes = new java.util.ArrayList<>(); nodes.add(root(5));
+        for (int i = 0; i < 5; i++) nodes.add(node(0, i, 0, "android.widget.TextView", box(0, i * 120, 320, 120)));
+        assertEquals(NativeImageSizePolicy.Reason.UNEXPLAINED_RASTER, evaluate(nodes, flat()).reason);
+    }
+    @Test public void clippedWholeImageRemainsUnknown() {
+        List<NativeImageSizeSnapshot.Node> nodes = Arrays.asList(root(1),
+                new NativeImageSizeSnapshot.Node(0, 0, 0, "android.widget.ImageView", true, false,
+                        box(20, 180, 24, 24), box(20, 180, 24, 24), box(0, 0, 200, 200)));
+        assertEquals(NativeImageSizePolicy.Reason.PARTIAL_IMAGE, evaluate(nodes, flat()).reason);
+    }
+    @Test public void changedSourceAndTreeInvalidateEarlierNoImageObservation() {
+        List<NativeImageSizeSnapshot.Node> nodes = image("android.widget.ImageView", 40, 40);
+        NativeImageSizeSnapshot.Scope before = scope(5), after = scope(6);
+        assertEquals(NativeImageSizePolicy.Reason.SOURCE_CHANGED,
+                NativeImageSizePolicy.evaluate(snapshot(before, nodes, true), capture(before), snapshot(after, nodes, false), 1000, flat()).reason);
+        assertEquals(NativeImageSizePolicy.Reason.TREE_CHANGED,
+                NativeImageSizePolicy.evaluate(snapshot(before, nodes, true), capture(before), snapshot(before, image("android.widget.ImageView", 80, 80), false), 1000, flat()).reason);
+    }
+    @Test public void invalidCaptureOrderingAndWindowGeometryStayUnknown() {
+        NativeImageSizeSnapshot.Scope scope = scope(5); List<NativeImageSizeSnapshot.Node> nodes = Collections.singletonList(root(0));
+        assertEquals(NativeImageSizePolicy.Reason.TIMING_UNKNOWN, NativeImageSizePolicy.evaluate(snapshot(scope, nodes, true),
+                new NativeImageSizePolicy.Capture(scope, 3, 90, 130, 320, 640, true, true), snapshot(scope, nodes, false), 1000, flat()).reason);
+        assertEquals(NativeImageSizePolicy.Reason.GEOMETRY_UNKNOWN, NativeImageSizePolicy.evaluate(snapshot(scope, nodes, true),
+                new NativeImageSizePolicy.Capture(scope, 3, 120, 130, 320, 639, true, true), snapshot(scope, nodes, false), 1000, flat()).reason);
+    }
+    @Test public void clippedOrMismatchedContainerCannotAcquireTextOnlyAuthority() {
+        List<NativeImageSizeSnapshot.Node> nodes = Arrays.asList(root(1),
+                new NativeImageSizeSnapshot.Node(0, 0, 0, "android.widget.FrameLayout", true, false,
+                        box(20, 180, 24, 24), box(20, 180, 24, 24), box(0, 0, 200, 200)));
+        assertEquals(NativeImageSizePolicy.Reason.GEOMETRY_UNKNOWN, evaluate(nodes, flat()).reason);
+    }
+    @Test public void opaqueReplacementOrPasswordTextCannotBeMasked() {
+        NativeImageSizeSnapshot.Bounds bounds = box(20, 180, 100, 100);
+        assertEquals(NativeImageSizePolicy.Reason.UNQUALIFIED_LAYOUT, evaluate(Arrays.asList(root(1),
+                new NativeImageSizeSnapshot.Node(0, 0, 0, "android.widget.TextView", true, true, bounds, bounds, bounds)), flat()).reason);
+    }
+}
