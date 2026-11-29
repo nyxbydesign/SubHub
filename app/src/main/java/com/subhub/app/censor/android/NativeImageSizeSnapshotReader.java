@@ -25,6 +25,10 @@ import java.util.function.BooleanSupplier;
 public final class NativeImageSizeSnapshotReader implements AutoCloseable {
     public static final int MAXIMUM_NODES = 900;
     public static final long MAXIMUM_READ_MS = 250L;
+    private static final int PREFETCH = AccessibilityNodeInfo.FLAG_PREFETCH_ANCESTORS
+            | AccessibilityNodeInfo.FLAG_PREFETCH_SIBLINGS
+            | AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID
+            | AccessibilityNodeInfo.FLAG_PREFETCH_UNINTERRUPTIBLE;
     private final AccessibilityService service;
     private final AccessibilityWindowReader windows;
     private final AtomicBoolean reading = new AtomicBoolean();
@@ -73,6 +77,14 @@ public final class NativeImageSizeSnapshotReader implements AutoCloseable {
             scope = new NativeImageSizeSnapshot.Scope(source, window.packageName, window.id,
                     window.displayWidth, window.displayHeight,
                     new NativeImageSizeSnapshot.Bounds(window.left, window.top, window.left + window.width, window.top + window.height), flags);
+            // getRoot is already an uncached platform query. Invalidate older descendants before
+            // batched child reads, rather than issuing one synchronous refresh per reported node.
+            // Android can clear the connection cache if this subtree is incomplete; owned handles
+            // and NativeTextReader's separate identity cache remain owned by their original readers.
+            if (tree.root.getChildCount() > 0 && !service.clearCachedSubtree(tree.root)) {
+                throw new Unknown(NativeImageSizeSnapshot.Status.UNKNOWN_NODE);
+            }
+            check(current, deadline);
             ArrayDeque<Pending> pending = new ArrayDeque<>();
             Set<AccessibilityNodeInfo> addresses = new HashSet<>();
             handles.add(tree.root); addresses.add(tree.root); pending.add(new Pending(tree.root, -1, -1, 0));
@@ -80,7 +92,7 @@ public final class NativeImageSizeSnapshotReader implements AutoCloseable {
                 check(current, deadline);
                 if (observed.size() >= MAXIMUM_NODES) throw new Unknown(NativeImageSizeSnapshot.Status.UNKNOWN_BUDGET);
                 Pending next = pending.removeFirst(); AccessibilityNodeInfo node = next.node;
-                if (!node.refresh() || node.getWindowId() != window.id || node.getPackageName() == null
+                if (node.getWindowId() != window.id || node.getPackageName() == null
                         || !window.packageName.contentEquals(node.getPackageName())) {
                     throw new Unknown(NativeImageSizeSnapshot.Status.UNKNOWN_NODE);
                 }
@@ -105,7 +117,7 @@ public final class NativeImageSizeSnapshotReader implements AutoCloseable {
                         bounds(screen), bounds(inWindow), bounds(local)));
                 for (int childIndex = 0; childIndex < children; childIndex++) {
                     check(current, deadline);
-                    AccessibilityNodeInfo child = node.getChild(childIndex);
+                    AccessibilityNodeInfo child = node.getChild(childIndex, PREFETCH);
                     if (child == null) throw new Unknown(NativeImageSizeSnapshot.Status.UNKNOWN_CHILD);
                     handles.add(child);
                     if (!addresses.add(child)) throw new Unknown(NativeImageSizeSnapshot.Status.UNKNOWN_CHILD);
