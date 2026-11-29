@@ -1284,6 +1284,10 @@ public final class NativeImageSizeAndroidTest {
         JSONArray attempts = new JSONArray(); Bundle latest = initial; boolean ready = false;
         try {
             for (int attempt = 1; attempt <= 8 && SystemClock.uptimeMillis() < deadline; attempt++) {
+                if (attempt > 1) {
+                    Thread.sleep(Math.min(500L, Math.max(0L, deadline - SystemClock.uptimeMillis())));
+                    if (SystemClock.uptimeMillis() >= deadline) break;
+                }
                 JSONArray cleanup = new JSONArray(); JSONObject uiRoot = windowUiWitness(cleanup, "steady");
                 Integer requested = uiRoot.optBoolean("matchesExpectedPackage") && !uiRoot.isNull("windowId") ? uiRoot.getInt("windowId") : null;
                 JSONObject before = boundWindowContextWitness(cleanup, requested), beforeTuple = steadyTuple(before, requested);
