@@ -27,6 +27,7 @@ import com.subhub.app.people.PersonUi;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import org.json.JSONObject;
 
 /** Foreground previews and links to the existing scoped views. */
 final class DeviceAccessDashboard {
@@ -36,6 +37,7 @@ final class DeviceAccessDashboard {
     private final TextView deviceStatus;
     private final View presenceDot;
     private final TextView localStatus;
+    private final TextView pairedStatus;
     private Intent batteryState;
     private ViewTreeObserver focusObserver;
     private final ViewTreeObserver.OnWindowFocusChangeListener focusChanged = focused -> updateLocalStatus();
@@ -93,6 +95,7 @@ final class DeviceAccessDashboard {
         copy.addView(statusRow, new LinearLayout.LayoutParams(-1, -2));
         if (demo) {
             statusRow.setVisibility(View.GONE);
+            pairedStatus = null;
             localStatus = text(R.string.device_access_local_status_unavailable, R.dimen.ui_text_label,
                     R.color.text_secondary, false);
             localStatus.setTag("device_access_local_status");
@@ -101,6 +104,13 @@ final class DeviceAccessDashboard {
             copy.addView(localStatus, localSize);
         } else {
             localStatus = null;
+            pairedStatus = text(R.string.device_access_status_not_shared, R.dimen.ui_text_label,
+                    R.color.text_secondary, false);
+            pairedStatus.setTag("device_access_paired_status");
+            LinearLayout.LayoutParams pairedSize = new LinearLayout.LayoutParams(-1, -2);
+            pairedSize.topMargin = dp(2);
+            copy.addView(pairedStatus, pairedSize);
+            pairedStatus.setVisibility(View.GONE);
             showDevice(null);
         }
     }
@@ -163,6 +173,41 @@ final class DeviceAccessDashboard {
             screen = context.getString(R.string.device_access_screen_on);
         }
         localStatus.setText(context.getString(R.string.device_access_local_status, battery, screen));
+    }
+
+    boolean showPairedStatus(JSONObject snapshot) {
+        if (pairedStatus == null) return false;
+        if (snapshot == null || !"ok".equals(snapshot.optString("status"))) {
+            pairedStatus.setVisibility(View.GONE);
+            pairedStatus.setText(R.string.device_access_status_not_shared);
+            if (snapshot != null && "permission_required".equals(snapshot.optString("status")))
+                pairedStatus.setVisibility(View.VISIBLE);
+            return false;
+        }
+        int percent = snapshot.optInt("batteryPercent", -1);
+        String battery = context.getString(R.string.device_access_battery_unavailable);
+        if (percent >= 0 && percent <= 100) {
+            int label = switch (snapshot.optString("charge")) {
+                case "charging" -> R.string.device_access_battery_charging;
+                case "full" -> R.string.device_access_battery_full;
+                case "plugged" -> R.string.device_access_battery_plugged;
+                case "not_charging" -> R.string.device_access_battery_not_charging;
+                default -> R.string.device_access_battery_percent;
+            };
+            battery = context.getString(label, percent);
+        }
+        String app = snapshot.optString("foregroundApp").replaceAll("[\\p{C}]", " ").trim();
+        int end = app.offsetByCodePoints(0, Math.min(64, app.codePointCount(0, app.length())));
+        String screen = switch (snapshot.optString("screen")) {
+            case "off" -> context.getString(R.string.device_access_screen_off);
+            case "locked" -> context.getString(R.string.device_access_screen_locked);
+            case "on" -> app.isEmpty() ? context.getString(R.string.device_access_screen_on)
+                    : context.getString(R.string.device_access_screen_foreground, app.substring(0, end));
+            default -> context.getString(R.string.device_access_screen_state_unavailable);
+        };
+        pairedStatus.setText(context.getString(R.string.device_access_local_status, battery, screen));
+        pairedStatus.setVisibility(View.VISIBLE);
+        return true;
     }
 
     void showDevice(PersonSnapshot person) {

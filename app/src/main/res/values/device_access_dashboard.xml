@@ -30,4 +30,8 @@
     <string name="device_access_screen_sharing">Screen sharing</string>
     <string name="device_access_screen_summary">The device owner approves each live preview.</string>
     <string name="device_access_request_preview">Request preview</string>
+    <string name="device_access_share_status">Share device status</string>
+    <string name="device_access_stop_status_sharing">Stop sharing device status</string>
+    <string name="device_access_status_not_shared">Device status not shared</string>
+    <string name="device_access_share_status_disclosure">When %1$s opens or refreshes Device Access, SubHub can share your battery level, charging state, whether your screen is on, and the foreground app name if Android Usage Access is available. No app history is shared by this setting. You can stop sharing here at any time.</string>
 </resources>
