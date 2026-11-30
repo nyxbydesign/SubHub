@@ -60,6 +60,7 @@ import org.json.JSONObject;
 final class FullAccessViewer implements AutoCloseable {
     private static final List<String> SECTIONS = List.of("sms", "notifications", "contacts", "apps", "files", "screen");
     private static final String STATUS_READ = "full-access-view:dashboard:presence";
+    private static final String DEVICE_STATUS_READ = "full-access-view:dashboard:device-status";
     private static final String GRANT_READ = "full-access-view:dashboard:grant";
     private static final String PREVIEW_READ = "full-access-view:dashboard:preview";
     private static final List<String> PREVIEW_SCOPES = List.of("sms", "notifications", "contacts", "apps", "files");
@@ -342,7 +343,44 @@ final class FullAccessViewer implements AutoCloseable {
         });
     }
 
+    private DashboardRead deviceStatusRead;
+    private Runnable deviceStatusExpiry;
+
+    private void loadPairedDeviceStatus() {
+        if (target == null || !dashboardCurrent(routeGeneration) || deviceStatusRead != null) return;
+        DashboardRead read = new DashboardRead(routeGeneration);
+        deviceStatusRead = read;
+        Context context = app;
+        PersonId requested = target;
+        worker.load(DEVICE_STATUS_READ, () -> read.page(context, requested, null, "device_status"),
+                page -> finishPairedDeviceStatus(read, page),
+                failure -> finishPairedDeviceStatus(read, null));
+    }
+
+    private void finishPairedDeviceStatus(DashboardRead read, JSONObject page) {
+        if (deviceStatusRead != read || !dashboardCurrent(read.generation)) return;
+        deviceStatusRead = null;
+        read.close();
+        if (deviceStatusExpiry != null) main.removeCallbacks(deviceStatusExpiry);
+        if (dashboard.showPairedStatus(page)) {
+            deviceStatusExpiry = () -> {
+                if (dashboardCurrent(read.generation)) dashboard.showPairedStatus(null);
+            };
+            main.postDelayed(deviceStatusExpiry, 30_000);
+        } else deviceStatusExpiry = null;
+    }
+
+    private void clearPairedDeviceStatus() {
+        if (deviceStatusRead != null) deviceStatusRead.close();
+        deviceStatusRead = null;
+        worker.cancel(DEVICE_STATUS_READ);
+        if (deviceStatusExpiry != null) main.removeCallbacks(deviceStatusExpiry);
+        deviceStatusExpiry = null;
+        dashboard.showPairedStatus(null);
+    }
+
     private void loadDashboardPreviews() {
+        loadPairedDeviceStatus();
         if (!dashboardCurrent(routeGeneration) || dashboardRead != null) return;
         DashboardRead read = new DashboardRead(routeGeneration);
         dashboardRead = read;
@@ -421,6 +459,7 @@ final class FullAccessViewer implements AutoCloseable {
     private void invalidateDashboardPreviews() {
         stopDashboardRead();
         dashboard.clearPreviews();
+        if (target != null) clearPairedDeviceStatus();
     }
 
     private void stopDashboardRead() {

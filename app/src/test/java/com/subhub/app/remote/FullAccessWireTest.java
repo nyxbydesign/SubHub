@@ -90,6 +90,14 @@ public class FullAccessWireTest {
         assertFalse(FullAccessChannel.queryOp("notifications", "groups", "org.example.mail"));
     }
 
+    @Test public void deviceStatusOnlyAcceptsItsOwnUnparameterizedSnapshot() {
+        assertTrue(FullAccessExchange.validScope("device_status"));
+        assertTrue(FullAccessChannel.queryOp("device_status", "page", ""));
+        assertFalse(FullAccessChannel.queryOp("device_status", "page", "other-device"));
+        assertFalse(FullAccessChannel.queryOp("device_status", "app_usage", "org.example.mail"));
+        assertFalse(FullAccessChannel.queryOp("device_status", "frame", ""));
+    }
+
     @Test public void domEntryRequiresCurrentHardcoreAndGrantFromTheActivePeer() throws Exception {
         JSONObject active = new JSONObject().put("hardcoreEnabled", true).put("blackmailEnabled", true);
         assertTrue(RemotePersonRepository.canViewBlackmail(RemoteStore.State.ACTIVE, Freshness.CURRENT, active));
