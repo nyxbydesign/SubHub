@@ -68,13 +68,17 @@ public final class FullAccessDataSources {
         return epoch >= 0 && recognized(scope) && chosenAt(context, scope, epoch) > 0;
     }
 
-    /** Called only after the Sub takes the explicit setup action for the selected scope. */
+    /** Record setup for a scope already authorized on the sharing phone. */
     public static boolean enableScope(Context context, String scope, boolean notificationsDisclosed) {
+        return enableScope(context, scope, notificationsDisclosed, currentEpoch(context));
+    }
+
+    private static boolean enableScope(Context context, String scope, boolean notificationsDisclosed, long expectedEpoch) {
         if (!recognized(scope) || "device_status".equals(scope)
                 || !"ok".equals(permissionState(context, scope))) return false;
         long observedChange = scopeChange();
         long epoch = currentEpoch(context);
-        if (epoch < 0) return false;
+        if (epoch < 0 || epoch != expectedEpoch) return false;
         synchronized (LOCAL_HISTORY_LOCK) {
             if (scopeChange != observedChange) return false;
             if ("sms".equals(scope)) {
@@ -93,6 +97,17 @@ public final class FullAccessDataSources {
             boolean saved = editor.commit();
             if (saved) FullAccessNotificationListener.reconcileIfConnected();
             return saved;
+        }
+    }
+
+    // Only the local profile setup calls this after checking edit authority. No remote request
+    // or Android grant can stand in for the existing, explicitly confirmed pairing grant.
+    static void reconcileGrantedScopes(Context context, long epoch) {
+        if (FullAccessGrant.deviceStatusSince(context, epoch) <= 0) return;
+        for (String scope : new String[]{"apps", "contacts", "notifications", "sms"}) {
+            if (chosenAt(context, scope, epoch) > 0) continue;
+            if ("sms".equals(scope) && !hasSmsAccess(context)) continue;
+            enableScope(context, scope, true, epoch);
         }
     }
 

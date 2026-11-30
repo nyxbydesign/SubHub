@@ -139,6 +139,7 @@ public final class FullAccessSetup {
             if (demo != null) return new State(demo.current(), demo.available(), "", "", 0,
                     FullAccessFiles.setupState(app, true, 0), DemoFullAccess.notificationChoice(app), List.of(), false);
             long epoch = FullAccessGrant.epoch(app);
+            if (current(epoch)) FullAccessDataSources.reconcileGrantedScopes(app, epoch);
             return new State(epoch >= 0, FullAccessGrant.eligible(app), FullAccessGrant.pairedDom(app),
                     FullAccessGrant.pairedDomKey(app), epoch, FullAccessFiles.setupState(app, false, epoch),
                     FullAccessDataSources.notificationChoice(app), unfinishedPermissions(epoch),
