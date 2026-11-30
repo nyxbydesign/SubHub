@@ -2,6 +2,7 @@ package com.subhub.app.fullaccess;
 
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Rect;
@@ -26,6 +27,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import com.subhub.app.R;
 import com.subhub.app.people.People;
 import com.subhub.app.people.PersonId;
+import com.subhub.app.people.PersonSnapshot;
 import com.subhub.app.people.PersonUi;
 import com.subhub.app.remote.FullAccessChannel;
 import com.subhub.app.remote.RemoteFeature;
@@ -58,6 +60,10 @@ import org.json.JSONObject;
 final class FullAccessViewer implements AutoCloseable {
     private static final List<String> SECTIONS = List.of("sms", "notifications", "contacts", "apps", "files", "screen");
     private static final String STATUS_READ = "full-access-view:dashboard:presence";
+    private static final String GRANT_READ = "full-access-view:dashboard:grant";
+    private static final String PREVIEW_READ = "full-access-view:dashboard:preview";
+    private static final List<String> PREVIEW_SCOPES = List.of("sms", "notifications", "contacts", "apps", "files");
+    private static final int PREVIEW_ROWS = 3;
     private static final int MAX_IMAGE_BYTES = 1024 * 1024;
     private static final long REFRESH_MILLIS = 10_000;
     private static final long FRAME_MILLIS = 500;
@@ -92,6 +98,11 @@ final class FullAccessViewer implements AutoCloseable {
     private boolean pageInFlight;
     private boolean resumed;
     private AutoCloseable dashboardPresence;
+    private AutoCloseable dashboardRuntime;
+    private DashboardRead dashboardRead;
+    private Runnable dashboardTimeout;
+    private final SharedPreferences.OnSharedPreferenceChangeListener demoPreviewChange =
+            (preferences, key) -> invalidateDashboardPreviews();
     private final Runnable guard = new Runnable() {
         @Override public void run() {
             if (!resumed) return;
@@ -128,7 +139,7 @@ final class FullAccessViewer implements AutoCloseable {
 
         overview = PersonUi.column(activity);
         parent.addView(overview, new LinearLayout.LayoutParams(-1, -2));
-        dashboard = new DeviceAccessDashboard(overview, demo != null);
+        dashboard = new DeviceAccessDashboard(overview, demo != null, this::loadDashboardPreviews);
         conversationPanel = PersonUi.column(activity);
         conversationPanel.setTag("blackmail_thread");
         conversationPanel.setVisibility(View.GONE);
@@ -227,6 +238,8 @@ final class FullAccessViewer implements AutoCloseable {
 
     private void retireSections() {
         main.removeCallbacksAndMessages(null);
+        invalidateDashboardPreviews();
+        if (demo != null) DemoFullAccess.choices(app).unregisterOnSharedPreferenceChangeListener(demoPreviewChange);
         stopDashboardStatus();
         for (Map.Entry<String, Section> entry : sections.entrySet()) {
             Section section = entry.getValue();
@@ -274,8 +287,13 @@ final class FullAccessViewer implements AutoCloseable {
         if (selectedScope == null) {
             if (target != null) {
                 if (dashboardPresence == null) dashboardPresence = RemoteUi.observePresence(this::readDashboardStatus);
+                if (dashboardRuntime == null) dashboardRuntime = RemoteUi.observeRuntime(person -> {
+                    if (target.equals(person)) readDashboardGrant();
+                });
                 readDashboardStatus();
             }
+            if (demo != null) DemoFullAccess.choices(app).registerOnSharedPreferenceChangeListener(demoPreviewChange);
+            loadDashboardPreviews();
             return;
         }
         Section section = sections.get(selectedScope);
@@ -288,18 +306,128 @@ final class FullAccessViewer implements AutoCloseable {
         }
     }
 
+    private void readDashboardGrant() {
+        long generation = routeGeneration;
+        if (!dashboardCurrent(generation)) return;
+        Context context = app;
+        PersonId requested = target;
+        worker.load(GRANT_READ, () -> new RemotePersonRepository(context, RemoteFeature.get(context))
+                .hasObservedFullAccessRevocation(requested), revoked -> {
+            if (revoked && dashboardCurrent(generation)) invalidateDashboardPreviews();
+        }, failure -> {
+            if (dashboardCurrent(generation)) invalidateDashboardPreviews();
+        });
+    }
+
     private void readDashboardStatus() {
         long generation = routeGeneration;
         if (!dashboardCurrent(generation)) return;
         Context context = app;
         PersonId requested = target;
-        // This is an existing local presence projection. Landing never opens a Device Access channel.
         worker.load(STATUS_READ, () -> People.repository(context).loadSummary(requested), person -> {
-            if (dashboardCurrent(generation)) dashboard.showDevice(person != null && requested.equals(person.id)
-                    ? person : null);
+            if (!dashboardCurrent(generation)) return;
+            PersonSnapshot paired = person != null && requested.equals(person.id) && switch (person.connection) {
+                case PAIRED, CONNECTED, IDLE, OFFLINE -> true;
+                default -> false;
+            } ? person : null;
+            dashboard.showDevice(paired);
+            if (paired == null) invalidateDashboardPreviews();
         }, failure -> {
-            if (dashboardCurrent(generation)) dashboard.showDevice(null);
+            if (dashboardCurrent(generation)) {
+                dashboard.showDevice(null);
+                invalidateDashboardPreviews();
+            }
         });
+    }
+
+    private void loadDashboardPreviews() {
+        if (!dashboardCurrent(routeGeneration) || dashboardRead != null) return;
+        DashboardRead read = new DashboardRead(routeGeneration);
+        dashboardRead = read;
+        for (String scope : PREVIEW_SCOPES)
+            dashboard.showPreview(scope, R.string.blackmail_loading_entries, List.of());
+        dashboardTimeout = () -> {
+            if (dashboardRead != read) return;
+            for (int index = read.next; index < PREVIEW_SCOPES.size(); index++)
+                dashboard.showPreview(PREVIEW_SCOPES.get(index), R.string.full_access_unavailable, List.of());
+            stopDashboardRead();
+        };
+        main.postDelayed(dashboardTimeout, OPEN_MILLIS);
+        loadNextPreview(read);
+    }
+
+    private void loadNextPreview(DashboardRead read) {
+        if (dashboardRead != read || !dashboardCurrent(read.generation)) return;
+        if (read.next == PREVIEW_SCOPES.size()) {
+            stopDashboardRead();
+            return;
+        }
+        String scope = PREVIEW_SCOPES.get(read.next);
+        Context context = app;
+        PersonId requested = target;
+        DemoFullAccess local = demo;
+        worker.load(PREVIEW_READ, () -> read.page(context, requested, local, scope),
+                page -> finishPreview(read, scope, page),
+                failure -> finishPreview(read, scope, null));
+    }
+
+    private void finishPreview(DashboardRead read, String scope, JSONObject page) {
+        if (dashboardRead != read || !dashboardCurrent(read.generation)) return;
+        String state = page == null ? "unavailable" : page.optString("status");
+        List<DeviceAccessDashboard.PreviewRow> rows = new ArrayList<>();
+        int status = "temporarily_unavailable".equals(state) ? R.string.full_access_unavailable
+                : statusLabel(sections.get(scope), state);
+        if ("ok".equals(state) || "ready".equals(state)) {
+            status = R.string.device_access_preview_empty;
+            JSONArray items = page.optJSONArray("items");
+            for (int index = 0; items != null && index < items.length() && rows.size() < PREVIEW_ROWS; index++) {
+                JSONObject item = items.optJSONObject(index);
+                if (item == null) continue;
+                String title = previewText(item.optString("title"));
+                if (title.isEmpty()) continue;
+                String detail = switch (scope) {
+                    case "sms" -> dated(previewText(item.optString("detail")), item.optLong("time"));
+                    case "notifications" -> previewNotificationDetail(item);
+                    case "apps" -> appUsageDetail(item);
+                    case "files" -> item.optBoolean("directory") ? activity.getString(R.string.device_access_folder)
+                            : fileSizeDetail(item.optLong("size", -1));
+                    default -> "";
+                };
+                rows.add(new DeviceAccessDashboard.PreviewRow(title, detail));
+            }
+        }
+        dashboard.showPreview(scope, status, rows);
+        read.next++;
+        loadNextPreview(read);
+    }
+
+    private String previewNotificationDetail(JSONObject item) {
+        String excerpt = previewText(item.optString("notificationText"));
+        if (excerpt.isEmpty()) excerpt = previewText(item.optString("notificationTitle"));
+        if (!excerpt.isEmpty()) return excerpt;
+        int count = Math.max(0, item.optInt("count"));
+        String summary = count == 0 ? "" : activity.getResources()
+                .getQuantityString(R.plurals.blackmail_notification_count, count, count);
+        return dated(summary, item.optLong("time"));
+    }
+
+    private static String previewText(String value) {
+        int end = value.offsetByCodePoints(0, Math.min(160, value.codePointCount(0, value.length())));
+        return value.substring(0, end).replace('\n', ' ').replace('\r', ' ').trim();
+    }
+
+    private void invalidateDashboardPreviews() {
+        stopDashboardRead();
+        dashboard.clearPreviews();
+    }
+
+    private void stopDashboardRead() {
+        DashboardRead read = dashboardRead;
+        dashboardRead = null;
+        if (dashboardTimeout != null) main.removeCallbacks(dashboardTimeout);
+        dashboardTimeout = null;
+        if (read != null) read.close();
+        worker.cancel(PREVIEW_READ);
     }
 
     private boolean dashboardCurrent(long generation) {
@@ -308,11 +436,16 @@ final class FullAccessViewer implements AutoCloseable {
 
     private void stopDashboardStatus() {
         if (target == null) return;
-        AutoCloseable observer = dashboardPresence;
+        closeDashboardObserver(dashboardPresence);
+        closeDashboardObserver(dashboardRuntime);
         dashboardPresence = null;
+        dashboardRuntime = null;
+        dashboard.showDevice(null);
+    }
+
+    private static void closeDashboardObserver(AutoCloseable observer) {
         if (observer != null) try { observer.close(); }
         catch (Exception ignored) { /* Route and generation checks still fence old updates. */ }
-        dashboard.showDevice(null);
     }
 
     @Override public void close() {
@@ -443,16 +576,7 @@ final class FullAccessViewer implements AutoCloseable {
 
     private void requestPage(Section session, String requestedCursor, Runnable complete) {
         String node = session.folders.isEmpty() ? "" : session.folders.peek().id;
-        String operation = switch (session.scope) {
-            case "files" -> "list";
-            case "sms" -> session.legacyRows ? "page" : "conversations";
-            case "notifications" -> session.legacyRows ? "page" : "groups";
-            case "contacts" -> session.channel != null && session.channel.supportsLazyContactPhotos()
-                    ? "contact_rows" : "page";
-            case "apps" -> session.channel != null && session.channel.supportsLazyAppUsage()
-                    ? "app_rows" : "page";
-            default -> "page";
-        };
+        String operation = headOperation(session.scope, session.channel, session.legacyRows);
         read(session, operation, node, requestedCursor, page -> {
             if (current(session)) {
                 session.working = false;
@@ -487,6 +611,19 @@ final class FullAccessViewer implements AutoCloseable {
                 else stopWith(session, R.string.full_access_unavailable);
             }
         }, complete);
+    }
+
+    private static String headOperation(String scope, FullAccessChannel channel, boolean legacyRows) {
+        return switch (scope) {
+            case "files" -> "list";
+            case "sms" -> legacyRows ? "page" : "conversations";
+            case "notifications" -> legacyRows ? "page" : "groups";
+            case "contacts" -> channel != null && channel.supportsLazyContactPhotos()
+                    ? "contact_rows" : "page";
+            case "apps" -> channel != null && channel.supportsLazyAppUsage()
+                    ? "app_rows" : "page";
+            default -> "page";
+        };
     }
 
     private void receiveList(Section session, String cursor, JSONObject page, String status) {
@@ -780,14 +917,18 @@ final class FullAccessViewer implements AutoCloseable {
     }
 
     private void appRow(LinearLayout card, JSONObject item, String title, String id) {
-        String detail = item.has("todayMillis") && item.has("weekMillis")
-                ? activity.getString(R.string.full_access_usage_values,
-                    duration(item.optLong("todayMillis")), duration(item.optLong("weekMillis")))
-                : "";
+        String detail = appUsageDetail(item);
         LinearLayout row = BlackmailViews.row(card, title, detail, R.drawable.ic_settings_apps, false, null, null);
         if (demo != null && !id.isEmpty() && row.getChildAt(0) instanceof FrameLayout icon
                 && icon.getChildAt(0) instanceof ImageView image)
             com.subhub.app.util.AppIcons.bind(image, id, R.drawable.ic_settings_apps);
+    }
+
+    private String appUsageDetail(JSONObject item) {
+        return item.has("todayMillis") && item.has("weekMillis")
+                ? activity.getString(R.string.full_access_usage_values,
+                    duration(item.optLong("todayMillis")), duration(item.optLong("weekMillis")))
+                : "";
     }
 
     private String messageText(JSONObject item) {
@@ -992,8 +1133,7 @@ final class FullAccessViewer implements AutoCloseable {
         String title = item.optString("title");
         boolean directory = item.optBoolean("directory");
         String mime = item.optString("mime", "application/octet-stream");
-        long size = item.optLong("size", -1);
-        String detail = size < 0 ? "" : Formatter.formatShortFileSize(activity, size);
+        String detail = fileSizeDetail(item.optLong("size", -1));
         boolean previewable = item.optBoolean("previewable");
         Runnable open = directory ? () -> {
             if (!current(session) || session.working) return;
@@ -1012,6 +1152,10 @@ final class FullAccessViewer implements AutoCloseable {
         BlackmailViews.fileDownload(entry, activity.getString(downloadLabel, title),
                 () -> download(session, id, title, mime, directory));
         card.addView(entry, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private String fileSizeDetail(long size) {
+        return size < 0 ? "" : Formatter.formatShortFileSize(activity, size);
     }
 
     private void resetDirectory(Section session) {
@@ -1329,10 +1473,70 @@ final class FullAccessViewer implements AutoCloseable {
     }
 
     private static RemoteStore.Peer resolve(Context context, PersonId id) {
-        RemoteStore.Peer peer = new RemotePersonRepository(context, RemoteFeature.get(context)).peer(id);
+        return resolve(new RemotePersonRepository(context, RemoteFeature.get(context)), id);
+    }
+
+    private static RemoteStore.Peer resolve(RemotePersonRepository people, PersonId id) {
+        RemoteStore.Peer peer = people.peer(id);
         if (peer.localRole != RemoteProtocol.Role.DOM || peer.state != RemoteStore.State.ACTIVE)
             throw new SecurityException("Paired Sub unavailable");
         return peer;
+    }
+
+    /** Owns one head read at a time and closes any socket acquired after cancellation. */
+    private static final class DashboardRead implements AutoCloseable {
+        final long generation;
+        int next;
+        private volatile boolean closed;
+        private CompletableFuture<FullAccessChannel> opening;
+
+        DashboardRead(long generation) { this.generation = generation; }
+
+        JSONObject page(Context context, PersonId requested, DemoFullAccess local, String scope) throws Exception {
+            if (closed) return null;
+            if (local != null) {
+                if (!"files".equals(scope)) return local.page(scope, headOperation(scope, null, false), "", "");
+                try (FullAccessFiles.Session files = local.openFiles(() -> !closed)) {
+                    return files.list("", "");
+                }
+            }
+            RemoteFeature feature = RemoteFeature.get(context);
+            RemotePersonRepository people = new RemotePersonRepository(context, feature);
+            RemoteStore.Peer peer = resolve(people, requested);
+            CompletableFuture<FullAccessChannel> pending = open(context, peer, scope);
+            if (pending == null) return null;
+            try {
+                FullAccessChannel channel = pending.get();
+                if (closed) return null;
+                String operation = headOperation(scope, channel, false);
+                JSONObject page = channel.query(command(operation, "", ""));
+                if ("update_required".equals(page.optString("status"))
+                        && ("conversations".equals(operation) || "groups".equals(operation)))
+                    page = channel.query(command("page", "", ""));
+                return !closed && channel.isCurrent() && !people.hasObservedFullAccessRevocation(requested) ? page : null;
+            } finally {
+                release(pending);
+            }
+        }
+
+        private synchronized CompletableFuture<FullAccessChannel> open(Context context, RemoteStore.Peer peer,
+                String scope) {
+            if (closed) return null;
+            opening = RemoteFeature.get(context).openFullAccess(peer, scope);
+            return opening;
+        }
+
+        private synchronized void release(CompletableFuture<FullAccessChannel> pending) {
+            if (opening != pending) return;
+            opening = null;
+            pending.cancel(true);
+            pending.whenComplete((channel, failure) -> { if (channel != null) channel.close(); });
+        }
+
+        @Override public synchronized void close() {
+            closed = true;
+            if (opening != null) release(opening);
+        }
     }
 
     private record ScreenFrame(String state, Bitmap bitmap) { }

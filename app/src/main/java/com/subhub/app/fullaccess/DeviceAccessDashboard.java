@@ -5,6 +5,7 @@ import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.FrameLayout;
@@ -15,25 +16,32 @@ import androidx.core.view.ViewCompat;
 import com.subhub.app.R;
 import com.subhub.app.people.PersonSnapshot;
 import com.subhub.app.people.PersonUi;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
 
-/** Landing cards open the existing scoped views without loading their contents. */
+/** Foreground previews and links to the existing scoped views. */
 final class DeviceAccessDashboard {
     private final Context context;
     private final LinearLayout overview;
     private final TextView deviceName;
     private final TextView deviceStatus;
     private final View presenceDot;
+    private final Map<String, LinearLayout> previews = new LinkedHashMap<>();
 
-    DeviceAccessDashboard(LinearLayout overview, boolean demo) {
+    DeviceAccessDashboard(LinearLayout overview, boolean demo, Runnable refresh) {
         this.overview = overview;
         context = overview.getContext();
         overview.setTag("device_access_overview");
 
         TextView heading = text(R.string.device_access_overview, R.dimen.ui_text_section, R.color.accent_text, true);
         ViewCompat.setAccessibilityHeading(heading, true);
+        LinearLayout header = row();
         LinearLayout.LayoutParams headingSize = new LinearLayout.LayoutParams(-1, -2);
         headingSize.bottomMargin = dp(6);
-        overview.addView(heading, headingSize);
+        overview.addView(header, headingSize);
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
+        BlackmailViews.action(header, R.string.device_access_refresh_previews, refresh, false);
 
         LinearLayout card = card();
         card.setTag("device_access_status");
@@ -101,8 +109,11 @@ final class DeviceAccessDashboard {
             return;
         }
         addLink(title, "files".equals(scope) ? R.string.device_access_browse : R.string.device_access_view_all);
-        TextView summary = text(summary(scope), R.dimen.ui_text_label, R.color.text_secondary, false);
-        addCardDetail(card, summary, 38);
+        LinearLayout preview = PersonUi.column(context);
+        preview.setTag("device_access_preview:" + scope);
+        previews.put(scope, preview);
+        addCardDetail(card, preview, 38);
+        showPreview(scope, summary(scope), List.of());
         card.setMinimumHeight(dp(52));
         card.setForeground(new RippleDrawable(ColorStateList.valueOf(context.getColor(R.color.accent_dim)),
                 null, surface(R.color.surface_card, 15)));
@@ -110,6 +121,34 @@ final class DeviceAccessDashboard {
         ViewCompat.setScreenReaderFocusable(card, true);
         card.setOnClickListener(view -> open.run());
     }
+
+    void clearPreviews() {
+        previews.keySet().forEach(scope -> showPreview(scope, summary(scope), List.of()));
+    }
+
+    void showPreview(String scope, int status, List<PreviewRow> items) {
+        LinearLayout preview = previews.get(scope);
+        preview.removeAllViews();
+        if (items.isEmpty()) {
+            preview.addView(text(status, R.dimen.ui_text_label, R.color.text_secondary, false));
+            return;
+        }
+        for (PreviewRow item : items) {
+            TextView title = previewText(item.title, R.color.text_primary, true);
+            if (preview.getChildCount() > 0) title.setPaddingRelative(0, dp(5), 0, 0);
+            preview.addView(title);
+            if (!item.detail.isEmpty()) preview.addView(previewText(item.detail, R.color.text_secondary, false));
+        }
+    }
+
+    private TextView previewText(String value, int color, boolean strong) {
+        TextView line = BlackmailViews.text(context, value, R.dimen.ui_text_label, color, strong);
+        line.setMaxLines(1);
+        line.setEllipsize(TextUtils.TruncateAt.END);
+        return line;
+    }
+
+    record PreviewRow(String title, String detail) {}
 
     private void addScreen(LinearLayout card, Runnable open) {
         LinearLayout row = row();

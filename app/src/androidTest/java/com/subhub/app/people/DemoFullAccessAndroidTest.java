@@ -82,15 +82,18 @@ public final class DemoFullAccessAndroidTest {
         UiDevice device = UiDevice.getInstance(instrumentation);
         withViewer(viewer -> {
             assertLanding(viewer);
-            if ("true".equals(InstrumentationRegistry.getArguments().getString("blackmail_preview")))
-                renderSyntheticLanding(viewer);
             List<ApplicationInfo> installed = new ArrayList<>(context.getPackageManager().getInstalledApplications(0));
             installed.removeIf(app -> (app.flags & (ApplicationInfo.FLAG_SYSTEM
                     | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0);
             installed.sort(Comparator.comparing(app -> app.packageName));
             assertFalse(installed.isEmpty());
             String realApp = installed.get(0).loadLabel(context.getPackageManager()).toString();
-            assertFalse(onMain(() -> contains(viewer.findViewById(android.R.id.content), realApp)));
+            await(() -> onMain(() -> {
+                View preview = visible(viewer, "device_access_preview:apps");
+                return preview != null && contains(preview, realApp);
+            }));
+            if ("true".equals(InstrumentationRegistry.getArguments().getString("blackmail_preview")))
+                renderSyntheticLanding(viewer);
 
             tapEntry("apps");
             await(() -> onMain(() -> {
@@ -100,7 +103,6 @@ public final class DemoFullAccessAndroidTest {
             assertFalse(onMain(() -> visible(viewer, "blackmail_entry:contacts") != null));
             assertTrue(device.pressBack());
             assertLanding(viewer);
-            assertFalse(onMain(() -> contains(viewer.findViewById(android.R.id.content), realApp)));
 
             tapEntry("files");
             await(() -> onMain(() -> visible(viewer, "blackmail_page:files") != null));

@@ -6,6 +6,9 @@
     <string name="device_access_status_unavailable">Connection status unavailable</string>
     <string name="device_access_view_all">View all</string>
     <string name="device_access_browse">Browse</string>
+    <string name="device_access_refresh_previews">Refresh</string>
+    <string name="device_access_preview_empty">No entries yet</string>
+    <string name="device_access_folder">Folder</string>
     <string name="device_access_messages_summary">Shared SMS conversations</string>
     <string name="device_access_notifications_summary">Shared notification history</string>
     <string name="device_access_contacts_summary">Shared names and contact details</string>
