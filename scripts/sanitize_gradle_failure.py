@@ -120,7 +120,6 @@ JAVAC_MAIN_SOURCES = {
     b"app/src/main/java/com/subhub/app/fullaccess/FullAccessAppsSource.java": "main_full_access_apps_source",
     b"app/src/main/java/com/subhub/app/fullaccess/FullAccessContactsSource.java": "main_full_access_contacts_source",
     b"app/src/main/java/com/subhub/app/fullaccess/FullAccessDataSources.java": "main_full_access_data_sources",
-    b"app/src/main/java/com/subhub/app/fullaccess/FullAccessDeviceStatus.java": "main_full_access_device_status",
     b"app/src/main/java/com/subhub/app/fullaccess/FullAccessDownloads.java": "main_full_access_downloads",
     b"app/src/main/java/com/subhub/app/fullaccess/FullAccessFileProvider.java": "main_full_access_file_provider",
     b"app/src/main/java/com/subhub/app/fullaccess/FullAccessFiles.java": "main_full_access_files",

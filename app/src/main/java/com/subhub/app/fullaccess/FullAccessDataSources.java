@@ -35,7 +35,7 @@ public final class FullAccessDataSources {
             case "notifications" -> hasNotificationAccess(context) ? "ok" : "permission_required";
             case "sms" -> hasSmsAccess(context) || FullAccessSmsExport.available(context) ? "ok"
                     : canRequestSmsPermission(context) ? "permission_required" : "unavailable";
-            case "apps", "device_status" -> "ok";
+            case "apps" -> "ok";
             default -> "unavailable";
         };
     }
@@ -197,8 +197,6 @@ public final class FullAccessDataSources {
                         ? FullAccessContactsSource.photos(context, node)
                         : FullAccessContactsSource.page(context, cursor(cursor, 0, Long.MAX_VALUE), count,
                                 !"contact_rows".equals(operation));
-                case "device_status" -> cursor.isEmpty()
-                        ? FullAccessDeviceStatus.snapshot(context, enabledAt, now) : response("unavailable", new JSONArray());
                 case "apps" -> {
                     FullAccessAppsSource.Reader apps = session == null ? new FullAccessAppsSource.Reader() : session.apps;
                     if ("app_usage".equals(operation)) yield apps.usagePage(context, node, now);
@@ -364,8 +362,7 @@ public final class FullAccessDataSources {
     }
 
     private static boolean recognized(String scope) {
-        return "contacts".equals(scope) || "notifications".equals(scope) || "sms".equals(scope) || "apps".equals(scope)
-                || "device_status".equals(scope);
+        return "contacts".equals(scope) || "notifications".equals(scope) || "sms".equals(scope) || "apps".equals(scope);
     }
 
     static SharedPreferences settings(Context context) {

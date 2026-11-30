@@ -19,7 +19,7 @@ import java.util.function.Consumer;
 
 /** Read-only, opt-in requests outside the normal durable synchronization protocol. */
 final class FullAccessExchange {
-    private static final Set<String> SCOPES = Set.of("contacts", "notifications", "sms", "apps", "files", "screen", "device_status");
+    private static final Set<String> SCOPES = Set.of("contacts", "notifications", "sms", "apps", "files", "screen");
     private static final int MAX_JPEG = 512 * 1024;
 
     private FullAccessExchange() { }
@@ -89,14 +89,8 @@ final class FullAccessExchange {
                     String node = FullAccessChannel.text(request, "node");
                     if (!FullAccessDataSources.supportsRead(scope, operation, node))
                         throw new IOException("Invalid Full Access view operation");
-                    JSONObject page = FullAccessDataSources.page(context, scope, operation, node,
-                            FullAccessChannel.text(request, "cursor"), pages);
-                    if ("device_status".equals(scope) && "ok".equals(page.optString("status"))) {
-                        respond(connection, page, () -> current.getAsBoolean()
-                                && FullAccessDataSources.isScopeEnabled(context, scope));
-                    } else {
-                        respond(connection, page, current);
-                    }
+                    respond(connection, FullAccessDataSources.page(context, scope, operation, node,
+                            FullAccessChannel.text(request, "cursor"), pages), current);
                 }
             }
         } finally {
