@@ -669,7 +669,7 @@ final class FullAccessViewer implements AutoCloseable {
 
     private void receiveList(Section session, String cursor, JSONObject page, String status) {
         if (!"ok".equals(status) && !"ready".equals(status)) {
-            failList(session, cursor, statusLabel(status));
+            failList(session, cursor, statusLabel(session, status));
             return;
         }
         session.legacyRows |= page.optBoolean("legacyRows");
@@ -886,7 +886,7 @@ final class FullAccessViewer implements AutoCloseable {
         }
         if (!"ok".equals(status) && !"ready".equals(status)) {
             int label = "temporarily_unavailable".equals(status)
-                    ? R.string.full_access_unavailable : statusLabel(status);
+                    ? R.string.full_access_unavailable : statusLabel(session, status);
             stopWith(session, label);
             return false;
         }
@@ -1514,9 +1514,16 @@ final class FullAccessViewer implements AutoCloseable {
     }
 
     private int statusLabel(Section session, String status) {
-        if ("files".equals(session.scope) && "permission_required".equals(status))
+        if (!"permission_required".equals(status)) return statusLabel(status);
+        if ("files".equals(session.scope))
             return demo == null ? R.string.blackmail_files_permission_needed : R.string.blackmail_demo_files_permission_needed;
-        return statusLabel(status);
+        if (demo != null) return statusLabel(status);
+        return switch (session.scope) {
+            case "sms" -> R.string.full_access_sms_permission_recovery;
+            case "notifications" -> R.string.full_access_notification_permission_recovery;
+            case "contacts", "apps" -> R.string.full_access_finish_permissions_remote;
+            default -> statusLabel(status);
+        };
     }
 
     private static JSONObject command(String operation, String node, String cursor) throws IOException {

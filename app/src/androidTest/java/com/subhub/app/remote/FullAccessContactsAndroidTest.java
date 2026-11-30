@@ -126,6 +126,8 @@ public final class FullAccessContactsAndroidTest {
                 }
                 onView(withTagValue(is("sub_feature:blackmail"))).perform(androidx.test.espresso.action.ViewActions.scrollTo(), click());
                 onView(withText(R.string.full_access_share)).inRoot(isDialog()).perform(click());
+                await("The app list scope is ready while Android Contacts approval is still pending",
+                        () -> com.subhub.app.fullaccess.FullAccessDataSources.isScopeEnabled(context, "apps"));
                 control(device, By.res(Pattern.compile(".*permissioncontroller:id/permission_allow_button")),
                         "Android Contacts permission Allow").click();
                 await("Contacts permission granted through Android UI", () ->

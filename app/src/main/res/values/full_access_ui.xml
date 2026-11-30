@@ -48,6 +48,10 @@
 
     <string name="full_access_disabled">The Sub hasn’t enabled this view.</string>
 
+    <string name="full_access_finish_permissions">Finish Android permissions</string>
+    <string name="full_access_finish_permissions_remote">On the sharing phone, open Device Access and choose Finish Android permissions.</string>
+    <string name="full_access_sms_permission_recovery">On the sharing phone, finish Android permissions or share an SMS export.</string>
+    <string name="full_access_notification_permission_recovery">On the sharing phone, finish Android permissions to allow notification access.</string>
     <string name="full_access_permission_needed">This view needs permission on the Sub’s phone.</string>
 
     <string name="full_access_update_required">Update SubHub on both phones to use Device Access.</string>
