@@ -186,6 +186,7 @@ JAVAC_MAIN_SOURCES = {
     b"app/src/main/java/com/subhub/app/atmosphere/GagDeletionHistory.java": "main_atmosphere_gag_deletion_history",
     b"app/src/main/java/com/subhub/app/atmosphere/GagEditorPolicy.java": "main_atmosphere_gag_editor_policy",
     b"app/src/main/java/com/subhub/app/atmosphere/GagEmojiCatalog.java": "main_atmosphere_gag_emoji_catalog",
+    b"app/src/main/java/com/subhub/app/atmosphere/GagEmojiIcon.java": "main_atmosphere_gag_emoji_icon",
     b"app/src/main/java/com/subhub/app/atmosphere/GagEmojiPicker.java": "main_atmosphere_gag_emoji_picker",
     b"app/src/main/java/com/subhub/app/atmosphere/GagEmojiUsage.java": "main_atmosphere_gag_emoji_usage",
     b"app/src/main/java/com/subhub/app/atmosphere/GagKeyboardService.java": "main_atmosphere_gag_keyboard_service",

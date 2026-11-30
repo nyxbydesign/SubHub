@@ -165,6 +165,7 @@ public final class GagKeyboardService extends InputMethodService {
     private int renderedEditorAction = -1;
     private ImageButton shiftKey;
     private GagKeyPress repeatingDelete;
+    private GagEmojiPicker emojiPicker;
     private boolean subWorkspace;
     private boolean editorAllowed;
     private boolean keyPreviewAllowed;
@@ -248,6 +249,16 @@ public final class GagKeyboardService extends InputMethodService {
     }
 
     @Override public boolean onEvaluateFullscreenMode() { return false; }
+
+    @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (page == Page.EMOJI && emojiPicker != null && emojiPicker.handleSearchKey(event)) return true;
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (page == Page.EMOJI && emojiPicker != null && emojiPicker.handleSearchKey(event)) return true;
+        return super.onKeyUp(keyCode, event);
+    }
 
     @Override public void onFinishInputView(boolean finishingInput) {
         clearDeletionHistory();
@@ -892,6 +903,7 @@ public final class GagKeyboardService extends InputMethodService {
     private void renderKeys(int editorAction) {
         dismissKeyPopups();
         if (repeatingDelete != null) repeatingDelete.cancelRepeat();
+        emojiPicker = null;
         keyRows.removeAllViews();
         letters.clear();
         shiftKey = null;
@@ -901,11 +913,11 @@ public final class GagKeyboardService extends InputMethodService {
         if (page == Page.EMOJI) {
             clearClipboardSuggestion();
             int height = dp(compact() ? 25 : 43) + 4 * dp(compact() ? 39 : 64.3f);
-            GagEmojiPicker picker = new GagEmojiPicker(keyboard.getContext(),
+            emojiPicker = new GagEmojiPicker(keyboard.getContext(),
                     getSharedPreferences(GagEmojiUsage.PREFS, MODE_PRIVATE), emojiCatalog, compact(),
                     () -> editorAllowed && personalDictionary().isLearningEnabled(),
-                    this::insertEmoji, this::showLettersFromEmoji);
-            keyRows.addView(picker, new LinearLayout.LayoutParams(-1, height));
+                    this::insertEmoji, this::showLettersFromEmoji, this::backspace);
+            keyRows.addView(emojiPicker, new LinearLayout.LayoutParams(-1, height));
             return;
         }
         refreshClipboardSuggestion();

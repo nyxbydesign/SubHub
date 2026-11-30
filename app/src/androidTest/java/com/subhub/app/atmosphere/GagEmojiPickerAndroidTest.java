@@ -107,7 +107,7 @@ public final class GagEmojiPickerAndroidTest {
                 int stage = pass;
                 host.onActivity(activity -> {
                     GagEmojiPicker picker = new GagEmojiPicker(activity, preferences, catalog, true, () -> true,
-                            emoji -> !rejected.equals(emoji) && inserted.add(emoji), () -> closed.add(true));
+                            emoji -> !rejected.equals(emoji) && inserted.add(emoji), () -> closed.add(true), () -> {});
                     float density = activity.getResources().getDisplayMetrics().density;
                     activity.setContentView(picker, new LinearLayout.LayoutParams(
                             Math.round(250 * density), Math.round(181 * density)));
@@ -194,7 +194,7 @@ public final class GagEmojiPickerAndroidTest {
         try (ActivityScenario<HelpActivity> host = ActivityScenario.launch(HelpActivity.class)) {
             host.onActivity(activity -> {
                 GagEmojiPicker picker = new GagEmojiPicker(activity, preferences, catalog, false, () -> false,
-                        inserted::add, () -> {});
+                        inserted::add, () -> {}, () -> {});
                 float density = activity.getResources().getDisplayMetrics().density;
                 activity.setContentView(picker, new LinearLayout.LayoutParams(
                         Math.round(250 * density), Math.round(181 * density)));
@@ -250,7 +250,7 @@ public final class GagEmojiPickerAndroidTest {
         try (ActivityScenario<HelpActivity> host = ActivityScenario.launch(HelpActivity.class)) {
             host.onActivity(activity -> {
                 GagEmojiPicker picker = new GagEmojiPicker(activity, preferences, catalog, true, () -> true,
-                        emoji -> true, closed::countDown);
+                        emoji -> true, closed::countDown, () -> {});
                 float density = activity.getResources().getDisplayMetrics().density;
                 activity.setContentView(picker, new LinearLayout.LayoutParams(
                         Math.round(250 * density), Math.round(181 * density)));
@@ -271,11 +271,18 @@ public final class GagEmojiPickerAndroidTest {
                 Button smileys = button(picker, "Smileys & Emotion");
                 assertTrue(screenBounds(smileys).bottom <= viewport.top);
                 ViewGroup tabs = (ViewGroup) smileys.getParent();
-                List<String> symbols = new ArrayList<>();
-                for (int index = 0; index < tabs.getChildCount(); index++)
-                    symbols.add(((Button) tabs.getChildAt(index)).getText().toString());
-                assertEquals(List.of("🕘", "☺️", "🧍", "🐝", "☕", "🚗", "🏆", "💡", "🔣", "🏁", "🏽"),
-                        symbols);
+                assertEquals(11, tabs.getChildCount());
+                for (int index = 0; index < tabs.getChildCount(); index++) {
+                    Button category = (Button) tabs.getChildAt(index);
+                    assertEquals("", category.getText().toString());
+                    assertTrue(category.getCompoundDrawablesRelative()[0] instanceof GagEmojiIcon);
+                }
+                Button search = button(picker, target.getString(R.string.gag_emoji_search));
+                assertTrue(screenBounds(search).right <= screenBounds(smileys).left);
+                Button delete = button(picker, target.getString(R.string.gag_keyboard_delete));
+                Rect deleteBounds = screenBounds(delete);
+                assertEquals(backBounds.top, deleteBounds.top);
+                assertEquals(screenBounds(picker).right, deleteBounds.right);
                 gesture.set(viewport);
                 footer.set(backBounds);
                 int people = sectionStart(grid, button(picker, "People & Body"));
@@ -309,6 +316,33 @@ public final class GagEmojiPickerAndroidTest {
             });
             assertTrue(device.click(tab.get().centerX(), tab.get().centerY()));
             device.waitForIdle();
+            AtomicReference<Rect> searchBounds = new AtomicReference<>();
+            host.onActivity(activity -> {
+                GagEmojiPicker picker = reference.get();
+                assertEquals(header.get().intValue(), grid(picker).getFirstVisiblePosition());
+                assertTrue(button(picker, "People & Body").isSelected());
+                assertEquals(footer.get(), screenBounds(button(picker, "ABC")));
+                searchBounds.set(screenBounds(button(picker, target.getString(R.string.gag_emoji_search))));
+            });
+            assertTrue(device.click(searchBounds.get().centerX(), searchBounds.get().centerY()));
+            device.waitForIdle();
+            AtomicReference<Rect> closeSearch = new AtomicReference<>();
+            host.onActivity(activity -> {
+                GagEmojiPicker picker = reference.get();
+                Rect viewportBounds = screenBounds(grid(picker));
+                Rect firstKey = screenBounds(button(picker, "q"));
+                Rect abcBounds = screenBounds(button(picker, "ABC"));
+                Rect deleteBounds = screenBounds(button(picker,
+                        target.getString(R.string.gag_emoji_delete_search_character)));
+                int tileHeight = Math.round(44 * picker.getResources().getDisplayMetrics().density);
+                assertTrue(viewportBounds.height() >= tileHeight);
+                assertTrue(firstKey.top >= viewportBounds.bottom && firstKey.bottom <= abcBounds.top);
+                assertEquals(abcBounds.top, deleteBounds.top);
+                assertEquals(screenBounds(picker).right, deleteBounds.right);
+                closeSearch.set(screenBounds(button(picker, target.getString(R.string.gag_emoji_close_search))));
+            });
+            assertTrue(device.click(closeSearch.get().centerX(), closeSearch.get().centerY()));
+            device.waitForIdle();
             host.onActivity(activity -> {
                 GagEmojiPicker picker = reference.get();
                 assertEquals(header.get().intValue(), grid(picker).getFirstVisiblePosition());
@@ -323,7 +357,10 @@ public final class GagEmojiPickerAndroidTest {
     }
 
     private static ListView grid(GagEmojiPicker picker) {
-        return (ListView) picker.getChildAt(1);
+        for (int index = 0; index < picker.getChildCount(); index++) {
+            if (picker.getChildAt(index) instanceof ListView list) return list;
+        }
+        throw new AssertionError("Missing emoji grid");
     }
 
     private static int sectionStart(ListView grid, Button category) {

@@ -94,6 +94,38 @@ public final class GagSuggestionServiceAndroidTest {
         }
     }
 
+    @Test public void emojiSearchKeepsQueryPrivateAndDeleteFollowsPickerMode() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        var preferences = context.getSharedPreferences(GagEmojiUsage.PREFS, Context.MODE_PRIVATE);
+        var original = preferences.getAll();
+        try {
+            openEditor(false);
+            await(By.pkg("com.subhub.app").desc(label(R.string.gag_keyboard_comma_hint))).longClick();
+            key(label(R.string.gag_emoji_search));
+            for (char letter : "rainbow".toCharArray()) key(String.valueOf(letter));
+            key(label(R.string.gag_emoji_search_space));
+            for (char letter : "flag".toCharArray()) key(String.valueOf(letter));
+            assertText("");
+            var rainbow = By.pkg("com.subhub.app").desc("rainbow flag");
+            await(rainbow).click();
+            assertText("🏳️‍🌈");
+
+            key("z");
+            await(By.pkg("com.subhub.app").text(label(R.string.gag_emoji_search_empty)));
+            keyDescription(R.string.gag_emoji_delete_search_character);
+            await(rainbow);
+            assertText("🏳️‍🌈");
+            keyDescription(R.string.gag_emoji_clear_search);
+            keyDescription(R.string.gag_emoji_close_search);
+            await(By.pkg("com.subhub.app").text(label(R.string.gag_emoji_search)));
+            keyDescription(R.string.gag_keyboard_delete);
+            assertText("");
+            await(By.pkg("com.subhub.app").desc(label(R.string.gag_emoji_back_to_keyboard)).text("ABC"));
+        } finally {
+            SharedPreferenceTestRestore.restore(preferences, original);
+        }
+    }
+
     @Test public void explicitSuggestionsPreserveExistingSpaceAndDeferNewSeparators() throws Exception {
         openEditor(true);
         correctHello(" next");

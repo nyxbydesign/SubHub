@@ -56,6 +56,12 @@
     <string name="gag_emoji_open">Open emoji picker</string>
     <string name="gag_emoji_frequently_used">Frequently Used</string>
     <string name="gag_emoji_back_to_keyboard">Back to keyboard</string>
+    <string name="gag_emoji_search">Search</string>
+    <string name="gag_emoji_close_search">Close emoji search</string>
+    <string name="gag_emoji_clear_search">Clear emoji search</string>
+    <string name="gag_emoji_delete_search_character">Delete search character</string>
+    <string name="gag_emoji_search_space">Space</string>
+    <string name="gag_emoji_search_empty">No matching emoji</string>
     <string name="gag_emoji_frequently_used_empty">No frequently used emoji yet</string>
     <string name="gag_emoji_usage_paused">Emoji usage learning is off</string>
     <string name="gag_emoji_unavailable">Could not open emoji</string>
