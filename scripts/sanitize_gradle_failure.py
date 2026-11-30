@@ -925,6 +925,7 @@ JAVAC_SOURCES = {
     b"app/src/test/java/com/subhub/app/atmosphere/GagPersonalDictionaryTest.java": "unit_gag_personal_dictionary_test",
     b"app/src/test/java/com/subhub/app/atmosphere/GagPunctuationTest.java": "unit_gag_punctuation_test",
     b"app/src/test/java/com/subhub/app/atmosphere/GagRulesTest.java": "unit_gag_rules_test",
+    b"app/src/test/java/com/subhub/app/fullaccess/FullAccessContactVisibilityTest.java": "unit_full_access_contact_visibility_test",
     b"app/src/test/java/com/subhub/app/fullaccess/FullAccessFilesTest.java": "unit_full_access_files_test",
     b"app/src/test/java/com/subhub/app/fullaccess/FullAccessForegroundUsageTest.java": "unit_full_access_foreground_usage_test",
     b"app/src/test/java/com/subhub/app/fullaccess/FullAccessScreenFramesTest.java": "unit_full_access_screen_frames_test",
