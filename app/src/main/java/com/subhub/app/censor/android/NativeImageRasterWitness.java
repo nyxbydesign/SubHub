@@ -91,6 +91,7 @@ public final class NativeImageRasterWitness {
         // A distant fill, or a fill inferred from inside an image, cannot establish a text background.
         if (references < 4) return false;
         int width = area.width(), height = area.height(), inkCount = 0, foreground = reference, contrast = 0;
+        int inkLeft = width, inkTop = height, inkRight = 0, inkBottom = 0;
         byte[] ink = new byte[width * height];
         for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
             int index = (area.top + y) * raster.width + area.left + x;
@@ -99,32 +100,17 @@ public final class NativeImageRasterWitness {
             if (difference <= 8) continue;
             ink[y * width + x] = 1;
             inkCount++;
+            inkLeft = Math.min(inkLeft, x); inkTop = Math.min(inkTop, y);
+            inkRight = Math.max(inkRight, x + 1); inkBottom = Math.max(inkBottom, y + 1);
             if (difference > contrast) { contrast = difference; foreground = pixel; }
         }
         if (inkCount * 2 > ink.length) return false;
+        // Blank gaps between marks do not reduce the unexplained extent inside a text view.
+        if (inkCount > 0 && (long) (inkRight - inkLeft) * raster.sourceWidth >= (long) minimum * raster.width
+                && (long) (inkBottom - inkTop) * raster.sourceHeight >= (long) minimum * raster.height) return false;
         for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
             if (ink[y * width + x] != 0 && !samePaint(reference, foreground,
                     raster.pixels[(area.top + y) * raster.width + area.left + x])) return false;
-        }
-        int[] queue = new int[inkCount];
-        for (int start = 0; start < ink.length; start++) {
-            if (ink[start] != 1) continue;
-            int first = 0, last = 0, left = width, top = height, right = 0, bottom = 0;
-            queue[last++] = start; ink[start] = 2;
-            while (first < last) {
-                int index = queue[first++], x = index % width, y = index / width;
-                left = Math.min(left, x); top = Math.min(top, y);
-                right = Math.max(right, x + 1); bottom = Math.max(bottom, y + 1);
-                // Join nearby ink across sampling gaps without turning a whole text row into a mask.
-                for (int sy = Math.max(0, y - 3); sy <= Math.min(height - 1, y + 3); sy++) {
-                    for (int sx = Math.max(0, x - 3); sx <= Math.min(width - 1, x + 3); sx++) {
-                        int neighbor = sy * width + sx;
-                        if (ink[neighbor] == 1) { ink[neighbor] = 2; queue[last++] = neighbor; }
-                    }
-                }
-            }
-            if ((long) (right - left) * raster.sourceWidth >= (long) minimum * raster.width
-                    && (long) (bottom - top) * raster.sourceHeight >= (long) minimum * raster.height) return false;
         }
         for (int y = 0; y < height; y++) for (int x = 0; x < width; x++) {
             if (ink[y * width + x] != 0) masked[(area.top + y) * raster.width + area.left + x] = true;

@@ -35,10 +35,13 @@ public final class BelowMinimumTextTrackingTest {
             List<Integer> counted = confirmedIds(tracks);
             if (frame < 4) assertTrue("Keep the normal five-observation statistics threshold", counted.isEmpty());
             else assertEquals(Collections.singletonList(identity), counted);
-            dwellCharges += dwell.update(tracks, 1_000L + frame * 250L, 1_000L, false);
+            int charged = dwell.update(tracks, 1_000L + frame * 250L, 1_000L, false);
+            assertEquals("Dwell reaches its threshold at one second, independently of counting",
+                    frame == 4 ? 1 : 0, charged);
+            dwellCharges += charged;
         }
         assertEquals("Repeating the same text does not create another dwell episode", 1, dwellCharges);
-        assertEquals(1, tracker.retainedTrackCount());
+        assertEquals(1, tracker.activeTracks().size());
     }
 
     @Test public void emptyTextCapturesReconcileRetainedTracksOutOfStatistics() throws Exception {
@@ -48,12 +51,17 @@ public final class BelowMinimumTextTrackingTest {
             tracks = tracker.update(Collections.singletonList(nativeText()), 1_000_000_000L + frame * 100_000_000L);
         }
         assertEquals(1, confirmedIds(tracks).size());
+        int previousId = tracks.get(0).getId();
         for (int frame = 0; frame < 3; frame++) {
             tracks = tracker.update(Collections.emptyList(), 10_000_000_000L + frame * 1_000_000_000L);
             assertTrue("Missed text is not a new statistics observation", confirmedIds(tracks).isEmpty());
         }
         assertTrue(tracks.isEmpty());
-        assertEquals(0, tracker.retainedTrackCount());
+        assertTrue(tracker.activeTracks().isEmpty());
+        List<TrackedObject> returned = tracker.update(Collections.singletonList(nativeText()), 20_000_000_000L);
+        assertEquals(1, returned.size());
+        assertNotEquals("Returning text starts a new identity after the old track aged out",
+                previousId, returned.get(0).getId());
     }
 
     @SuppressWarnings("unchecked")

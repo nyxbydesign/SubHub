@@ -143,6 +143,22 @@ public final class NativeImageSizePolicyTest {
                 evaluate(image("android.widget.TextView", 300, 120), raster(pixels)).reason);
     }
 
+    @Test public void disconnectedMonochromeMarksInsideWideTextBoundsRetainAnalysis() {
+        for (int lowerRow : new int[]{106, 130}) {
+            int[] pixels = whitePixels();
+            for (int top : new int[]{100, lowerRow}) for (int left : new int[]{30, 100}) {
+                for (int y = top; y < top + 2; y++) for (int x = left; x < left + 2; x++) pixels[y * 160 + x] = 0xff000000;
+            }
+            NativeImageSizePolicy.Result result = evaluate(image("android.widget.TextView", 300, 120), raster(pixels));
+            if (lowerRow == 130) {
+                assertEquals("Separated marks still span144x64 source pixels against a48pixel cutoff",
+                        NativeImageSizePolicy.Reason.UNEXPLAINED_RASTER, result.reason);
+            } else {
+                assertFalse("The same sparse ink in a144x16 source-pixel line remains eligible", result.requiresImageAnalysis());
+            }
+        }
+    }
+
     @Test public void ordinaryAntialiasedSinglePaintGlyphsRemainEligible() {
         for (int color : new int[]{0xff000000, 0xff2050a0}) {
             int[] pixels = whitePixels();
