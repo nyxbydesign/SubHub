@@ -30,6 +30,8 @@ public final class GagEditorFixtureActivity extends Activity {
     static final String ACTION = "com.subhub.app.test.GAG_EDITOR_FIXTURE";
     static final String EDITOR = "Gag spacing test editor";
     static final String WATCH_SEPARATOR_BATCH = "gag_watch_separator_batch";
+    static final String PASSWORD_LAYOUT = "gag_password_layout";
+    static final String PASSWORD_SAMPLE_MATCHED = EDITOR + " synthetic password input matched";
     static final String BATCHED_SEPARATOR = EDITOR + " batched separator";
     static final String CLIPBOARD_TEXT = "Synthetic clipboard fixture";
     static final String LONG_CLIPBOARD_PREFIX = "Long clipboard fixture ";
@@ -76,7 +78,20 @@ public final class GagEditorFixtureActivity extends Activity {
                 : getIntent().getBooleanExtra(RECEIVE_IMAGE, false)
                         ? createImageEditor() : new EditText(this);
         editor.setSingleLine(!longClipboard);
-        editor.setInputType(InputType.TYPE_CLASS_TEXT | (longClipboard ? InputType.TYPE_TEXT_FLAG_MULTI_LINE : 0));
+        String passwordLayout = getIntent().getStringExtra(PASSWORD_LAYOUT);
+        if (passwordLayout == null) {
+            editor.setInputType(InputType.TYPE_CLASS_TEXT | (longClipboard ? InputType.TYPE_TEXT_FLAG_MULTI_LINE : 0));
+        } else {
+            int inputType = switch (passwordLayout) {
+                case "text" -> InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD;
+                case "web" -> InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD;
+                case "visible" -> InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD;
+                case "numeric" -> InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD;
+                default -> throw new IllegalArgumentException("Unknown synthetic password layout");
+            };
+            editor.setInputType(inputType);
+            observeSyntheticPassword("numeric".equals(passwordLayout) ? "07" : "hel07");
+        }
         editor.setContentDescription(EDITOR);
         boolean middle = getIntent().getBooleanExtra("gag_spacing_middle", false);
         boolean selected = getIntent().getBooleanExtra("gag_deletion_selection", false);
@@ -103,6 +118,16 @@ public final class GagEditorFixtureActivity extends Activity {
 
     static String longClipboardResult(CharSequence text) {
         return EDITOR + " length=" + text.length() + " exact=" + TextUtils.equals(LONG_CLIPBOARD_TEXT, text);
+    }
+
+    private void observeSyntheticPassword(String sample) {
+        editor.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable text) {
+                editor.setContentDescription(TextUtils.equals(sample, text) ? PASSWORD_SAMPLE_MATCHED : EDITOR);
+            }
+        });
     }
 
     private EditText createImageEditor() {

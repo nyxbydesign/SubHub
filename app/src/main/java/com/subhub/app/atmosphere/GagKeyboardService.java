@@ -106,6 +106,7 @@ public final class GagKeyboardService extends InputMethodService {
     private int punctuationCursor = -1;
     private List<TextView> suggestionSlots;
     private LinearLayout toolbar;
+    private LinearLayout passwordNumbers;
     private LinearLayout keyRows;
     private ImageButton clipboardButton;
     private FrameLayout clipboardBubble;
@@ -161,11 +162,13 @@ public final class GagKeyboardService extends InputMethodService {
     private Bitmap backdrop;
     private Page renderedPage;
     private int renderedInputType;
+    private boolean renderedPasswordNumbers;
     private boolean renderedShifted, renderedCapsLock;
     private int renderedEditorAction = -1;
     private ImageButton shiftKey;
     private GagKeyPress repeatingDelete;
     private GagEmojiPicker emojiPicker;
+    private int emojiReturnTargetRight;
     private boolean subWorkspace;
     private boolean editorAllowed;
     private boolean keyPreviewAllowed;
@@ -847,6 +850,7 @@ public final class GagKeyboardService extends InputMethodService {
         keyboardHost = surface;
         clipboardPanel = null;
         surface.addView(keyboard, new LinearLayout.LayoutParams(-1, -2));
+        passwordNumbers = null;
         renderToolbar();
         keyRows = new LinearLayout(keyboard.getContext());
         keyRows.setOrientation(LinearLayout.VERTICAL);
@@ -890,24 +894,28 @@ public final class GagKeyboardService extends InputMethodService {
         int action = editor == null || (editor.imeOptions & EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
                 ? EditorInfo.IME_ACTION_NONE : editor.imeOptions & EditorInfo.IME_MASK_ACTION;
         int keyInputType = page == Page.NUMBERS ? editorInputType : InputType.TYPE_NULL;
-        if (renderedPage != page || renderedInputType != keyInputType || renderedEditorAction != action) {
+        boolean showPasswordNumbers = page == Page.LETTERS && GagEditorPolicy.isTextPassword(editorInputType);
+        if (renderedPage != page || renderedInputType != keyInputType || renderedEditorAction != action
+                || renderedPasswordNumbers != showPasswordNumbers) {
             renderedPage = page;
             renderedInputType = keyInputType;
             renderedEditorAction = action;
-            renderKeys(action);
+            renderedPasswordNumbers = showPasswordNumbers;
+            renderKeys(action, showPasswordNumbers);
         } else if (renderedShifted != shifted || renderedCapsLock != capsLock) {
             renderCase();
         }
     }
 
-    private void renderKeys(int editorAction) {
+    private void renderKeys(int editorAction, boolean showPasswordNumbers) {
         dismissKeyPopups();
         if (repeatingDelete != null) repeatingDelete.cancelRepeat();
         emojiPicker = null;
         keyRows.removeAllViews();
         letters.clear();
         shiftKey = null;
-        toolbar.setVisibility(page == Page.EMOJI ? View.GONE : View.VISIBLE);
+        toolbar.setVisibility(page == Page.EMOJI || showPasswordNumbers ? View.GONE : View.VISIBLE);
+        updatePasswordNumbers(showPasswordNumbers);
         clipboardButton.setVisibility(editorAllowed ? View.VISIBLE : View.INVISIBLE);
         clipboardBubble.setVisibility(editorAllowed && clipboardSuggestion != null ? View.VISIBLE : View.INVISIBLE);
         if (page == Page.EMOJI) {
@@ -915,7 +923,7 @@ public final class GagKeyboardService extends InputMethodService {
             int height = dp(compact() ? 25 : 43) + 4 * dp(compact() ? 39 : 64.3f);
             emojiPicker = new GagEmojiPicker(keyboard.getContext(),
                     getSharedPreferences(GagEmojiUsage.PREFS, MODE_PRIVATE), emojiCatalog, compact(),
-                    () -> editorAllowed && personalDictionary().isLearningEnabled(),
+                    emojiReturnTargetRight, () -> editorAllowed && personalDictionary().isLearningEnabled(),
                     this::insertEmoji, this::showLettersFromEmoji, this::backspace);
             keyRows.addView(emojiPicker, new LinearLayout.LayoutParams(-1, height));
             return;
@@ -967,7 +975,7 @@ public final class GagKeyboardService extends InputMethodService {
         renderCase();
     }
 
-    private void openEmojiPicker() {
+    private void openEmojiPicker(View opener) {
         if (!editorAllowed || getCurrentInputConnection() == null
                 || (page != Page.LETTERS && page != Page.SYMBOLS)) return;
         if (emojiCatalog == null) {
@@ -979,6 +987,11 @@ public final class GagKeyboardService extends InputMethodService {
                 return;
             }
         }
+        int[] openerLocation = new int[2];
+        int[] rowsLocation = new int[2];
+        opener.getLocationOnScreen(openerLocation);
+        keyRows.getLocationOnScreen(rowsLocation);
+        emojiReturnTargetRight = openerLocation[0] + opener.getWidth() - rowsLocation[0];
         pageBeforeEmoji = page;
         clearSuggestions();
         page = Page.EMOJI;
@@ -1173,6 +1186,23 @@ public final class GagKeyboardService extends InputMethodService {
         clipboardBubble.addView(clipboardBubbleImage,
                 new FrameLayout.LayoutParams(dp(24), dp(20), Gravity.CENTER));
         renderClipboardBubble();
+    }
+
+    private void updatePasswordNumbers(boolean visible) {
+        if (visible && passwordNumbers == null) {
+            passwordNumbers = new LinearLayout(keyboard.getContext());
+            passwordNumbers.setBaselineAligned(false);
+            passwordNumbers.setMotionEventSplittingEnabled(true);
+            for (int position = 1; position <= 10; position++) {
+                String digit = Integer.toString(position % 10);
+                Button key = makeKey(passwordNumbers.getContext(), digit, LETTER_SURFACE,
+                        compact() ? 14 : 18, () -> type(digit));
+                passwordNumbers.addView(key, new LinearLayout.LayoutParams(0, -1, 1));
+            }
+            keyboard.addView(passwordNumbers, keyboard.indexOfChild(toolbar) + 1,
+                    new LinearLayout.LayoutParams(-1, dp(compact() ? 25 : 43)));
+        }
+        if (passwordNumbers != null) passwordNumbers.setVisibility(visible ? View.VISIBLE : View.GONE);
     }
 
     private TextView suggestionLabel(Context context) {
@@ -2052,7 +2082,7 @@ public final class GagKeyboardService extends InputMethodService {
 
         Button comma = makeSymbolKey(row.getContext(), ",", MODIFIER_SURFACE, 24);
         comma.setPadding(0, dp(compact() ? 7 : 12), 0, 0);
-        GagEmojiPicker.bindComma(comma, this::openEmojiPicker);
+        GagEmojiPicker.bindComma(comma, () -> openEmojiPicker(comma));
         cap.addView(comma, new FrameLayout.LayoutParams(-1, -1));
 
         ImageView hint = new ImageView(row.getContext());

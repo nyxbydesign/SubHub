@@ -1,6 +1,7 @@
 package com.subhub.app.atmosphere;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
@@ -68,7 +69,9 @@ public final class GagSuggestionServiceAndroidTest {
             assertTrue(preferences.edit().clear().commit());
             openEditor(false);
             key("?123");
-            await(By.pkg("com.subhub.app").desc(label(R.string.gag_keyboard_comma_hint))).longClick();
+            UiObject2 opener = await(By.pkg("com.subhub.app").desc(label(R.string.gag_keyboard_comma_hint)));
+            var openerCenter = opener.getVisibleCenter();
+            opener.longClick();
             await(By.pkg("com.subhub.app").desc("grinning face")).click();
             await(By.pkg("com.subhub.app").desc("grinning face")).click();
             await(By.pkg("com.subhub.app").desc("grinning face with big eyes")).click();
@@ -87,7 +90,9 @@ public final class GagSuggestionServiceAndroidTest {
             UiObject2 abc = await(By.pkg("com.subhub.app").desc(label(R.string.gag_emoji_back_to_keyboard))
                     .text("ABC"));
             assertTrue("ABC stays below the emoji grid", abc.getVisibleBounds().top >= tileBottom);
-            abc.click();
+            assertTrue("ABC covers the symbol-page opener position",
+                    abc.getVisibleBounds().contains(openerCenter.x, openerCenter.y));
+            assertTrue(device().click(openerCenter.x, openerCenter.y));
             await(By.pkg("com.subhub.app").text("q"));
         } finally {
             SharedPreferenceTestRestore.restore(preferences, original);
@@ -100,7 +105,9 @@ public final class GagSuggestionServiceAndroidTest {
         var original = preferences.getAll();
         try {
             openEditor(false);
-            await(By.pkg("com.subhub.app").desc(label(R.string.gag_keyboard_comma_hint))).longClick();
+            UiObject2 opener = await(By.pkg("com.subhub.app").desc(label(R.string.gag_keyboard_comma_hint)));
+            var openerCenter = opener.getVisibleCenter();
+            opener.longClick();
             key(label(R.string.gag_emoji_search));
             for (char letter : "rainbow".toCharArray()) key(String.valueOf(letter));
             key(label(R.string.gag_emoji_search_space));
@@ -120,10 +127,54 @@ public final class GagSuggestionServiceAndroidTest {
             await(By.pkg("com.subhub.app").text(label(R.string.gag_emoji_search)));
             keyDescription(R.string.gag_keyboard_delete);
             assertText("");
-            await(By.pkg("com.subhub.app").desc(label(R.string.gag_emoji_back_to_keyboard)).text("ABC"));
+            UiObject2 abc = await(By.pkg("com.subhub.app").desc(label(R.string.gag_emoji_back_to_keyboard)).text("ABC"));
+            assertTrue("ABC covers the letter-page opener position",
+                    abc.getVisibleBounds().contains(openerCenter.x, openerCenter.y));
+            assertTrue(device().click(openerCenter.x, openerCenter.y));
+            await(By.pkg("com.subhub.app").text("q"));
         } finally {
             SharedPreferenceTestRestore.restore(preferences, original);
         }
+    }
+
+    @Test public void passwordEditorsOfferProtectedDigitsAndRestoreOrdinarySuggestions() throws Exception {
+        for (String layout : new String[]{"text", "web", "visible"}) {
+            launchEditor(" --es " + GagEditorFixtureActivity.PASSWORD_LAYOUT + " " + layout);
+            Rect letters = await(By.pkg("com.subhub.app").text("q")).getVisibleBounds();
+            int lastCenter = -1;
+            for (char digit : "1234567890".toCharArray()) {
+                var selector = By.pkg("com.subhub.app").text(String.valueOf(digit));
+                Rect bounds = await(selector).getVisibleBounds();
+                assertEquals("Single password digit " + digit, 1, device().findObjects(selector).size());
+                assertTrue("Digits span a single leading row",
+                        bounds.bottom <= letters.top && bounds.centerX() > lastCenter);
+                lastCenter = bounds.centerX();
+            }
+            for (char letter : "hel".toCharArray()) key(String.valueOf(letter));
+            key("0");
+            key("7");
+            await(By.pkg("com.subhub.app.test").desc(GagEditorFixtureActivity.PASSWORD_SAMPLE_MATCHED));
+            assertFalse(device().hasObject(By.pkg("com.subhub.app").text("hello")));
+            assertFalse(device().hasObject(By.pkg("com.subhub.app").desc(label(R.string.gag_keyboard_clipboard))));
+        }
+
+        launchEditor(" --es " + GagEditorFixtureActivity.PASSWORD_LAYOUT + " numeric");
+        for (char digit : "1234567890".toCharArray()) {
+            var selector = By.pkg("com.subhub.app").text(String.valueOf(digit));
+            await(selector);
+            assertEquals("Numeric password keeps its keypad without duplication", 1, device().findObjects(selector).size());
+        }
+        assertFalse(device().hasObject(By.pkg("com.subhub.app").text("q")));
+        key("0");
+        key("7");
+        await(By.pkg("com.subhub.app.test").desc(GagEditorFixtureActivity.PASSWORD_SAMPLE_MATCHED));
+        assertFalse(device().hasObject(By.pkg("com.subhub.app").desc(label(R.string.gag_keyboard_clipboard))));
+
+        openEditor(false);
+        assertFalse(device().hasObject(By.pkg("com.subhub.app").text("0")));
+        await(By.pkg("com.subhub.app").desc(label(R.string.gag_keyboard_clipboard)));
+        correctHello("");
+        assertText("hello");
     }
 
     @Test public void explicitSuggestionsPreserveExistingSpaceAndDeferNewSeparators() throws Exception {
@@ -668,14 +719,18 @@ public final class GagSuggestionServiceAndroidTest {
     }
 
     private static void openEditor(String extras, String expectedText) throws Exception {
+        launchEditor(extras);
+        assertNotNull("The fixture editor opened, but Gag did not show its letter keyboard",
+                device().wait(Until.findObject(By.pkg("com.subhub.app").text("q")), TIMEOUT_MS));
+        assertText(expectedText);
+    }
+
+    private static void launchEditor(String extras) throws Exception {
         assertEquals(IME, shell("settings get secure default_input_method").strip());
         String error = shell("am start -W -f 0x10008000 -a " + GagEditorFixtureActivity.ACTION
                 + " -n " + FIXTURE + extras);
         assertTrue(error, error.contains("Status: ok"));
         await(By.pkg("com.subhub.app.test").desc(GagEditorFixtureActivity.EDITOR));
-        assertNotNull("The fixture editor opened, but Gag did not show its letter keyboard",
-                device().wait(Until.findObject(By.pkg("com.subhub.app").text("q")), TIMEOUT_MS));
-        assertText(expectedText);
     }
 
     private static void assertSuggestions(String first, String second, String third) {

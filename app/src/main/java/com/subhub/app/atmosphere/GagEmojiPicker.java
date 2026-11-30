@@ -74,7 +74,8 @@ final class GagEmojiPicker extends LinearLayout {
     private boolean updateFrequentWhenIdle;
 
     GagEmojiPicker(Context context, SharedPreferences preferences, GagEmojiCatalog catalog,
-            boolean compact, BooleanSupplier learning, Predicate<String> insert, Runnable close, Runnable delete) {
+            boolean compact, int returnTargetRight, BooleanSupplier learning, Predicate<String> insert,
+            Runnable close, Runnable delete) {
         super(context);
         this.catalog = catalog;
         this.compact = compact;
@@ -150,11 +151,20 @@ final class GagEmojiPicker extends LinearLayout {
 
         LinearLayout footer = new LinearLayout(context);
         footer.setBackgroundColor(TAB_SURFACE);
-        Button back = button("ABC", 14);
+        Button back = button("ABC", 18);
         back.setContentDescription(context.getString(R.string.gag_emoji_back_to_keyboard));
         back.setOnClickListener(view -> close.run());
-        setSurface(back, Color.TRANSPARENT);
-        footer.addView(back, new LayoutParams(dp(FOOTER_BUTTON_WIDTH), -1));
+        setSurface(back, 0xff262630);
+        int returnWidth = Math.max(dp(84), returnTargetRight);
+        footer.addView(back, new LayoutParams(returnWidth, -1));
+        footer.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int width = Math.min(returnWidth, Math.max(0, right - left - dp(FOOTER_BUTTON_WIDTH)));
+            if (back.getLayoutParams().width != width) {
+                ViewGroup.LayoutParams size = back.getLayoutParams();
+                size.width = width;
+                back.setLayoutParams(size);
+            }
+        });
         searchSpace = button(context.getString(R.string.gag_emoji_search_space), 13);
         searchSpace.setVisibility(INVISIBLE);
         setSurface(searchSpace, 0xff262630);

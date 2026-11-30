@@ -106,7 +106,7 @@ public final class GagEmojiPickerAndroidTest {
             for (int pass = 0; pass < 2; pass++) {
                 int stage = pass;
                 host.onActivity(activity -> {
-                    GagEmojiPicker picker = new GagEmojiPicker(activity, preferences, catalog, true, () -> true,
+                    GagEmojiPicker picker = new GagEmojiPicker(activity, preferences, catalog, true, 0, () -> true,
                             emoji -> !rejected.equals(emoji) && inserted.add(emoji), () -> closed.add(true), () -> {});
                     float density = activity.getResources().getDisplayMetrics().density;
                     activity.setContentView(picker, new LinearLayout.LayoutParams(
@@ -193,7 +193,7 @@ public final class GagEmojiPickerAndroidTest {
         List<String> inserted = new ArrayList<>();
         try (ActivityScenario<HelpActivity> host = ActivityScenario.launch(HelpActivity.class)) {
             host.onActivity(activity -> {
-                GagEmojiPicker picker = new GagEmojiPicker(activity, preferences, catalog, false, () -> false,
+                GagEmojiPicker picker = new GagEmojiPicker(activity, preferences, catalog, false, 0, () -> false,
                         inserted::add, () -> {}, () -> {});
                 float density = activity.getResources().getDisplayMetrics().density;
                 activity.setContentView(picker, new LinearLayout.LayoutParams(
@@ -249,9 +249,9 @@ public final class GagEmojiPickerAndroidTest {
         CountDownLatch closed = new CountDownLatch(1);
         try (ActivityScenario<HelpActivity> host = ActivityScenario.launch(HelpActivity.class)) {
             host.onActivity(activity -> {
-                GagEmojiPicker picker = new GagEmojiPicker(activity, preferences, catalog, true, () -> true,
-                        emoji -> true, closed::countDown, () -> {});
                 float density = activity.getResources().getDisplayMetrics().density;
+                GagEmojiPicker picker = new GagEmojiPicker(activity, preferences, catalog, true,
+                        Math.round(112 * density), () -> true, emoji -> true, closed::countDown, () -> {});
                 activity.setContentView(picker, new LinearLayout.LayoutParams(
                         Math.round(250 * density), Math.round(181 * density)));
                 reference.set(picker);
@@ -264,6 +264,7 @@ public final class GagEmojiPickerAndroidTest {
                 Rect viewport = screenBounds(grid);
                 Rect backBounds = screenBounds(back);
                 assertTrue(backBounds.top >= viewport.bottom);
+                assertTrue(backBounds.width() >= Math.round(112 * activity.getResources().getDisplayMetrics().density));
                 Rect visibleBack = new Rect();
                 assertTrue(back.getGlobalVisibleRect(visibleBack));
                 assertEquals(backBounds.width(), visibleBack.width());
@@ -282,6 +283,7 @@ public final class GagEmojiPickerAndroidTest {
                 Button delete = button(picker, target.getString(R.string.gag_keyboard_delete));
                 Rect deleteBounds = screenBounds(delete);
                 assertEquals(backBounds.top, deleteBounds.top);
+                assertTrue(backBounds.right <= deleteBounds.left);
                 assertEquals(screenBounds(picker).right, deleteBounds.right);
                 gesture.set(viewport);
                 footer.set(backBounds);

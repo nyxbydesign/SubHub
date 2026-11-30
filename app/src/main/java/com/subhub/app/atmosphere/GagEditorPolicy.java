@@ -12,14 +12,18 @@ final class GagEditorPolicy {
 
     static boolean allowsKeyPreview(EditorInfo editor) {
         if (editor == null || (editor.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0) return false;
-        int variation = editor.inputType & InputType.TYPE_MASK_VARIATION;
-        return switch (editor.inputType & InputType.TYPE_MASK_CLASS) {
-            case InputType.TYPE_CLASS_TEXT -> variation != InputType.TYPE_TEXT_VARIATION_PASSWORD
-                    && variation != InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                    && variation != InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD;
-            case InputType.TYPE_CLASS_NUMBER -> variation != InputType.TYPE_NUMBER_VARIATION_PASSWORD;
-            default -> editor.inputType != InputType.TYPE_NULL;
-        };
+        int inputType = editor.inputType;
+        boolean numericPassword = (inputType & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_NUMBER
+                && (inputType & InputType.TYPE_MASK_VARIATION) == InputType.TYPE_NUMBER_VARIATION_PASSWORD;
+        return inputType != InputType.TYPE_NULL && !isTextPassword(inputType) && !numericPassword;
+    }
+
+    static boolean isTextPassword(int inputType) {
+        if ((inputType & InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT) return false;
+        int variation = inputType & InputType.TYPE_MASK_VARIATION;
+        return variation == InputType.TYPE_TEXT_VARIATION_PASSWORD
+                || variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                || variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD;
     }
 
     static boolean allowsReplacement(String editorPackage, String ownPackage, int inputType, int imeOptions) {
