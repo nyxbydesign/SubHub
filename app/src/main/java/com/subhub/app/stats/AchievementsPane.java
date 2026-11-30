@@ -279,7 +279,7 @@ final class AchievementsPane extends android.content.ContextWrapper {
             case "dom_tribute_10": case "dom_tribute_250":
             case "dom_tribute_1000": case "dom_tribute_10000": return "dom_wallet";
             case "pack_curator": return "packs";
-            case "wallet_paid_10": case "wallet_paid_100":
+            case "paypal_vault": case "wallet_paid_10": case "wallet_paid_100":
             case "wallet_paid_500": case "wallet_paid_1000": return "wallet_payments";
             default: return achievement.getCategory();
         }
