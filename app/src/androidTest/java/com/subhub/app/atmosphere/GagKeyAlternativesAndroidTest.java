@@ -12,6 +12,7 @@ import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.widget.Button;
@@ -135,12 +136,19 @@ public final class GagKeyAlternativesAndroidTest {
         UiAutomation automation = instrumentation.getUiAutomation();
         UiDevice device = UiDevice.getInstance(instrumentation);
         List<String> output = new ArrayList<>();
+        int[] swipeTicks = {0};
+        boolean[] actionPopup = {false};
         try (ActivityScenario<HelpActivity> host = ActivityScenario.launch(HelpActivity.class)) {
             host.onActivity(activity -> {
                 LinearLayout page = new LinearLayout(activity);
                 page.setGravity(android.view.Gravity.BOTTOM | android.view.Gravity.RIGHT);
                 activity.setContentView(page);
-                Button button = new Button(activity);
+                Button button = new Button(activity) {
+                    @Override public boolean performHapticFeedback(int feedbackConstant) {
+                        if (feedbackConstant == HapticFeedbackConstants.CLOCK_TICK) swipeTicks[0]++;
+                        return false;
+                    }
+                };
                 button.setText("a");
                 page.addView(button, new LinearLayout.LayoutParams(70, 64));
                 GagKeyAlternativesPopup popup = new GagKeyAlternativesPopup(page);
@@ -151,6 +159,7 @@ public final class GagKeyAlternativesAndroidTest {
                 button.setOnClickListener(view -> output.add("a"));
                 button.setOnLongClickListener(view -> {
                     preview.dismiss();
+                    if (actionPopup[0]) return popup.showActions(view, List.of("Keep", "Remove"), output::add);
                     return popup.show(view, GagKeyAlternatives.forLetter("a", "@", false), output::add);
                 });
             });
@@ -170,13 +179,25 @@ public final class GagKeyAlternativesAndroidTest {
             assertNotNull(middle);
             Rect middleOption = middle.getVisibleBounds();
             assertTrue("The first and last five options use separate rows", middleOption.bottom <= edgeOption.top);
+            host.onActivity(activity -> assertEquals("Opening does not tick", 0, swipeTicks[0]));
             touch(automation, down, MotionEvent.ACTION_MOVE, middleOption.centerX(), middleOption.centerY());
             assertNotNull(device.wait(Until.findObject(By.text("ä").selected(true)), 5_000L));
+            touch(automation, down, MotionEvent.ACTION_MOVE, middleOption.centerX() + 1, middleOption.centerY());
+            host.onActivity(activity -> assertEquals("Moving within the option does not tick again", 1, swipeTicks[0]));
+            touch(automation, down, MotionEvent.ACTION_MOVE, keyBounds.centerX(), keyBounds.centerY());
+            assertNotNull(device.wait(Until.findObject(By.text("ä").selected(false)), 5_000L));
+            host.onActivity(activity -> assertEquals("Leaving the option is silent", 1, swipeTicks[0]));
+            touch(automation, down, MotionEvent.ACTION_MOVE, middleOption.centerX(), middleOption.centerY());
+            assertNotNull(device.wait(Until.findObject(By.text("ä").selected(true)), 5_000L));
+            host.onActivity(activity -> assertEquals("Re-entering the option ticks once", 2, swipeTicks[0]));
             touch(automation, down, MotionEvent.ACTION_MOVE, edgeOption.centerX(), edgeOption.centerY());
             assertNotNull("A held slide highlights the option", device.wait(
                     Until.findObject(By.text("ā").selected(true)), 5_000L));
             assertNotNull(device.wait(Until.findObject(By.text("ä").selected(false)), 5_000L));
-            host.onActivity(activity -> assertEquals(List.of("a"), output));
+            host.onActivity(activity -> {
+                assertEquals(List.of("a"), output);
+                assertEquals("Crossing into a different option ticks once", 3, swipeTicks[0]);
+            });
             touch(automation, down, MotionEvent.ACTION_UP, edgeOption.centerX(), edgeOption.centerY());
             assertTrue(device.wait(Until.gone(By.text("ā")), 5_000L));
             host.onActivity(activity -> assertEquals(List.of("a", "ā"), output));
@@ -207,7 +228,24 @@ public final class GagKeyAlternativesAndroidTest {
             assertNotNull(umlaut);
             touch(automation, down, MotionEvent.ACTION_UP, keyBounds.centerX(), keyBounds.centerY());
             assertTrue(device.wait(Until.gone(By.text("ä")), 5_000L));
-            host.onActivity(activity -> assertEquals(List.of("a", "ā"), output));
+            host.onActivity(activity -> {
+                assertEquals(List.of("a", "ā"), output);
+                assertEquals("Release and cancellation produce no extra tick", 5, swipeTicks[0]);
+                actionPopup[0] = true;
+            });
+
+            down = hold(automation, keyBounds);
+            var action = device.wait(Until.findObject(By.text("Keep")), 5_000L);
+            assertNotNull(action);
+            Rect actionBounds = action.getVisibleBounds();
+            touch(automation, down, MotionEvent.ACTION_MOVE, actionBounds.centerX(), actionBounds.centerY());
+            assertNotNull(device.wait(Until.findObject(By.text("Keep").selected(true)), 5_000L));
+            touch(automation, down, MotionEvent.ACTION_CANCEL, actionBounds.centerX(), actionBounds.centerY());
+            assertTrue(device.wait(Until.gone(By.text("Keep")), 5_000L));
+            host.onActivity(activity -> {
+                assertEquals(List.of("a", "ā"), output);
+                assertEquals("Clipboard-style action popups remain silent", 5, swipeTicks[0]);
+            });
         }
     }
 

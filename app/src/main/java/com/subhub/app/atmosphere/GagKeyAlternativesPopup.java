@@ -6,6 +6,7 @@ import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
@@ -27,20 +28,22 @@ final class GagKeyAlternativesPopup {
     private PopupWindow popup;
     private View heldKey;
     private Button highlighted;
+    private boolean hapticChoices;
 
     GagKeyAlternativesPopup(View keyboard) {
         this.keyboard = keyboard;
     }
 
     boolean show(View key, List<String> choices, Consumer<String> select) {
-        return show(key, choices, select, 44, 20);
+        return show(key, choices, select, 44, 20, true);
     }
 
     boolean showActions(View card, List<String> actions, Consumer<String> select) {
-        return show(card, actions, select, 112, 16);
+        return show(card, actions, select, 112, 16, false);
     }
 
-    private boolean show(View key, List<String> choices, Consumer<String> select, int cellDp, int textSize) {
+    private boolean show(View key, List<String> choices, Consumer<String> select, int cellDp, int textSize,
+            boolean hapticChoices) {
         dismiss();
         Rect window = new Rect();
         key.getWindowVisibleDisplayFrame(window);
@@ -94,6 +97,7 @@ final class GagKeyAlternativesPopup {
         panel.setElevation(dp(6));
         var offset = above(key, window, width, height, dp(4));
         heldKey = key;
+        this.hapticChoices = hapticChoices;
         popup = panel;
         panel.setOnDismissListener(() -> {
             if (popup == panel) clear();
@@ -152,6 +156,7 @@ final class GagKeyAlternativesPopup {
         popup = null;
         heldKey = null;
         highlighted = null;
+        hapticChoices = false;
         buttons.clear();
     }
 
@@ -160,7 +165,10 @@ final class GagKeyAlternativesPopup {
         if (active == highlighted) return;
         if (highlighted != null) highlighted.setSelected(false);
         highlighted = active;
-        if (active != null) active.setSelected(true);
+        if (active != null) {
+            active.setSelected(true);
+            if (hapticChoices) key.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        }
     }
 
     void release(View key, MotionEvent event, int pointer) {
