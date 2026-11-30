@@ -29,11 +29,12 @@ import com.subhub.app.util.AsyncUiScope;
 import com.subhub.app.util.StateToggle;
 import com.subhub.app.util.ThemedDialogs;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.function.BooleanSupplier;
 
-/** Inline profile switch. Only an explicit enable starts the ordered Android permission flow. */
+/** Inline profile switch. Allow the sharing phone to finish an interrupted Android permission flow. */
 public final class FullAccessSetup {
     private static final List<String> STEPS = List.of("contacts", "notifications", "sms", "apps", "files", "screen");
     private final AppCompatActivity host;
@@ -136,10 +137,12 @@ public final class FullAccessSetup {
         }
         work.load("profile-full-access-state", () -> {
             if (demo != null) return new State(demo.current(), demo.available(), "", "", 0,
-                    FullAccessFiles.setupState(app, true, 0), DemoFullAccess.notificationChoice(app));
+                    FullAccessFiles.setupState(app, true, 0), DemoFullAccess.notificationChoice(app), List.of(), false);
             long epoch = FullAccessGrant.epoch(app);
             return new State(epoch >= 0, FullAccessGrant.eligible(app), FullAccessGrant.pairedDom(app),
-                    FullAccessGrant.pairedDomKey(app), epoch, FullAccessFiles.setupState(app, false, epoch), FullAccessDataSources.notificationChoice(app));
+                    FullAccessGrant.pairedDomKey(app), epoch, FullAccessFiles.setupState(app, false, epoch),
+                    FullAccessDataSources.notificationChoice(app), unfinishedPermissions(epoch),
+                    FullAccessGrant.deviceStatusSince(app, epoch) > 0);
         }, state -> {
             if (!resumed || !allowed.getAsBoolean()) return;
             if (showable()) render(state);
@@ -190,6 +193,8 @@ public final class FullAccessSetup {
         if (!state.enabled && !state.eligible && demo == null)
             PersonUi.text(panel, host.getString(R.string.full_access_pair_needed), false);
         if (state.enabled && pending == null && remaining.isEmpty()) {
+            if (demo == null && !state.unfinished.isEmpty())
+                PersonUi.action(panel, R.string.full_access_finish_permissions, () -> resumePermissions(state), false);
             boolean reviewNotifications = FullAccessDataSources.hasNotificationAccess(app)
                     && (state.notifications == null ? demo != null : state.notifications.textSince() == 0);
             boolean reviewFiles = state.files == FullAccessFiles.Setup.PAIRED_REVIEW;
@@ -225,6 +230,31 @@ public final class FullAccessSetup {
                         }
                     }, false);
         }
+    }
+
+    private List<String> unfinishedPermissions(long epoch) {
+        if (epoch < 0) return List.of();
+        List<String> steps = new ArrayList<>();
+        if (!FullAccessDataSources.isScopeEnabled(app, "apps")) steps.add("apps");
+        for (String scope : List.of("contacts", "notifications", "sms")) {
+            boolean ready = FullAccessDataSources.isScopeEnabled(app, scope)
+                    && "ok".equals(FullAccessDataSources.permissionState(app, scope));
+            if (!ready && (!"sms".equals(scope) || FullAccessDataSources.hasSmsAccess(app)
+                    || app.getPackageManager().hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
+                            && FullAccessDataSources.canRequestSmsPermission(app))) steps.add(scope);
+        }
+        return steps;
+    }
+
+    private void resumePermissions(State state) {
+        if (!resumed || !showable() || !allowed.getAsBoolean() || demo != null || confirmation != null
+                || pending != null || !remaining.isEmpty() || work.isPending("profile-full-access-switch")
+                || work.isPending("profile-full-access-write")) return;
+        flow = state.epoch;
+        notificationsDisclosed = state.notificationsPreviouslyDisclosed;
+        remaining.addAll(state.unfinished);
+        advance();
+        refresh();
     }
 
     private void reviewAccess(State state, int title, boolean notifications, boolean files) {
@@ -300,7 +330,12 @@ public final class FullAccessSetup {
             if (demo != null) return demo.setEnabled(next) ? 0L : -1L;
             if (!ProfileStore.mayEdit(app, false)) return -1L;
             if (!next) return FullAccessGrant.disable(app) ? 0L : -1L;
-            return FullAccessGrant.enable(app, state.pairKey) ? FullAccessGrant.epoch(app) : -1L;
+            if (!FullAccessGrant.enable(app, state.pairKey)) return -1L;
+            long epoch = FullAccessGrant.epoch(app);
+            // The installed-app list has no Android Usage Access dependency. Save its existing
+            // setup choice before any unrelated permission screen can interrupt the flow.
+            if (current(epoch)) FullAccessDataSources.enableScope(app, "apps", false);
+            return epoch;
         }, epoch -> {
             if (epoch < 0) notice(R.string.full_access_setup_failed);
             if (next && epoch >= 0) {
@@ -440,5 +475,6 @@ public final class FullAccessSetup {
     }
 
     private record State(boolean enabled, boolean eligible, String paired, String pairKey,
-            long epoch, FullAccessFiles.Setup files, FullAccessNotificationListener.Choice notifications) { }
+            long epoch, FullAccessFiles.Setup files, FullAccessNotificationListener.Choice notifications,
+            List<String> unfinished, boolean notificationsPreviouslyDisclosed) { }
 }
