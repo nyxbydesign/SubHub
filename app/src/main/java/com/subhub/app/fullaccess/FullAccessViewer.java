@@ -700,7 +700,11 @@ final class FullAccessViewer implements AutoCloseable {
                 PersonUi.text(row, activity.getString(R.string.full_access_notifications_start, date(pages.since)), false)));
         if (pages.usageMissing) entries.add(note("usage", R.string.full_access_usage_unavailable));
         if (session.legacyRows) entries.add(note("legacy", R.string.blackmail_detail_update));
+        boolean contacts = "contacts".equals(session.scope);
+        int visibleItems = 0;
         for (JSONObject item : pages.rows.values()) {
+            if (contacts && !hasVisibleContactContent(item)) continue;
+            visibleItems++;
             entries.add(new BlackmailList.Row("item:" + item.optString("id"), (row, position) -> {
                 if (position > 0) BlackmailViews.separator(row);
                 dataRow(row, session, item);
@@ -708,7 +712,7 @@ final class FullAccessViewer implements AutoCloseable {
             if (session.group != null && session.group.id.equals(item.optString("id")))
                 addGroupRows(entries, session, session.group);
         }
-        addListStatus(entries, pages, () -> loadPage(session, pages.failedCursor), "list:");
+        addListStatus(entries, pages, () -> loadPage(session, pages.failedCursor), "list:", visibleItems == 0);
         pages.list.show(entries, false, false);
         if (detailScrollPending) {
             pages.list.setSelection(Math.min(detailScroll, entries.size() - 1));
@@ -720,7 +724,17 @@ final class FullAccessViewer implements AutoCloseable {
         return new BlackmailList.Row(key, (row, position) -> PersonUi.text(row, activity.getText(label), false));
     }
 
+    static boolean hasVisibleContactContent(JSONObject item) {
+        return !item.optString("title").isBlank() || !item.optString("detail").isBlank()
+                || !item.optString("photo").isBlank() || item.optBoolean("hasPhoto");
+    }
+
     private void addListStatus(List<BlackmailList.Row> entries, Continuous pages, Runnable retry, String prefix) {
+        addListStatus(entries, pages, retry, prefix, pages.rows.isEmpty());
+    }
+
+    private void addListStatus(List<BlackmailList.Row> entries, Continuous pages, Runnable retry, String prefix,
+            boolean noVisibleItems) {
         if (pages.error != 0) {
             entries.add(new BlackmailList.Row(prefix + "error", (row, position) -> {
                 int message = pages.error == R.string.blackmail_refresh_unavailable && pages.rows.isEmpty()
@@ -734,7 +748,7 @@ final class FullAccessViewer implements AutoCloseable {
             entries.add(note(prefix + "partial", R.string.blackmail_messages_partial));
         } else if (pages.repeated) {
             entries.add(note(prefix + "incomplete", R.string.blackmail_list_incomplete));
-        } else if (pages.rows.isEmpty()) {
+        } else if (noVisibleItems) {
             entries.add(note(prefix + "empty", pages.next.isEmpty() ? R.string.full_access_empty : R.string.full_access_waiting));
         }
     }
