@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="app/src/main/res/drawable-nodpi/ic_launcher_foreground.png" alt="SubHub app icon" width="96" />
+  <img src="app/src/main/res/drawable-nodpi/ic_launcher_foreground.png" alt="SubHub app icon" width="96"/>
 </p>
 <h1 align="center">SubHub</h1>
 <p align="center">Set a shared Contract, run sessions, and review tasks from separate Dom and Sub workspaces on Android.</p>
