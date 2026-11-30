@@ -44,6 +44,7 @@ public final class AndroidDeviceStatisticsSource {
     }
 
     RuntimeLease.Identity owner() { return owner; }
+    String statisticsIdentity() { return statisticsIdentity; }
     /** Comparison only. Matching durable evidence never grants executable repository admission. */
     public void requireOwner(RuntimeLease.Identity expected) {
         if (!owner.equals(Objects.requireNonNull(expected)))

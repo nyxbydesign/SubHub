@@ -176,6 +176,7 @@ public final class ServiceDurationView extends LinearLayout {
     }
 
     public boolean isCountdownHidden() { return hidden.isChecked(); }
+    public boolean isPermanentSelected() { return selected == PERMANENT; }
 
     public Selection selection() {
         long min =

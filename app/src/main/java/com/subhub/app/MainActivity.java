@@ -207,7 +207,7 @@ public final class MainActivity extends AppCompatActivity {
                                 // service begins asynchronously, so its static running flag can lag
                                 // this
                                 // callback by one UI frame.
-                                new AppModeManager(this).setArmed(true);
+                                armSelectedService(new AppModeManager(this));
                                 Intent service =
                                         ScreenCaptureService.startIntent(
                                                 this, result.getResultCode(), result.getData());
@@ -339,8 +339,10 @@ public final class MainActivity extends AppCompatActivity {
             com.subhub.app.commitment.ServiceDurationView.Selection selected = binding.commitmentStartPanel.selection();
             CaptureMethod capture = !featureModules.isCensorEnabled() ? CaptureMethod.APP_MODE
                     : new SettingsRepository(this).loadCaptureMethod();
-            deviceStart.begin(gateway, new AppRuntimeGateway.DeviceStartSpec(
-                    capture, selected.minimum, selected.maximum, selected.hidden));
+            AppRuntimeGateway.DeviceStartSpec start = binding.commitmentStartPanel.isPermanentSelected()
+                    ? AppRuntimeGateway.DeviceStartSpec.permanentService(capture, selected.hidden)
+                    : new AppRuntimeGateway.DeviceStartSpec(capture, selected.minimum, selected.maximum, selected.hidden);
+            deviceStart.begin(gateway, start);
             return; // Pending, failure and rejection never fall through to the pre-install path.
         }
         if (!featureModules.isCensorEnabled()
@@ -351,7 +353,7 @@ public final class MainActivity extends AppCompatActivity {
                 updateProtectionButton(false);
                 return;
             }
-            appMode.setArmed(true);
+            armSelectedService(appMode);
             startSelectedPact();
             ResumeNotificationManager.show(this);
             updateProtectionButton(false);
@@ -430,6 +432,11 @@ public final class MainActivity extends AppCompatActivity {
         } catch (RuntimeException unavailable) {
             showStatus(R.string.device_start_new_home_unavailable);
         }
+    }
+
+    private void armSelectedService(AppModeManager mode) {
+        if (binding.commitmentStartPanel.isPermanentSelected()) mode.startPermanentService();
+        else mode.setArmed(true);
     }
 
     private void startSelectedPact() {

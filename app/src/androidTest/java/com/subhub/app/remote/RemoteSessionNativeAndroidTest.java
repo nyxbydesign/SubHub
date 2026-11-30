@@ -9,6 +9,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.appmode.RuntimeSessionIdentity;
+import com.subhub.app.commitment.CommitmentManager;
 import com.subhub.app.people.LocalSessionControls;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.security.ControllerPinManager;
@@ -89,6 +90,74 @@ public class RemoteSessionNativeAndroidTest {
         return nativeSession.commitPreparedStart(prepared, RemoteSessionClock.observe(context));
     }
     private void endLocally() { assertTrue(LocalSessionControls.end(context, PersonId.LOCAL)); }
+
+    @Test public void localPermanentEvidenceIsBoundToTheAdmittedIdentityAndArchivedOnce() {
+        long eightDays = 8 * 86400_000L;
+        AppModeManager mode = new AppModeManager(context);
+        mode.setArmed(true);
+        assertFalse(stats.activeSessionIdentity().isEmpty());
+        assertEquals(0, CommitmentManager.observedElapsedMillis(context));
+        endLocally();
+
+        mode.startPermanentService();
+        String identity = stats.activeSessionIdentity();
+        assertFalse(identity.isEmpty());
+        assertEquals(identity, main().getString("permanent_milestone_statistics", ""));
+        long start = System.currentTimeMillis() - eightDays;
+        assertTrue(main().edit().putLong("permanent_milestone_wall", start)
+                .putInt("permanent_milestone_boot", -1).commit());
+        var before = main().getAll();
+        assertTrue(CommitmentManager.observedElapsedMillis(context) >= eightDays);
+        assertEquals(before, main().getAll());
+        assertTrue(main().edit().putString(AppModeManager.KEY_MANAGED_DEVICE_SESSION,
+                UUID.randomUUID().toString()).commit());
+        assertEquals(0, CommitmentManager.observedElapsedMillis(context));
+        assertTrue(main().edit().remove(AppModeManager.KEY_MANAGED_DEVICE_SESSION).commit());
+
+        SharedPreferences counters = context.getSharedPreferences(StatsRepository.PREFS_NAME, 0);
+        assertTrue(counters.edit().putString("active_session_identity", UUID.randomUUID().toString()).commit());
+        assertEquals(0, CommitmentManager.observedElapsedMillis(context));
+        assertTrue(counters.edit().putString("active_session_identity", identity).commit());
+        mode.startPermanentService(); // A repeated arm cannot reset already admitted elapsed time.
+        assertEquals(start, main().getLong("permanent_milestone_wall", 0));
+        endLocally();
+        long earned = CommitmentManager.observedElapsedMillis(context);
+        assertTrue(earned >= eightDays);
+        assertFalse(main().contains("permanent_milestone_statistics"));
+        mode.setArmed(true);
+        assertEquals(earned, CommitmentManager.observedElapsedMillis(context));
+        endLocally();
+        assertEquals(earned, CommitmentManager.observedElapsedMillis(context));
+    }
+
+    @Test public void oldRemotePermanentMarkerMatchesActiveOwnerAndSurvivesReplacement() throws Exception {
+        long eightDays = 8 * 86400_000L;
+        RemoteSessionNative.PreparedStart prepared = prepare(false);
+        assertTrue(apply(prepared));
+        RemoteSessionClock.Sample later = new RemoteSessionClock.Sample(
+                prepared.statistics.startedAt + eightDays, prepared.startedElapsed + eightDays, prepared.boot);
+        RemoteSessionNative.PreparedStart older = RemoteSessionNative.PreparedStart.parse(
+                prepared.json().put("process", UUID.randomUUID().toString()));
+        String active = RemoteProtocol.canonical(new RemoteSessionNative.Marker(older, false, true, null, 0).json());
+        assertTrue(main().edit().putString(RemoteSessionNative.MAIN_KEY, active).commit());
+        var before = main().getAll();
+        assertEquals(eightDays, RemoteSessionNative.observedPermanentElapsedMillis(context, later));
+        assertEquals(before, main().getAll());
+        assertTrue(main().edit().remove(StatsRepository.NATIVE_OWNER_KEY).commit());
+        assertEquals(0, RemoteSessionNative.observedPermanentElapsedMillis(context, later));
+        assertTrue(main().edit().putString(StatsRepository.NATIVE_OWNER_KEY, prepared.statistics.identity).commit());
+
+        endLocally();
+        assertTrue(nativeSession.marker().ended);
+        String ended = RemoteProtocol.canonical(new RemoteSessionNative.Marker(
+                older, true, true, later, eightDays / 1000).json());
+        assertTrue(main().edit().putString(RemoteSessionNative.MAIN_KEY, ended).commit());
+        assertEquals(eightDays, CommitmentManager.observedElapsedMillis(context));
+        assertTrue(apply(prepare(true)));
+        assertEquals(eightDays, CommitmentManager.observedElapsedMillis(context));
+        endLocally();
+        assertEquals(eightDays, CommitmentManager.observedElapsedMillis(context));
+    }
 
     @Test public void chosenDurationAndIdentitiesSurviveSerializationAndReplay() throws Exception {
         RemoteSessionNative.PreparedStart prepared = prepare(true);

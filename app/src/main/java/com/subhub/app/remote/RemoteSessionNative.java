@@ -9,6 +9,7 @@ import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.appmode.RuntimeSessionIdentity;
 import com.subhub.app.commitment.CommitmentManager;
 import com.subhub.app.commitment.PactDuration;
+import com.subhub.app.commitment.PermanentServiceMilestone;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.stats.StatsRepository;
 import java.time.ZoneId;
@@ -267,7 +268,7 @@ public final class RemoteSessionNative implements AutoCloseable {
                     .putBoolean("media_projection_session_desired", false)
                     .putString(STOP_MAIN_KEY, RemoteProtocol.canonical(new StopMarker(prepared, false, end).json()));
             if (nativeOwned) edit.putString(MAIN_KEY, RemoteProtocol.canonical(new Marker(start.prepared, true, false, transition, duration).json()));
-            CommitmentManager.appendNativeStop(context, edit);
+            CommitmentManager.appendNativeStop(context, edit, transition);
             boolean saved = edit.commit(); RuntimeSessionIdentity.changed();
             if (!saved) return false;
             com.subhub.app.appmode.SessionExpiryAlarms.update(context, com.subhub.app.appmode.SessionExpiryAlarms.Kind.PACT,
@@ -374,10 +375,45 @@ public final class RemoteSessionNative implements AutoCloseable {
     }
 
     Marker marker() throws JSONException {
-        String value = main.getString(MAIN_KEY, "");
+        return marker(main);
+    }
+    private static Marker marker(SharedPreferences values) throws JSONException {
+        String value = values.getString(MAIN_KEY, "");
         if (value.isEmpty()) return null;
         if (value.length() > 8192) throw new SecurityException("Native marker too large");
         return Marker.parse(new JSONObject(value));
+    }
+
+    /** Recognize only the exact locally persisted Permanent choice, including older markers. */
+    public static long observedPermanentElapsedMillis(Context context, RemoteSessionClock.Sample now) {
+        synchronized (RuntimeSessionIdentity.LOCK) {
+            try {
+                SharedPreferences saved = context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0);
+                Marker value = marker(saved);
+                if (value == null || value.prepared.selectedDuration != -1 || !value.statisticsReady) return 0;
+                if (value.ended) return completedPermanentMillis(value);
+                StatsRepository.NativeSession origin = value.prepared.statistics;
+                if (!saved.getBoolean(AppModeManager.KEY_ARMED, false)
+                        || !origin.identity.equals(saved.getString(StatsRepository.NATIVE_OWNER_KEY, ""))
+                        || !saved.getString(AppModeManager.KEY_MANAGED_DEVICE_SESSION, "").isEmpty()
+                        || saved.getLong("commitment_ends_at", 0) != 0
+                        || !PermanentServiceMilestone.matchesStatistics(context, origin.identity, origin.startedAt)) return 0;
+                return PermanentServiceMilestone.elapsedMillis(permanentOrigin(value.prepared), now);
+            } catch (JSONException | RuntimeException unavailable) {
+                return 0;
+            }
+        }
+    }
+
+    private static RemoteSessionClock.Sample permanentOrigin(PreparedStart start) {
+        return new RemoteSessionClock.Sample(start.statistics.startedAt, start.startedElapsed, start.boot);
+    }
+
+    private static long completedPermanentMillis(Marker value) {
+        if (value == null || value.prepared.selectedDuration != -1 || !value.ended || !value.statisticsReady
+                || value.end == null || value.end.wall <= 0) return 0;
+        long elapsed = PermanentServiceMilestone.elapsedMillis(permanentOrigin(value.prepared), value.end);
+        return elapsed / 1000 == value.durationSeconds ? elapsed : 0;
     }
     private boolean flushMain() { return main.edit().putString("remote_native_main_fence", UUID.randomUUID().toString()).commit(); }
 
@@ -404,6 +440,11 @@ public final class RemoteSessionNative implements AutoCloseable {
             SharedPreferences.Editor edit = main.edit().putBoolean(AppModeManager.KEY_ARMED, true)
                     .putString(StatsRepository.NATIVE_OWNER_KEY, prepared.statistics.identity)
                     .putString(MAIN_KEY, RemoteProtocol.canonical(new Marker(prepared, false, false, null, 0).json()));
+            try {
+                PermanentServiceMilestone.appendCompleted(context, edit, completedPermanentMillis(marker()));
+            } catch (JSONException | RuntimeException unavailable) {
+                // Achievement retention does not affect the admitted Start.
+            }
             CommitmentManager.appendNativeStart(edit, prepared);
             boolean saved = edit.commit(); RuntimeSessionIdentity.changed();
             return saved && reconcileLocked();
@@ -452,6 +493,7 @@ public final class RemoteSessionNative implements AutoCloseable {
     }
     public static void appendLocalEnd(Context context, SharedPreferences.Editor edit) {
         synchronized (RuntimeSessionIdentity.LOCK) {
+            PermanentServiceMilestone.appendLocalEnd(context, edit, RemoteSessionClock.local());
             try {
                 RemoteSessionNative owner = get(context); Marker value = owner.marker();
                 if (value == null || value.ended || !value.prepared.statistics.identity.equals(

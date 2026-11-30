@@ -1,5 +1,7 @@
 package com.subhub.app.commitment;
 
+import static com.subhub.app.commitment.PermanentServiceMilestone.LONGEST_ELAPSED;
+
 import com.subhub.app.runtime.AppRuntimeGateway;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -9,6 +11,7 @@ import com.subhub.app.appmode.RuntimeSessionIdentity;
 import com.subhub.app.appmode.SessionExpiryAlarms;
 import com.subhub.app.appmode.SessionExpiryEffects;
 import com.subhub.app.remote.RemoteSessionClock;
+import com.subhub.app.remote.RemoteSessionNative;
 import com.subhub.app.service.ScreenCaptureService;
 import com.subhub.app.settings.SettingsRepository;
 
@@ -24,7 +27,6 @@ public final class CommitmentManager {
     private static final String KEY_HASH = "commitment_code_hash";
     private static final String KEY_DURATION = "commitment_duration";
     private static final String KEY_STARTED_ONCE = "commitment_started_once";
-    private static final String KEY_LONGEST_ELAPSED = "commitment_longest_elapsed_ms";
 
     private CommitmentManager() {}
 
@@ -51,13 +53,19 @@ public final class CommitmentManager {
 
     /** A native Stop clears the pact in the same main-preference commit as its application marker. */
     public static void appendNativeStop(Context context, SharedPreferences.Editor edit) {
+        appendNativeStop(context, edit, RemoteSessionClock.local());
+    }
+
+    public static void appendNativeStop(Context context, SharedPreferences.Editor edit,
+            RemoteSessionClock.Sample permanentEnd) {
         if (!Thread.holdsLock(RuntimeSessionIdentity.LOCK)) throw new IllegalStateException("Runtime transaction required");
         SharedPreferences values = preferences(context);
         if (hasRecordedLock(values)) {
             // Preserve earned progress in the same acknowledged transaction as the lock's removal.
-            edit.putBoolean(KEY_STARTED_ONCE, true).putLong(KEY_LONGEST_ELAPSED,
-                    Math.max(values.getLong(KEY_LONGEST_ELAPSED, 0L), elapsedMillis(values, RemoteSessionClock.local())));
+            edit.putBoolean(KEY_STARTED_ONCE, true).putLong(LONGEST_ELAPSED,
+                    Math.max(values.getLong(LONGEST_ELAPSED, 0L), elapsedMillis(values, RemoteSessionClock.local())));
         }
+        PermanentServiceMilestone.appendLocalEnd(context, edit, permanentEnd);
         edit.remove("commitment_session_identity").remove(KEY_STARTED_AT).remove(KEY_ENDS_AT).remove(KEY_DURATION)
                 .remove("commitment_hide_countdown").remove("commitment_range_min").remove("commitment_range_max")
                 .remove("commitment_ends_elapsed").remove("commitment_boot").remove(KEY_SALT).remove(KEY_HASH);
@@ -277,12 +285,16 @@ public final class CommitmentManager {
         }
     }
 
-    /** Longest elapsed timed lock, including the current lock, without expiry side effects. */
+    /** Longest qualifying service lifetime, including the current one, without expiry side effects. */
     public static long observedElapsedMillis(Context context) {
         synchronized (RuntimeSessionIdentity.LOCK) {
             SharedPreferences values = preferences(context);
-            return Math.max(Math.max(0L, values.getLong(KEY_LONGEST_ELAPSED, 0L)),
-                    elapsedMillis(values, RemoteSessionClock.local()));
+            RemoteSessionClock.Sample now = RemoteSessionClock.local();
+            long timed = Math.max(Math.max(0L, values.getLong(LONGEST_ELAPSED, 0L)),
+                    elapsedMillis(values, now));
+            long permanent = Math.max(PermanentServiceMilestone.observedLocal(context, now),
+                    RemoteSessionNative.observedPermanentElapsedMillis(context, now));
+            return Math.max(timed, permanent);
         }
     }
 

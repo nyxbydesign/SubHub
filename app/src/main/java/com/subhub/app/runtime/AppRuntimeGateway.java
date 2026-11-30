@@ -27,11 +27,19 @@ public final class AppRuntimeGateway {
     public static final class DeviceStartSpec {
         public final CaptureMethod capture;
         public final long minimum, maximum;
-        public final boolean hidden;
+        public final boolean hidden, permanentSelected;
         public DeviceStartSpec(CaptureMethod capture, long minimum, long maximum, boolean hidden) {
+            this(capture, minimum, maximum, hidden, false);
+        }
+        public static DeviceStartSpec permanentService(CaptureMethod capture, boolean hidden) {
+            return new DeviceStartSpec(capture, 0, 0, hidden, true);
+        }
+        private DeviceStartSpec(CaptureMethod capture, long minimum, long maximum, boolean hidden,
+                boolean permanentSelected) {
             this.capture = Objects.requireNonNull(capture);
             if (minimum != 0 || maximum != 0) PactDuration.validate(minimum, maximum);
             this.minimum = minimum; this.maximum = maximum; this.hidden = hidden;
+            this.permanentSelected = permanentSelected;
         }
     }
     /** The factory derives these from the exact admitted DEVICE config, never from a peer/INTERNAL. */
