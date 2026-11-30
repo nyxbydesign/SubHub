@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="device_access_overview">Device overview</string>
+    <string name="device_access_paired_device">Paired device</string>
+    <string name="device_access_on_this_phone">This phone</string>
+    <string name="device_access_status_unavailable">Connection status unavailable</string>
+    <string name="device_access_view_all">View all</string>
+    <string name="device_access_browse">Browse</string>
+    <string name="device_access_refresh_previews">Refresh</string>
+    <string name="device_access_preview_empty">No entries yet</string>
+    <string name="device_access_folder">Folder</string>
+    <string name="device_access_messages_summary">Shared SMS conversations</string>
+    <string name="device_access_notifications_summary">Shared notification history</string>
+    <string name="device_access_contacts_summary">Shared names and contact details</string>
+    <string name="device_access_apps_summary">Installed apps and foreground usage</string>
+    <string name="device_access_files_summary">Shared files and folders</string>
+    <string name="device_access_screen_sharing">Screen sharing</string>
+    <string name="device_access_screen_summary">The device owner approves each live preview.</string>
+    <string name="device_access_request_preview">Request preview</string>
+</resources>

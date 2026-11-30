@@ -110,7 +110,7 @@ Open Settings from a role header. Device Setup covers permissions, Help & safety
 | [Pairing and recovery](../../remote-pairing.md) | Role selection, Add Sub, fingerprint comparison, Connection, Keyholder, and unpairing |
 | [App and device checks](../../device-smoke-test.md) | Device Setup, notification and capture permissions, Accessibility, and Help & safety |
 | [Wallet and Tributes](../../paypal-penance.md) | Wallet setup, spending limits, paid pause, and payment history |
-| [Shared data and permissions](../../remote-pairing.md#blackmail) | Blackmail permissions, live screen consent, and revocation |
+| [Shared data and permissions](../../remote-pairing.md#device-access) | Device Access permissions, live screen consent, and revocation |
 
 ## Earlier releases
 

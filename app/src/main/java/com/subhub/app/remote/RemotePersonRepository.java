@@ -77,6 +77,19 @@ public final class RemotePersonRepository implements PersonRepository {
                 && Boolean.TRUE.equals(runtime.opt("hardcoreEnabled"))
                 && Boolean.TRUE.equals(runtime.opt("blackmailEnabled"));
     }
+
+    /** A current negative observation invalidates a foreground Device Access snapshot. */
+    public boolean hasObservedFullAccessRevocation(PersonId id) {
+        return store.authorityObservation(() -> {
+            RemoteStore.Peer peer = peer(id);
+            if (peer.state != RemoteStore.State.ACTIVE || peer.localRole != RemoteProtocol.Role.DOM) return true;
+            JSONObject runtime = store.mirrored(peer.identity, peer.generation, RemoteProtocol.Stream.RUNTIME, "current");
+            return RemoteTelemetry.validRuntime(runtime)
+                    && freshness(peer, RemoteProtocol.Stream.RUNTIME, true, 90_000) == PersonSnapshot.Freshness.CURRENT
+                    && (Boolean.FALSE.equals(runtime.opt("hardcoreEnabled"))
+                        || Boolean.FALSE.equals(runtime.opt("blackmailEnabled")));
+        });
+    }
     static PersonSnapshot.Connection connection(RemoteStore.State state,PeerPresence.Observation presence,
             long contact,String error) {
         if(state==RemoteStore.State.REVOKED)return PersonSnapshot.Connection.REVOKED;

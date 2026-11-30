@@ -1,6 +1,6 @@
 import unittest
 
-from scripts.dev_release_cycle import cycle_sequence, stable_at, verify_install_order
+from scripts.dev_release_cycle import cycle_sequence, skip_legacy_tags, stable_at, verify_install_order
 from scripts.release_version import build_version
 
 
@@ -87,6 +87,17 @@ class DevelopmentCycleTest(unittest.TestCase):
         newer = {**earlier, "id": 8, "tag_name": "v0.7.1", "published_at": "2026-11-12T12:00:30Z"}
         self.assertEqual(earlier, stable_at([newer, earlier], "2026-11-12T12:00:20Z"))
         self.assertEqual(newer, stable_at([newer, earlier], "2026-11-12T12:00:31Z"))
+
+    def test_legacy_immutable_tag_reserves_its_suffix_without_shifting_retries(self):
+        anchor = "2026-11-16T12:15:06Z"
+        legacy = {"tag_name": "v0.8.0-dev.22", "published_at": "2026-11-16T12:05:28Z",
+                  "draft": False, "prerelease": True, "immutable": True}
+        other_version = {**legacy, "tag_name": "v0.7.5-dev.21"}
+        published_run = {**legacy, "tag_name": "v0.8.0-dev.23", "published_at": "2026-11-30T13:00:00Z"}
+        self.assertEqual(21, skip_legacy_tags(21, "0.8.0", anchor, [legacy, other_version]))
+        self.assertEqual(23, skip_legacy_tags(22, "0.8.0", anchor, [legacy, other_version]))
+        self.assertEqual(23, skip_legacy_tags(22, "0.8.0", anchor, [published_run, legacy, other_version]))
+        self.assertEqual(24, skip_legacy_tags(23, "0.8.0", anchor, [published_run, legacy, other_version]))
 
 
 if __name__ == "__main__":

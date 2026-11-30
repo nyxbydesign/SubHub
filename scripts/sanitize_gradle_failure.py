@@ -114,6 +114,7 @@ JAVAC_MAIN_SOURCES = {
     b"app/src/main/java/com/subhub/app/fullaccess/BlackmailViews.java": "main_blackmail_views",
     b"app/src/main/java/com/subhub/app/fullaccess/DemoFullAccess.java": "main_demo_full_access",
     b"app/src/main/java/com/subhub/app/fullaccess/DemoFullAccessActivity.java": "main_demo_full_access_activity",
+    b"app/src/main/java/com/subhub/app/fullaccess/DeviceAccessDashboard.java": "main_device_access_dashboard",
     b"app/src/main/java/com/subhub/app/fullaccess/FullAccessSetup.java": "main_full_access_setup",
     b"app/src/main/java/com/subhub/app/fullaccess/FullAccessActivity.java": "main_full_access_activity",
     b"app/src/main/java/com/subhub/app/fullaccess/FullAccessAppsSource.java": "main_full_access_apps_source",
