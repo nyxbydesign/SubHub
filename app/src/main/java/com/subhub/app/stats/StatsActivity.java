@@ -3,6 +3,7 @@ package com.subhub.app.stats;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.*;
 
 import com.subhub.app.R;
@@ -24,6 +25,7 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
     private AchievementsPane catalog;
     private boolean catalogSelected, resumed, hasSections;
     private boolean profileSelected, statisticsBuilt;
+    private boolean initialStatisticsReady;
     private final Bundle statisticsState = new Bundle();
     private com.subhub.app.people.SelfProfilePane profile;
     private int statisticsScroll, catalogScroll, profileScroll;
@@ -140,7 +142,8 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
             lifetimeSessions.setTag("dom_stats_sessions");
         }
         daily = new DailyStatsPanel(this, false, statisticsState,
-                domOverview ? new DomDailyStatsSource(this) : remote);
+                domOverview ? new DomDailyStatsSource(this) : remote,
+                hasOwnProfile() && !domOverview, hasOwnProfile() ? this::onProfileContentChanged : null);
         page.addView(daily, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout.LayoutParams activityParams =
                 (LinearLayout.LayoutParams) daily.getLayoutParams();
@@ -246,14 +249,15 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
     private void renderSection() {
         if (!catalogSelected && workspace.accessible(this)) buildStatistics();
         if (profileSelected && profile == null) {
-            profile = new com.subhub.app.people.SelfProfilePane(this);
+            profile = new com.subhub.app.people.SelfProfilePane(this, this::onProfileContentChanged);
             shell.addView(profile.view(), shell.indexOfChild(page), new LinearLayout.LayoutParams(-1, -2));
         }
         if (catalogSelected && catalog == null) {
             catalog = new AchievementsPane(this);
             shell.addView(catalog.view(), new LinearLayout.LayoutParams(-1, -2));
         }
-        page.setVisibility(catalogSelected || !workspace.accessible(this) ? android.view.View.GONE : android.view.View.VISIBLE);
+        boolean staged = profileSelected && hasOwnProfile();
+        if (!staged) page.setVisibility(catalogSelected || !workspace.accessible(this) ? View.GONE : View.VISIBLE);
         if (lockedOwnProfile() && statisticsUnlock == null) {
             LinearLayout unlock = card(shell);
             unlock.setTag("profile_stats_locked");
@@ -271,8 +275,9 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
         }
         if (statisticsUnlock != null) statisticsUnlock.setVisibility(lockedOwnProfile()
                 ? android.view.View.VISIBLE : android.view.View.GONE);
-        if (profile != null) profile.view().setVisibility(profileSelected ? android.view.View.VISIBLE : android.view.View.GONE);
+        if (profile != null && !staged) profile.view().setVisibility(profileSelected ? View.VISIBLE : View.GONE);
         if (catalog != null) catalog.view().setVisibility(catalogSelected ? android.view.View.VISIBLE : android.view.View.GONE);
+        updateProfileVisibility();
         StatsSections.select(shell, catalogSelected, profileSelected);
         com.subhub.app.util.PrimaryHeader.bindPrimary(findViewById(android.R.id.content),
                 hasSections ? (profileSelected ? R.drawable.ic_nav_profile : R.drawable.ic_nav_stats) : 0,
@@ -286,7 +291,33 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
     }
 
     private boolean profileContentReady() {
-        return profile.initialContentReady() && (localFacts != null || !data.isPending("local-statistics"));
+        if (!hasOwnProfile()) {
+            return profile.initialContentReady() && (localFacts != null || !data.isPending("local-statistics"));
+        }
+        return profile.initialContentReady() && (!workspace.accessible(this)
+                || (initialStatisticsReady && daily != null && daily.initialContentReady()));
+    }
+
+    private boolean hasOwnProfile() {
+        return hasSections && remote == null && internalSource == null;
+    }
+
+    private void onProfileContentChanged() {
+        if (resumed && !isFinishing()) updateProfileVisibility();
+    }
+
+    private void updateProfileVisibility() {
+        if (!profileSelected || !hasOwnProfile() || profile == null) return;
+        boolean ready = workspace == AchievementRole.current(this) && workspaceReadable() && profileContentReady();
+        profile.view().setVisibility(ready ? View.VISIBLE : View.INVISIBLE);
+        if (workspace.accessible(this)) page.setVisibility(ready ? View.VISIBLE : View.INVISIBLE);
+        else page.setVisibility(View.GONE);
+    }
+
+    private void settleInitialStatistics(LocalRetainedStatistics facts) {
+        initialStatisticsReady = true;
+        if (daily != null) daily.presentInitialLocalSnapshot(facts);
+        onProfileContentChanged();
     }
 
     private void pauseSection() {
@@ -458,7 +489,7 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
             return new LocalOverview(facts, preview, appTime);
         }, loaded -> {
             if (!workspace.accessible(this)) { finish(); return; }
-            if (!identity.current()) { clearLocalStatistics(); return; }
+            if (!identity.current()) { clearLocalStatistics(); settleInitialStatistics(null); return; }
             localFacts = loaded.facts;
             localFactsIdentity = identity;
             if (loaded.achievements != null) achievements.render(loaded.achievements);
@@ -466,9 +497,11 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
             bindLocalTotals(loaded.facts);
             bindLocalAllowances(loaded.appTime);
             bindSessions();
+            settleInitialStatistics(loaded.facts);
         }, failure -> {
             if (localFacts != null && localFactsIdentity != null && localFactsIdentity.current()) return;
             clearLocalStatistics();
+            settleInitialStatistics(null);
         });
     }
 
@@ -566,12 +599,14 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
             text(totalsDetails, getString(R.string.dom_stats_scope), 12, true);
             achievements.render(loaded.achievements);
             updateCurrentSessionVisibility();
+            settleInitialStatistics(null);
         }, failure -> {
             if (!workspace.accessible(this)) { finish(); return; }
             lifetimeTime.setText(unknown()); lifetimeCensors.setText(unknown()); lifetimeSessions.setText(unknown());
             currentSessionDetails.removeAllViews(); totalsDetails.removeAllViews(); achievements.removeAllViews();
             text(totalsDetails, getString(R.string.role_person_unavailable), 13, true);
             updateCurrentSessionVisibility();
+            settleInitialStatistics(null);
         });
     }
 

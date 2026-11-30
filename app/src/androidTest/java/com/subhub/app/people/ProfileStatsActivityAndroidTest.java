@@ -11,9 +11,12 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.lifecycle.Lifecycle;
@@ -69,7 +72,8 @@ public final class ProfileStatsActivityAndroidTest {
 
     @Before public void prepare() throws Exception {
         for (String name : List.of(SettingsRepository.PREFERENCES_NAME, "subhub_service_duration_ui",
-                "subhub_onboarding", "subhub_app_timer_usage", "subhub_penance", StatsRepository.PREFS_NAME)) {
+                "subhub_onboarding", "subhub_app_timer_usage", "subhub_penance", StatsRepository.PREFS_NAME,
+                ProfileNames.STORE)) {
             original.put(name, new LinkedHashMap<>(context.getSharedPreferences(name, 0).getAll()));
         }
         new SettingsRepository(context).preferences().edit()
@@ -215,6 +219,11 @@ public final class ProfileStatsActivityAndroidTest {
         ControllerPinManager.enterSubMode();
         // Extra Time allowance reads need the same authority lock as the held Journal read.
         new AppTimerManager(context).saveSettings(false, 30, false, 120);
+        Bitmap fixture = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888);
+        try {
+            fixture.eraseColor(0xff3456a5);
+            assertTrue(ProfileStore.save(context, false, "Profile fixture", "", ProfileImages.encode(fixture), "", 0));
+        } finally { fixture.recycle(); }
         try (ActivityScenario<ProfileActivity> scenario = ActivityScenario.launch(ProfileActivity.class)) {
             ProfileActivity initial = resumed(ProfileActivity.class);
             await(() -> profileAndStatisticsLaidOut(initial));
@@ -231,6 +240,7 @@ public final class ProfileStatsActivityAndroidTest {
             JournalRuntime journal = JournalRuntime.get(context);
             CountDownLatch locked = new CountDownLatch(1);
             CountDownLatch release = new CountDownLatch(1);
+            AtomicReference<List<Boolean>> firstPaint = new AtomicReference<>();
             Thread heldRead = new Thread(() -> {
                 synchronized (journal.entries) {
                     locked.countDown();
@@ -260,12 +270,37 @@ public final class ProfileStatsActivityAndroidTest {
                     throw new AssertionError("Expected a laid-out shorter Profile page while Journal is held: "
                             + lastLayout.get(), unavailable);
                 }
+                onMain(() -> {
+                    assertFalse("Prepared statistics stay hidden while Journal is pending",
+                            waiting.findViewById(R.id.stats_totals_details).isShown());
+                    View root = waiting.getWindow().getDecorView();
+                    root.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                        @Override public boolean onPreDraw() {
+                            View card = root.findViewWithTag("self_profile:sub");
+                            if (card == null || !card.isShown()) return true;
+                            root.getViewTreeObserver().removeOnPreDrawListener(this);
+                            ViewGroup avatar = root.findViewWithTag("self_profile_avatar");
+                            TextView journal = root.findViewWithTag("profile_journal_preview");
+                            View daily = waiting.findViewById(R.id.daily_range_30);
+                            firstPaint.set(List.of(
+                                    avatar != null && ((ImageView) avatar.getChildAt(1)).getDrawable() != null,
+                                    journal != null && !journal.getText().toString().equals(
+                                            waiting.getString(R.string.profile_journal_loading)),
+                                    waiting.findViewById(R.id.stats_totals_details).isShown() && statisticsPopulated(waiting),
+                                    daily != null && daily.isShown()));
+                            return true;
+                        }
+                    });
+                });
             } finally {
                 release.countDown();
                 heldRead.join(5_000);
             }
             ProfileActivity recreated = resumed(ProfileActivity.class);
             await(() -> profileAndStatisticsLaidOut(recreated));
+            await(() -> firstPaint.get() != null);
+            assertEquals("First visible Profile paint contains avatar, Journal, totals and daily activity",
+                    List.of(true, true, true, true), firstPaint.get());
             scenario.onActivity(activity -> assertEquals("Saved offset applied to the full Profile layout",
                     expected.get(), profileScroll(activity, null).getScrollY()));
         }

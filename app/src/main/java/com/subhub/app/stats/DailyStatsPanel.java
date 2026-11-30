@@ -67,6 +67,8 @@ public final class DailyStatsPanel extends LinearLayout {
     private List<Object> renderedInput;
     private final com.subhub.app.util.AsyncUiScope uiData;
     private final String taskKey;
+    private final Runnable initialContentChanged;
+    private boolean awaitingLocalSnapshot, initialContentReady;
 
     public DailyStatsPanel(Context context, boolean compact) {
         this(context, compact, null);
@@ -76,8 +78,15 @@ public final class DailyStatsPanel extends LinearLayout {
         this(context, compact, state, null);
     }
     public DailyStatsPanel(Context context, boolean compact, Bundle state, Source source) {
+        this(context, compact, state, source, false, null);
+    }
+
+    DailyStatsPanel(Context context, boolean compact, Bundle state, Source source,
+            boolean awaitingLocalSnapshot, Runnable initialContentChanged) {
         super(context);
         this.source = source == null ? new LocalDailyStatsSource(context) : source;
+        this.awaitingLocalSnapshot = awaitingLocalSnapshot;
+        this.initialContentChanged = initialContentChanged;
         metrics = source != null && source.combined() ? DomDailySnapshot.METRICS : METRICS;
         labels = source != null && source.combined() ? new int[] {
                 R.string.dom_stats_time, R.string.dom_stats_sessions,
@@ -93,7 +102,16 @@ public final class DailyStatsPanel extends LinearLayout {
         setBackgroundResource(R.drawable.bg_card);
         setId(R.id.daily_statistics_panel);
         restoreState(state);
-        refresh();
+        if (!awaitingLocalSnapshot) refresh();
+    }
+
+    boolean initialContentReady() { return initialContentReady; }
+
+    void presentInitialLocalSnapshot(LocalRetainedStatistics facts) {
+        if (!awaitingLocalSnapshot) return;
+        awaitingLocalSnapshot = false;
+        if (facts == null) showUnavailable();
+        else refresh(facts);
     }
 
     public void save(Bundle state) {
@@ -145,11 +163,15 @@ public final class DailyStatsPanel extends LinearLayout {
     }
 
     public void refreshIfNeeded() {
-        if (observations.changed(source.observationKey())
-                || android.os.SystemClock.elapsedRealtime() - rendered >= 15000) refresh();
+        if (!awaitingLocalSnapshot && (observations.changed(source.observationKey())
+                || android.os.SystemClock.elapsedRealtime() - rendered >= 15000)) refresh();
     }
 
     public void refresh() {
+        if (!awaitingLocalSnapshot) refresh(null);
+    }
+
+    private void refresh(LocalRetainedStatistics prepared) {
         rendered = android.os.SystemClock.elapsedRealtime();
         Object observation = source.observationKey();
         observations.requested(observation);
@@ -158,29 +180,62 @@ public final class DailyStatsPanel extends LinearLayout {
             if(!source.accessible())throw new IllegalStateException("Daily observation unavailable");
             today=java.util.Objects.requireNonNull(source.observationDay(observation));
         }catch(RuntimeException unavailable){
-            uiData.cancel(taskKey);renderedInput=null;data=Collections.emptyMap();since=null;removeAllViews();
-            label(this,getContext().getString(R.string.daily_unavailable),14,true);return;
+            uiData.cancel(taskKey);
+            showUnavailable();
+            return;
         }
         initializeCalendar(today);
         LocalDate first = range == 365 ? LocalDate.of(year, 1, 1) : today.minusDays(range - 1);
         LocalDate end = range == 365 && year < today.getYear() ? LocalDate.of(year, 12, 31) : today;
+        if (prepared != null) {
+            // The totals read has already materialized retained history. Only copy this calendar range.
+            DailyData loaded;
+            try {
+                loaded = new DailyData(prepared.since, prepared.range(first.toString(), end.toString()));
+            } catch (RuntimeException unavailable) {
+                showUnavailable();
+                return;
+            }
+            present(today, first, end, loaded);
+            return;
+        }
         uiData.load(
                 taskKey,
                 () -> source.load(first.toString(), end.toString()),
                 loaded -> {
                     if (!observations.accepts(observation, source.observationKey(), source.accessible())) {
-                        renderedInput = null; removeAllViews(); return;
+                        if (!initialContentReady && initialContentChanged != null) showUnavailable();
+                        else { renderedInput = null; removeAllViews(); }
+                        return;
                     }
-                    since = loaded.since;
-                    data = loaded.days;
-                    render(today, first, end);
+                    present(today, first, end, loaded);
                 },
                 failure -> {
                     if (!java.util.Objects.equals(observation, source.observationKey())) return;
-                    renderedInput = null;
-                    removeAllViews();
-                    label(this, getContext().getString(R.string.daily_unavailable), 14, true);
+                    showUnavailable();
                 });
+    }
+
+    private void present(LocalDate today, LocalDate first, LocalDate end, DailyData loaded) {
+        since = loaded.since;
+        data = loaded.days;
+        render(today, first, end);
+        settleInitialContent();
+    }
+
+    private void showUnavailable() {
+        renderedInput = null;
+        data = Collections.emptyMap();
+        since = null;
+        removeAllViews();
+        label(this, getContext().getString(R.string.daily_unavailable), 14, true);
+        settleInitialContent();
+    }
+
+    private void settleInitialContent() {
+        if (initialContentReady) return;
+        initialContentReady = true;
+        if (initialContentChanged != null) initialContentChanged.run();
     }
 
     private void render(LocalDate today, LocalDate first, LocalDate end) {

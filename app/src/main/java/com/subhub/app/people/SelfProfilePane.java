@@ -3,7 +3,9 @@ package com.subhub.app.people;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
@@ -15,8 +17,10 @@ import com.subhub.app.journal.JournalPreview;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.HardcoreModeManager;
+import com.subhub.app.security.SubFeatureControls;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.util.AsyncUiScope;
+import java.util.List;
 
 /** One active workspace owns one editable identity; the other role's profile stays separate. */
 public final class SelfProfilePane {
@@ -24,15 +28,19 @@ public final class SelfProfilePane {
     private final AppCompatActivity activity;
     private final LinearLayout content;
     private final AsyncUiScope data;
+    private final Runnable contentReady;
     private long renderedWorkspace = -1;
     private boolean renderedDom;
     private boolean initialContentReady;
+    private long settledWorkspace;
+    private ProfileInput renderedInput;
     private final SharedPreferences.OnSharedPreferenceChangeListener hardcoreChange = (settings, key) -> {
-        if ((key == null || HardcoreModeManager.KEY_REQUESTED.equals(key)) && view().isShown()) refresh();
+        if ((key == null || HardcoreModeManager.KEY_REQUESTED.equals(key)) && view().getVisibility() != View.GONE) refresh();
     };
 
-    public SelfProfilePane(AppCompatActivity activity) {
+    public SelfProfilePane(AppCompatActivity activity, Runnable contentReady) {
         this.activity = activity;
+        this.contentReady = contentReady;
         data = AsyncUiScope.forPage(activity);
         content = PersonUi.column(activity);
         content.setTag("self_profile");
@@ -47,66 +55,96 @@ public final class SelfProfilePane {
         });
     }
     public LinearLayout view() { return content; }
-    public boolean initialContentReady() { return initialContentReady; }
+    public boolean initialContentReady() {
+        return initialContentReady && settledWorkspace == ControllerPinManager.domWorkspaceRevision();
+    }
 
     public void refresh() {
         boolean dom = DeviceRolePreferences.isDomWorkspace(activity);
+        long revision = ControllerPinManager.domWorkspaceRevision();
         if (!ProfileStore.mayEdit(activity, dom)) {
             data.cancel(OWN_PROFILE_READ);
             content.removeAllViews();
-            settleInitialContent();
+            renderedInput = null;
+            settleInitialContent(revision);
             return;
         }
-        long revision = ControllerPinManager.domWorkspaceRevision();
-        if (renderedWorkspace != revision || renderedDom != dom) content.removeAllViews();
-        if (content.getChildCount() == 0) initialContentReady = false;
-        if (dom) {
-            data.cancel(OWN_PROFILE_READ);
-            render(true, revision, ProfileStore.load(activity, true), null, null);
-            return;
+        if (renderedWorkspace != revision || renderedDom != dom) {
+            content.removeAllViews();
+            renderedInput = null;
+        }
+        if (content.getChildCount() == 0) {
+            initialContentReady = false;
+            contentReady.run();
         }
         Context app = activity.getApplicationContext();
-        data.load(OWN_PROFILE_READ, () -> {
-            ProfileData profile = ProfileWarmup.loadSelf(app, revision);
-            JournalPreview.Initial journal = JournalPreview.loadInitial(app, false, PersonId.LOCAL);
-            Boolean blackmail = new HardcoreModeManager(app).isEnabled() ? FullAccessGrant.isLocallyEnabled(app) : null;
-            return new SubProfile(profile, journal, blackmail);
-        }, loaded -> {
-            if (canPublishSub(revision)) render(false, revision, loaded.profile(), loaded.journal(), loaded.blackmail());
+        ProfileInput previous = renderedInput;
+        data.load(OWN_PROFILE_READ, () -> load(app, dom, revision, previous), loaded -> {
+            if (canPublish(dom, revision) && loaded != null) render(dom, revision, loaded);
         }, failure -> {
-            if (renderedWorkspace != ControllerPinManager.domWorkspaceRevision() || !ProfileStore.mayEdit(activity, false))
+            if (renderedWorkspace != ControllerPinManager.domWorkspaceRevision() || !ProfileStore.mayEdit(activity, dom)) {
                 content.removeAllViews();
-            settleInitialContent();
+                renderedInput = null;
+            }
+            if (canPublish(dom, revision) && content.getChildCount() == 0)
+                PersonUi.text(content, activity.getString(R.string.role_person_unavailable), true);
+            settleInitialContent(revision);
         });
     }
 
-    private void settleInitialContent() {
+    private static ProfileProjection load(Context app, boolean dom, long revision, ProfileInput previous) {
+        if (revision != ControllerPinManager.domWorkspaceRevision() || !ProfileStore.mayEdit(app, dom))
+            throw new SecurityException("Profile workspace unavailable");
+        ProfileData profile = dom ? ProfileStore.load(app, true) : ProfileWarmup.loadSelf(app, revision);
+        Boolean blackmail = dom ? null : blackmailStatus(app);
+        ProfileInput input = new ProfileInput(profile, dom ? List.of() : SubFeatureControls.readOnlyChoices(app), blackmail);
+        // The attached Journal preview refreshes its own title if the other inputs stay the same.
+        if (input.equals(previous)) return null;
+        Bitmap avatar = ProfileImages.decode(profile.avatar);
+        JournalPreview.Initial journal = JournalPreview.loadInitial(app, dom, PersonId.LOCAL);
+        return new ProfileProjection(input, avatar, journal);
+    }
+
+    private static Boolean blackmailStatus(Context app) {
+        try {
+            return new HardcoreModeManager(app).isEnabled() ? FullAccessGrant.isLocallyEnabled(app) : null;
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    private void settleInitialContent(long revision) {
         initialContentReady = true;
+        settledWorkspace = revision;
         content.requestLayout();
+        contentReady.run();
     }
 
-    private boolean canPublishSub(long revision) {
-        return content.isShown() && !activity.isFinishing()
-                && revision == ControllerPinManager.domWorkspaceRevision() && ProfileStore.mayEdit(activity, false);
+    private boolean canPublish(boolean dom, long revision) {
+        return content.isAttachedToWindow() && content.getVisibility() != View.GONE && !activity.isFinishing()
+                && revision == ControllerPinManager.domWorkspaceRevision() && ProfileStore.mayEdit(activity, dom);
     }
 
-    private record SubProfile(ProfileData profile, JournalPreview.Initial journal, Boolean blackmail) {}
+    private record ProfileInput(ProfileData profile, List<Boolean> choices, Boolean blackmail) {}
+    private record ProfileProjection(ProfileInput input, Bitmap avatar, JournalPreview.Initial journal) {}
 
-    private void render(boolean dom, long revision, ProfileData profile, JournalPreview.Initial journal, Boolean blackmail) {
+    private void render(boolean dom, long revision, ProfileProjection projection) {
         renderedWorkspace = revision;
         renderedDom = dom;
+        renderedInput = projection.input();
         content.removeAllViews();
         LinearLayout hero = PersonUi.card(content);
         hero.setBackgroundResource(R.drawable.bg_home_composition_person);
         hero.setTag(dom ? "self_profile:dom" : "self_profile:sub");
-        hero.addView(ProfilePreview.own(activity, profile, dom), new LinearLayout.LayoutParams(-1, -2));
+        hero.addView(ProfilePreview.own(activity, renderedInput.profile(), dom, projection.avatar()),
+                new LinearLayout.LayoutParams(-1, -2));
         if (!dom) {
             LinearLayout features = PersonUi.column(activity); features.setTag("self_profile_features");
             hero.addView(features, new LinearLayout.LayoutParams(-1, -2));
-            com.subhub.app.security.SubFeatureControls.bindReadOnly(activity, features, blackmail);
+            SubFeatureControls.bindReadOnly(activity, features, renderedInput.choices(), renderedInput.blackmail());
         }
         JournalPreview.add(hero, dom, PersonId.LOCAL,
-                () -> com.subhub.app.journal.JournalRoutes.own(activity, dom), journal);
+                () -> com.subhub.app.journal.JournalRoutes.own(activity, dom), projection.journal());
         TextView edit = PersonUi.action(hero, R.string.profile_edit, () -> {
             if (ProfileStore.mayEdit(activity, dom)) activity.startActivity(new Intent(activity, ProfileEditorActivity.class)
                     .putExtra(ProfileEditorActivity.EXTRA_DOM, dom));
@@ -114,6 +152,6 @@ public final class SelfProfilePane {
         edit.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_journal_edit, 0, 0, 0);
         edit.setCompoundDrawableTintList(android.content.res.ColorStateList.valueOf(activity.getColor(R.color.accent_text)));
         edit.setCompoundDrawablePadding(PersonUi.dp(activity, 8)); edit.setPadding(0, 0, 0, 0);
-        settleInitialContent();
+        settleInitialContent(revision);
     }
 }

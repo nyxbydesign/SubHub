@@ -20,15 +20,22 @@ public final class SubFeatureControls {
         return GAG.equals(key) ? GagParticipation.allowed(context) : SubFeaturePolicy.chosen(context, key);
     }
 
-    public static void bindReadOnly(Activity activity, LinearLayout parent, Boolean blackmail) {
-        bindChoices(activity, parent, null, blackmail);
+    public static java.util.List<Boolean> readOnlyChoices(android.content.Context context) {
+        java.util.ArrayList<Boolean> choices = new java.util.ArrayList<>(KEYS.length);
+        for (String key : KEYS) choices.add(chosen(context, key));
+        return java.util.List.copyOf(choices);
+    }
+
+    public static void bindReadOnly(Activity activity, LinearLayout parent, java.util.List<Boolean> choices, Boolean blackmail) {
+        bindChoices(activity, parent, null, choices, blackmail);
     }
 
     public static FeatureConsentView bindDraft(Activity activity, LinearLayout parent, Draft draft) {
-        return bindChoices(activity, parent, draft, null);
+        return bindChoices(activity, parent, draft, null, null);
     }
 
-    private static FeatureConsentView bindChoices(Activity activity, LinearLayout parent, Draft draft, Boolean blackmail) {
+    private static FeatureConsentView bindChoices(Activity activity, LinearLayout parent, Draft draft,
+            java.util.List<Boolean> choices, Boolean blackmail) {
         parent.removeAllViews();
         if (!DeviceRolePreferences.supportsSub(activity) || DeviceRolePreferences.isDomWorkspace(activity)) return null;
         parent.setPadding(0, PersonUi.dp(activity, 10), 0, 0);
@@ -38,7 +45,7 @@ public final class SubFeatureControls {
         parent.addView(grid, new LinearLayout.LayoutParams(-1, -2));
         for (int index = 0; index < KEYS.length; index++) {
             String key = KEYS[index];
-            if (draft == null) grid.readOnly(key, LABELS[index], chosen(activity, key));
+            if (draft == null) grid.readOnly(key, LABELS[index], choices.get(index));
             else {
                 android.widget.CompoundButton control = grid.editable(key, LABELS[index], draft.values.get(key));
                 control.setOnCheckedChangeListener((view, checked) -> draft.values.put(key, checked));
