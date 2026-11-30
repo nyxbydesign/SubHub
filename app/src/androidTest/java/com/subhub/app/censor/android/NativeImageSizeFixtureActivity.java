@@ -35,6 +35,8 @@ public final class NativeImageSizeFixtureActivity extends Activity {
     private TextView caption;
     private ImageView avatar;
     private String sourcePattern;
+    private android.graphics.drawable.Drawable textDecoration;
+    private String textDecorationKind;
     private ImageView image;
     private Bitmap pixels, positive;
     private WebView web;
@@ -81,6 +83,7 @@ public final class NativeImageSizeFixtureActivity extends Activity {
         ResultReceiver receiver = intent.getParcelableExtra("receiver");
         if (command < 0 || receiver == null) throw new IllegalArgumentException("Bounded observer required");
         currentCommand = command; currentMode = mode; rootRevision++;
+        textDecoration = null; textDecorationKind = null;
         if (web != null) { web.destroy(); web = null; }
         root = identified(new FrameLayout(this), "chat_root"); root.setBackgroundColor(Color.WHITE);
         FrameLayout textRow = identified(new FrameLayout(this), "text_row");
@@ -102,8 +105,8 @@ public final class NativeImageSizeFixtureActivity extends Activity {
         avatar.setImageBitmap(pixels); avatar.setScaleType(ImageView.ScaleType.CENTER); avatar.setContentDescription("Synthetic avatar");
         textRow.addView(avatar, position(dp(40), dp(40), dp(12), dp(8)));
         TextView emoji = identified(new TextView(this), "emoji");
-        emoji.setText("\u263a"); emoji.setTextSize(72); emoji.setTextColor(Color.BLACK);
-        textRow.addView(emoji, position(dp(100), dp(100), dp(64), dp(64)));
+        emoji.setText("\u263a"); emoji.setTextSize(36); emoji.setTextColor(Color.BLACK);
+        textRow.addView(emoji, position(dp(100), dp(100), dp(64), dp(76)));
         TextView reply = identified(new TextView(this), "reply");
         reply.setText("Reply preview: synthetic text"); reply.setTextColor(Color.DKGRAY);
         textRow.addView(reply, position(dp(240), dp(36), dp(174), dp(116)));
@@ -137,6 +140,17 @@ public final class NativeImageSizeFixtureActivity extends Activity {
                 break;
             case "missing-body": caption.setId(View.NO_ID); break;
             case "opaque-text": caption.setText("Synthetic \uFFFC embedded content"); break;
+            case "textured-text-background": case "compound-image-text":
+                textRow.removeView(caption);
+                caption.setText("Ordinary synthetic text");
+                root.addView(caption, position(dp(240), dp(180), dp(16), dp(190)));
+                textDecoration = new ConcealedArtwork(); textDecorationKind = mode;
+                if ("textured-text-background".equals(mode)) caption.setBackground(textDecoration);
+                else {
+                    textDecoration.setBounds(0, 0, dp(96), dp(96));
+                    caption.setCompoundDrawables(textDecoration, null, null, null);
+                }
+                break;
             case "background":
                 // A normal native container can paint an entire photo without an image node.
                 // Preserve the original background-photo composition as a separate unsupported surface.
@@ -277,6 +291,13 @@ public final class NativeImageSizeFixtureActivity extends Activity {
             int[] origin = new int[2]; avatar.getLocationOnScreen(origin);
             result.putIntArray("avatarScreen", new int[]{origin[0], origin[1], origin[0] + avatar.getWidth(), origin[1] + avatar.getHeight()});
         }
+        if (textDecoration != null) {
+            int[] origin = new int[2]; caption.getLocationOnScreen(origin); Rect box = textDecoration.getBounds();
+            result.putString("textDecorationKind", textDecorationKind);
+            result.putIntArray("textDecorationViewScreen", new int[]{origin[0], origin[1], origin[0] + caption.getWidth(), origin[1] + caption.getHeight()});
+            result.putIntArray("textDecorationLocal", new int[]{box.left, box.top, box.right, box.bottom});
+            result.putString("textDecorationViewClass", caption.getAccessibilityClassName().toString());
+        }
         View emoji = root.findViewById(resourceId("emoji"));
         if (emoji != null) { result.putInt("emojiWidth", emoji.getWidth()); result.putInt("emojiHeight", emoji.getHeight()); }
         if (image != null) {
@@ -291,18 +312,19 @@ public final class NativeImageSizeFixtureActivity extends Activity {
 
     private void applySourcePattern(String value) {
         sourcePattern = value;
-        caption.setBackground(new SourcePattern(value)); avatar.setImageDrawable(new SourcePattern(value));
+        int fill = "B".equals(value) ? 0xff2040ef : 0xffef3030;
+        root.setBackgroundColor(fill); caption.setBackgroundColor(Color.TRANSPARENT);
+        avatar.setImageDrawable(new android.graphics.drawable.ColorDrawable(fill));
     }
 
-    private static final class SourcePattern extends android.graphics.drawable.Drawable {
-        private final Paint paint = new Paint(); private final boolean cool;
-        SourcePattern(String value) { cool = "B".equals(value); }
+    private static final class ConcealedArtwork extends android.graphics.drawable.Drawable {
+        private final Paint paint = new Paint();
         @Override public void draw(Canvas canvas) {
             Rect box = getBounds();
-            for (int y = box.top; y < box.bottom; y += 3) for (int x = box.left; x < box.right; x += 3) {
-                boolean bright = (((x - box.left) / 24 + (x - box.left) / 3 + (y - box.top) / 3) & 1) == 0;
-                paint.setColor(cool ? (bright ? 0xff20dfef : 0xff2040ef) : (bright ? 0xffffc030 : 0xffef3030));
-                canvas.drawRect(x, y, Math.min(x + 3, box.right), Math.min(y + 3, box.bottom), paint);
+            int[] colors = {0xffd83070, 0xff2040d0, 0xff20b080, 0xffe0b020};
+            for (int y = box.top; y < box.bottom; y += 5) for (int x = box.left; x < box.right; x += 5) {
+                paint.setColor(colors[(((x - box.left) / 5) + 3 * ((y - box.top) / 5)) & 3]);
+                canvas.drawRect(x, y, Math.min(x + 5, box.right), Math.min(y + 5, box.bottom), paint);
             }
         }
         @Override public void setAlpha(int alpha) { }

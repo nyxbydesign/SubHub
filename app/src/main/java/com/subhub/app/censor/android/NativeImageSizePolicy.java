@@ -70,6 +70,7 @@ public final class NativeImageSizePolicy {
         }
         java.util.List<Integer> attachments = new java.util.ArrayList<>();
         java.util.List<NativeImageSizeSnapshot.Bounds> masks = new java.util.ArrayList<>();
+        java.util.List<NativeImageSizeSnapshot.Bounds> textRegions = new java.util.ArrayList<>();
         for (int index = 0; index < after.nodes.size(); index++) {
             NativeImageSizeSnapshot.Node node = after.nodes.get(index);
             if (!node.visible) continue;
@@ -85,7 +86,8 @@ public final class NativeImageSizePolicy {
                         || node.window.width() * node.window.height() * 5 > (long) capture.width * capture.height) {
                     return unknown(Reason.UNQUALIFIED_LAYOUT, 0, minimum);
                 }
-                masks.add(node.window);
+                if (node.local.width() < minimum || node.local.height() < minimum) masks.add(node.window);
+                else textRegions.add(node.window);
             } else if (container(node.className)) {
                 if (!whole(after, index, capture)) return unknown(Reason.GEOMETRY_UNKNOWN, 0, minimum);
             } else {
@@ -116,7 +118,9 @@ public final class NativeImageSizePolicy {
         }
         if (!large) {
             if (raster == null || !raster.compatible(capture.width, capture.height)) return unknown(Reason.RASTER_UNKNOWN, images, minimum);
-            if (!NativeImageRasterWitness.explained(raster, masks)) return unknown(Reason.UNEXPLAINED_RASTER, images, minimum);
+            if (!NativeImageRasterWitness.explained(raster, masks, textRegions, minimum)) {
+                return unknown(Reason.UNEXPLAINED_RASTER, images, minimum);
+            }
         }
         return new Result(large ? Decision.ANALYZE_WHOLE_IMAGE : Decision.TEXT_ONLY_BELOW_MINIMUM,
                 large ? Reason.WHOLE_IMAGE : Reason.BELOW_MINIMUM, images, minimum);

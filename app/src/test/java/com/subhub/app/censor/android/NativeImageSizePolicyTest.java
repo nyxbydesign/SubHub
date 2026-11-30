@@ -120,4 +120,58 @@ public final class NativeImageSizePolicyTest {
         assertEquals(NativeImageSizePolicy.Reason.UNQUALIFIED_LAYOUT, evaluate(Arrays.asList(root(1),
                 new NativeImageSizeSnapshot.Node(0, 0, 0, "android.widget.TextView", true, true, bounds, bounds, bounds)), flat()).reason);
     }
+
+    @Test public void imageBackgroundInsideOrdinaryTextBoundsRetainsAnalysis() {
+        int[] pixels = whitePixels();
+        for (int y = 90; y < 150; y++) for (int x = 10; x < 70; x++) {
+            pixels[y * 160 + x] = 0xff000000 | ((x * 19 & 255) << 16) | ((y * 23 & 255) << 8) | (x * y & 255);
+        }
+        assertEquals(NativeImageSizePolicy.Reason.UNEXPLAINED_RASTER,
+                evaluate(image("android.widget.TextView", 120, 120), raster(pixels)).reason);
+        for (int y = 90; y < 150; y++) for (int x = 10; x < 70; x++) pixels[y * 160 + x] = 0xff808080;
+        assertTrue("A fill inside the text box cannot replace its surrounding reference",
+                evaluate(image("android.widget.TextView", 120, 120), raster(pixels)).requiresImageAnalysis());
+    }
+
+    @Test public void minorityLowPaletteCompoundImageInsideWideTextBoundsRetainsAnalysis() {
+        int[] pixels = whitePixels();
+        // A 60x60 source image occupies only one tenth of the 300x120 text view.
+        for (int y = 105; y < 135; y++) for (int x = 85; x < 115; x++) {
+            pixels[y * 160 + x] = ((x / 2 + y / 2) & 1) == 0 ? 0xff000000 : 0xffffffff;
+        }
+        assertEquals(NativeImageSizePolicy.Reason.UNEXPLAINED_RASTER,
+                evaluate(image("android.widget.TextView", 300, 120), raster(pixels)).reason);
+    }
+
+    @Test public void ordinaryAntialiasedSinglePaintGlyphsRemainEligible() {
+        for (int color : new int[]{0xff000000, 0xff2050a0}) {
+            int[] pixels = whitePixels();
+            for (int left = 18; left < 100; left += 8) for (int y = 95; y < 104; y++) {
+                for (int x = left; x < left + 3; x++) pixels[y * 160 + x] = color;
+                pixels[y * 160 + left + 3] = 0xff000000 | (((((color >> 16) & 255) + 255) / 2) << 16)
+                        | (((((color >> 8) & 255) + 255) / 2) << 8) | (((color & 255) + 255) / 2);
+            }
+            assertFalse(evaluate(image("android.widget.TextView", 220, 60), raster(pixels)).requiresImageAnalysis());
+        }
+    }
+
+    @Test public void wholeSmallTextRegionUsesTheSameMinimumAsSmallImageViews() {
+        int[] pixels = whitePixels();
+        for (int y = 90; y < 110; y++) for (int x = 10; x < 30; x++) pixels[y * 160 + x] = 0xff000000 | (x * y * 7919 & 0xffffff);
+        assertFalse(evaluate(image("android.widget.TextView", 40, 40), raster(pixels)).requiresImageAnalysis());
+    }
+
+    @Test public void overlappingLargeTextBoundsCannotSplitOmissionAuthority() {
+        List<NativeImageSizeSnapshot.Node> nodes = Arrays.asList(root(2),
+                node(0, 0, 0, "android.widget.TextView", box(20, 180, 120, 100)),
+                node(0, 1, 0, "android.widget.TextView", box(80, 180, 120, 100)));
+        assertEquals(NativeImageSizePolicy.Reason.UNEXPLAINED_RASTER, evaluate(nodes, flat()).reason);
+    }
+
+    private int[] whitePixels() {
+        int[] pixels = new int[160 * 320]; Arrays.fill(pixels, 0xffffffff); return pixels;
+    }
+    private NativeImageRasterWitness.Raster raster(int[] pixels) {
+        return new NativeImageRasterWitness.Raster(pixels, 160, 320, 320, 640);
+    }
 }

@@ -1144,6 +1144,7 @@ JAVAC_SOURCES = {
     b"app/src/test/java/com/subhub/app/service/AccessibilityCaptureSchedulerTest.java": "unit_accessibility_capture_scheduler",
     b"app/src/test/java/com/subhub/app/service/AccessibilitySurfaceIdentityResolverTest.java": "unit_accessibility_surface_identity_resolver",
     b"app/src/test/java/com/subhub/app/service/AsyncViewportAnchorSamplerTest.java": "unit_async_viewport_anchor_sampler",
+    b"app/src/test/java/com/subhub/app/service/BelowMinimumTextTrackingTest.java": "unit_below_minimum_text_tracking",
     b"app/src/test/java/com/subhub/app/service/CaptureEpochTest.java": "unit_capture_epoch",
     b"app/src/test/java/com/subhub/app/service/CaptureGapProbeTest.java": "unit_capture_gap_probe",
     b"app/src/test/java/com/subhub/app/runtime/InternalSessionClockTest.java": "unit_internal_session_clock",

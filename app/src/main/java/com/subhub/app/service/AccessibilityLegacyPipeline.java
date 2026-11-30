@@ -226,13 +226,13 @@ final class AccessibilityLegacyPipeline {
     }
 
     /** Retire visual authority explicitly; a size decision is never a detector-negative observation. */
-    private boolean retireBelowMinimumVisuals(NativeImageSizeSnapshot.Source source, int windowId) {
+    private long retireBelowMinimumVisuals(NativeImageSizeSnapshot.Source source, int windowId) {
         final long document, sequence;
         final int retired;
         final List<TrackedObject> kept;
         synchronized (sceneLifecycleLock) {
-            if (!nativeImageSourceCurrent(source, windowId)) return false;
-            if (nativeImageTextOnly) return true;
+            if (!nativeImageSourceCurrent(source, windowId)) return -1L;
+            if (nativeImageTextOnly) return visualDocumentEpoch.get();
             nativeImageTextOnly = true;
             nativeImageOcrReadiness.clear();
             document = advanceVisualDocument();
@@ -259,17 +259,50 @@ final class AccessibilityLegacyPipeline {
         CensorLabLog.i(TAG, "NATIVE_IMAGE_TRANSITION schema=1 epoch=" + source.captureEpoch
                 + " document=" + document + " sequence=" + sequence + " retiredVisual=" + retired
                 + " keptText=" + kept.size());
+        return document;
+    }
+
+    /** Text observations keep their normal tracker/ledger lifecycle while visual models are omitted. */
+    private boolean updateBelowMinimumTextTracks(NativeImageSizeSnapshot.Source source, int windowId,
+            long document, int sourceWidth, int sourceHeight, long sourceScrollX, long sourceScrollY,
+            boolean labOwnedSource) {
+        int width, height;
+        List<TrackedObject> tracks;
+        synchronized (sceneLifecycleLock) {
+            if (tracker == null || !belowMinimumTextCurrent(source, windowId, document)) return false;
+            int resolution = fastInferenceFrameResolution(detectorConfig, fastDetector != null, overlayNeedsSourceFrame);
+            int[] size = InferenceBitmapPreparer.targetDimensions(sourceWidth, sourceHeight, resolution);
+            width = size[0]; height = size[1];
+            ScrollAlignment alignment = consumeTrackerMotion(width, height, null,
+                    sourceScrollX, sourceScrollY, Collections.emptyList(), false);
+            if (!belowMinimumTextCurrent(source, windowId, document)) return false;
+            TextSmutConfig text = textSmutConfig;
+            List<Detection> detections = text != null && text.isEnabled()
+                    ? cachedTextForFrame(width, height, alignment.scrollX, alignment.scrollY)
+                    : Collections.emptyList();
+            tracks = tracker.update(detections);
+        }
+        recordSupplementedTrackState(tracks, width, height, labOwnedSource);
         return true;
     }
 
+    private boolean belowMinimumTextCurrent(NativeImageSizeSnapshot.Source source, int windowId, long document) {
+        return isCurrentCapture(source.captureEpoch) && nativeImageTextOnly
+                && source.identity == this && source.configuration == detectorConfig
+                && visualDocumentEpoch.get() == document
+                && nativeImageContentGeneration.get() == source.contentGeneration
+                && motionGeneration.get() == source.motionGeneration
+                && activeApplicationWindowId.get() == windowId;
+    }
+
     /** Effects still receive current captured pixels even when both visual models are omitted. */
-    private void publishBelowMinimumFrame(NativeImageSizeSnapshot.Source source, int windowId,
+    private void publishBelowMinimumFrame(NativeImageSizeSnapshot.Source source, int windowId, long document,
             Bitmap pixels, int width, int height, long sourceScrollX, long sourceScrollY,
             long capturedAt, boolean phaseCertain, boolean labOwned) {
         Runnable recycle = () -> { if (pixels != null && !pixels.isRecycled()) pixels.recycle(); };
         boolean handoffAttempted = false;
         try {
-            final long document = visualDocumentEpoch.get(), sequence = fastSubmissionSequence.get();
+            final long sequence = fastSubmissionSequence.get();
             WorldTrackFrame current = captureWorldTrackFrame();
             Rect viewport = screenBounds();
             RenderSourceReference reference = resolveRenderReference(source.captureEpoch, document, windowId,
@@ -1581,11 +1614,15 @@ final class AccessibilityLegacyPipeline {
                                 fastInferenceFrameResolution(currentConfig, fastDetector != null, true), true);
                         if (textPrepared != null) textOnlyFrame = textPrepared.bitmap;
                     }
-                    if ((!overlayNeedsSourceFrame || textOnlyFrame != null)
-                            && retireBelowMinimumVisuals(imageSource, requestedWindowId)) {
+                    long textDocument = !overlayNeedsSourceFrame || textOnlyFrame != null
+                            ? retireBelowMinimumVisuals(imageSource, requestedWindowId) : -1L;
+                    if (textDocument >= 0L) {
+                        if (!updateBelowMinimumTextTracks(imageSource, requestedWindowId, textDocument,
+                                wrapped.getWidth(), wrapped.getHeight(), sourceScrollX, sourceScrollY,
+                                requestedLabCensor)) return;
                         Bitmap textPixels = textOnlyFrame;
                         textOnlyFrame = null; // Publisher owns pixels before attempting a queued handoff.
-                        publishBelowMinimumFrame(imageSource, requestedWindowId, textPixels,
+                        publishBelowMinimumFrame(imageSource, requestedWindowId, textDocument, textPixels,
                                 wrapped.getWidth(), wrapped.getHeight(), sourceScrollX, sourceScrollY,
                                 capturePhase.screenshotUptimeMillis, !capturePhase.phaseUncertain, requestedLabCensor);
                         maybeRequestOcr(wrapped, requestedEpoch, sourceScrollX, sourceScrollY,
@@ -3604,18 +3641,7 @@ final class AccessibilityLegacyPipeline {
         for (TrackedObject track : tracks) {
             if (track != null && track.isQualityOnly()) qualityOnlyTrackCount++;
         }
-        DetectorConfig currentConfig = detectorConfig;
-        boolean recordNormalEffects = CensorLabCensorSession.allowsNormalCensorEffects(candidate.labCensorFrame);
-        int recordedBlocks = recordNormalEffects ? stats.recordTracks(tracks, currentConfig == null
-                ? null : currentConfig.getEnabledCategories()) : 0;
-        long now = System.currentTimeMillis();
-        if (recordedBlocks > 0) {
-            int charged = penance.recordInfraction(
-                    PenanceInfraction.NEW_DETECTION, recordedBlocks, now);
-            PenanceChargeNotifier.show(host, penance,
-                    PenanceInfraction.NEW_DETECTION, charged, now);
-            new AchievementManager(host).checkAchievements(stats.load());
-        }
+        recordSupplementedTrackState(tracks, width, height, candidate.labCensorFrame);
         long inferenceMs = engine.getLastInferenceMs();
         long preprocessMs = engine.getLastPreprocessMs();
         long runtimeMs = engine.getLastRuntimeMs();
@@ -3627,17 +3653,6 @@ final class AccessibilityLegacyPipeline {
         }
         Bitmap overlayFrame = finalPass && candidate.retainedSourceFrame
                 ? candidate.detachFrame() : null;
-        int dwellInfractions = recordNormalEffects ? dwellTracker.update(
-                tracks, now, penance.getDwellSeconds() * 1_000L, false) : 0;
-        if (dwellInfractions > 0) {
-            int charged = penance.recordInfraction(
-                    PenanceInfraction.CENSORED_DWELL, dwellInfractions, now);
-            PenanceChargeNotifier.show(host, penance,
-                    PenanceInfraction.CENSORED_DWELL, charged, now);
-        }
-        if (recordNormalEffects) {
-            popupManager().updateTrackedObjects(tracks, width, height);
-        }
         DiagnosticsRepository.Snapshot diagnostics = DiagnosticsRepository.recordFrame(
                 DIAGNOSTICS_MODE, inferenceMs, preprocessMs, runtimeMs, postprocessMs,
                 SystemClock.uptimeMillis() - candidate.capturedAtUptimeMillis,
@@ -3976,7 +3991,7 @@ final class AccessibilityLegacyPipeline {
                 candidate.requestedGeneration).withUnresolvedMotion(hasPendingScrollLookup());
     }
 
-    /** Mirrors fast-publish bookkeeping for confirmed tracks first exposed by quality inference. */
+    /** Shared confirmed-track bookkeeping for fast, supplemented quality and text-only captures. */
     private void recordSupplementedTrackState(
             List<TrackedObject> tracks,
             int width,

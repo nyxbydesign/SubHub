@@ -72,7 +72,9 @@ public final class NativeImageSizeAndroidTest {
     private ComponentName component;
     private String servicesBefore, enabledBefore;
     private int componentBefore;
-    private boolean settingsOwned, passed, liveCohort;
+    private boolean automationOwned, componentOwned, passed, liveCohort;
+    private boolean liveActivationOwned, coldScopeOwned;
+    private java.util.Set<String> coldScopeBefore;
     private JSONObject lastLiveDiagnostics;
     private CountDownLatch qualityHeld, qualityRelease, qualityReturned;
     private final AtomicReference<java.util.Map<String, Object>> heldQuality = new AtomicReference<>();
@@ -116,18 +118,39 @@ public final class NativeImageSizeAndroidTest {
         componentBefore = context.getPackageManager().getComponentEnabledSetting(component);
         if (testName.getMethodName().startsWith("liveLegacy")) {
             liveCohort = true;
+            assertTrue("Live fixture requires a separately owned disabled Accessibility baseline", servicesBefore == null || servicesBefore.isEmpty());
+            assertTrue("Live fixture cannot replace enabled capture intent", enabledBefore == null || "0".equals(enabledBefore));
+            automationOwned = true;
             ui = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
-            await("Existing root-configured product service", ScreenshotAccessibilityService::isRunning);
-            assertTrue("Live cohort preserves root-owned configuration", servicesBefore != null
-                    && servicesBefore.contains("ScreenshotAccessibilityService"));
+            if ("liveLegacyColdTextOnlyOcrStartsWithoutVisualWarmup".equals(testName.getMethodName())) {
+                com.subhub.app.appmode.AppModeManager mode = new com.subhub.app.appmode.AppModeManager(context);
+                assertTrue(mode.isArmed()); assertFalse(mode.isAllApps());
+                coldScopeBefore = new java.util.LinkedHashSet<>(mode.getIncludedPackages());
+                assertEquals(Collections.singleton(targetPackage), coldScopeBefore);
+                coldScopeOwned = true;
+                instrumentation.runOnMainSync(() -> mode.save(true, Collections.emptySet()));
+                assertTrue(mode.getIncludedPackages().isEmpty()); assertFalse(mode.shouldRecognize(targetPackage));
+            }
+            String product = new ComponentName(context, ScreenshotAccessibilityService.class).flattenToString();
+            liveActivationOwned = true;
+            secure(product, "1");
+            await("Actual product service connects inside this instrumentation process", ScreenshotAccessibilityService::isRunning);
+            assertNotNull(livePipeline());
+            save("live-activation.json", new JSONObject().put("schemaVersion", 1).put("runnerPid", android.os.Process.myPid())
+                    .put("normalSecureActivation", true).put("productComponent", product).put("coldScopeExcludedBeforeActivation", coldScopeOwned)
+                    .put("servicesBefore", servicesBefore == null ? JSONObject.NULL : servicesBefore)
+                    .put("enabledBefore", enabledBefore == null ? JSONObject.NULL : enabledBefore)
+                    .put("servicesAfter", Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES))
+                    .put("enabledAfter", Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED)).toString(2));
             return;
         }
         assertFalse("Reader cohort must not overlap live product recognition", servicesBefore != null && servicesBefore.contains("ScreenshotAccessibilityService"));
         assertNull("Do not replace an incumbent fixture lease", BoundCensorFixtureService.CONNECTIONS.currentLease());
         long generation = BoundCensorFixtureService.CONNECTIONS.lastGeneration();
         // Establish Accessibility before creating any native target Views.
+        automationOwned = true;
         ui = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
-        settingsOwned = true;
+        componentOwned = true;
         context.getPackageManager().setComponentEnabledSetting(component, PackageManager.COMPONENT_ENABLED_STATE_ENABLED, PackageManager.DONT_KILL_APP);
         android.view.accessibility.AccessibilityManager manager = context.getSystemService(android.view.accessibility.AccessibilityManager.class);
         await("Fixture discovered by actual manager", () -> manager.getInstalledAccessibilityServiceList().stream().anyMatch(info ->
@@ -171,20 +194,55 @@ public final class NativeImageSizeAndroidTest {
             }
         } catch (Exception | Error failure) { if (cleanup == null) cleanup = failure; else cleanup.addSuppressed(failure); }
         finally {
-            if (settingsOwned) {
+            boolean disconnectReturned = false;
+            if (automationOwned) {
                 try {
                     ui = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_USE_ACCESSIBILITY);
+                    disconnectReturned = true;
                     secure(servicesBefore, enabledBefore);
+                    if (liveActivationOwned) await("Owned product service retires after exact disabled baseline restore", () -> !ScreenshotAccessibilityService.isRunning());
                 } catch (Exception | Error failure) { if (cleanup == null) cleanup = failure; else cleanup.addSuppressed(failure); }
-                finally {
-                    try { context.getPackageManager().setComponentEnabledSetting(component, componentBefore, PackageManager.DONT_KILL_APP); }
-                    catch (Exception | Error failure) { if (cleanup == null) cleanup = failure; else cleanup.addSuppressed(failure); }
-                }
             }
-            boolean restored = component == null || (java.util.Objects.equals(servicesBefore,
-                    Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES))
-                    && java.util.Objects.equals(enabledBefore, Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED))
-                    && componentBefore == context.getPackageManager().getComponentEnabledSetting(component));
+            if (componentOwned) {
+                try { context.getPackageManager().setComponentEnabledSetting(component, componentBefore, PackageManager.DONT_KILL_APP); }
+                catch (Exception | Error failure) { if (cleanup == null) cleanup = failure; else cleanup.addSuppressed(failure); }
+            }
+            boolean coldScopeRestored = !coldScopeOwned;
+            JSONArray coldScopeAfter = null;
+            if (coldScopeOwned) {
+                try {
+                    com.subhub.app.appmode.AppModeManager mode = new com.subhub.app.appmode.AppModeManager(context);
+                    instrumentation.runOnMainSync(() -> mode.save(true, coldScopeBefore));
+                    coldScopeAfter = new JSONArray(mode.getIncludedPackages());
+                    coldScopeRestored = mode.isArmed() && !mode.isAllApps() && coldScopeBefore.equals(mode.getIncludedPackages());
+                    assertTrue("Exact owned cold scope restored after service shutdown", coldScopeRestored);
+                } catch (Exception | Error failure) { if (cleanup == null) cleanup = failure; else cleanup.addSuppressed(failure); }
+            }
+            String servicesAfter = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+            String enabledAfter = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED);
+            int componentAfter = component == null ? PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                    : context.getPackageManager().getComponentEnabledSetting(component);
+            boolean restored = (!automationOwned || disconnectReturned) && coldScopeRestored
+                    && (component == null || (java.util.Objects.equals(servicesBefore, servicesAfter)
+                    && java.util.Objects.equals(enabledBefore, enabledAfter) && componentBefore == componentAfter));
+            if (evidence != null) {
+                try {
+                    save("accessibility-restoration.json", new JSONObject().put("schemaVersion", 1)
+                            .put("automationOwned", automationOwned).put("componentOwned", componentOwned)
+                            .put("disconnectRequestedFlags", automationOwned ? UiAutomation.FLAG_DONT_USE_ACCESSIBILITY : JSONObject.NULL)
+                            .put("disconnectReturned", disconnectReturned)
+                            .put("liveActivationOwned", liveActivationOwned).put("liveServiceRunningAfterRestore", ScreenshotAccessibilityService.isRunning())
+                            .put("coldScopeOwned", coldScopeOwned).put("coldScopeRestored", coldScopeRestored)
+                            .put("coldScopeBefore", coldScopeBefore == null ? JSONObject.NULL : new JSONArray(coldScopeBefore))
+                            .put("coldScopeAfter", coldScopeAfter == null ? JSONObject.NULL : coldScopeAfter)
+                            .put("servicesBefore", servicesBefore == null ? JSONObject.NULL : servicesBefore)
+                            .put("servicesAfter", servicesAfter == null ? JSONObject.NULL : servicesAfter)
+                            .put("enabledBefore", enabledBefore == null ? JSONObject.NULL : enabledBefore)
+                            .put("enabledAfter", enabledAfter == null ? JSONObject.NULL : enabledAfter)
+                            .put("componentBefore", componentBefore).put("componentAfter", componentAfter)
+                            .put("restored", restored).put("cleanupFailure", cleanup == null ? JSONObject.NULL : cleanup.getClass().getName()).toString(2));
+                } catch (Exception | Error failure) { if (cleanup == null) cleanup = failure; else cleanup.addSuppressed(failure); }
+            }
             if (grantedUri != null) context.revokeUriPermission(grantedUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
             boolean copiedPhotoRetired = grantedFile == null;
             if (grantedFile != null && cleanup == null) {
@@ -531,8 +589,24 @@ public final class NativeImageSizeAndroidTest {
     }
 
     @Test public void genericOpaqueTextAndCustomSubtreesRetainAnalysis() throws Exception {
-        for (String mode : new String[]{"large-unknown-subtree", "opaque-text"}) {
+        for (String mode : new String[]{"large-unknown-subtree", "opaque-text", "textured-text-background", "compound-image-text"}) {
             try (Observation unsupported = observe(mode, null)) {
+                if (mode.equals("textured-text-background") || mode.equals("compound-image-text")) {
+                    int[] view = unsupported.frame.getIntArray("textDecorationViewScreen"), decoration = unsupported.frame.getIntArray("textDecorationLocal");
+                    assertNotNull(view); assertNotNull(decoration);
+                    JSONObject witness = new JSONObject().put("schemaVersion", 1).put("mode", mode)
+                            .put("viewClass", unsupported.frame.getString("textDecorationViewClass"))
+                            .put("viewScreen", new JSONArray(view)).put("decorationLocal", new JSONArray(decoration))
+                            .put("minimumSourceSide", unsupported.result.minimumSourceSide).put("sourceRgbSha256", rgbHash(unsupported.bitmap))
+                            .put("decision", unsupported.result.decision.name()).put("reason", unsupported.result.reason.name())
+                            .put("modelPositiveAsserted", false);
+                    save("text-decoration-command-" + command + ".json", witness.toString(2));
+                    assertEquals("Actual standard TextView hides the artwork", "android.widget.TextView", unsupported.frame.getString("textDecorationViewClass"));
+                    assertTrue("Whole concealed native decoration is above the image cutoff", decoration[2] - decoration[0] >= unsupported.result.minimumSourceSide
+                            && decoration[3] - decoration[1] >= unsupported.result.minimumSourceSide);
+                    assertTrue("Native text bounds fully contain the actual decoration", view[2] - view[0] >= decoration[2] - decoration[0]
+                            && view[3] - view[1] >= decoration[3] - decoration[1]);
+                }
                 requireStableMetadata(unsupported);
                 assertEquals(NativeImageSizePolicy.Decision.UNKNOWN_ANALYZE, unsupported.result.decision);
             }
@@ -639,7 +713,7 @@ public final class NativeImageSizeAndroidTest {
         com.subhub.app.appmode.AppModeManager mode = new com.subhub.app.appmode.AppModeManager(context);
         java.util.Set<String> prior = new java.util.LinkedHashSet<>(mode.getIncludedPackages());
         assertTrue("Owned setup is already armed", mode.isArmed()); assertFalse(mode.isAllApps());
-        assertEquals(Collections.singleton(targetPackage), prior);
+        assertEquals(coldScopeOwned ? Collections.emptySet() : Collections.singleton(targetPackage), prior);
         android.util.Log.i("NativeImageSizeFixture", "NATIVE_IMAGE_COLD_OCR schema=1 phase=BEGIN");
         try {
             instrumentation.runOnMainSync(() -> mode.save(true, Collections.emptySet()));
@@ -1059,6 +1133,7 @@ public final class NativeImageSizeAndroidTest {
                 .put("image", image).put("ocr", ocr).put("rawVisualNativeRecords", nativeRows);
         return state;
     }
+
 
     private void assertColdExcluded(JSONObject state) throws Exception {
         JSONObject image = state.getJSONObject("image"), ocr = state.getJSONObject("ocr");
