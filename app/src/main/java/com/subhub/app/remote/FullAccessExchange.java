@@ -93,7 +93,8 @@ final class FullAccessExchange {
                             FullAccessChannel.text(request, "cursor"), pages);
                     if ("device_status".equals(scope) && "ok".equals(page.optString("status"))) {
                         respond(connection, page, () -> current.getAsBoolean()
-                                && FullAccessDataSources.isScopeEnabled(context, scope));
+                                && FullAccessDataSources.isScopeEnabled(context, scope)
+                                && (!page.has("foregroundApp") || FullAccessDataSources.hasUsageAccess(context)));
                     } else {
                         respond(connection, page, current);
                     }

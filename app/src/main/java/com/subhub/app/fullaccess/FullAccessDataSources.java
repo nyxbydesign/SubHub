@@ -70,7 +70,8 @@ public final class FullAccessDataSources {
 
     /** Called only after the Sub takes the explicit setup action for the selected scope. */
     public static boolean enableScope(Context context, String scope, boolean notificationsDisclosed) {
-        if (!recognized(scope) || !"ok".equals(permissionState(context, scope))) return false;
+        if (!recognized(scope) || "device_status".equals(scope)
+                || !"ok".equals(permissionState(context, scope))) return false;
         long observedChange = scopeChange();
         long epoch = currentEpoch(context);
         if (epoch < 0) return false;
@@ -96,7 +97,7 @@ public final class FullAccessDataSources {
     }
 
     public static void disableScope(Context context, String scope) {
-        if (!recognized(scope)) return;
+        if (!recognized(scope) || "device_status".equals(scope)) return;
         synchronized (LOCAL_HISTORY_LOCK) {
             scopeChange++;
             SharedPreferences.Editor choice = settings(context).edit().remove(scope + "_epoch").remove(scope + "_since");
@@ -373,6 +374,7 @@ public final class FullAccessDataSources {
     }
 
     private static long chosenAt(Context context, String scope, long epoch) {
+        if ("device_status".equals(scope)) return FullAccessGrant.deviceStatusSince(context, epoch);
         SharedPreferences chosen = settings(context);
         return epoch == chosen.getLong(scope + "_epoch", -1) ? chosen.getLong(scope + "_since", 0) : 0;
     }
