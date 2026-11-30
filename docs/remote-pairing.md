@@ -57,6 +57,8 @@ The Dom opens Device Access from the Sub’s profile after the phones sync the a
 
 Files opens the read-only browser. Grant Android’s All files access to start at the roots of available shared storage volumes. Older Android versions use their supported storage permission or previously shared folders. The Dom can browse the files Android exposes, preview supported media, and download files or folders. Share screen starts the request on the Sub’s phone. Screen sharing uses SubHub notifications for requests and the local Stop sharing action. Android asks before each new screen-sharing session. The live view has no audio or saved recording and stops when the Dom closes the view, leaves the page, or the Sub stops sharing.
 
+In the Sub’s Device Access settings, **Share device status** authorizes the existing paired Dom to view battery and charging state, screen state, and an available foreground app label. Open or refresh Device Access to request a snapshot. No history is sent by this setting. The label is omitted when the device is locked or Android cannot confirm a foreground app. The snapshot expires on the viewer, and the Sub can stop sharing status separately without disabling other sections.
+
 The Sub can turn off Device Access locally even during Hardcore Mode. Turning off Hardcore Mode or ending the pairing also ends the grant. Already completed downloads remain with the recipient.
 
 To view this phone’s data in Demo Sub, turn on Device Access in the Demo Sub profile editor. Demo Sub uses the same Device Access page for local data, including installed apps and Android foreground usage when available. Demo’s settings, activity totals, limits and ledger still belong to its own sessions. The Demo view stays on this phone.
