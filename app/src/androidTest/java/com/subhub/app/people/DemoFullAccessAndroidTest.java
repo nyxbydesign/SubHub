@@ -393,31 +393,30 @@ public final class DemoFullAccessAndroidTest {
 
     private void assertLanding(Activity activity) {
         await(() -> onMain(() -> {
-            View first = visible(activity, "blackmail_entry:contacts");
+            View first = visible(activity, "blackmail_entry:sms");
             return first != null && first.getWidth() > 0;
         }));
         instrumentation.runOnMainSync(() -> {
             assertEquals(0, activity.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE);
-            List<String> scopes = List.of("contacts", "sms", "notifications", "apps", "files", "screen");
-            int previousTop = -1;
-            for (int index = 0; index < scopes.size(); index += 2) {
-                String first = scopes.get(index), second = scopes.get(index + 1);
-                View left = visible(activity, "blackmail_entry:" + first);
-                View right = visible(activity, "blackmail_entry:" + second);
-                assertNotNull(first, left);
-                assertNotNull(second, right);
-                assertSame(left.getParent(), right.getParent());
-                assertTrue(Math.abs(left.getWidth() - right.getWidth()) <= 1);
-                assertEquals(left.getHeight(), right.getHeight());
-                assertNotEquals(left.getLeft(), right.getLeft());
-                assertCenteredIcon(left);
-                assertCenteredIcon(right);
-                View row = (View) left.getParent();
-                assertTrue(row.getTop() > previousTop);
-                previousTop = row.getTop();
-                assertNull(first, visible(activity, "blackmail_page:" + first));
-                assertNull(second, visible(activity, "blackmail_page:" + second));
+            View overview = visible(activity, "device_access_overview");
+            View status = visible(activity, "device_access_status");
+            assertNotNull(overview);
+            assertNotNull(status);
+            assertTrue(contains(status, context.getString(R.string.device_access_on_this_phone)));
+            int previousBottom = status.getBottom();
+            for (String scope : List.of("sms", "notifications", "contacts", "apps", "files", "screen")) {
+                View card = visible(activity, "blackmail_entry:" + scope);
+                assertNotNull(scope, card);
+                assertSame(overview, card.getParent());
+                assertEquals(status.getWidth(), card.getWidth());
+                assertTrue(card.getTop() >= previousBottom);
+                assertCenteredIcon(card);
+                previousBottom = card.getBottom();
+                assertNull(scope, visible(activity, "blackmail_page:" + scope));
             }
+            View screen = visible(activity, "blackmail_entry:screen");
+            assertFalse(screen.isClickable());
+            assertTrue(contains(screen, context.getString(R.string.device_access_request_preview)));
             assertNull(MediaProjectionLeaseRegistry.owner());
         });
     }
@@ -431,7 +430,8 @@ public final class DemoFullAccessAndroidTest {
     }
 
     private static void tapEntry(String scope) {
-        onView(withTagValue(is("blackmail_entry:" + scope))).perform(scrollTo(), click());
+        if ("screen".equals(scope)) onView(withText(R.string.device_access_request_preview)).perform(scrollTo(), click());
+        else onView(withTagValue(is("blackmail_entry:" + scope))).perform(scrollTo(), click());
     }
 
     private void renderSyntheticLanding(Activity activity) {

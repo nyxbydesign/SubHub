@@ -24,6 +24,7 @@ import android.widget.TextView;
 import androidx.activity.OnBackPressedCallback;
 import androidx.appcompat.app.AppCompatActivity;
 import com.subhub.app.R;
+import com.subhub.app.people.People;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonUi;
 import com.subhub.app.remote.FullAccessChannel;
@@ -31,6 +32,7 @@ import com.subhub.app.remote.RemoteFeature;
 import com.subhub.app.remote.RemotePersonRepository;
 import com.subhub.app.remote.RemoteProtocol;
 import com.subhub.app.remote.RemoteStore;
+import com.subhub.app.remote.RemoteUi;
 import com.subhub.app.util.AsyncUiScope;
 import com.subhub.app.util.PageScrollView;
 import java.io.ByteArrayOutputStream;
@@ -54,7 +56,8 @@ import org.json.JSONObject;
 
 /** A read-only overview and conversation view bound to the current viewer's authority. */
 final class FullAccessViewer implements AutoCloseable {
-    private static final List<String> SECTIONS = List.of("contacts", "sms", "notifications", "apps", "files", "screen");
+    private static final List<String> SECTIONS = List.of("sms", "notifications", "contacts", "apps", "files", "screen");
+    private static final String STATUS_READ = "full-access-view:dashboard:presence";
     private static final int MAX_IMAGE_BYTES = 1024 * 1024;
     private static final long REFRESH_MILLIS = 10_000;
     private static final long FRAME_MILLIS = 500;
@@ -72,6 +75,7 @@ final class FullAccessViewer implements AutoCloseable {
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AsyncUiScope worker;
     private final LinearLayout overview;
+    private final DeviceAccessDashboard dashboard;
     private final LinearLayout conversationPanel;
     private final TextView pageTitle;
     private final View pageBack;
@@ -87,6 +91,7 @@ final class FullAccessViewer implements AutoCloseable {
     private boolean detailScrollPending;
     private boolean pageInFlight;
     private boolean resumed;
+    private AutoCloseable dashboardPresence;
     private final Runnable guard = new Runnable() {
         @Override public void run() {
             if (!resumed) return;
@@ -123,6 +128,7 @@ final class FullAccessViewer implements AutoCloseable {
 
         overview = PersonUi.column(activity);
         parent.addView(overview, new LinearLayout.LayoutParams(-1, -2));
+        dashboard = new DeviceAccessDashboard(overview, demo != null);
         conversationPanel = PersonUi.column(activity);
         conversationPanel.setTag("blackmail_thread");
         conversationPanel.setVisibility(View.GONE);
@@ -139,16 +145,13 @@ final class FullAccessViewer implements AutoCloseable {
         activity.getOnBackPressedDispatcher().addCallback(activity, pageBackCallback);
         if (pageBack != null) pageBack.setOnClickListener(view -> activity.getOnBackPressedDispatcher().onBackPressed());
 
-        for (int start = 0; start < SECTIONS.size(); start += 2) {
-            LinearLayout row = BlackmailViews.entryRow(overview);
-            for (String scope : SECTIONS.subList(start, Math.min(start + 2, SECTIONS.size()))) {
-                int label = "screen".equals(scope) ? R.string.blackmail_screen_tile : displayLabel(scope);
-                BlackmailViews.entry(row, label, icon(scope), scope, () -> selectScope(scope, true));
-                LinearLayout panel = PersonUi.card(parent);
-                panel.setTag("blackmail_page:" + scope);
-                panel.setVisibility(View.GONE);
-                sections.put(scope, new Section(scope, panel));
-            }
+        for (String scope : SECTIONS) {
+            int label = "screen".equals(scope) ? R.string.blackmail_screen_tile : displayLabel(scope);
+            dashboard.addSection(scope, label, icon(scope), () -> selectScope(scope, true));
+            LinearLayout panel = PersonUi.card(parent);
+            panel.setTag("blackmail_page:" + scope);
+            panel.setVisibility(View.GONE);
+            sections.put(scope, new Section(scope, panel));
         }
     }
 
@@ -224,6 +227,7 @@ final class FullAccessViewer implements AutoCloseable {
 
     private void retireSections() {
         main.removeCallbacksAndMessages(null);
+        stopDashboardStatus();
         for (Map.Entry<String, Section> entry : sections.entrySet()) {
             Section section = entry.getValue();
             section.retire();
@@ -266,7 +270,14 @@ final class FullAccessViewer implements AutoCloseable {
     }
 
     private void loadSelected(boolean entered) {
-        if (selectedScope == null || !allowed.getAsBoolean()) return;
+        if (!allowed.getAsBoolean()) return;
+        if (selectedScope == null) {
+            if (target != null) {
+                if (dashboardPresence == null) dashboardPresence = RemoteUi.observePresence(this::readDashboardStatus);
+                readDashboardStatus();
+            }
+            return;
+        }
         Section section = sections.get(selectedScope);
         detailScrollPending = detailScroll > 0 && !"screen".equals(selectedScope);
         if ("screen".equals(selectedScope) && !entered) screenRequestEnded();
@@ -275,6 +286,33 @@ final class FullAccessViewer implements AutoCloseable {
             showStatus(section, R.string.full_access_waiting, false);
             loadPage(section, "");
         }
+    }
+
+    private void readDashboardStatus() {
+        long generation = routeGeneration;
+        if (!dashboardCurrent(generation)) return;
+        Context context = app;
+        PersonId requested = target;
+        // This is an existing local presence projection. Landing never opens a Device Access channel.
+        worker.load(STATUS_READ, () -> People.repository(context).loadSummary(requested), person -> {
+            if (dashboardCurrent(generation)) dashboard.showDevice(person != null && requested.equals(person.id)
+                    ? person : null);
+        }, failure -> {
+            if (dashboardCurrent(generation)) dashboard.showDevice(null);
+        });
+    }
+
+    private boolean dashboardCurrent(long generation) {
+        return resumed && selectedScope == null && routeGeneration == generation && allowed.getAsBoolean();
+    }
+
+    private void stopDashboardStatus() {
+        if (target == null) return;
+        AutoCloseable observer = dashboardPresence;
+        dashboardPresence = null;
+        if (observer != null) try { observer.close(); }
+        catch (Exception ignored) { /* Route and generation checks still fence old updates. */ }
+        dashboard.showDevice(null);
     }
 
     @Override public void close() {
