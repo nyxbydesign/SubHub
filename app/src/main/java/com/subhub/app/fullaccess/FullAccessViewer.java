@@ -223,6 +223,7 @@ final class FullAccessViewer implements AutoCloseable {
     void resume() {
         if (resumed) return;
         resumed = true;
+        dashboard.resumeLocalStatus();
         showRoute();
         loadSelected(false);
         main.postDelayed(guard, SESSION_CHECK_MILLIS);
@@ -231,6 +232,7 @@ final class FullAccessViewer implements AutoCloseable {
     void pause() {
         rememberScroll();
         resumed = false;
+        dashboard.pauseLocalStatus();
         closeConversation(false);
         retireSections();
         showRoute();

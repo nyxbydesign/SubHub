@@ -1,17 +1,25 @@
 package com.subhub.app.fullaccess;
 
+import android.app.KeyguardManager;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.os.BatteryManager;
+import android.os.PowerManager;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewTreeObserver;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import androidx.core.content.ContextCompat;
 import androidx.core.view.ViewCompat;
 import com.subhub.app.R;
 import com.subhub.app.people.PersonSnapshot;
@@ -27,6 +35,17 @@ final class DeviceAccessDashboard {
     private final TextView deviceName;
     private final TextView deviceStatus;
     private final View presenceDot;
+    private final TextView localStatus;
+    private Intent batteryState;
+    private ViewTreeObserver focusObserver;
+    private final ViewTreeObserver.OnWindowFocusChangeListener focusChanged = focused -> updateLocalStatus();
+    private final BroadcastReceiver localChanges = new BroadcastReceiver() {
+        @Override public void onReceive(Context source, Intent change) {
+            if (Intent.ACTION_BATTERY_CHANGED.equals(change.getAction())) batteryState = change;
+            updateLocalStatus();
+        }
+    };
+    private boolean observingLocal;
     private final Map<String, LinearLayout> previews = new LinkedHashMap<>();
 
     DeviceAccessDashboard(LinearLayout overview, boolean demo, Runnable refresh) {
@@ -72,8 +91,78 @@ final class DeviceAccessDashboard {
                 R.color.text_secondary, false);
         statusRow.addView(deviceStatus, new LinearLayout.LayoutParams(0, -2, 1));
         copy.addView(statusRow, new LinearLayout.LayoutParams(-1, -2));
-        if (demo) statusRow.setVisibility(View.GONE);
-        else showDevice(null);
+        if (demo) {
+            statusRow.setVisibility(View.GONE);
+            localStatus = text(R.string.device_access_local_status_unavailable, R.dimen.ui_text_label,
+                    R.color.text_secondary, false);
+            localStatus.setTag("device_access_local_status");
+            LinearLayout.LayoutParams localSize = new LinearLayout.LayoutParams(-1, -2);
+            localSize.topMargin = dp(2);
+            copy.addView(localStatus, localSize);
+        } else {
+            localStatus = null;
+            showDevice(null);
+        }
+    }
+
+    void resumeLocalStatus() {
+        if (localStatus == null || observingLocal) return;
+        IntentFilter filter = new IntentFilter(Intent.ACTION_BATTERY_CHANGED);
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_SCREEN_OFF);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
+        observingLocal = true;
+        batteryState = ContextCompat.registerReceiver(context, localChanges, filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED);
+        focusObserver = overview.getViewTreeObserver();
+        focusObserver.addOnWindowFocusChangeListener(focusChanged);
+        updateLocalStatus();
+    }
+
+    void pauseLocalStatus() {
+        if (!observingLocal) return;
+        observingLocal = false;
+        context.unregisterReceiver(localChanges);
+        if (focusObserver != null && focusObserver.isAlive())
+            focusObserver.removeOnWindowFocusChangeListener(focusChanged);
+        focusObserver = null;
+        batteryState = null;
+    }
+
+    private void updateLocalStatus() {
+        if (!observingLocal) return;
+        String battery = context.getString(R.string.device_access_battery_unavailable);
+        if (batteryState != null && batteryState.getBooleanExtra(BatteryManager.EXTRA_PRESENT, true)) {
+            int level = batteryState.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+            int scale = batteryState.getIntExtra(BatteryManager.EXTRA_SCALE, 0);
+            int status = batteryState.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN);
+            int plugged = batteryState.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1);
+            if (level >= 0 && scale > 0 && level <= scale) {
+                int chargingLabel = switch (status) {
+                    case BatteryManager.BATTERY_STATUS_CHARGING -> R.string.device_access_battery_charging;
+                    case BatteryManager.BATTERY_STATUS_FULL -> R.string.device_access_battery_full;
+                    case BatteryManager.BATTERY_STATUS_DISCHARGING, BatteryManager.BATTERY_STATUS_NOT_CHARGING ->
+                            plugged > 0 ? R.string.device_access_battery_plugged : R.string.device_access_battery_not_charging;
+                    default -> R.string.device_access_battery_percent;
+                };
+                battery = context.getString(chargingLabel, Math.round(100f * level / scale));
+            }
+        }
+        PowerManager power = context.getSystemService(PowerManager.class);
+        KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
+        String screen;
+        if (power == null) {
+            screen = context.getString(R.string.device_access_screen_state_unavailable);
+        } else if (!power.isInteractive()) {
+            screen = context.getString(R.string.device_access_screen_off);
+        } else if (keyguard != null && keyguard.isKeyguardLocked()) {
+            screen = context.getString(R.string.device_access_screen_locked);
+        } else if (overview.hasWindowFocus()) {
+            screen = context.getString(R.string.device_access_screen_foreground, context.getText(R.string.app_name));
+        } else {
+            screen = context.getString(R.string.device_access_screen_on);
+        }
+        localStatus.setText(context.getString(R.string.device_access_local_status, battery, screen));
     }
 
     void showDevice(PersonSnapshot person) {
