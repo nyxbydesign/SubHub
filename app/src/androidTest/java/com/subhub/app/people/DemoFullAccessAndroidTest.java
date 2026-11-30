@@ -405,6 +405,10 @@ public final class DemoFullAccessAndroidTest {
             assertNotNull(overview);
             assertNotNull(status);
             assertTrue(contains(status, context.getString(R.string.device_access_on_this_phone)));
+            TextView localStatus = status.findViewWithTag("device_access_local_status");
+            assertNotNull(localStatus);
+            assertTrue(localStatus.isShown());
+            assertTrue(localStatus.getText().toString().contains(" • "));
             int previousBottom = status.getBottom();
             for (String scope : List.of("sms", "notifications", "contacts", "apps", "files", "screen")) {
                 View card = visible(activity, "blackmail_entry:" + scope);
