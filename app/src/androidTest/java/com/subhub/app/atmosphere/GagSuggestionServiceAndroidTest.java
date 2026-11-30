@@ -7,6 +7,7 @@ import static org.junit.Assert.assertTrue;
 import android.app.UiAutomation;
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
@@ -529,7 +530,15 @@ public final class GagSuggestionServiceAndroidTest {
         if (!new Rect(0, 0, screenshot.getWidth(), screenshot.getHeight()).contains(bounds)) return false;
         for (int y = bounds.top; y < bounds.bottom; y++) {
             for (int x = bounds.left; x < bounds.right; x++) {
-                if (screenshot.getPixel(x, y) != color) return false;
+                int pixel = screenshot.getPixel(x, y);
+                if (pixel == color) continue;
+                boolean edge = x == bounds.left || x == bounds.right - 1
+                        || y == bounds.top || y == bounds.bottom - 1;
+                // The compositor can round the outermost pixels by one color level.
+                if (!edge || Color.alpha(pixel) != Color.alpha(color)
+                        || Math.abs(Color.red(pixel) - Color.red(color)) > 1
+                        || Math.abs(Color.green(pixel) - Color.green(color)) > 1
+                        || Math.abs(Color.blue(pixel) - Color.blue(color)) > 1) return false;
             }
         }
         return true;
