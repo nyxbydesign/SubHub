@@ -6,13 +6,15 @@ import static org.junit.Assert.assertTrue;
 
 import android.app.UiAutomation;
 import android.content.Context;
+import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Rect;
-import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.BitmapDrawable;
 import android.os.Build;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
+import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
@@ -43,12 +45,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 public final class GagSuggestionServiceAndroidTest {
-    private static final AtomicInteger artworkCaptureSequence = new AtomicInteger();
+    private static final AtomicInteger artworkCaptureSequence =
+            new AtomicInteger(ThreadLocalRandom.current().nextInt());
     private static final String FIXTURE =
             "com.subhub.app.test/com.subhub.app.atmosphere.GagEditorFixtureActivity";
     private static final String IME = "com.subhub.app/.atmosphere.GagKeyboardService";
@@ -442,9 +446,12 @@ public final class GagSuggestionServiceAndroidTest {
             throws IOException, InterruptedException {
         var instrumentation = InstrumentationRegistry.getInstrumentation();
         UiAutomation automation = instrumentation.getUiAutomation();
-        int color = 0xff080000 | ((0xe5cb + artworkCaptureSequence.getAndIncrement()) & 0xffff);
-        ColorDrawable marker = new ColorDrawable(color);
-        Rect markerBounds = new Rect(bounds.left + 4, bounds.bottom - 12, bounds.left + 12, bounds.bottom - 4);
+        KeyboardArtworkMarker pattern = new KeyboardArtworkMarker(artworkCaptureSequence.getAndIncrement());
+        BitmapDrawable marker = pattern.drawable(instrumentation.getTargetContext().getResources());
+        int markerLeft = bounds.left + 4;
+        int markerBottom = bounds.bottom - 4;
+        Rect markerBounds = new Rect(markerLeft, markerBottom - KeyboardArtworkMarker.SIZE,
+                markerLeft + KeyboardArtworkMarker.SIZE, markerBottom);
         CountDownLatch frame = new CountDownLatch(1);
         Runnable committed = frame::countDown;
         AtomicReference<View> markedRoot = new AtomicReference<>();
@@ -470,7 +477,7 @@ public final class GagSuggestionServiceAndroidTest {
             });
             boolean fresh = markedRoot.get() != null && frame.await(3, TimeUnit.SECONDS);
             assertComposedKeyboardArtworkPixels(automation, bounds, letterBounds, failedCapture,
-                    markerBounds, color, fresh);
+                    markerBounds, pattern, fresh);
         } finally {
             instrumentation.runOnMainSync(() -> {
                 View root = markedRoot.get();
@@ -484,7 +491,7 @@ public final class GagSuggestionServiceAndroidTest {
     }
 
     private static void assertComposedKeyboardArtworkPixels(UiAutomation automation, Rect bounds, Rect[] letterBounds,
-            Path failedCapture, Rect markerBounds, int color, boolean fresh) throws IOException {
+            Path failedCapture, Rect markerBounds, KeyboardArtworkMarker pattern, boolean fresh) throws IOException {
         long deadline = SystemClock.uptimeMillis() + 2_000;
         int radius = Math.min(bounds.width(), bounds.height()) / 4;
         while (true) {
@@ -492,7 +499,7 @@ public final class GagSuggestionServiceAndroidTest {
             assertNotNull(screen);
             try {
                 // An opening IME surface can still be displaced or translucent after a frame is submitted.
-                boolean composed = fresh && includesKeyboardMarker(screen, markerBounds, color);
+                boolean composed = fresh && pattern.matches(screen, markerBounds);
                 int lightPixels = 0;
                 int artworkRange = 0;
                 if (composed) {
@@ -516,6 +523,7 @@ public final class GagSuggestionServiceAndroidTest {
                     }
                     throw new AssertionError("Typing keyboard should show the emoji hint and wallpaper through keys"
                             + " (committed=" + fresh + ", composed=" + composed + ", marker=" + markerBounds
+                            + ", token=" + Integer.toHexString(pattern.token)
                             + ", hint pixels=" + lightPixels + ", face range=" + artworkRange + "). Evidence: "
                             + failedCapture);
                 }
@@ -526,22 +534,50 @@ public final class GagSuggestionServiceAndroidTest {
         }
     }
 
-    private static boolean includesKeyboardMarker(Bitmap screenshot, Rect bounds, int color) {
-        if (!new Rect(0, 0, screenshot.getWidth(), screenshot.getHeight()).contains(bounds)) return false;
-        for (int y = bounds.top; y < bounds.bottom; y++) {
-            for (int x = bounds.left; x < bounds.right; x++) {
-                int pixel = screenshot.getPixel(x, y);
-                if (pixel == color) continue;
-                boolean edge = x == bounds.left || x == bounds.right - 1
-                        || y == bounds.top || y == bounds.bottom - 1;
-                // The compositor can round the outermost pixels by one color level.
-                if (!edge || Color.alpha(pixel) != Color.alpha(color)
-                        || Math.abs(Color.red(pixel) - Color.red(color)) > 1
-                        || Math.abs(Color.green(pixel) - Color.green(color)) > 1
-                        || Math.abs(Color.blue(pixel) - Color.blue(color)) > 1) return false;
-            }
+    private static final class KeyboardArtworkMarker {
+        static final int SIZE = 8;
+        final int token;
+        private final int cornerColor;
+        private final int fieldColor;
+
+        KeyboardArtworkMarker(int token) {
+            this.token = token;
+            cornerColor = 0xffe00000 | (token & 0xffff);
+            fieldColor = 0xff200000 | (token >>> 16);
         }
-        return true;
+
+        BitmapDrawable drawable(Resources resources) {
+            int[] pixels = new int[SIZE * SIZE];
+            for (int y = 0; y < SIZE; y++) {
+                for (int x = 0; x < SIZE; x++) {
+                    pixels[y * SIZE + x] = cornerAt(x, y) ? cornerColor : fieldColor;
+                }
+            }
+            Bitmap bitmap = Bitmap.createBitmap(pixels, SIZE, SIZE, Bitmap.Config.ARGB_8888);
+            BitmapDrawable drawable = new BitmapDrawable(resources, bitmap);
+            drawable.setGravity(Gravity.FILL);
+            drawable.setFilterBitmap(false);
+            return drawable;
+        }
+
+        boolean matches(Bitmap screenshot, Rect bounds) {
+            if (!new Rect(0, 0, screenshot.getWidth(), screenshot.getHeight()).contains(bounds)) return false;
+            // Verify both exact token colors well inside their regions, away from all seams.
+            if (screenshot.getPixel(bounds.left + 2, bounds.top + 2) != cornerColor
+                    || screenshot.getPixel(bounds.left + 5, bounds.top + 5) != fieldColor) return false;
+            // The exterior may be anti-aliased. Both internal seams must still line up with screen pixels.
+            for (int y = 1; y < SIZE - 1; y++) {
+                for (int x = 1; x < SIZE - 1; x++) {
+                    int pixel = screenshot.getPixel(bounds.left + x, bounds.top + y);
+                    if (Color.alpha(pixel) != 255 || (Color.red(pixel) >= 128) != cornerAt(x, y)) return false;
+                }
+            }
+            return true;
+        }
+
+        private static boolean cornerAt(int x, int y) {
+            return x < 4 && y < 5;
+        }
     }
 
     private static int keyFaceArtworkRange(Bitmap screen, Rect[] letterBounds) {
