@@ -8,12 +8,18 @@ import android.app.UiAutomation;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
+import android.graphics.drawable.ColorDrawable;
+import android.os.Build;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.view.inspector.WindowInspector;
 
 import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.test.filters.SdkSuppress;
 import androidx.test.uiautomator.By;
 import androidx.test.uiautomator.BySelector;
 import androidx.test.uiautomator.UiDevice;
@@ -21,6 +27,7 @@ import androidx.test.uiautomator.UiObject2;
 import androidx.test.uiautomator.Until;
 
 import com.subhub.app.R;
+import com.subhub.app.TextFrameWitness;
 import com.subhub.app.UiAutomationStateRule;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
 
@@ -34,8 +41,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 public final class GagSuggestionServiceAndroidTest {
+    private static final AtomicInteger artworkCaptureSequence = new AtomicInteger();
     private static final String FIXTURE =
             "com.subhub.app.test/com.subhub.app.atmosphere.GagEditorFixtureActivity";
     private static final String IME = "com.subhub.app/.atmosphere.GagKeyboardService";
@@ -403,9 +415,12 @@ public final class GagSuggestionServiceAndroidTest {
         assertText("keep  tail");
     }
 
-    @Test public void commaHintAndWallpaperAreVisibleOnTheTypingKeyboard() throws Exception {
+    @Test
+    @SdkSuppress(minSdkVersion = 29)
+    public void commaHintAndWallpaperAreVisibleOnTheTypingKeyboard() throws Exception {
         Path failedCapture = GagEditorFixtureActivity.reserveFailureCapture("gag-comma-hint");
-        openEditor(false);
+        openEditor(" --activity-no-animation", "");
+        device().waitForIdle();
         UiObject2 comma = await(By.pkg("com.subhub.app").desc(label(R.string.gag_keyboard_comma_hint)));
         Rect bounds = comma.getVisibleBounds();
         String[] labels = {"q", "t", "p", "s", "g", "k", "v", "n"};
@@ -423,33 +438,84 @@ public final class GagSuggestionServiceAndroidTest {
     }
 
     private static void assertKeyboardArtworkPixels(Rect bounds, Rect[] letterBounds, Path failedCapture)
-            throws IOException {
-        UiAutomation automation = InstrumentationRegistry.getInstrumentation().getUiAutomation();
+            throws IOException, InterruptedException {
+        var instrumentation = InstrumentationRegistry.getInstrumentation();
+        UiAutomation automation = instrumentation.getUiAutomation();
+        int color = 0xff080000 | ((0xe5cb + artworkCaptureSequence.getAndIncrement()) & 0xffff);
+        ColorDrawable marker = new ColorDrawable(color);
+        Rect markerBounds = new Rect(bounds.left + 4, bounds.bottom - 12, bounds.left + 12, bounds.bottom - 4);
+        CountDownLatch frame = new CountDownLatch(1);
+        Runnable committed = frame::countDown;
+        AtomicReference<View> markedRoot = new AtomicReference<>();
+        try {
+            instrumentation.runOnMainSync(() -> {
+                if (Build.VERSION.SDK_INT < 29) return;
+                for (View root : WindowInspector.getGlobalWindowViews()) {
+                    if (!(root.getLayoutParams() instanceof WindowManager.LayoutParams params)
+                            || params.type != WindowManager.LayoutParams.TYPE_INPUT_METHOD
+                            || !root.isShown() || !root.isHardwareAccelerated() || !root.isLaidOut()
+                            || !TextFrameWitness.screenClip(root).contains(bounds)) continue;
+                    int[] origin = new int[2];
+                    root.getLocationOnScreen(origin);
+                    Rect local = new Rect(markerBounds);
+                    local.offset(-origin[0], -origin[1]);
+                    marker.setBounds(local);
+                    markedRoot.set(root);
+                    root.getViewTreeObserver().registerFrameCommitCallback(committed);
+                    root.getOverlay().add(marker);
+                    root.invalidate();
+                    break;
+                }
+            });
+            boolean fresh = markedRoot.get() != null && frame.await(3, TimeUnit.SECONDS);
+            assertComposedKeyboardArtworkPixels(automation, bounds, letterBounds, failedCapture,
+                    markerBounds, color, fresh);
+        } finally {
+            instrumentation.runOnMainSync(() -> {
+                View root = markedRoot.get();
+                if (root == null) return;
+                if (Build.VERSION.SDK_INT >= 29 && root.getViewTreeObserver().isAlive()) {
+                    root.getViewTreeObserver().unregisterFrameCommitCallback(committed);
+                }
+                root.getOverlay().remove(marker);
+            });
+        }
+    }
+
+    private static void assertComposedKeyboardArtworkPixels(UiAutomation automation, Rect bounds, Rect[] letterBounds,
+            Path failedCapture, Rect markerBounds, int color, boolean fresh) throws IOException {
         long deadline = SystemClock.uptimeMillis() + 2_000;
         int radius = Math.min(bounds.width(), bounds.height()) / 4;
         while (true) {
             Bitmap screen = automation.takeScreenshot();
             assertNotNull(screen);
             try {
-                // The stroke is above the comma; the dim wallpaper and key face stay below this range.
+                // An opening IME surface can still be displaced or translucent after a frame is submitted.
+                boolean composed = fresh && includesKeyboardMarker(screen, markerBounds, color);
                 int lightPixels = 0;
-                for (int y = bounds.top + bounds.height() / 16; y < bounds.top + bounds.height() * 7 / 16; y++) {
-                    for (int x = bounds.centerX() - radius; x < bounds.centerX() + radius; x++) {
-                        int pixel = screen.getPixel(x, y);
-                        if (android.graphics.Color.red(pixel) >= 175
-                                && android.graphics.Color.green(pixel) >= 175
-                                && android.graphics.Color.blue(pixel) >= 175) lightPixels++;
+                int artworkRange = 0;
+                if (composed) {
+                    // The marker sits below the hint sample and outside the letter key samples.
+                    for (int y = bounds.top + bounds.height() / 16;
+                            y < bounds.top + bounds.height() * 7 / 16; y++) {
+                        for (int x = bounds.centerX() - radius; x < bounds.centerX() + radius; x++) {
+                            int pixel = screen.getPixel(x, y);
+                            if (android.graphics.Color.red(pixel) >= 175
+                                    && android.graphics.Color.green(pixel) >= 175
+                                    && android.graphics.Color.blue(pixel) >= 175) lightPixels++;
+                        }
                     }
+                    artworkRange = keyFaceArtworkRange(screen, letterBounds);
+                    if (lightPixels >= 5 && artworkRange >= 11) return;
                 }
-                int artworkRange = keyFaceArtworkRange(screen, letterBounds);
-                if (lightPixels >= 5 && artworkRange >= 11) return;
-                if (SystemClock.uptimeMillis() >= deadline) {
+                if (composed || !fresh || SystemClock.uptimeMillis() >= deadline) {
                     try (var output = Files.newOutputStream(failedCapture, StandardOpenOption.CREATE_NEW,
                             StandardOpenOption.WRITE)) {
                         assertTrue(screen.compress(Bitmap.CompressFormat.PNG, 100, output));
                     }
                     throw new AssertionError("Typing keyboard should show the emoji hint and wallpaper through keys"
-                            + " (hint pixels=" + lightPixels + ", face range=" + artworkRange + "). Evidence: "
+                            + " (committed=" + fresh + ", composed=" + composed + ", marker=" + markerBounds
+                            + ", hint pixels=" + lightPixels + ", face range=" + artworkRange + "). Evidence: "
                             + failedCapture);
                 }
             } finally {
@@ -457,6 +523,16 @@ public final class GagSuggestionServiceAndroidTest {
             }
             SystemClock.sleep(50);
         }
+    }
+
+    private static boolean includesKeyboardMarker(Bitmap screenshot, Rect bounds, int color) {
+        if (!new Rect(0, 0, screenshot.getWidth(), screenshot.getHeight()).contains(bounds)) return false;
+        for (int y = bounds.top; y < bounds.bottom; y++) {
+            for (int x = bounds.left; x < bounds.right; x++) {
+                if (screenshot.getPixel(x, y) != color) return false;
+            }
+        }
+        return true;
     }
 
     private static int keyFaceArtworkRange(Bitmap screen, Rect[] letterBounds) {
