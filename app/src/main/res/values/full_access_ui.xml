@@ -2,7 +2,7 @@
 
 <resources>
 
-    <string name="full_access_title">Blackmail</string>
+    <string name="full_access_title">Device Access</string>
 
     <string name="full_access_contacts">Contacts</string>
 
@@ -17,9 +17,9 @@
     <string name="full_access_screen">Screen</string>
 
 
-    <string name="full_access_pair_needed">Pair with your Dom to enable Blackmail.</string>
+    <string name="full_access_pair_needed">Pair with your Dom to enable Device Access.</string>
 
-    <string name="full_access_grant_title">Enable Blackmail for %1$s?</string>
+    <string name="full_access_grant_title">Enable Device Access for %1$s?</string>
 
     <string name="full_access_grant_disclosure">Your paired Dom can view the data you enable below, browse Android-accessible shared folders, and request screen sharing. Notification access includes future titles and messages Android makes available, including text hidden on your lock screen. You can stop sharing here at any time.</string>
 
@@ -50,7 +50,7 @@
 
     <string name="full_access_permission_needed">This view needs permission on the Sub’s phone.</string>
 
-    <string name="full_access_update_required">Update SubHub on both phones to use Blackmail.</string>
+    <string name="full_access_update_required">Update SubHub on both phones to use Device Access.</string>
 
     <string name="full_access_unavailable">This view is unavailable.</string>
 
@@ -93,7 +93,7 @@
     <string name="full_access_first_page">First page</string>
 
 
-    <string name="blackmail_access_review">Review Blackmail access</string>
+    <string name="blackmail_access_review">Review Device Access</string>
     <string name="blackmail_notifications_review">Review notification access</string>
     <string name="blackmail_notifications_review_pair">Share future notification titles and messages with %1$s, including text hidden on your lock screen when Android makes it available.</string>
     <string name="blackmail_notifications_review_demo">Save future notification titles and messages on this phone, including text hidden on your lock screen when Android makes it available.</string>
@@ -104,12 +104,12 @@
 
     <string name="full_access_usage_values">Today %1$s · Last 7 days %2$s</string>
 
-    <string name="full_access_busy">Blackmail is already open.</string>
+    <string name="full_access_busy">Device Access is already open.</string>
 
     <string name="demo_full_access_sms_import">Open an SMS export</string>
     <string name="demo_full_access_enable_title">Use phone data in Demo Sub?</string>
-    <string name="demo_full_access_enable_disclosure">Blackmail can show your phone’s contacts, recent notifications, messages, app usage, and shared files in Demo Sub. Notification access includes future titles and messages Android makes available, including text hidden on your lock screen. This view stays on this phone.</string>
-    <string name="demo_full_access_enable_profile">Turn on Blackmail in the Demo Sub profile to view your phone data.</string>
+    <string name="demo_full_access_enable_disclosure">Device Access can show your phone’s contacts, recent notifications, messages, app usage, and shared files in Demo Sub. Notification access includes future titles and messages Android makes available, including text hidden on your lock screen. This view stays on this phone.</string>
+    <string name="demo_full_access_enable_profile">Turn on Device Access in the Demo Sub profile to view your phone data.</string>
     <string name="demo_full_access_permission_missing">This view needs Android permission. You can enable it in your phone’s settings.</string>
     <string name="demo_full_access_notifications_setup_required">In Edit profile, choose Review notification access to start saving new notifications on this phone.</string>
     <string name="full_access_browse_files">Browse files</string>
