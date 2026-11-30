@@ -143,7 +143,7 @@ public final class GagSuggestionServiceAndroidTest {
             Rect letters = await(By.pkg("com.subhub.app").text("q")).getVisibleBounds();
             int lastCenter = -1;
             for (char digit : "1234567890".toCharArray()) {
-                var selector = By.pkg("com.subhub.app").text(String.valueOf(digit));
+                BySelector selector = digitButton(digit);
                 Rect bounds = await(selector).getVisibleBounds();
                 assertEquals("Single password digit " + digit, 1, device().findObjects(selector).size());
                 assertTrue("Digits span a single leading row",
@@ -151,8 +151,8 @@ public final class GagSuggestionServiceAndroidTest {
                 lastCenter = bounds.centerX();
             }
             for (char letter : "hel".toCharArray()) key(String.valueOf(letter));
-            key("0");
-            key("7");
+            await(digitButton('0')).click();
+            await(digitButton('7')).click();
             await(By.pkg("com.subhub.app.test").desc(GagEditorFixtureActivity.PASSWORD_SAMPLE_MATCHED));
             assertFalse(device().hasObject(By.pkg("com.subhub.app").text("hello")));
             assertFalse(device().hasObject(By.pkg("com.subhub.app").desc(label(R.string.gag_keyboard_clipboard))));
@@ -160,21 +160,27 @@ public final class GagSuggestionServiceAndroidTest {
 
         launchEditor(" --es " + GagEditorFixtureActivity.PASSWORD_LAYOUT + " numeric");
         for (char digit : "1234567890".toCharArray()) {
-            var selector = By.pkg("com.subhub.app").text(String.valueOf(digit));
+            BySelector selector = digitButton(digit);
             await(selector);
             assertEquals("Numeric password keeps its keypad without duplication", 1, device().findObjects(selector).size());
         }
         assertFalse(device().hasObject(By.pkg("com.subhub.app").text("q")));
-        key("0");
-        key("7");
+        await(digitButton('0')).click();
+        await(digitButton('7')).click();
         await(By.pkg("com.subhub.app.test").desc(GagEditorFixtureActivity.PASSWORD_SAMPLE_MATCHED));
         assertFalse(device().hasObject(By.pkg("com.subhub.app").desc(label(R.string.gag_keyboard_clipboard))));
 
         openEditor(false);
-        assertFalse(device().hasObject(By.pkg("com.subhub.app").text("0")));
+        assertFalse(device().hasObject(digitButton('0')));
         await(By.pkg("com.subhub.app").desc(label(R.string.gag_keyboard_clipboard)));
         correctHello("");
         assertText("hello");
+    }
+
+    private static BySelector digitButton(char digit) {
+        // Letter keys expose the same digits as small, non-actionable alternate hints.
+        return By.pkg("com.subhub.app").clazz("android.widget.Button").clickable(true)
+                .text(String.valueOf(digit));
     }
 
     @Test public void explicitSuggestionsPreserveExistingSpaceAndDeferNewSeparators() throws Exception {
