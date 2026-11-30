@@ -108,6 +108,23 @@ def cycle_sequence(current: dict, stable_run: dict, published_at: str, runs) -> 
     return sequence
 
 
+def skip_legacy_tags(sequence: int, source_name: str, published_at: str, releases) -> int:
+    """Map the cycle rank to a suffix, reserving immutable tags from before the anchor."""
+    anchor = timestamp(published_at)
+    tag_pattern = re.compile(rf"v{re.escape(source_name)}-dev\.([1-9]\d*)")
+    reserved = set()
+    for release in releases:
+        tag = tag_pattern.fullmatch(release.get("tag_name", ""))
+        if (tag and release.get("draft") is False and release.get("prerelease") is True
+                and release.get("immutable") is True and timestamp(release["published_at"]) < anchor):
+            reserved.add(int(tag[1]))
+    for suffix in sorted(reserved):
+        if suffix > sequence:
+            break
+        sequence += 1
+    return sequence
+
+
 def stable_manifest(prefix: str, stable: dict, commit: str) -> dict:
     tag = stable["tag_name"]
     name = f"SubHub-{tag[1:]}-update.json"
@@ -154,7 +171,8 @@ def resolve(repository: str, run_id: int, run_number: int) -> int:
             or current.get("head_sha") != git("rev-parse", "HEAD")):
         raise ValueError("Run does not identify the checked-out dev push")
 
-    stable = stable_at(pages(prefix + "/releases"), current["created_at"])
+    releases = list(pages(prefix + "/releases"))
+    stable = stable_at(releases, current["created_at"])
     tag = stable["tag_name"]
     stable_commit = git("rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}")
     if not SHA.fullmatch(stable_commit):
@@ -167,7 +185,8 @@ def resolve(repository: str, run_id: int, run_number: int) -> int:
     bucket, stable_sequence = divmod(manifest["versionCode"], CI_CODE_STRIDE)
     if bucket != stable_code or not 0 < stable_sequence < run_number:
         raise ValueError("Stable release is outside the shared Android version sequence")
-    verify_install_order(read_version(), run_number, manifest["versionCode"])
+    source = read_version()
+    verify_install_order(source, run_number, manifest["versionCode"])
 
     endpoint = prefix + "/actions/workflows/release.yml/runs"
     stable_runs = [
@@ -185,7 +204,8 @@ def resolve(repository: str, run_id: int, run_number: int) -> int:
     runs = (run for run in pages(endpoint, key="workflow_runs",
                                 created=f"{stable_run['created_at']}..{current['created_at']}")
             if trusted_run(run, workflow_id, repository_id))
-    return cycle_sequence(current, stable_run, stable["published_at"], runs)
+    sequence = cycle_sequence(current, stable_run, stable["published_at"], runs)
+    return skip_legacy_tags(sequence, source[1], stable["published_at"], releases)
 
 
 def main() -> None:
