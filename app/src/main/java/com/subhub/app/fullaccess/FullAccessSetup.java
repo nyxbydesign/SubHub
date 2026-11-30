@@ -136,10 +136,10 @@ public final class FullAccessSetup {
         }
         work.load("profile-full-access-state", () -> {
             if (demo != null) return new State(demo.current(), demo.available(), "", "", 0,
-                    FullAccessFiles.setupState(app, true, 0), DemoFullAccess.notificationChoice(app), false);
+                    FullAccessFiles.setupState(app, true, 0), DemoFullAccess.notificationChoice(app));
             long epoch = FullAccessGrant.epoch(app);
             return new State(epoch >= 0, FullAccessGrant.eligible(app), FullAccessGrant.pairedDom(app),
-                    FullAccessGrant.pairedDomKey(app), epoch, FullAccessFiles.setupState(app, false, epoch), FullAccessDataSources.notificationChoice(app), FullAccessDataSources.isScopeEnabled(app, "device_status"));
+                    FullAccessGrant.pairedDomKey(app), epoch, FullAccessFiles.setupState(app, false, epoch), FullAccessDataSources.notificationChoice(app));
         }, state -> {
             if (!resumed || !allowed.getAsBoolean()) return;
             if (showable()) render(state);
@@ -190,11 +190,6 @@ public final class FullAccessSetup {
         if (!state.enabled && !state.eligible && demo == null)
             PersonUi.text(panel, host.getString(R.string.full_access_pair_needed), false);
         if (state.enabled && pending == null && remaining.isEmpty()) {
-            if (demo == null) {
-                int action = state.deviceStatus ? R.string.device_access_stop_status_sharing
-                        : R.string.device_access_share_status;
-                PersonUi.action(panel, action, () -> changeDeviceStatusSharing(state), false);
-            }
             boolean reviewNotifications = FullAccessDataSources.hasNotificationAccess(app)
                     && (state.notifications == null ? demo != null : state.notifications.textSince() == 0);
             boolean reviewFiles = state.files == FullAccessFiles.Setup.PAIRED_REVIEW;
@@ -230,36 +225,6 @@ public final class FullAccessSetup {
                         }
                     }, false);
         }
-    }
-
-    private void changeDeviceStatusSharing(State state) {
-        if (!resumed || !showable() || !allowed.getAsBoolean() || confirmation != null
-                || work.isPending("profile-full-access-write")) return;
-        if (state.deviceStatus) {
-            saveDeviceStatusSharing(state, false);
-            return;
-        }
-        confirmation = ThemedDialogs.builder(host)
-                .setTitle(R.string.device_access_share_status)
-                .setMessage(host.getString(R.string.device_access_share_status_disclosure, state.paired))
-                .setNegativeButton(android.R.string.cancel, null)
-                .setPositiveButton(R.string.full_access_share, (dialog, which) -> saveDeviceStatusSharing(state, true))
-                .create();
-        confirmation.setOnDismissListener(dialog -> confirmation = null);
-        confirmation.show();
-    }
-
-    private void saveDeviceStatusSharing(State state, boolean enable) {
-        if (!resumed || !showable() || !allowed.getAsBoolean()) return;
-        work.loadSerial("profile-full-access-write", () -> {
-            if (!current(state.epoch)) return false;
-            if (enable) return FullAccessDataSources.enableScope(app, "device_status", false);
-            FullAccessDataSources.disableScope(app, "device_status");
-            return !FullAccessDataSources.isScopeEnabled(app, "device_status");
-        }, saved -> {
-            if (!saved && resumed) notice(R.string.full_access_unavailable);
-            refresh();
-        }, failure -> { if (resumed) notice(R.string.full_access_unavailable); });
     }
 
     private void reviewAccess(State state, int title, boolean notifications, boolean files) {
@@ -475,6 +440,5 @@ public final class FullAccessSetup {
     }
 
     private record State(boolean enabled, boolean eligible, String paired, String pairKey,
-            long epoch, FullAccessFiles.Setup files, FullAccessNotificationListener.Choice notifications,
-            boolean deviceStatus) { }
+            long epoch, FullAccessFiles.Setup files, FullAccessNotificationListener.Choice notifications) { }
 }
