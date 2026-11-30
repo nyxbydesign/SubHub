@@ -70,10 +70,11 @@ public final class FullAccessDataSources {
 
     /** Record setup for a scope already authorized on the sharing phone. */
     public static boolean enableScope(Context context, String scope, boolean notificationsDisclosed) {
-        return enableScope(context, scope, notificationsDisclosed, currentEpoch(context));
+        return enableScope(context, scope, notificationsDisclosed, currentEpoch(context), false);
     }
 
-    private static boolean enableScope(Context context, String scope, boolean notificationsDisclosed, long expectedEpoch) {
+    private static boolean enableScope(Context context, String scope, boolean notificationsDisclosed,
+            long expectedEpoch, boolean onlyIfMissing) {
         if (!recognized(scope) || "device_status".equals(scope)
                 || !"ok".equals(permissionState(context, scope))) return false;
         long observedChange = scopeChange();
@@ -81,6 +82,7 @@ public final class FullAccessDataSources {
         if (epoch < 0 || epoch != expectedEpoch) return false;
         synchronized (LOCAL_HISTORY_LOCK) {
             if (scopeChange != observedChange) return false;
+            if (onlyIfMissing && chosenAt(context, scope, epoch) > 0) return true;
             if ("sms".equals(scope)) {
                 if (!hasSmsAccess(context)) return false;
                 if (chosenAt(context, scope, epoch) > 0 && DIRECT_SMS.equals(smsSource(context))) return true;
@@ -107,7 +109,7 @@ public final class FullAccessDataSources {
         for (String scope : new String[]{"apps", "contacts", "notifications", "sms"}) {
             if (chosenAt(context, scope, epoch) > 0) continue;
             if ("sms".equals(scope) && !hasSmsAccess(context)) continue;
-            enableScope(context, scope, true, epoch);
+            enableScope(context, scope, true, epoch, true);
         }
     }
 
