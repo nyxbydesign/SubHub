@@ -13,6 +13,7 @@ import java.security.SecureRandom;
 /** Receiver-owned consent. A pairing generation, rather than a profile name, identifies its recipient. */
 public final class FullAccessGrant {
     private static final String SETTINGS = "subhub_full_access_grant";
+    private static final String DEVICE_STATUS_SINCE = "device_status_since";
     private static final Object LOCK = new Object();
     private static final SecureRandom RANDOM = new SecureRandom();
     private static boolean clearing;
@@ -34,6 +35,7 @@ public final class FullAccessGrant {
         return dom == null ? "" : key(dom);
     }
 
+    /** Called after the local Device Access confirmation, which now discloses snapshots. */
     public static boolean enable(Context context, String expectedDomKey) {
         if (!localChoiceAllowed(context) || expectedDomKey == null || expectedDomKey.isEmpty()) return false;
         RemoteStore.Peer dom = selectedDom(context);
@@ -47,7 +49,7 @@ public final class FullAccessGrant {
             long epoch;
             do { epoch = RANDOM.nextLong() & Long.MAX_VALUE; } while (epoch == 0);
             saved = preferences.edit().putString("recipient", expectedDomKey)
-                    .putLong("epoch", epoch).commit();
+                    .putLong("epoch", epoch).putLong(DEVICE_STATUS_SINCE, System.currentTimeMillis()).commit();
             revokedInProcess = !saved;
         }
         if (saved) refreshPeerRuntime(context);
@@ -70,6 +72,16 @@ public final class FullAccessGrant {
             SharedPreferences state = preferences(context);
             return (identity + ":" + generation).equals(state.getString("recipient", ""))
                     ? state.getLong("epoch", -1) : -1;
+        }
+    }
+
+    /** Legacy grants have no status receipt. Never backfill it or transfer it to a new relationship. */
+    public static long deviceStatusSince(Context context, long expectedEpoch) {
+        if (expectedEpoch <= 0 || epoch(context) != expectedEpoch) return 0;
+        synchronized (LOCK) {
+            SharedPreferences state = preferences(context);
+            return !clearing && !revokedInProcess && state.getLong("epoch", -1) == expectedEpoch
+                    ? state.getLong(DEVICE_STATUS_SINCE, 0) : 0;
         }
     }
 

@@ -140,6 +140,12 @@ public final class FullAccessContactsAndroidTest {
                 addSyntheticContact(device, setup);
             }
 
+            try (FullAccessChannel status = pair.open("device_status")) {
+                JSONObject snapshot = status.query(page());
+                assertEquals("ok", snapshot.getString("status"));
+                assertTrue(snapshot.has("screen"));
+                assertFalse(snapshot.has("foregroundApp")); // The fixture declines Usage Access.
+            }
             verifySmsExportWithoutAndroidSmsPermission(pair);
             verifyFilesBrowseAndTransfer(pair);
             try (FullAccessChannel apps = pair.open("apps")) {
@@ -167,6 +173,9 @@ public final class FullAccessContactsAndroidTest {
                 assertTrue(FullAccessGrant.disable(context));
                 assertFalse(FullAccessGrant.isLocallyEnabled(context));
                 assertThrows(IOException.class, () -> live.query(page()));
+            }
+            try (FullAccessChannel status = pair.open("device_status")) {
+                assertEquals("disabled", status.query(page()).getString("status"));
             }
             try (FullAccessChannel after = pair.open("contacts")) {
                 assertEquals("disabled", after.query(page()).getString("status"));
