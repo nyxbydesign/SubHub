@@ -39,7 +39,7 @@ class ReleaseNotesTest(unittest.TestCase):
 
     def test_read_commits_preserves_an_empty_final_body(self):
         original = MODULE.run_git
-        MODULE.run_git = lambda arguments: "a" * 40 + "\0[fix] Final fix\0\0\n"
+        MODULE.run_git = lambda arguments: "a" * 40 + "\0[fix] Final fix\0\0\0\n"
         try:
             commits = MODULE.read_commits("v0.1.0")
         finally:
@@ -58,9 +58,9 @@ class ReleaseNotesTest(unittest.TestCase):
             git("init", "--quiet")
             tree = git("mktree", data="").strip()
 
-            def commit(subject, parents=()):
+            def commit(subject, parents=(), commit_tree=tree):
                 # Raw synthetic objects keep this history fixture independent of signing configuration.
-                raw = "tree " + tree + "\n" + "".join("parent " + parent + "\n" for parent in parents)
+                raw = "tree " + commit_tree + "\n" + "".join("parent " + parent + "\n" for parent in parents)
                 raw += "author Fixture <fixture@example.invalid> 1000000000 +0000\n"
                 raw += "committer Fixture <fixture@example.invalid> 1000000000 +0000\n\n"
                 raw += subject + "\n\nA change introduced in this commit.\n"
@@ -71,6 +71,12 @@ class ReleaseNotesTest(unittest.TestCase):
             right = commit("[docs] Describe the interface", (base,))
             merged = commit("[feat] Add paired device screens", (left, right))
             untyped = commit("Merge implementation", (left, right))
+            github_title = "Merge pull request #256 from nyxbydesign/codex/device-access-dashboard"
+            clean_github_merge = commit(github_title, (left, right))
+            fake_github_merge = commit(github_title, (right,))
+            extra_blob = git("hash-object", "-w", "--stdin", data="merge-only edit\n").strip()
+            extra_tree = git("mktree", data=f"100644 blob {extra_blob}\textra.txt\n").strip()
+            changed_github_merge = commit(github_title, (left, right), extra_tree)
             original = MODULE.run_git
             MODULE.run_git = lambda arguments: git(*arguments)
             try:
@@ -80,6 +86,13 @@ class ReleaseNotesTest(unittest.TestCase):
                 self.assertIn("**Add paired device screens**", notes)
                 with self.assertRaisesRegex(ValueError, "supported \\[type\\] prefix"):
                     MODULE.entries(MODULE.read_commits(untyped, base))
+                clean_notes = MODULE.entries(MODULE.read_commits(clean_github_merge, base))
+                self.assertEqual({"Fix a branch detail", "Describe the interface"},
+                                 {entry.title for entry in clean_notes})
+                for invalid in (fake_github_merge, changed_github_merge):
+                    with self.subTest(commit=invalid):
+                        with self.assertRaisesRegex(ValueError, "supported \\[type\\] prefix"):
+                            MODULE.entries(MODULE.read_commits(invalid, base))
             finally:
                 MODULE.run_git = original
 

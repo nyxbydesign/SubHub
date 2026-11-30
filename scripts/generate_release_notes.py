@@ -23,6 +23,7 @@ SUBJECT = re.compile(
     r"^\[(feat|fix|perf|refactor|docs|test|build|ci|chore|revert)\]\s+(.+)$",
     re.IGNORECASE,
 )
+GITHUB_MERGE_SUBJECT = re.compile(r"^Merge pull request #[1-9]\d* from [^\s/]+/[^\s]+$")
 SEMVER_TAG = re.compile(r"^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
 # The imported source history normalized commit identities, but retained this release's
 # exact tree. Bind the equivalent before using it; never move the published tag.
@@ -53,6 +54,7 @@ class Commit:
     hash: str
     subject: str
     body: str
+    parents: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -104,16 +106,31 @@ def equivalent_source_base(tag: str) -> str | None:
 
 def read_commits(tag: str, base_tag: str | None = None) -> list[Commit]:
     revision = f"{base_tag}..{tag}" if base_tag else tag
-    raw = run_git(["log", "--reverse", "--format=%H%x00%s%x00%b%x00", revision])
+    raw = run_git(["log", "--reverse", "--format=%H%x00%s%x00%b%x00%P%x00", revision])
+    if not raw:
+        return []
     raw = raw.rstrip("\r\n")
     if raw.endswith("\0"):
         raw = raw[:-1]
     fields = raw.split("\0")
-    if len(fields) % 3:
+    if len(fields) % 4:
         raise ValueError("Unexpected git log record shape")
     # git log inserts a record newline after the final NUL in each formatted commit.
-    return [Commit(fields[index].lstrip("\r\n"), fields[index + 1], fields[index + 2])
-            for index in range(0, len(fields), 3)]
+    return [Commit(fields[index].lstrip("\r\n"), fields[index + 1], fields[index + 2],
+                   tuple(fields[index + 3].split()))
+            for index in range(0, len(fields), 4)]
+
+
+def is_clean_github_merge(commit: Commit) -> bool:
+    """Ignore GitHub's default title only when the merge adds no independent changes."""
+    if len(commit.parents) != 2 or not GITHUB_MERGE_SUBJECT.fullmatch(commit.subject):
+        return False
+    try:
+        expected_tree = run_git(["merge-tree", "--write-tree", *commit.parents]).strip()
+        actual_tree = run_git(["rev-parse", f"{commit.hash}^{{tree}}"]).strip()
+    except subprocess.CalledProcessError:
+        return False
+    return bool(expected_tree) and expected_tree == actual_tree
 
 
 def development_base(before: str) -> str:
@@ -160,6 +177,8 @@ def entries(commits: Iterable[Commit], strict: bool = True) -> list[Entry]:
     for commit in commits:
         match = SUBJECT.fullmatch(commit.subject.strip())
         if not match:
+            if is_clean_github_merge(commit):
+                continue
             invalid.append(f"{commit.hash[:8]} {commit.subject}")
             if not strict:
                 legacy = re.match(
