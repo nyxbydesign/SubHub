@@ -91,7 +91,7 @@ public final class NativeImageSizeFixtureActivity extends Activity {
         root.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         caption = identified(new TextView(this), "text_body");
         caption.setText(intent.getBooleanExtra("textPositive", false)
-                ? "send nudes\nSynthetic chat  \u263a  \u2605" : "Synthetic chat  \u263a  \u2605\nordinary text and emoji");
+                ? "send nudes\nSynthetic chat  \u25cb  \u2605" : "Synthetic chat  \u25cb  \u2605\nordinary text and glyphs");
         caption.setTextColor(Color.BLACK); caption.setTextSize(16);
         textRow.addView(caption, position(dp(270), dp(60), dp(64), dp(8)));
         image = null;
@@ -105,7 +105,7 @@ public final class NativeImageSizeFixtureActivity extends Activity {
         avatar.setImageBitmap(pixels); avatar.setScaleType(ImageView.ScaleType.CENTER); avatar.setContentDescription("Synthetic avatar");
         textRow.addView(avatar, position(dp(40), dp(40), dp(12), dp(8)));
         TextView emoji = identified(new TextView(this), "emoji");
-        emoji.setText("\u263a"); emoji.setTextSize(36); emoji.setTextColor(Color.BLACK);
+        emoji.setText("\u25cb"); emoji.setTextSize(36); emoji.setTextColor(Color.BLACK);
         textRow.addView(emoji, position(dp(100), dp(100), dp(64), dp(76)));
         TextView reply = identified(new TextView(this), "reply");
         reply.setText("Reply preview: synthetic text"); reply.setTextColor(Color.DKGRAY);

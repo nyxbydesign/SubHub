@@ -523,7 +523,7 @@ public final class NativeImageSizeAndroidTest {
             assertEquals("Small native images and ordinary text remain below the visual-model threshold",
                     NativeImageSizePolicy.Decision.TEXT_ONLY_BELOW_MINIMUM, text.result.decision);
             assertEquals("The real small avatar is counted without semantic client roles", 1, text.result.imageCount);
-            assertTrue("Actual standalone emoji View exceeds the whole-image size cutoff",
+            assertTrue("Actual standalone glyph View exceeds the whole-image size cutoff",
                     text.frame.getInt("emojiWidth") >= text.result.minimumSourceSide
                             && text.frame.getInt("emojiHeight") >= text.result.minimumSourceSide);
         }
@@ -589,7 +589,7 @@ public final class NativeImageSizeAndroidTest {
     }
 
     @Test public void genericOpaqueTextAndCustomSubtreesRetainAnalysis() throws Exception {
-        for (String mode : new String[]{"large-unknown-subtree", "opaque-text", "textured-text-background", "compound-image-text"}) {
+        for (String mode : new String[]{"textured-text-background", "compound-image-text", "large-unknown-subtree", "opaque-text"}) {
             try (Observation unsupported = observe(mode, null)) {
                 if (mode.equals("textured-text-background") || mode.equals("compound-image-text")) {
                     int[] view = unsupported.frame.getIntArray("textDecorationViewScreen"), decoration = unsupported.frame.getIntArray("textDecorationLocal");
