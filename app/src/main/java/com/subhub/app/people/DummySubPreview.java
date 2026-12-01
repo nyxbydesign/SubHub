@@ -66,6 +66,16 @@ public final class DummySubPreview {
         catch (IllegalStateException unavailable) { return false; }
     }
 
+    /** Existing local capture only. This does not open or authorize any Demo Sub route. */
+    public static boolean matchesVisibleGenerationForLocalCapture(Context context, String generation) {
+        if (generation == null || generation.isEmpty() || persistenceFailed
+                || !DeviceRolePreferences.supportsDom(context)) return false;
+        InternalSubData data = InternalSubData.peek(context);
+        if (data == null) return false;
+        var record = data.acknowledged();
+        return record.visible && generation.equals(record.generation) && !persistenceFailed;
+    }
+
     /** Reserved IDs or preview markers never fall through to live routes. */
     public static boolean isRequested(Intent intent) {
         return intent != null && (intent.hasExtra(AUTHORITY) || intent.hasExtra(REVISION) || intent.hasExtra(GENERATION)

@@ -261,7 +261,7 @@ public final class DemoFullAccessAndroidTest {
                 } catch (Exception failure) {
                     throw new AssertionError(failure);
                 }
-            });
+            }, () -> FullAccessDataPresentationAndroidTest.assertLockedDemoCapture(context));
         } finally {
             setNotificationListener(listener, wasAllowed);
             await(() -> manager.isNotificationListenerAccessGranted(listener) == wasAllowed);
@@ -374,6 +374,12 @@ public final class DemoFullAccessAndroidTest {
     }
 
     private void withViewer(Consumer<DemoFullAccessActivity> exercise) throws Exception {
+        withViewer(exercise, () -> {});
+    }
+
+    private interface AfterLock { void check() throws Exception; }
+
+    private void withViewer(Consumer<DemoFullAccessActivity> exercise, AfterLock afterLock) throws Exception {
         instrumentation.getUiAutomation();
         String choices = "demo_full_access_choices";
         String[] stores = {choices, SettingsRepository.PREFERENCES_NAME, "subhub_controller_auth",
@@ -411,6 +417,7 @@ public final class DemoFullAccessAndroidTest {
                     DemoFullAccessActivity current = awaitResumed(DemoFullAccessActivity.class);
                     instrumentation.runOnMainSync(ControllerPinManager::enterSubMode);
                     await(() -> onMain(current::isFinishing));
+                    afterLock.check();
                     instrumentation.runOnMainSync(profile::finish);
                 }
                 integration.drainReaders();

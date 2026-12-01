@@ -4,6 +4,8 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.Uri;
 import com.subhub.app.people.DummySubPreview;
+import com.subhub.app.people.InternalSubData;
+import com.subhub.app.remote.BackgroundSyncPreferences;
 import com.subhub.app.security.ControllerPinManager;
 import java.io.IOException;
 import java.util.function.BooleanSupplier;
@@ -268,12 +270,25 @@ final class DemoFullAccess {
 
     static void recordNotification(Context context, FullAccessNotificationListener.Choice expected,
             String key, String pkg, String category, long timestamp, FullAccessNotificationListener.Preview preview,
-            FullAccessNotificationListener.Preview details, String icon) {
+            FullAccessNotificationListener.Preview details, String icon, boolean backgroundAtCapture) {
+        if (backgroundAtCapture && BackgroundSyncPreferences.enabled(context)
+                && !DummySubPreview.matchesVisibleGenerationForLocalCapture(context, expected.generation())) {
+            // A listener can be the first callback after Android recreates the process. Open only
+            // an already-provisioned Demo, on the history writer, outside the local history lock.
+            try { InternalSubData.get(context); }
+            catch (IllegalStateException unavailable) { return; }
+        }
         synchronized (HISTORY_LOCK) {
             FullAccessNotificationListener.Choice current = notificationChoice(context);
-            if (current == null || !current.sameScope(expected)
-                    || !DummySubPreview.current(context, current.generation(), current.revision())
-                    || !FullAccessDataSources.hasNotificationAccess(context)) return;
+            if (current == null || !FullAccessDataSources.hasNotificationAccess(context)) return;
+            boolean background = backgroundAtCapture && BackgroundSyncPreferences.enabled(context)
+                    && DummySubPreview.matchesVisibleGenerationForLocalCapture(context, current.generation());
+            if (background) {
+                // Relocking closes the viewer, not the explicitly enabled local background history.
+                current = withoutViewerRevision(current);
+                expected = withoutViewerRevision(expected);
+            } else if (!DummySubPreview.current(context, current.generation(), current.revision())) return;
+            if (!current.sameScope(expected)) return;
             long now = System.currentTimeMillis();
             if (timestamp < current.since() || timestamp > now
                     || timestamp < now - FullAccessNotificationHistory.RETENTION_MILLIS) return;
@@ -284,6 +299,12 @@ final class DemoFullAccess {
                 // Optional collection must never log notification content.
             }
         }
+    }
+
+    private static FullAccessNotificationListener.Choice withoutViewerRevision(
+            FullAccessNotificationListener.Choice choice) {
+        return new FullAccessNotificationListener.Choice(choice.epoch(), choice.generation(), 0,
+                choice.since(), choice.textSince());
     }
 
     FullAccessFiles.Session openFiles(BooleanSupplier tab) {

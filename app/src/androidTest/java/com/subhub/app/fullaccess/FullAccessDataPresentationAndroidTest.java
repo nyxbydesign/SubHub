@@ -284,6 +284,48 @@ public final class FullAccessDataPresentationAndroidTest {
         }
     }
 
+    /** Invoked by the owned Demo fixture after the real viewer closes on workspace lock. */
+    public static void assertLockedDemoCapture(Context context) throws Exception {
+        assertFalse(com.subhub.app.security.ControllerPinManager.isDomWorkspaceUnlocked());
+        var choice = DemoFullAccess.notificationChoice(context);
+        assertNotNull(choice);
+        assertFalse(new DemoFullAccess(context, choice.generation(), choice.revision()).available());
+        String pkg = "example.backgroundfixture";
+        String event = java.util.UUID.randomUUID().toString();
+        long postedAt = System.currentTimeMillis();
+        var preview = new FullAccessNotificationListener.Preview("Synthetic background notice", "Public fixture");
+        var detail = new FullAccessNotificationListener.Preview("Synthetic background notice", "Approved fixture");
+        var prefs = context.getSharedPreferences(com.subhub.app.remote.BackgroundSyncPreferences.STORE, 0);
+        var original = new java.util.LinkedHashMap<>(prefs.getAll());
+        String enabled = com.subhub.app.remote.BackgroundSyncPreferences.ENABLED;
+        try {
+            assertTrue(prefs.edit().putBoolean(enabled, false).commit());
+            DemoFullAccess.recordNotification(context, choice, event, pkg, "message", postedAt,
+                    preview, detail, "", false);
+            DemoFullAccess.recordNotification(context, choice, event, pkg, "message", postedAt,
+                    preview, detail, "", true); // Disabled after Android delivered the callback.
+            assertEquals(0, demoBackgroundRows(context, choice, pkg).length());
+            assertTrue(prefs.edit().putBoolean(enabled, true).commit());
+            DemoFullAccess.recordNotification(context, choice, event, pkg, "message", postedAt,
+                    preview, detail, "", true);
+            var rows = demoBackgroundRows(context, choice, pkg);
+            assertEquals(1, rows.length());
+            assertEquals("Approved fixture", rows.getJSONObject(0).getString("notificationText"));
+            assertFalse("Collection must not unlock the viewer",
+                    new DemoFullAccess(context, choice.generation(), choice.revision()).available());
+        } finally {
+            com.subhub.app.settings.SharedPreferenceTestRestore.restore(prefs, original);
+        }
+    }
+
+    private static org.json.JSONArray demoBackgroundRows(Context context,
+            FullAccessNotificationListener.Choice choice, String pkg) throws Exception {
+        try (var history = new FullAccessNotificationHistory(context, true, choice.textSince())) {
+            return history.group(context, choice.since(), pkg, "", choice.since(),
+                    System.currentTimeMillis(), 12).getJSONArray("items");
+        }
+    }
+
     private static JSONObject notificationRow(FullAccessNotificationHistory history, Context context, long since, long now)
             throws Exception {
         var items = history.group(context, 7, "example.alpha", "", since, now, 12).getJSONArray("items");

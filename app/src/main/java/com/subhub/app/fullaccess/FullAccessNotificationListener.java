@@ -172,6 +172,7 @@ public final class FullAccessNotificationListener extends NotificationListenerSe
         boolean capturePaired = paired != null && postedAt >= paired.since();
         boolean captureDemo = demo != null && postedAt >= demo.since();
         if (!capturePaired && !captureDemo) return;
+        boolean demoBackground = captureDemo && com.subhub.app.remote.BackgroundSyncPreferences.enabled(this);
         String key = keyDigest(item.getKey());
         if (key == null) return;
         Notification source = item.getNotification();
@@ -194,7 +195,8 @@ public final class FullAccessNotificationListener extends NotificationListenerSe
             if (capturePaired)
                 FullAccessDataSources.recordNotification(this, paired, key, pkg, type, postedAt, pairedPreview, pairedDetails, raster);
             if (captureDemo)
-                DemoFullAccess.recordNotification(this, demo, key, pkg, type, postedAt, demoPreview, demoDetails, raster);
+                DemoFullAccess.recordNotification(this, demo, key, pkg, type, postedAt, demoPreview, demoDetails, raster,
+                        demoBackground);
         });
     }
 
