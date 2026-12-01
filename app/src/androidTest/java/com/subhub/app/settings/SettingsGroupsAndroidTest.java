@@ -106,6 +106,19 @@ public class SettingsGroupsAndroidTest {
                 assertNotNull(a.findViewById(R.id.switch_hardcore_mode));
                 assertTrue(a.findViewById(R.id.switch_hardcore_mode).isEnabled());
             });
+            page.onActivity(a -> {
+                View root = a.findViewById(android.R.id.content);
+                View app = root.findViewWithTag("settings_app_actions");
+                assertTrue(app.findViewWithTag("settings_gag_setup").isShown());
+                assertNull(a.findViewById(R.id.android_access_card).findViewWithTag("settings_gag_setup"));
+            });
+            onView(withTagValue(org.hamcrest.Matchers.is((Object)"settings_gag_setup")))
+                    .perform(revealAboveNavigation(), click());
+            com.subhub.app.atmosphere.GagActivity keyboard = resumed(com.subhub.app.atmosphere.GagActivity.class);
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() ->
+                    assertTrue(keyboard.findViewById(R.id.local_keyboard_options)
+                            .findViewWithTag("keyboard_tab:0").isSelected()));
+            androidx.test.espresso.Espresso.pressBack();resumed(GlobalSettingsActivity.class);awaitFocusedFrame(page);
             onView(withTagValue(org.hamcrest.Matchers.is((Object)"settings_language"))).perform(revealAboveNavigation());
             com.subhub.app.UiRefreshWitness.capture(resumed(GlobalSettingsActivity.class), "sub-settings-language");
             onView(withTagValue(org.hamcrest.Matchers.is((Object)"settings_language"))).perform(click());

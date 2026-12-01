@@ -20,11 +20,15 @@ import com.subhub.app.R;
 import java.util.Locale;
 import java.util.function.IntConsumer;
 
-/** Shared opaque-color picker. Changes remain local until the explicit confirmation. */
+/** Shared color picker. Changes remain local until the explicit confirmation. */
 public final class ColorPickerDialog {
     private ColorPickerDialog() { }
 
     public static void show(Context context, String title, int initial, IntConsumer accepted) {
+        show(context, title, initial, false, accepted);
+    }
+
+    public static void show(Context context, String title, int initial, boolean transparency, IntConsumer accepted) {
         LinearLayout body = new LinearLayout(context);
         body.setOrientation(LinearLayout.VERTICAL);
         int padding = Math.round(20 * context.getResources().getDisplayMetrics().density);
@@ -40,35 +44,42 @@ public final class ColorPickerDialog {
         wheel.setTag("color_wheel");
         wheel.setContentDescription(context.getString(R.string.color_wheel_description));
         body.addView(wheel, new LinearLayout.LayoutParams(-1, padding * 11));
-        String[] labels = {context.getString(R.string.color_value),
-                context.getString(R.string.color_red), context.getString(R.string.color_green),
-                context.getString(R.string.color_blue)};
-        SeekBar[] sliders = new SeekBar[4];
-        TextView[] captions = new TextView[4];
-        int[] selected = {initial | 0xff000000};
+        int[] labels = {R.string.color_value, R.string.color_red, R.string.color_green,
+                R.string.color_blue, R.string.color_opacity};
+        int channels = transparency ? 5 : 4;
+        SeekBar[] sliders = new SeekBar[channels];
+        TextView[] captions = new TextView[channels];
+        int[] selected = {transparency ? initial : initial | 0xff000000};
         boolean[] updating = {false};
         Runnable render = () -> {
             updating[0] = true;
             float[] hsv = new float[3]; Color.colorToHSV(selected[0], hsv);
             wheel.setColor(selected[0]);
             int[] values = {Math.round(hsv[2] * 255), Color.red(selected[0]),
-                    Color.green(selected[0]), Color.blue(selected[0])};
-            for (int index = 0; index < 4; index++) {
+                    Color.green(selected[0]), Color.blue(selected[0]), Color.alpha(selected[0])};
+            for (int index = 0; index < channels; index++) {
                 sliders[index].setProgress(values[index]);
-                captions[index].setText(labels[index] + " · " + values[index]);
+                String formatted = index == 4 ? context.getString(R.string.keyboard_percent,
+                        Math.round(values[index] * 100f / 255)) : String.format(Locale.getDefault(), "%d", values[index]);
+                captions[index].setText(context.getString(R.string.keyboard_setting_value,
+                        context.getText(labels[index]), formatted));
+                androidx.core.view.ViewCompat.setStateDescription(sliders[index], formatted);
             }
-            preview.setText(String.format(Locale.ROOT, "#%06X", selected[0] & 0xffffff));
+            preview.setText(transparency ? String.format(Locale.ROOT, "#%08X", selected[0])
+                    : String.format(Locale.ROOT, "#%06X", selected[0] & 0xffffff));
             android.graphics.drawable.GradientDrawable swatch = new android.graphics.drawable.GradientDrawable();
             swatch.setColor(selected[0]);
             swatch.setCornerRadius(padding * .7f);
             swatch.setStroke(Math.max(1, padding / 20), context.getColor(R.color.outline_default));
             preview.setBackground(swatch);
-            preview.setTextColor(androidx.core.graphics.ColorUtils.calculateContrast(Color.BLACK, selected[0])
-                    >= androidx.core.graphics.ColorUtils.calculateContrast(Color.WHITE, selected[0])
+            int opaquePreview = androidx.core.graphics.ColorUtils.compositeColors(selected[0],
+                    context.getColor(R.color.surface_card) | 0xff000000);
+            preview.setTextColor(androidx.core.graphics.ColorUtils.calculateContrast(Color.BLACK, opaquePreview)
+                    >= androidx.core.graphics.ColorUtils.calculateContrast(Color.WHITE, opaquePreview)
                     ? Color.BLACK : Color.WHITE);
             updating[0] = false;
         };
-        for (int index = 0; index < 4; index++) {
+        for (int index = 0; index < channels; index++) {
             final int channel = index;
             captions[index] = (TextView) android.view.LayoutInflater.from(context)
                     .inflate(R.layout.view_form_label, body, false);
@@ -82,7 +93,7 @@ public final class ColorPickerDialog {
             slider.setProgressTintList(android.content.res.ColorStateList.valueOf(context.getColor(R.color.accent)));
             slider.setThumbTintList(android.content.res.ColorStateList.valueOf(context.getColor(R.color.accent_text)));
             slider.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(context.getColor(R.color.outline_subtle)));
-            slider.setContentDescription(labels[index]);
+            slider.setContentDescription(context.getText(labels[index]));
             slider.setTag("color_channel:" + index);
             body.addView(slider);
             slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -91,16 +102,20 @@ public final class ColorPickerDialog {
                     int color = selected[0];
                     if (channel == 0) {
                         float[] hsv = new float[3]; Color.colorToHSV(color, hsv);
-                        hsv[2] = value / 255f; selected[0] = Color.HSVToColor(hsv);
-                    } else selected[0] = Color.rgb(channel == 1 ? value : Color.red(color),
-                            channel == 2 ? value : Color.green(color), channel == 3 ? value : Color.blue(color));
+                        hsv[2] = value / 255f; selected[0] = Color.HSVToColor(Color.alpha(color), hsv);
+                    } else selected[0] = Color.argb(channel == 4 ? value : Color.alpha(color),
+                            channel == 1 ? value : Color.red(color), channel == 2 ? value : Color.green(color),
+                            channel == 3 ? value : Color.blue(color));
                     render.run();
                 }
                 @Override public void onStartTrackingTouch(SeekBar bar) { }
                 @Override public void onStopTrackingTouch(SeekBar bar) { }
             });
         }
-        wheel.listener = color -> { selected[0] = color; render.run(); };
+        wheel.listener = color -> {
+            selected[0] = (selected[0] & 0xff000000) | (color & 0x00ffffff);
+            render.run();
+        };
         render.run();
         ScrollView scroll = new ScrollView(context); scroll.addView(body);
         com.subhub.app.util.ThemedDialogs.builder(context).setTitle(title).setView(scroll)

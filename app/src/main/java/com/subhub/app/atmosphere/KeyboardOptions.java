@@ -22,6 +22,11 @@ final class KeyboardOptions {
             this.max = max;
         }
         int clamp(int value) { return Math.max(min, Math.min(max, value)); }
+        int parseExact(String input) {
+            int value = Integer.parseInt(input.trim());
+            if (value < min || value > max) throw new IllegalArgumentException("Outside setting range");
+            return value;
+        }
     }
 
     enum Toggle {
@@ -61,12 +66,4 @@ final class KeyboardOptions {
 
     static int scaleLabel(int base, int percent) { return Math.round(base * percent / 100f); }
 
-    static int parseColor(String text, boolean transparency) {
-        String hex = text.trim();
-        if (hex.startsWith("#")) hex = hex.substring(1);
-        if (!hex.matches(transparency ? "[0-9a-fA-F]{6}([0-9a-fA-F]{2})?" : "[0-9a-fA-F]{6}"))
-            throw new IllegalArgumentException("Expected hex color");
-        long value = Long.parseLong(hex, 16);
-        return (int) (hex.length() == 6 ? value | 0xff000000L : value);
-    }
 }

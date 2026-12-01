@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="keyboard_preview">Keyboard preview</string>
-    <string name="keyboard_preview_detail">Your changes apply immediately. The preview follows this screen’s orientation.</string>
+    <string name="keyboard_preview_detail">Changes appear here immediately. Use Layout to preview either orientation.</string>
     <string name="keyboard_preview_word_one">hey</string>
     <string name="keyboard_preview_word_two">hello</string>
     <string name="keyboard_preview_word_three">hi</string>
@@ -21,18 +21,11 @@
     <string name="keyboard_symbol_hints">Show hold hints</string>
     <string name="keyboard_key_preview">Show key popups</string>
     <string name="keyboard_haptics">Vibrate on key tap</string>
-    <string name="keyboard_size">Size and spacing</string>
     <string name="keyboard_width">Keyboard width</string>
-    <string name="keyboard_portrait_height">Key height · portrait</string>
-    <string name="keyboard_landscape_height">Key height · landscape</string>
     <string name="keyboard_label_size">Label size</string>
     <string name="keyboard_horizontal_gap">Horizontal key inset</string>
-    <string name="keyboard_portrait_gap">Vertical key inset · portrait</string>
-    <string name="keyboard_landscape_gap">Vertical key inset · landscape</string>
     <string name="keyboard_key_radius">Key corner radius</string>
     <string name="keyboard_action_radius">Enter key corner radius</string>
-    <string name="keyboard_portrait_padding">Bottom padding · portrait</string>
-    <string name="keyboard_landscape_padding">Bottom padding · landscape</string>
     <string name="keyboard_appearance">Appearance</string>
     <string name="keyboard_background">Background style</string>
     <string name="keyboard_artwork">SubHub artwork</string>
@@ -48,17 +41,38 @@
     <string name="keyboard_action_color">Enter key color</string>
     <string name="keyboard_label_color">Label and icon color</string>
     <string name="keyboard_hint_color">Hold hint color</string>
-    <string name="keyboard_hex">Enter a color as #RRGGBB.</string>
-    <string name="keyboard_hex_alpha">Enter #RRGGBB or #AARRGGBB for transparency.</string>
-    <string name="keyboard_invalid_hex">Enter a valid hex color.</string>
     <string name="keyboard_setting_value">%1$s · %2$s</string>
     <string name="keyboard_dp" translatable="false">%1$d dp</string>
     <string name="keyboard_percent" translatable="false">%1$d%%</string>
-    <string name="keyboard_section_open" translatable="false">%1$s  ▴</string>
-    <string name="keyboard_section_closed" translatable="false">%1$s  ▾</string>
-    <string name="keyboard_expand">Expand %1$s</string>
-    <string name="keyboard_collapse">Collapse %1$s</string>
     <string name="keyboard_save">Save</string>
     <string name="keyboard_reset">Reset keyboard preferences</string>
     <string name="keyboard_reset_detail">Restore typing and appearance defaults. This does not change your personal dictionary, clear your clipboard or change any Gag rules.</string>
+    <string name="keyboard_layout_tab">Layout</string>
+    <string name="keyboard_layout_general">Size &amp; shape</string>
+    <string name="keyboard_portrait">Portrait</string>
+    <string name="keyboard_landscape">Landscape</string>
+    <string name="keyboard_background_group">Background</string>
+    <string name="keyboard_key_colors">Key colors</string>
+    <string name="keyboard_key_height">Key height</string>
+    <string name="keyboard_vertical_gap">Vertical key inset</string>
+    <string name="keyboard_bottom_padding">Bottom padding</string>
+    <string name="keyboard_width_hint">How much of the screen width the keys use.</string>
+    <string name="keyboard_label_size_hint">Text size relative to the stock keyboard.</string>
+    <string name="keyboard_horizontal_gap_hint">Empty space on each side of a key.</string>
+    <string name="keyboard_key_radius_hint">Higher values round the corners more.</string>
+    <string name="keyboard_key_height_hint">Height of each key row.</string>
+    <string name="keyboard_vertical_gap_hint">Empty space above and below each key.</string>
+    <string name="keyboard_bottom_padding_hint">Space below the last key row.</string>
+    <string name="keyboard_opacity_hint">How strongly the artwork shows over the base color.</string>
+    <string name="keyboard_artwork_scale_hint">How much the artwork is zoomed in or out.</string>
+    <string name="keyboard_artwork_offset_hint">Slide the repeating artwork upward; 0% keeps its starting position.</string>
+    <string name="keyboard_default">Default</string>
+    <string name="keyboard_default_value">Default %1$s</string>
+    <string name="keyboard_edit_value">Edit %1$s, %2$s</string>
+    <string name="keyboard_value_range">%1$s. Range %2$s to %3$s.</string>
+    <string name="keyboard_number_prompt">%1$s\n\nAllowed: %2$s to %3$s.</string>
+    <string name="keyboard_number_invalid">Enter a whole number from %1$s to %2$s.</string>
+    <string name="keyboard_number_only" translatable="false">%1$d</string>
+    <string name="keyboard_orientation">Orientation settings</string>
+    <string name="keyboard_setup_detail">Turn on SubHub Keyboard in Android and manage your personal dictionary.</string>
 </resources>
