@@ -4,8 +4,12 @@ import static org.junit.Assert.*;
 import org.junit.Test;
 
 public class KeyboardOptionsTest {
-    @Test public void defaultsKeepBilingualAndExistingControls() {
-        assertEquals(KeyboardOptions.BILINGUAL, KeyboardOptions.Number.LANGUAGE.initial);
+    @Test public void defaultsUseEnglishQwertyAndKeepBilingualAvailable() {
+        int language = KeyboardOptions.Number.LANGUAGE.initial;
+        assertEquals(KeyboardOptions.ENGLISH, language);
+        assertEquals("qwertyuiop", KeyboardOptions.letterRows(language)[0]);
+        assertEquals("gag_words/words-en.tsv", KeyboardOptions.dictionaryAsset(language));
+        assertEquals("en", KeyboardOptions.languageTag(language, "de"));
         assertEquals("qwertyuiop", KeyboardOptions.letterRows(KeyboardOptions.BILINGUAL)[0]);
         assertEquals("gag_words/words.tsv", KeyboardOptions.dictionaryAsset(KeyboardOptions.BILINGUAL));
         assertEquals("de", KeyboardOptions.languageTag(KeyboardOptions.BILINGUAL, "de"));
