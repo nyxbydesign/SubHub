@@ -1,6 +1,7 @@
 package com.subhub.app.fullaccess;
 
 import android.app.Notification;
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
@@ -363,7 +364,6 @@ public final class FullAccessNotificationListener extends NotificationListenerSe
         } finally {
             drawable.setBounds(original);
         }
-    }
     }
 
     private static String keyDigest(String key) {
