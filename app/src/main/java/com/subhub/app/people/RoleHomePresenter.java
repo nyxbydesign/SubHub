@@ -586,6 +586,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
                 if (profile == null) profile = ProfileData.empty(dom == null
                         ? activity.getString(R.string.role_unknown_data) : dom.name);
                 OverviewUi.Identity identity = OverviewUi.identity(linked, profile, true, "home_contract_dom");
+                OverviewUi.compactIdentityGap(linked, identity.view);
                 if (!profile.about.isEmpty()) {
                     TextView about = OverviewUi.text(activity, profile.about, 13, false);
                     about.setMaxLines(2); about.setEllipsize(android.text.TextUtils.TruncateAt.END);

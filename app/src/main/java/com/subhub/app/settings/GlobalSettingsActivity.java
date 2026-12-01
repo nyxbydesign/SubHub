@@ -144,6 +144,7 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
         binding.hardcoreCard.setBackgroundResource(R.drawable.bg_card);
         binding.hardcoreCard.setPadding(dp(16), dp(12), dp(16), dp(12));
         binding.hardcoreCard.getChildAt(0).setVisibility(View.GONE);
+        binding.switchHardcoreMode.compactCaption(binding.hardcoreHelp);
         binding.switchHardcoreMode.setOnCheckedChangeListener((control, enabled) -> {
             if (!updatingHardcore) requestHardcoreChange(enabled);
         });

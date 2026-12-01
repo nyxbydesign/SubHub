@@ -161,39 +161,44 @@ final class TasksUi {
     }
 
     static void counts(LinearLayout parent, int completed, int active, int pending, int scheduled) {
-        LinearLayout row = counterRow(parent);
-        count(row, completed, R.string.tasks_completed, 4);
-        count(row, active, R.string.tasks_active, 4);
-        count(row, pending, R.string.tasks_pending, 4);
-        count(row, scheduled, R.string.tasks_scheduled, 4);
+        LinearLayout row = counterRow(parent, true);
+        count(row, completed, R.string.tasks_completed, 4, true);
+        count(row, active, R.string.tasks_active, 4, true);
+        count(row, pending, R.string.tasks_pending, 4, true);
+        count(row, scheduled, R.string.tasks_scheduled, 4, true);
     }
 
     static void counts(LinearLayout parent, int active, int pending, int scheduled) {
-        LinearLayout row = counterRow(parent);
-        count(row, active, R.string.tasks_active, 8);
-        count(row, pending, R.string.tasks_pending, 8);
-        count(row, scheduled, R.string.tasks_scheduled, 8);
+        LinearLayout row = counterRow(parent, false);
+        count(row, active, R.string.tasks_active, 8, false);
+        count(row, pending, R.string.tasks_pending, 8, false);
+        count(row, scheduled, R.string.tasks_scheduled, 8, false);
     }
 
-    private static LinearLayout counterRow(LinearLayout parent) {
+    private static LinearLayout counterRow(LinearLayout parent, boolean compact) {
         LinearLayout row = new LinearLayout(parent.getContext());
         row.setTag("tasks_counts");
-        row.setPadding(0, PersonUi.dp(parent.getContext(), 12), 0, 0);
+        if (!compact) row.setPadding(0, PersonUi.dp(parent.getContext(), 12), 0, 0);
         parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
         return row;
     }
 
-    private static void count(LinearLayout row, int number, int label, int rightPaddingDp) {
+    private static void count(LinearLayout row, int number, int label, int rightPaddingDp, boolean compact) {
         Context context = row.getContext();
         LinearLayout column = PersonUi.column(context);
         column.setPadding(0, 0, PersonUi.dp(context, rightPaddingDp), 0);
         row.addView(column, new LinearLayout.LayoutParams(0, -2, 1));
         TextView value = PersonUi.text(column, Integer.toString(number), true);
         value.setTextSize(26);
+        if (compact) {
+            value.setIncludeFontPadding(false);
+            value.setPadding(0, 0, 0, PersonUi.dp(context, 4));
+        }
         value.setTextColor(context.getColor(R.color.accent_text));
         ViewCompat.setAccessibilityHeading(value, false);
         TextView caption = PersonUi.text(column, context.getString(label), false);
         caption.setTextSize(12);
+        if (compact) caption.setIncludeFontPadding(false);
         caption.setPadding(0, 0, 0, 0);
     }
 

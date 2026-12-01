@@ -39,6 +39,24 @@ public final class StateToggle extends SwitchMaterial {
         setBackground(null);
     }
 
+    /** Tighten a Settings caption without changing this switch's full touch target. */
+    public void compactCaption(android.widget.TextView caption) {
+        caption.setPaddingRelative(caption.getPaddingStart(), 0, caption.getPaddingEnd(),
+                caption.getPaddingBottom());
+        addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (getLayout() == null || !(caption.getLayoutParams() instanceof android.widget.LinearLayout.LayoutParams size))
+                return;
+            int labelEnd = getTotalPaddingTop() + getLayout().getHeight();
+            int pillHeight = Math.max(dp(32), Math.round(statusPaint.getTextSize()) + dp(14));
+            int visualEnd = Math.max(labelEnd, (getHeight() + pillHeight) / 2);
+            int desired = Math.max(-dp(8), visualEnd + dp(2) - getHeight());
+            if (size.topMargin != desired) {
+                size.topMargin = desired;
+                caption.setLayoutParams(size);
+            }
+        });
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent event) {
         if (isEnabled() && event.getActionMasked() == MotionEvent.ACTION_DOWN) {

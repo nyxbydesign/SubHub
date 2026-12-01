@@ -48,7 +48,9 @@
                 <com.subhub.app.util.StateToggle
                     android:id="@+id/switch_hardcore_mode"
                     android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/hardcore_title" />
-                <TextView style="@style/Widget.SubHub.FieldHelp"
+                <TextView
+                    android:id="@+id/hardcore_help"
+                    style="@style/Widget.SubHub.FieldHelp"
                     android:layout_marginTop="0dp"
                     android:text="@string/hardcore_body" />
                 <TextView

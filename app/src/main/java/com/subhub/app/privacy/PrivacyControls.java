@@ -47,7 +47,7 @@ public final class PrivacyControls {
                                 notice(activity.getString(R.string.privacy_save_failed));
                             changed.run();
                         });
-        help(R.string.privacy_discreet_help);
+        help(discreet, R.string.privacy_discreet_help);
         lock =
                 toggle(
                         R.string.privacy_app_lock,
@@ -97,7 +97,7 @@ public final class PrivacyControls {
                                             .setAllowedAuthenticators(AppUnlockActivity.AUTHENTICATORS)
                                             .build());
                         });
-        help(R.string.privacy_lock_help);
+        help(lock, R.string.privacy_lock_help);
         refresh();
     }
 
@@ -127,13 +127,14 @@ public final class PrivacyControls {
         }
     }
 
-    private void help(int label) {
+    private void help(StateToggle toggle, int label) {
         TextView text = (TextView) android.view.LayoutInflater.from(activity)
                 .inflate(R.layout.view_form_help, container, false);
         text.setText(label);
         LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) text.getLayoutParams();
         params.bottomMargin = activity.getResources().getDimensionPixelSize(R.dimen.ui_gap_control);
         container.addView(text, params);
+        toggle.compactCaption(text);
     }
 
     private void notice(String text) {

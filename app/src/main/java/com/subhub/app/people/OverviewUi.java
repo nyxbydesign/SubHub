@@ -79,6 +79,24 @@ public final class OverviewUi {
         parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
     }
 
+    /** Keep the full CTA touch target while using the blank tail below the header labels. */
+    static void compactIdentityGap(LinearLayout card, View identity) {
+        LinearLayout header = (LinearLayout) card.getChildAt(0);
+        View title = header.getChildAt(0);
+        LinearLayout action = (LinearLayout) header.getChildAt(1);
+        View actionCopy = action.getChildAt(0);
+        header.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int labelEnd = Math.max(title.getBottom(), action.getTop() + actionCopy.getBottom());
+            int blank = Math.max(0, header.getHeight() - labelEnd - dp(card.getContext(), 6));
+            int margin = dp(card.getContext(), 4) - Math.min(dp(card.getContext(), 20), blank);
+            LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) identity.getLayoutParams();
+            if (params.topMargin != margin) {
+                params.topMargin = margin;
+                identity.setLayoutParams(params);
+            }
+        });
+    }
+
     public static Identity identity(LinearLayout parent, ProfileData profile, boolean dom, String prefix) {
         Context context = parent.getContext();
         LinearLayout row = new LinearLayout(context); row.setGravity(Gravity.CENTER_VERTICAL);

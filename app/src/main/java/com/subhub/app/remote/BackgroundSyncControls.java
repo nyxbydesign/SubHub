@@ -25,6 +25,6 @@ public final class BackgroundSyncControls {
             }
         });
         container.addView(control, new LinearLayout.LayoutParams(-1, -2));
-        PersonUi.text(container, context.getString(R.string.background_sync_summary), false);
+        control.compactCaption(PersonUi.text(container, context.getString(R.string.background_sync_summary), false));
     }
 }
