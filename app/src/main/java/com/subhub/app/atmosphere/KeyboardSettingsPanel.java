@@ -208,7 +208,7 @@ final class KeyboardSettingsPanel {
         seek.setId(View.generateViewId());
         seek.setMax(option.max - option.min);
         seek.setKeyProgressIncrement(1);
-        seek.setMinHeight(dp(40));
+        seek.setMinimumHeight(dp(40));
         seek.setProgressTintList(ColorStateList.valueOf(ContextCompat.getColor(context, R.color.accent_text)));
         seek.setThumbTintList(seek.getProgressTintList());
         label.setLabelFor(seek.getId());
