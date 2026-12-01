@@ -112,6 +112,38 @@ public final class FullAccessDataPresentationAndroidTest {
         }
     }
 
+    @Test public void rapidRepostsCollapseAcrossPagesAndAppCounts() throws Exception {
+        Context target = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        File temporary = Files.createTempDirectory(target.getCacheDir().toPath(), "notification-dedupe-").toFile();
+        Context isolated = new ContextWrapper(target) {
+            @Override public File getNoBackupFilesDir() { return temporary; }
+        };
+        long now = System.currentTimeMillis(), since = now - 60_000;
+        String pkg = target.getPackageName();
+        var same = new FullAccessNotificationListener.Preview("Same track", "Artist");
+        var different = new FullAccessNotificationListener.Preview("Next track", "Artist");
+        try (FullAccessNotificationHistory history = new FullAccessNotificationHistory(isolated)) {
+            history.record(7, "player", pkg, "transport", now - 50_000, now, same);
+            history.record(7, "player", pkg, "transport", now - 45_000, now, same);
+            history.record(7, "another-id", pkg, "transport", now - 44_000, now, same);
+            history.record(7, "player", pkg, "transport", now - 37_000, now, different);
+            history.record(7, "player", pkg, "transport", now - 20_000, now, same);
+            JSONObject groups = history.groups(isolated, 7, "", since, now, 12);
+            JSONObject summary = groups.getJSONArray("items").getJSONObject(0);
+            assertEquals(3, summary.getInt("count"));
+            assertNotNull(BlackmailViews.decodeNotificationIcon(summary.getString("appIcon")));
+            JSONObject page = history.group(isolated, 7, pkg, "", since, now, 1);
+            assertEquals(now - 20_000, page.getJSONArray("items").getJSONObject(0).getLong("time"));
+            JSONObject older = history.group(isolated, 7, pkg, page.getString("nextCursor"), since, now, 12);
+            assertEquals(2, older.getJSONArray("items").length());
+            assertEquals(now - 50_000, older.getJSONArray("items").getJSONObject(1).getLong("time"));
+            assertFalse(older.has("nextCursor"));
+        } finally {
+            FullAccessNotificationHistory.clear(isolated);
+            Files.delete(temporary.toPath());
+        }
+    }
+
     @Test public void extractsExpandedAndCurrentMessagesWithinTheConsentWindow() {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         long now = System.currentTimeMillis();

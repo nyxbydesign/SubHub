@@ -118,7 +118,7 @@ final class DemoFullAccess {
     }
 
     String testLaunchBlock(String pkg, Boolean requested, long expectedGrant, BooleanSupplier live) {
-        if (!LaunchBlocks.eligible(app, pkg)) return "unavailable";
+        if (!FullAccessAppsSource.validPackages(pkg) || pkg.indexOf(',') >= 0) return "ineligible";
         synchronized (HISTORY_LOCK) {
             requireCurrentAppView(expectedGrant, live);
             // Simulation only: never write the physical launch ledger or call the remote channel.
@@ -145,12 +145,19 @@ final class DemoFullAccess {
             var base = access.record();
             var state = testAppState(base, pkg);
             if (minutes == null) return state;
-            if (!state.equals(expected) || !state.limits() || !(state.all() || state.included())
-                    || minutes < 1 || minutes > 1440)
+            if (!state.equals(expected) || !state.limits() || minutes < 1 || minutes > 1440)
                 throw new SecurityException("The test app limit is unavailable");
             var draft = data.configuration.edit(base);
-            draft.preferences(com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME).edit()
-                    .putInt(com.subhub.app.internal.InternalConfigurationStore.ALLOWANCE_PREFIX + pkg, minutes).apply();
+            var prefs = draft.preferences(com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME);
+            var edit = prefs.edit().putInt(com.subhub.app.internal.InternalConfigurationStore.ALLOWANCE_PREFIX + pkg, minutes);
+            if (state.needsInclusion()) {
+                String selectedKey = com.subhub.app.appmode.AppModeManager.KEY_INCLUDED_PACKAGES;
+                var selected = new java.util.LinkedHashSet<>(prefs.getStringSet(selectedKey, java.util.Set.of()));
+                selected.add(pkg);
+                edit.putStringSet(selectedKey, selected).putLong("app_include_revision_v1",
+                        Math.addExact(prefs.getLong("app_include_revision_v1", 0), 1));
+            }
+            if (!edit.commit()) throw new IllegalStateException("Test app limit was not staged");
             var image = data.configuration.prepare(draft);
             requireCurrentAppView(expectedGrant, live);
             return testAppState(data.configuration.flushPrepared(image), pkg);

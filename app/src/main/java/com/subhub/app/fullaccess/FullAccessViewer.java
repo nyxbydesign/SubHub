@@ -1108,49 +1108,64 @@ final class FullAccessViewer implements AutoCloseable {
         androidx.core.view.ViewCompat.setStateDescription(row, activity.getText(
                 expanded ? R.string.full_access_app_expanded : R.string.full_access_app_collapsed));
         if (!expanded) return;
-        renderLaunchBlock(card, session, id);
+        LinearLayout actions = new LinearLayout(activity);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setBaselineAligned(false);
+        actions.setTag("device_access_app_actions:" + id);
+        card.addView(actions, new LinearLayout.LayoutParams(-1, -2));
+        renderLaunchBlock(card, actions, session, id);
         FullAccessAppActions.State state = session.appActions;
         if (session.appActionPending) {
-            PersonUi.text(card, activity.getText(R.string.full_access_waiting), false);
+            if (!session.blockPending) PersonUi.text(card, activity.getText(R.string.full_access_waiting), false);
             return;
         }
         if (state == null) {
             PersonUi.text(card, activity.getText(R.string.full_access_app_controls_unavailable), false);
-            BlackmailViews.action(card, R.string.role_retry, () -> readAppActions(session, id), false);
+            inlineAppAction(actions, R.string.role_retry, () -> readAppActions(session, id));
             return;
         }
-        if (state.limits() && (state.all() || state.included())) {
-            if (state.customMinutes()) PersonUi.text(card, activity.getString(
-                    R.string.full_access_app_limit_current, state.minutes()), false);
-            BlackmailViews.action(card, state.customMinutes() ? R.string.full_access_app_edit_limit
-                    : R.string.full_access_app_add_limit, () -> askAppLimit(session, id, state), false);
+        if (state.limits()) {
+            inlineAppAction(actions, state.customMinutes() && !state.needsInclusion()
+                    ? R.string.full_access_app_edit_limit : R.string.full_access_app_add_limit,
+                    () -> askAppLimit(session, id, state));
         } else {
-            PersonUi.text(card, activity.getText(state.limits()
-                    ? R.string.full_access_app_limit_not_included : R.string.full_access_app_limit_off), false);
+            PersonUi.text(card, activity.getText(R.string.full_access_app_limit_off), false);
         }
     }
 
-    private void renderLaunchBlock(LinearLayout card, Section session, String id) {
+    private void inlineAppAction(LinearLayout row, int label, Runnable click) {
+        boolean second = row.getChildCount() != 0;
+        var button = BlackmailViews.action(row, label, click, false);
+        var params = (LinearLayout.LayoutParams) button.getLayoutParams();
+        params.width = 0;
+        params.weight = 1f;
+        if (second) params.setMarginStart(PersonUi.dp(activity, 4));
+        button.setLayoutParams(params);
+        button.setMaxLines(2);
+    }
+
+    private void renderLaunchBlock(LinearLayout card, LinearLayout actions, Section session, String id) {
         FullAccessChannel channel = session.channel;
         if (demo == null && (channel == null || !channel.supportsLaunchBlocks())) return;
-        if (demo != null) PersonUi.text(card, activity.getText(R.string.full_access_test_block_simulated), false);
         if (session.blockPending) {
             PersonUi.text(card, activity.getText(R.string.full_access_waiting), false);
             return;
         }
         if ("blocked".equals(session.blockState)) {
-            PersonUi.text(card, activity.getText(R.string.full_access_app_launch_blocked), false);
-            BlackmailViews.action(card, R.string.full_access_app_unblock,
-                    () -> appLaunchBlock(session, id, false), false);
+            inlineAppAction(actions, R.string.full_access_app_unblock, () -> appLaunchBlock(session, id, false));
         } else if ("unblocked".equals(session.blockState)) {
-            BlackmailViews.action(card, R.string.full_access_app_block,
-                    () -> appLaunchBlock(session, id, true), false);
+            inlineAppAction(actions, R.string.full_access_app_block, () -> appLaunchBlock(session, id, true));
         } else if ("renew_required".equals(session.blockState)) {
             PersonUi.text(card, activity.getText(R.string.full_access_app_block_renew), false);
+        } else if ("ineligible".equals(session.blockState)) {
+            PersonUi.text(card, activity.getText(R.string.full_access_app_block_ineligible), false);
+        } else if ("runtime_inactive".equals(session.blockState)) {
+            PersonUi.text(card, activity.getText(R.string.full_access_app_block_runtime_inactive), false);
+            inlineAppAction(actions, R.string.role_retry, () -> appLaunchBlock(session, id, null));
         } else if (!session.blockState.isEmpty()) {
             PersonUi.text(card, activity.getText(R.string.full_access_app_block_unavailable), false);
             if ("error".equals(session.blockState))
-                BlackmailViews.action(card, R.string.role_retry, () -> appLaunchBlock(session, id, null), false);
+                inlineAppAction(actions, R.string.role_retry, () -> appLaunchBlock(session, id, null));
         }
     }
 
@@ -1249,6 +1264,8 @@ final class FullAccessViewer implements AutoCloseable {
         LinearLayout body = com.subhub.app.util.ThemedDialogs.formPanel(activity);
         android.widget.EditText minutes = new androidx.appcompat.widget.AppCompatEditText(
                 new androidx.appcompat.view.ContextThemeWrapper(activity, R.style.Widget_SubHub_Input));
+        if (state.needsInclusion()) PersonUi.text(body,
+                activity.getText(R.string.full_access_app_limit_inclusion_on_save), false);
         minutes.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         minutes.setSingleLine(true);
         minutes.setHint(R.string.full_access_app_limit_minutes);
@@ -1294,9 +1311,13 @@ final class FullAccessViewer implements AutoCloseable {
     private void notificationGroup(LinearLayout row, Section session, JSONObject item, String id, String title) {
         int count = Math.max(0, item.optInt("count"));
         String summary = activity.getResources().getQuantityString(R.plurals.blackmail_notification_count, count, count);
+        Bitmap appIcon = BlackmailViews.decodeNotificationIcon(item.optString("appIcon"));
         LinearLayout heading = BlackmailViews.row(row, title, dated(summary, item.optLong("time")),
-                R.drawable.ic_notification_subhub, false, null,
+                R.drawable.ic_notification_subhub, false, appIcon,
                 id.isEmpty() ? null : () -> toggleGroup(session, id));
+        if (appIcon == null && !id.isEmpty() && heading.getChildAt(0) instanceof FrameLayout badge
+                && badge.getChildAt(0) instanceof ImageView icon)
+            com.subhub.app.util.AppIcons.bind(icon, id, R.drawable.ic_notification_subhub);
         heading.setTag("blackmail_notification_group");
         heading.setSelected(session.group != null && session.group.id.equals(id));
     }
@@ -1341,13 +1362,15 @@ final class FullAccessViewer implements AutoCloseable {
         Continuous pages = group.pages;
         String prefix = "group:" + group.id + ":";
         group.edgeKey = "item:" + group.id;
+        JSONObject summary = session.pages.rows.get(group.id);
+        String appIcon = summary == null ? "" : summary.optString("appIcon");
         for (JSONObject item : pages.rows.values()) {
             String key = prefix + item.optString("id");
             entries.add(new BlackmailList.Row(key, (row, position) -> {
                 row.setTag("blackmail_notification_entry");
                 row.setPaddingRelative(Math.round(12 * activity.getResources().getDisplayMetrics().density), 0, 0, 0);
                 BlackmailViews.separator(row);
-                BlackmailViews.notification(row, item, false, demo == null ? null : group.id);
+                BlackmailViews.notification(row, item, false, group.id, appIcon);
             }));
             group.edgeKey = key;
         }

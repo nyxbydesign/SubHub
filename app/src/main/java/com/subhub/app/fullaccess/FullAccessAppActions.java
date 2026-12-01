@@ -16,7 +16,9 @@ import org.json.JSONObject;
 final class FullAccessAppActions {
     private FullAccessAppActions() { }
 
-    record State(boolean all, boolean included, boolean limits, boolean customMinutes, int minutes) { }
+    record State(boolean all, boolean included, boolean limits, boolean customMinutes, int minutes) {
+        boolean needsInclusion() { return !all && !included; }
+    }
 
     static State read(Context context, PersonId target, String pkg) throws Exception {
         RemoteFeature feature = RemoteFeature.get(context);
@@ -34,14 +36,18 @@ final class FullAccessAppActions {
             if (!ControllerPinManager.isDomWorkspaceUnlocked() || !expected.equals(latest))
                 throw new SecurityException("The app configuration changed");
             JSONObject draft = new JSONObject(base.toString());
-            JSONObject apps = draft.getJSONObject("apps");
-            if (!latest.limits() || !(latest.all() || latest.included()) || minutes < 1 || minutes > 1440)
-                throw new SecurityException("App limit editing is unavailable");
-            apps.getJSONObject("allowances").put(pkg, minutes);
+            writeLimit(draft.getJSONObject("apps"), latest, pkg, minutes);
             return draft;
         });
         feature.kick();
         return state(feature, peer, saved, pkg);
+    }
+
+    static void writeLimit(JSONObject apps, State state, String pkg, int minutes) throws org.json.JSONException {
+        if (!state.limits() || minutes < 1 || minutes > 1440)
+            throw new SecurityException("App limit editing is unavailable");
+        if (state.needsInclusion()) apps.getJSONArray("packages").put(pkg);
+        apps.getJSONObject("allowances").put(pkg, minutes);
     }
 
     private static State state(RemoteFeature feature, RemoteStore.Peer peer, JSONObject document, String pkg)

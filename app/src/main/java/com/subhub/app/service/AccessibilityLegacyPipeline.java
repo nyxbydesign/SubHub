@@ -872,15 +872,20 @@ final class AccessibilityLegacyPipeline {
     }
     void activateManagedDevice(DeviceAccessibilityAttachment exact) {
         if (managedAttachment != exact || exact.sealed()) return;
+        if (exact.active() && launchBlockRuntimeCurrent()) com.subhub.app.fullaccess.LaunchBlocks.attach(this);
         reevaluateRecognition(); reevaluateSubliminals();
     }
     void detachLaunchBlocks() {
         com.subhub.app.fullaccess.LaunchBlocks.detach(this);
     }
 
+    private boolean launchBlockRuntimeCurrent() {
+        return running && host.isLaunchBlockConnectionActive() && !CensorLabCensorSession.isActive()
+                && !com.subhub.app.security.DeviceRolePreferences.isDomWorkspace(host);
+    }
+
     private boolean maybeEnforceLaunchBlock(AccessibilityEvent event) {
-        if (event == null || !running || !host.isLaunchBlockConnectionActive()
-                || CensorLabCensorSession.isActive() || com.subhub.app.security.DeviceRolePreferences.isDomWorkspace(host)) {
+        if (event == null || !launchBlockRuntimeCurrent()) {
             detachLaunchBlocks();
             return false;
         }

@@ -131,6 +131,10 @@ final class BlackmailViews {
     }
 
     static void notification(LinearLayout parent, JSONObject item, boolean showApp, String localPackage) {
+        notification(parent, item, showApp, localPackage, "");
+    }
+
+    static void notification(LinearLayout parent, JSONObject item, boolean showApp, String localPackage, String appIcon) {
         Context context = parent.getContext();
         String app = notificationText(item, "title");
         String title = notificationText(item, "notificationTitle");
@@ -144,7 +148,7 @@ final class BlackmailViews {
         ViewCompat.setScreenReaderFocusable(row, true);
         parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
         Object notificationIcon = item.opt("notificationIcon");
-        addNotificationIcon(row, notificationIcon instanceof String encoded ? encoded : "", localPackage);
+        addNotificationIcon(row, appIcon, notificationIcon instanceof String encoded ? encoded : "", localPackage);
         LinearLayout details = PersonUi.column(context);
         row.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
         if (showApp && !app.isEmpty())
@@ -163,7 +167,7 @@ final class BlackmailViews {
                     R.dimen.ui_text_caption, R.color.text_secondary, false);
     }
 
-    private static void addNotificationIcon(LinearLayout row, String encoded, String localPackage) {
+    private static void addNotificationIcon(LinearLayout row, String appIcon, String encoded, String localPackage) {
         Context context = row.getContext();
         FrameLayout badge = new FrameLayout(context);
         badge.setBackground(shape(context, R.color.control_checked_surface, 11));
@@ -177,7 +181,8 @@ final class BlackmailViews {
         icon.setTag("blackmail_notification_icon");
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         badge.addView(icon, new FrameLayout.LayoutParams(dp(context, 22), dp(context, 22), Gravity.CENTER));
-        Bitmap bitmap = decodeNotificationIcon(encoded);
+        Bitmap bitmap = decodeNotificationIcon(appIcon);
+        if (bitmap == null) bitmap = decodeNotificationIcon(encoded);
         if (bitmap != null) {
             icon.setImageTintList(null);
             icon.setImageBitmap(bitmap);
@@ -186,7 +191,7 @@ final class BlackmailViews {
         }
     }
 
-    private static Bitmap decodeNotificationIcon(String encoded) {
+    static Bitmap decodeNotificationIcon(String encoded) {
         if (encoded.isEmpty() || encoded.length() > 2048) return null;
         try {
             byte[] png = Base64.decode(encoded, Base64.NO_WRAP);

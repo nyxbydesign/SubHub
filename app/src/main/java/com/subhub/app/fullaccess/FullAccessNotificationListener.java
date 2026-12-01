@@ -328,8 +328,15 @@ public final class FullAccessNotificationListener extends NotificationListenerSe
                 // The posting package may have been replaced or removed.
             }
         }
+        return appIcon(this, pkg);
+    }
+
+    static String appIcon(Context context, String pkg) {
         try {
-            return raster(getPackageManager().getApplicationIcon(pkg));
+            var manager = context.getPackageManager();
+            var info = manager.getApplicationInfo(pkg, 0);
+            if (info.icon == 0) return "";
+            return raster(manager.getApplicationIcon(info));
         } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException unavailable) {
             return "";
         }
@@ -337,17 +344,26 @@ public final class FullAccessNotificationListener extends NotificationListenerSe
 
     private static String raster(Drawable drawable) {
         if (drawable == null) return "";
-        Bitmap bitmap = Bitmap.createBitmap(ICON_EDGE, ICON_EDGE, Bitmap.Config.ARGB_8888);
+        android.graphics.Rect original = new android.graphics.Rect(drawable.getBounds());
         try {
-            drawable.setBounds(0, 0, ICON_EDGE, ICON_EDGE);
-            drawable.draw(new Canvas(bitmap));
-            ByteArrayOutputStream data = new ByteArrayOutputStream();
-            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, data)) return "";
-            String encoded = Base64.encodeToString(data.toByteArray(), Base64.NO_WRAP);
-            return encoded.length() <= ICON_ENCODED_LIMIT ? encoded : "";
+            for (int edge : new int[]{ICON_EDGE, 20, 16}) {
+                Bitmap bitmap = Bitmap.createBitmap(edge, edge, Bitmap.Config.ARGB_8888);
+                try {
+                    drawable.setBounds(0, 0, edge, edge);
+                    drawable.draw(new Canvas(bitmap));
+                    ByteArrayOutputStream data = new ByteArrayOutputStream();
+                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, data)) return "";
+                    String encoded = Base64.encodeToString(data.toByteArray(), Base64.NO_WRAP);
+                    if (encoded.length() <= ICON_ENCODED_LIMIT) return encoded;
+                } finally {
+                    bitmap.recycle();
+                }
+            }
+            return "";
         } finally {
-            bitmap.recycle();
+            drawable.setBounds(original);
         }
+    }
     }
 
     private static String keyDigest(String key) {
