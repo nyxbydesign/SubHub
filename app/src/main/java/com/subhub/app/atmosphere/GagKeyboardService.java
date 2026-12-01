@@ -852,7 +852,7 @@ public final class GagKeyboardService extends InputMethodService {
             }
         };
         surface.setGravity(Gravity.CENTER_HORIZONTAL);
-        keyAlternatives = new GagKeyAlternativesPopup(keyboard);
+        keyAlternatives = new GagKeyAlternativesPopup(keyboard, () -> settings.get(ACTION));
         keyPreview = new GagKeyPreview();
         keyboard.setOrientation(LinearLayout.VERTICAL);
         keyboard.setMotionEventSplittingEnabled(true);
@@ -1496,7 +1496,7 @@ public final class GagKeyboardService extends InputMethodService {
         if (window == null) return;
         clipboardConnection = getCurrentInputConnection();
         clipboardPanel = new LinearLayout(keyboard.getContext());
-        clipboardMenu = new GagKeyAlternativesPopup(clipboardPanel);
+        clipboardMenu = new GagKeyAlternativesPopup(clipboardPanel, () -> settings.get(ACTION));
         clipboardPanel.setOrientation(LinearLayout.VERTICAL);
         clipboardPanel.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         clipboardPanel.setBackgroundColor(0xff171717);

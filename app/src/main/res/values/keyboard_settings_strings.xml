@@ -38,7 +38,7 @@
     <string name="keyboard_artwork_offset">Artwork vertical offset</string>
     <string name="keyboard_letter_color">Letter key color</string>
     <string name="keyboard_modifier_color">Modifier key color</string>
-    <string name="keyboard_action_color">Enter key color</string>
+    <string name="keyboard_action_color">Accent color</string>
     <string name="keyboard_label_color">Label and icon color</string>
     <string name="keyboard_hint_color">Hold hint color</string>
     <string name="keyboard_setting_value">%1$s · %2$s</string>

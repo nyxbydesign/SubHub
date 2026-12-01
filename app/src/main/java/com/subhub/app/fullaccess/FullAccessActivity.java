@@ -12,7 +12,7 @@ import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.util.PreferencePage;
 
-/** The authenticated paired Dom's read-only Full Access view. */
+/** The authenticated paired Dom's Full Access view. */
 public final class FullAccessActivity extends PreferencePage {
     private static final String PEER = "full_access_peer";
     private static final String SCOPE = "blackmail_scope";
