@@ -80,13 +80,8 @@ public final class JournalPreview extends LinearLayout implements DefaultLifecyc
         owner = (LifecycleOwner) activity; data = AsyncUiScope.forPage(owner); runtime = JournalRuntime.get(activity);
         if (overview) {
             setOrientation(VERTICAL); setTag("home_journal:" + (dom ? "dom" : "sub"));
-            LinearLayout header = new LinearLayout(activity); header.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            TextView title = com.subhub.app.people.OverviewUi.text(activity, activity.getString(R.string.overview_your_journal), 16, true);
-            header.addView(title, new LayoutParams(0, -2, 1));
-            metadata = com.subhub.app.people.OverviewUi.text(activity, "", 12, false);
-            metadata.setVisibility(GONE); header.addView(metadata, new LayoutParams(-2, -2));
-            header.setMinimumHeight(PersonUi.dp(activity, 28)); addView(header, new LayoutParams(-1, -2));
-            com.subhub.app.people.OverviewUi.divider(this);
+            metadata = com.subhub.app.people.OverviewUi.homeHeader(this, R.string.overview_your_journal).detail("");
+            metadata.setVisibility(GONE);
             LinearLayout row = new LinearLayout(activity); row.setGravity(android.view.Gravity.CENTER_VERTICAL);
             row.setMinimumHeight(PersonUi.dp(activity, 52));
             android.widget.ImageView icon = new android.widget.ImageView(activity); icon.setImageResource(R.drawable.ic_journal);

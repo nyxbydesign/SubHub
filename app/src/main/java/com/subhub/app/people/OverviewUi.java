@@ -79,22 +79,62 @@ public final class OverviewUi {
         parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
     }
 
-    /** Keep the full CTA touch target while using the blank tail below the header labels. */
-    static void compactIdentityGap(LinearLayout card, View identity) {
-        LinearLayout header = (LinearLayout) card.getChildAt(0);
-        View title = header.getChildAt(0);
-        LinearLayout action = (LinearLayout) header.getChildAt(1);
-        View actionCopy = action.getChildAt(0);
-        header.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-            int labelEnd = Math.max(title.getBottom(), action.getTop() + actionCopy.getBottom());
-            int blank = Math.max(0, header.getHeight() - labelEnd - dp(card.getContext(), 6));
-            int margin = dp(card.getContext(), 4) - Math.min(dp(card.getContext(), 20), blank);
-            LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) identity.getLayoutParams();
-            if (params.topMargin != margin) {
-                params.topMargin = margin;
-                identity.setLayoutParams(params);
-            }
-        });
+    /** Journal's title, trailing detail and accent divider for full-size Home cards. */
+    public static final class HomeHeader extends LinearLayout {
+        private final LinearLayout row;
+        private final boolean stacked;
+
+        public HomeHeader(Context context, int title) {
+            super(context);
+            setOrientation(VERTICAL);
+            setTag("home_card_header");
+            stacked = context.getResources().getConfiguration().fontScale >= 1.3f;
+            row = new LinearLayout(context);
+            row.setOrientation(stacked ? VERTICAL : HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(dp(context, 28));
+            TextView label = text(context, context.getString(title), 16, true);
+            label.setTag("home_card_title");
+            ViewCompat.setAccessibilityHeading(label, true);
+            row.addView(label, stacked ? new LayoutParams(-1, -2) : new LayoutParams(0, -2, 1));
+            addView(row, new LayoutParams(-1, -2));
+            divider(this);
+            getChildAt(1).setTag("home_card_underline");
+        }
+
+        public TextView detail(CharSequence value) {
+            TextView detail = text(getContext(), value, 12, false);
+            detail.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            trailing(detail);
+            return detail;
+        }
+
+        public void trailing(View view) {
+            LayoutParams size = new LayoutParams(-2, -2);
+            if (stacked) size.gravity = Gravity.END;
+            else size.setMarginStart(dp(getContext(), 8));
+            row.addView(view, size);
+        }
+
+        public View action(int title, Runnable action) {
+            Context context = getContext();
+            TextView link = detail(context.getString(title));
+            android.graphics.drawable.Drawable arrow = context.getDrawable(R.drawable.ic_overview_chevron).mutate();
+            arrow.setBounds(0, 0, dp(context, 16), dp(context, 16));
+            arrow.setTint(context.getColor(R.color.text_secondary));
+            link.setCompoundDrawablesRelative(null, null, arrow, null);
+            link.setCompoundDrawablePadding(dp(context, 4));
+            link.setMinHeight(dp(context, 48));
+            link.setMinWidth(dp(context, 48));
+            click(link, action);
+            return link;
+        }
+    }
+
+    public static HomeHeader homeHeader(LinearLayout card, int title) {
+        HomeHeader header = new HomeHeader(card.getContext(), title);
+        card.addView(header, new LinearLayout.LayoutParams(-1, -2));
+        return header;
     }
 
     public static Identity identity(LinearLayout parent, ProfileData profile, boolean dom, String prefix) {

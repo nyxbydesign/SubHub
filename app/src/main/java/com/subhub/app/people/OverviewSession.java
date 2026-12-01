@@ -17,7 +17,8 @@ final class OverviewSession {
     private final ServiceCountdownView clock;
     private final View originalCaption;
     private final ViewGroup.LayoutParams originalClockSize;
-    private final LinearLayout header, time;
+    private final OverviewUi.HomeHeader header;
+    private final LinearLayout time;
     private final TextView state;
     private final View stateDot;
     private final int[] originalPadding, commitmentPadding;
@@ -37,16 +38,14 @@ final class OverviewSession {
         originalPadding = new int[]{service.getPaddingStart(), service.getPaddingTop(), service.getPaddingEnd(), service.getPaddingBottom()};
         originalTopMargin = ((ViewGroup.MarginLayoutParams) service.getLayoutParams()).topMargin;
         commitmentPadding = new int[]{commitment.getPaddingStart(), commitment.getPaddingTop(), commitment.getPaddingEnd(), commitment.getPaddingBottom()};
-        header = new LinearLayout(activity); header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView label = OverviewUi.text(activity, activity.getString(R.string.role_session), 16, true);
-        header.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+        header = new OverviewUi.HomeHeader(activity, R.string.role_session);
         LinearLayout statusLine = new LinearLayout(activity); statusLine.setGravity(Gravity.CENTER_VERTICAL);
         stateDot = new View(activity); stateDot.setBackgroundResource(R.drawable.bg_status_dot);
         statusLine.addView(stateDot, new LinearLayout.LayoutParams(dp(8), dp(8)));
         state = OverviewUi.text(activity, activity.getString(R.string.overview_session_inactive), 12, false);
         state.setTag("overview_session_state");
         LinearLayout.LayoutParams stateSize = new LinearLayout.LayoutParams(-2, -2); stateSize.setMarginStart(dp(6));
-        statusLine.addView(state, stateSize); header.addView(statusLine, new LinearLayout.LayoutParams(-2, -2));
+        statusLine.addView(state, stateSize); header.trailing(statusLine);
         time = new LinearLayout(activity); time.setGravity(Gravity.CENTER_VERTICAL);
         ImageView icon = new ImageView(activity); icon.setImageResource(R.drawable.ic_overview_clock);
         icon.setBackgroundResource(R.drawable.bg_profile_avatar); icon.setPadding(dp(14), dp(14), dp(14), dp(14));
@@ -70,10 +69,6 @@ final class OverviewSession {
             service.setBackgroundResource(R.drawable.bg_overview_card);
             com.subhub.app.util.UiIdentity.cardPadding(service);
             commitment.setPadding(0, dp(8), 0, 0);
-            boolean stacked = activity.getResources().getConfiguration().fontScale >= 1.3f;
-            header.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-            header.getChildAt(0).setLayoutParams(stacked ? new LinearLayout.LayoutParams(-1, -2)
-                    : new LinearLayout.LayoutParams(0, -2, 1));
             service.addView(header, 0, new LinearLayout.LayoutParams(-1, -2));
             originalCaption.setVisibility(View.GONE);
             LinearLayout copy = (LinearLayout) time.getChildAt(1);

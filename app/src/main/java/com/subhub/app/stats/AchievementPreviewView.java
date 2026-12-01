@@ -22,10 +22,8 @@ public final class AchievementPreviewView extends LinearLayout {
         this.compact = compact;
         setOrientation(VERTICAL);
         setBackgroundResource(R.drawable.bg_card);
-        int padding = PersonUi.dp(context, 14);
-        setPadding(padding, compact ? PersonUi.dp(context, 4) : padding, padding, compact ? PersonUi.dp(context, 4) : padding);
-        if (!compact) com.subhub.app.util.UiIdentity.cardPadding(this);
         if (compact) setBackgroundResource(R.drawable.bg_overview_card);
+        com.subhub.app.util.UiIdentity.cardPadding(this);
         setMinimumHeight(PersonUi.dp(context, 48));
         setFocusable(true);
         setClickable(true);
@@ -45,6 +43,10 @@ public final class AchievementPreviewView extends LinearLayout {
     public void load(AsyncUiScope data, String key) { load(data, key, null); }
 
     public void unavailable() {
+        if (compact) {
+            com.subhub.app.people.OverviewUi.homeHeader(this, R.string.achievements_title);
+            return;
+        }
         com.subhub.app.util.UiIdentity.sectionIcon(
                 PersonUi.text(this, getContext().getString(R.string.achievements_title), true),
                 R.drawable.ic_overview_achievement);
@@ -62,11 +64,9 @@ public final class AchievementPreviewView extends LinearLayout {
         rendered = signature;
         removeAllViews();
         if (compact) {
-            com.subhub.app.people.OverviewUi.row(this, R.drawable.ic_overview_achievement,
-                    getContext().getString(R.string.achievements_title),
-                    getContext().getString(R.string.overview_achievements_count,
-                            preview.achievements.getUnlockedCount(), preview.achievements.getTotalCount()),
-                    () -> getContext().startActivity(new Intent(getContext(), AchievementsActivity.class)));
+            com.subhub.app.people.OverviewUi.homeHeader(this, R.string.achievements_title)
+                    .detail(getContext().getString(R.string.overview_achievements_count,
+                            preview.achievements.getUnlockedCount(), preview.achievements.getTotalCount()));
             recentBadges(preview.achievements);
             nextAchievement(preview);
             return;

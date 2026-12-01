@@ -322,7 +322,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
             domFavorite.removeAllViews();
             if (favorite == null) {
                 LinearLayout empty = OverviewUi.card(domFavorite);
-                OverviewUi.heading(empty, R.string.home_favorite_title, 0, null);
+                OverviewUi.homeHeader(empty, R.string.home_favorite_title);
                 PersonUi.action(empty, R.string.home_favorite_choose, () -> {
                 if (domWorkspace() && ControllerPinManager.isDomWorkspaceUnlocked())
                     activity.startActivity(new Intent(activity, PeopleActivity.class));
@@ -346,7 +346,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
             domRecent.removeAllViews();
             if (!recent.isEmpty()) {
                 LinearLayout recentCard = OverviewUi.card(domRecent);
-                OverviewUi.heading(recentCard, R.string.home_recent_additions, R.string.overview_view_subs, () -> {
+                OverviewUi.homeHeader(recentCard, R.string.home_recent_additions).action(R.string.overview_view_subs, () -> {
                     if (domWorkspace() && ControllerPinManager.isDomWorkspaceUnlocked())
                         activity.startActivity(new Intent(activity, PeopleActivity.class));
                 });
@@ -487,9 +487,8 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
         LinearLayout card = OverviewUi.card(domFavorite);
         card.setTag("home_favorite:" + person.id.value());
         card.setBackgroundResource(R.drawable.bg_home_composition_person);
-        OverviewUi.heading(card, R.string.home_favorite_title, R.string.overview_view_profile, () -> openPerson(person), true);
+        OverviewUi.homeHeader(card, R.string.home_favorite_title).action(R.string.overview_view_profile, () -> openPerson(person));
         LinearLayout identity = identityHeader(card, person, true);
-        OverviewUi.compactIdentityGap(card, identity);
         identity.setTag("home_favorite_identity:" + person.id.value());
         LinearLayout copy = identity.findViewWithTag("home_identity_copy");
         if (!DummySubPreview.ID.equals(person.id)) com.subhub.app.appmode.ExtraTimeEntry.review(card, person.id);
@@ -580,14 +579,14 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
             } else if (assigned) {
                 LinearLayout linked = OverviewUi.card(relationship);
                 Runnable open = () -> { if (!domWorkspace()) activity.startActivity(new Intent(activity, ContractActivity.class)); };
-                OverviewUi.heading(linked, R.string.overview_your_dom, R.string.overview_open_contract, open, true);
+                OverviewUi.homeHeader(linked, R.string.overview_your_dom)
+                        .action(R.string.overview_open_contract, open).setTag("home_open_contract");
                 // Formal delivery has already selected an identity-bound source; never cross-feed a legacy profile.
                 ProfileData profile = subFormal ? dom.profile
                         : dom != null && dom.profile != null ? dom.profile : person.contractDom;
                 if (profile == null) profile = ProfileData.empty(dom == null
                         ? activity.getString(R.string.role_unknown_data) : dom.name);
                 OverviewUi.Identity identity = OverviewUi.identity(linked, profile, true, "home_contract_dom");
-                OverviewUi.compactIdentityGap(linked, identity.view);
                 if (!profile.about.isEmpty()) {
                     TextView about = OverviewUi.text(activity, profile.about, 13, false);
                     about.setMaxLines(2); about.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -658,14 +657,12 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
                     app.dailyMinutes, null, app.dailyMinutes > 0 ? app.budgetMillis : 0));
         }
         values = PersonSnapshot.Allowance.ordered(values);
-        OverviewUi.heading(card, R.string.role_app_time, selection.allUsage
+        OverviewUi.homeHeader(card, R.string.role_app_time).action(selection.allUsage
                 ? R.string.profile_show_less : R.string.overview_show_all, () -> {
                     selection.allUsage = !selection.allUsage;
                     selection.requestedUsagePackage = null;
                     renderSub(subPerson, subDom);
-                }, true);
-        android.view.ViewGroup header = (android.view.ViewGroup) card.getChildAt(0);
-        header.getChildAt(header.getChildCount() - 1).setTag("home_usage_all");
+                }).setTag("home_usage_all");
         int shown = selection.allUsage ? values.size() : Math.min(3, values.size());
         for (int index = 0; index < shown; index++) {
             PersonSnapshot.Allowance value = values.get(index);

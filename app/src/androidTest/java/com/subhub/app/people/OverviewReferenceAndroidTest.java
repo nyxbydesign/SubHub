@@ -235,14 +235,13 @@ public final class OverviewReferenceAndroidTest {
                 assertNotNull(root.findViewWithTag("activity_preview_entry:overview-fact-0"));
                 ViewGroup favorite = root.findViewWithTag("home_favorite:" + people.get().get(0).id.value());
                 ViewGroup activityCard = root.findViewWithTag("activity_preview:all");
-                assertNotNull(favorite);
-                assertNotNull(activityCard);
-                for (ViewGroup card : new ViewGroup[]{favorite, activityCard}) {
-                    ViewGroup heading = (ViewGroup) card.getChildAt(0);
-                    assertEquals(a.getResources().getDimensionPixelSize(R.dimen.ui_card_padding_vertical),
-                            card.getPaddingTop());
-                    assertEquals(card.getPaddingTop(), heading.getTop() + heading.getChildAt(0).getTop());
-                }
+                assertHomeHeader(favorite, R.string.home_favorite_title);
+                assertHomeHeader(activityCard, R.string.overview_activity);
+                assertHomeHeader(tagged(a, "home_journal:dom"), R.string.overview_your_journal);
+                assertHomeHeader(tagged(a, "achievement_preview"), R.string.achievements_title);
+                View recentPerson = tagged(a, "home_recent_person:" + people.get().get(1).id.value());
+                assertHomeHeader((View) recentPerson.getParent(), R.string.home_recent_additions);
+                assertNull(tagged(a, "home_help:dom").findViewWithTag("home_card_header"));
             });
             tap("home_journal:dom"); JournalActivity own = resumed(JournalActivity.class);
             assertTrue(own.getIntent().getBooleanExtra("journal_dom", false));
@@ -364,27 +363,21 @@ public final class OverviewReferenceAndroidTest {
                 assertTrue(((TextView) tagged(a, "home_contract_dom_details")).getText().toString().contains("34"));
                 ViewGroup identity = (ViewGroup) tagged(a, "home_assigned_dom_connection");
                 ViewGroup domCard = (ViewGroup) identity.getParent();
-                ViewGroup domHeading = (ViewGroup) domCard.getChildAt(0);
-                View domTitle = domHeading.getChildAt(0), openContract = domHeading.getChildAt(1);
                 ViewGroup sessionCard = a.findViewById(R.id.home_service_widget);
-                int[] domTop = new int[2], domCardTop = new int[2];
-                domTitle.getLocationInWindow(domTop); domCard.getLocationInWindow(domCardTop);
-                assertEquals("Your Dom uses the regular card top inset",
-                        sessionCard.getPaddingTop(), domCard.getPaddingTop());
-                ViewGroup usageCard = (ViewGroup) tagged(a, "home_app_time");
-                View usageTitle = ((ViewGroup) usageCard.getChildAt(0)).getChildAt(0);
+                View usageCard = tagged(a, "home_app_time");
+                assertHomeHeader(domCard, R.string.overview_your_dom);
+                assertHomeHeader(sessionCard, R.string.role_session);
+                assertHomeHeader(usageCard, R.string.role_app_time);
+                assertHomeHeader(tagged(a, "home_journal:sub"), R.string.overview_your_journal);
+                assertHomeHeader(tagged(a, "achievement_preview"), R.string.achievements_title);
+                assertEquals(sessionCard.getPaddingTop(), domCard.getPaddingTop());
                 assertEquals(domCard.getPaddingTop(), usageCard.getPaddingTop());
                 assertEquals(domCard.getPaddingStart(), usageCard.getPaddingStart());
-                assertEquals("App Time title begins at the standard card inset",
-                        usageCard.getPaddingTop(), usageTitle.getTop() + usageCard.getChildAt(0).getTop());
-                assertEquals("The heading starts at the standard card inset",
-                        domCard.getPaddingTop(), domTop[1] - domCardTop[1]);
-                int[] actionTop = new int[2]; openContract.getLocationInWindow(actionTop);
-                assertEquals("Your Dom and Open Contract share a text baseline",
-                        domTop[1] + ((TextView) domTitle).getBaseline(),
-                        actionTop[1] + openContract.getBaseline());
+                View openContract = tagged(a, "home_open_contract");
                 assertTrue(openContract.isClickable());
                 assertTrue(openContract.getHeight() >= PersonUi.dp(a, 48));
+                assertNull(tagged(a, "home_tasks").findViewWithTag("home_card_header"));
+                assertNull(tagged(a, "home_help").findViewWithTag("home_card_header"));
                 assertCanvasFits((ServiceCountdownView) a.findViewById(R.id.service_countdown));
                 try {
                     TextView state = (TextView) tagged(a, "overview_session_state");
@@ -398,7 +391,7 @@ public final class OverviewReferenceAndroidTest {
             assertFalse(own.getIntent().getBooleanExtra("journal_dom", true));
             assertEquals(PersonId.LOCAL.value(), own.getIntent().getStringExtra(PersonRoutes.EXTRA_PERSON_ID));
             onMain(own::finish); resumed(MainActivity.class);
-            tap("home_assigned_dom_connection"); ContractActivity contract = resumed(ContractActivity.class);
+            tap("home_open_contract"); ContractActivity contract = resumed(ContractActivity.class);
             assertReadOnly(contract.findViewById(R.id.role_page_body));
             onMain(contract::finish); resumed(MainActivity.class);
             onView(withId(R.id.primary_header_settings)).perform(NativeUiActions.revealAboveNavigation(), click());
@@ -780,6 +773,20 @@ public final class OverviewReferenceAndroidTest {
     private Intent home() { return new Intent(context, MainActivity.class).setAction(Intent.ACTION_MAIN)
             .putExtra(MainActivity.EXTRA_SUPPRESS_PERMISSION_READINESS, true); }
     private static void tap(String tag) { onView(withTagValue(is(tag))).perform(NativeUiActions.revealAboveNavigation(), click()); }
+    private static void assertHomeHeader(View card, int title) {
+        assertNotNull(card);
+        ViewGroup header = card.findViewWithTag("home_card_header");
+        assertNotNull(header);
+        TextView label = header.findViewWithTag("home_card_title");
+        assertEquals(card.getContext().getString(title), label.getText().toString());
+        View line = header.findViewWithTag("home_card_underline");
+        assertNotNull(line);
+        assertEquals(card.getContext().getColor(R.color.outline_subtle),
+                ((android.graphics.drawable.ColorDrawable) line.getBackground()).getColor());
+        assertEquals(header.getWidth(), line.getWidth());
+        assertEquals(PersonUi.dp(card.getContext(), 1), line.getHeight());
+    }
+
     private static View tagged(Activity activity, String tag) { return activity.getWindow().getDecorView().findViewWithTag(tag); }
     private static boolean hasText(View view, String text) {
         if (view == null || view.getVisibility() != View.VISIBLE) return false;

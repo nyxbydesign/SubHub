@@ -95,9 +95,9 @@ public final class ActivityPreview {
             com.subhub.app.util.UiIdentity.cardPadding(this);
             if (subs) com.subhub.app.people.OverviewUi.heading(this, R.string.overview_activity, 0, null);
             else if (overview) {
-                com.subhub.app.people.OverviewUi.heading(this, R.string.overview_activity, R.string.dom_activity_view_all, this::openAll, true);
-                android.view.ViewGroup header = (android.view.ViewGroup) getChildAt(getChildCount() - 1);
-                header.getChildAt(header.getChildCount() - 1).setTag("activity_preview_view_all:" + (person == null ? "all" : person.value()));
+                com.subhub.app.people.OverviewUi.homeHeader(this, R.string.overview_activity)
+                        .action(R.string.dom_activity_view_all, this::openAll)
+                        .setTag("activity_preview_view_all:" + (person == null ? "all" : person.value()));
             } else PersonUi.text(this, context.getString(ActivitySources.repository().localOnly()
                     ? R.string.dom_activity_recent_local : R.string.dom_activity_recent), true);
             rows = PersonUi.column(context);
