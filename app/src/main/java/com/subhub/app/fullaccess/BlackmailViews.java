@@ -336,13 +336,20 @@ final class BlackmailViews {
         } catch (IllegalArgumentException invalid) { return null; }
     }
 
+    private static final int LEADING_EDGE_DP = 36;
+    private static final int LEADING_GAP_DP = 10;
+
+    static int rowTextInset(Context context) {
+        return dp(context, LEADING_EDGE_DP) + dp(context, LEADING_GAP_DP);
+    }
+
     private static void leading(LinearLayout row, Context context, int icon, CharSequence title, Bitmap photo) {
         FrameLayout chip = new FrameLayout(context);
         chip.setBackground(shape(context, R.color.control_checked_surface, 22));
         chip.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         chip.setClipToOutline(true);
-        LinearLayout.LayoutParams dimensions = new LinearLayout.LayoutParams(dp(context, 36), dp(context, 36));
-        dimensions.setMarginEnd(dp(context, 10));
+        LinearLayout.LayoutParams dimensions = new LinearLayout.LayoutParams(dp(context, LEADING_EDGE_DP), dp(context, LEADING_EDGE_DP));
+        dimensions.setMarginEnd(dp(context, LEADING_GAP_DP));
         row.addView(chip, dimensions);
         if (photo != null) {
             ImageView image = new ImageView(context);

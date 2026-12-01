@@ -1108,19 +1108,23 @@ final class FullAccessViewer implements AutoCloseable {
         androidx.core.view.ViewCompat.setStateDescription(row, activity.getText(
                 expanded ? R.string.full_access_app_expanded : R.string.full_access_app_collapsed));
         if (!expanded) return;
+        LinearLayout details = PersonUi.column(activity);
+        LinearLayout.LayoutParams aligned = new LinearLayout.LayoutParams(-1, -2);
+        aligned.setMarginStart(BlackmailViews.rowTextInset(activity));
+        card.addView(details, aligned);
         LinearLayout actions = new LinearLayout(activity);
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setBaselineAligned(false);
         actions.setTag("device_access_app_actions:" + id);
-        card.addView(actions, new LinearLayout.LayoutParams(-1, -2));
-        renderLaunchBlock(card, actions, session, id);
+        details.addView(actions, new LinearLayout.LayoutParams(-1, -2));
+        renderLaunchBlock(details, actions, session, id);
         FullAccessAppActions.State state = session.appActions;
         if (session.appActionPending) {
-            if (!session.blockPending) PersonUi.text(card, activity.getText(R.string.full_access_waiting), false);
+            if (!session.blockPending) PersonUi.text(details, activity.getText(R.string.full_access_waiting), false);
             return;
         }
         if (state == null) {
-            PersonUi.text(card, activity.getText(R.string.full_access_app_controls_unavailable), false);
+            PersonUi.text(details, activity.getText(R.string.full_access_app_controls_unavailable), false);
             inlineAppAction(actions, R.string.role_retry, () -> readAppActions(session, id));
             return;
         }
@@ -1129,7 +1133,7 @@ final class FullAccessViewer implements AutoCloseable {
                     ? R.string.full_access_app_edit_limit : R.string.full_access_app_add_limit,
                     () -> askAppLimit(session, id, state));
         } else {
-            PersonUi.text(card, activity.getText(R.string.full_access_app_limit_off), false);
+            PersonUi.text(details, activity.getText(R.string.full_access_app_limit_off), false);
         }
     }
 
@@ -1141,7 +1145,8 @@ final class FullAccessViewer implements AutoCloseable {
         params.weight = 1f;
         if (second) params.setMarginStart(PersonUi.dp(activity, 4));
         button.setLayoutParams(params);
-        button.setMaxLines(2);
+        // Keep two actions inline without clipping text at larger system font sizes.
+        button.setSingleLine(false);
     }
 
     private void renderLaunchBlock(LinearLayout card, LinearLayout actions, Section session, String id) {
@@ -1271,7 +1276,9 @@ final class FullAccessViewer implements AutoCloseable {
         minutes.setHint(R.string.full_access_app_limit_minutes);
         minutes.setText(String.valueOf(state.minutes()));
         minutes.setSelectAllOnFocus(true);
-        body.addView(minutes, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams field = new LinearLayout.LayoutParams(-1, -2);
+        if (state.needsInclusion()) field.topMargin = activity.getResources().getDimensionPixelSize(R.dimen.ui_gap_inline);
+        body.addView(minutes, field);
         androidx.appcompat.app.AlertDialog dialog = com.subhub.app.util.ThemedDialogs.builder(activity)
                 .setTitle(R.string.full_access_app_limit_minutes).setView(body)
                 .setNegativeButton(android.R.string.cancel, null)
