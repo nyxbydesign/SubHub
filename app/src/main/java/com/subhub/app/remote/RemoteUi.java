@@ -84,6 +84,23 @@ public final class RemoteUi implements ConnectionUi {
         });
     }
 
+    private static final java.util.concurrent.CopyOnWriteArrayList<java.util.function.Consumer<PersonId>>
+            notificationSignalObservers = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /** Foreground viewer opt-in; signals contain no data and carry the exact selected pairing. */
+    public static AutoCloseable observeNotificationSignal(java.util.function.Consumer<PersonId> observer) {
+        notificationSignalObservers.addIfAbsent(java.util.Objects.requireNonNull(observer));
+        return () -> notificationSignalObservers.remove(observer);
+    }
+
+    static void notificationSignalReceived(PersonId person) {
+        if (notificationSignalObservers.isEmpty()) return;
+        iconMain.post(() -> {
+            for (var observer : notificationSignalObservers) try { observer.accept(person); }
+            catch (RuntimeException ignored) { /* Observer owns its state. */ }
+        });
+    }
+
     private static final java.util.concurrent.atomic.AtomicBoolean configurationNotification=new java.util.concurrent.atomic.AtomicBoolean();
     /** Event-driven save/receipt updates; no new polling or network work. */
     public static AutoCloseable observeConfiguration(Runnable observer){

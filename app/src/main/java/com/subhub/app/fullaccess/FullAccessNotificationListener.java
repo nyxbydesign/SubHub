@@ -20,6 +20,7 @@ import java.security.NoSuchAlgorithmException;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.PriorityQueue;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -58,6 +59,8 @@ public final class FullAccessNotificationListener extends NotificationListenerSe
 
     static final Preview EMPTY = new Preview("", "");
     private static volatile FullAccessNotificationListener connected;
+    // Only the writer touches this transient dedupe map. Raw notification keys never leave Android.
+    private final LinkedHashMap<String,Long> sentSignals = new LinkedHashMap<>();
     private final ThreadPoolExecutor writes = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(RETAINED_LIMIT), new ThreadPoolExecutor.DiscardPolicy());
 
@@ -72,11 +75,45 @@ public final class FullAccessNotificationListener extends NotificationListenerSe
     }
 
     @Override public void onListenerDisconnected() {
-        if (connected == this) connected = null;
+        if (connected == this) {
+            connected = null;
+            com.subhub.app.remote.RemoteFeature.clearNotificationPreviewKeys();
+        }
     }
 
+    static boolean connectedForForwarding() { return connected != null; }
+
     @Override public void onNotificationPosted(StatusBarNotification notification) {
-        capture(notification, FullAccessDataSources.notificationChoice(this), DemoFullAccess.notificationChoice(this));
+        Choice paired = FullAccessDataSources.notificationChoice(this);
+        capture(notification, paired, DemoFullAccess.notificationChoice(this));
+        // Signal only fresh public events (never a replay of active/snoozed history).
+        if (connected != this || paired == null || !eligible(notification)) return;
+        Notification source = notification.getNotification();
+        if (source.visibility != Notification.VISIBILITY_PUBLIC
+                || (source.flags & (Notification.FLAG_GROUP_SUMMARY | Notification.FLAG_ONGOING_EVENT)) != 0) return;
+        Preview publicPreview = preview(source, paired.since(), System.currentTimeMillis());
+        if (publicPreview.empty()) return;
+        var eligiblePreview = com.subhub.app.remote.NotificationPreviewPolicy.select(
+                source.visibility == Notification.VISIBILITY_PUBLIC, source.category,
+                publicPreview.title(), publicPreview.text());
+        String key = keyDigest(notification.getKey());
+        if (key == null) return;
+        long postedAt = notification.getPostTime();
+        writes.execute(() -> {
+            if (connected != this) return;
+            long now = System.currentTimeMillis();
+            sentSignals.values().removeIf(at -> at > now || now - at >= 60_000);
+            if (sentSignals.containsKey(key)) return;
+            if (sentSignals.size() >= RETAINED_LIMIT)
+                sentSignals.remove(sentSignals.keySet().iterator().next());
+            sentSignals.put(key, postedAt);
+            try {
+                com.subhub.app.remote.RemoteFeature.get(this).sendPairedNotificationSignal(
+                        paired.epoch(), postedAt, eligiblePreview.title(), eligiblePreview.detail());
+            } catch (RuntimeException unavailable) {
+                // Transport must not prevent existing on-demand notification capture.
+            }
+        });
     }
 
     @Override public void onDestroy() {

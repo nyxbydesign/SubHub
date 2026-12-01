@@ -29,6 +29,11 @@ final class FullAccessExchange {
 
     static boolean validScope(String scope) { return scope != null && SCOPES.contains(scope); }
 
+    interface NotificationPreviewKeys {
+        NotificationPreviewInbox.Released key(String event);
+        boolean current();
+    }
+
     static void serve(Context context, PeerTransport.Connection connection, String scope, BooleanSupplier current,
             BooleanSupplier foreground, boolean screenRequestStates, Consumer<AutoCloseable> ownSource) throws Exception {
         serve(context, connection, scope, current, foreground, screenRequestStates, false, ownSource);
@@ -43,6 +48,13 @@ final class FullAccessExchange {
     static void serve(Context context, PeerTransport.Connection connection, String scope, BooleanSupplier current,
             BooleanSupplier foreground, boolean screenRequestStates, boolean screenVideoRequested,
             Consumer<AutoCloseable> ownSource, AppBlockControl appBlocks) throws Exception {
+        serve(context, connection, scope, current, foreground, screenRequestStates, screenVideoRequested,
+                ownSource, appBlocks, null);
+    }
+
+    static void serve(Context context, PeerTransport.Connection connection, String scope, BooleanSupplier current,
+            BooleanSupplier foreground, boolean screenRequestStates, boolean screenVideoRequested,
+            Consumer<AutoCloseable> ownSource, AppBlockControl appBlocks, NotificationPreviewKeys previewKeys) throws Exception {
         if (!current.getAsBoolean()) {
             RemoteProtocol.write(connection.output(), FullAccessChannel.frame(FullAccessChannel.OPENED)
                     .put("status", "disabled"));
@@ -63,13 +75,27 @@ final class FullAccessExchange {
                     .put("detailVersion", FullAccessChannel.DETAIL_VERSION)
                     .put(FullAccessVideo.CAPABILITY, video)
                     .put("lazyContactPhotos", "contacts".equals(scope)).put("lazyAppUsage", "apps".equals(scope))
-                    .put(com.subhub.app.fullaccess.LaunchBlocks.CAPABILITY, "apps".equals(scope) && appBlocks != null), current);
+                    .put(com.subhub.app.fullaccess.LaunchBlocks.CAPABILITY, "apps".equals(scope) && appBlocks != null)
+                    .put(NotificationPreviewInbox.CAPABILITY, "notifications".equals(scope) && previewKeys != null), current);
             while (current.getAsBoolean()) {
                 connection.setReadTimeoutMillis("screen".equals(scope) ? 4_000 : 12_000);
                 JSONObject request = RemoteProtocol.read(connection.input());
                 FullAccessChannel.require(request, FullAccessChannel.REQUEST);
                 String operation = FullAccessChannel.text(request, "op");
-                if ("apps".equals(scope) && appBlocks != null
+                if ("notifications".equals(scope) && previewKeys != null
+                        && NotificationPreviewInbox.REQUEST_KEY.equals(operation)) {
+                    String event = FullAccessChannel.text(request, "node");
+                    if (!event.matches("[0-9a-f]{32}") || !FullAccessChannel.text(request, "cursor").isEmpty())
+                        throw new IOException("Invalid preview request");
+                    var released = current.getAsBoolean() && previewKeys.current() ? previewKeys.key(event) : null;
+                    if (released == null) respond(connection, new JSONObject().put("status", "unavailable"), current);
+                    else try {
+                        respond(connection, new JSONObject().put("status", "ok")
+                                .put("key", Base64.getEncoder().encodeToString(released.key())),
+                                () -> current.getAsBoolean() && previewKeys.current()
+                                        && released.observedExpiry() > android.os.SystemClock.elapsedRealtime());
+                    } finally { java.util.Arrays.fill(released.key(), (byte) 0); }
+                } else if ("apps".equals(scope) && appBlocks != null
                         && ("launch_block_status".equals(operation) || "launch_block".equals(operation)
                         || "launch_unblock".equals(operation))) {
                     if (!current.getAsBoolean()) throw new IOException("Device Access was revoked");

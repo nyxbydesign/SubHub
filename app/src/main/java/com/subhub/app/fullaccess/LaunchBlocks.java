@@ -3,9 +3,10 @@ package com.subhub.app.fullaccess;
 import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
-import android.os.Build;
+import android.provider.Settings;
+import android.provider.Telephony;
+import android.telecom.TelecomManager;
 
 import java.util.Set;
 import java.util.function.BooleanSupplier;
@@ -17,8 +18,13 @@ public final class LaunchBlocks {
     private static final Set<String> ESSENTIAL_PERMISSIONS = Set.of(Manifest.permission.CALL_PHONE,
             Manifest.permission.READ_PHONE_STATE, Manifest.permission.SEND_SMS,
             Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS,
-            Manifest.permission.RECORD_AUDIO, Manifest.permission.BIND_ACCESSIBILITY_SERVICE,
-            Manifest.permission.BIND_DEVICE_ADMIN, Manifest.permission.BIND_INPUT_METHOD);
+            Manifest.permission.BIND_ACCESSIBILITY_SERVICE,
+            Manifest.permission.BIND_DEVICE_ADMIN, Manifest.permission.BIND_INPUT_METHOD,
+            "android.permission.BIND_AUTOFILL_SERVICE", "android.permission.BIND_CREDENTIAL_PROVIDER_SERVICE",
+            "android.permission.BIND_VPN_SERVICE", "android.permission.BIND_VOICE_INTERACTION",
+            "android.permission.BIND_INCALL_SERVICE", "android.permission.BIND_TELECOM_CONNECTION_SERVICE",
+            "android.permission.BIND_NOTIFICATION_LISTENER_SERVICE",
+            "android.permission.BODY_SENSORS", "android.permission.BODY_SENSORS_BACKGROUND");
 
     private LaunchBlocks() { }
 
@@ -38,6 +44,7 @@ public final class LaunchBlocks {
         Object owner = RULES.owner();
         if (owner == null || !eligible(context, app) || !current.getAsBoolean()) return "unavailable";
         var grant = new LaunchBlockLedger.Grant(identity, generation, epoch);
+        if (FullAccessGrant.launchBlockNeedsRenewal(context, grant)) return "renew_required";
         String[] result = { "unavailable" };
         FullAccessGrant.withLaunchBlockGrant(context, grant, () -> {
             if (RULES.owner() != owner) return false;
@@ -55,7 +62,7 @@ public final class LaunchBlocks {
                 grant.equals(RULES.rule(owner, app)) && requestHome.getAsBoolean());
     }
 
-    /** Positive eligibility for entertainment apps; unknown roles and essential apps fail open. */
+    /** Ordinary launcher apps in any category; system, access and recovery components stay available. */
     private static boolean eligible(Context context, String app) {
         if (app == null || app.isEmpty() || app.indexOf(',') >= 0
                 || !FullAccessAppsSource.validPackages(app) || app.equals(context.getPackageName())
@@ -64,30 +71,47 @@ public final class LaunchBlocks {
         try {
             var info = manager.getPackageInfo(app, PackageManager.GET_PERMISSIONS | PackageManager.GET_SERVICES
                     | PackageManager.GET_RECEIVERS);
-            ApplicationInfo application = info.applicationInfo;
-            if (application == null || !application.enabled || FullAccessAppsSource.isSystemApp(application.flags))
+            var application = info.applicationInfo;
+            if (application == null || !ordinaryLaunchTarget(application.enabled,
+                    FullAccessAppsSource.isSystemApp(application.flags), manager.getLaunchIntentForPackage(app) != null))
                 return false;
-            if (Build.VERSION.SDK_INT < 26 || (application.category != ApplicationInfo.CATEGORY_GAME
-                    && application.category != ApplicationInfo.CATEGORY_VIDEO
-                    && application.category != ApplicationInfo.CATEGORY_IMAGE)) return false;
-            if (manager.getLaunchIntentForPackage(app) == null || !manager.queryIntentActivities(
-                    new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).setPackage(app), 0).isEmpty())
-                return false;
+            TelecomManager telecom = context.getSystemService(TelecomManager.class);
+            if ((telecom != null && app.equals(telecom.getDefaultDialerPackage()))
+                    || app.equals(Telephony.Sms.getDefaultSmsPackage(context))
+                    || handles(manager, app, new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME))
+                    || handles(manager, app, new Intent(Intent.ACTION_DIAL))
+                    || handles(manager, app, new Intent(Intent.ACTION_CALL))
+                    || handles(manager, app, new Intent(Settings.ACTION_SETTINGS))
+                    || handles(manager, app, new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    || handles(manager, app, new Intent(Settings.ACTION_SECURITY_SETTINGS))) return false;
             if (info.requestedPermissions != null) {
                 for (String permission : info.requestedPermissions)
-                    if (ESSENTIAL_PERMISSIONS.contains(permission)) return false;
+                    if (protectedPermission(permission)) return false;
             }
             if (info.services != null) {
                 for (var service : info.services)
-                    if (service.permission != null && ESSENTIAL_PERMISSIONS.contains(service.permission)) return false;
+                    if (protectedPermission(service.permission)) return false;
             }
             if (info.receivers != null) {
                 for (var receiver : info.receivers)
-                    if (receiver.permission != null && ESSENTIAL_PERMISSIONS.contains(receiver.permission)) return false;
+                    if (protectedPermission(receiver.permission)) return false;
             }
             return true;
         } catch (PackageManager.NameNotFoundException | RuntimeException unavailable) {
             return false;
         }
+    }
+
+    static boolean ordinaryLaunchTarget(boolean enabled, boolean system, boolean launchable) {
+        return enabled && !system && launchable;
+    }
+
+    static boolean protectedPermission(String permission) {
+        return permission != null && (ESSENTIAL_PERMISSIONS.contains(permission)
+                || permission.startsWith("android.permission.health."));
+    }
+
+    private static boolean handles(PackageManager manager, String app, Intent intent) {
+        return !manager.queryIntentActivities(intent.setPackage(app), 0).isEmpty();
     }
 }

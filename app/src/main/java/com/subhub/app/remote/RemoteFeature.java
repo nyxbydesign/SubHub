@@ -6,6 +6,7 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.people.People;
+import com.subhub.app.people.PersonId;
 import com.subhub.app.fullaccess.FullAccessGrant;
 import com.subhub.app.fullaccess.FullAccessFiles;
 import com.subhub.app.security.DeviceRolePreferences;
@@ -21,7 +22,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Owns one transport endpoint, bounded sessions and durable recovery independently of UI roles. */
 public final class RemoteFeature {
-    private static RemoteFeature instance;
+    private static volatile RemoteFeature instance;
     public static synchronized RemoteFeature get(Context context){if(instance==null)instance=new RemoteFeature(context);return instance;}
     private final Context context;
     public final RemoteStore store;
@@ -55,6 +56,21 @@ public final class RemoteFeature {
     private final Semaphore revocations=new Semaphore(1);
     private final ThreadPoolExecutor fullAccessIncoming = fullAccessWorkers("subhub-full-access-share");
     private final ThreadPoolExecutor fullAccessOutgoing = fullAccessWorkers("subhub-full-access-view");
+    private final ThreadPoolExecutor notificationSignalIncoming = notificationSignalWorker("receive");
+    private final ThreadPoolExecutor notificationSignalOutgoing = notificationSignalWorker("send");
+    private final NotificationPreviewInbox notificationPreviewInbox = new NotificationPreviewInbox();
+    private final Set<PeerTransport.Connection> notificationSignalSockets = ConcurrentHashMap.newKeySet();
+    private final AtomicBoolean notificationSignalBusy = new AtomicBoolean();
+    private long nextOutgoingNotificationSignal, nextIncomingNotificationSignal;
+
+    private static ThreadPoolExecutor notificationSignalWorker(String name) {
+        ThreadPoolExecutor worker = new ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(1), task -> new Thread(task, "subhub-notification-signal-" + name),
+                new ThreadPoolExecutor.AbortPolicy());
+        worker.allowCoreThreadTimeOut(true);
+        return worker;
+    }
+
     private final Map<PeerTransport.Connection, FullAccessShare> fullAccessShares = new ConcurrentHashMap<>();
     private final Set<FullAccessChannel> fullAccessViews = ConcurrentHashMap.newKeySet();
 
@@ -961,6 +977,14 @@ public final class RemoteFeature {
                 JSONObject first = RemoteProtocol.read(connection.input());
                 if (FullAccessChannel.OPEN.equals(first.optString("type"))) {
                     transferred.set(admitFullAccess(active, connection, first));
+                } else if (PairedNotificationSignal.OFFER.equals(first.optString("type"))) {
+                    AdmittedTask<Void> signal = new AdmittedTask<>(() -> {
+                        receivePairedNotificationSignal(connection, first);
+                        return null;
+                    }, () -> releaseIncoming(connection));
+                    transferred.set(true);
+                    try { notificationSignalIncoming.execute(signal); }
+                    catch (RejectedExecutionException full) { signal.cancel(false); }
                 } else {
                     // A full sync must never occupy the workers admitting new interactive views.
                     AdmittedTask<Void> session = new AdmittedTask<>(() -> {
@@ -1151,12 +1175,130 @@ public final class RemoteFeature {
         catch (RuntimeException unavailable) { return false; }
     }
 
+    /** Listener events only. Coalesce on a bounded worker and never create durable delivery records. */
+    public void sendPairedNotificationSignal(long epoch, long postedAt, String title, String detail) {
+        if (stopped || !notificationSignalBusy.compareAndSet(false, true)) return;
+        long sourceVersion = notificationPreviewInbox.sourceVersion();
+        leases.incrementAndGet();
+        AdmittedTask<Void> signal = new AdmittedTask<>(() -> {
+            forwardPairedNotificationSignal(epoch, postedAt, title, detail, sourceVersion);
+            return null;
+        }, () -> {
+            notificationSignalBusy.set(false);
+            leases.decrementAndGet();
+            deferSuspendIfIdle();
+        });
+        try { notificationSignalOutgoing.execute(signal); }
+        catch (RejectedExecutionException full) { signal.cancel(false); }
+    }
+
+    private boolean maySendPairedNotificationSignal(RemoteStore.Peer peer, long epoch, long postedAt) {
+        String activeRecipient = FullAccessGrant.pairedDomKey(context);
+        return !stopped && activeRecipient.equals(key(peer))
+                && PairedNotificationSignal.fresh(FullAccessGrant.notificationSignalSince(
+                        context, peer.identity, peer.generation, epoch), postedAt, System.currentTimeMillis());
+    }
+
+    private void forwardPairedNotificationSignal(long epoch, long postedAt, String title, String detail,
+            long sourceVersion) {
+        if (SystemClock.elapsedRealtime() < nextOutgoingNotificationSignal) return;
+        try {
+            RemoteStore.Peer peer = fullAccessSubPeer();
+            if (peer == null || !maySendPairedNotificationSignal(peer, epoch, postedAt)) return;
+            nextOutgoingNotificationSignal = SystemClock.elapsedRealtime() + 15_000;
+            try (PeerTransport.Connection connection = dialFullAccess(transport(), peer.identity, peer.route)) {
+                notificationSignalSockets.add(connection);
+                try {
+                    if (!peer.identity.equals(connection.authenticatedPeerIdentity())
+                            || !maySendPairedNotificationSignal(peer, epoch, postedAt)) return;
+                    connection.setReadTimeoutMillis(4_000);
+                    RemoteProtocol.write(connection.output(), PairedNotificationSignal.frame(
+                            PairedNotificationSignal.OFFER, peer.generation));
+                    PairedNotificationSignal.require(RemoteProtocol.read(connection.input()),
+                            PairedNotificationSignal.READY, peer.generation);
+                    if (!maySendPairedNotificationSignal(peer, epoch, postedAt)) return;
+                    var scope = new NotificationPreviewInbox.Scope(peer.identity, peer.generation);
+                    var envelope = notificationPreviewInbox.seal(scope, epoch, postedAt, title, detail,
+                            SystemClock.elapsedRealtime(), sourceVersion);
+                    if (envelope != null) scheduleNotificationPreviewExpiry();
+                    if (sourceVersion != notificationPreviewInbox.sourceVersion()
+                            || !maySendPairedNotificationSignal(peer, epoch, postedAt)) return;
+                    RemoteProtocol.write(connection.output(), PairedNotificationSignal.signal(peer.generation, envelope));
+                    PairedNotificationSignal.require(RemoteProtocol.read(connection.input()),
+                            PairedNotificationSignal.RECEIVED, peer.generation);
+                } finally { notificationSignalSockets.remove(connection); }
+            }
+        } catch (Exception unavailable) {
+            // Not delivered: do not retry an event, lower viewer gates, or save it for replay.
+        }
+    }
+
+    private void receivePairedNotificationSignal(PeerTransport.Connection connection, JSONObject first) {
+        if (!DeviceRolePreferences.supportsDom(context)
+                || SystemClock.elapsedRealtime() < nextIncomingNotificationSignal) return;
+        try {
+            String generation = RemoteProtocol.identifier(first.getString("generation"));
+            PairedNotificationSignal.require(first, PairedNotificationSignal.OFFER, generation);
+            String identity = RemoteProtocol.peerId(connection.authenticatedPeerIdentity());
+            RemoteStore.Peer peer = store.authorityObservation(() -> store.peer(identity, generation));
+            if (peer == null || peer.state != RemoteStore.State.ACTIVE || peer.localRole != RemoteProtocol.Role.DOM) return;
+            connection.setReadTimeoutMillis(4_000);
+            RemoteProtocol.write(connection.output(), PairedNotificationSignal.frame(
+                    PairedNotificationSignal.READY, generation));
+            var envelope = PairedNotificationSignal.readSignal(RemoteProtocol.read(connection.input()), generation);
+            if (stopped || !DeviceRolePreferences.supportsDom(context)) return;
+            boolean admitted = withActivePeer(peer, () -> {
+                if (!DeviceRolePreferences.supportsDom(context)) return false;
+                if (envelope != null) {
+                    notificationPreviewInbox.keep(new NotificationPreviewInbox.Scope(identity, generation),
+                            envelope, SystemClock.elapsedRealtime());
+                    scheduleNotificationPreviewExpiry();
+                }
+                RemoteUi.notificationSignalReceived(RemotePersonRepository.id(peer));
+                try { PairedNotificationSignal.display(context, identity, generation); }
+                catch (RuntimeException unavailable) { /* A permitted viewer may still refresh. */ }
+                return true;
+            });
+            if (!admitted) return;
+            nextIncomingNotificationSignal = SystemClock.elapsedRealtime() + 15_000;
+            RemoteProtocol.write(connection.output(), PairedNotificationSignal.frame(
+                    PairedNotificationSignal.RECEIVED, generation));
+        } catch (Exception invalidOrRevoked) {
+            // No source text, identifiers beyond the pair binding, or transport failure in logs.
+        }
+    }
+
+    private void scheduleNotificationPreviewExpiry() {
+        timer.schedule(() -> notificationPreviewInbox.prune(SystemClock.elapsedRealtime()),
+                NotificationPreviewInbox.TTL_MS, TimeUnit.MILLISECONDS);
+    }
+
+    /** Do not start a transport or read local state from the Android listener disconnect callback. */
+    public static void clearNotificationPreviewKeys() {
+        RemoteFeature current = instance;
+        if (current != null) current.revokeNotificationPreviewKeys();
+    }
+
+    private void revokeNotificationPreviewKeys() {
+        notificationPreviewInbox.clearSource();
+        try {
+            timer.execute(() -> {
+                for (PeerTransport.Connection connection : notificationSignalSockets) close(connection);
+                for (FullAccessShare share : fullAccessShares.values())
+                    if ("notifications".equals(share.scope)) share.close();
+            });
+        } catch (RejectedExecutionException stopped) { /* The owning shutdown closes transport. */ }
+    }
+
     public void closeFullAccessShares() {
         for (FullAccessShare share : fullAccessShares.values()) share.close();
+        revokeNotificationPreviewKeys();
     }
 
     private void retireFullAccessPairing(String identity, String generation) {
         com.subhub.app.fullaccess.LaunchBlocks.retirePair(identity, generation);
+        PairedNotificationSignal.clear(context, identity, generation);
+        notificationPreviewInbox.remove(new NotificationPreviewInbox.Scope(identity, generation));
         try {
             timer.execute(() -> {
                 for (FullAccessShare share : fullAccessShares.values()) {
@@ -1177,7 +1319,7 @@ public final class RemoteFeature {
         if (peer == null || peer.state != RemoteStore.State.ACTIVE || peer.localRole != RemoteProtocol.Role.SUB)
             return false;
         long epoch = FullAccessGrant.epoch(context, identity, generation);
-        FullAccessShare share = new FullAccessShare(active, connection, peer, epoch);
+        FullAccessShare share = new FullAccessShare(active, connection, peer, epoch, scope);
         fullAccessShares.put(connection, share);
         connectionDeadlines.remove(connection);
         connections.put(connection, key(peer));
@@ -1198,7 +1340,7 @@ public final class RemoteFeature {
                                     withActiveDeviceAccessBlockPeer(peer.identity, peer.generation,
                                             () -> com.subhub.app.fullaccess.LaunchBlocks.state(context, peer.identity,
                                                     peer.generation, epoch, app, next, () -> share.current()
-                                                            && com.subhub.app.fullaccess.FullAccessDataSources.isScopeEnabled(context, "apps"))) : null);
+                                                            && com.subhub.app.fullaccess.FullAccessDataSources.isScopeEnabled(context, "apps"))) : null, "notifications".equals(scope) ? previewKeys(share) : null);
                 } catch (Exception unavailable) {
                     if (!share.closed.get() && !(unavailable instanceof java.io.EOFException))
                         logSessionFailure("blackmail-" + scope + "-read", unavailable);
@@ -1217,20 +1359,84 @@ public final class RemoteFeature {
         }
     }
 
+    private FullAccessExchange.NotificationPreviewKeys previewKeys(FullAccessShare share) {
+        RemoteStore.Peer peer = share.peer;
+        var scope = new NotificationPreviewInbox.Scope(peer.identity, peer.generation);
+        return new FullAccessExchange.NotificationPreviewKeys() {
+            @Override public NotificationPreviewInbox.Released key(String event) {
+                try {
+                    return store.authorityAccess(() -> {
+                        if (!current()) return null;
+                        long since = FullAccessGrant.notificationSignalSince(
+                                context, peer.identity, peer.generation, share.epoch);
+                        return notificationPreviewInbox.key(scope, share.epoch, event, since,
+                                SystemClock.elapsedRealtime());
+                    });
+                } catch (RuntimeException unavailable) { return null; }
+            }
+
+            @Override public boolean current() {
+                return share.current() && RemoteFeature.key(peer).equals(FullAccessGrant.pairedDomKey(context))
+                        && FullAccessGrant.notificationSignalSince(context, peer.identity, peer.generation, share.epoch) > 0;
+            }
+        };
+    }
+
+    public record PairedNotificationPreview(String id, String title, String detail, long expiresElapsed) {}
+
+    /** Worker-only view path. Locked and background code cannot open previews. */
+    public List<PairedNotificationPreview> readNotificationPreviews(PersonId target, FullAccessChannel channel) {
+        if (target == null || channel == null || !channel.suppliesNotificationPreviewKeys()
+                || !channel.isCurrent()) return List.of();
+        String identity = channel.authenticatedIdentity();
+        try {
+            RemoteStore.Peer peer = store.authorityObservation(() -> {
+                for (RemoteStore.Peer selected : store.peers(false)) {
+                    if (selected.state == RemoteStore.State.ACTIVE && selected.localRole == RemoteProtocol.Role.DOM
+                            && identity.equals(selected.identity) && target.equals(RemotePersonRepository.id(selected)))
+                        return selected;
+                }
+                return null;
+            });
+            if (peer == null) return List.of();
+            var scope = new NotificationPreviewInbox.Scope(identity, peer.generation);
+            var pending = notificationPreviewInbox.pending(scope, SystemClock.elapsedRealtime());
+            List<PairedNotificationPreview> opened = new ArrayList<>();
+            for (int i = pending.size() - 1; i >= 0 && opened.size() < 4; i--) {
+                var envelope = pending.get(i);
+                if (!channel.isCurrent()) return List.of();
+                byte[] key = channel.notificationPreviewKey(envelope.id());
+                if (key == null) continue;
+                try {
+                    long deadline = notificationPreviewInbox.deadline(scope, envelope, SystemClock.elapsedRealtime());
+                    if (!channel.isCurrent() || deadline <= 0) continue;
+                    var preview = NotificationPreviewInbox.open(peer.generation, envelope, key);
+                    if (channel.isCurrent() && deadline > SystemClock.elapsedRealtime())
+                        opened.add(new PairedNotificationPreview(
+                                preview.id(), preview.title(), preview.detail(), deadline));
+                } finally { Arrays.fill(key, (byte) 0); }
+            }
+            return channel.isCurrent() ? List.copyOf(opened) : List.of();
+        } catch (Exception unavailable) { return List.of(); }
+    }
+
     private final class FullAccessShare {
         final PeerTransport active;
         final PeerTransport.Connection connection;
         final RemoteStore.Peer peer;
         final long epoch;
+        final String scope;
         final AtomicBoolean closed = new AtomicBoolean();
         final AtomicReference<AutoCloseable> source = new AtomicReference<>();
         volatile ScheduledFuture<?> watchdog;
 
-        FullAccessShare(PeerTransport active, PeerTransport.Connection connection, RemoteStore.Peer peer, long epoch) {
+        FullAccessShare(PeerTransport active, PeerTransport.Connection connection, RemoteStore.Peer peer, long epoch,
+                String scope) {
             this.active = active;
             this.connection = connection;
             this.peer = peer;
             this.epoch = epoch;
+            this.scope = scope;
         }
 
         boolean current() {
@@ -1665,10 +1871,10 @@ public final class RemoteFeature {
         for(PairingOperationLease lease:pairingLeases.values())lease.close();
         foreground=false;timer.shutdownNow();synchronized(endpointLock){PeerTransport previous=endpoint;endpoint=null;if(previous!=null)close(previous);}
         acceptor.shutdownNow();
-        for(ThreadPoolExecutor pool:new ThreadPoolExecutor[]{operations,incomingOpeners,incomingSessions,sessions,fullAccessIncoming,fullAccessOutgoing}) {
+        for(ThreadPoolExecutor pool:new ThreadPoolExecutor[]{operations,incomingOpeners,incomingSessions,sessions,fullAccessIncoming,fullAccessOutgoing,notificationSignalIncoming,notificationSignalOutgoing}) {
             for(Runnable queued:pool.shutdownNow())if(queued instanceof Future<?>)((Future<?>)queued).cancel(false);
         }
-        for(ThreadPoolExecutor pool:new ThreadPoolExecutor[]{operations,incomingOpeners,incomingSessions,sessions,fullAccessIncoming,fullAccessOutgoing})
+        for(ThreadPoolExecutor pool:new ThreadPoolExecutor[]{operations,incomingOpeners,incomingSessions,sessions,fullAccessIncoming,fullAccessOutgoing,notificationSignalIncoming,notificationSignalOutgoing})
             if(!pool.awaitTermination(10,TimeUnit.SECONDS))throw new IllegalStateException("Peer work did not stop");
         acceptor.awaitTermination(10,TimeUnit.SECONDS);
         if(!pairingDeadlineTimer.awaitTermination(10,TimeUnit.SECONDS))throw new IllegalStateException("Pairing deadlines did not stop");

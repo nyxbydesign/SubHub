@@ -104,6 +104,7 @@ final class FullAccessViewer implements AutoCloseable {
     private boolean resumed;
     private AutoCloseable dashboardPresence;
     private AutoCloseable dashboardRuntime;
+    private AutoCloseable notificationSignals;
     private DashboardRead dashboardRead;
     private Runnable dashboardTimeout;
     private final SharedPreferences.OnSharedPreferenceChangeListener demoPreviewChange =
@@ -120,6 +121,18 @@ final class FullAccessViewer implements AutoCloseable {
             if (session != null && session.connected && (session.channel != null && !session.channel.isOpen()
                     || session.localFiles != null && !session.localFiles.isStorageGrantCurrent()))
                 stopWith(session, R.string.full_access_unavailable);
+            if (session != null && current(session) && !session.forwardedPreviews.isEmpty()) {
+                long now = android.os.SystemClock.elapsedRealtime();
+                List<RemoteFeature.PairedNotificationPreview> current = new ArrayList<>();
+                if (activity.hasWindowFocus()
+                        && com.subhub.app.security.ControllerPinManager.isDomWorkspaceUnlocked())
+                    for (var preview : session.forwardedPreviews)
+                        if (preview.expiresElapsed() > now) current.add(preview);
+                if (current.size() != session.forwardedPreviews.size()) {
+                    session.forwardedPreviews = List.copyOf(current);
+                    showList(session);
+                }
+            }
             main.postDelayed(this, SESSION_CHECK_MILLIS);
         }
     };
@@ -248,6 +261,8 @@ final class FullAccessViewer implements AutoCloseable {
         invalidateDashboardPreviews();
         if (demo != null) DemoFullAccess.choices(app).unregisterOnSharedPreferenceChangeListener(demoPreviewChange);
         stopDashboardStatus();
+        closeDashboardObserver(notificationSignals);
+        notificationSignals = null;
         for (Map.Entry<String, Section> entry : sections.entrySet()) {
             Section section = entry.getValue();
             section.retire();
@@ -304,6 +319,11 @@ final class FullAccessViewer implements AutoCloseable {
             return;
         }
         Section section = sections.get(selectedScope);
+        if (demo == null && target != null && "notifications".equals(selectedScope)
+                && notificationSignals == null)
+            notificationSignals = RemoteUi.observeNotificationSignal(person -> {
+                if (target.equals(person)) refreshFromNotificationSignal(section);
+            });
         detailScrollPending = detailScroll > 0 && !"screen".equals(selectedScope);
         if ("screen".equals(selectedScope) && !entered) screenRequestEnded();
         else if (demo == null || persistent(section)) openLive(section);
@@ -594,6 +614,21 @@ final class FullAccessViewer implements AutoCloseable {
         }, failure -> { if (current(session)) stopWith(session, R.string.full_access_unavailable); });
     }
 
+    // A background signal can only invalidate an already open foreground view. It grants no
+    // read authority and cannot open a view. Every page still goes through the original channel.
+    private void refreshFromNotificationSignal(Section session) {
+        FullAccessChannel channel = session.channel;
+        if (!current(session) || channel == null || !channel.isOpen() || !activity.hasWindowFocus()
+                || !com.subhub.app.security.ControllerPinManager.isDomWorkspaceUnlocked()) return;
+        if (session.working) {
+            // The existing ten-second refresh remains the fallback if this read is busy.
+            return;
+        }
+        main.removeCallbacks(session.refresh);
+        loadPage(session, "");
+        if (session.group != null) loadGroup(session, session.group, "");
+    }
+
     private void loadPage(Section session, String requestedCursor) {
         if (!current(session) || session.working || conversation != null) return;
         session.working = true;
@@ -673,6 +708,7 @@ final class FullAccessViewer implements AutoCloseable {
 
     private void receiveList(Section session, String cursor, JSONObject page, String status) {
         if (!"ok".equals(status) && !"ready".equals(status)) {
+            if ("notifications".equals(session.scope)) session.forwardedPreviews = List.of();
             failList(session, cursor, statusLabel(session, status));
             return;
         }
@@ -705,9 +741,36 @@ final class FullAccessViewer implements AutoCloseable {
             detailScrollPending = true;
         }
         if (changed || pages.list == null) showList(session);
+        if (cursor.isEmpty() && "notifications".equals(session.scope)) readForwardedNotificationPreviews(session);
         if (apps && !usageMissing) main.post(() -> loadVisibleDetails(session));
         main.removeCallbacks(session.refresh);
         main.postDelayed(session.refresh, REFRESH_MILLIS);
+    }
+
+    private void readForwardedNotificationPreviews(Section session) {
+        FullAccessChannel channel = session.channel;
+        if (!"notifications".equals(session.scope) || !current(session) || target == null || channel == null
+                || !channel.isOpen() || !activity.hasWindowFocus()
+                || !com.subhub.app.security.ControllerPinManager.isDomWorkspaceUnlocked()
+                || session.readingForwardedPreviews) return;
+        session.readingForwardedPreviews = true;
+        worker.load(workKey(session, "forwarded-previews"),
+                () -> RemoteFeature.get(app).readNotificationPreviews(target, channel), previews -> {
+                    session.readingForwardedPreviews = false;
+                    if (!current(session) || session.channel != channel || !channel.isOpen()
+                            || !activity.hasWindowFocus()
+                            || !com.subhub.app.security.ControllerPinManager.isDomWorkspaceUnlocked()) return;
+                    if (!previews.equals(session.forwardedPreviews)) {
+                        session.forwardedPreviews = previews;
+                        showList(session);
+                    }
+                }, error -> {
+                    session.readingForwardedPreviews = false;
+                    if (current(session) && session.channel == channel && !session.forwardedPreviews.isEmpty()) {
+                        session.forwardedPreviews = List.of();
+                        showList(session);
+                    }
+                });
     }
 
     private boolean retireObsoleteNotificationPreviews(Section session, JSONObject page) {
@@ -750,6 +813,14 @@ final class FullAccessViewer implements AutoCloseable {
         List<BlackmailList.Row> entries = new ArrayList<>();
         if ("notifications".equals(session.scope) && pages.since > 0) entries.add(new BlackmailList.Row("since", (row, position) ->
                 PersonUi.text(row, activity.getString(R.string.full_access_notifications_start, date(pages.since)), false)));
+        if ("notifications".equals(session.scope) && !session.forwardedPreviews.isEmpty()) {
+            entries.add(note("forwarded-heading", R.string.paired_notification_signal_recent));
+            for (var preview : session.forwardedPreviews)
+                entries.add(new BlackmailList.Row("forwarded:" + preview.id(), (row, position) ->
+                        BlackmailViews.row(row, preview.title().isEmpty() ? activity.getString(
+                                R.string.paired_notification_signal_title) : preview.title(),
+                                preview.detail(), R.drawable.ic_notification_subhub, false, null, null)));
+        }
         if (pages.usageMissing) entries.add(note("usage", session.usagePermissionMissing
                 ? R.string.full_access_usage_permission_remote : R.string.full_access_usage_unavailable));
         if (session.legacyRows) entries.add(note("legacy", R.string.blackmail_detail_update));
@@ -1073,6 +1144,8 @@ final class FullAccessViewer implements AutoCloseable {
         } else if ("unblocked".equals(session.blockState)) {
             BlackmailViews.action(card, R.string.full_access_app_block,
                     () -> appLaunchBlock(session, id, true), false);
+        } else if ("renew_required".equals(session.blockState)) {
+            PersonUi.text(card, activity.getText(R.string.full_access_app_block_renew), false);
         } else if (!session.blockState.isEmpty()) {
             PersonUi.text(card, activity.getText(R.string.full_access_app_block_unavailable), false);
             if ("error".equals(session.blockState))
@@ -1975,6 +2048,8 @@ final class FullAccessViewer implements AutoCloseable {
         LinearLayout previewPanel;
         NotificationGroup group;
         String notificationRevision = "";
+        List<RemoteFeature.PairedNotificationPreview> forwardedPreviews = List.of();
+        boolean readingForwardedPreviews;
         final AtomicBoolean live = new AtomicBoolean(true);
         volatile FullAccessChannel channel;
         FullAccessFiles.Session localFiles;
@@ -2009,6 +2084,9 @@ final class FullAccessViewer implements AutoCloseable {
 
         void clearRows() {
             pages.clearData();
+            forwardedPreviews = List.of();
+            readingForwardedPreviews = false;
+            worker.cancel(workKey(this, "forwarded-previews"));
             rowDetails.evictAll();
             missingDetails.evictAll();
             usageLoaded.evictAll();

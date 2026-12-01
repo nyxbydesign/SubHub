@@ -539,6 +539,29 @@ public final class GagSuggestionServiceAndroidTest {
         assertText("keep  tail");
     }
 
+    @Test public void shiftCapitalizesOnlyTheFirstLetterOfTheSelectedText() throws Exception {
+        openEditor(false, false, true);
+        keyDescription(R.string.gag_keyboard_shift);
+        assertText("keep Über café tail");
+    }
+
+    @Test public void capsLockUppercasesTheSameSelectionWithoutTouchingOutsideText() throws Exception {
+        openEditor(false, false, true);
+        var shift = await(By.pkg("com.subhub.app").desc(label(R.string.gag_keyboard_shift))).getVisibleCenter();
+        var automation = InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        for (int tap = 0; tap < 2; tap++) {
+            long down = SystemClock.uptimeMillis();
+            for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+                MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, shift.x, shift.y, 0);
+                event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+                try { assertTrue(automation.injectInputEvent(event, true)); }
+                finally { event.recycle(); }
+            }
+        }
+        await(By.pkg("com.subhub.app").desc(label(R.string.gag_keyboard_caps_lock)));
+        assertText("keep ÜBER CAFÉ tail");
+    }
+
     @Test
     @SdkSuppress(minSdkVersion = 29)
     public void commaHintAndWallpaperAreVisibleOnTheTypingKeyboard() throws Exception {

@@ -21,7 +21,7 @@
 
     <string name="full_access_grant_title">Enable Device Access for %1$s?</string>
 
-    <string name="full_access_grant_disclosure">Your paired Dom can view the data you enable below, browse Android-accessible shared folders, and request screen sharing. Device status includes battery, charging, screen state, and the current app if Android Usage Access is available. Notification access includes future titles and messages Android makes available, including text hidden on your lock screen. Your paired Dom can also block eligible games and media apps from opening while SubHub is active. Android packages are not disabled. Turning off Device Access or Hardcore, or stopping SubHub, clears those blocks.</string>
+    <string name="full_access_grant_disclosure">Your paired Dom can view the data you enable below, browse Android-accessible shared folders, and request screen sharing. Device status includes battery, charging, screen state, and the current app if Android Usage Access is available. Notification access includes future titles and messages Android makes available, including text hidden on your lock screen. If Android Notification Access is granted, your paired Dom can receive private alerts for new public notifications when the devices are reachable. Eligible public notifications can also send encrypted previews; private and sensitive details stay out of automatic delivery. Safe previews are visible only in an unlocked Device Access session with the sharing phone still reachable. Android alerts never contain notification details. Your paired Dom can also block ordinary installed apps from opening while SubHub is active. Essential apps are excluded, and Android packages are not disabled. Turning off Device Access or Hardcore, or stopping SubHub, clears those blocks.</string>
 
     <string name="full_access_share">Enable sharing</string>
 
@@ -136,4 +136,9 @@
     <string name="full_access_app_unblock">Unblock app</string>
     <string name="full_access_app_launch_blocked">Launch blocked by Device Access</string>
     <string name="full_access_app_block_unavailable">Launch blocking is unavailable for this app or device.</string>
+    <string name="full_access_app_block_renew">To allow blocking, turn Device Access off and back on once on the sharing phone.</string>
+    <string name="paired_notification_signal_channel">Paired notification alerts</string>
+    <string name="paired_notification_signal_title">New paired notification</string>
+    <string name="paired_notification_signal_text">Open Device Access to view notifications.</string>
+    <string name="paired_notification_signal_recent">Recent live previews</string>
 </resources>

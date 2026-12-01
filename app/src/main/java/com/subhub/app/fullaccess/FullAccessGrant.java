@@ -13,8 +13,9 @@ import java.util.function.BooleanSupplier;
 
 /** Receiver-owned consent. A pairing generation, rather than a profile name, identifies its recipient. */
 public final class FullAccessGrant {
+    private static final String NOTIFICATION_SIGNAL_SINCE = "notification_preview_since_v2";
     private static final String SETTINGS = "subhub_full_access_grant";
-    private static final String LAUNCH_BLOCK_RECEIPT = "launch_block_receipt_v1";
+    private static final String LAUNCH_BLOCK_RECEIPT = "launch_block_receipt_v2";
     private static final String DEVICE_STATUS_SINCE = "device_status_since";
     private static final Object LOCK = new Object();
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -52,7 +53,8 @@ public final class FullAccessGrant {
             do { epoch = RANDOM.nextLong() & Long.MAX_VALUE; } while (epoch == 0);
             saved = preferences.edit().putString("recipient", expectedDomKey)
                     .putLong("epoch", epoch).putLong(DEVICE_STATUS_SINCE, System.currentTimeMillis())
-                    .putLong(LAUNCH_BLOCK_RECEIPT, epoch).commit();
+                    .putLong(LAUNCH_BLOCK_RECEIPT, epoch)
+                    .putLong(NOTIFICATION_SIGNAL_SINCE, System.currentTimeMillis()).commit();
             revokedInProcess = !saved;
         }
         if (saved) refreshPeerRuntime(context);
@@ -98,15 +100,41 @@ public final class FullAccessGrant {
         }
     }
 
-    static boolean withLaunchBlockGrant(Context context, LaunchBlockLedger.Grant grant, BooleanSupplier action) {
-        String expected = grant.identity() + ":" + grant.generation();
+    static boolean launchBlockNeedsRenewal(Context context, LaunchBlockLedger.Grant grant) {
         synchronized (LOCK) {
             SharedPreferences state = preferences(context);
-            if (grant.epoch() <= 0 || clearing || revokedInProcess || !localChoiceAllowed(context)
-                    || !expected.equals(state.getString("recipient", ""))
-                    || state.getLong("epoch", -1) != grant.epoch()
+            return currentLaunchGrant(context, grant, state)
+                    && state.getLong(LAUNCH_BLOCK_RECEIPT, -1) != grant.epoch();
+        }
+    }
+
+    // Caller holds LOCK. The receipt is written only through the updated local confirmation.
+    private static boolean currentLaunchGrant(Context context, LaunchBlockLedger.Grant grant, SharedPreferences state) {
+        return grant.epoch() > 0 && !clearing && !revokedInProcess && localChoiceAllowed(context)
+                && (grant.identity() + ":" + grant.generation()).equals(state.getString("recipient", ""))
+                && state.getLong("epoch", -1) == grant.epoch();
+    }
+
+    static boolean withLaunchBlockGrant(Context context, LaunchBlockLedger.Grant grant, BooleanSupplier action) {
+        synchronized (LOCK) {
+            SharedPreferences state = preferences(context);
+            if (!currentLaunchGrant(context, grant, state)
                     || state.getLong(LAUNCH_BLOCK_RECEIPT, -1) != grant.epoch()) return false;
             return action.getAsBoolean();
+        }
+    }
+
+    /** New receipt only through local confirmation. Legacy grants never authorize signals. */
+    public static long notificationSignalSince(Context context, String identity, String generation,
+            long expectedEpoch) {
+        if (!localChoiceAllowed(context) || !FullAccessDataSources.hasNotificationAccess(context)
+                || !FullAccessNotificationListener.connectedForForwarding() || expectedEpoch <= 0) return 0;
+        synchronized (LOCK) {
+            SharedPreferences state = preferences(context);
+            if (clearing || revokedInProcess || !localChoiceAllowed(context)
+                    || !(identity + ":" + generation).equals(state.getString("recipient", ""))
+                    || state.getLong("epoch", -1) != expectedEpoch) return 0;
+            return state.getLong(NOTIFICATION_SIGNAL_SINCE, 0);
         }
     }
 

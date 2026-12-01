@@ -1158,7 +1158,46 @@ public final class GagKeyboardService extends InputMethodService {
             lastShiftTap = shifted ? now : 0;
         }
         renderCase();
+        if (shifted && changeSelectedCase(capsLock)) return;
         if (word.length() == 0 && committedCursor < 0) scheduleSuggestions();
+    }
+
+    private boolean changeSelectedCase(boolean allCaps) {
+        // The operation is literal, local and never reads protected/password editor selections.
+        if (page != Page.LETTERS || (editorInputType & InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT
+                || !GagEditorPolicy.allowsKeyPreview(getCurrentInputEditorInfo())) return false;
+        InputConnection input = getCurrentInputConnection();
+        if (input == null) return false;
+        long epoch = editorEpoch;
+        try {
+            var selected = GagSelectionCase.selection(input);
+            if (selected == null) return false;
+            String language = KeyboardOptions.languageTag(layoutLanguage,
+                    getResources().getConfiguration().getLocales().get(0).getLanguage());
+            String replacement = GagSelectionCase.change(selected.text(), Locale.forLanguageTag(language), allCaps);
+            if (replacement.equals(selected.text())) return true;
+            if (selected.start() > Integer.MAX_VALUE - replacement.length()) return false;
+            input.beginBatchEdit();
+            try {
+                if (!input.finishComposingText() || input != getCurrentInputConnection() || epoch != editorEpoch
+                        || !selected.equals(GagSelectionCase.selection(input))) return false;
+                CharSequence live = input.getSelectedText(0);
+                if (live == null || !selected.text().contentEquals(live)) return false;
+                clearDeletionHistory();
+                clearPendingSpace();
+                clearSuggestions();
+                word.setLength(0);
+                resetOpening(false);
+                literalWord = false;
+                if (!input.commitText(replacement, 1)) return false;
+                // Keep the new range highlighted, including when uppercase expands a character.
+                input.setSelection(selected.start(), selected.start() + replacement.length());
+                return true;
+            } finally { input.endBatchEdit(); }
+        } catch (RuntimeException unavailable) {
+            // Editor changed or does not support verified editing. Do not retry on a new field.
+            return false;
+        }
     }
 
     private void renderEnter(LinearLayout row, int action, float weight) {

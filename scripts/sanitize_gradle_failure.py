@@ -110,6 +110,9 @@ LINT_SOURCES = {
 # Fixed tracked production-source labels; messages, paths and symbols remain omitted.
 # New or renamed sources require an explicit literal edit; unknown paths remain unknown.
 JAVAC_MAIN_SOURCES = {
+    b"app/src/main/java/com/subhub/app/remote/NotificationPreviewPolicy.java": "main_notification_preview_policy",
+    b"app/src/main/java/com/subhub/app/remote/NotificationPreviewInbox.java": "main_notification_preview_inbox",
+    b"app/src/main/java/com/subhub/app/remote/PairedNotificationSignal.java": "main_paired_notification_signal",
     b"app/src/main/java/com/subhub/app/fullaccess/BlackmailList.java": "main_blackmail_list",
     b"app/src/main/java/com/subhub/app/fullaccess/BlackmailViews.java": "main_blackmail_views",
     b"app/src/main/java/com/subhub/app/fullaccess/DemoFullAccess.java": "main_demo_full_access",
@@ -190,6 +193,7 @@ JAVAC_MAIN_SOURCES = {
     b"app/src/main/java/com/subhub/app/atmosphere/GagActivity.java": "main_atmosphere_gag_activity",
     b"app/src/main/java/com/subhub/app/atmosphere/GagDeleteSuggestion.java": "main_atmosphere_gag_delete_suggestion",
     b"app/src/main/java/com/subhub/app/atmosphere/GagDeletionHistory.java": "main_atmosphere_gag_deletion_history",
+    b"app/src/main/java/com/subhub/app/atmosphere/GagSelectionCase.java": "main_atmosphere_gag_selection_case",
     b"app/src/main/java/com/subhub/app/atmosphere/GagEditorPolicy.java": "main_atmosphere_gag_editor_policy",
     b"app/src/main/java/com/subhub/app/atmosphere/GagEmojiCatalog.java": "main_atmosphere_gag_emoji_catalog",
     b"app/src/main/java/com/subhub/app/atmosphere/GagEmojiIcon.java": "main_atmosphere_gag_emoji_icon",
@@ -925,8 +929,12 @@ JAVAC_MAIN_SOURCES = {
 }
 
 JAVAC_SOURCES = {
+    b"app/src/test/java/com/subhub/app/remote/NotificationPreviewPolicyTest.java": "unit_notification_preview_policy",
+    b"app/src/test/java/com/subhub/app/remote/NotificationPreviewInboxTest.java": "unit_notification_preview_inbox",
+    b"app/src/test/java/com/subhub/app/remote/PairedNotificationSignalTest.java": "unit_paired_notification_signal",
     b"app/src/test/java/com/subhub/app/remote/DummyPreviewConfiguration.java": "unit_remote_dummy_preview_configuration",
     b"app/src/test/java/com/subhub/app/atmosphere/GagDeletionHistoryTest.java": "unit_gag_deletion_history_test",
+    b"app/src/test/java/com/subhub/app/atmosphere/GagSelectionCaseTest.java": "unit_gag_selection_case_test",
     b"app/src/test/java/com/subhub/app/atmosphere/GagKeyAlternativesTest.java": "unit_gag_key_alternatives_test",
     b"app/src/test/java/com/subhub/app/atmosphere/GagLexiconTest.java": "unit_gag_lexicon_test",
     b"app/src/test/java/com/subhub/app/atmosphere/KeyboardOptionsTest.java": "unit_keyboard_options_test",
@@ -936,6 +944,7 @@ JAVAC_SOURCES = {
     b"app/src/test/java/com/subhub/app/atmosphere/GagRulesTest.java": "unit_gag_rules_test",
     b"app/src/test/java/com/subhub/app/fullaccess/FullAccessSetupTest.java": "unit_full_access_setup_test",
     b"app/src/test/java/com/subhub/app/fullaccess/LaunchBlockLedgerTest.java": "unit_launch_block_ledger_test",
+    b"app/src/test/java/com/subhub/app/fullaccess/LaunchBlockEligibilityTest.java": "unit_launch_block_eligibility_test",
     b"app/src/test/java/com/subhub/app/fullaccess/FullAccessContactNumbersTest.java": "unit_full_access_contact_numbers_test",
     b"app/src/test/java/com/subhub/app/fullaccess/FullAccessContactVisibilityTest.java": "unit_full_access_contact_visibility_test",
     b"app/src/test/java/com/subhub/app/fullaccess/FullAccessFilesTest.java": "unit_full_access_files_test",

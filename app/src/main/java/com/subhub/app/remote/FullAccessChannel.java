@@ -75,6 +75,32 @@ public final class FullAccessChannel implements AutoCloseable {
         } finally { io.unlock(); }
     }
 
+    boolean suppliesNotificationPreviewKeys() {
+        return "notifications".equals(scope) &&
+                Boolean.TRUE.equals(opened.opt(NotificationPreviewInbox.CAPABILITY));
+    }
+
+    byte[] notificationPreviewKey(String eventId) throws IOException {
+        io.lock();
+        try {
+            requireCurrent();
+            if (!suppliesNotificationPreviewKeys() || !"ready".equals(opened.optString("status"))
+                    || eventId == null || !eventId.matches("[0-9a-f]{32}")) return null;
+            JSONObject response = exchange(NotificationPreviewInbox.REQUEST_KEY, eventId, "");
+            if (!"ok".equals(response.optString("status"))) return null;
+            byte[] key = java.util.Base64.getDecoder().decode(text(response, "key"));
+            if (key.length == 32) return key;
+            java.util.Arrays.fill(key, (byte) 0);
+            return null;
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        } finally { io.unlock(); }
+    }
+
+    String authenticatedIdentity() {
+        return connection == null ? "" : connection.authenticatedPeerIdentity();
+    }
+
     public boolean supportsScreenVideo() {
         return "screen".equals(scope) && Boolean.TRUE.equals(opened.opt(FullAccessVideo.CAPABILITY));
     }
