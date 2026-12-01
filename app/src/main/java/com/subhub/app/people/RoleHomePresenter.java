@@ -487,8 +487,9 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
         LinearLayout card = OverviewUi.card(domFavorite);
         card.setTag("home_favorite:" + person.id.value());
         card.setBackgroundResource(R.drawable.bg_home_composition_person);
-        OverviewUi.heading(card, R.string.home_favorite_title, R.string.overview_view_profile, () -> openPerson(person));
+        OverviewUi.heading(card, R.string.home_favorite_title, R.string.overview_view_profile, () -> openPerson(person), true);
         LinearLayout identity = identityHeader(card, person, true);
+        OverviewUi.compactIdentityGap(card, identity);
         identity.setTag("home_favorite_identity:" + person.id.value());
         LinearLayout copy = identity.findViewWithTag("home_identity_copy");
         if (!DummySubPreview.ID.equals(person.id)) com.subhub.app.appmode.ExtraTimeEntry.review(card, person.id);
@@ -578,7 +579,6 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
                 PersonUi.action(unavailable, R.string.role_retry, () -> refresh(true), false);
             } else if (assigned) {
                 LinearLayout linked = OverviewUi.card(relationship);
-                com.subhub.app.util.UiIdentity.halveTopPadding(linked);
                 Runnable open = () -> { if (!domWorkspace()) activity.startActivity(new Intent(activity, ContractActivity.class)); };
                 OverviewUi.heading(linked, R.string.overview_your_dom, R.string.overview_open_contract, open, true);
                 // Formal delivery has already selected an identity-bound source; never cross-feed a legacy profile.
@@ -663,7 +663,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
                     selection.allUsage = !selection.allUsage;
                     selection.requestedUsagePackage = null;
                     renderSub(subPerson, subDom);
-                });
+                }, true);
         android.view.ViewGroup header = (android.view.ViewGroup) card.getChildAt(0);
         header.getChildAt(header.getChildCount() - 1).setTag("home_usage_all");
         int shown = selection.allUsage ? values.size() : Math.min(3, values.size());

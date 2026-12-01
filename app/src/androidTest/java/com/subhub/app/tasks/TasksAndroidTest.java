@@ -181,6 +181,13 @@ public final class TasksAndroidTest {
 
     @Test public void createWithNativeControlsAndRetainAuthorDraftAfterRecreation() throws Exception {
         try (ActivityScenario<TasksActivity> page = launch()) {
+            awaitTag(page, "tasks_summary");
+            page.onActivity(activity -> {
+                View card = activity.findViewById(android.R.id.content).findViewWithTag("tasks_summary");
+                int vertical = activity.getResources().getDimensionPixelSize(R.dimen.ui_card_padding_vertical);
+                assertEquals(vertical, card.getPaddingTop());
+                assertEquals(vertical, card.getPaddingBottom());
+            });
             awaitTag(page, "tasks_create");
             tap("tasks_create");
             edit("tasks_title", titlePrefix + "created");

@@ -131,7 +131,7 @@ public final class PrivacyControls {
         LinearLayout row = com.subhub.app.util.SettingsToggleRow.add(container, toggle, label);
         if (toggle == discreet) {
             LinearLayout.LayoutParams size = (LinearLayout.LayoutParams) row.getLayoutParams();
-            size.bottomMargin = activity.getResources().getDimensionPixelSize(R.dimen.ui_gap_inline);
+            size.bottomMargin = activity.getResources().getDimensionPixelSize(R.dimen.ui_gap_control);
             row.setLayoutParams(size);
         }
     }

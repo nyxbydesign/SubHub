@@ -210,10 +210,39 @@ public final class DemoFullAccessAndroidTest {
                     awaitViewerText(viewer, R.string.demo_full_access_notifications_setup_required);
                     assertFalse("Android permission alone does not start collection", choices.contains("notifications_since"));
 
-                    instrumentation.runOnMainSync(() -> viewer.startActivity(
-                            DummySubPreview.childIntent(viewer, ProfileEditorActivity.class)));
-                    ProfileEditorActivity profile = awaitResumed(ProfileEditorActivity.class);
-                    awaitViewerText(profile, R.string.blackmail_notifications_review);
+                    var initialToggle = new java.util.concurrent.atomic.AtomicReference<android.widget.CompoundButton>();
+                    android.app.Application.ActivityLifecycleCallbacks firstRender =
+                            new android.app.Application.ActivityLifecycleCallbacks() {
+                        @Override public void onActivityPostCreated(android.app.Activity activity, android.os.Bundle state) {
+                            if (activity instanceof ProfileEditorActivity) {
+                                initialToggle.set(activity.findViewById(android.R.id.content)
+                                        .findViewWithTag("full_access_toggle"));
+                            }
+                        }
+                        @Override public void onActivityCreated(android.app.Activity activity, android.os.Bundle state) {}
+                        @Override public void onActivityStarted(android.app.Activity activity) {}
+                        @Override public void onActivityResumed(android.app.Activity activity) {}
+                        @Override public void onActivityPaused(android.app.Activity activity) {}
+                        @Override public void onActivityStopped(android.app.Activity activity) {}
+                        @Override public void onActivitySaveInstanceState(android.app.Activity activity, android.os.Bundle state) {}
+                        @Override public void onActivityDestroyed(android.app.Activity activity) {}
+                    };
+                    viewer.getApplication().registerActivityLifecycleCallbacks(firstRender);
+                    ProfileEditorActivity profile;
+                    try {
+                        instrumentation.runOnMainSync(() -> viewer.startActivity(
+                                DummySubPreview.childIntent(viewer, ProfileEditorActivity.class)));
+                        profile = awaitResumed(ProfileEditorActivity.class);
+                        awaitViewerText(profile, R.string.blackmail_notifications_review);
+                    } finally {
+                        viewer.getApplication().unregisterActivityLifecycleCallbacks(firstRender);
+                    }
+                    assertNotNull("Device Access is mounted during the initial editor creation", initialToggle.get());
+                    instrumentation.runOnMainSync(() -> {
+                        assertSame(initialToggle.get(), profile.findViewById(android.R.id.content)
+                                .findViewWithTag("full_access_toggle"));
+                        assertTrue(initialToggle.get().isChecked());
+                    });
                     onView(withText(R.string.blackmail_notifications_review))
                             .perform(NativeUiActions.revealAboveNavigation(), click());
                     assertFalse("Opening the review does not start collection", choices.contains("notifications_since"));

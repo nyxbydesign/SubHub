@@ -233,7 +233,16 @@ public final class OverviewReferenceAndroidTest {
                 assertFalse(hasText(root, "A little progress today."));
                 assertFalse(hasText(root, "Pixel 8 Pro")); assertFalse(hasText(root, "On this device"));
                 assertNotNull(root.findViewWithTag("activity_preview_entry:overview-fact-0"));
-                assertNotNull(root.findViewWithTag("home_favorite:" + people.get().get(0).id.value()));
+                ViewGroup favorite = root.findViewWithTag("home_favorite:" + people.get().get(0).id.value());
+                ViewGroup activityCard = root.findViewWithTag("activity_preview:all");
+                assertNotNull(favorite);
+                assertNotNull(activityCard);
+                for (ViewGroup card : new ViewGroup[]{favorite, activityCard}) {
+                    ViewGroup heading = (ViewGroup) card.getChildAt(0);
+                    assertEquals(a.getResources().getDimensionPixelSize(R.dimen.ui_card_padding_vertical),
+                            card.getPaddingTop());
+                    assertEquals(card.getPaddingTop(), heading.getTop() + heading.getChildAt(0).getTop());
+                }
             });
             tap("home_journal:dom"); JournalActivity own = resumed(JournalActivity.class);
             assertTrue(own.getIntent().getBooleanExtra("journal_dom", false));
@@ -360,9 +369,15 @@ public final class OverviewReferenceAndroidTest {
                 ViewGroup sessionCard = a.findViewById(R.id.home_service_widget);
                 int[] domTop = new int[2], domCardTop = new int[2];
                 domTitle.getLocationInWindow(domTop); domCard.getLocationInWindow(domCardTop);
-                assertEquals("Your Dom uses half the regular card top inset",
-                        Math.round(sessionCard.getPaddingTop() / 2f), domCard.getPaddingTop());
-                assertEquals("The heading starts at the card's compact inset",
+                assertEquals("Your Dom uses the regular card top inset",
+                        sessionCard.getPaddingTop(), domCard.getPaddingTop());
+                ViewGroup usageCard = (ViewGroup) tagged(a, "home_app_time");
+                View usageTitle = ((ViewGroup) usageCard.getChildAt(0)).getChildAt(0);
+                assertEquals(domCard.getPaddingTop(), usageCard.getPaddingTop());
+                assertEquals(domCard.getPaddingStart(), usageCard.getPaddingStart());
+                assertEquals("App Time title begins at the standard card inset",
+                        usageCard.getPaddingTop(), usageTitle.getTop() + usageCard.getChildAt(0).getTop());
+                assertEquals("The heading starts at the standard card inset",
                         domCard.getPaddingTop(), domTop[1] - domCardTop[1]);
                 int[] actionTop = new int[2]; openContract.getLocationInWindow(actionTop);
                 assertEquals("Your Dom and Open Contract share a text baseline",

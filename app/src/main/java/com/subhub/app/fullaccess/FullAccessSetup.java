@@ -40,6 +40,8 @@ public final class FullAccessSetup {
     private final AppCompatActivity host;
     private final Context app;
     private final LinearLayout panel;
+    private final LinearLayout demoToggleSlot;
+    private boolean initialPaintPending;
     private final FeatureConsentView features;
     private final BooleanSupplier allowed;
     private final DemoFullAccess demo;
@@ -72,6 +74,8 @@ public final class FullAccessSetup {
                 ControllerPinManager.domWorkspaceRevision()) : null;
         hardcore = demo == null ? new HardcoreModeManager(app) : null;
         hardcoreSettings = demo == null ? app.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0) : null;
+        demoToggleSlot = demo == null ? null : PersonUi.column(host);
+        if (demoToggleSlot != null) parent.addView(demoToggleSlot, new LinearLayout.LayoutParams(-1, -2));
         panel = PersonUi.column(host);
         parent.addView(panel, new LinearLayout.LayoutParams(-1, -2));
         work = AsyncUiScope.forPage(host);
@@ -105,6 +109,33 @@ public final class FullAccessSetup {
             List<String> steps = state.getStringArrayList("full_access_steps");
             if (steps != null) remaining.addAll(steps);
         }
+        if (allowed.getAsBoolean() && showable()) {
+            // Seed the actual control from the saved local choice before the editor can draw.
+            // Pairing and permission discovery remain on the existing worker.
+            installToggle(demo == null ? FullAccessGrant.hasLocalChoice(app) : demo.current());
+            featureToggle.setEnabled(false);
+            deferInitialPaint();
+        }
+    }
+
+    private void deferInitialPaint() {
+        initialPaintPending = true;
+        View root = host.findViewById(android.R.id.content);
+        root.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                if (initialPaintPending) return false;
+                root.getViewTreeObserver().removeOnPreDrawListener(this);
+                return true;
+            }
+        });
+        // Do not hold the whole editor indefinitely if the local state worker is slow.
+        root.postDelayed(this::releaseInitialPaint, 350);
+    }
+
+    private void releaseInitialPaint() {
+        if (!initialPaintPending) return;
+        initialPaintPending = false;
+        host.findViewById(android.R.id.content).invalidate();
     }
 
     public void resume() {
@@ -116,6 +147,7 @@ public final class FullAccessSetup {
 
     public void pause() {
         resumed = false;
+        releaseInitialPaint();
         if (hardcoreSettings != null) hardcoreSettings.unregisterOnSharedPreferenceChangeListener(hardcoreChange);
     }
 
@@ -147,9 +179,16 @@ public final class FullAccessSetup {
                     FullAccessGrant.deviceStatusSince(app, epoch) > 0);
         }, state -> {
             if (!resumed || !allowed.getAsBoolean()) return;
-            if (showable()) render(state);
-            else hide();
-        }, failure -> { if (resumed) notice(R.string.full_access_unavailable); });
+            try {
+                if (showable()) render(state);
+                else hide();
+            } finally {
+                releaseInitialPaint();
+            }
+        }, failure -> {
+            releaseInitialPaint();
+            if (resumed) notice(R.string.full_access_unavailable);
+        });
     }
 
     private boolean showable() { return demo != null || hardcore.isEnabled(); }
@@ -157,11 +196,13 @@ public final class FullAccessSetup {
     private void hide() {
         work.cancel("profile-full-access-state");
         if (featureToggle != null) {
-            features.removeView((View) featureToggle.getParent());
+            if (features != null) features.removeView((View) featureToggle.getParent());
+            else demoToggleSlot.removeView(featureToggle);
             featureToggle = null;
         }
         if (confirmation != null) confirmation.dismiss();
         panel.removeAllViews();
+        releaseInitialPaint();
         remaining.clear();
         pending = null;
         launched = false;
@@ -170,19 +211,25 @@ public final class FullAccessSetup {
         exportEpoch = -1;
     }
 
-    private void render(State state) {
-        panel.removeAllViews();
-        CompoundButton toggle;
+    private CompoundButton installToggle(boolean enabled) {
+        if (featureToggle != null) return featureToggle;
         if (features != null) {
-            if (featureToggle == null)
-                featureToggle = features.editable("blackmail", R.string.full_access_title, state.enabled);
-            toggle = featureToggle;
+            featureToggle = features.editable("blackmail", R.string.full_access_title, enabled);
         } else {
-            toggle = (StateToggle) host.getLayoutInflater().inflate(R.layout.view_form_toggle, panel, false);
+            StateToggle toggle = (StateToggle) host.getLayoutInflater()
+                    .inflate(R.layout.view_form_toggle, demoToggleSlot, false);
             toggle.setText(R.string.full_access_title);
             toggle.setTag("full_access_toggle");
-            panel.addView(toggle, new LinearLayout.LayoutParams(-1, -2));
+            toggle.setChecked(enabled);
+            demoToggleSlot.addView(toggle, new LinearLayout.LayoutParams(-1, -2));
+            featureToggle = toggle;
         }
+        return featureToggle;
+    }
+
+    private void render(State state) {
+        panel.removeAllViews();
+        CompoundButton toggle = installToggle(state.enabled);
         toggle.setOnCheckedChangeListener(null);
         toggle.setChecked(state.enabled);
         toggle.setEnabled(canChangeGrant(state.enabled, state.eligible, pending != null || !remaining.isEmpty(),

@@ -58,6 +58,11 @@ public class SettingsGroupsAndroidTest {
                 assertTrue(a.findViewById(R.id.privacy_discreet_toggle).isShown());
                 assertTrue(a.findViewById(R.id.button_help).isShown());
                 assertTrue(a.findViewById(R.id.android_access_card).isShown());
+                View discreet = (View) a.findViewById(R.id.privacy_discreet_toggle).getParent();
+                View appLock = (View) a.findViewById(R.id.privacy_lock_toggle).getParent();
+                assertEquals("Privacy switches have a small gap between their rows",
+                        a.getResources().getDimensionPixelSize(R.dimen.ui_gap_control),
+                        appLock.getTop() - discreet.getBottom());
                 int[] privacy = new int[2], permission = new int[2];
                 a.findViewById(R.id.privacy_discreet_toggle).getLocationOnScreen(privacy);
                 a.findViewById(R.id.android_access_card).getLocationOnScreen(permission);
