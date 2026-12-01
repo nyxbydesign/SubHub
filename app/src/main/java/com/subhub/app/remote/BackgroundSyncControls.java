@@ -4,7 +4,7 @@ import android.content.Context;
 import android.widget.LinearLayout;
 import android.widget.Toast;
 import com.subhub.app.R;
-import com.subhub.app.people.PersonUi;
+import com.subhub.app.util.SettingsToggleRow;
 import com.subhub.app.util.StateToggle;
 
 /** A local device choice, available in either workspace without changing peer authority. */
@@ -24,7 +24,6 @@ public final class BackgroundSyncControls {
                 bind(context, container);
             }
         });
-        container.addView(control, new LinearLayout.LayoutParams(-1, -2));
-        control.compactCaption(PersonUi.text(container, context.getString(R.string.background_sync_summary), false));
+        SettingsToggleRow.add(container, control, R.string.background_sync_summary);
     }
 }

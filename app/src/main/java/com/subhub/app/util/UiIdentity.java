@@ -50,6 +50,11 @@ public final class UiIdentity {
         view.setPaddingRelative(side, vertical, side, vertical);
     }
 
+    public static void halveTopPadding(View card) {
+        card.setPaddingRelative(card.getPaddingStart(), Math.round(card.getPaddingTop() / 2f),
+                card.getPaddingEnd(), card.getPaddingBottom());
+    }
+
     public static void addActionChevron(LinearLayout row) {
         Context context = row.getContext();
         ImageView arrow = new ImageView(context);

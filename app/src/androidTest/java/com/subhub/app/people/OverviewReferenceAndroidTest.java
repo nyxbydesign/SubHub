@@ -358,12 +358,12 @@ public final class OverviewReferenceAndroidTest {
                 ViewGroup domHeading = (ViewGroup) domCard.getChildAt(0);
                 View domTitle = domHeading.getChildAt(0), openContract = domHeading.getChildAt(1);
                 ViewGroup sessionCard = a.findViewById(R.id.home_service_widget);
-                View sessionTitle = ((ViewGroup) sessionCard.getChildAt(0)).getChildAt(0);
-                int[] domTop = new int[2], domCardTop = new int[2], sessionTop = new int[2], sessionCardTop = new int[2];
+                int[] domTop = new int[2], domCardTop = new int[2];
                 domTitle.getLocationInWindow(domTop); domCard.getLocationInWindow(domCardTop);
-                sessionTitle.getLocationInWindow(sessionTop); sessionCard.getLocationInWindow(sessionCardTop);
-                assertEquals("Your Dom and Session titles have the same card inset",
-                        sessionTop[1] - sessionCardTop[1], domTop[1] - domCardTop[1]);
+                assertEquals("Your Dom uses half the regular card top inset",
+                        Math.round(sessionCard.getPaddingTop() / 2f), domCard.getPaddingTop());
+                assertEquals("The heading starts at the card's compact inset",
+                        domCard.getPaddingTop(), domTop[1] - domCardTop[1]);
                 int[] actionTop = new int[2]; openContract.getLocationInWindow(actionTop);
                 assertEquals("Your Dom and Open Contract share a text baseline",
                         domTop[1] + ((TextView) domTitle).getBaseline(),

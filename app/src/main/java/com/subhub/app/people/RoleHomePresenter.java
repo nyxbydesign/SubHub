@@ -578,6 +578,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
                 PersonUi.action(unavailable, R.string.role_retry, () -> refresh(true), false);
             } else if (assigned) {
                 LinearLayout linked = OverviewUi.card(relationship);
+                com.subhub.app.util.UiIdentity.halveTopPadding(linked);
                 Runnable open = () -> { if (!domWorkspace()) activity.startActivity(new Intent(activity, ContractActivity.class)); };
                 OverviewUi.heading(linked, R.string.overview_your_dom, R.string.overview_open_contract, open, true);
                 // Formal delivery has already selected an identity-bound source; never cross-feed a legacy profile.

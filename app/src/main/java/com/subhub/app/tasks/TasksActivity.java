@@ -345,6 +345,7 @@ public final class TasksActivity extends RolePage {
         }
         LinearLayout summary = PersonUi.card(body);
         summary.setTag("tasks_summary");
+        com.subhub.app.util.UiIdentity.halveTopPadding(summary);
         TasksUi.counts(summary, completed.size(), active.size(), pending.size(), scheduled.size());
         if (state.canCreate && state.allowed && state.zone == null) {
             PersonUi.text(body, getString(R.string.tasks_timezone_unavailable), false);

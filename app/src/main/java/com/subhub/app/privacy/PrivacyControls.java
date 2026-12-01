@@ -128,13 +128,12 @@ public final class PrivacyControls {
     }
 
     private void help(StateToggle toggle, int label) {
-        TextView text = (TextView) android.view.LayoutInflater.from(activity)
-                .inflate(R.layout.view_form_help, container, false);
-        text.setText(label);
-        LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) text.getLayoutParams();
-        params.bottomMargin = activity.getResources().getDimensionPixelSize(R.dimen.ui_gap_control);
-        container.addView(text, params);
-        toggle.compactCaption(text);
+        LinearLayout row = com.subhub.app.util.SettingsToggleRow.add(container, toggle, label);
+        if (toggle == discreet) {
+            LinearLayout.LayoutParams size = (LinearLayout.LayoutParams) row.getLayoutParams();
+            size.bottomMargin = activity.getResources().getDimensionPixelSize(R.dimen.ui_gap_inline);
+            row.setLayoutParams(size);
+        }
     }
 
     private void notice(String text) {
