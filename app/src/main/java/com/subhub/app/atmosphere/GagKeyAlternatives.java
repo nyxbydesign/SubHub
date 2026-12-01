@@ -20,9 +20,9 @@ final class GagKeyAlternatives {
             case "u" -> "úûüùū";
             default -> "";
         };
-        if (accents.isEmpty()) return List.of(hint);
+        if (accents.isEmpty()) return hint.isEmpty() ? List.of() : List.of(hint);
         ArrayList<String> choices = new ArrayList<>();
-        choices.add(hint);
+        if (!hint.isEmpty()) choices.add(hint);
         accents.codePoints().mapToObj(Character::toString).forEach(value ->
                 choices.add(shifted ? (value.equals("ß") ? "ẞ" : value.toUpperCase(Locale.ROOT)) : value));
         return List.copyOf(choices);

@@ -177,6 +177,36 @@ public final class GagSuggestionServiceAndroidTest {
         assertText("hello");
     }
 
+    @Test public void keyboardPreferencesChangeRealKeysAndDisableOptionalSurfaces() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        var store = context.getSharedPreferences(KeyboardPreferences.NAME, Context.MODE_PRIVATE);
+        var original = store.getAll();
+        KeyboardPreferences settings = new KeyboardPreferences(context);
+        try {
+            settings.set(KeyboardOptions.Number.LANGUAGE, KeyboardOptions.GERMAN);
+            settings.set(KeyboardOptions.Toggle.NUMBER_ROW, true);
+            settings.set(KeyboardOptions.Toggle.SUGGESTIONS, false);
+            settings.set(KeyboardOptions.Toggle.CLIPBOARD, false);
+            openEditor(false);
+            await(By.pkg("com.subhub.app").text(label(R.string.keyboard_language_de_badge)));
+            await(digitButton('7'));
+            key("ü");
+            key("a");
+            assertText("üa");
+            assertFalse(device().hasObject(By.pkg("com.subhub.app").desc(label(R.string.gag_keyboard_clipboard))));
+
+            settings.set(KeyboardOptions.Number.LANGUAGE, KeyboardOptions.ENGLISH);
+            settings.set(KeyboardOptions.Toggle.NUMBER_ROW, false);
+            await(By.pkg("com.subhub.app").text(label(R.string.keyboard_language_en_badge)));
+            assertFalse(device().hasObject(By.pkg("com.subhub.app").text("ü")));
+            assertFalse(device().hasObject(digitButton('7')));
+            key("x");
+            assertText("üax");
+        } finally {
+            SharedPreferenceTestRestore.restore(store, original);
+        }
+    }
+
     private static BySelector digitButton(char digit) {
         // Letter keys expose the same digits as small, non-actionable alternate hints.
         return By.pkg("com.subhub.app").clazz("android.widget.Button").clickable(true)
