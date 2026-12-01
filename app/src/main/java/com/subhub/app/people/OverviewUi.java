@@ -1,8 +1,10 @@
 package com.subhub.app.people;
 
 import android.content.Context;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.view.Gravity;
+import android.view.TouchDelegate;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
@@ -83,6 +85,7 @@ public final class OverviewUi {
     public static final class HomeHeader extends LinearLayout {
         private final LinearLayout row;
         private final boolean stacked;
+        private TextView actionLink;
 
         public HomeHeader(Context context, int title) {
             super(context);
@@ -124,10 +127,25 @@ public final class OverviewUi {
             arrow.setTint(context.getColor(R.color.text_secondary));
             link.setCompoundDrawablesRelative(null, null, arrow, null);
             link.setCompoundDrawablePadding(dp(context, 4));
-            link.setMinHeight(dp(context, 48));
+            if (stacked) link.setMinHeight(dp(context, 48));
             link.setMinWidth(dp(context, 48));
             click(link, action);
+            actionLink = link;
             return link;
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            super.onLayout(changed, left, top, right, bottom);
+            if (stacked || actionLink == null || !(getParent() instanceof ViewGroup)) return;
+
+            // Use the card's blank top padding for the hit area, not the header's measured height.
+            ViewGroup card = (ViewGroup) getParent();
+            Rect hit = new Rect(0, 0, actionLink.getWidth(), actionLink.getHeight());
+            card.offsetDescendantRectToMyCoords(actionLink, hit);
+            hit.top = Math.max(0, hit.bottom - dp(getContext(), 48));
+            hit.bottom = Math.max(hit.bottom, hit.top + dp(getContext(), 48));
+            card.setTouchDelegate(new TouchDelegate(hit, actionLink));
         }
     }
 

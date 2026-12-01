@@ -375,7 +375,16 @@ public final class OverviewReferenceAndroidTest {
                 assertEquals(domCard.getPaddingStart(), usageCard.getPaddingStart());
                 View openContract = tagged(a, "home_open_contract");
                 assertTrue(openContract.isClickable());
-                assertTrue(openContract.getHeight() >= PersonUi.dp(a, 48));
+                if (a.getResources().getConfiguration().fontScale < 1.3f) {
+                    View journalCard = (View) tagged(a, "home_journal:sub").getParent();
+                    assertHomeHeaderAlignment(journalCard, domCard);
+                    assertHomeHeaderAlignment(journalCard, sessionCard);
+                    assertHomeHeaderAlignment(journalCard, usageCard);
+                    assertNotNull(domCard.getTouchDelegate());
+                    assertNotNull(usageCard.getTouchDelegate());
+                } else {
+                    assertTrue(openContract.getHeight() >= PersonUi.dp(a, 48));
+                }
                 assertNull(tagged(a, "home_tasks").findViewWithTag("home_card_header"));
                 assertNull(tagged(a, "home_help").findViewWithTag("home_card_header"));
                 assertCanvasFits((ServiceCountdownView) a.findViewById(R.id.service_countdown));
@@ -773,6 +782,23 @@ public final class OverviewReferenceAndroidTest {
     private Intent home() { return new Intent(context, MainActivity.class).setAction(Intent.ACTION_MAIN)
             .putExtra(MainActivity.EXTRA_SUPPRESS_PERMISSION_READINESS, true); }
     private static void tap(String tag) { onView(withTagValue(is(tag))).perform(NativeUiActions.revealAboveNavigation(), click()); }
+    private static void assertHomeHeaderAlignment(View reference, View card) {
+        android.graphics.Rect title = homeHeaderBounds(card, "home_card_title");
+        android.graphics.Rect referenceTitle = homeHeaderBounds(reference, "home_card_title");
+        // Account for pixel rounding when centering rows with odd heights.
+        assertTrue("Title top matches Journal", Math.abs(title.top - referenceTitle.top) <= 1);
+        assertEquals("Underline top matches Journal",
+                homeHeaderBounds(reference, "home_card_underline").top,
+                homeHeaderBounds(card, "home_card_underline").top);
+    }
+
+    private static android.graphics.Rect homeHeaderBounds(View card, String tag) {
+        View element = card.findViewWithTag(tag);
+        android.graphics.Rect bounds = new android.graphics.Rect(0, 0, element.getWidth(), element.getHeight());
+        ((ViewGroup) card).offsetDescendantRectToMyCoords(element, bounds);
+        return bounds;
+    }
+
     private static void assertHomeHeader(View card, int title) {
         assertNotNull(card);
         ViewGroup header = card.findViewWithTag("home_card_header");
