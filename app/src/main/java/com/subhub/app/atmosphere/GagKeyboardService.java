@@ -1693,7 +1693,7 @@ public final class GagKeyboardService extends InputMethodService {
         TextView view = new TextView(context);
         view.setText(label);
         view.setTextSize(size);
-        view.setTextColor(settings.get(LABEL));
+        view.setTextColor(LABEL.initial);
         return view;
     }
 
