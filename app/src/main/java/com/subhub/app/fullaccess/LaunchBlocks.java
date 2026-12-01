@@ -63,7 +63,7 @@ public final class LaunchBlocks {
     }
 
     /** Ordinary launcher apps in any category; system, access and recovery components stay available. */
-    private static boolean eligible(Context context, String app) {
+    static boolean eligible(Context context, String app) {
         if (app == null || app.isEmpty() || app.indexOf(',') >= 0
                 || !FullAccessAppsSource.validPackages(app) || app.equals(context.getPackageName())
                 || app.startsWith("com.android.") || app.startsWith("com.google.android.")) return false;

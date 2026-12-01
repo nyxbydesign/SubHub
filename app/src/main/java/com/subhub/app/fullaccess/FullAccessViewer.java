@@ -1096,7 +1096,7 @@ final class FullAccessViewer implements AutoCloseable {
 
     private void appRow(LinearLayout card, Section session, JSONObject item, String title, String id) {
         String detail = appUsageDetail(item);
-        boolean controls = demo == null && FullAccessAppsSource.validPackages(id) && !id.isEmpty();
+        boolean controls = !id.isEmpty() && FullAccessAppsSource.validPackages(id) && id.indexOf(',') < 0;
         boolean expanded = controls && id.equals(session.expandedApp);
         LinearLayout row = BlackmailViews.row(card, title, detail, R.drawable.ic_settings_apps, false, null,
                 controls ? () -> toggleApp(session, id) : null);
@@ -1132,7 +1132,8 @@ final class FullAccessViewer implements AutoCloseable {
 
     private void renderLaunchBlock(LinearLayout card, Section session, String id) {
         FullAccessChannel channel = session.channel;
-        if (channel == null || !channel.supportsLaunchBlocks()) return;
+        if (demo == null && (channel == null || !channel.supportsLaunchBlocks())) return;
+        if (demo != null) PersonUi.text(card, activity.getText(R.string.full_access_test_block_simulated), false);
         if (session.blockPending) {
             PersonUi.text(card, activity.getText(R.string.full_access_waiting), false);
             return;
@@ -1155,12 +1156,15 @@ final class FullAccessViewer implements AutoCloseable {
 
     private void appLaunchBlock(Section session, String id, Boolean next) {
         FullAccessChannel channel = session.channel;
-        if (!appActionCurrent(session, id) || session.blockPending || !channel.supportsLaunchBlocks()) return;
+        if (!appActionCurrent(session, id) || session.blockPending
+                || (demo == null && (channel == null || !channel.supportsLaunchBlocks()))) return;
+        long grant = demo == null ? -1 : demo.grantRevision();
         session.blockPending = true;
         showList(session);
         worker.load(workKey(session, "app-launch-block"), () -> {
             if (!session.live.get() || session.channel != channel) throw new SecurityException();
-            return channel.launchBlockState(id, next);
+            return demo != null ? demo.testLaunchBlock(id, next, grant, session.live::get)
+                    : channel.launchBlockState(id, next);
         }, value -> finishLaunchBlock(session, channel, id, value),
                 error -> finishLaunchBlock(session, channel, id, "error"));
     }
@@ -1173,7 +1177,8 @@ final class FullAccessViewer implements AutoCloseable {
     }
 
     private boolean appActionCurrent(Section session, String id) {
-        return current(session) && session.channel != null && session.channel.isOpen()
+        return current(session) && (demo != null ? demo.current()
+                : session.channel != null && session.channel.isOpen())
                 && id.equals(session.expandedApp) && session.pages.rows.containsKey(id);
     }
 
@@ -1196,7 +1201,9 @@ final class FullAccessViewer implements AutoCloseable {
         if (!appActionCurrent(session, id) || session.appActionPending) return;
         session.appActionPending = true;
         showList(session);
-        worker.load(workKey(session, "app-actions"), () -> FullAccessAppActions.read(app, target, id), state -> {
+        long grant = demo == null ? -1 : demo.grantRevision();
+        worker.load(workKey(session, "app-actions"), () -> demo == null ? FullAccessAppActions.read(app, target, id)
+                : demo.testAppActions(id, null, null, grant, session.live::get), state -> {
             if (!appActionCurrent(session, id)) return;
             session.appActionPending = false;
             session.appActions = state;
@@ -1212,9 +1219,11 @@ final class FullAccessViewer implements AutoCloseable {
     private void applyAppAction(Section session, String id, FullAccessAppActions.State state, int minutes) {
         if (!appActionCurrent(session, id) || session.appActionPending) return;
         long workspace = com.subhub.app.security.ControllerPinManager.domWorkspaceRevision();
+        long grant = demo == null ? -1 : demo.grantRevision();
         session.appActionPending = true;
         showList(session);
         worker.load(workKey(session, "app-actions"), () -> {
+            if (demo != null) return demo.testAppActions(id, state, minutes, grant, session.live::get);
             FullAccessChannel channel = session.channel;
             if (!session.live.get() || channel == null || !channel.isOpen())
                 throw new SecurityException("Device Access view closed");
@@ -1225,7 +1234,7 @@ final class FullAccessViewer implements AutoCloseable {
             session.appActionPending = false;
             session.appActions = saved;
             showList(session);
-            android.widget.Toast.makeText(activity, R.string.full_access_app_saved_for_sync,
+            android.widget.Toast.makeText(activity, demo == null ? R.string.full_access_app_saved_for_sync : R.string.internal_sub_saved,
                     android.widget.Toast.LENGTH_SHORT).show();
         }, error -> {
             if (!appActionCurrent(session, id)) return;

@@ -117,6 +117,64 @@ final class DemoFullAccess {
         }
     }
 
+    String testLaunchBlock(String pkg, Boolean requested, long expectedGrant, BooleanSupplier live) {
+        if (!LaunchBlocks.eligible(app, pkg)) return "unavailable";
+        synchronized (HISTORY_LOCK) {
+            requireCurrentAppView(expectedGrant, live);
+            // Simulation only: never write the physical launch ledger or call the remote channel.
+            SharedPreferences prefs = choices(app);
+            String key = "test_app_block:" + pkg;
+            if (requested != null) {
+                SharedPreferences.Editor edit = prefs.edit();
+                if (requested) edit.putBoolean(key, true);
+                else edit.remove(key);
+                if (!edit.commit()) return "error";
+            }
+            return prefs.getBoolean(key, false) ? "blocked" : "unblocked";
+        }
+    }
+
+    FullAccessAppActions.State testAppActions(String pkg, FullAccessAppActions.State expected, Integer minutes,
+            long expectedGrant, BooleanSupplier live) {
+        requireCurrentAppView(expectedGrant, live);
+        if (!FullAccessAppsSource.validPackages(pkg) || pkg.indexOf(',') >= 0)
+            throw new SecurityException("Invalid test app");
+        var data = com.subhub.app.people.InternalSubData.get(app);
+        return data.await(data.ownerData().submitEditor(generation, revision, access -> {
+            requireCurrentAppView(expectedGrant, live);
+            var base = access.record();
+            var state = testAppState(base, pkg);
+            if (minutes == null) return state;
+            if (!state.equals(expected) || !state.limits() || !(state.all() || state.included())
+                    || minutes < 1 || minutes > 1440)
+                throw new SecurityException("The test app limit is unavailable");
+            var draft = data.configuration.edit(base);
+            draft.preferences(com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME).edit()
+                    .putInt(com.subhub.app.internal.InternalConfigurationStore.ALLOWANCE_PREFIX + pkg, minutes).apply();
+            var image = data.configuration.prepare(draft);
+            requireCurrentAppView(expectedGrant, live);
+            return testAppState(data.configuration.flushPrepared(image), pkg);
+        }));
+    }
+
+    private void requireCurrentAppView(long expectedGrant, BooleanSupplier live) {
+        if (!live.getAsBoolean() || expectedGrant != grantRevision || !current())
+            throw new SecurityException("The test Device Access view closed");
+    }
+
+    private static FullAccessAppActions.State testAppState(com.subhub.app.internal.InternalSubRecord record, String pkg) {
+        var config = record.configuration();
+        var apps = config.get("apps");
+        var limits = config.get("limits");
+        var allowances = config.get("allowances");
+        boolean all = Boolean.TRUE.equals(apps.get("app_include_all_v1"));
+        boolean included = ((java.util.Set<?>) apps.get("app_included_packages_v1")).contains(pkg);
+        boolean enabled = Boolean.TRUE.equals(limits.get(com.subhub.app.appmode.AppTimerManager.KEY_PER_APP_ENABLED));
+        int defaultMinutes = ((Number) limits.getOrDefault(com.subhub.app.appmode.AppTimerManager.KEY_PER_APP_MINUTES, 30)).intValue();
+        int minutes = ((Number) allowances.getOrDefault(pkg, defaultMinutes)).intValue();
+        return new FullAccessAppActions.State(all, included, enabled, allowances.containsKey(pkg), minutes);
+    }
+
     boolean importSms(Uri source) throws IOException, JSONException {
         requireCurrent();
         JSONArray lines = FullAccessSmsExport.readSelection(app, source);

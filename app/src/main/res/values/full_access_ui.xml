@@ -141,4 +141,5 @@
     <string name="paired_notification_signal_title">New paired notification</string>
     <string name="paired_notification_signal_text">Open Device Access to view notifications.</string>
     <string name="paired_notification_signal_recent">Recent live previews</string>
+    <string name="full_access_test_block_simulated">Test block only. Apps on this phone are not changed.</string>
 </resources>
