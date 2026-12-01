@@ -38,7 +38,9 @@ public final class GagActivity extends AppCompatActivity {
     private View dictionaryButton;
     private View dictionaryContent;
     private StateToggle learningEnabled;
+    private static final String KEYBOARD_TAB = "keyboard_settings_tab";
     private boolean localSetup;
+    private KeyboardSettingsPanel keyboardPanel;
     private LinearLayout customWords;
     private EditText customWord;
     private boolean keyboardAvailable;
@@ -64,7 +66,8 @@ public final class GagActivity extends AppCompatActivity {
             keyboardStatus = findViewById(R.id.gag_keyboard_status);
             keyboardAction = findViewById(R.id.gag_keyboard_settings);
             keyboardAction.setOnClickListener(view -> openKeyboardSetup());
-            new KeyboardSettingsPanel(findViewById(R.id.local_keyboard_options), this::requireRole);
+            keyboardPanel = new KeyboardSettingsPanel(findViewById(R.id.local_keyboard_options),
+                    findViewById(R.id.gag_setup_tools), this::requireRole, state == null ? 0 : state.getInt(KEYBOARD_TAB));
             bindDictionary(state != null && state.getBoolean(DICTIONARY_EXPANDED));
         } else {
             Bundle retained = state != null && (!FeatureEditorSession.internal(this)
@@ -91,9 +94,10 @@ public final class GagActivity extends AppCompatActivity {
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
-        if (localSetup && dictionaryContent != null)
+        if (localSetup && dictionaryContent != null) {
             state.putBoolean(DICTIONARY_EXPANDED, dictionaryContent.getVisibility() == View.VISIBLE);
-        else if (!localSetup && requireRole()) {
+            state.putInt(KEYBOARD_TAB, keyboardPanel.selectedTab());
+        } else if (!localSetup && requireRole()) {
             FeatureEditorSession.saveState(this, state);
             if (editor != null) state.putBundle(EDITOR_STATE, editor.saveState());
         }

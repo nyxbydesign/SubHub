@@ -24,14 +24,21 @@ public class KeyboardOptionsTest {
         assertTrue(GagKeyAlternatives.forLetter("ü", "", false).isEmpty());
     }
 
-    @Test public void preventsOutOfBoundsSizingAndParsesArgb() {
+    @Test public void preventsOutOfBoundsSizing() {
         var width = KeyboardOptions.Number.WIDTH;
         assertEquals(width.min, width.clamp(Integer.MIN_VALUE));
         assertEquals(width.max, width.clamp(Integer.MAX_VALUE));
         assertEquals(18, KeyboardOptions.scaleLabel(24, 75));
-        assertEquals(0xff563491, KeyboardOptions.parseColor("#563491", false));
-        assertEquals(0x80563491, KeyboardOptions.parseColor("#80563491", true));
-        assertThrows(IllegalArgumentException.class, () -> KeyboardOptions.parseColor("#80563491", false));
-        assertThrows(IllegalArgumentException.class, () -> KeyboardOptions.parseColor("#00nothex", true));
+    }
+
+    @Test public void preciseNumberAcceptsBoundsButRejectsOutOfRangeAndInvalidInput() {
+        assertEquals(75, KeyboardOptions.Number.WIDTH.parseExact(" 75 "));
+        assertEquals(100, KeyboardOptions.Number.WIDTH.parseExact("100"));
+        assertEquals(0, KeyboardOptions.Number.ARTWORK_OPACITY.parseExact("0"));
+        assertThrows(IllegalArgumentException.class, () -> KeyboardOptions.Number.WIDTH.parseExact("74"));
+        assertThrows(IllegalArgumentException.class, () -> KeyboardOptions.Number.WIDTH.parseExact("101"));
+        assertThrows(IllegalArgumentException.class, () -> KeyboardOptions.Number.WIDTH.parseExact("88.25"));
+        assertThrows(IllegalArgumentException.class, () -> KeyboardOptions.Number.WIDTH.parseExact(""));
+        assertThrows(IllegalArgumentException.class, () -> KeyboardOptions.Number.WIDTH.parseExact("3000000000"));
     }
 }

@@ -164,13 +164,14 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
                         android.net.Uri.parse("package:" + getPackageName()))));
         action(localPermissions, R.string.settings_battery,
                 () -> startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)));
-        gagSetup = action(localPermissions, R.string.gag_keyboard_setup, () -> {
+        heading(body, R.string.device_settings_app, "app");
+        LinearLayout app = PersonUi.card(body);
+        app.setTag("settings_app_actions");
+        gagSetup = action(app, R.string.gag_keyboard_setup, () -> {
             if (GagActivity.canSetUp(this)) startActivity(new Intent(this, GagActivity.class));
         });
         gagSetup.setTag("settings_gag_setup");
 
-        heading(body, R.string.device_settings_app, "app");
-        LinearLayout app = PersonUi.card(body);
         action(app, R.string.settings_language,
                 () -> startActivity(new Intent(this, HelpActivity.class)
                         .putExtra(HelpActivity.EXTRA_LANGUAGE, true))).setTag("settings_language");
