@@ -1047,23 +1047,14 @@ final class FullAccessViewer implements AutoCloseable {
             BlackmailViews.action(card, R.string.role_retry, () -> readAppActions(session, id), false);
             return;
         }
-        if (state.all()) {
-            PersonUi.text(card, activity.getText(R.string.full_access_app_all_managed), false);
-            BlackmailViews.action(card, R.string.person_apps_title, () -> {
-                if (appActionCurrent(session, id) && People.connectionUi() != null)
-                    People.connectionUi().editSection(activity, target, "apps");
-            }, false);
-        } else {
-            BlackmailViews.action(card, state.included() ? R.string.full_access_app_disable
-                    : R.string.full_access_app_enable, () -> {
-                if (appActionCurrent(session, id)) applyAppAction(session, id, state, null);
-            }, false);
-        }
         if (state.limits() && (state.all() || state.included())) {
             if (state.customMinutes()) PersonUi.text(card, activity.getString(
                     R.string.full_access_app_limit_current, state.minutes()), false);
             BlackmailViews.action(card, state.customMinutes() ? R.string.full_access_app_edit_limit
                     : R.string.full_access_app_add_limit, () -> askAppLimit(session, id, state), false);
+        } else {
+            PersonUi.text(card, activity.getText(state.limits()
+                    ? R.string.full_access_app_limit_not_included : R.string.full_access_app_limit_off), false);
         }
     }
 
@@ -1102,7 +1093,7 @@ final class FullAccessViewer implements AutoCloseable {
         });
     }
 
-    private void applyAppAction(Section session, String id, FullAccessAppActions.State state, Integer minutes) {
+    private void applyAppAction(Section session, String id, FullAccessAppActions.State state, int minutes) {
         if (!appActionCurrent(session, id) || session.appActionPending) return;
         long workspace = com.subhub.app.security.ControllerPinManager.domWorkspaceRevision();
         session.appActionPending = true;

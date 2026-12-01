@@ -9,13 +9,10 @@ import com.subhub.app.remote.RemoteFeaturePolicy;
 import com.subhub.app.remote.RemotePersonRepository;
 import com.subhub.app.remote.RemoteStore;
 import com.subhub.app.security.ControllerPinManager;
-import java.util.Set;
-import java.util.TreeSet;
 import java.util.function.BooleanSupplier;
-import org.json.JSONArray;
 import org.json.JSONObject;
 
-/** Shares the existing paired contract editor's scope and authority; never alters Android packages. */
+/** Edits only an already enabled per-app allowance through paired contract authority. */
 final class FullAccessAppActions {
     private FullAccessAppActions() { }
 
@@ -27,7 +24,7 @@ final class FullAccessAppActions {
         return state(feature, peer, feature.contracts.editing(peer), pkg);
     }
 
-    static State save(Context context, PersonId target, String pkg, State expected, Integer minutes,
+    static State save(Context context, PersonId target, String pkg, State expected, int minutes,
             long workspace, BooleanSupplier current) throws Exception {
         RemoteFeature feature = RemoteFeature.get(context);
         RemoteStore.Peer peer = new RemotePersonRepository(context, feature).peer(target);
@@ -38,17 +35,9 @@ final class FullAccessAppActions {
                 throw new SecurityException("The app configuration changed");
             JSONObject draft = new JSONObject(base.toString());
             JSONObject apps = draft.getJSONObject("apps");
-            if (minutes == null) {
-                if (latest.all()) throw new IllegalStateException("All apps are managed");
-                Set<String> selected = new TreeSet<>(RemoteConfiguration.selected(base));
-                if (latest.included()) selected.remove(pkg);
-                else selected.add(pkg);
-                apps.put("packages", new JSONArray(selected));
-            } else {
-                if (!latest.limits() || !(latest.all() || latest.included()) || minutes < 1 || minutes > 1440)
-                    throw new SecurityException("App limit editing is unavailable");
-                apps.getJSONObject("allowances").put(pkg, minutes);
-            }
+            if (!latest.limits() || !(latest.all() || latest.included()) || minutes < 1 || minutes > 1440)
+                throw new SecurityException("App limit editing is unavailable");
+            apps.getJSONObject("allowances").put(pkg, minutes);
             return draft;
         });
         feature.kick();
