@@ -1,4 +1,4 @@
-Gag keyboard English and German frequency data
+SubHub Keyboard English and German frequency data
 
 Adapted from Hermit Dave’s FrequencyWords (2018), commit
 525f9b560de45753a5ea01069454e72e9aa541c6:
@@ -14,4 +14,6 @@ https://creativecommons.org/licenses/by-sa/4.0/legalcode
 SubHub normalized case and Unicode, retained only bounded Latin single
 words, combined English and German counts using their maximum, sorted
 the combined table, and stored the data as a compressed TSV. The
-reproducible converter is scripts/build_gag_wordlist.py.
+reproducible converter is scripts/build_gag_wordlist.py. The optional
+English-only and German-only tables use the same normalized source data
+without combining languages; generate the three tables with --split.

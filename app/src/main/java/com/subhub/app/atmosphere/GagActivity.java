@@ -64,6 +64,7 @@ public final class GagActivity extends AppCompatActivity {
             keyboardStatus = findViewById(R.id.gag_keyboard_status);
             keyboardAction = findViewById(R.id.gag_keyboard_settings);
             keyboardAction.setOnClickListener(view -> openKeyboardSetup());
+            new KeyboardSettingsPanel(findViewById(R.id.local_keyboard_options), this::requireRole);
             bindDictionary(state != null && state.getBoolean(DICTIONARY_EXPANDED));
         } else {
             Bundle retained = state != null && (!FeatureEditorSession.internal(this)

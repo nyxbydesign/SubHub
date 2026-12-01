@@ -11,18 +11,9 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.BitmapShader;
-import android.graphics.Canvas;
-import android.graphics.ColorFilter;
-import android.graphics.Matrix;
-import android.graphics.Paint;
-import android.graphics.PixelFormat;
-import android.graphics.Rect;
-import android.graphics.Shader;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
-import android.graphics.drawable.StateListDrawable;
 import android.inputmethodservice.InputMethodService;
 import android.net.Uri;
 import android.os.Build;
@@ -54,6 +45,10 @@ import androidx.core.view.ViewCompat;
 import com.subhub.app.R;
 import com.subhub.app.remote.RemoteFeature;
 import com.subhub.app.remote.RemoteUi;
+import static com.subhub.app.atmosphere.KeyboardOptions.Number.*;
+import static com.subhub.app.atmosphere.KeyboardOptions.Shade.*;
+import static com.subhub.app.atmosphere.KeyboardOptions.Toggle.*;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -65,14 +60,13 @@ public final class GagKeyboardService extends InputMethodService {
     private static final int DELETE_CONFIRMATION_MS = 80;
     private static final int DELETION_BURST_IDLE_MS = 320;
     private static final int DELETION_HISTORY_LIFETIME_MS = 60_000;
-    private static final String[] LETTER_ROWS = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
     private static final String[] ALTERNATE_ROWS = {"1234567890", "@#$–&-+()", "*\"':;!?"};
     private static final String[] SYMBOL_ROWS = {"1234567890", "@#$_&-+()/", "*\"':;!?"};
     private static final String[] MORE_SYMBOL_ROWS = {"~`|•√π÷×§Δ", "£¢€¥^°={}\\", "%©®™✓[]"};
-    private static final int LETTER_SURFACE = 0x907d7d7d;
-    private static final int MODIFIER_SURFACE = 0x88181818;
-    private static final int RETURN_SURFACE = 0xff5e97f6;
-    private static final int LABEL_COLOR = 0xfff6f6f6;
+    private KeyboardPreferences settings;
+    private KeyboardAppearance appearance;
+    private int layoutLanguage;
+
 
     private final StringBuilder word = new StringBuilder();
     private final StringBuilder sentenceOpening = new StringBuilder();
@@ -83,10 +77,16 @@ public final class GagKeyboardService extends InputMethodService {
     private final List<LetterKey> letters = new ArrayList<>();
     private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
     private final java.util.concurrent.ExecutorService spelling = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private final Runnable applyKeyboardSettings = this::applyKeyboardSettings;
+    private final SharedPreferences.OnSharedPreferenceChangeListener keyboardSettingsChanged = (prefs, key) -> {
+        main.removeCallbacks(applyKeyboardSettings);
+        main.post(applyKeyboardSettings);
+    };
     private final Runnable requestSuggestions = this::requestSuggestions;
     private java.util.concurrent.Future<?> suggestionTask;
     private GagLexicon lexicon;
-    private boolean loadingLexicon;
+    private int loadingLanguage = -1;
+    private int lexiconLanguage = -1;
     private long suggestionGeneration;
     private GagDeleteSuggestion pendingDelete;
     private final Runnable checkDeleteSuggestions = this::checkDeleteSuggestions;
@@ -106,7 +106,7 @@ public final class GagKeyboardService extends InputMethodService {
     private int punctuationCursor = -1;
     private List<TextView> suggestionSlots;
     private LinearLayout toolbar;
-    private LinearLayout passwordNumbers;
+    private LinearLayout extraNumbers;
     private LinearLayout keyRows;
     private ImageButton clipboardButton;
     private FrameLayout clipboardBubble;
@@ -179,6 +179,9 @@ public final class GagKeyboardService extends InputMethodService {
 
     @Override public void onCreate() {
         super.onCreate();
+        settings = new KeyboardPreferences(this);
+        layoutLanguage = settings.get(LANGUAGE);
+        settings.listen(keyboardSettingsChanged);
         clipboard = new GagClipboard(new GagClipboardPins(getNoBackupFilesDir()));
         clipboard.clearThrough(GagScreenshotClipboard.preferences(this)
                 .getLong(GagScreenshotClipboard.CLEARED_THROUGH, 0));
@@ -198,6 +201,7 @@ public final class GagKeyboardService extends InputMethodService {
         clipboardImages.shutdownNow();
         if (configurationObserver != null) try { configurationObserver.close(); } catch (Exception ignored) { }
         participation.unregisterOnSharedPreferenceChangeListener(participationChanged);
+        settings.unlisten(keyboardSettingsChanged);
         clearSuggestions();
         spelling.shutdownNow();
         main.removeCallbacksAndMessages(null);
@@ -229,7 +233,7 @@ public final class GagKeyboardService extends InputMethodService {
         if (editorAllowed != allowed || keyPreviewAllowed != previewAllowed) renderedPage = null;
         editorAllowed = allowed;
         keyPreviewAllowed = previewAllowed;
-        if (editorAllowed) loadLexicon();
+        if (editorAllowed && settings.get(SUGGESTIONS)) loadLexicon();
         resetOpening(false);
         editorEpoch++;
         requestedRevision = -1;
@@ -242,7 +246,7 @@ public final class GagKeyboardService extends InputMethodService {
     @Override public void onStartInputView(EditorInfo editor, boolean restarting) {
         super.onStartInputView(editor, restarting);
         clipboardVisible = true;
-        if (editorAllowed) startClipboard();
+        if (editorAllowed && settings.get(CLIPBOARD)) startClipboard();
         refreshWorkspace();
         if (keyboard != null) renderKeysIfNeeded(editor);
         if (editorAllowed) {
@@ -730,7 +734,7 @@ public final class GagKeyboardService extends InputMethodService {
     }
 
     private boolean canShowDeletionActions() {
-        return editorAllowed && isInputViewShown() && suggestionSlots != null && clipboardPanel == null
+        return settings.get(SUGGESTIONS) && editorAllowed && isInputViewShown() && suggestionSlots != null && clipboardPanel == null
                 && page != Page.EMOJI && deletionStart == null && deletionHistory.hasEntries();
     }
 
@@ -838,19 +842,26 @@ public final class GagKeyboardService extends InputMethodService {
         LinearLayout surface = new LinearLayout(theme);
         surface.setOrientation(LinearLayout.VERTICAL);
         surface.setBackgroundColor(Color.BLACK);
-        keyboard = new LinearLayout(theme);
+        keyboard = new LinearLayout(theme) {
+            @Override protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.EXACTLY) {
+                    int width = Math.round(MeasureSpec.getSize(widthMeasureSpec) * settings.get(WIDTH) / 100f);
+                    widthMeasureSpec = MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY);
+                }
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+            }
+        };
+        surface.setGravity(Gravity.CENTER_HORIZONTAL);
         keyAlternatives = new GagKeyAlternativesPopup(keyboard);
         keyPreview = new GagKeyPreview();
         keyboard.setOrientation(LinearLayout.VERTICAL);
         keyboard.setMotionEventSplittingEnabled(true);
         keyboard.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
-        keyboard.setPadding(dp(2), 0, dp(2), dp(compact() ? 5 : 17));
-        if (backdrop == null) backdrop = BitmapFactory.decodeResource(getResources(), R.drawable.bg_gag_keyboard);
-        keyboard.setBackground(new KeyboardBackdrop(backdrop));
+        refreshAppearance();
         keyboardHost = surface;
         clipboardPanel = null;
         surface.addView(keyboard, new LinearLayout.LayoutParams(-1, -2));
-        passwordNumbers = null;
+        extraNumbers = null;
         renderToolbar();
         keyRows = new LinearLayout(keyboard.getContext());
         keyRows.setOrientation(LinearLayout.VERTICAL);
@@ -867,6 +878,42 @@ public final class GagKeyboardService extends InputMethodService {
         renderedEditorAction = -1;
         renderKeysIfNeeded(getCurrentInputEditorInfo());
         return surface;
+    }
+
+    private void refreshAppearance() {
+        appearance = new KeyboardAppearance(this, settings, compact());
+        if (backdrop == null && settings.get(BACKGROUND) == KeyboardOptions.ARTWORK)
+            backdrop = BitmapFactory.decodeResource(getResources(), R.drawable.bg_gag_keyboard);
+        keyboard.setBackground(appearance.backdrop(backdrop));
+        keyboard.setPadding(dp(2), 0, dp(2), appearance.verticalPadding());
+    }
+
+    private void applyKeyboardSettings() {
+        int language = settings.get(LANGUAGE);
+        if (language != layoutLanguage) {
+            layoutLanguage = language;
+            invalidateSuggestionRequest();
+        }
+        if (editorAllowed && settings.get(SUGGESTIONS)) loadLexicon();
+        if (keyboard == null) return;
+        if (!settings.get(CLIPBOARD) && clipboardVisible) {
+            stopClipboard();
+            clipboardVisible = isInputViewShown();
+        } else if (settings.get(CLIPBOARD) && isInputViewShown() && editorAllowed) {
+            clipboardVisible = true;
+            startClipboard();
+        }
+        if (!settings.get(CLIPBOARD_SHORTCUT)) clearClipboardSuggestion();
+        if (clipboardPanel != null) closeClipboard();
+        refreshAppearance();
+        keyboard.removeView(toolbar);
+        keyboard.removeView(keyRows);
+        if (extraNumbers != null) keyboard.removeView(extraNumbers);
+        extraNumbers = null;
+        renderToolbar();
+        keyboard.addView(keyRows, new LinearLayout.LayoutParams(-1, -2));
+        renderedPage = null;
+        renderKeysIfNeeded(getCurrentInputEditorInfo());
     }
 
     private void reserveNavigationBar(View surface, WindowInsets insets) {
@@ -914,13 +961,17 @@ public final class GagKeyboardService extends InputMethodService {
         keyRows.removeAllViews();
         letters.clear();
         shiftKey = null;
-        toolbar.setVisibility(page == Page.EMOJI || showPasswordNumbers ? View.GONE : View.VISIBLE);
-        updatePasswordNumbers(showPasswordNumbers);
-        clipboardButton.setVisibility(editorAllowed ? View.VISIBLE : View.INVISIBLE);
-        clipboardBubble.setVisibility(editorAllowed && clipboardSuggestion != null ? View.VISIBLE : View.INVISIBLE);
+        toolbar.setVisibility(page == Page.EMOJI || showPasswordNumbers
+                || (!settings.get(SUGGESTIONS) && !settings.get(CLIPBOARD))
+                ? View.GONE : View.VISIBLE);
+        if (!settings.get(SUGGESTIONS)) clearDeletionHistory();
+        updateNumberRow(showPasswordNumbers || (page == Page.LETTERS && settings.get(NUMBER_ROW)));
+        clipboardButton.setVisibility(!settings.get(CLIPBOARD) ? View.GONE
+                : editorAllowed ? View.VISIBLE : View.INVISIBLE);
+        renderClipboardBubble();
         if (page == Page.EMOJI) {
             clearClipboardSuggestion();
-            int height = dp(compact() ? 25 : 43) + 4 * dp(compact() ? 39 : 64.3f);
+            int height = toolbarHeight() + 4 * appearance.keyHeight();
             emojiPicker = new GagEmojiPicker(keyboard.getContext(),
                     getSharedPreferences(GagEmojiUsage.PREFS, MODE_PRIVATE), emojiCatalog, compact(),
                     emojiReturnTargetRight, () -> editorAllowed && personalDictionary().isLearningEnabled(),
@@ -937,15 +988,15 @@ public final class GagKeyboardService extends InputMethodService {
         String[] rows = switch (page) {
             case SYMBOLS -> SYMBOL_ROWS;
             case MORE_SYMBOLS -> MORE_SYMBOL_ROWS;
-            default -> LETTER_ROWS;
+            default -> KeyboardOptions.letterRows(layoutLanguage);
         };
         boolean lettersPage = page == Page.LETTERS;
         for (int rowIndex = 0; rowIndex < rows.length; rowIndex++) {
             LinearLayout row = row();
-            if (lettersPage && rowIndex == 1) spacer(row, .5f);
+            if (lettersPage && rowIndex == 1 && rows[rowIndex].length() < 10) spacer(row, .5f);
             if (rowIndex == 2) {
                 if (lettersPage) {
-                    shiftKey = iconKey(row, 1.5f, MODIFIER_SURFACE, R.drawable.ic_gag_shift,
+                    shiftKey = iconKey(row, 1.5f, MODIFIER, R.drawable.ic_gag_shift,
                             R.string.gag_keyboard_shift, this::shift, false);
                 } else if (page == Page.MORE_SYMBOLS) {
                     pageKey(row, "?123", 1.5f, R.string.gag_keyboard_symbols, Page.SYMBOLS);
@@ -955,11 +1006,15 @@ public final class GagKeyboardService extends InputMethodService {
             }
             for (int index = 0; index < rows[rowIndex].length(); index++) {
                 String label = rows[rowIndex].substring(index, index + 1);
-                if (lettersPage) letter(row, label, ALTERNATE_ROWS[rowIndex].substring(index, index + 1));
-                else symbolKey(row, label, LETTER_SURFACE, 26);
+                if (lettersPage) {
+                    String alternates = ALTERNATE_ROWS[rowIndex];
+                    String alternate = index < alternates.length() ? alternates.substring(index, index + 1) : "";
+                    letter(row, label, alternate);
+                }
+                else symbolKey(row, label, LETTER, 26);
             }
             if (rowIndex == 2) renderDelete(row, 1.5f);
-            if (lettersPage && rowIndex == 1) spacer(row, .5f);
+            if (lettersPage && rowIndex == 1 && rows[rowIndex].length() < 10) spacer(row, .5f);
         }
         LinearLayout bottom = row();
         if (lettersPage) pageKey(bottom, "?123", 1.5f, R.string.gag_keyboard_symbols, Page.SYMBOLS);
@@ -967,10 +1022,10 @@ public final class GagKeyboardService extends InputMethodService {
         String left = page == Page.MORE_SYMBOLS ? "<" : ",";
         String right = page == Page.MORE_SYMBOLS ? ">" : ".";
         if (editorAllowed && ",".equals(left)) emojiCommaKey(bottom);
-        else symbolKey(bottom, left, MODIFIER_SURFACE, 24);
+        else symbolKey(bottom, left, MODIFIER, 24);
         if (!lettersPage) pageKey(bottom, "1 2\n3 4", 1f, R.string.gag_keyboard_numbers, Page.NUMBERS);
         renderSpace(bottom, lettersPage ? 5f : 4f);
-        symbolKey(bottom, right, MODIFIER_SURFACE, 24);
+        symbolKey(bottom, right, MODIFIER, 24);
         renderEnter(bottom, editorAction, 1.5f);
         renderCase();
     }
@@ -1052,17 +1107,17 @@ public final class GagKeyboardService extends InputMethodService {
     private void renderDigits(LinearLayout row, String digits) {
         for (int i = 0; i < digits.length(); i++) {
             String digit = digits.substring(i, i + 1);
-            bindCharacterPress(key(row, digit, 1, LETTER_SURFACE, 26, () -> type(digit)), null);
+            bindCharacterPress(key(row, digit, 1, LETTER, 26, () -> type(digit)), null);
         }
     }
 
     private void renderNumericSymbol(LinearLayout row, String symbol) {
         if (symbol.isEmpty()) spacer(row, 1f);
-        else bindCharacterPress(key(row, symbol, 1f, MODIFIER_SURFACE, 24, () -> type(symbol)), null);
+        else bindCharacterPress(key(row, symbol, 1f, MODIFIER, 24, () -> type(symbol)), null);
     }
 
     private void pageKey(LinearLayout row, String title, float weight, int description, Page target) {
-        Button button = key(row, title, weight, target == Page.NUMBERS ? LETTER_SURFACE : MODIFIER_SURFACE,
+        Button button = key(row, title, weight, target == Page.NUMBERS ? LETTER : MODIFIER,
                 target == Page.NUMBERS && compact() ? 11 : 17, () -> {
                     clearSuggestions();
                     page = target;
@@ -1073,13 +1128,17 @@ public final class GagKeyboardService extends InputMethodService {
     }
 
     private void renderDelete(LinearLayout row, float weight) {
-        iconKey(row, weight, MODIFIER_SURFACE, R.drawable.ic_gag_backspace,
+        iconKey(row, weight, MODIFIER, R.drawable.ic_gag_backspace,
                 R.string.gag_keyboard_delete, this::backspace, true);
     }
 
     private void renderSpace(LinearLayout row, float weight) {
-        String label = page == Page.NUMBERS ? "" : getString(R.string.gag_keyboard_language);
-        Button space = key(row, label, weight, LETTER_SURFACE, 13, () -> type(" "));
+        String label = page == Page.NUMBERS ? "" : switch (layoutLanguage) {
+            case KeyboardOptions.ENGLISH -> getString(R.string.keyboard_language_en_badge);
+            case KeyboardOptions.GERMAN -> getString(R.string.keyboard_language_de_badge);
+            default -> getString(R.string.gag_keyboard_language);
+        };
+        Button space = key(row, label, weight, LETTER, 13, () -> type(" "));
         space.setContentDescription(getString(R.string.gag_keyboard_space));
         space.setOnLongClickListener(view -> { chooseKeyboard(view); return true; });
     }
@@ -1104,9 +1163,9 @@ public final class GagKeyboardService extends InputMethodService {
 
     private void renderEnter(LinearLayout row, int action, float weight) {
         switch (action) {
-            case EditorInfo.IME_ACTION_SEARCH -> iconKey(row, weight, RETURN_SURFACE,
+            case EditorInfo.IME_ACTION_SEARCH -> iconKey(row, weight, ACTION,
                     R.drawable.ic_gag_search, R.string.gag_keyboard_search, this::enter, false);
-            case EditorInfo.IME_ACTION_DONE -> iconKey(row, weight, RETURN_SURFACE,
+            case EditorInfo.IME_ACTION_DONE -> iconKey(row, weight, ACTION,
                     R.drawable.ic_gag_done, R.string.gag_keyboard_done, this::enter, false);
             case EditorInfo.IME_ACTION_GO, EditorInfo.IME_ACTION_SEND,
                     EditorInfo.IME_ACTION_NEXT, EditorInfo.IME_ACTION_PREVIOUS -> {
@@ -1116,9 +1175,9 @@ public final class GagKeyboardService extends InputMethodService {
                     case EditorInfo.IME_ACTION_NEXT -> R.string.gag_keyboard_next;
                     default -> R.string.gag_keyboard_previous;
                 };
-                key(row, getString(label), weight, RETURN_SURFACE, 11, this::enter);
+                key(row, getString(label), weight, ACTION, 11, this::enter);
             }
-            default -> iconKey(row, weight, RETURN_SURFACE,
+            default -> iconKey(row, weight, ACTION,
                     R.drawable.ic_gag_return, R.string.gag_keyboard_enter, this::enter, false);
         }
     }
@@ -1130,13 +1189,14 @@ public final class GagKeyboardService extends InputMethodService {
         tools.setGravity(Gravity.CENTER_VERTICAL);
         tools.setBaselineAligned(false);
         tools.setMotionEventSplittingEnabled(true);
-        int height = dp(compact() ? 25 : 43);
+        int height = toolbarHeight();
         int gutter = dp(44);
         clipboardButton = new ImageButton(tools.getContext());
         clipboardButton.setImageResource(R.drawable.ic_gag_clipboard);
+        clipboardButton.setImageTintList(ColorStateList.valueOf(settings.get(LABEL)));
         clipboardButton.setContentDescription(getString(R.string.gag_keyboard_clipboard));
         clipboardButton.setScaleType(android.widget.ImageView.ScaleType.CENTER);
-        clipboardButton.setBackground(keyFace(MODIFIER_SURFACE, 7));
+        clipboardButton.setBackground(keyFace(MODIFIER, false));
         clipboardButton.setPadding(0, 0, 0, 0);
         clipboardButton.setOnClickListener(view -> showClipboard());
         tools.addView(clipboardButton, new LinearLayout.LayoutParams(gutter, height));
@@ -1144,6 +1204,7 @@ public final class GagKeyboardService extends InputMethodService {
         LinearLayout strip = new LinearLayout(tools.getContext());
         strip.setBaselineAligned(false);
         tools.addView(strip, new LinearLayout.LayoutParams(0, height, 1));
+        strip.setVisibility(settings.get(SUGGESTIONS) ? View.VISIBLE : View.INVISIBLE);
         suggestionSlots = new ArrayList<>(3);
         for (int index = 0; index < 3; index++) {
             TextView choice = suggestionLabel(tools.getContext());
@@ -1153,7 +1214,7 @@ public final class GagKeyboardService extends InputMethodService {
                 @Override public boolean onTouch(View view, MotionEvent event) {
                     if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                         pressedGeneration = suggestionGeneration;
-                        view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                        if (settings.get(HAPTICS)) view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                     }
                     if (event.getActionMasked() == MotionEvent.ACTION_UP && pressedGeneration != suggestionGeneration) {
                         view.setPressed(false);
@@ -1168,15 +1229,16 @@ public final class GagKeyboardService extends InputMethodService {
 
         clipboardBubble = new FrameLayout(tools.getContext());
         clipboardBubble.setTag("gag_clipboard_suggestion");
-        clipboardBubble.setBackground(keyFace(MODIFIER_SURFACE, 7));
+        clipboardBubble.setBackground(keyFace(MODIFIER, false));
         clipboardBubble.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
         clipboardBubble.setSaveFromParentEnabled(false);
         clipboardBubble.setOnTouchListener(new GagKeyPress(main, null));
+        clipboardBubble.setHapticFeedbackEnabled(settings.get(HAPTICS));
         clipboardBubble.setOnClickListener(view -> acceptClipboardBubble());
         tools.addView(clipboardBubble, new LinearLayout.LayoutParams(gutter, height));
         clipboardBubbleText = suggestionLabel(tools.getContext());
         clipboardBubbleText.setBackground(null);
-        clipboardBubbleText.setTextSize(13);
+        clipboardBubbleText.setTextSize(appearance.labelSize(13));
         clipboardBubbleText.setPadding(dp(4), 0, dp(4), 0);
         clipboardBubbleText.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         clipboardBubble.addView(clipboardBubbleText, new FrameLayout.LayoutParams(-1, -1));
@@ -1188,32 +1250,32 @@ public final class GagKeyboardService extends InputMethodService {
         renderClipboardBubble();
     }
 
-    private void updatePasswordNumbers(boolean visible) {
-        if (visible && passwordNumbers == null) {
-            passwordNumbers = new LinearLayout(keyboard.getContext());
-            passwordNumbers.setBaselineAligned(false);
-            passwordNumbers.setMotionEventSplittingEnabled(true);
+    private void updateNumberRow(boolean visible) {
+        if (visible && extraNumbers == null) {
+            extraNumbers = new LinearLayout(keyboard.getContext());
+            extraNumbers.setBaselineAligned(false);
+            extraNumbers.setMotionEventSplittingEnabled(true);
             for (int position = 1; position <= 10; position++) {
                 String digit = Integer.toString(position % 10);
-                Button key = makeKey(passwordNumbers.getContext(), digit, LETTER_SURFACE,
+                Button key = makeKey(extraNumbers.getContext(), digit, LETTER,
                         compact() ? 14 : 18, () -> type(digit));
-                passwordNumbers.addView(key, new LinearLayout.LayoutParams(0, -1, 1));
+                extraNumbers.addView(key, new LinearLayout.LayoutParams(0, -1, 1));
             }
-            keyboard.addView(passwordNumbers, keyboard.indexOfChild(toolbar) + 1,
-                    new LinearLayout.LayoutParams(-1, dp(compact() ? 25 : 43)));
+            keyboard.addView(extraNumbers, keyboard.indexOfChild(toolbar) + 1,
+                    new LinearLayout.LayoutParams(-1, toolbarHeight()));
         }
-        if (passwordNumbers != null) passwordNumbers.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (extraNumbers != null) extraNumbers.setVisibility(visible ? View.VISIBLE : View.GONE);
     }
 
     private TextView suggestionLabel(Context context) {
         TextView label = new TextView(context);
-        label.setTextColor(LABEL_COLOR);
-        label.setTextSize(16);
+        label.setTextColor(settings.get(LABEL));
+        label.setTextSize(appearance.labelSize(16));
         label.setGravity(Gravity.CENTER);
         label.setSingleLine();
         label.setEllipsize(android.text.TextUtils.TruncateAt.END);
         label.setPadding(dp(6), 0, dp(6), 0);
-        label.setBackground(keyFace(MODIFIER_SURFACE, 7));
+        label.setBackground(keyFace(MODIFIER, false));
         return label;
     }
 
@@ -1233,7 +1295,7 @@ public final class GagKeyboardService extends InputMethodService {
     }
 
     private void startClipboard() {
-        if (clipboardManager != null || !clipboardVisible || !editorAllowed) return;
+        if (!settings.get(CLIPBOARD) || clipboardManager != null || !clipboardVisible || !editorAllowed) return;
         InputConnection input = getCurrentInputConnection();
         if (!clipboard.attach(input, getCurrentInputEditorInfo(), getPackageName())) return;
         startScreenshotClipboard();
@@ -1259,7 +1321,7 @@ public final class GagKeyboardService extends InputMethodService {
     }
 
     private boolean clipboardAllowed() {
-        return clipboardVisible && editorAllowed && clipboard.allows(getCurrentInputConnection())
+        return settings.get(CLIPBOARD) && clipboardVisible && editorAllowed && clipboard.allows(getCurrentInputConnection())
                 && GagEditorPolicy.allowsReplacement(getCurrentInputEditorInfo(), getPackageName());
     }
 
@@ -1617,7 +1679,7 @@ public final class GagKeyboardService extends InputMethodService {
     }
 
     private Button clipboardControl(LinearLayout parent, String label, Runnable action) {
-        Button button = makeKey(parent.getContext(), label, MODIFIER_SURFACE, 14, action);
+        Button button = makeKey(parent.getContext(), label, MODIFIER, 14, action);
         button.setPadding(dp(10), 0, dp(10), 0);
         parent.addView(button, new LinearLayout.LayoutParams(-2, dp(44)));
         return button;
@@ -1631,7 +1693,7 @@ public final class GagKeyboardService extends InputMethodService {
         TextView view = new TextView(context);
         view.setText(label);
         view.setTextSize(size);
-        view.setTextColor(LABEL_COLOR);
+        view.setTextColor(LABEL.initial);
         return view;
     }
 
@@ -1769,7 +1831,8 @@ public final class GagKeyboardService extends InputMethodService {
     }
 
     private void refreshClipboardSuggestion(long now) {
-        if (!clipboardAllowed() || clipboardPanel != null || clipboardBubble == null || page == Page.EMOJI) return;
+        if (!settings.get(CLIPBOARD_SHORTCUT) || !clipboardAllowed()
+                || clipboardPanel != null || clipboardBubble == null || page == Page.EMOJI) return;
         GagClipboard.Entry latest = clipboard.latest(now);
         if (latest == clipboardSuggestion) return;
         clipboardSuggestion = latest;
@@ -1785,7 +1848,9 @@ public final class GagKeyboardService extends InputMethodService {
         clipboardBubble.cancelPendingInputEvents();
         clipboardBubble.setPressed(false);
         clipboardBubble.setContentDescription(title);
-        clipboardBubble.setVisibility(editorAllowed && entry != null ? View.VISIBLE : View.INVISIBLE);
+        boolean shortcut = settings.get(CLIPBOARD) && settings.get(CLIPBOARD_SHORTCUT);
+        clipboardBubble.setVisibility(!shortcut ? View.GONE
+                : editorAllowed && entry != null ? View.VISIBLE : View.INVISIBLE);
         clipboardBubble.setEnabled(canPaste);
         clipboardBubble.setClickable(canPaste);
         clipboardBubble.setFocusable(canPaste);
@@ -1798,7 +1863,7 @@ public final class GagKeyboardService extends InputMethodService {
     }
 
     private void acceptClipboardBubble() {
-        if (!clipboardAllowed()) return;
+        if (!settings.get(CLIPBOARD_SHORTCUT) || !clipboardAllowed()) return;
         GagClipboard.Entry entry = clipboardSuggestion;
         if (entry == null) return;
         long now = android.os.SystemClock.elapsedRealtime();
@@ -1810,25 +1875,29 @@ public final class GagKeyboardService extends InputMethodService {
     }
 
     private void loadLexicon() {
-        if (lexicon != null || loadingLexicon) return;
-        loadingLexicon = true;
+        int language = layoutLanguage;
+        if (lexiconLanguage == language || loadingLanguage == language) return;
+        loadingLanguage = language;
         spelling.execute(() -> {
             // Android's asset merger unwraps .gz and stores the resulting TSV in the APK.
-            try (java.io.InputStream source = getAssets().open("gag_words/words.tsv")) {
+            try (java.io.InputStream source = getAssets().open(KeyboardOptions.dictionaryAsset(language))) {
                 GagLexicon loaded = GagLexicon.read(source);
                 main.post(() -> {
-                    if (backend == null) return;
+                    if (backend == null || language != layoutLanguage) return;
                     lexicon = loaded;
+                    lexiconLanguage = language;
                     if (editorAllowed && isInputViewShown()) scheduleSuggestions();
                 });
             } catch (java.io.IOException | NumberFormatException invalid) {
                 // Invalid optional dictionary data must not interfere with literal typing.
+            } finally {
+                main.post(() -> { if (loadingLanguage == language) loadingLanguage = -1; });
             }
         });
     }
 
     private boolean canSuggest() {
-        return editorAllowed && suggestionSlots != null && page == Page.LETTERS && clipboardPanel == null;
+        return settings.get(SUGGESTIONS) && editorAllowed && suggestionSlots != null && page == Page.LETTERS && clipboardPanel == null;
     }
 
     private void scheduleSuggestions() { scheduleSuggestions(-1); }
@@ -1894,9 +1963,10 @@ public final class GagKeyboardService extends InputMethodService {
                     candidate -> acceptNextWord(generation, epoch, input, context, candidate, clipboardSeparator));
             return;
         }
-        GagLexicon source = lexicon;
+        GagLexicon source = lexiconLanguage == layoutLanguage ? lexicon : null;
         boolean repairPhrases = phraseRepairAllowed();
-        String language = getResources().getConfiguration().getLocales().get(0).getLanguage();
+        String language = KeyboardOptions.languageTag(layoutLanguage,
+                getResources().getConfiguration().getLocales().get(0).getLanguage());
         suggestionTask = spelling.submit(() -> {
             List<String> generic = source == null ? List.of() : source.suggestions(token);
             boolean known = source != null && source.isKnownWord(token);
@@ -1929,7 +1999,8 @@ public final class GagKeyboardService extends InputMethodService {
     }
 
     private List<String> nextWords(String before) {
-        String language = getResources().getConfiguration().getLocales().get(0).getLanguage();
+        String language = KeyboardOptions.languageTag(layoutLanguage,
+                getResources().getConfiguration().getLocales().get(0).getLanguage());
         if (!before.isEmpty()) return personalizeNextWords(before, GagNextWords.predict(before, language));
         List<String> candidates = new ArrayList<>(3);
         GagPersonalDictionary personal = personalDictionary();
@@ -2038,17 +2109,17 @@ public final class GagKeyboardService extends InputMethodService {
         scheduleSuggestions();
     }
 
-    private ImageButton iconKey(LinearLayout row, float weight, int surface, int icon, int label,
+    private ImageButton iconKey(LinearLayout row, float weight, KeyboardOptions.Shade surface, int icon, int label,
             Runnable action, boolean repeat) {
         ImageButton button = new ImageButton(row.getContext());
         button.setImageResource(icon);
-        button.setImageTintList(ColorStateList.valueOf(surface == RETURN_SURFACE ? Color.WHITE : 0xffd0d0d0));
+        button.setImageTintList(ColorStateList.valueOf(settings.get(LABEL)));
         button.setContentDescription(getString(label));
-        button.setBackground(keyFace(surface, surface == RETURN_SURFACE ? 28 : 7));
+        button.setBackground(keyFace(surface, surface == ACTION));
         button.setPadding(0, 0, 0, 0);
         button.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE);
         button.setStateListAnimator(null);
-        button.setHapticFeedbackEnabled(true);
+        button.setHapticFeedbackEnabled(settings.get(HAPTICS));
         button.setOnClickListener(view -> action.run());
         GagKeyPress press = new GagKeyPress(main, repeat ? action : null);
         if (repeat) repeatingDelete = press;
@@ -2060,19 +2131,20 @@ public final class GagKeyboardService extends InputMethodService {
     private void letter(LinearLayout row, String label, String alternate) {
         FrameLayout cap = new FrameLayout(row.getContext());
         addKeySlot(row, cap, 1);
-        Button button = makeKey(row.getContext(), label, LETTER_SURFACE, 26, () ->
+        Button button = makeKey(row.getContext(), label, LETTER, 26, () ->
                 type(shifted ? label.toUpperCase(Locale.ROOT) : label));
-        bindCharacterPress(button, () -> GagKeyAlternatives.forLetter(label, alternate, shifted));
+        bindCharacterPress(button, GagKeyAlternatives.forLetter(label, alternate, false).isEmpty()
+                ? null : () -> GagKeyAlternatives.forLetter(label, alternate, shifted));
         cap.addView(button, new FrameLayout.LayoutParams(-1, -1));
         TextView hint = new TextView(row.getContext());
         hint.setText(alternate);
-        hint.setTextColor(0xffdadada);
-        hint.setTextSize(10);
+        hint.setTextColor(settings.get(HINT));
+        hint.setTextSize(appearance.labelSize(10));
         hint.setIncludeFontPadding(false);
         hint.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         FrameLayout.LayoutParams hintSize = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END);
         hintSize.setMargins(0, dp(compact() ? 4 : 7), dp(5), 0);
-        cap.addView(hint, hintSize);
+        if (settings.get(SYMBOL_HINTS) && !alternate.isEmpty()) cap.addView(hint, hintSize);
         letters.add(new LetterKey(button, label, alternate));
     }
 
@@ -2080,26 +2152,27 @@ public final class GagKeyboardService extends InputMethodService {
         FrameLayout cap = new FrameLayout(row.getContext());
         addKeySlot(row, cap, 1f);
 
-        Button comma = makeSymbolKey(row.getContext(), ",", MODIFIER_SURFACE, 24);
-        comma.setPadding(0, dp(compact() ? 7 : 12), 0, 0);
+        Button comma = makeSymbolKey(row.getContext(), ",", MODIFIER, 24);
+        if (settings.get(SYMBOL_HINTS)) comma.setPadding(0, dp(compact() ? 7 : 12), 0, 0);
         GagEmojiPicker.bindComma(comma, () -> openEmojiPicker(comma));
         cap.addView(comma, new FrameLayout.LayoutParams(-1, -1));
 
         ImageView hint = new ImageView(row.getContext());
         hint.setImageResource(R.drawable.ic_gag_emoji_hint);
+        hint.setImageTintList(ColorStateList.valueOf(settings.get(HINT)));
         hint.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         int size = dp(compact() ? 12 : 15);
         FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(
                 size, size, Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         position.topMargin = dp(compact() ? 4 : 10);
-        cap.addView(hint, position);
+        if (settings.get(SYMBOL_HINTS)) cap.addView(hint, position);
     }
 
-    private void symbolKey(LinearLayout row, String label, int surface, int textSize) {
+    private void symbolKey(LinearLayout row, String label, KeyboardOptions.Shade surface, int textSize) {
         addKeySlot(row, makeSymbolKey(row.getContext(), label, surface, textSize), 1f);
     }
 
-    private Button makeSymbolKey(Context context, String label, int surface, int textSize) {
+    private Button makeSymbolKey(Context context, String label, KeyboardOptions.Shade surface, int textSize) {
         Button button = makeKey(context, label, surface, textSize, () -> type(label));
         List<String> choices = GagKeyAlternatives.forSymbol(label);
         bindCharacterPress(button, choices.isEmpty() ? null : () -> choices);
@@ -2107,7 +2180,7 @@ public final class GagKeyboardService extends InputMethodService {
     }
 
     private void bindCharacterPress(Button button, java.util.function.Supplier<List<String>> choices) {
-        GagKeyPress press = new GagKeyPress(main, null, keyPreviewAllowed ? keyPreview : null);
+        GagKeyPress press = new GagKeyPress(main, null, keyPreviewAllowed && settings.get(KEY_PREVIEW) ? keyPreview : null);
         press.setAlternatives(keyAlternatives);
         button.setOnTouchListener(press);
         if (choices == null) return;
@@ -2129,7 +2202,8 @@ public final class GagKeyboardService extends InputMethodService {
         for (LetterKey letter : letters) {
             String label = shifted ? letter.letter().toUpperCase(Locale.ROOT) : letter.letter();
             letter.button().setText(label);
-            letter.button().setContentDescription(getString(R.string.gag_keyboard_symbol_hint, label, letter.alternate()));
+            letter.button().setContentDescription(!letter.alternate().isEmpty()
+                    ? getString(R.string.gag_keyboard_symbol_hint, label, letter.alternate()) : label);
         }
         if (shiftKey != null) {
             shiftKey.setImageResource(capsLock ? R.drawable.ic_gag_caps_lock
@@ -2254,13 +2328,13 @@ public final class GagKeyboardService extends InputMethodService {
         row.addView(new Space(row.getContext()), new LinearLayout.LayoutParams(0, 0, weight));
     }
 
-    private Button key(LinearLayout row, String label, float weight, int surface, int textSize, Runnable action) {
+    private Button key(LinearLayout row, String label, float weight, KeyboardOptions.Shade surface, int textSize, Runnable action) {
         Button button = makeKey(row.getContext(), label, surface, textSize, action);
         addKeySlot(row, button, weight);
         return button;
     }
 
-    private Button makeKey(Context context, String label, int surface, int textSize, Runnable action) {
+    private Button makeKey(Context context, String label, KeyboardOptions.Shade surface, int textSize, Runnable action) {
         Button button = new androidx.appcompat.widget.AppCompatButton(context) {
             @Override public boolean performHapticFeedback(int feedbackConstant) {
                 return feedbackConstant != HapticFeedbackConstants.LONG_PRESS
@@ -2271,8 +2345,8 @@ public final class GagKeyboardService extends InputMethodService {
         button.setAllCaps(false);
         button.setGravity(Gravity.CENTER);
         button.setSingleLine(true);
-        button.setTextColor(LABEL_COLOR);
-        button.setTextSize(textSize);
+        button.setTextColor(settings.get(LABEL));
+        button.setTextSize(appearance.labelSize(textSize));
         button.setTypeface(android.graphics.Typeface.DEFAULT);
         button.setMinWidth(0);
         button.setMinimumWidth(0);
@@ -2281,33 +2355,23 @@ public final class GagKeyboardService extends InputMethodService {
         button.setIncludeFontPadding(false);
         button.setStateListAnimator(null);
         button.setBackgroundTintList(null);
-        button.setBackground(keyFace(surface, surface == RETURN_SURFACE ? 28 : 7));
+        button.setBackground(keyFace(surface, surface == ACTION));
         button.setPadding(0, 0, 0, 0);
         button.setOnClickListener(view -> action.run());
-        button.setHapticFeedbackEnabled(true);
+        button.setHapticFeedbackEnabled(settings.get(HAPTICS));
         button.setOnTouchListener(new GagKeyPress(main, null));
         return button;
     }
 
-    private GradientDrawable keyBackground(int surface, int radius) {
-        GradientDrawable face = new GradientDrawable();
-        face.setColor(surface);
-        face.setCornerRadius(dp(radius));
-        return face;
-    }
-
-    private InsetDrawable keyFace(int surface, int radius) {
-        int vertical = dp(compact() ? 2 : 6);
-        StateListDrawable states = new StateListDrawable();
-        int pressed = androidx.core.graphics.ColorUtils.compositeColors(0x35ffffff, surface);
-        states.addState(new int[]{android.R.attr.state_pressed}, keyBackground(pressed, radius));
-        states.addState(new int[0], keyBackground(surface, radius));
-        return new InsetDrawable(states, dp(3), vertical, dp(3), vertical);
+    private InsetDrawable keyFace(KeyboardOptions.Shade surface, boolean action) {
+        return appearance.key(settings.get(surface), action);
     }
 
     private void addKeySlot(LinearLayout row, View key, float weight) {
-        row.addView(key, new LinearLayout.LayoutParams(0, dp(compact() ? 39 : 64.3f), weight));
+        row.addView(key, new LinearLayout.LayoutParams(0, appearance.keyHeight(), weight));
     }
+
+    private int toolbarHeight() { return Math.round(appearance.keyHeight() * (compact() ? .64f : .67f)); }
 
     private boolean compact() {
         return getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
@@ -2317,41 +2381,4 @@ public final class GagKeyboardService extends InputMethodService {
         return Math.round(value * getResources().getDisplayMetrics().density);
     }
 
-    /** Keep the supplied four-repeat artwork at the same scale in both axes. */
-    private static final class KeyboardBackdrop extends Drawable {
-        private static final int ARTWORK_ALPHA = 104;
-        private static final float VERTICAL_PHASE = 0.042f;
-        private final Paint paint = new Paint(Paint.FILTER_BITMAP_FLAG);
-        private final BitmapShader shader;
-        private final int imageWidth;
-        private final Matrix transform = new Matrix();
-
-        KeyboardBackdrop(Bitmap bitmap) {
-            imageWidth = bitmap.getWidth();
-            shader = new BitmapShader(bitmap, Shader.TileMode.CLAMP, Shader.TileMode.REPEAT);
-            paint.setShader(shader);
-            paint.setAlpha(ARTWORK_ALPHA);
-        }
-
-        @Override protected void onBoundsChange(Rect bounds) {
-            float scale = (float) bounds.width() / imageWidth;
-            transform.setScale(scale, scale);
-            transform.postTranslate(bounds.left, bounds.top - bounds.width() * VERTICAL_PHASE);
-            shader.setLocalMatrix(transform);
-        }
-
-        @Override public void draw(Canvas canvas) { canvas.drawRect(getBounds(), paint); }
-
-        @Override public void setAlpha(int alpha) {
-            paint.setAlpha(Math.round(alpha * ARTWORK_ALPHA / 255f));
-            invalidateSelf();
-        }
-
-        @Override public void setColorFilter(ColorFilter filter) {
-            paint.setColorFilter(filter);
-            invalidateSelf();
-        }
-
-        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
-    }
 }
