@@ -201,7 +201,7 @@ public final class ProfileAndroidTest {
         View root = activity.findViewById(android.R.id.content);
         TextView name = root.findViewWithTag("profile_name_label");
         TextView about = root.findViewWithTag("profile_about_label");
-        assertEquals(activity.getString(dom ? R.string.profile_dom_name : R.string.profile_sub_name),
+        assertEquals(activity.getString(R.string.profile_names_title),
                 name.getText().toString());
         assertEquals(activity.getString(R.string.profile_about_optional), about.getText().toString());
         assertProfileFieldLabel(name, root.findViewWithTag(dom ? "profile_name:dom" : "profile_name:sub"), root);

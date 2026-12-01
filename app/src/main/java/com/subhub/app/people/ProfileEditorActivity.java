@@ -81,9 +81,9 @@ public final class ProfileEditorActivity extends PreferencePage {
             avatar = ""; renderAvatar(); buttons();
         }, false);
         remove.setTag("profile_avatar_remove");
-        TextView nameLabel = fieldLabel(form, getString(dom ? R.string.profile_dom_name : R.string.profile_sub_name));
+        TextView nameLabel = fieldLabel(form, getString(R.string.profile_names_title));
         nameLabel.setTag("profile_name_label");
-        name = input(form, dom ? R.string.profile_dom_name : R.string.profile_sub_name,
+        name = input(form, R.string.profile_names_title,
                 android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_WORDS);
         name.setTag(dom ? "profile_name:dom" : "profile_name:sub");
         linkDraftLabel(nameLabel, name);
