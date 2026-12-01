@@ -9,10 +9,12 @@ import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.HardcoreModeManager;
 
 import java.security.SecureRandom;
+import java.util.function.BooleanSupplier;
 
 /** Receiver-owned consent. A pairing generation, rather than a profile name, identifies its recipient. */
 public final class FullAccessGrant {
     private static final String SETTINGS = "subhub_full_access_grant";
+    private static final String LAUNCH_BLOCK_RECEIPT = "launch_block_receipt_v1";
     private static final String DEVICE_STATUS_SINCE = "device_status_since";
     private static final Object LOCK = new Object();
     private static final SecureRandom RANDOM = new SecureRandom();
@@ -49,7 +51,8 @@ public final class FullAccessGrant {
             long epoch;
             do { epoch = RANDOM.nextLong() & Long.MAX_VALUE; } while (epoch == 0);
             saved = preferences.edit().putString("recipient", expectedDomKey)
-                    .putLong("epoch", epoch).putLong(DEVICE_STATUS_SINCE, System.currentTimeMillis()).commit();
+                    .putLong("epoch", epoch).putLong(DEVICE_STATUS_SINCE, System.currentTimeMillis())
+                    .putLong(LAUNCH_BLOCK_RECEIPT, epoch).commit();
             revokedInProcess = !saved;
         }
         if (saved) refreshPeerRuntime(context);
@@ -57,6 +60,16 @@ public final class FullAccessGrant {
     }
 
     public static boolean isLocallyEnabled(Context context) { return epoch(context) >= 0; }
+
+    // Display the local choice even if the pairing store is temporarily unavailable so the
+    // person on this phone can still revoke it. This does not authorize any remote operation.
+    static boolean hasLocalChoice(Context context) {
+        synchronized (LOCK) {
+            SharedPreferences state = preferences(context);
+            return !clearing && !revokedInProcess && !state.getString("recipient", "").isEmpty()
+                    && state.getLong("epoch", -1) > 0;
+        }
+    }
 
     public static long epoch(Context context) {
         RemoteStore.Peer dom = selectedDom(context);
@@ -85,6 +98,18 @@ public final class FullAccessGrant {
         }
     }
 
+    static boolean withLaunchBlockGrant(Context context, LaunchBlockLedger.Grant grant, BooleanSupplier action) {
+        String expected = grant.identity() + ":" + grant.generation();
+        synchronized (LOCK) {
+            SharedPreferences state = preferences(context);
+            if (grant.epoch() <= 0 || clearing || revokedInProcess || !localChoiceAllowed(context)
+                    || !expected.equals(state.getString("recipient", ""))
+                    || state.getLong("epoch", -1) != grant.epoch()
+                    || state.getLong(LAUNCH_BLOCK_RECEIPT, -1) != grant.epoch()) return false;
+            return action.getAsBoolean();
+        }
+    }
+
     public static boolean disable(Context context) {
         return clearIfSelected(context, null);
     }
@@ -102,6 +127,7 @@ public final class FullAccessGrant {
             if (clearing) return false;
             if (recipient.isEmpty() || expectedKey != null && !expectedKey.equals(recipient)) return true;
             revokedInProcess = true;
+            LaunchBlocks.clear();
             clearing = true;
             saved = preferences.edit().clear().commit();
             if (!saved) saved = context.deleteSharedPreferences(SETTINGS);

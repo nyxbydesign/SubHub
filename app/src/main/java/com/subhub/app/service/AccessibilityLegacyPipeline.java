@@ -689,6 +689,8 @@ final class AccessibilityLegacyPipeline {
     private final ForegroundUsageSession usageSession = new ForegroundUsageSession();
     private final ForegroundLimitHandoff usageLimitHandoff = new ForegroundLimitHandoff();
     private String usageForegroundPackage = "";
+    private String lastLaunchBlockedPackage = "";
+    private long lastLaunchBlockedUptime;
     private String lastBlockedPackage = "";
     private long lastBlockedAtMillis;
     private HardcoreSettingsGuard hardcoreSettingsGuard;
@@ -872,12 +874,49 @@ final class AccessibilityLegacyPipeline {
         if (managedAttachment != exact || exact.sealed()) return;
         reevaluateRecognition(); reevaluateSubliminals();
     }
+    void detachLaunchBlocks() {
+        com.subhub.app.fullaccess.LaunchBlocks.detach(this);
+    }
+
+    private boolean maybeEnforceLaunchBlock(AccessibilityEvent event) {
+        if (event == null || !running || !host.isLaunchBlockConnectionActive()
+                || CensorLabCensorSession.isActive() || com.subhub.app.security.DeviceRolePreferences.isDomWorkspace(host)) {
+            detachLaunchBlocks();
+            return false;
+        }
+        int type = event.getEventType();
+        if (type != AccessibilityEvent.TYPE_WINDOWS_CHANGED
+                && type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return false;
+        com.subhub.app.fullaccess.LaunchBlocks.attach(this);
+        if (!com.subhub.app.fullaccess.LaunchBlocks.hasRules(this)) return false;
+        String input = new AppModeManager(host).inputMethodPackage();
+        String selected = resolveUsageForegroundPackage(input);
+        if (selected.isEmpty()) return false;
+        long now = SystemClock.uptimeMillis();
+        if (selected.equals(lastLaunchBlockedPackage) && now - lastLaunchBlockedUptime < 500) return false;
+        lastLaunchBlockedPackage = "";
+        boolean sent = com.subhub.app.fullaccess.LaunchBlocks.enforce(host, this, selected,
+                () -> running && host.isLaunchBlockConnectionActive()
+                        && (managedAttachment == null || managedAttachment.active())
+                        && selected.equals(resolveUsageForegroundPackage(input))
+                        && host.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME));
+        if (sent) {
+            lastLaunchBlockedPackage = selected;
+            lastLaunchBlockedUptime = now;
+            Toast.makeText(host, com.subhub.app.R.string.full_access_app_launch_blocked,
+                    Toast.LENGTH_SHORT).show();
+        }
+        return sent;
+    }
+
     void deliverManagedEvent(DeviceAccessibilityAttachment exact, AccessibilityEvent event) {
         if (managedAttachment != exact || exact.sealed() || !deviceInitialized) return;
+        if (maybeEnforceLaunchBlock(event)) return;
         refreshCensorScreen(null); handleAccessibilityEvent(event);
     }
     void sealManagedDevice(DeviceAccessibilityAttachment exact) {
         if (managedAttachment != exact) return;
+        detachLaunchBlocks();
         running = false; recognitionActive = false; captureEpoch.invalidate();
         if (managedPopups != null) managedPopups.seal();
         if (hardcoreSettingsGuard != null) hardcoreSettingsGuard.seal();
@@ -5873,6 +5912,7 @@ final class AccessibilityLegacyPipeline {
     void onLegacyAccessibilityEvent(AccessibilityEvent event) {
         if (!deviceInitialized || legacyParked) return;
         try {
+            if (maybeEnforceLaunchBlock(event)) return;
             refreshCensorScreen(null);
             handleAccessibilityEvent(event);
         } catch (RuntimeException error) {
@@ -7724,6 +7764,7 @@ final class AccessibilityLegacyPipeline {
             main.postDelayed(timerTick, 1000L);
             return ScreenshotAccessibilityService.LegacyParking.BUSY;
         }
+        detachLaunchBlocks();
         legacyParked = true;
         running = false;
         return ScreenshotAccessibilityService.LegacyParking.PARKED;
@@ -7741,6 +7782,7 @@ final class AccessibilityLegacyPipeline {
     }
 
     void destroyLegacy() {
+        detachLaunchBlocks();
         if (!deviceInitialized) {
             // Unsupported/unselected OS shells have no DEVICE state to account, stop or clear.
             

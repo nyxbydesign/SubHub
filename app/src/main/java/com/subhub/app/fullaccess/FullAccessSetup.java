@@ -140,7 +140,8 @@ public final class FullAccessSetup {
                     FullAccessFiles.setupState(app, true, 0), DemoFullAccess.notificationChoice(app), List.of(), false);
             long epoch = FullAccessGrant.epoch(app);
             if (current(epoch)) FullAccessDataSources.reconcileGrantedScopes(app, epoch);
-            return new State(epoch >= 0, FullAccessGrant.eligible(app), FullAccessGrant.pairedDom(app),
+            return new State(FullAccessGrant.hasLocalChoice(app), FullAccessGrant.eligible(app),
+                    FullAccessGrant.pairedDom(app),
                     FullAccessGrant.pairedDomKey(app), epoch, FullAccessFiles.setupState(app, false, epoch),
                     FullAccessDataSources.notificationChoice(app), unfinishedPermissions(epoch),
                     FullAccessGrant.deviceStatusSince(app, epoch) > 0);
@@ -184,8 +185,8 @@ public final class FullAccessSetup {
         }
         toggle.setOnCheckedChangeListener(null);
         toggle.setChecked(state.enabled);
-        toggle.setEnabled((state.enabled || state.eligible) && pending == null && remaining.isEmpty()
-                && !work.isPending("profile-full-access-switch"));
+        toggle.setEnabled(canChangeGrant(state.enabled, state.eligible, pending != null || !remaining.isEmpty(),
+                work.isPending("profile-full-access-switch")));
         toggle.setOnCheckedChangeListener((button, next) -> {
             toggle.setEnabled(false);
             if (next) confirm(state);
@@ -193,7 +194,7 @@ public final class FullAccessSetup {
         });
         if (!state.enabled && !state.eligible && demo == null)
             PersonUi.text(panel, host.getString(R.string.full_access_pair_needed), false);
-        if (state.enabled && pending == null && remaining.isEmpty()) {
+        if (state.enabled && state.epoch >= 0 && pending == null && remaining.isEmpty()) {
             if (demo == null && !state.unfinished.isEmpty())
                 PersonUi.action(panel, R.string.full_access_finish_permissions, () -> resumePermissions(state), false);
             boolean reviewNotifications = FullAccessDataSources.hasNotificationAccess(app)
@@ -219,7 +220,8 @@ public final class FullAccessSetup {
                 }, false);
             }
         }
-        if (state.enabled && pending == null && remaining.isEmpty() && !FullAccessDataSources.hasSmsAccess(app)) {
+        if (state.enabled && state.epoch >= 0 && pending == null && remaining.isEmpty()
+                && !FullAccessDataSources.hasSmsAccess(app)) {
             PersonUi.action(panel, demo == null ? R.string.full_access_import_sms : R.string.demo_full_access_sms_import,
                     () -> {
                         if (!resumed || !allowed.getAsBoolean() || exportEpoch >= 0) return;
@@ -231,6 +233,11 @@ public final class FullAccessSetup {
                         }
                     }, false);
         }
+    }
+
+    // An Android permission flow must not disable the existing local revoke control.
+    static boolean canChangeGrant(boolean enabled, boolean eligible, boolean setupRunning, boolean saving) {
+        return !saving && (enabled || eligible && !setupRunning);
     }
 
     private List<String> unfinishedPermissions(long epoch) {
@@ -326,6 +333,17 @@ public final class FullAccessSetup {
 
     private void switchGrant(State state, boolean next) {
         if (!resumed || !allowed.getAsBoolean() || !showable()) { refresh(); return; }
+        if (!next) {
+            // A late Android result or worker callback must not resume a canceled setup.
+            work.cancel("profile-full-access-advance");
+            work.cancel("profile-full-access-state");
+            remaining.clear();
+            pending = null;
+            flow = -1;
+            launched = false;
+            exportEpoch = -1;
+            notificationsDisclosed = false;
+        }
         work.loadSerial("profile-full-access-switch", () -> {
             if (!allowed.getAsBoolean() || !showable()) return -1L;
             if (demo != null) return demo.setEnabled(next) ? 0L : -1L;

@@ -1037,6 +1037,7 @@ final class FullAccessViewer implements AutoCloseable {
         androidx.core.view.ViewCompat.setStateDescription(row, activity.getText(
                 expanded ? R.string.full_access_app_expanded : R.string.full_access_app_collapsed));
         if (!expanded) return;
+        renderLaunchBlock(card, session, id);
         FullAccessAppActions.State state = session.appActions;
         if (session.appActionPending) {
             PersonUi.text(card, activity.getText(R.string.full_access_waiting), false);
@@ -1058,13 +1059,54 @@ final class FullAccessViewer implements AutoCloseable {
         }
     }
 
+    private void renderLaunchBlock(LinearLayout card, Section session, String id) {
+        FullAccessChannel channel = session.channel;
+        if (channel == null || !channel.supportsLaunchBlocks()) return;
+        if (session.blockPending) {
+            PersonUi.text(card, activity.getText(R.string.full_access_waiting), false);
+            return;
+        }
+        if ("blocked".equals(session.blockState)) {
+            PersonUi.text(card, activity.getText(R.string.full_access_app_launch_blocked), false);
+            BlackmailViews.action(card, R.string.full_access_app_unblock,
+                    () -> appLaunchBlock(session, id, false), false);
+        } else if ("unblocked".equals(session.blockState)) {
+            BlackmailViews.action(card, R.string.full_access_app_block,
+                    () -> appLaunchBlock(session, id, true), false);
+        } else if (!session.blockState.isEmpty()) {
+            PersonUi.text(card, activity.getText(R.string.full_access_app_block_unavailable), false);
+            if ("error".equals(session.blockState))
+                BlackmailViews.action(card, R.string.role_retry, () -> appLaunchBlock(session, id, null), false);
+        }
+    }
+
+    private void appLaunchBlock(Section session, String id, Boolean next) {
+        FullAccessChannel channel = session.channel;
+        if (!appActionCurrent(session, id) || session.blockPending || !channel.supportsLaunchBlocks()) return;
+        session.blockPending = true;
+        showList(session);
+        worker.load(workKey(session, "app-launch-block"), () -> {
+            if (!session.live.get() || session.channel != channel) throw new SecurityException();
+            return channel.launchBlockState(id, next);
+        }, value -> finishLaunchBlock(session, channel, id, value),
+                error -> finishLaunchBlock(session, channel, id, "error"));
+    }
+
+    private void finishLaunchBlock(Section session, FullAccessChannel channel, String id, String state) {
+        if (!current(session) || session.channel != channel || !id.equals(session.expandedApp)) return;
+        session.blockPending = false;
+        session.blockState = state;
+        showList(session);
+    }
+
     private boolean appActionCurrent(Section session, String id) {
         return current(session) && session.channel != null && session.channel.isOpen()
                 && id.equals(session.expandedApp) && session.pages.rows.containsKey(id);
     }
 
     private void toggleApp(Section session, String id) {
-        if (!current(session) || session.appActionPending) return;
+        if (!current(session) || session.appActionPending || session.blockPending) return;
+        session.blockState = "";
         if (id.equals(session.expandedApp)) {
             session.expandedApp = "";
             session.appActions = null;
@@ -1073,6 +1115,7 @@ final class FullAccessViewer implements AutoCloseable {
             session.expandedApp = id;
             session.appActions = null;
             readAppActions(session, id);
+            appLaunchBlock(session, id, null);
         }
     }
 
@@ -1919,6 +1962,8 @@ final class FullAccessViewer implements AutoCloseable {
         String expandedApp = "";
         FullAccessAppActions.State appActions;
         boolean appActionPending;
+        String blockState = "";
+        boolean blockPending;
         long usageGeneration;
         final LruCache<String, Long> usageLoaded = new LruCache<>(96);
         boolean usagePermissionMissing;
@@ -1969,9 +2014,12 @@ final class FullAccessViewer implements AutoCloseable {
             usageLoaded.evictAll();
             usagePermissionMissing = false;
             expandedApp = "";
+            blockState = "";
+            blockPending = false;
             appActions = null;
             appActionPending = false;
             worker.cancel(workKey(this, "app-actions"));
+            worker.cancel(workKey(this, "app-launch-block"));
             if (group != null) group.pages.clear();
             group = null;
         }

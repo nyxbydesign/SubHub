@@ -21,7 +21,7 @@
 
     <string name="full_access_grant_title">Enable Device Access for %1$s?</string>
 
-    <string name="full_access_grant_disclosure">Your paired Dom can view the data you enable below, browse Android-accessible shared folders, and request screen sharing. Device status includes battery, charging, screen state, and the current app if Android Usage Access is available. Notification access includes future titles and messages Android makes available, including text hidden on your lock screen. You can stop sharing here at any time.</string>
+    <string name="full_access_grant_disclosure">Your paired Dom can view the data you enable below, browse Android-accessible shared folders, and request screen sharing. Device status includes battery, charging, screen state, and the current app if Android Usage Access is available. Notification access includes future titles and messages Android makes available, including text hidden on your lock screen. Your paired Dom can also block eligible games and media apps from opening while SubHub is active. Android packages are not disabled. Turning off Device Access or Hardcore, or stopping SubHub, clears those blocks.</string>
 
     <string name="full_access_share">Enable sharing</string>
 
@@ -132,4 +132,8 @@
     <string name="full_access_app_limit_current">Daily limit: %1$d min</string>
     <string name="full_access_app_limit_not_included">Include this app in the contract before adding a limit.</string>
     <string name="full_access_app_limit_off">Per-app limits are off or unavailable for this contract.</string>
+    <string name="full_access_app_block">Block app</string>
+    <string name="full_access_app_unblock">Unblock app</string>
+    <string name="full_access_app_launch_blocked">Launch blocked by Device Access</string>
+    <string name="full_access_app_block_unavailable">Launch blocking is unavailable for this app or device.</string>
 </resources>

@@ -58,6 +58,23 @@ public final class FullAccessChannel implements AutoCloseable {
     public boolean supportsLazyContactPhotos() { return opened.optBoolean("lazyContactPhotos"); }
     public boolean supportsLazyAppUsage() { return opened.optBoolean("lazyAppUsage"); }
 
+    public boolean supportsLaunchBlocks() {
+        return "apps".equals(scope) && Boolean.TRUE.equals(opened.opt(
+                com.subhub.app.fullaccess.LaunchBlocks.CAPABILITY));
+    }
+
+    /** The paired app-list channel uses an explicit, receiver-negotiated mutation capability. */
+    public String launchBlockState(String packageName, Boolean block) throws IOException {
+        io.lock();
+        try {
+            requireCurrent();
+            if (!supportsLaunchBlocks() || !"ready".equals(opened.optString("status")))
+                return "unavailable";
+            String op = block == null ? "launch_block_status" : block ? "launch_block" : "launch_unblock";
+            return exchange(op, packageName, "").optString("status", "unavailable");
+        } finally { io.unlock(); }
+    }
+
     public boolean supportsScreenVideo() {
         return "screen".equals(scope) && Boolean.TRUE.equals(opened.opt(FullAccessVideo.CAPABILITY));
     }

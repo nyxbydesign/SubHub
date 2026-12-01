@@ -17,8 +17,11 @@ import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
-/** Read-only, opt-in requests outside the normal durable synchronization protocol. */
+/** Opt-in live requests outside the durable synchronization protocol. */
 final class FullAccessExchange {
+    @FunctionalInterface interface AppBlockControl {
+        String apply(String app, Boolean block);
+    }
     private static final Set<String> SCOPES = Set.of("contacts", "notifications", "sms", "apps", "files", "screen", "device_status");
     private static final int MAX_JPEG = 512 * 1024;
 
@@ -34,6 +37,12 @@ final class FullAccessExchange {
     static void serve(Context context, PeerTransport.Connection connection, String scope, BooleanSupplier current,
             BooleanSupplier foreground, boolean screenRequestStates, boolean screenVideoRequested,
             Consumer<AutoCloseable> ownSource) throws Exception {
+        serve(context, connection, scope, current, foreground, screenRequestStates, screenVideoRequested, ownSource, null);
+    }
+
+    static void serve(Context context, PeerTransport.Connection connection, String scope, BooleanSupplier current,
+            BooleanSupplier foreground, boolean screenRequestStates, boolean screenVideoRequested,
+            Consumer<AutoCloseable> ownSource, AppBlockControl appBlocks) throws Exception {
         if (!current.getAsBoolean()) {
             RemoteProtocol.write(connection.output(), FullAccessChannel.frame(FullAccessChannel.OPENED)
                     .put("status", "disabled"));
@@ -53,13 +62,25 @@ final class FullAccessExchange {
             write(connection, FullAccessChannel.frame(FullAccessChannel.OPENED).put("status", "ready")
                     .put("detailVersion", FullAccessChannel.DETAIL_VERSION)
                     .put(FullAccessVideo.CAPABILITY, video)
-                    .put("lazyContactPhotos", "contacts".equals(scope)).put("lazyAppUsage", "apps".equals(scope)), current);
+                    .put("lazyContactPhotos", "contacts".equals(scope)).put("lazyAppUsage", "apps".equals(scope))
+                    .put(com.subhub.app.fullaccess.LaunchBlocks.CAPABILITY, "apps".equals(scope) && appBlocks != null), current);
             while (current.getAsBoolean()) {
                 connection.setReadTimeoutMillis("screen".equals(scope) ? 4_000 : 12_000);
                 JSONObject request = RemoteProtocol.read(connection.input());
                 FullAccessChannel.require(request, FullAccessChannel.REQUEST);
                 String operation = FullAccessChannel.text(request, "op");
-                if ("files".equals(scope) && "keepalive".equals(operation)) {
+                if ("apps".equals(scope) && appBlocks != null
+                        && ("launch_block_status".equals(operation) || "launch_block".equals(operation)
+                        || "launch_unblock".equals(operation))) {
+                    if (!current.getAsBoolean()) throw new IOException("Device Access was revoked");
+                    String app = FullAccessChannel.text(request, "node");
+                    if (!FullAccessChannel.text(request, "cursor").isEmpty())
+                        throw new IOException("Invalid app action");
+                    Boolean next = "launch_block_status".equals(operation) ? null
+                            : Boolean.valueOf("launch_block".equals(operation));
+                    String status = appBlocks.apply(app, next);
+                    respond(connection, new JSONObject().put("status", status), current);
+                } else if ("files".equals(scope) && "keepalive".equals(operation)) {
                     respond(connection, new JSONObject().put("status", "ready"), current);
                 } else if (files != null) {
                     String node = FullAccessChannel.text(request, "node");

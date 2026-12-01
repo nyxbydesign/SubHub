@@ -995,6 +995,21 @@ public final class RemoteFeature {
         return store.authorityObservation(this::uniqueActiveSubPeer);
     }
 
+    /** Run only under exact current relationship authority; no peer change can race the action. */
+    private String withActiveDeviceAccessBlockPeer(String identity, String generation,
+            java.util.function.Supplier<String> action) {
+        try {
+            return store.authorityAccess(() -> {
+                if (stopped || !DeviceRolePreferences.supportsSub(context)) return "unavailable";
+                RemoteStore.Peer selected = uniqueActiveSubPeer();
+                return selected != null && identity.equals(selected.identity)
+                        && generation.equals(selected.generation) ? action.get() : "unavailable";
+            });
+        } catch (RuntimeException unavailable) {
+            return "unavailable";
+        }
+    }
+
     private RemoteStore.Peer uniqueActiveSubPeer() {
         RemoteStore.Peer found = null;
         for (RemoteStore.Peer peer : store.peers(false)) {
@@ -1141,6 +1156,7 @@ public final class RemoteFeature {
     }
 
     private void retireFullAccessPairing(String identity, String generation) {
+        com.subhub.app.fullaccess.LaunchBlocks.retirePair(identity, generation);
         try {
             timer.execute(() -> {
                 for (FullAccessShare share : fullAccessShares.values()) {
@@ -1178,7 +1194,11 @@ public final class RemoteFeature {
                     FullAccessExchange.serve(context, connection, scope, share::current, appPresence::foreground,
                             first.optBoolean("screenRequestStates"),
                             Boolean.TRUE.equals(first.opt(com.subhub.app.fullaccess.FullAccessVideo.CAPABILITY)),
-                            share::attach);
+                            share::attach, "apps".equals(scope) ? (app, next) ->
+                                    withActiveDeviceAccessBlockPeer(peer.identity, peer.generation,
+                                            () -> com.subhub.app.fullaccess.LaunchBlocks.state(context, peer.identity,
+                                                    peer.generation, epoch, app, next, () -> share.current()
+                                                            && com.subhub.app.fullaccess.FullAccessDataSources.isScopeEnabled(context, "apps"))) : null);
                 } catch (Exception unavailable) {
                     if (!share.closed.get() && !(unavailable instanceof java.io.EOFException))
                         logSessionFailure("blackmail-" + scope + "-read", unavailable);

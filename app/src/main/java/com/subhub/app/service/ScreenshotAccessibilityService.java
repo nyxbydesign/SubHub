@@ -214,9 +214,13 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
         return DeviceAccessibilityAttachment.prepare(request);
     }
 
+    boolean isLaunchBlockConnectionActive() { return managedOsConnected; }
+
     @Override
     public boolean onUnbind(android.content.Intent intent) {
         managedOsConnected = false;
+        AccessibilityLegacyPipeline p = pipeline;
+        if (p != null) p.detachLaunchBlocks();
         AccessibilityServiceConnection exact = managedConnection;
         try { if (exact != null) exact.disconnect(); }
         catch (RuntimeException failure) { Log.e(TAG, "Managed Accessibility disconnect failed", failure); }
@@ -463,6 +467,8 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
     }
     @Override public void onDestroy() {
         managedOsConnected = false;
+        AccessibilityLegacyPipeline current = pipeline;
+        if (current != null) current.detachLaunchBlocks();
         try {
             if (managedShell) { AccessibilityServiceConnection exact = managedConnection; if (exact != null) exact.disconnect(); }
             else { AccessibilityLegacyPipeline p = pipeline; if (p != null) p.destroyLegacy(); }
