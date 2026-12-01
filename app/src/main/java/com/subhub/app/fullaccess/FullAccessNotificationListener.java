@@ -86,16 +86,12 @@ public final class FullAccessNotificationListener extends NotificationListenerSe
     @Override public void onNotificationPosted(StatusBarNotification notification) {
         Choice paired = FullAccessDataSources.notificationChoice(this);
         capture(notification, paired, DemoFullAccess.notificationChoice(this));
-        // Signal only fresh public events (never a replay of active/snoozed history).
+        // Forward fresh events from the notification text scope, not active/snoozed history.
         if (connected != this || paired == null || !eligible(notification)) return;
         Notification source = notification.getNotification();
-        if (source.visibility != Notification.VISIBILITY_PUBLIC
-                || (source.flags & (Notification.FLAG_GROUP_SUMMARY | Notification.FLAG_ONGOING_EVENT)) != 0) return;
-        Preview publicPreview = preview(source, paired.since(), System.currentTimeMillis());
-        if (publicPreview.empty()) return;
-        var eligiblePreview = com.subhub.app.remote.NotificationPreviewPolicy.select(
-                source.visibility == Notification.VISIBILITY_PUBLIC, source.category,
-                publicPreview.title(), publicPreview.text());
+        Preview livePreview = livePreview(source, paired, notification.getPostTime(), System.currentTimeMillis());
+        if (livePreview.empty()) return;
+        var liveText = com.subhub.app.remote.NotificationPreviewPolicy.select(livePreview.title(), livePreview.text());
         String key = keyDigest(notification.getKey());
         if (key == null) return;
         long postedAt = notification.getPostTime();
@@ -109,7 +105,7 @@ public final class FullAccessNotificationListener extends NotificationListenerSe
             sentSignals.put(key, postedAt);
             try {
                 com.subhub.app.remote.RemoteFeature.get(this).sendPairedNotificationSignal(
-                        paired.epoch(), postedAt, eligiblePreview.title(), eligiblePreview.detail());
+                        paired.epoch(), postedAt, liveText.title(), liveText.detail());
             } catch (RuntimeException unavailable) {
                 // Transport must not prevent existing on-demand notification capture.
             }
@@ -203,6 +199,14 @@ public final class FullAccessNotificationListener extends NotificationListenerSe
 
     private static boolean protectedNotification(Notification source) {
         return source.visibility == Notification.VISIBILITY_SECRET || (source.flags & Notification.FLAG_LOCAL_ONLY) != 0;
+    }
+
+    static Preview livePreview(Notification source, Choice choice, long postedAt, long now) {
+        if (source == null || choice == null || !choice.allowsText(postedAt) || postedAt < choice.since()
+                || postedAt > now || now - postedAt >= 60_000
+                || (source.flags & Notification.FLAG_GROUP_SUMMARY) != 0
+                || (source.publicVersion != null && protectedNotification(source.publicVersion))) return EMPTY;
+        return preview(source, Math.max(choice.since(), choice.textSince()), now);
     }
 
     static Preview preview(Notification source, long since, long now) {

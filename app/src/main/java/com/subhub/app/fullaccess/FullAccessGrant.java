@@ -13,7 +13,7 @@ import java.util.function.BooleanSupplier;
 
 /** Receiver-owned consent. A pairing generation, rather than a profile name, identifies its recipient. */
 public final class FullAccessGrant {
-    private static final String NOTIFICATION_SIGNAL_SINCE = "notification_preview_since_v2";
+    private static final String NOTIFICATION_SIGNAL_SINCE = "notification_live_text_since_v3";
     private static final String SETTINGS = "subhub_full_access_grant";
     private static final String LAUNCH_BLOCK_RECEIPT = "launch_block_receipt_v2";
     private static final String DEVICE_STATUS_SINCE = "device_status_since";
@@ -124,7 +124,7 @@ public final class FullAccessGrant {
         }
     }
 
-    /** New receipt only through local confirmation. Legacy grants never authorize signals. */
+    /** Live text requires the current local confirmation. A legacy public-preview receipt cannot authorize it. */
     public static long notificationSignalSince(Context context, String identity, String generation,
             long expectedEpoch) {
         if (!localChoiceAllowed(context) || !FullAccessDataSources.hasNotificationAccess(context)

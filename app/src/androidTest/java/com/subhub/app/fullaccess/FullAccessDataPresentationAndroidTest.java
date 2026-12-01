@@ -147,6 +147,31 @@ public final class FullAccessDataPresentationAndroidTest {
         assertTrue(FullAccessNotificationListener.preview(message, since, now).empty());
     }
 
+    @Test public void liveNotificationTextDoesNotDependOnCategory() {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        long now = 100_000;
+        var choice = new FullAccessNotificationListener.Choice(7, "", 2, now - 100, now - 50);
+        var legacy = new FullAccessNotificationListener.Choice(7, "", 2, now - 100, 0);
+        Notification item = new Notification.Builder(context, "notification-fixture")
+                .setContentTitle("Lunch with Alex").setContentText("Meet by the window")
+                .setVisibility(Notification.VISIBILITY_PRIVATE).setOngoing(true).build();
+        var expected = new FullAccessNotificationListener.Preview("Lunch with Alex", "Meet by the window");
+        for (String category : new String[]{null, Notification.CATEGORY_EMAIL, "unrecognized"}) {
+            item.category = category;
+            assertEquals(expected, FullAccessNotificationListener.livePreview(item, choice, now, now));
+        }
+        assertTrue(FullAccessNotificationListener.livePreview(item, legacy, now, now).empty());
+        assertTrue(FullAccessNotificationListener.livePreview(item, choice, now - 51, now).empty());
+        item.visibility = Notification.VISIBILITY_SECRET;
+        assertTrue(FullAccessNotificationListener.livePreview(item, choice, now, now).empty());
+        item.visibility = Notification.VISIBILITY_PRIVATE;
+        item.flags |= Notification.FLAG_LOCAL_ONLY;
+        assertTrue(FullAccessNotificationListener.livePreview(item, choice, now, now).empty());
+        item.flags &= ~Notification.FLAG_LOCAL_ONLY;
+        item.extras.putCharSequence(Notification.EXTRA_TEXT, "Your verification code is 543842");
+        assertTrue(FullAccessNotificationListener.livePreview(item, choice, now, now).empty());
+    }
+
     @Test public void notificationScopePreservesLegacyApprovalsAndFencesProspectiveText() throws Exception {
         Context target = InstrumentationRegistry.getInstrumentation().getTargetContext();
         File temporary = Files.createTempDirectory(target.getCacheDir().toPath(), "notification-consent-").toFile();
