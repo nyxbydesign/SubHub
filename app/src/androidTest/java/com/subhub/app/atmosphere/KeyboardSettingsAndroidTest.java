@@ -18,6 +18,22 @@ import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.*;
 
 public final class KeyboardSettingsAndroidTest {
+    @Test public void defaultsToKeyboardAccentWithoutReplacingAnExplicitActionColor() {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        var store = context.getSharedPreferences(KeyboardPreferences.NAME, Context.MODE_PRIVATE);
+        var original = store.getAll();
+        var action = KeyboardOptions.Shade.ACTION;
+        try {
+            assertTrue(store.edit().remove(action.name()).commit());
+            var settings = new KeyboardPreferences(context);
+            assertEquals(0xA1E5A8FF, settings.get(action));
+            settings.set(action, 0xff5e97f6);
+            assertEquals(0xff5e97f6, settings.get(action));
+        } finally {
+            SharedPreferenceTestRestore.restore(store, original);
+        }
+    }
+
     @Test public void showsOneSettingsPageAndValidatesPreciseInputAcrossRecreation() {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         var store = context.getSharedPreferences(KeyboardPreferences.NAME, Context.MODE_PRIVATE);

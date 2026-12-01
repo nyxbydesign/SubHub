@@ -106,7 +106,8 @@ public final class GagEmojiPickerAndroidTest {
             for (int pass = 0; pass < 2; pass++) {
                 int stage = pass;
                 host.onActivity(activity -> {
-                    GagEmojiPicker picker = new GagEmojiPicker(activity, preferences, catalog, true, 0, () -> true,
+                    GagEmojiPicker picker = new GagEmojiPicker(activity, preferences, catalog, true, 0,
+                            activity.getColor(R.color.keyboard_accent), () -> true,
                             emoji -> !rejected.equals(emoji) && inserted.add(emoji), () -> closed.add(true), () -> {});
                     float density = activity.getResources().getDisplayMetrics().density;
                     activity.setContentView(picker, new LinearLayout.LayoutParams(
@@ -120,7 +121,13 @@ public final class GagEmojiPickerAndroidTest {
                     Button smileys = button(picker, "Smileys & Emotion");
                     if (stage == 0) {
                         assertTrue(smileys.isSelected());
+                        int selectedColor = androidx.core.graphics.ColorUtils.compositeColors(
+                                activity.getColor(R.color.keyboard_accent), 0xff18181c);
+                        assertEquals(selectedColor, categoryFace(smileys));
+                        assertEquals(android.graphics.Color.TRANSPARENT, categoryFace(frequent));
                         assertTrue(frequent.performClick());
+                        assertEquals(selectedColor, categoryFace(frequent));
+                        assertEquals(android.graphics.Color.TRANSPARENT, categoryFace(smileys));
                         assertTrue(sectionEmoji(picker, frequent).isEmpty());
                         assertTrue(smileys.performClick());
                         assertTrue(tile(picker, smileys, first).performClick());
@@ -193,7 +200,8 @@ public final class GagEmojiPickerAndroidTest {
         List<String> inserted = new ArrayList<>();
         try (ActivityScenario<HelpActivity> host = ActivityScenario.launch(HelpActivity.class)) {
             host.onActivity(activity -> {
-                GagEmojiPicker picker = new GagEmojiPicker(activity, preferences, catalog, false, 0, () -> false,
+                GagEmojiPicker picker = new GagEmojiPicker(activity, preferences, catalog, false, 0,
+                        activity.getColor(R.color.keyboard_accent), () -> false,
                         inserted::add, () -> {}, () -> {});
                 float density = activity.getResources().getDisplayMetrics().density;
                 activity.setContentView(picker, new LinearLayout.LayoutParams(
@@ -251,7 +259,7 @@ public final class GagEmojiPickerAndroidTest {
             host.onActivity(activity -> {
                 float density = activity.getResources().getDisplayMetrics().density;
                 GagEmojiPicker picker = new GagEmojiPicker(activity, preferences, catalog, true,
-                        Math.round(112 * density), () -> true, emoji -> true, closed::countDown, () -> {});
+                        Math.round(112 * density), activity.getColor(R.color.keyboard_accent), () -> true, emoji -> true, closed::countDown, () -> {});
                 activity.setContentView(picker, new LinearLayout.LayoutParams(
                         Math.round(250 * density), Math.round(181 * density)));
                 reference.set(picker);
@@ -356,6 +364,11 @@ public final class GagEmojiPickerAndroidTest {
         } finally {
             target.deleteSharedPreferences(prefsName);
         }
+    }
+
+    private static int categoryFace(Button tab) {
+        var ripple = (android.graphics.drawable.RippleDrawable) tab.getBackground();
+        return ((android.graphics.drawable.GradientDrawable) ripple.getDrawable(0)).getColor().getDefaultColor();
     }
 
     private static ListView grid(GagEmojiPicker picker) {

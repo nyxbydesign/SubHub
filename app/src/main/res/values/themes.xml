@@ -38,6 +38,10 @@
         <item name="spinnerStyle">@style/Widget.SubHub.Spinner</item>
     </style>
 
+    <style name="Theme.SubHub.Keyboard" parent="@android:style/Theme.Material">
+        <item name="android:colorAccent">@color/keyboard_accent</item>
+    </style>
+
     <style name="Theme.SubHub.ClipboardEditor" parent="@android:style/Theme.Material.Dialog.NoActionBar">
         <item name="android:colorAccent">@color/accent</item>
         <item name="android:buttonStyle">@style/Widget.SubHub.DefaultButton</item>

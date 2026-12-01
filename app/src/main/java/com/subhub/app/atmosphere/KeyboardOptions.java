@@ -38,7 +38,7 @@ final class KeyboardOptions {
 
     enum Shade {
         BACKGROUND_TOP(0xff000000, false), BACKGROUND_BOTTOM(0xff262037, false),
-        LETTER(0x907d7d7d, true), MODIFIER(0x88181818, true), ACTION(0xff5e97f6, true),
+        LETTER(0x907d7d7d, true), MODIFIER(0x88181818, true), ACTION(0, true),
         LABEL(0xfff6f6f6, false), HINT(0xffdadada, false);
         final int initial;
         final boolean transparency;

@@ -838,7 +838,7 @@ public final class GagKeyboardService extends InputMethodService {
         clearClipboardSuggestion();
         dismissKeyPopups();
         closeClipboard();
-        Context theme = new ContextThemeWrapper(this, android.R.style.Theme_Material);
+        Context theme = new ContextThemeWrapper(this, R.style.Theme_SubHub_Keyboard);
         LinearLayout surface = new LinearLayout(theme);
         surface.setOrientation(LinearLayout.VERTICAL);
         surface.setBackgroundColor(Color.BLACK);
@@ -974,7 +974,7 @@ public final class GagKeyboardService extends InputMethodService {
             int height = toolbarHeight() + 4 * appearance.keyHeight();
             emojiPicker = new GagEmojiPicker(keyboard.getContext(),
                     getSharedPreferences(GagEmojiUsage.PREFS, MODE_PRIVATE), emojiCatalog, compact(),
-                    emojiReturnTargetRight, () -> editorAllowed && personalDictionary().isLearningEnabled(),
+                    emojiReturnTargetRight, settings.get(ACTION), () -> editorAllowed && personalDictionary().isLearningEnabled(),
                     this::insertEmoji, this::showLettersFromEmoji, this::backspace);
             keyRows.addView(emojiPicker, new LinearLayout.LayoutParams(-1, height));
             return;

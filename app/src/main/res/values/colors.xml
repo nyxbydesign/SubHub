@@ -27,6 +27,7 @@
     <color name="shadow_soft">#66000000</color>
     <color name="accent_glow">#66B76DDB</color>
     <color name="accent">#9860BE</color>
+    <color name="keyboard_accent">#A1E5A8FF</color>
     <color name="accent_mid">#AE68CF</color>
     <color name="accent_hot">#C17AE1</color>
     <!-- Text needs more contrast than decorative strokes on plum surfaces. -->

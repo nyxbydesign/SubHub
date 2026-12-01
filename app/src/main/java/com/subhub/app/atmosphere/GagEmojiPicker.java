@@ -23,6 +23,7 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 
+import androidx.core.graphics.ColorUtils;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat;
 
@@ -44,7 +45,7 @@ final class GagEmojiPicker extends LinearLayout {
     private static final int LABEL_COLOR = 0xfff6f6f6;
     private static final int MUTED_LABEL = 0xffdbdbe4;
     private static final int TAB_SURFACE = 0xff18181c;
-    private static final int SELECTED_TAB = 0xff37476b;
+    private final int selectedTabColor, selectedIconColor;
     private final GagEmojiCatalog catalog;
     private final List<GagEmojiCatalog.Group> groups;
     private final GagEmojiUsage usage;
@@ -74,11 +75,15 @@ final class GagEmojiPicker extends LinearLayout {
     private boolean updateFrequentWhenIdle;
 
     GagEmojiPicker(Context context, SharedPreferences preferences, GagEmojiCatalog catalog,
-            boolean compact, int returnTargetRight, BooleanSupplier learning, Predicate<String> insert,
+            boolean compact, int returnTargetRight, int accent, BooleanSupplier learning, Predicate<String> insert,
             Runnable close, Runnable delete) {
         super(context);
         this.catalog = catalog;
         this.compact = compact;
+        selectedTabColor = ColorUtils.compositeColors(
+                ColorUtils.setAlphaComponent(accent, Math.max(72, Color.alpha(accent))), TAB_SURFACE);
+        selectedIconColor = ColorUtils.calculateContrast(LABEL_COLOR, selectedTabColor) >= 3
+                ? LABEL_COLOR : Color.BLACK;
         groups = new ArrayList<>(catalog.groups);
         // Keep standalone modifiers available after the main browsing categories.
         groups.sort(Comparator.comparing(group -> group.name().equals("Component")));
@@ -378,8 +383,12 @@ final class GagEmojiPicker extends LinearLayout {
         activeCategory = category;
         Button selected = categoryButtons.get(category + 1);
         for (Button tab : categoryButtons) {
-            tab.setSelected(tab == selected);
-            setSurface(tab, tab == selected ? SELECTED_TAB : Color.TRANSPARENT);
+            boolean active = tab == selected;
+            tab.setSelected(active);
+            setSurface(tab, active ? selectedTabColor : Color.TRANSPARENT);
+            tab.getCompoundDrawablesRelative()[0].setColorFilter(active
+                    ? new android.graphics.PorterDuffColorFilter(selectedIconColor, android.graphics.PorterDuff.Mode.SRC_IN)
+                    : null);
         }
         categories.post(() -> {
             if (activeCategory != category) return;
