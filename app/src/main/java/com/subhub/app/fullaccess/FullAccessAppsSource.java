@@ -86,7 +86,8 @@ final class FullAccessAppsSource {
                 rows.put(item);
             }
             boolean usageAvailable = includeUsage ? hasTotals(values) : hasUsageAccess(context);
-            JSONObject result = FullAccessDataSources.response("ok", rows).put("usageAvailable", usageAvailable);
+            JSONObject result = FullAccessDataSources.response("ok", rows).put("usageAvailable", usageAvailable)
+                    .put("usageStatus", usageStatus(context, usageAvailable));
             if (hasTotals(values)) result.put("since", values.since);
             if (end < installed.size()) {
                 String next = includeUsage ? Integer.toString(end) : installed.get(end - 1).packageName;
@@ -106,7 +107,8 @@ final class FullAccessAppsSource {
                     if (requested.isEmpty()) break;
                 }
             }
-            JSONObject result = FullAccessDataSources.response("ok", rows).put("usageAvailable", hasTotals(values));
+            JSONObject result = FullAccessDataSources.response("ok", rows).put("usageAvailable", hasTotals(values))
+                    .put("usageStatus", usageStatus(context, hasTotals(values)));
             if (hasTotals(values)) result.put("since", values.since);
             return result;
         }
@@ -139,6 +141,11 @@ final class FullAccessAppsSource {
         }
     }
 
+    private static String usageStatus(Context context, boolean available) {
+        return available ? "ok" : Build.VERSION.SDK_INT >= 28 && !hasUsageAccess(context)
+                ? "permission_required" : "unavailable";
+    }
+
     private static boolean hasTotals(Usage usage) { return usage != null && usage.since >= 0; }
 
     private static JSONObject addTotals(JSONObject item, Usage usage, String pkg) throws JSONException {
@@ -147,8 +154,8 @@ final class FullAccessAppsSource {
                 .put("weekMillis", totals == null ? 0 : totals.weekMillis);
     }
 
-    static void removeUsage(JSONObject response) throws JSONException {
-        response.put("usageAvailable", false).remove("since");
+    static void removeUsage(Context context, JSONObject response) throws JSONException {
+        response.put("usageAvailable", false).put("usageStatus", usageStatus(context, false)).remove("since");
         JSONArray rows = response.optJSONArray("items");
         if (rows == null) return;
         for (int index = 0; index < rows.length(); index++) {
@@ -200,6 +207,7 @@ final class FullAccessAppsSource {
     @RequiresApi(28)
     private static FullAccessForegroundUsage.Event event(int type) {
         if (Build.VERSION.SDK_INT >= 29) {
+            if (type == UsageEvents.Event.ACTIVITY_STOPPED) return FullAccessForegroundUsage.Event.PAUSED;
             if (type == UsageEvents.Event.DEVICE_SHUTDOWN) return FullAccessForegroundUsage.Event.DEVICE_SHUTDOWN;
             if (type == UsageEvents.Event.DEVICE_STARTUP) return FullAccessForegroundUsage.Event.DEVICE_STARTUP;
         }

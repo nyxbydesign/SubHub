@@ -1,5 +1,8 @@
 package com.subhub.app.fullaccess;
 
+import android.content.ClipData;
+import android.content.ClipDescription;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -10,6 +13,7 @@ import android.graphics.SurfaceTexture;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PersistableBundle;
 import android.os.SystemClock;
 import android.text.format.DateUtils;
 import android.text.format.Formatter;
@@ -56,7 +60,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
-/** A read-only overview and conversation view bound to the current viewer's authority. */
+/** Device-access views and guarded shortcuts to the paired contract editor. */
 final class FullAccessViewer implements AutoCloseable {
     private static final List<String> SECTIONS = List.of("sms", "notifications", "contacts", "apps", "files", "screen");
     private static final String STATUS_READ = "full-access-view:dashboard:presence";
@@ -673,7 +677,9 @@ final class FullAccessViewer implements AutoCloseable {
             return;
         }
         session.legacyRows |= page.optBoolean("legacyRows");
-        boolean usageMissing = "apps".equals(session.scope) && !page.optBoolean("usageAvailable");
+        boolean apps = "apps".equals(session.scope);
+        boolean usageMissing = apps && !page.optBoolean("usageAvailable");
+        boolean usagePermissionMissing = apps && "permission_required".equals(page.optString("usageStatus"));
         Continuous pages = session.pages;
         int previousPosition = pages.list == null ? 0 : pages.list.getFirstVisiblePosition();
         boolean changed = retireObsoleteNotificationPreviews(session, page);
@@ -682,8 +688,14 @@ final class FullAccessViewer implements AutoCloseable {
             loadPage(session, "");
             return;
         }
-        changed |= pages.accept(page, cursor, false) || pages.usageMissing != usageMissing;
+        changed |= pages.accept(page, cursor, false) || pages.usageMissing != usageMissing
+                || session.usagePermissionMissing != usagePermissionMissing;
         pages.usageMissing = usageMissing;
+        session.usagePermissionMissing = usagePermissionMissing;
+        if (apps && cursor.isEmpty()) {
+            // Usage changes even when the package list and authority revision do not.
+            session.usageGeneration++;
+        }
         long since = page.optLong("since");
         changed |= pages.since != since;
         pages.since = since;
@@ -693,6 +705,7 @@ final class FullAccessViewer implements AutoCloseable {
             detailScrollPending = true;
         }
         if (changed || pages.list == null) showList(session);
+        if (apps && !usageMissing) main.post(() -> loadVisibleDetails(session));
         main.removeCallbacks(session.refresh);
         main.postDelayed(session.refresh, REFRESH_MILLIS);
     }
@@ -735,9 +748,10 @@ final class FullAccessViewer implements AutoCloseable {
             });
         }
         List<BlackmailList.Row> entries = new ArrayList<>();
-        if (pages.since > 0) entries.add(new BlackmailList.Row("since", (row, position) ->
+        if ("notifications".equals(session.scope) && pages.since > 0) entries.add(new BlackmailList.Row("since", (row, position) ->
                 PersonUi.text(row, activity.getString(R.string.full_access_notifications_start, date(pages.since)), false)));
-        if (pages.usageMissing) entries.add(note("usage", R.string.full_access_usage_unavailable));
+        if (pages.usageMissing) entries.add(note("usage", session.usagePermissionMissing
+                ? R.string.full_access_usage_permission_remote : R.string.full_access_usage_unavailable));
         if (session.legacyRows) entries.add(note("legacy", R.string.blackmail_detail_update));
         boolean contacts = "contacts".equals(session.scope);
         int visibleItems = 0;
@@ -803,8 +817,8 @@ final class FullAccessViewer implements AutoCloseable {
         int nodeLength = 0;
         for (String id : session.pages.list.visibleItemIds()) {
             JSONObject row = session.pages.rows.get(id);
-            if (row == null || session.rowDetails.get(id) != null
-                    || session.missingDetails.get(id) != null) continue;
+            if (row == null || (usage ? Long.valueOf(session.usageGeneration).equals(session.usageLoaded.get(id))
+                    : session.rowDetails.get(id) != null || session.missingDetails.get(id) != null)) continue;
             boolean valid = photos ? row.optBoolean("hasPhoto") && id.matches("[0-9]{1,19}")
                     : id.length() <= 255 && id.matches("[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*");
             int nextLength = nodeLength + id.length() + (ids.isEmpty() ? 0 : 1);
@@ -830,14 +844,17 @@ final class FullAccessViewer implements AutoCloseable {
                         changed = true;
                     }
                     for (String id : ids) {
-                        if (session.rowDetails.get(id) == null) session.missingDetails.put(id, true);
+                        if (usage) session.usageLoaded.put(id, session.usageGeneration);
+                        else if (session.rowDetails.get(id) == null) session.missingDetails.put(id, true);
                     }
                     if (usage && !response.optBoolean("usageAvailable", true)) {
                         session.pages.usageMissing = true;
+                        session.usagePermissionMissing = "permission_required".equals(response.optString("usageStatus"));
+                        session.rowDetails.evictAll();
                         changed = true;
                     }
                     if (changed) showList(session);
-                    else main.post(() -> loadVisibleDetails(session));
+                    main.post(() -> loadVisibleDetails(session));
                 }, () -> session.working = false, complete)));
         requestNextPage();
     }
@@ -952,6 +969,22 @@ final class FullAccessViewer implements AutoCloseable {
                 LinearLayout row = BlackmailViews.contact(card, title, item.optString("detail"),
                         BlackmailViews.photo((details == null ? item : details).optString("photo")));
                 row.setTag("blackmail_contact");
+                List<String> numbers = FullAccessContactNumbers.visible(item.optString("detail"));
+                if (!numbers.isEmpty()) {
+                    row.setOnLongClickListener(view -> {
+                        if (!current(session) || !sameContact(session, id, item)) return false;
+                        if (numbers.size() == 1) copyContactNumber(session, id, item, numbers.get(0));
+                        else com.subhub.app.util.ThemedDialogs.builder(activity)
+                                .setTitle(R.string.full_access_copy_number)
+                                .setItems(numbers.toArray(new String[0]),
+                                        (dialog, selected) -> copyContactNumber(session, id, item, numbers.get(selected)))
+                                .setNegativeButton(android.R.string.cancel, null).show();
+                        return true;
+                    });
+                    androidx.core.view.ViewCompat.replaceAccessibilityAction(row,
+                            androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat.ACTION_LONG_CLICK,
+                            activity.getText(R.string.full_access_copy_number), (view, args) -> view.performLongClick());
+                }
             }
             case "notifications" -> {
                 if (session.legacyRows) BlackmailViews.notification(card, item, true, null);
@@ -965,18 +998,164 @@ final class FullAccessViewer implements AutoCloseable {
             }
             case "apps" -> {
                 JSONObject details = session.pages.usageMissing ? null : session.rowDetails.get(id);
-                appRow(card, details == null ? item : details, title, id);
+                appRow(card, session, details == null ? item : details, title, id);
             }
             default -> throw new IllegalArgumentException("Unknown data section");
         }
     }
 
-    private void appRow(LinearLayout card, JSONObject item, String title, String id) {
+    private static boolean sameContact(Section session, String id, JSONObject item) {
+        JSONObject latest = session.pages.rows.get(id);
+        return latest != null && item.optString("detail").equals(latest.optString("detail"));
+    }
+
+    private void copyContactNumber(Section session, String id, JSONObject item, String number) {
+        if (!current(session) || !sameContact(session, id, item)) return;
+        ClipboardManager clipboard = activity.getSystemService(ClipboardManager.class);
+        if (clipboard == null) return;
+        ClipData clip = ClipData.newPlainText(activity.getText(R.string.full_access_phone_number), number);
+        PersistableBundle extras = new PersistableBundle();
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            extras.putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true);
+        clip.getDescription().setExtras(extras);
+        clipboard.setPrimaryClip(clip);
+        if (android.os.Build.VERSION.SDK_INT < 33)
+            android.widget.Toast.makeText(activity, R.string.full_access_number_copied, android.widget.Toast.LENGTH_SHORT).show();
+    }
+
+    private void appRow(LinearLayout card, Section session, JSONObject item, String title, String id) {
         String detail = appUsageDetail(item);
-        LinearLayout row = BlackmailViews.row(card, title, detail, R.drawable.ic_settings_apps, false, null, null);
+        boolean controls = demo == null && FullAccessAppsSource.validPackages(id) && !id.isEmpty();
+        boolean expanded = controls && id.equals(session.expandedApp);
+        LinearLayout row = BlackmailViews.row(card, title, detail, R.drawable.ic_settings_apps, false, null,
+                controls ? () -> toggleApp(session, id) : null);
         if (demo != null && !id.isEmpty() && row.getChildAt(0) instanceof FrameLayout icon
                 && icon.getChildAt(0) instanceof ImageView image)
             com.subhub.app.util.AppIcons.bind(image, id, R.drawable.ic_settings_apps);
+        if (!controls) return;
+        row.setTag("device_access_app:" + id);
+        androidx.core.view.ViewCompat.setStateDescription(row, activity.getText(
+                expanded ? R.string.full_access_app_expanded : R.string.full_access_app_collapsed));
+        if (!expanded) return;
+        FullAccessAppActions.State state = session.appActions;
+        if (session.appActionPending) {
+            PersonUi.text(card, activity.getText(R.string.full_access_waiting), false);
+            return;
+        }
+        if (state == null) {
+            PersonUi.text(card, activity.getText(R.string.full_access_app_controls_unavailable), false);
+            BlackmailViews.action(card, R.string.role_retry, () -> readAppActions(session, id), false);
+            return;
+        }
+        if (state.all()) {
+            PersonUi.text(card, activity.getText(R.string.full_access_app_all_managed), false);
+            BlackmailViews.action(card, R.string.person_apps_title, () -> {
+                if (appActionCurrent(session, id) && People.connectionUi() != null)
+                    People.connectionUi().editSection(activity, target, "apps");
+            }, false);
+        } else {
+            BlackmailViews.action(card, state.included() ? R.string.full_access_app_disable
+                    : R.string.full_access_app_enable, () -> {
+                if (appActionCurrent(session, id)) applyAppAction(session, id, state, null);
+            }, false);
+        }
+        if (state.limits() && (state.all() || state.included())) {
+            if (state.customMinutes()) PersonUi.text(card, activity.getString(
+                    R.string.full_access_app_limit_current, state.minutes()), false);
+            BlackmailViews.action(card, state.customMinutes() ? R.string.full_access_app_edit_limit
+                    : R.string.full_access_app_add_limit, () -> askAppLimit(session, id, state), false);
+        }
+    }
+
+    private boolean appActionCurrent(Section session, String id) {
+        return current(session) && session.channel != null && session.channel.isOpen()
+                && id.equals(session.expandedApp) && session.pages.rows.containsKey(id);
+    }
+
+    private void toggleApp(Section session, String id) {
+        if (!current(session) || session.appActionPending) return;
+        if (id.equals(session.expandedApp)) {
+            session.expandedApp = "";
+            session.appActions = null;
+            showList(session);
+        } else {
+            session.expandedApp = id;
+            session.appActions = null;
+            readAppActions(session, id);
+        }
+    }
+
+    private void readAppActions(Section session, String id) {
+        if (!appActionCurrent(session, id) || session.appActionPending) return;
+        session.appActionPending = true;
+        showList(session);
+        worker.load(workKey(session, "app-actions"), () -> FullAccessAppActions.read(app, target, id), state -> {
+            if (!appActionCurrent(session, id)) return;
+            session.appActionPending = false;
+            session.appActions = state;
+            showList(session);
+        }, error -> {
+            if (!appActionCurrent(session, id)) return;
+            session.appActionPending = false;
+            session.appActions = null;
+            showList(session);
+        });
+    }
+
+    private void applyAppAction(Section session, String id, FullAccessAppActions.State state, Integer minutes) {
+        if (!appActionCurrent(session, id) || session.appActionPending) return;
+        long workspace = com.subhub.app.security.ControllerPinManager.domWorkspaceRevision();
+        session.appActionPending = true;
+        showList(session);
+        worker.load(workKey(session, "app-actions"), () -> {
+            FullAccessChannel channel = session.channel;
+            if (!session.live.get() || channel == null || !channel.isOpen())
+                throw new SecurityException("Device Access view closed");
+            return FullAccessAppActions.save(app, target, id, state, minutes, workspace,
+                    () -> session.live.get() && session.channel == channel && channel.isOpen());
+        }, saved -> {
+            if (!appActionCurrent(session, id)) return;
+            session.appActionPending = false;
+            session.appActions = saved;
+            showList(session);
+            android.widget.Toast.makeText(activity, R.string.full_access_app_saved_for_sync,
+                    android.widget.Toast.LENGTH_SHORT).show();
+        }, error -> {
+            if (!appActionCurrent(session, id)) return;
+            session.appActionPending = false;
+            session.appActions = null;
+            showList(session);
+        });
+    }
+
+    private void askAppLimit(Section session, String id, FullAccessAppActions.State state) {
+        if (!appActionCurrent(session, id) || session.appActionPending) return;
+        LinearLayout body = com.subhub.app.util.ThemedDialogs.formPanel(activity);
+        android.widget.EditText minutes = new androidx.appcompat.widget.AppCompatEditText(
+                new androidx.appcompat.view.ContextThemeWrapper(activity, R.style.Widget_SubHub_Input));
+        minutes.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        minutes.setSingleLine(true);
+        minutes.setHint(R.string.full_access_app_limit_minutes);
+        minutes.setText(String.valueOf(state.minutes()));
+        minutes.setSelectAllOnFocus(true);
+        body.addView(minutes, new LinearLayout.LayoutParams(-1, -2));
+        androidx.appcompat.app.AlertDialog dialog = com.subhub.app.util.ThemedDialogs.builder(activity)
+                .setTitle(R.string.full_access_app_limit_minutes).setView(body)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.keyboard_save, null).create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
+                    int number;
+                    try { number = Integer.parseInt(String.valueOf(minutes.getText()).trim()); }
+                    catch (NumberFormatException invalid) { number = 0; }
+                    if (number < 1 || number > 1440) {
+                        minutes.setError(activity.getString(R.string.app_timer_invalid_minutes));
+                        return;
+                    }
+                    if (appActionCurrent(session, id)) applyAppAction(session, id, state, number);
+                    dialog.dismiss();
+                }));
+        dialog.show();
     }
 
     private String appUsageDetail(JSONObject item) {
@@ -1746,6 +1925,12 @@ final class FullAccessViewer implements AutoCloseable {
         final Continuous pages = new Continuous();
         final LruCache<String, JSONObject> rowDetails = new LruCache<>(96);
         final LruCache<String, Boolean> missingDetails = new LruCache<>(96);
+        String expandedApp = "";
+        FullAccessAppActions.State appActions;
+        boolean appActionPending;
+        long usageGeneration;
+        final LruCache<String, Long> usageLoaded = new LruCache<>(96);
+        boolean usagePermissionMissing;
         String cursor = "";
         String scopeRevision = "";
         JSONObject lastPage;
@@ -1790,6 +1975,12 @@ final class FullAccessViewer implements AutoCloseable {
             pages.clearData();
             rowDetails.evictAll();
             missingDetails.evictAll();
+            usageLoaded.evictAll();
+            usagePermissionMissing = false;
+            expandedApp = "";
+            appActions = null;
+            appActionPending = false;
+            worker.cancel(workKey(this, "app-actions"));
             if (group != null) group.pages.clear();
             group = null;
         }

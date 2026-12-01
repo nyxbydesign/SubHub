@@ -17,21 +17,23 @@ import android.widget.PopupWindow;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 
 /** A held key commits an alternate when the finger slides onto it and releases. */
 final class GagKeyAlternativesPopup {
     private static final int PANEL_COLOR = 0xff363638;
     private static final int PANEL_BORDER = 0xff515156;
-    private static final int HIGHLIGHT = 0xff5e97f6;
     private final View keyboard;
+    private final IntSupplier accent;
     private final ArrayList<Button> buttons = new ArrayList<>();
     private PopupWindow popup;
     private View heldKey;
     private Button highlighted;
     private boolean hapticChoices;
 
-    GagKeyAlternativesPopup(View keyboard) {
+    GagKeyAlternativesPopup(View keyboard, IntSupplier accent) {
         this.keyboard = keyboard;
+        this.accent = accent;
     }
 
     boolean show(View key, List<String> choices, Consumer<String> select) {
@@ -128,13 +130,18 @@ final class GagKeyAlternativesPopup {
         int[] pressed = {android.R.attr.state_pressed};
         int[] ordinary = {};
         StateListDrawable backgrounds = new StateListDrawable();
-        backgrounds.addState(selected, surface(HIGHLIGHT, dp(10)));
-        backgrounds.addState(pressed, surface(HIGHLIGHT, dp(10)));
+        int highlight = accent.getAsInt();
+        backgrounds.addState(selected, surface(highlight, dp(10)));
+        backgrounds.addState(pressed, surface(highlight, dp(10)));
         backgrounds.addState(ordinary, surface(Color.TRANSPARENT, dp(10)));
         button.setBackground(backgrounds);
         button.setBackgroundTintList(null);
+        int composite = androidx.core.graphics.ColorUtils.compositeColors(highlight, PANEL_COLOR);
+        int contrast = androidx.core.graphics.ColorUtils.calculateContrast(Color.BLACK, composite)
+                >= androidx.core.graphics.ColorUtils.calculateContrast(Color.WHITE, composite)
+                ? Color.BLACK : Color.WHITE;
         button.setTextColor(new ColorStateList(new int[][]{selected, pressed, ordinary},
-                new int[]{0xff101923, 0xff101923, 0xfff6f6f6}));
+                new int[]{contrast, contrast, 0xfff6f6f6}));
     }
 
     private static GradientDrawable surface(int color, int radius) {

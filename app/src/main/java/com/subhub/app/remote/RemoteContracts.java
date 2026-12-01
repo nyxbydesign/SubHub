@@ -192,6 +192,15 @@ public final class RemoteContracts {
     public JSONObject editing(RemoteStore.Peer peer)throws Exception {return edits.editing(peer);}
     public JSONObject saveEdit(RemoteStore.Peer peer,JSONObject expectedBase,JSONObject edited)throws Exception {JSONObject result=edits.save(peer,expectedBase,edited);RemoteUi.configurationChanged();return result;}
     public JSONObject saveEdit(RemoteStore.Peer peer,JSONObject expectedBase,JSONObject edited,long expectedWorkspaceRevision)throws Exception {JSONObject result=edits.save(peer,expectedBase,edited,expectedWorkspaceRevision);RemoteUi.configurationChanged();return result;}
+    public interface CurrentEdit {
+        JSONObject change(JSONObject current) throws Exception;
+    }
+    public JSONObject saveCurrentEdit(RemoteStore.Peer peer, long expectedWorkspaceRevision,
+            CurrentEdit action) throws Exception {
+        JSONObject result = edits.saveCurrent(peer, expectedWorkspaceRevision, action::change);
+        RemoteUi.configurationChanged();
+        return result;
+    }
     public JSONObject reloadEdits(RemoteStore.Peer peer)throws Exception {JSONObject result=edits.reload(peer);RemoteUi.configurationChanged();return result;}
     public JSONObject reloadEdits(RemoteStore.Peer peer,long expectedWorkspaceRevision)throws Exception {JSONObject result=edits.reload(peer,expectedWorkspaceRevision);RemoteUi.configurationChanged();return result;}
     public String editFailure(RemoteStore.Peer peer){return edits.failure(peer);}

@@ -270,7 +270,7 @@ public final class FullAccessDataSources {
         permission = permissionState(context, scope);
         if (!"ok".equals(permission)) return response(permission, new JSONArray());
         boolean usageAllowed = "apps".equals(scope) && hasUsageAccess(context);
-        if ("apps".equals(scope) && !usageAllowed) FullAccessAppsSource.removeUsage(result);
+        if ("apps".equals(scope) && !usageAllowed) FullAccessAppsSource.removeUsage(context, result);
         if (session == null) return result;
         String status = result.optString("status");
         if (!"ok".equals(status) && !"unavailable".equals(status)) return result;

@@ -118,4 +118,19 @@
     <string name="demo_full_access_notifications_setup_required">In Edit profile, choose Review notification access to start saving new notifications on this phone.</string>
     <string name="full_access_browse_files">Browse files</string>
     <string name="full_access_close_view">Close</string>
+    <string name="full_access_usage_permission_remote">Usage Access is off on the sharing device. Enable it in Android Settings to see app times.</string>
+    <string name="full_access_copy_number">Copy phone number</string>
+    <string name="full_access_phone_number">Phone number</string>
+    <string name="full_access_number_copied">Phone number copied</string>
+    <string name="full_access_app_expanded">App controls expanded</string>
+    <string name="full_access_app_collapsed">App controls collapsed</string>
+    <string name="full_access_app_controls_unavailable">App controls are unavailable for this contract.</string>
+    <string name="full_access_app_all_managed">This app is included by the contract’s All apps setting.</string>
+    <string name="full_access_app_disable">Disable in contract</string>
+    <string name="full_access_app_enable">Enable in contract</string>
+    <string name="full_access_app_edit_limit">Edit app limit</string>
+    <string name="full_access_app_add_limit">Add app limit</string>
+    <string name="full_access_app_limit_minutes">Daily app limit (minutes)</string>
+    <string name="full_access_app_saved_for_sync">Contract change queued for sync.</string>
+    <string name="full_access_app_limit_current">Daily limit: %1$d min</string>
 </resources>

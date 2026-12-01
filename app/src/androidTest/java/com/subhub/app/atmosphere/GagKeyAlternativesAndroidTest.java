@@ -151,7 +151,7 @@ public final class GagKeyAlternativesAndroidTest {
                 };
                 button.setText("a");
                 page.addView(button, new LinearLayout.LayoutParams(70, 64));
-                GagKeyAlternativesPopup popup = new GagKeyAlternativesPopup(page);
+                GagKeyAlternativesPopup popup = new GagKeyAlternativesPopup(page, () -> 0xffc767ad);
                 GagKeyPreview preview = new GagKeyPreview();
                 GagKeyPress touch = new GagKeyPress(new Handler(Looper.getMainLooper()), null, preview);
                 touch.setAlternatives(popup);

@@ -36,7 +36,7 @@
     <string name="keyboard_artwork_offset">Vertikaler Musterversatz</string>
     <string name="keyboard_letter_color">Buchstabentasten</string>
     <string name="keyboard_modifier_color">Funktionstasten</string>
-    <string name="keyboard_action_color">Eingabetaste</string>
+    <string name="keyboard_action_color">Akzentfarbe</string>
     <string name="keyboard_label_color">Schrift- und Symbolfarbe</string>
     <string name="keyboard_hint_color">Hinweisfarbe</string>
     <string name="keyboard_setting_value">%1$s · %2$s</string>

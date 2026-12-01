@@ -31,6 +31,15 @@ public final class RemoteConfigurationEdits {
     }
 
     public JSONObject save(RemoteStore.Peer peer,JSONObject base,JSONObject edited,long expectedWorkspaceRevision)throws Exception {
+        return saveCurrent(peer, expectedWorkspaceRevision,
+                current -> merge(RemoteConfiguration.active(base), RemoteConfiguration.active(edited), current));
+    }
+
+    interface CurrentEdit {
+        JSONObject change(JSONObject current) throws Exception;
+    }
+
+    JSONObject saveCurrent(RemoteStore.Peer peer, long expectedWorkspaceRevision, CurrentEdit action) throws Exception {
         return store.authorityAccess(()->{
             synchronized(SubFeaturePolicy.LOCK){synchronized(store){synchronized(com.subhub.app.appmode.RuntimeSessionIdentity.LOCK){
                 if(expectedWorkspaceRevision!=ControllerPinManager.domWorkspaceRevision())throw new SecurityException("Dom workspace changed");
@@ -40,7 +49,7 @@ public final class RemoteConfigurationEdits {
                     throw new SecurityException("Dom workspace is locked");
                 JSONObject current=editing(peer);
                 if(current==null)throw new IllegalStateException("Source configuration unavailable");
-                JSONObject merged=RemoteConfiguration.active(merge(RemoteConfiguration.active(base),RemoteConfiguration.active(edited),current));
+                JSONObject merged=RemoteConfiguration.active(action.change(current));
                 requireConsent(peer,current,merged);
                 if(same(current,merged))return current;
                 store.saveConfigurationEdit(peer.identity,peer.generation,RemoteProtocol.canonical(merged));
