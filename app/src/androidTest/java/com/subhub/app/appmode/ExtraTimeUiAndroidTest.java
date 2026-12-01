@@ -152,6 +152,13 @@ public final class ExtraTimeUiAndroidTest {
                 home.onActivity(a -> assertNull(tagged(a, "extra_time_inline_submit:" + fixture.firstPackage)));
                 tap("home_usage_all");
                 await(home, a -> hasText(a, a.getString(R.string.extra_time_approved, 25)));
+                home.onActivity(a -> {
+                    View row = tagged(a, "home_app_time:" + fixture.firstPackage);
+                    assertNotNull(row);
+                    assertTrue(hasText(row, a.getString(R.string.role_allowance_usage, 5L, 30)));
+                    assertTrue(hasText(row, a.getString(R.string.extra_time_approved, 25)));
+                    assertFalse(hasText(row, a.getString(R.string.extra_time_bonus_today, 25)));
+                });
                 capture(home, tag("extra_time_inline_status:" + fixture.firstPackage), "extra-time-overview-approved");
             }
             String secondId;
