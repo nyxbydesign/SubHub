@@ -65,7 +65,7 @@
     <string name="keyboard_bottom_padding_hint">Space below the last key row.</string>
     <string name="keyboard_opacity_hint">How strongly the artwork shows over the base color.</string>
     <string name="keyboard_artwork_scale_hint">How much the artwork is zoomed in or out.</string>
-    <string name="keyboard_artwork_offset_hint">Slide the repeating artwork upward; 0% keeps its starting position.</string>
+    <string name="keyboard_artwork_offset_hint">Moves the repeating artwork upward. At zero, it stays in its starting position.</string>
     <string name="keyboard_default">Default</string>
     <string name="keyboard_default_value">Default %1$s</string>
     <string name="keyboard_edit_value">Edit %1$s, %2$s</string>

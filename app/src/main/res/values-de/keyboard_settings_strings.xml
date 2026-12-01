@@ -61,7 +61,7 @@
     <string name="keyboard_bottom_padding_hint">Freiraum unter der letzten Tastenreihe.</string>
     <string name="keyboard_opacity_hint">Wie stark das Muster über der Grundfarbe sichtbar ist.</string>
     <string name="keyboard_artwork_scale_hint">Wie stark das Muster vergrößert oder verkleinert wird.</string>
-    <string name="keyboard_artwork_offset_hint">Verschiebt das wiederholte Muster nach oben; bei 0 % bleibt die Ausgangsposition.</string>
+    <string name="keyboard_artwork_offset_hint">Verschiebt das wiederholte Muster nach oben. Bei null bleibt es an seiner Ausgangsposition.</string>
     <string name="keyboard_default">Standard</string>
     <string name="keyboard_default_value">Standard %1$s</string>
     <string name="keyboard_edit_value">%1$s bearbeiten, %2$s</string>
