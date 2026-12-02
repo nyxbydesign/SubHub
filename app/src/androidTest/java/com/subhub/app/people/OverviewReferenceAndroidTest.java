@@ -42,12 +42,15 @@ import com.subhub.app.journal.JournalActivity;
 import com.subhub.app.journal.JournalEntry;
 import com.subhub.app.journal.JournalRuntime;
 import com.subhub.app.onboarding.OnboardingState;
+import com.subhub.app.popup.PopupStormSettings;
 import com.subhub.app.R;
 import com.subhub.app.relationships.RelationshipUi;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
+import com.subhub.app.security.SubFeaturePolicy;
 import com.subhub.app.settings.GlobalSettingsActivity;
+import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -446,6 +449,13 @@ public final class OverviewReferenceAndroidTest {
     @Test @SdkSuppress(minSdkVersion = 29)
     public void subContractKeepsAppsDurationExpandableFeaturesAndOnlyAuthorizedSharedJournal() throws Exception {
         ControllerPinManager.enterSubMode();
+        android.content.SharedPreferences featureConsent = context.getSharedPreferences(SubFeaturePolicy.STORE, 0);
+        originals.put(SubFeaturePolicy.STORE, new LinkedHashMap<>(featureConsent.getAll()));
+        assertTrue(featureConsent.edit().putBoolean("popup", true).commit());
+        android.content.SharedPreferences settings = context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0);
+        originals.put(SettingsRepository.PREFERENCES_NAME, new LinkedHashMap<>(settings.getAll()));
+        assertTrue(settings.edit().putBoolean(PopupStormSettings.K_ENABLED, true).commit());
+        assertTrue("Popup Storm must be enabled to expand Atmosphere", PopupStormSettings.load(context).isEnabled());
         try (ActivityScenario<ContractActivity> scenario = ActivityScenario.launch(ContractActivity.class)) {
             ContractActivity activity = resumed(ContractActivity.class);
             await(() -> tagged(activity, "contract_section:censor") != null);
@@ -485,7 +495,9 @@ public final class OverviewReferenceAndroidTest {
                 TextView title=(TextView)copy.getChildAt(0);
                 int[] titlePoint=new int[2],statusPoint=new int[2],arrowPoint=new int[2];
                 title.getLocationOnScreen(titlePoint);summary.getLocationOnScreen(statusPoint);
-                ((ViewGroup)header).getChildAt(((ViewGroup)header).getChildCount()-1).getLocationOnScreen(arrowPoint);
+                View arrow = ((ViewGroup) header).getChildAt(((ViewGroup) header).getChildCount() - 1);
+                assertTrue("Expandable Atmosphere has a chevron", arrow instanceof android.widget.ImageView);
+                arrow.getLocationOnScreen(arrowPoint);
                 assertTrue(statusPoint[0]>=titlePoint[0]+title.getWidth());
                 assertTrue(statusPoint[0]+summary.getWidth()<=arrowPoint[0]);
             });
@@ -499,6 +511,8 @@ public final class OverviewReferenceAndroidTest {
             await(() -> tagged(activity, "contract_details:limits").getVisibility() == View.VISIBLE);
             capture(activity, "contract-sub-limits-expanded", "contract_details:limits");
             tap("contract_section:atmosphere");
+            await(() -> tagged(activity, "contract_details:atmosphere") != null
+                    && tagged(activity, "contract_details:atmosphere").getVisibility() == View.VISIBLE);
             onMain(() -> assertEquals(View.GONE, tagged(activity, "contract_details:limits").getVisibility()));
             scenario.recreate(); final ContractActivity recreated = resumed(ContractActivity.class);
             await(() -> tagged(recreated, "contract_details:atmosphere") != null
