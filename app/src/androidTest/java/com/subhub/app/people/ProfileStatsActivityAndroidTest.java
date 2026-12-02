@@ -465,15 +465,20 @@ public final class ProfileStatsActivityAndroidTest {
             await(() -> tag(profile, "activity_preview_entry:local:first") != null);
             onMain(() -> {
                 LinearLayout body = profile.findViewById(R.id.role_page_body);
+                View destinations = tag(profile, "person_destinations");
                 View preview = tag(profile, "activity_preview:local");
-                assertTrue(body.indexOfChild(tag(profile, "person_destinations"))
-                        < body.indexOfChild(preview));
+                assertNotNull(destinations);
+                assertNotNull(preview);
+                int destinationsPanel = body.indexOfChild((View) destinations.getParent());
+                int activityPanel = body.indexOfChild((View) preview.getParent());
+                assertTrue("The destinations panel belongs to the Profile body", destinationsPanel >= 0);
+                assertTrue("Recent Activity is below destinations", activityPanel > destinationsPanel);
                 View header = preview.findViewWithTag("home_card_header");
                 assertTrue(header instanceof OverviewUi.HomeHeader);
                 assertNotNull(header.findViewWithTag("home_card_underline"));
-                assertSame(tag(profile, "activity_preview_view_all:local"),
-                        header.findViewWithTag("activity_preview_view_all:local"));
-                assertNotNull(header.findViewWithTag("activity_preview_view_all:local"));
+                View viewAll = header.findViewWithTag("activity_preview_view_all:local");
+                assertNotNull(viewAll);
+                assertSame(tag(profile, "activity_preview_view_all:local"), viewAll);
             });
             ActivityEntry second = event(PersonId.LOCAL, "second", 2);
             source.entries = List.of(first, second);
