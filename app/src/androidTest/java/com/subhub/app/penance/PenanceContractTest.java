@@ -143,6 +143,66 @@ public final class PenanceContractTest {
                 reopened.beginPermanentAutomaticSettlement(now, false, authority).getId());
     }
 
+    @Test public void legacyAutomaticReceiptRequiresOriginalBoundaryAndCurrentController() throws Exception {
+        long now = System.currentTimeMillis();
+        manager.configure(true, 1500, 10000, 20000, 0);
+        assertEquals(1500, manager.recordStrikes(1, now));
+        PenanceManager.Settlement checkout = manager.beginSettlement(now);
+        assertNotNull(checkout);
+        PayPalCredentialStore store = new PayPalCredentialStore(context);
+        assertTrue(store.save(PayPalEnvironment.SANDBOX, "synthetic-client", "synthetic-secret"));
+        assertTrue(store.markCredentialsVerified());
+        var saved = context.getSharedPreferences(PenanceManager.PREFS_NAME, 0);
+        assertTrue(saved.edit().putString("active_checkout_mode", "HARDCORE_AUTO")
+                .putString("active_paypal_boundary", "wrong-environment").commit());
+        boolean wasDom = ControllerPinManager.isDomModeActive();
+        try {
+            ControllerPinManager.enterDomMode();
+            assertTrue(manager.hasAmbiguousAutomaticCheckout());
+            org.junit.Assert.assertNull(manager.reviewAutomaticReceipt());
+            assertTrue(saved.edit().putString("active_paypal_boundary", store.load().boundaryId()).commit());
+            PenanceManager.AutomaticReceiptReview review = manager.reviewAutomaticReceipt();
+            assertNotNull(review);
+            assertEquals("", review.savedOrderId());
+            String order = "ORDERTEST001";
+            org.json.JSONObject response = completedOrder(order, checkout.getId());
+            org.junit.Assert.assertThrows(IllegalStateException.class, () ->
+                    PayPalOrdersClient.automaticReceipt(review, "DIFFERENTORDER", response));
+            org.junit.Assert.assertThrows(IllegalStateException.class, () ->
+                    PayPalOrdersClient.automaticReceipt(review, order, completedOrder(order, "some-other-checkout")));
+            org.junit.Assert.assertThrows(IllegalStateException.class, () ->
+                    PayPalOrdersClient.automaticReceipt(review, order, completedOrder(order, checkout.getId()).put("status", "APPROVED")));
+            assertEquals(checkout.getId(), manager.getActiveSettlementId());
+            manager.cancelSettlement(checkout.getId());
+            assertFalse(manager.completeSettlement(checkout.getId(), 1500));
+            assertEquals(checkout.getId(), manager.getActiveSettlementId());
+            PayPalOrdersClient.AutomaticReceipt receipt = PayPalOrdersClient.automaticReceipt(review, order, response);
+            ControllerPinManager.enterSubMode();
+            assertFalse(manager.applyAutomaticReceipt(review, receipt));
+            ControllerPinManager.enterDomMode();
+            assertFalse(manager.applyAutomaticReceipt(review, receipt));
+            PenanceManager.AutomaticReceiptReview renewed = manager.reviewAutomaticReceipt();
+            assertNotNull(renewed);
+            PayPalOrdersClient.AutomaticReceipt verified = PayPalOrdersClient.automaticReceipt(renewed, order, response);
+            assertTrue(manager.applyAutomaticReceipt(renewed, verified));
+            assertFalse(manager.applyAutomaticReceipt(renewed, verified));
+            assertEquals("", manager.getActiveSettlementId());
+            assertEquals(1500, manager.getTotalPaidCents());
+        } finally {
+            if (wasDom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+        }
+    }
+
+    private static org.json.JSONObject completedOrder(String order, String settlement) throws Exception {
+        org.json.JSONObject capture = new org.json.JSONObject().put("id", "CAPTURETEST001")
+                .put("status", "COMPLETED")
+                .put("amount", new org.json.JSONObject().put("currency_code", "EUR").put("value", "15.00"));
+        org.json.JSONObject unit = new org.json.JSONObject().put("reference_id", settlement).put("custom_id", settlement)
+                .put("payments", new org.json.JSONObject().put("captures", new org.json.JSONArray().put(capture)));
+        return new org.json.JSONObject().put("id", order).put("status", "COMPLETED")
+                .put("purchase_units", new org.json.JSONArray().put(unit));
+    }
+
     @Test public void paidPauseUsesItsExactConfiguredCheckoutAndStartsAfterPayment() {
         long now = System.currentTimeMillis();
         manager.configure(true, 100, 500, 2_000, 0);

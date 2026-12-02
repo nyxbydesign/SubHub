@@ -930,7 +930,7 @@ public final class PenanceManager implements PenanceRuleSettings {
                 || orderId == null || orderId.isEmpty()) return;
         synchronized (LOCK) {
             List<PenanceEvent> events = loadEvents();
-            if (!settlementExists(events, settlementId)
+            if (getActiveCheckoutMode() == CheckoutMode.HARDCORE_AUTO || !settlementExists(events, settlementId)
                     || (containsPaidPause(events, settlementId)
                     && !new PaidPauseManager(context).canPurchase())) return;
             preferences.edit().putString(KEY_ORDER_ID, orderId)
@@ -976,9 +976,99 @@ public final class PenanceManager implements PenanceRuleSettings {
         }
     }
 
+    /** Shows the receipt action without accessing credentials or altering the ledger. */
+    public boolean hasAmbiguousAutomaticCheckout() {
+        synchronized (LOCK) {
+            return getActiveCheckoutMode() == CheckoutMode.HARDCORE_AUTO
+                    && preferences.getString(KEY_AUTO_UNSUBMITTED, "").isEmpty()
+                    && !getActiveSettlementId().isEmpty();
+        }
+    }
+
+    /** Exact local review, invalidated by a controller, credential, or checkout change. */
+    public static final class AutomaticReceiptReview {
+        final String settlementId, currency, ledgerBoundary, credentialBoundary;
+        final int amountCents;
+        final long controllerRevision;
+        private final String orderId;
+
+        private AutomaticReceiptReview(Settlement settlement, String ledgerBoundary,
+                String credentialBoundary, String orderId, long controllerRevision) {
+            settlementId = settlement.getId();
+            currency = settlement.getCurrency();
+            amountCents = settlement.getAmountCents();
+            this.ledgerBoundary = ledgerBoundary;
+            this.credentialBoundary = credentialBoundary;
+            this.orderId = orderId;
+            this.controllerRevision = controllerRevision;
+        }
+
+        public String savedOrderId() { return orderId; }
+
+        boolean accepts(PayPalCredentialStore.Credentials credentials) {
+            return credentials != null && credentials.isComplete() && credentialBoundary.equals(credentials.boundaryId());
+        }
+
+        boolean controllerCurrent() { return controllerReviewCurrent(controllerRevision); }
+    }
+
+    public AutomaticReceiptReview reviewAutomaticReceipt() {
+        if (!com.subhub.app.security.ControllerPinManager.isDomModeActive()) return null;
+        long revision = com.subhub.app.security.ControllerPinManager.domWorkspaceRevision();
+        PayPalCredentialStore store = new PayPalCredentialStore(context);
+        PayPalCredentialStore.Credentials credentials = store.load();
+        if (!credentials.isComplete() || !store.hasVerifiedCredentials()) return null;
+        String credentialBoundary = credentials.boundaryId();
+        PayPalCredentialStore.VaultState vault = store.vaultState();
+        String walletBoundary = vault.isReady() ? HardcoreAutoPayManager.walletBoundary(credentials, vault) : "";
+        synchronized (LOCK) {
+            synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+                if (!controllerReviewCurrent(revision) || !hasAmbiguousAutomaticCheckout()) return null;
+                String original = getActivePayPalBoundary();
+                if (original.isEmpty() || !original.equals(credentialBoundary) && !original.equals(walletBoundary)) return null;
+                String id = getActiveSettlementId();
+                List<PenanceEvent> events = loadEvents();
+                if (containsPaidPause(events, id)) return null;
+                Settlement settlement = settlement(events, id);
+                if (settlement == null || settlement.getAmountCents() <= 0) return null;
+                return new AutomaticReceiptReview(settlement, original, credentialBoundary, getActiveOrderId(), revision);
+            }
+        }
+    }
+
+    private static boolean controllerReviewCurrent(long revision) {
+        return com.subhub.app.security.ControllerPinManager.isDomModeActive()
+                && revision == com.subhub.app.security.ControllerPinManager.domWorkspaceRevision();
+    }
+
+    public boolean applyAutomaticReceipt(AutomaticReceiptReview review, PayPalOrdersClient.AutomaticReceipt receipt) {
+        if (review == null || receipt == null || !receipt.isFor(review)) return false;
+        PayPalCredentialStore store = new PayPalCredentialStore(context);
+        if (!review.accepts(store.load()) || !store.hasVerifiedCredentials()) return false;
+        boolean completed;
+        synchronized (LOCK) {
+            synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+                if (!controllerReviewCurrent(review.controllerRevision) || !hasAmbiguousAutomaticCheckout()
+                        || !review.settlementId.equals(getActiveSettlementId())
+                        || !review.ledgerBoundary.equals(getActivePayPalBoundary())
+                        || !review.savedOrderId().equals(getActiveOrderId())) return false;
+                List<PenanceEvent> events = loadEvents();
+                Settlement current = settlement(events, review.settlementId);
+                if (current == null || current.getAmountCents() != review.amountCents
+                        || !review.currency.equals(current.getCurrency()) || containsPaidPause(events, review.settlementId))
+                    return false;
+                completed = completeSettlement(review.settlementId, review.amountCents, receipt.capture());
+            }
+        }
+        if (completed) announcePaymentCommitted();
+        return completed;
+    }
+
     public void cancelSettlement(String settlementId) {
         if (settlementId == null || settlementId.isEmpty()) return;
         synchronized (LOCK) {
+            if (!settlementId.equals(getActiveSettlementId()) || getActiveCheckoutMode() == CheckoutMode.HARDCORE_AUTO)
+                return;
             List<PenanceEvent> events = loadEvents();
             for (int index = 0; index < events.size(); index++) {
                 PenanceEvent event = events.get(index);
@@ -1001,14 +1091,19 @@ public final class PenanceManager implements PenanceRuleSettings {
     public boolean completeVerifiedSettlement(String settlementId, int paidAmountCents, PayPalOrdersClient.Capture capture) {
         if (capture == null || !capture.matches(settlementId, paidAmountCents, getCurrency())) return false;
         boolean completed = completeSettlement(settlementId, paidAmountCents, capture);
-        if (completed) try { com.subhub.app.remote.RemoteActivityRecorder.paymentCommitted(); }
-        catch (RuntimeException unavailable) { /* A wake failure cannot change durable payment completion. */ }
+        if (completed) announcePaymentCommitted();
         return completed;
+    }
+
+    private static void announcePaymentCommitted() {
+        try { com.subhub.app.remote.RemoteActivityRecorder.paymentCommitted(); }
+        catch (RuntimeException unavailable) { /* A wake failure cannot change durable payment completion. */ }
     }
 
     private boolean completeSettlement(String settlementId, int paidAmountCents, PayPalOrdersClient.Capture capture) {
         if (settlementId == null || settlementId.isEmpty() || paidAmountCents <= 0) return false;
         synchronized (LOCK) {
+            if (capture == null && getActiveCheckoutMode() == CheckoutMode.HARDCORE_AUTO) return false;
             List<PenanceEvent> events = loadEvents();
             if (capture != null && !capture.matches(settlementId, paidAmountCents, getCurrency())) return false;
             Settlement selected = settlement(events, settlementId);

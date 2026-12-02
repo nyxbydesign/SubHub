@@ -300,6 +300,58 @@ public final class PayPalOrdersClient {
         });
     }
 
+    /** Read one existing order. The checkout can be credited only with a matching completed capture. */
+    public void lookupCompletedAutomaticReceipt(PayPalCredentialStore.Credentials credentials,
+            PenanceManager.AutomaticReceiptReview review, String enteredOrderId, Callback<AutomaticReceipt> callback) {
+        String orderId = enteredOrderId == null ? "" : enteredOrderId.trim();
+        if (review != null && orderId.isEmpty()) orderId = review.savedOrderId();
+        if (review == null || !review.controllerCurrent() || !review.accepts(credentials) || !orderId.matches("[A-Za-z0-9]{1,36}")
+                || !review.savedOrderId().isEmpty() && !review.savedOrderId().equals(orderId)) {
+            deliver(callback, Result.failure("PayPal order ID or account did not match", ErrorKind.CONFIGURATION));
+            return;
+        }
+        String exactOrderId = orderId;
+        network.execute(() -> {
+            try {
+                if (!review.controllerCurrent()) throw new IllegalStateException("Wallet review expired");
+                String token = accessToken(credentials);
+                if (!review.controllerCurrent()) throw new IllegalStateException("Wallet review expired");
+                JSONObject response = request(credentials.environment(), "GET", "/v2/checkout/orders/" + exactOrderId,
+                        token, "", "", "");
+                deliver(callback, Result.success(automaticReceipt(review, exactOrderId, response)));
+            } catch (Exception unavailable) {
+                deliver(callback, Result.failure("No matching completed PayPal receipt was found", classify(unavailable)));
+            }
+        });
+    }
+
+    static AutomaticReceipt automaticReceipt(PenanceManager.AutomaticReceiptReview review, String orderId,
+            JSONObject response) throws Exception {
+        return new AutomaticReceipt(review, parseAutomaticReceiptOrder(response, orderId, review.settlementId,
+                review.amountCents, review.currency));
+    }
+
+    static Capture parseAutomaticReceiptOrder(JSONObject response, String orderId, String settlementId,
+            int amountCents, String currency) throws Exception {
+        if (!orderId.equals(response.optString("id"))) throw new IllegalStateException("PayPal order ID did not match");
+        Capture capture = parseCapture(response, settlementId, amountCents, currency);
+        JSONObject unit = response.getJSONArray("purchase_units").getJSONObject(0);
+        if (!settlementId.equals(unit.optString("reference_id")))
+            throw new IllegalStateException("PayPal order reference did not match");
+        return capture;
+    }
+
+    public static final class AutomaticReceipt {
+        private final PenanceManager.AutomaticReceiptReview review;
+        private final Capture capture;
+        private AutomaticReceipt(PenanceManager.AutomaticReceiptReview review, Capture capture) {
+            this.review = review;
+            this.capture = capture;
+        }
+        boolean isFor(PenanceManager.AutomaticReceiptReview expected) { return review == expected; }
+        Capture capture() { return capture; }
+    }
+
     /** Submits an authorized saved-wallet payment after the settlement marks its dispatch boundary. */
     void createStoredWalletPayment(PayPalCredentialStore.Credentials credentials,
             String settlementId, int amountCents, String currency, String vaultId,
