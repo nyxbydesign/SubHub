@@ -37,6 +37,7 @@ import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.settings.GlobalSettingsActivity;
+import com.subhub.app.settings.SettingsActivity;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.stats.StatsActivity;
 import java.io.File;
@@ -228,31 +229,25 @@ public final class RoleExperienceAndroidTest {
                 assertNull(person.findViewById(R.id.role_page_body).findViewWithTag("person_duration:local"));
             });
             tapTag(person, "person_tab:contracts");
-            await(() -> hasTag(person, "person_apps"));
+            await(() -> hasTag(person, "person_section:censor"));
             assertChildHasNoSession(person);
-            onMain(() -> assertContractIcons(person));
+            assertFalse(hasTag(person, "person_contract_scope"));
             capture(person, "dom-person-contracts");
-            tapTag(person, "person_apps");
-            LocalAppsActivity apps = resumed(LocalAppsActivity.class);
+            tapTag(person, "person_section:censor");
+            SettingsActivity apps = resumed(SettingsActivity.class);
+            tapTag(apps, "censor_apps_settings");
             await(() -> appPickerLoaded(apps));
             capture(apps, "dom-apps-viewport");
             onMain(() -> {
                 View list = apps.findViewById(R.id.app_list);
-                View nav = apps.findViewById(R.id.bottom_navigation);
-                int[] listAt = new int[2], navAt = new int[2];
-                list.getLocationOnScreen(listAt); nav.getLocationOnScreen(navAt);
-                assertTrue("App list fills the unused viewport", list.getHeight() > apps.getResources().getDisplayMetrics().heightPixels * .45f);
-                assertTrue("List stays above navigation", listAt[1] + list.getHeight() <= navAt[1]);
-                assertTrue("No large unused region above navigation", navAt[1] - listAt[1] - list.getHeight() < PersonUi.dp(apps, 40));
+                assertTrue("Censor apps opens in its bounded dropdown", list.getHeight() <= PersonUi.dp(apps, 336));
                 assertEquals(PersonId.LOCAL, PersonRoutes.requireId(apps.getIntent()));
-                assertEquals(ProfileNames.get(context, false),
-                        ((TextView) apps.findViewById(R.id.person_editor_target)).getText().toString());
                 assertFits(apps.getWindow().getDecorView());
             });
             assertEquals(Set.of("com.android.chrome", "com.android.vending"), new AppModeManager(context).getIncludedPackages());
-            tap(apps, R.id.button_back);
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
             resumed(PersonActivity.class);
-            await(() -> hasTag(person, "person_apps"));
+            await(() -> hasTag(person, "person_section:censor"));
             assertChildHasNoSession(person);
             tap(person, R.id.button_back);
             await(() -> hasTag(person, "person_session:local"));
@@ -299,9 +294,8 @@ public final class RoleExperienceAndroidTest {
             onMain(() -> {
                 assertNull(person.getWindow().getDecorView().findViewWithTag("person_duration:" + remoteId.value()));
                 assertNull(person.getWindow().getDecorView().findViewWithTag("person_duration"));
-                View apps = person.getWindow().getDecorView().findViewWithTag("person_apps");
-                assertNotNull(apps);
-                assertFalse(apps.isClickable());
+                assertNull(person.getWindow().getDecorView().findViewWithTag("person_contract_scope"));
+                assertFalse(person.getWindow().getDecorView().findViewWithTag("person_section:censor").isClickable());
                 PersonRoutes.editSection(person, remoteId, "censor");
                 PersonRoutes.editSection(person, remoteId, "apps");
                 PersonRoutes.editSection(person, remoteId, "duration");
@@ -322,14 +316,13 @@ public final class RoleExperienceAndroidTest {
             PersonActivity person = resumed(PersonActivity.class);
             await(() -> hasTag(person, "person_session:local"));
             tapTag(person, "person_tab:contracts");
-            await(() -> hasTag(person, "person_contract_scope"));
+            await(() -> hasTag(person, "person_contract_features"));
             assertChildHasNoSession(person);
             onMain(() -> {
                 assertNull(person.getWindow().getDecorView().findViewWithTag("person_duration:local"));
                 assertNull(person.getWindow().getDecorView().findViewWithTag("person_duration"));
-                View apps = person.getWindow().getDecorView().findViewWithTag("person_apps");
-                assertNotNull(apps);
-                assertFalse(apps.isClickable());
+                assertNull(person.getWindow().getDecorView().findViewWithTag("person_contract_scope"));
+                assertFalse(person.getWindow().getDecorView().findViewWithTag("person_section:censor").isClickable());
             });
         }
         assertEditorRejected(LocalAppsActivity.class, PersonId.LOCAL.value());
@@ -650,7 +643,6 @@ public final class RoleExperienceAndroidTest {
             tapTag(profile, "person_tab:contracts");
             await(() -> hasTag(profile, "person_section:censor"));
             assertChildHasNoSession(profile);
-            tapTag(profile, "person_apps");
             tapTag(profile, "person_section:censor");
             onMain(() -> assertNull(profile.findViewById(R.id.role_page_body).findViewWithTag("person_saved_contracts")));
             tap(profile, R.id.button_back);
@@ -659,7 +651,7 @@ public final class RoleExperienceAndroidTest {
             await(() -> actions.contains("stats"));
             assertTrue(hasTag(profile, "person_tab:stats"));
             assertFalse(hasTag(profile, "person_full_stats"));
-            assertEquals(List.of("apps", "censor", "stats"), actions);
+            assertEquals(List.of("censor", "stats"), actions);
         }
         assertEquals(before, new SettingsRepository(context).preferences().getAll());
     }
@@ -833,7 +825,7 @@ public final class RoleExperienceAndroidTest {
             PersonActivity profile = resumed(PersonActivity.class);
             await(() -> hasTag(profile, "person_tab:contracts"));
             tapTag(profile, "person_tab:contracts");
-            await(() -> hasTag(profile, "person_contract_scope"));
+            await(() -> hasTag(profile, "person_contract_features"));
             assertFalse(bodyContains(profile, context.getString(R.string.role_app_time_daily)));
             onMain(() -> {
                 LinearLayout fixture = PersonUi.column(profile);
@@ -932,7 +924,7 @@ public final class RoleExperienceAndroidTest {
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
-    public void contractScopePrecedesFeaturesAndTargetIdentityDoesNotDependOnGeneration() throws Exception {
+    public void contractShowsFeaturesWithoutAnAppsCardAndTargetIdentityDoesNotDependOnGeneration() throws Exception {
         PersonId first = new PersonId("remote_" + String.join("", Collections.nCopies(64, "a")) + "_first-generation");
         PersonId renamedGeneration = new PersonId("remote_" + String.join("", Collections.nCopies(64, "a")) + "_next-generation");
         PersonId second = new PersonId("remote_" + String.join("", Collections.nCopies(64, "b")) + "_first-generation");
@@ -945,19 +937,14 @@ public final class RoleExperienceAndroidTest {
             PersonActivity profile = resumed(PersonActivity.class);
             await(() -> hasTag(profile, "person_tab:contracts"));
             tapTag(profile, "person_tab:contracts");
-            await(() -> hasTag(profile, "person_contract_scope"));
+            await(() -> hasTag(profile, "person_contract_features"));
             onMain(() -> {
                 ViewGroup body = profile.findViewById(R.id.role_page_body);
-                View scope = body.findViewWithTag("person_contract_scope");
                 View features = body.findViewWithTag("person_contract_features");
-                assertNotNull(features);
-                assertTrue(body.indexOfChild(scope) < body.indexOfChild(features));
-                assertNotNull(scope.findViewWithTag("person_apps"));
-                assertNull(scope.findViewWithTag("person_duration"));
-                assertTrue(contains(scope, "Chrome"));
-                assertTrue(contains(scope, context.getPackageManager().getApplicationLabel(
-                        context.getPackageManager().getInstalledApplications(0).stream()
-                                .filter(info -> "com.android.vending".equals(info.packageName)).findFirst().get()).toString()));
+                assertNotNull(features.findViewWithTag("person_section:censor"));
+                assertNull(body.findViewWithTag("person_contract_scope"));
+                assertNull(body.findViewWithTag("person_apps"));
+                assertNull(body.findViewWithTag("person_duration"));
                 assertFalse(contains(body, context.getString(R.string.role_active_contract)));
                 assertNull(body.findViewById(R.id.profile_stats_allowances));
             });
@@ -1055,28 +1042,17 @@ public final class RoleExperienceAndroidTest {
         AtomicReference<Boolean> ready = new AtomicReference<>(false);
         onMain(() -> {
             View view = activity.getWindow().getDecorView().findViewWithTag("achievement_preview");
-            if (!(view instanceof ViewGroup)) return;
-            ViewGroup preview = (ViewGroup) view;
-            if (preview.getChildCount() < 3 || !(preview.getChildAt(2) instanceof ViewGroup)) return;
-            ready.set(((ViewGroup) preview.getChildAt(2)).getChildCount() == 3);
+            if (view == null) return;
+            ready.set(view.findViewWithTag("home_card_header") != null
+                    && view.findViewWithTag("achievement_next") != null);
         });
         return ready.get();
     }
     private boolean childReady(PersonActivity activity, String section) {
-        if ("contracts".equals(section)) return hasTag(activity, "person_apps");
+        if ("contracts".equals(section)) return hasTag(activity, "person_contract_features");
         return bodyContains(activity, context.getString(R.string.role_device));
     }
 
-    private static void assertContractIcons(Activity activity) {
-        View root = activity.findViewById(android.R.id.content);
-        for (String name : List.of("com.android.chrome", "com.android.vending")) {
-            android.widget.ImageView icon = root.findViewWithTag("contract_app_icon:" + name);
-            assertNotNull("Selected contract app has its own icon row", icon);
-            assertNotNull(icon.getDrawable());
-            assertEquals(PersonUi.dp(activity, 32), icon.getLayoutParams().width);
-            assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, icon.getImportantForAccessibility());
-        }
-    }
 
     private void assertChildHasNoSession(PersonActivity activity) {
         onMain(() -> {

@@ -42,7 +42,7 @@ import com.subhub.app.appmode.AppModeActivity;
 import com.subhub.app.help.HelpActivity;
 import com.subhub.app.people.ContractAppList;
 import com.subhub.app.people.FavoriteSubStore;
-import com.subhub.app.people.LocalAppsActivity;
+import com.subhub.app.settings.SettingsActivity;
 import com.subhub.app.people.PersonActivity;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonRoutes;
@@ -228,30 +228,19 @@ public final class RemoteAppIconPresentationAndroidTest {
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
-    public void actualPersonContractReprojectsArrivalAndRevocationWithoutManualRefresh() throws Exception {
+    public void actualPersonContractKeepsDuplicateAppsHiddenWhenRemoteIconsArrive() throws Exception {
         try (RemoteAppIconIntegrationAndroidTest.Fixture fixture = new RemoteAppIconIntegrationAndroidTest.Fixture()) {
             fixture.enablePages();
             Intent intent = route(PersonActivity.class, fixture).putExtra("person_section", "contracts");
             page(intent, (scenario, host) -> {
                 String name = "contract_app_icon:" + fixture.packageName();
-                await(() -> tagged(host.get(), name) instanceof ImageView);
-                main(() -> {
-                    assertGeneric((ImageView) tagged(host.get(), name));
-                    // Isolate the icon notification from the existing two-second profile observer.
-                    ((android.os.Handler) field(host.get(), "clock")).removeCallbacks((Runnable) field(host.get(), "observe"));
-                    AsyncUiScope.forPage((androidx.lifecycle.LifecycleOwner) host.get()).cancel("person-observe");
-                });
+                await(() -> tagged(host.get(), "person_section:censor") != null);
+                main(() -> assertNull(tagged(host.get(), name)));
                 fixture.offer();
-                await(() -> magenta((ImageView) tagged(host.get(), name)));
-                ImageView displayed = image(host.get(), name);
-                assertComposedPixel(host.get(), displayed, "person-contract-arrival");
-                fixture.retire();
-                await(() -> displayed.getImageTintList() != null);
+                await(() -> fixture.identity().descriptor != null);
                 main(() -> {
-                    assertNotNull(displayed.getImageTintList());
-                    View current = tagged(host.get(), name);
-                    if (current != null) assertGeneric((ImageView) current);
-                    assertNull(fixture.identity().descriptor);
+                    assertNull(tagged(host.get(), name));
+                    assertTrue(tagged(host.get(), "person_section:censor").isClickable());
                 });
             });
         }
@@ -292,16 +281,25 @@ public final class RemoteAppIconPresentationAndroidTest {
     @Test @SdkSuppress(minSdkVersion = 29)
     public void sharedNativeLimitsAndAppSelectorKeepRemoteIconScope() throws Exception {
         for (boolean limits : new boolean[]{false, true}) {
-            Class<? extends Activity> screen = limits ? AppModeActivity.class : LocalAppsActivity.class;
+            Class<? extends Activity> screen = limits ? AppModeActivity.class : SettingsActivity.class;
             try (RemoteAppIconIntegrationAndroidTest.Fixture fixture = new RemoteAppIconIntegrationAndroidTest.Fixture()) {
                 fixture.enablePages();
                 RemoteStore.Peer peer = fixture.peer();
+                fixture.store().putMetadata(peer.identity, peer.generation, AppScopeContractFields.VERSION, "1");
                 String name = fixture.packageName(), iconTag = "app_icon:" + name;
                 String rowTag = (limits ? "limit:" : "included:") + name;
                 page(route(PersonActivity.class, fixture), (scenario, profile) -> {
                     try {
                         tapProfileAction(profile.get(), "person_tab:contracts");
-                        tapProfileAction(profile.get(), limits ? "person_section:limits" : "person_apps");
+                        tapProfileAction(profile.get(), limits ? "person_section:limits" : "person_section:censor");
+                        if (!limits) {
+                            await(() -> {
+                                Activity current = resumed(SettingsActivity.class);
+                                return current != null && current.hasWindowFocus()
+                                        && tagged(current, "censor_apps_settings") != null;
+                            });
+                            onView(withTagValue(is("censor_apps_settings"))).perform(revealAboveNavigation(), click());
+                        }
                         Activity editor = awaitEditor(screen, null, rowTag, iconTag);
                         assertEquals(fixture.personId(), PersonRoutes.requireId(editor.getIntent()));
                         ImageView first = image(editor, iconTag);

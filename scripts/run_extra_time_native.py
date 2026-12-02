@@ -145,7 +145,7 @@ SUBHUB_PASS_SOURCE_ONLY = {
     "com.subhub.app.remote.RemoteAppIconPresentationAndroidTest": [
         "actualActivityPreviewOpensFullHistoryAndUsesArrivingRemotePixels",
         "actualHomeOverviewReprojectsRecordedActivityAfterDescriptorArrival",
-        "actualPersonContractReprojectsArrivalAndRevocationWithoutManualRefresh",
+        "actualPersonContractKeepsDuplicateAppsHiddenWhenRemoteIconsArrive",
         "actualRemoteStatsReprojectsVisibleAllowanceAfterDescriptorArrival",
         "realCallerLegacyAndWrongScopesNeverBorrowViewerPackageIcons"
     ],
@@ -183,7 +183,7 @@ SUBHUB_PASS_SOURCE_ONLY = {
     ],
     "com.subhub.app.remote.RemoteEditorAndroidTest": [
         "pairedCensorDropdownScrollsToAppsBelowItsHeightCapAndSavesTheSelection",
-        "pairedContractKeepsManageAppsAboveAnExpandablePreview",
+        "pairedContractKeepsCensorInFeaturesWithoutADuplicateAppsCard",
         "atmosphereRouteOpensSubliminalAndRoleLossClosesEditor",
         "pairedAtmosphereOpensGagAndQueuesRulesForThatSub",
         "pairedCensorSettingsOmitPeerAppsAndPopupActions",
@@ -403,7 +403,7 @@ DEVICE_PASS_SOURCE_ONLY = {
     "com.subhub.app.remote.RemoteAppIconPresentationAndroidTest": [
         "actualActivityPreviewOpensFullHistoryAndUsesArrivingRemotePixels",
         "actualHomeOverviewReprojectsRecordedActivityAfterDescriptorArrival",
-        "actualPersonContractReprojectsArrivalAndRevocationWithoutManualRefresh",
+        "actualPersonContractKeepsDuplicateAppsHiddenWhenRemoteIconsArrive",
         "sharedNativeLimitsAndAppSelectorKeepRemoteIconScope",
         "realCallerLegacyAndWrongScopesNeverBorrowViewerPackageIcons",
     ],
@@ -420,6 +420,7 @@ DEVICE_PASS_SOURCE_ONLY = {
         "pairedSubContractStartsWithReadOnlyAllowancesAndProfileHasNoDeviceFiller",
         "avatarDecoderRejectsBrokenOrOversizedImageDimensionsBeforeSaving",
         "renderedRoleProfilesRetainReadableNavigationStatisticsAndOriginalAchievements",
+        "domProfileKeepsAllTimeInlineAndUsesSharedAchievementsCard",
         "contractDomPreviewKeepsItsOwnIdentityBioAndRoundedAvatar",
         "compactAllowancesRetainNativeTargetsExplicitStatesAndPersistence",
         "compactReadOnlyAllowancesKeepUnknownAndDeniedChoicesWithoutEditControls",
@@ -725,7 +726,7 @@ DUMMY_PREVIEW_SOURCE_ONLY = {
     "com.subhub.app.remote.RemoteEditorAndroidTest": [
         "pairedAppsNavigationSelectsAnAppAndPreservesTheExistingAllowance",
         "pairedCensorDropdownScrollsToAppsBelowItsHeightCapAndSavesTheSelection",
-        "pairedContractKeepsManageAppsAboveAnExpandablePreview",
+        "pairedContractKeepsCensorInFeaturesWithoutADuplicateAppsCard",
         "rapidInputCoalescesAndClosingFlushesTheLastValidEdit",
         "newerEditsRemainVisibleAndDurableWhileFirstCommandIsPending",
         "automaticSaveRetainsTheFocusedEditorAndCursor",

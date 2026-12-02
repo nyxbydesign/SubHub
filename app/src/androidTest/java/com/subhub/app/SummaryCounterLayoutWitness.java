@@ -5,6 +5,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import android.text.Layout;
+import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -22,10 +23,12 @@ public final class SummaryCounterLayoutWitness {
     public static void assertRow(LinearLayout row, int columns) {
         assertEquals(LinearLayout.HORIZONTAL, row.getOrientation());
         assertEquals(columns, row.getChildCount());
+        boolean wrapCaptions = (row.getGravity() & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.TOP;
         for (int i = 0; i < columns; i++) {
             ViewGroup cell = (ViewGroup) row.getChildAt(i);
             assertEquals((double) row.getWidth() / columns, cell.getWidth(), 1);
-            assertEquals(row.getHeight(), cell.getTop() + cell.getBottom(), 1);
+            if (wrapCaptions) assertEquals(0, cell.getTop());
+            else assertEquals(row.getHeight(), cell.getTop() + cell.getBottom(), 1);
             assertCentered(cell);
         }
     }

@@ -6,23 +6,19 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import com.subhub.app.R;
+import com.subhub.app.people.OverviewUi;
 import com.subhub.app.people.PersonUi;
 import com.subhub.app.util.AsyncUiScope;
 
 /** Compact achievement progress shared by the overview and local statistics. */
 public final class AchievementPreviewView extends LinearLayout {
     private java.util.List<Object> rendered;
-    private final boolean compact;
-    public AchievementPreviewView(android.content.Context context) {
-        this(context, false);
-    }
-
-    public AchievementPreviewView(android.content.Context context, boolean compact) {
+    private final int headingIcon;
+    public AchievementPreviewView(android.content.Context context, int headingIcon) {
         super(context);
-        this.compact = compact;
+        this.headingIcon = headingIcon;
         setOrientation(VERTICAL);
-        setBackgroundResource(R.drawable.bg_card);
-        if (compact) setBackgroundResource(R.drawable.bg_overview_card);
+        setBackgroundResource(R.drawable.bg_overview_card);
         com.subhub.app.util.UiIdentity.cardPadding(this);
         setMinimumHeight(PersonUi.dp(context, 48));
         setFocusable(true);
@@ -43,13 +39,7 @@ public final class AchievementPreviewView extends LinearLayout {
     public void load(AsyncUiScope data, String key) { load(data, key, null); }
 
     public void unavailable() {
-        if (compact) {
-            com.subhub.app.people.OverviewUi.homeHeader(this, R.string.achievements_title);
-            return;
-        }
-        com.subhub.app.util.UiIdentity.sectionIcon(
-                PersonUi.text(this, getContext().getString(R.string.achievements_title), true),
-                R.drawable.ic_overview_achievement);
+        OverviewUi.homeHeader(this, R.string.achievements_title, headingIcon);
     }
 
     public void render(HomeAchievementPreview preview) {
@@ -63,42 +53,10 @@ public final class AchievementPreviewView extends LinearLayout {
         if (signature.equals(rendered) && getChildCount() > 0) return;
         rendered = signature;
         removeAllViews();
-        if (compact) {
-            com.subhub.app.people.OverviewUi.homeHeader(this, R.string.achievements_title)
-                    .detail(getContext().getString(R.string.overview_achievements_count,
-                            preview.achievements.getUnlockedCount(), preview.achievements.getTotalCount()));
-            recentBadges(preview.achievements);
-            nextAchievement(preview);
-            return;
-        }
-        com.subhub.app.util.UiIdentity.sectionIcon(
-                PersonUi.text(this, getContext().getString(R.string.achievements_title), true),
-                R.drawable.ic_overview_achievement);
-        PersonUi.text(this, getContext().getString(R.string.achievements_progress_compact,
-                preview.achievements.getUnlockedCount(), preview.achievements.getTotalCount()), false);
-        LinearLayout badges = new LinearLayout(getContext());
-        badges.setGravity(Gravity.TOP);
-        addView(badges, new LayoutParams(-1, -2));
-        java.util.List<AchievementManager.Achievement> visible = new java.util.ArrayList<>();
-        for (AchievementManager.Achievement achievement : preview.achievements.all())
-            if (!achievement.isHidden() || preview.achievements.isUnlocked(achievement.getId())) visible.add(achievement);
-        visible.sort((left, right) -> Boolean.compare(
-                preview.achievements.isUnlocked(right.getId()), preview.achievements.isUnlocked(left.getId())));
-        int shown = 0;
-        for (AchievementManager.Achievement achievement : visible) {
-            AchievementBadgeView badge = new AchievementBadgeView(getContext());
-            badge.bind(achievement.getBadgeArtRes(), preview.achievements.isUnlocked(achievement.getId()),
-                    false, getContext().getString(achievement.getName()));
-            LinearLayout cell = new LinearLayout(getContext());
-            cell.setOrientation(VERTICAL);
-            cell.setGravity(Gravity.CENTER_HORIZONTAL);
-            badges.addView(cell, new LayoutParams(0, -2, 1));
-            cell.addView(badge, new LayoutParams(PersonUi.dp(getContext(), 56), PersonUi.dp(getContext(), 56)));
-            TextView label = PersonUi.text(cell, getContext().getString(achievement.getName()), false);
-            label.setGravity(Gravity.CENTER);
-            label.setTextSize(11);
-            if (++shown == 3) break;
-        }
+        OverviewUi.homeHeader(this, R.string.achievements_title, headingIcon)
+                .detail(getContext().getString(R.string.overview_achievements_count,
+                        preview.achievements.getUnlockedCount(), preview.achievements.getTotalCount()));
+        recentBadges(preview.achievements);
         nextAchievement(preview);
     }
 

@@ -657,7 +657,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
     }
 
     private com.subhub.app.stats.AchievementPreviewView achievementPreview(LinearLayout parent) {
-        com.subhub.app.stats.AchievementPreviewView preview = new com.subhub.app.stats.AchievementPreviewView(activity, true);
+        com.subhub.app.stats.AchievementPreviewView preview = new com.subhub.app.stats.AchievementPreviewView(activity, 0);
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
         size.bottomMargin = activity.getResources().getDimensionPixelSize(R.dimen.ui_gap_group);
         parent.addView(preview, size);

@@ -91,6 +91,10 @@ public final class OverviewUi {
         private TextView actionLink;
 
         public HomeHeader(Context context, int title) {
+            this(context, title, 0);
+        }
+
+        private HomeHeader(Context context, int title, int icon) {
             super(context);
             setOrientation(VERTICAL);
             setTag("home_card_header");
@@ -101,6 +105,7 @@ public final class OverviewUi {
             row.setMinimumHeight(dp(context, 28));
             TextView label = text(context, context.getString(title), 16, true);
             label.setTag("home_card_title");
+            if (icon != 0) UiIdentity.sectionIcon(label, icon);
             ViewCompat.setAccessibilityHeading(label, true);
             row.addView(label, stacked ? new LayoutParams(-1, -2) : new LayoutParams(0, -2, 1));
             addView(row, new LayoutParams(-1, -2));
@@ -153,7 +158,11 @@ public final class OverviewUi {
     }
 
     public static HomeHeader homeHeader(LinearLayout card, int title) {
-        HomeHeader header = new HomeHeader(card.getContext(), title);
+        return homeHeader(card, title, 0);
+    }
+
+    public static HomeHeader homeHeader(LinearLayout card, int title, int icon) {
+        HomeHeader header = new HomeHeader(card.getContext(), title, icon);
         card.addView(header, new LinearLayout.LayoutParams(-1, -2));
         return header;
     }

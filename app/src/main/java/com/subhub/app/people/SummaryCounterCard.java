@@ -25,7 +25,15 @@ public final class SummaryCounterCard {
     }
 
     public static CounterRow addRow(LinearLayout card, String rowTag) {
-        CounterRow row = new CounterRow(card.getContext());
+        return addRow(card, rowTag, false);
+    }
+
+    public static CounterRow addWrappingRow(LinearLayout card, String rowTag) {
+        return addRow(card, rowTag, card.getResources().getConfiguration().fontScale < 1.3f);
+    }
+
+    private static CounterRow addRow(LinearLayout card, String rowTag, boolean wrapCaptions) {
+        CounterRow row = new CounterRow(card.getContext(), wrapCaptions);
         row.setTag(rowTag);
         card.addView(row, new LinearLayout.LayoutParams(-1, -2));
         return row;
@@ -34,12 +42,14 @@ public final class SummaryCounterCard {
     public static final class CounterRow extends LinearLayout {
         private final int inset;
         private final int stackedGap;
+        private final boolean wrapCaptions;
 
-        CounterRow(Context context) {
+        CounterRow(Context context, boolean wrapCaptions) {
             super(context);
             inset = PersonUi.dp(context, 2);
             stackedGap = PersonUi.dp(context, 8);
-            setGravity(Gravity.CENTER_VERTICAL);
+            this.wrapCaptions = wrapCaptions;
+            setGravity(wrapCaptions ? Gravity.TOP : Gravity.CENTER_VERTICAL);
             setBaselineAligned(false);
         }
 
@@ -88,7 +98,8 @@ public final class SummaryCounterCard {
             float widest = 0;
             for (int i = 0; i < getChildCount(); i++) {
                 LinearLayout column = (LinearLayout) getChildAt(i);
-                for (int j = 0; j < column.getChildCount(); j++) {
+                int measuredChildren = wrapCaptions ? Math.min(1, column.getChildCount()) : column.getChildCount();
+                for (int j = 0; j < measuredChildren; j++) {
                     TextView text = (TextView) column.getChildAt(j);
                     widest = Math.max(widest, Layout.getDesiredWidth(text.getText(), text.getPaint()));
                 }

@@ -129,7 +129,7 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
         LinearLayout summary = card(page);
         summary.setId(R.id.stats_lifetime_summary);
         heading(summary, R.string.stats_all_time);
-        SummaryCounterCard.CounterRow numbers = SummaryCounterCard.addRow(summary, "stats_lifetime_counters");
+        SummaryCounterCard.CounterRow numbers = SummaryCounterCard.addWrappingRow(summary, "stats_lifetime_counters");
         lifetimeTime = metric(numbers, domOverview ? R.string.dom_stats_time : R.string.stats_time, "");
         lifetimeCensors = metric(numbers, domOverview ? R.string.home_subs_total : R.string.stats_censors, "");
         lifetimeSessions = metric(numbers, domOverview ? R.string.dom_stats_sessions : R.string.stats_sessions, "");
@@ -169,7 +169,7 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
         sessionList.setTag("stats_session_history");
         totalsDetails = card(page);
         totalsDetails.setId(R.id.stats_totals_details);
-        achievements = new AchievementPreviewView(this);
+        achievements = new AchievementPreviewView(this, R.drawable.ic_overview_achievement);
         achievements.setId(R.id.stats_achievements);
         if (hasSections) achievements.setOnClickListener(view -> showAchievements(true));
         page.addView(achievements, new LinearLayout.LayoutParams(-1, -2));

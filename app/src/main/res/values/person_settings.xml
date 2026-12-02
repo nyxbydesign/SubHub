@@ -2,7 +2,6 @@
 <resources>
     <string name="person_apps_title">Censor apps</string>
     <string name="censor_apps_scope_title">App scope</string>
-    <string name="censor_apps_choose">Choose Censor apps</string>
     <string name="limits_apps_title">Time Limits apps</string>
     <string name="app_scope_update_peer">Update the paired app to change Censor and Time Limits app selections separately.</string>
     <item name="person_apps_panel" type="id" />

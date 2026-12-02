@@ -93,14 +93,15 @@ public class RemoteEditorAndroidTest {
         try (ActivityScenario<PersonActivity> page = ActivityScenario.launch(profile)) {
             tapPairedProfileAction(page, "person_tab:contracts");
             Instrumentation.ActivityMonitor monitor =
-                    instrument.addMonitor(LocalAppsActivity.class.getName(), null, false);
-            LocalAppsActivity apps = null;
+                    instrument.addMonitor(SettingsActivity.class.getName(), null, false);
+            SettingsActivity apps = null;
             try {
-                tapPairedProfileAction(page, "person_apps");
-                apps = (LocalAppsActivity) monitor.waitForActivityWithTimeout(5_000);
-                assertNotNull("Paired Contract must open the shared Apps editor", apps);
+                tapPairedProfileAction(page, "person_section:censor");
+                apps = (SettingsActivity) monitor.waitForActivityWithTimeout(5_000);
+                assertNotNull("Paired Contract must open the Censor editor", apps);
                 assertEquals(person, PersonRoutes.requireId(apps.getIntent()).value());
-                LocalAppsActivity editor = apps;
+                SettingsActivity editor = apps;
+                onView(withTagValue(is("censor_apps_settings"))).perform(revealAboveNavigation(), click());
                 AtomicReference<CheckBox> choice = new AtomicReference<>();
                 await(() -> {
                     instrument.runOnMainSync(() -> choice.set(editor.getWindow().getDecorView()
@@ -109,17 +110,10 @@ public class RemoteEditorAndroidTest {
                 });
                 instrument.runOnMainSync(() -> {
                     View panel = editor.findViewById(R.id.person_apps_panel);
-                    assertEquals("person_apps:" + person, panel.getTag());
-                    assertEquals(context.getString(R.string.person_apps_title),
-                            ((TextView) editor.findViewById(R.id.primary_header_title)).getText().toString());
+                    assertTrue(panel.isShown());
                     assertTrue(((CheckBox) panel.findViewWithTag("included:com.android.settings")).isChecked());
                     assertFalse(choice.get().isChecked());
                     assertTrue(choice.get().isEnabled());
-                    View body = editor.findViewById(R.id.role_page_body);
-                    assertNull(find(body, "Import contract"));
-                    assertNull(body.findViewById(R.id.button_add_censor_images));
-                    assertNull(find(body, context.getString(
-                            com.subhub.app.configuration.ConfigurationSettingCatalog.field("modules", "module_censor_enabled").label)));
                 });
                 inspectLayout(editor, "paired-apps");
                 assertNull(feature.store.latestCommand(peer.identity, generation));
@@ -193,7 +187,7 @@ public class RemoteEditorAndroidTest {
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
-    public void pairedContractKeepsManageAppsAboveAnExpandablePreview() throws Exception {
+    public void pairedContractKeepsCensorInFeaturesWithoutADuplicateAppsCard() throws Exception {
         String dom = source.peers(false).get(0).identity;
         JSONObject doc = RemoteConfigurationAndroidTest.configuration();
         JSONArray apps = doc.getJSONObject("apps").getJSONArray("packages");
@@ -210,44 +204,38 @@ public class RemoteEditorAndroidTest {
             await(() -> {
                 AtomicReference<Boolean> ready = new AtomicReference<>();
                 page.onActivity(a -> ready.set(a.hasWindowFocus() && a.findViewById(android.R.id.content)
-                        .findViewWithTag("person_contract_apps_disclosure") != null));
+                        .findViewWithTag("person_section:censor") != null));
                 return ready.get();
             });
-            checkContractAppPreview(page, 3);
-            tapPairedProfileAction(page, "person_contract_apps_disclosure");
-            checkContractAppPreview(page, 6);
+            assertNoContractAppPreview(page);
             page.recreate();
             await(() -> {
                 AtomicReference<Boolean> ready = new AtomicReference<>();
                 page.onActivity(a -> ready.set(a.hasWindowFocus() && a.findViewById(android.R.id.content)
-                        .findViewWithTag("person_contract_apps_disclosure") != null));
+                        .findViewWithTag("person_section:censor") != null));
                 return ready.get();
             });
-            checkContractAppPreview(page, 6);
-            tapPairedProfileAction(page, "person_contract_apps_disclosure");
-            checkContractAppPreview(page, 3);
+            assertNoContractAppPreview(page);
             assertNull(feature.store.latestCommand(peer.identity, generation));
         }
     }
 
-    private void checkContractAppPreview(ActivityScenario<PersonActivity> page, int visible) {
+    private void assertNoContractAppPreview(ActivityScenario<PersonActivity> page) {
         page.onActivity(a -> {
             View root = a.findViewById(android.R.id.content);
-            LinearLayout scope = root.findViewWithTag("person_contract_scope");
-            LinearLayout rows = root.findViewWithTag("person_contract_app_rows");
+            View features = root.findViewWithTag("person_contract_features");
             View allowedFeatures = root.findViewWithTag("person_allowed_features");
-            View manage = scope.findViewWithTag("person_apps");
-            LinearLayout contract = (LinearLayout) scope.getParent();
+            LinearLayout contract = (LinearLayout) features.getParent();
             assertNotNull(allowedFeatures);
             LinearLayout body = (LinearLayout) contract.getParent();
             View permissions = (View) allowedFeatures.getParent();
             assertSame(body, permissions.getParent());
             assertTrue(body.indexOfChild(contract) < body.indexOfChild(permissions));
-            assertTrue(manage.isClickable());
-            assertTrue(scope.indexOfChild(manage) < scope.indexOfChild(rows));
+            assertTrue(features.findViewWithTag("person_section:censor").isClickable());
+            assertNull(root.findViewWithTag("person_contract_scope"));
+            assertNull(root.findViewWithTag("person_apps"));
             for (int index = 1; index <= 6; index++) {
-                View icon = rows.findViewWithTag("contract_app_icon:com.example.fixture.app" + index);
-                if (index <= visible) assertNotNull(icon); else assertNull(icon);
+                assertNull(root.findViewWithTag("contract_app_icon:com.example.fixture.app" + index));
             }
         });
     }

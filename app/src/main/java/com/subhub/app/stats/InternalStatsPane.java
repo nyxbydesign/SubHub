@@ -77,7 +77,7 @@ final class InternalStatsPane extends LinearLayout {
         daily.setVisibility(VISIBLE);
         totals.removeAllViews();
         activity.heading(totals, R.string.stats_all_time);
-        SummaryCounterCard.CounterRow numbers = SummaryCounterCard.addRow(totals, "stats_lifetime_counters");
+        SummaryCounterCard.CounterRow numbers = SummaryCounterCard.addWrappingRow(totals, "stats_lifetime_counters");
         activity.metric(numbers, R.string.stats_time, activity.duration(stats.getTotalProtectedSeconds()));
         activity.metric(numbers, R.string.stats_censors, activity.number(stats.getTotalBlocks()));
         activity.metric(numbers, R.string.stats_sessions, activity.number(stats.getSessions()));

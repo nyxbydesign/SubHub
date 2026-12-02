@@ -26,18 +26,17 @@ public final class PersonActivity extends RolePage {
     private boolean internal;
     private InternalPresentationStamp renderedInternalStamp;
     private String section = "profile";
-    private boolean contractAppsExpanded;
     private final android.os.Handler clock = new android.os.Handler(android.os.Looper.getMainLooper());
     private String renderedSection;
     private final java.util.Map<String, LinearLayout> panels = new java.util.LinkedHashMap<>();
     private final java.util.Map<String, java.util.List<Object>> signatures = new java.util.HashMap<>();
     private final java.util.Map<String, Integer> positions = new java.util.HashMap<>();
     private boolean observing;
-    private AutoCloseable appIconObserver, presenceObserver, runtimeObserver;
+    private AutoCloseable presenceObserver, runtimeObserver;
     private boolean runtimeRefreshPending;
-    private long appIconEpoch;
-    private com.subhub.app.relationships.RelationshipUi.Provider appIconProvider;
-    private com.subhub.app.security.KeyholderProvider appIconAuthority;
+    private long remoteChangesEpoch;
+    private com.subhub.app.relationships.RelationshipUi.Provider remoteChangesProvider;
+    private com.subhub.app.security.KeyholderProvider remoteChangesAuthority;
     private TextView currentTimeServed;
     private DeviceStartViewModel demoStart;
     private DeviceStartResultRegistry demoResults;
@@ -238,15 +237,12 @@ public final class PersonActivity extends RolePage {
         if (internal || personId == null || !observing || body == null || !body.isAttachedToWindow()) return;
         com.subhub.app.relationships.RelationshipUi.Provider provider = com.subhub.app.relationships.RelationshipUi.provider();
         com.subhub.app.security.KeyholderProvider authority = People.keyholder();
-        if (presenceObserver != null && provider == appIconProvider && authority == appIconAuthority) return;
-        stopRemoteChanges(); appIconProvider = provider; appIconAuthority = authority;
-        long request = ++appIconEpoch;
+        if (presenceObserver != null && provider == remoteChangesProvider && authority == remoteChangesAuthority) return;
+        stopRemoteChanges(); remoteChangesProvider = provider; remoteChangesAuthority = authority;
+        long request = ++remoteChangesEpoch;
         PersonId expected = personId;
         presenceObserver = com.subhub.app.remote.RemoteUi.observePresence(() -> {
             if (canRefreshRemote(request, expected, provider, authority)) observePerson();
-        });
-        if (!expected.isLocal()) appIconObserver = com.subhub.app.remote.RemoteUi.observeAppIcons(() -> {
-            if (canRefreshRemote(request, expected, provider, authority)) refresh();
         });
         if (!expected.isLocal()) runtimeObserver = com.subhub.app.remote.RemoteUi.observeRuntime(person -> {
             if (!expected.equals(person) || !canRefreshRemote(request, expected, provider, authority)) return;
@@ -258,17 +254,16 @@ public final class PersonActivity extends RolePage {
     private boolean canRefreshRemote(long request, PersonId expected,
             com.subhub.app.relationships.RelationshipUi.Provider provider,
             com.subhub.app.security.KeyholderProvider authority) {
-        return request == appIconEpoch && observing && expected.equals(personId) && !isFinishing() && !isDestroyed()
+        return request == remoteChangesEpoch && observing && expected.equals(personId) && !isFinishing() && !isDestroyed()
                 && getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
                 && provider == com.subhub.app.relationships.RelationshipUi.provider() && authority == People.keyholder()
                 && body.isAttachedToWindow() && mayRead(this, expected);
     }
 
     private void stopRemoteChanges() {
-        ++appIconEpoch;
-        for (AutoCloseable observer : new AutoCloseable[]{appIconObserver, presenceObserver, runtimeObserver})
+        ++remoteChangesEpoch;
+        for (AutoCloseable observer : new AutoCloseable[]{presenceObserver, runtimeObserver})
             if (observer != null) try { observer.close(); } catch (Exception ignored) { /* The epoch fences callbacks. */ }
-        appIconObserver = null;
         presenceObserver = null;
         runtimeObserver = null;
         runtimeRefreshPending = false;
@@ -343,7 +338,6 @@ public final class PersonActivity extends RolePage {
                 : state.getString("person_section", "profile");
         if (section == null || !java.util.List.of("profile", "contracts", "stats", "connection").contains(section)) section = "profile";
         if (state != null) {
-            contractAppsExpanded = state.getBoolean("person_contract_apps_expanded");
             for (String key : java.util.List.of("profile", "contracts", "connection"))
                 positions.put(key, state.getInt("person_position:" + key));
         }
@@ -367,7 +361,6 @@ public final class PersonActivity extends RolePage {
         FeatureEditorSession.saveState(this, state);
         if (demoResults != null) state.putBundle("demo_start_result_routes", demoResults.saveMetadata());
         state.putString("person_section", section);
-        state.putBoolean("person_contract_apps_expanded", contractAppsExpanded);
         for (java.util.Map.Entry<String, Integer> position : positions.entrySet())
             state.putInt("person_position:" + position.getKey(), position.getValue());
         super.onSaveInstanceState(state);
@@ -546,12 +539,6 @@ public final class PersonActivity extends RolePage {
                     reconcile("contractPermissions", java.util.Arrays.asList(person.featureConsent, person.sync.runtime),
                             parent -> ProfileViews.allowedFeatures(parent, person));
                 }
-                // Image bytes can arrive after the descriptor without changing the content signature.
-                for (PersonSnapshot.Section value : person.sections) for (PersonSnapshot.App app : value.apps) {
-                    android.widget.ImageView icon = body.findViewWithTag("contract_app_icon:" + app.packageName);
-                    if (icon != null && app.appIcon != null)
-                        com.subhub.app.remote.RemoteUi.bindAppIcon(icon, app.appIcon, R.drawable.ic_settings_apps);
-                }
             }
         });
     }
@@ -668,73 +655,23 @@ public final class PersonActivity extends RolePage {
                 && (internal ? FeatureEditorSession.canEdit(this, "apps")
                         : person.id.isLocal() ? PersonRoutes.canEditLocal(this, person.id)
                         : ControllerPinManager.isDomWorkspaceUnlocked() && People.connectionUi() != null);
-        boolean censorEditable = editable && (internal ? FeatureEditorSession.canEdit(this, "censor")
-                : person.id.isLocal() ? com.subhub.app.security.SubFeaturePolicy.allowed(this, "censor")
-                : People.connectionUi().canEditSection(person.id, "censor"));
-        LinearLayout scope = PersonUi.card(body);
-        scope.setTag("person_contract_scope");
-        PersonSnapshot.Section apps = contractSection(person, "apps");
-        TextView appsTitle = PersonUi.text(scope, getString(R.string.person_apps_title), true);
-        androidx.core.view.ViewCompat.setAccessibilityHeading(appsTitle, true);
-        if (!censorEditable) appsTitle.setTag("person_apps");
+        LinearLayout features = PersonUi.card(body);
+        features.setTag("person_contract_features");
+        PersonUi.text(features, getString(R.string.profile_contract_features), true);
         if (!internal) {
-            if (person.sync.hasPendingConfiguration()) PersonUi.text(scope,
+            if (person.sync.hasPendingConfiguration()) PersonUi.text(features,
                     getString(R.string.role_changes_pending), false);
-            freshness(scope, person.sync.contract);
+            freshness(features, person.sync.contract);
         }
-        PersonUi.text(scope, apps == null ? getString(R.string.role_unknown_data) : apps.summary, false);
-        if (censorEditable) PersonUi.action(scope, R.string.censor_apps_choose,
-                () -> editSection(person, "apps"), false).setTag("person_apps");
-        if (apps != null) addContractApps(scope, apps, internal || person.id.isLocal());
-        LinearLayout features = null;
         for (PersonSnapshot.Section value : person.sections) {
             if ("apps".equals(value.key) || "duration".equals(value.key)) continue;
-            if (features == null) {
-                features = PersonUi.card(body);
-                features.setTag("person_contract_features");
-                PersonUi.text(features, getString(R.string.profile_contract_features), true);
-            }
             contractSection(features, person, value, editable);
         }
     }
 
-    private void addContractApps(LinearLayout parent, PersonSnapshot.Section apps, boolean localIcons) {
-        int count = ContractAppList.count(apps);
-        int previewRows = 3;
-        if (count <= previewRows) {
-            ContractAppList.add(parent, apps, localIcons);
-            return;
-        }
-        LinearLayout rows = PersonUi.column(this);
-        parent.addView(rows, new LinearLayout.LayoutParams(-1, -2));
-        rows.setTag("person_contract_app_rows");
-        TextView disclosure = PersonUi.action(parent, R.string.overview_show_all, () -> {}, false);
-        disclosure.setTag("person_contract_apps_disclosure");
-        Runnable bind = () -> {
-            rows.removeAllViews();
-            ContractAppList.add(rows, apps, localIcons, contractAppsExpanded ? count : previewRows);
-            disclosure.setText(contractAppsExpanded ? getString(R.string.profile_show_less)
-                    : getString(R.string.home_composition_show_all, count));
-            androidx.core.view.ViewCompat.setStateDescription(disclosure, getString(contractAppsExpanded
-                    ? R.string.section_expanded : R.string.section_collapsed));
-        };
-        disclosure.setOnClickListener(view -> {
-            if (!guardTarget()) return;
-            contractAppsExpanded = !contractAppsExpanded;
-            bind.run();
-        });
-        bind.run();
-    }
-
-    private PersonSnapshot.Section contractSection(PersonSnapshot person, String key) {
-        for (PersonSnapshot.Section value : person.sections) if (key.equals(value.key)) return value;
-        return null;
-    }
-
     private void contractSection(LinearLayout parent, PersonSnapshot person,
             PersonSnapshot.Section value, boolean editable) {
-        int icon = "apps".equals(value.key) ? R.drawable.ic_settings_apps
-                : PersonUi.icon(value.key);
+        int icon = PersonUi.icon(value.key);
         boolean allowed = internal ? FeatureEditorSession.canEdit(this, value.key) : (person.id.isLocal()
                 ? !com.subhub.app.security.SubFeaturePolicy.FEATURES.contains(value.key) || com.subhub.app.security.SubFeaturePolicy.allowed(this, value.key)
                 : People.connectionUi() != null && People.connectionUi().canEditSection(person.id, value.key));
@@ -748,8 +685,7 @@ public final class PersonActivity extends RolePage {
         String title = "limits".equals(value.key) ? getString(R.string.app_mode_title) : value.title;
         LinearLayout row = PersonUi.row(parent, icon, title, summary,
                 canOpen ? () -> editSection(person, value.key) : null);
-        row.setTag("apps".equals(value.key) ? "person_apps"
-                : "person_section:" + value.key);
+        row.setTag("person_section:" + value.key);
         if (atmosphere && known && !internal && !compactAtmosphere) {
             for (String block : value.details.split("\\n\\s*\\n")) {
                 android.text.SpannableString copy = new android.text.SpannableString(block);

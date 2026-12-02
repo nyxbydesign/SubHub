@@ -269,17 +269,17 @@ public final class DummySubPreviewAndroidTest {
                 tapTag("person_tab:contracts");
                 await(() -> tagged(profile, "person_section:atmosphere") != null);
                 assertNull(tagged(profile, "person_allowed_features"));
-                assertNotNull(tagged(profile, "person_contract_scope"));
+                assertNull(tagged(profile, "person_contract_scope"));
                 assertNotNull(tagged(profile, "person_contract_features"));
                 assertNull(tagged(profile, "person_duration"));
                 instrumentation.runOnMainSync(() -> {
                     assertTrue(tagged(profile, "person_section:atmosphere").isClickable());
                     assertNull(tagged(profile, "atmosphere_panel:subliminal"));
-                    View scope = tagged(profile, "person_contract_scope");
-                    assertFalse(hasText(scope, context.getString(com.subhub.app.R.string.role_changes_pending)));
-                    assertFalse(hasText(scope, context.getString(com.subhub.app.R.string.profile_contract_scope)));
+                    View features = tagged(profile, "person_contract_features");
+                    assertFalse(hasText(features, context.getString(com.subhub.app.R.string.role_changes_pending)));
+                    assertNull(tagged(profile, "person_apps"));
                 });
-                for (String section : new String[]{"censor", "limits", "wallet", "atmosphere", "apps"}) {
+                for (String section : new String[]{"censor", "limits", "wallet", "atmosphere"}) {
                     Class<? extends Activity> expected = PersonRoutes.sectionActivity(section);
                     Instrumentation.ActivityMonitor pageMonitor = instrumentation.addMonitor(expected.getName(), null, false);
                     try {
@@ -320,7 +320,8 @@ public final class DummySubPreviewAndroidTest {
             await(() -> resumed(host.get()) && tagged(host.get(), "person_tab:contracts") != null);
             tapTag("person_tab:contracts");
             scenario.recreate(); scenario.onActivity(host::set); await(() -> resumed(host.get()));
-            assertNotNull(tagged(host.get(), "person_contract_scope"));
+            await(() -> tagged(host.get(), "person_contract_features") != null);
+            assertNull(tagged(host.get(), "person_contract_scope"));
             await(() -> tagged(host.get(), "person_section:atmosphere") != null);
             scenario.onActivity(activity -> assertNull(tagged(activity, "atmosphere_panel:subliminal")));
             nativeBack(host.get()); await(() -> tagged(host.get(), "person_tab:contracts") != null);
@@ -510,15 +511,22 @@ public final class DummySubPreviewAndroidTest {
         Map<String, Map<String, ?>> before = realPreferences(); Map<String, List<String>> rows = endpoint.snapshot(); history.capture(true);
         previewTransportBaseline = endpoint.transportCalls();
         instrumentation.waitForIdleSync(); long work = endpoint.completedEndpointWork();
-        Intent route = authorizedSectionIntent(profile, section);
+        boolean apps = "apps".equals(section);
+        String editorSection = apps ? "censor" : section;
+        Intent route = authorizedSectionIntent(profile, editorSection);
         route.putExtra("feature_editor_token", "untrusted-restored-session")
                 .putExtra("feature_editor_document", "{\"name\":\"UNTRUSTED DOCUMENT\"}")
                 .putExtra("feature_editor_base", "{\"name\":\"UNTRUSTED BASE\"}");
         try (ActivityScenario<Activity> scenario = ActivityScenario.launch(route)) {
             AtomicReference<Activity> page = new AtomicReference<>(); scenario.onActivity(page::set);
-            await(() -> resumed(page.get())); assertNativeSection(page.get(), section);
+            await(() -> resumed(page.get())); assertNativeSection(page.get(), editorSection);
             scenario.recreate(); scenario.onActivity(page::set); await(() -> resumed(page.get()));
-            assertNativeSection(page.get(), section);
+            assertNativeSection(page.get(), editorSection);
+            if (apps) {
+                tapTag("censor_apps_settings");
+                await(() -> tagged(page.get(), "censor_apps_settings") != null
+                        && page.get().findViewById(com.subhub.app.R.id.person_apps_panel).isShown());
+            }
             if ("atmosphere".equals(section)) browseAtmosphere(page.get());
             else exerciseNativeInput(page.get());
             assertInternalBackend(page.get());
@@ -527,7 +535,7 @@ public final class DummySubPreviewAndroidTest {
         assertRejected(new Intent(route).setClass(context, PersonActivity.class));
         assertRejected(new Intent(route).putExtra(PersonRoutes.EXTRA_PERSON_ID, PersonId.LOCAL.value()));
         assertRejected(new Intent(route).putExtra(PersonRoutes.EXTRA_PERSON_ID, "remote:forged:target"));
-        assertRejected(new Intent(context, PersonRoutes.sectionActivity(section))
+        assertRejected(new Intent(context, PersonRoutes.sectionActivity(editorSection))
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, DummySubPreview.ID.value()));
         assertEquals("Preview, recreation and forged routes must not submit endpoint work", work, endpoint.completedEndpointWork());
         assertRealState(before, rows);
@@ -548,7 +556,7 @@ public final class DummySubPreviewAndroidTest {
                 assertEquals(View.GONE, activity.findViewById(R.id.button_back).getVisibility());
                 assertEquals(View.GONE, activity.findViewById(R.id.primary_header_subtitle).getVisibility());
                 assertNull(tagged(activity, "points_sub:" + DummySubPreview.ID.value()));
-                View pending = pointsSectionCard(activity, "points_pending_requests", R.string.points_pending);
+                View pending = pointsSectionCard(activity, "points_pending_requests", R.string.points_pending_uses);
                 assertTrue(hasText(pending, context.getString(R.string.points_no_pending)));
                 View recent = pointsSectionCard(activity, "points_recent_activity", R.string.points_recent_activity);
                 assertTrue(hasText(recent, context.getString(R.string.points_no_history)));
@@ -562,7 +570,7 @@ public final class DummySubPreviewAndroidTest {
                         && tagged(buyer, "points_empty_shop") != null);
                 onView(withText(R.string.points_no_items)).check(matches(isCompletelyDisplayed()));
                 instrumentation.runOnMainSync(() -> {
-                    SummaryCounterLayoutWitness.assertRow((LinearLayout) tagged(buyer, "points_counts"), 1);
+                    SummaryCounterLayoutWitness.assertRow((LinearLayout) tagged(buyer, "points_counts"), 2);
                     assertTrue(DummySubPreview.isPointsSubView(buyer));
                     assertEquals(View.GONE, buyer.findViewById(R.id.bottom_navigation).getVisibility());
                     assertEquals(View.GONE, buyer.findViewById(R.id.primary_header_settings).getVisibility());
@@ -1318,10 +1326,7 @@ public final class DummySubPreviewAndroidTest {
         }
     }
     private void openContractEditor(Activity profile, String section) {
-        String route = switch (section) {
-            case "apps" -> "person_apps";
-            default -> "person_section:" + section;
-        };
+        String route = "person_section:" + section;
         await(() -> tagged(profile, route) != null);
         tapTag(route);
     }
@@ -1349,7 +1354,6 @@ public final class DummySubPreviewAndroidTest {
                 case "limits": witness = com.subhub.app.R.id.total_limit_enabled; break;
                 case "wallet": witness = com.subhub.app.R.id.wallet_editor; break;
                 case "atmosphere": witness = com.subhub.app.R.id.whispers_card; break;
-                case "apps": witness = com.subhub.app.R.id.person_apps_panel; break;
                 default: throw new AssertionError("Unexpected editor " + section);
             }
             assertNotNull("Normal native layout is present: " + section, page.findViewById(witness));

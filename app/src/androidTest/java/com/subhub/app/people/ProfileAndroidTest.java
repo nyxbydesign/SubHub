@@ -774,6 +774,37 @@ public final class ProfileAndroidTest {
         }
     }
 
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void domProfileKeepsAllTimeInlineAndUsesSharedAchievementsCard() throws Exception {
+        assertTrue(ControllerPinManager.verify(context, "2468"));
+        try (ActivityScenario<ProfileActivity> scenario = ActivityScenario.launch(ProfileActivity.class)) {
+            await(scenario, activity -> {
+                View root = activity.findViewById(android.R.id.content);
+                TextView time = root.findViewWithTag("dom_stats_time");
+                View preview = activity.findViewById(R.id.stats_achievements);
+                return time != null && time.length() > 0 && preview != null
+                        && preview.findViewWithTag("achievement_next") != null;
+            });
+            alignCardTop(scenario, activity -> activity.findViewById(R.id.stats_lifetime_summary));
+            scenario.onActivity(activity -> {
+                android.widget.LinearLayout counters = activity.findViewById(R.id.stats_lifetime_summary)
+                        .findViewWithTag("stats_lifetime_counters");
+                if (activity.getResources().getConfiguration().fontScale < 1.3f)
+                    com.subhub.app.SummaryCounterLayoutWitness.assertRow(counters, 3);
+                else com.subhub.app.SummaryCounterLayoutWitness.assertResponsive(counters, 3);
+            });
+            capture(scenario, "dom-profile-inline-all-time").recycle();
+            alignCardTop(scenario, activity -> activity.findViewById(R.id.stats_achievements));
+            scenario.onActivity(activity -> {
+                View preview = activity.findViewById(R.id.stats_achievements);
+                TextView title = preview.findViewWithTag("home_card_title");
+                assertNotNull(preview.findViewWithTag("home_card_underline"));
+                assertNotNull(title.getCompoundDrawablesRelative()[0]);
+            });
+            capture(scenario, "dom-profile-shared-achievements").recycle();
+        }
+    }
+
     @Test @SdkSuppress(minSdkVersion = 29) public void contractDomPreviewKeepsItsOwnIdentityBioAndRoundedAvatar() throws Exception {
         AtomicReference<ProfileData> owner = new AtomicReference<>(new ProfileData("Alexandra Morgan the contract owner",
                 String.join("", Collections.nCopies(12, "Clear expectations and a steady routine. ")), profileImage(Color.rgb(67, 135, 208)), "Woman", 34));

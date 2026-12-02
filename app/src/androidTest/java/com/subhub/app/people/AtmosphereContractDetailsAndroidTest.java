@@ -502,7 +502,7 @@ public final class AtmosphereContractDetailsAndroidTest {
                             assertFalse(tagged(a, headerTag).isClickable());
                         } else {
                             assertTrue(copy.contains(expected()));
-                            View status = tagged(a, dom ? "person_contract_scope" : "person_contract_features");
+                            View status = tagged(a, "person_contract_features");
                             assertTrue(text(status).contains(context.getString(R.string.role_stale_data)));
                             if (!dom) {
                                 assertTrue(text(tagged(a, headerTag)).contains(context.getResources()
