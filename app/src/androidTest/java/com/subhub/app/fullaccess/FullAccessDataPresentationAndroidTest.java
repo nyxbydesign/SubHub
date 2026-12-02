@@ -20,12 +20,27 @@ import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Base64;
+import java.util.function.BooleanSupplier;
 import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
 @RunWith(AndroidJUnit4.class)
 public final class FullAccessDataPresentationAndroidTest {
+    public static void saveDemoLimitForNewApp(Context target, String generation, String packageName, int minutes,
+            BooleanSupplier live) {
+        DemoFullAccess source = new DemoFullAccess(target, generation, ControllerPinManager.domWorkspaceRevision());
+        long grant = source.grantRevision();
+        FullAccessAppActions.State before = source.testAppActions(packageName, null, null, grant, live);
+        assertTrue(before.limits());
+        assertTrue(before.needsInclusion());
+        FullAccessAppActions.State after = source.testAppActions(packageName, before, minutes, grant, live);
+        assertFalse(after.all());
+        assertTrue(after.included());
+        assertTrue(after.customMinutes());
+        assertEquals(minutes, after.minutes());
+    }
+
     public static AutoCloseable seedDemoTranscript(Context target, String generation, String[] lines) throws Exception {
         assertEquals("true", InstrumentationRegistry.getArguments().getString("blackmail_owned_guest"));
         assertFalse("A synthetic fixture must not replace a prior transcript", FullAccessSmsExport.demoAvailable(target));

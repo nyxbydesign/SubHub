@@ -40,9 +40,12 @@ import androidx.test.uiautomator.Until;
 import com.subhub.app.OwnedUiIntegrationFixture;
 import com.subhub.app.NativeUiActions;
 import com.subhub.app.R;
+import com.subhub.app.appmode.AppFeatureScopes;
+import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.capture.MediaProjectionLeaseRegistry;
 import com.subhub.app.fullaccess.DemoFullAccessActivity;
 import com.subhub.app.fullaccess.FullAccessDataPresentationAndroidTest;
+import com.subhub.app.internal.InternalConfigurationStore;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.remote.DummyPreviewEndpointFixture;
 import com.subhub.app.security.ControllerPinManager;
@@ -58,6 +61,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
@@ -76,6 +80,50 @@ public final class DemoFullAccessAndroidTest {
             .around(integration);
     private final Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
     private final Context context = instrumentation.getTargetContext();
+
+    @Test public void demoSavingLimitForNewAppUpgradesALegacyTimeScope() throws Exception {
+        assertOwnedGuest();
+        withViewer(viewer -> {
+            InternalSubData data = InternalSubData.peek(context);
+            assertNotNull(data);
+            String retainedApp = "example.retained";
+            String newApp = "example.newlimit";
+            String censorApp = "example.censor";
+            String allowancePrefix = InternalConfigurationStore.ALLOWANCE_PREFIX;
+            SharedPreferences physical = context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0);
+            AppFeatureScopes.Scope physicalLimits = AppFeatureScopes.timeLimits(physical);
+            int physicalMinutes = physical.getInt(allowancePrefix + newApp, -1);
+            String generation = data.acknowledged().generation;
+            var seeded = data.await(data.ownerData().submitEditor(generation, ControllerPinManager.domWorkspaceRevision(), access -> {
+                var draft = data.configuration.edit(access.record());
+                assertTrue(draft.preferences(SettingsRepository.PREFERENCES_NAME).edit()
+                        .putStringSet(AppFeatureScopes.LEGACY_PACKAGES, Set.of(retainedApp))
+                        .putBoolean(AppFeatureScopes.LEGACY_ALL_APPS, false)
+                        .putStringSet(AppFeatureScopes.CENSOR_PACKAGES, Set.of(censorApp))
+                        .putBoolean(AppFeatureScopes.CENSOR_ALL_APPS, false)
+                        .putBoolean(AppTimerManager.KEY_PER_APP_ENABLED, true)
+                        .putInt(allowancePrefix + retainedApp, 35).commit());
+                return data.configuration.flush(draft);
+            }));
+            Map<String, Object> initialApps = seeded.configuration().get("apps");
+            assertFalse(initialApps.containsKey(AppFeatureScopes.TIME_LIMIT_PACKAGES));
+            assertFalse(initialApps.containsKey(AppFeatureScopes.TIME_LIMIT_ALL_APPS));
+            assertEquals(new AppFeatureScopes.Scope(false, Set.of(retainedApp)),
+                    AppFeatureScopes.internalTimeLimits(initialApps));
+
+            FullAccessDataPresentationAndroidTest.saveDemoLimitForNewApp(context, generation, newApp, 17,
+                    () -> onMain(() -> !viewer.isFinishing() && !viewer.isDestroyed()));
+
+            var saved = data.acknowledged();
+            Map<String, Object> apps = saved.configuration().get("apps");
+            assertEquals(Boolean.FALSE, apps.get(AppFeatureScopes.TIME_LIMIT_ALL_APPS));
+            assertEquals(Set.of(retainedApp, newApp), apps.get(AppFeatureScopes.TIME_LIMIT_PACKAGES));
+            assertEquals(AppFeatureScopes.internalCensor(initialApps), AppFeatureScopes.internalCensor(apps));
+            assertEquals(Map.of(retainedApp, 35, newApp, 17), saved.configuration().get("allowances"));
+            assertEquals(physicalLimits, AppFeatureScopes.timeLimits(physical));
+            assertEquals(physicalMinutes, physical.getInt(allowancePrefix + newApp, -1));
+        });
+    }
 
     @Test public void demoUsesDedicatedPhoneDataPagesAndInvalidatesOnLock() throws Exception {
         UiDevice device = UiDevice.getInstance(instrumentation);

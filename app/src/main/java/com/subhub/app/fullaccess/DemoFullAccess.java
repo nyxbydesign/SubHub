@@ -3,6 +3,7 @@ package com.subhub.app.fullaccess;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import com.subhub.app.appmode.AppFeatureScopes;
 import com.subhub.app.people.DummySubPreview;
 import com.subhub.app.people.InternalSubData;
 import com.subhub.app.remote.BackgroundSyncPreferences;
@@ -153,11 +154,12 @@ final class DemoFullAccess {
             var prefs = draft.preferences(com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME);
             var edit = prefs.edit().putInt(com.subhub.app.internal.InternalConfigurationStore.ALLOWANCE_PREFIX + pkg, minutes);
             if (state.needsInclusion()) {
-                String selectedKey = com.subhub.app.appmode.AppFeatureScopes.TIME_LIMIT_PACKAGES;
-                var selected = new java.util.LinkedHashSet<>(com.subhub.app.appmode.AppFeatureScopes.timeLimits(prefs).selected());
+                AppFeatureScopes.Scope scope = AppFeatureScopes.timeLimits(prefs);
+                var selected = new java.util.LinkedHashSet<>(scope.selected());
                 selected.add(pkg);
-                edit.putStringSet(selectedKey, selected).putLong("app_include_revision_v1",
-                        Math.addExact(prefs.getLong("app_include_revision_v1", 0), 1));
+                edit.putStringSet(AppFeatureScopes.TIME_LIMIT_PACKAGES, selected)
+                        .putBoolean(AppFeatureScopes.TIME_LIMIT_ALL_APPS, scope.all())
+                        .putLong("app_include_revision_v1", Math.addExact(prefs.getLong("app_include_revision_v1", 0), 1));
             }
             if (!edit.commit()) throw new IllegalStateException("Test app limit was not staged");
             var image = data.configuration.prepare(draft);
@@ -176,7 +178,7 @@ final class DemoFullAccess {
         var apps = config.get("apps");
         var limits = config.get("limits");
         var allowances = config.get("allowances");
-        var scope = com.subhub.app.appmode.AppFeatureScopes.internalTimeLimits(apps);
+        var scope = AppFeatureScopes.internalTimeLimits(apps);
         boolean enabled = Boolean.TRUE.equals(limits.get(com.subhub.app.appmode.AppTimerManager.KEY_PER_APP_ENABLED));
         int defaultMinutes = ((Number) limits.getOrDefault(com.subhub.app.appmode.AppTimerManager.KEY_PER_APP_MINUTES, 30)).intValue();
         int minutes = ((Number) allowances.getOrDefault(pkg, defaultMinutes)).intValue();

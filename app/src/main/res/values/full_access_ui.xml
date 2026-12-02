@@ -132,7 +132,7 @@
     <string name="full_access_app_add_limit">Add app limit</string>
     <string name="full_access_app_limit_minutes">Daily app limit (minutes)</string>
     <string name="full_access_app_saved_for_sync">Contract change queued for sync.</string>
-    <string name="full_access_app_limit_inclusion_on_save">Saving also includes this app in the contract.</string>
+    <string name="full_access_app_limit_inclusion_on_save">Saving also adds this app to Time Limits.</string>
     <string name="full_access_app_limit_off">Per-app limits are off or unavailable for this contract.</string>
     <string name="full_access_app_block">Block app</string>
     <string name="full_access_app_unblock">Unblock app</string>
