@@ -718,6 +718,7 @@ DUMMY_PREVIEW_NATIVE = {
 }
 DUMMY_PREVIEW_SOURCE_ONLY = {
     "com.subhub.app.people.DummySubPreviewAndroidTest": [
+        "approvedDemoUseSurvivesAnInterruptedProfileRead",
         "soleDemoPrimaryPointsRefreshesAfterReauthAndMatchesProfile",
     ],
     "com.subhub.app.people.InternalSubRegistryAndroidTest": [

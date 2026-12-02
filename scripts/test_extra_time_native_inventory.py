@@ -198,6 +198,8 @@ class NativeSuiteInventoryTest(unittest.TestCase):
             "dummy-preview": (
                 (remote_editor, censor_dropdown),
                 ("com.subhub.app.people.DummySubPreviewAndroidTest",
+                 "approvedDemoUseSurvivesAnInterruptedProfileRead"),
+                ("com.subhub.app.people.DummySubPreviewAndroidTest",
                  "soleDemoPrimaryPointsRefreshesAfterReauthAndMatchesProfile"),
                 ("com.subhub.app.people.InternalSubRegistryAndroidTest",
                  "pointsRosterHydratesAnOlderDemoBeforeSelectingItsOnlySub"),
