@@ -536,6 +536,23 @@ public class RemoteSessionAndroidTest {
         }
     }
 
+    @Test public void moreIconsRequeueBulkWithoutAnInteractiveExchange() throws Exception {
+        dh.splitLanes = sh.splitLanes = true;
+        dh.iconVersion = sh.iconVersion = 1;
+        dh.moreBulk = () -> dh.iconCalls == 1;
+        ExecutorService bulk = Executors.newFixedThreadPool(2);
+        try {
+            assertTrue(beginBulk(bulk, sh, dt, st, new WireTrace()).get(15, TimeUnit.SECONDS));
+            assertFalse(beginBulk(bulk, sh, dt, st, new WireTrace()).get(15, TimeUnit.SECONDS));
+            assertEquals(2, dh.iconCalls);
+            assertEquals(2, sh.iconCalls);
+            assertEquals(0, dom.peer(st.localIdentity(), generation).lastSyncedAt);
+        } finally {
+            bulk.shutdownNow();
+            bulk.awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
     @Test public void busyHistoryStreamsYieldToOtherBulkStreamsInTheFirstRound() throws Exception {
         dh.splitLanes = sh.splitLanes = true;
         JSONObject page = new JSONObject().put("payload", String.join("", Collections.nCopies(RemoteProtocol.UPDATE_PAGE_BYTES, "x")));
@@ -931,7 +948,9 @@ public class RemoteSessionAndroidTest {
         final java.util.List<String> events=new java.util.ArrayList<>();
         boolean controls,probed,priority;int controlCalls;CheckedAction beforeControls=()->{};WireTrace trace;
         boolean splitLanes, bulkRequested, startsReady;
+        java.util.function.BooleanSupplier moreBulk = () -> false;
         @Override public boolean splitLanes() { return splitLanes; }
+        @Override public boolean bulkNeeded(RemoteStore.Peer peer) { return moreBulk.getAsBoolean(); }
         @Override public void requestBulk(RemoteStore.Peer peer) { bulkRequested = true; }
         @Override public void sessionControl(PeerTransport.Connection connection, RemoteStore.Peer peer,
                 long deadline, boolean ready) throws Exception {

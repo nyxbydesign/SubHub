@@ -34,6 +34,7 @@ public final class AppIconExchange {
         boolean mirrored(RemoteStore.Peer peer, String packageName);
         /** Bounded prioritized DOM projection requests (maximum 8), not package inventory. */
         List<String> wanted(RemoteStore.Peer peer);
+        default void settled(RemoteStore.Peer peer, String packageName) { }
     }
 
     public interface Source {
@@ -114,6 +115,7 @@ public final class AppIconExchange {
             if ("icon_unavailable".equals(offer.getString("type"))) {
                 // Remove a stale descriptor only while this exact reference epoch is still current.
                 if (!cache.offered(token, icon(s, name, null))) throw new SecurityException("Icon projection changed");
+                authority.settled(s.peer, name);
                 continue;
             }
             requireType(offer, "icon_offer");
@@ -137,6 +139,7 @@ public final class AppIconExchange {
                                 || bytes.length != identity.descriptor.byteLength) throw bad("Incomplete icon end");
                         cache.complete(token, identity, bytes, () -> s.mirror(name));
                         s.send(described(s, "icon_ack", identity).put("offset", bytes.length));
+                        authority.settled(s.peer, name);
                         break;
                     }
                     requireType(frame, "icon_chunk");

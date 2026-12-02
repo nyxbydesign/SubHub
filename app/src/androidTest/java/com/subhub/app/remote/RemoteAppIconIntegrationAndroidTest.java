@@ -368,12 +368,16 @@ public final class RemoteAppIconIntegrationAndroidTest extends LinkingFixture {
             }else replies.add(iconFrame("icon_unavailable").put("package",name));
         }
         replies.add(iconFrame("icons_complete"));ByteArrayOutputStream output=new ByteArrayOutputStream();
-        icons.exchange(connection(SUB,frames(replies.toArray(new JSONObject[0])),output),peer,System.nanoTime()+TimeUnit.SECONDS.toNanos(20));
+        icons.exchange(connection(SUB,iconFrames(replies.toArray(new JSONObject[0])),output),peer,System.nanoTime()+TimeUnit.SECONDS.toNanos(20));
         JSONObject requested=RemoteProtocol.read(new ByteArrayInputStream(output.toByteArray()));
         assertEquals(8,requested.getJSONArray("packages").length());
         for(int i=0;i<8;i++)assertEquals(first.get(i),requested.getJSONArray("packages").getString(i));
         assertNotNull(icons.identity(SUB,generation,first.get(0)).descriptor);assertNull(icons.identity(SUB,generation,first.get(1)).descriptor);
+        assertTrue("The four unattempted authorized icons should request another pass", icons.pendingDemand(peer));
         List<String> second=icons.wanted(peer);assertEquals(8,second.size());Set<String> covered=new HashSet<>(first);covered.addAll(second);assertEquals(new HashSet<>(names),covered);
+        assertTrue("Sending a request does not settle it if the connection ends early", icons.pendingDemand(peer));
+        second.forEach(name -> icons.settled(peer, name));
+        assertFalse("Settled icons need no urgent repeat", icons.pendingDemand(peer));
         RemoteAppIcon removed=icons.identity(SUB,generation,first.get(0));
         store.receive(SUB,new RemoteProtocol.Batch(generation,RemoteProtocol.Stream.APP_CATALOG,13,14,
                 Collections.singletonList(new RemoteProtocol.Change(14,removed.packageName,"{}",true,System.currentTimeMillis()))));
@@ -382,6 +386,21 @@ public final class RemoteAppIconIntegrationAndroidTest extends LinkingFixture {
         Field demand=RemoteAppIconIntegration.class.getDeclaredField("demand"),attempts=RemoteAppIconIntegration.class.getDeclaredField("lastAttempt");demand.setAccessible(true);attempts.setAccessible(true);
         Map<?,?> pending=(Map<?,?>)demand.get(icons),history=(Map<?,?>)attempts.get(icons);
         assertEquals(256,pending.size());assertTrue(pending.keySet().containsAll(history.keySet()));assertTrue(icons.wanted(peer).isEmpty());
+        assertFalse("Unauthorized requests cannot keep a bulk worker busy", icons.pendingDemand(peer));
+    }
+
+    private static byte[] iconFrames(JSONObject... frames) throws Exception {
+        ByteArrayOutputStream wire = new ByteArrayOutputStream();
+        for (JSONObject frame : frames) {
+            if ("icon_chunk".equals(frame.optString("type"))) {
+                byte[] payload = Base64.getDecoder().decode((String) frame.remove("data"));
+                RemoteProtocol.write(wire, frame.put("bytes", payload.length));
+                wire.write(payload);
+            } else {
+                RemoteProtocol.write(wire, frame);
+            }
+        }
+        return wire.toByteArray();
     }
 
     private void catalog(long sequence,boolean deleted)throws Exception{
@@ -394,7 +413,7 @@ public final class RemoteAppIconIntegrationAndroidTest extends LinkingFixture {
         JSONObject offer=described("icon_offer",bytes),chunk=described("icon_chunk",bytes).put("offset",0).put("data",Base64.getEncoder().encodeToString(bytes));
         JSONObject end=described("icon_end",bytes).put("offset",bytes.length);
         ByteArrayOutputStream output=new ByteArrayOutputStream();
-        icons.exchange(connection(SUB,frames(offer,chunk,end,iconFrame("icons_complete")),output),peer,System.nanoTime()+TimeUnit.SECONDS.toNanos(20));
+        icons.exchange(connection(SUB,iconFrames(offer,chunk,end,iconFrame("icons_complete")),output),peer,System.nanoTime()+TimeUnit.SECONDS.toNanos(20));
         ByteArrayInputStream sent=new ByteArrayInputStream(output.toByteArray());
         JSONObject wanted=RemoteProtocol.read(sent);assertEquals("icon_wants",wanted.getString("type"));assertEquals(PACKAGE,wanted.getJSONArray("packages").getString(0));
         assertEquals("icon_resume",RemoteProtocol.read(sent).getString("type"));

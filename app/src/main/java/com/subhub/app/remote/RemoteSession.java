@@ -428,7 +428,11 @@ public final class RemoteSession {
             continuation |= hooks.tasks(connection, peer, deadline, PeerSyncLane.BULK, () -> {});
         if ((features & BULK_JOURNAL) != 0)
             continuation |= hooks.journal(connection, peer, deadline, PeerSyncLane.BULK, () -> {});
-        if ((features & BULK_ICONS) != 0) { checkActive(peer); hooks.appIcons(connection, peer, deadline); }
+        if ((features & BULK_ICONS) != 0) {
+            checkActive(peer);
+            hooks.appIcons(connection, peer, deadline);
+            if (dom && hooks.bulkNeeded(peer)) continuation = true;
+        }
         if (dom) {
             send(connection, message("bulk_done", peer), deadline);
             JSONObject ack = read(connection, deadline);
