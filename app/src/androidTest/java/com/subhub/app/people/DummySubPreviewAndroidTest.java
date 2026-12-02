@@ -579,6 +579,29 @@ public final class DummySubPreviewAndroidTest {
                     View recent = pointsSectionCard(buyer, "points_recent_activity", R.string.points_recent_activity);
                     assertTrue(hasText(recent, context.getString(R.string.points_no_history)));
                 });
+                PointsRepository shop = new PointsRepository(context);
+                for (int i = 1; i <= 6; i++) {
+                    shop.saveItem(PersonId.INTERNAL, new PointsRepository.Item("", "Shop reward " + i,
+                            "Item details", i, "star", PointsRepository.Effect.CUSTOM, List.of(), 0, true));
+                }
+                List<PointsRepository.Item> items = shop.state(PersonId.INTERNAL).items();
+                String fifthItem = "points_item:" + items.get(4).id();
+                String sixthItem = "points_item:" + items.get(5).id();
+                await(() -> tagged(buyer, fifthItem) != null);
+                instrumentation.runOnMainSync(() -> {
+                    ViewGroup preview = pointsSectionCard(buyer, "points_shop_preview", R.string.points_shop);
+                    assertEquals(10, preview.getChildCount());
+                    assertNotNull(preview.findViewWithTag(fifthItem));
+                    assertNull(tagged(buyer, sixthItem));
+                });
+                tapTag("points_open_shop");
+                await(() -> tagged(buyer, "points_shop_catalog") != null && tagged(buyer, sixthItem) != null);
+                tapTag(sixthItem);
+                onView(withText(R.string.points_buy)).inRoot(isDialog()).check(matches(isCompletelyDisplayed()));
+                androidx.test.espresso.Espresso.pressBack();
+                onView(withId(R.id.button_back)).perform(click());
+                await(() -> tagged(buyer, "points_shop_preview") != null && tagged(buyer, fifthItem) != null);
+                assertNull(tagged(buyer, sixthItem));
                 Intent stale = new Intent(buyer.getIntent());
                 assertFalse(DummySubPreview.toggle(context));
                 await(() -> buyer.isFinishing() || buyer.isDestroyed());

@@ -14,6 +14,7 @@
         <item quantity="other">Deducted %1$,d points.</item>
     </plurals>
     <string name="points_shop">Shop</string>
+    <string name="points_open_shop">Open shop</string>
     <string name="points_manage_shop">Manage shop</string>
     <string name="points_add_item">Add item</string>
     <string name="points_edit_item">Edit item</string>

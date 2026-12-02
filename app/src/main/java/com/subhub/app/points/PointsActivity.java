@@ -59,7 +59,8 @@ import java.util.stream.Collectors;
 public final class PointsActivity extends RolePage {
     private static final int HISTORY_ROWS = 24;
     private static final int INVENTORY_PREVIEW_ROWS = 2;
-    private enum Page { HOME, SUB, SHOP, EDITOR, HISTORY, INVENTORY }
+    private static final int SHOP_PREVIEW_ROWS = 5;
+    private enum Page { HOME, SUB, SHOP, EDITOR, HISTORY, INVENTORY, CATALOG }
     private record RosterRow(PersonId id, RosterSummary state, String demoGeneration) {}
     private record DomHome(PersonId sole, String demoGeneration, ViewState state, List<RosterRow> rows) {}
 
@@ -313,12 +314,12 @@ public final class PointsActivity extends RolePage {
             openSectionHome();
             return;
         }
-        boolean home = destination == Page.HOME;
+        boolean useHomeState = destination == Page.HOME || destination == Page.CATALOG;
         data.load("points-read", () -> {
             requireRole(app, expectedDom, revision, demoGeneration);
             PointsRepository source = retained == null ? new PointsRepository(app, internalSub) : retained;
             long peerRevision = source.peerRevision();
-            return new PersonRead(source, peerRevision, home ? source.homeState(person, demoGeneration)
+            return new PersonRead(source, peerRevision, useHomeState ? source.homeState(person, demoGeneration)
                     : source.state(person, demoGeneration));
         }, read -> {
             if (current(expectedDom, revision, demoGeneration)
@@ -396,6 +397,7 @@ public final class PointsActivity extends RolePage {
         if (settings != null) settings.setVisibility(secondary ? View.GONE : View.VISIBLE);
         int heading = switch (destination) {
             case SHOP -> R.string.points_manage_shop;
+            case CATALOG -> R.string.points_shop;
             case HISTORY -> R.string.points_history;
             case INVENTORY -> R.string.points_inventory;
             case EDITOR -> itemId == null ? R.string.points_add_item : R.string.points_edit_item;
@@ -456,7 +458,7 @@ public final class PointsActivity extends RolePage {
         switch (destination) {
             case EDITOR -> move(Page.SHOP);
             case HISTORY -> move(dom && !singleSub && !demoRoute ? Page.SUB : Page.HOME);
-            case INVENTORY -> move(Page.HOME);
+            case INVENTORY, CATALOG -> move(Page.HOME);
             case SHOP -> move(singleSub || demoRoute ? Page.HOME : Page.SUB);
             case SUB -> showSectionHome();
             case HOME -> { if (demoRoute) finish(); }
@@ -545,6 +547,9 @@ public final class PointsActivity extends RolePage {
             case SUB -> renderDomSub(state);
             case HISTORY -> renderHistory(state);
             case INVENTORY -> renderInventory(state);
+            case CATALOG -> {
+                if (!dom) shopCard(state, false);
+            }
             case SHOP -> renderShop(state);
             case EDITOR -> renderEditor(state);
         }
@@ -553,10 +558,25 @@ public final class PointsActivity extends RolePage {
     private void renderSub(ViewState state) {
         balance(state);
         inventoryCard(state, true);
-        PointsViews.section(body, R.string.points_shop);
-        if (state.items().isEmpty()) PersonUi.text(body, getString(R.string.points_no_items), false).setTag("points_empty_shop");
-        for (Item item : state.items()) itemRow(item, state, () -> buySheet(item, state));
+        shopCard(state, true);
         recentActivity(state);
+    }
+
+    private void shopCard(ViewState state, boolean preview) {
+        LinearLayout card = PersonUi.card(body);
+        card.setTag(preview ? "points_shop_preview" : "points_shop_catalog");
+        if (preview) OverviewUi.homeHeader(card, R.string.points_shop)
+                .action(R.string.points_open_shop, () -> move(Page.CATALOG))
+                .setTag("points_open_shop");
+        List<Item> items = state.items();
+        int visible = preview ? Math.min(SHOP_PREVIEW_ROWS, items.size()) : items.size();
+        if (visible == 0) PersonUi.text(card, getString(R.string.points_no_items), false)
+                .setTag("points_empty_shop");
+        for (int i = 0; i < visible; i++) {
+            if (i > 0) OverviewUi.divider(card);
+            Item item = items.get(i);
+            itemRow(card, item, state, () -> buySheet(item, state));
+        }
     }
 
     private void renderInventory(ViewState state) {
@@ -680,12 +700,12 @@ public final class PointsActivity extends RolePage {
                 .collect(java.util.stream.Collectors.toList());
         if (items.isEmpty()) return;
         PointsViews.section(body, label);
-        for (Item item : items) itemRow(item, state, () -> edit(item));
+        for (Item item : items) itemRow(PersonUi.card(body), item, state, () -> edit(item));
     }
 
-    private void itemRow(Item item, ViewState state, Runnable action) {
+    private void itemRow(LinearLayout parent, Item item, ViewState state, Runnable action) {
         String summary = PointsViews.effectSummary(this, item, state);
-        PointsViews.row(PersonUi.card(body), PointsViews.tile(this, PointsViews.icon(item.icon()).drawable()),
+        PointsViews.row(parent, PointsViews.tile(this, PointsViews.icon(item.icon()).drawable()),
                 item.title(), summary.isEmpty() ? item.description() : summary,
                 getString(R.string.points_price_short, item.price()), action).setTag("points_item:" + item.id());
     }
