@@ -116,7 +116,7 @@ public final class ActivityPreview {
             setTag("activity_preview:" + (person == null ? "all" : person.value()));
             setBackgroundResource(overview || subs ? R.drawable.bg_overview_card : R.drawable.bg_card);
             com.subhub.app.util.UiIdentity.cardPadding(this);
-            if (subs) OverviewUi.heading(this, R.string.overview_activity, 0, null);
+            if (subs) OverviewUi.homeHeader(this, R.string.overview_activity);
             else {
                 int title = R.string.overview_activity;
                 if (!overview) title = ActivitySources.repository().localOnly()

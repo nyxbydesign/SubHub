@@ -341,11 +341,18 @@ public final class HomeFavoritesAndroidTest {
             ProfileStatsActivityAndroidTest.captureNativeProfile(activity, "subs-activity-card", "people_activity_card");
             scenario.onActivity(a -> {
                 ViewGroup body = a.findViewById(R.id.role_page_body);
-                assertSame(body.getChildAt(body.getChildCount() - 1), body.findViewWithTag("people_activity_card"));
+                View card = body.findViewWithTag("people_activity_card");
+                assertSame(body.getChildAt(body.getChildCount() - 1), card);
                 assertNull(a.findViewById(R.id.people_section_activity));
-                View action = body.findViewWithTag("people_activity_open");
+                View header = card.findViewWithTag("home_card_header");
+                assertTrue(header instanceof OverviewUi.HomeHeader);
+                assertNotNull(header.findViewWithTag("home_card_underline"));
+                assertTrue(contains(header, a.getString(R.string.overview_activity)));
+                ViewGroup action = card.findViewWithTag("people_activity_open");
                 assertTrue(action.isShown() && action.isEnabled() && action.isClickable());
                 assertTrue(action.getHeight() >= PersonUi.dp(a, 48));
+                assertTrue(contains(action, a.getString(R.string.people_show_all_activity)));
+                assertTrue(action.getChildAt(0) instanceof android.widget.ImageView);
             });
         }
     }
