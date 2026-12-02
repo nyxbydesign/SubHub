@@ -73,9 +73,7 @@ public final class TaskMedia {
     public static Map<String, TaskAttachment> references(TaskEngine engine) throws JSONException {
         Map<String, TaskAttachment> result = new LinkedHashMap<>();
         for (TaskDefinition task : engine.definitions()) if (task.attachment != null) put(result, task.attachment);
-        JSONArray actions = engine.json().getJSONArray("actions");
-        for (int i = 0; i < actions.length(); i++) {
-            TaskAction action = TaskAction.parse(actions.getJSONObject(i));
+        for (TaskAction action : engine.actions()) {
             for (TaskAttachment attachment : action.attachments) put(result, attachment);
         }
         return result;

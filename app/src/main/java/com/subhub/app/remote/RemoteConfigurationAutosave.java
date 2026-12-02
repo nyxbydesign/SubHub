@@ -167,7 +167,7 @@ public final class RemoteConfigurationAutosave implements DefaultLifecycleObserv
         JSONObject save(JSONObject next, long revision) throws Exception {
             if (revision != ControllerPinManager.domWorkspaceRevision()) throw new SecurityException("Dom workspace changed");
             JSONObject accepted = feature.contracts.saveEdit(peer, base, next, revision);
-            base = copy(next); feature.changed(); return accepted;
+            base = copy(next); feature.changed(peer); return accepted;
         }
     }
 }

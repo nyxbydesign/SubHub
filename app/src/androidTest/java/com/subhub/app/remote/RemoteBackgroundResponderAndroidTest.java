@@ -70,7 +70,7 @@ public final class RemoteBackgroundResponderAndroidTest {
                 public void kick(Context ignored){}
             });
             assertTrue(feature.recoveryReady());assertFalse((Boolean)field("foreground").get(feature));
-            remote.publish(localIdentity,generation,RemoteProtocol.Stream.STATS,"delayed-proof",new JSONObject().put("phase",1),false,System.currentTimeMillis());
+            remote.publish(localIdentity,generation,RemoteProtocol.Stream.RUNTIME,"delayed-proof",new JSONObject().put("phase",1),false,System.currentTimeMillis());
             initial=workers.submit(()->{
                 try(PeerTransport.Connection connection=peer.accept(20_000)){
                     assertEquals(localIdentity,connection.authenticatedPeerIdentity());assertTrue(connection.isDirect());
@@ -83,15 +83,15 @@ public final class RemoteBackgroundResponderAndroidTest {
             window=workers.submit(()->feature.backgroundWindow(55_000,cancelled::get));
             initial.get(25,TimeUnit.SECONDS);
             await(()->local.peer(peerIdentity,generation).lastSyncedAt>0&&((Set<?>)value("busy")).isEmpty());
-            assertEquals(1,local.mirrored(peerIdentity,generation,RemoteProtocol.Stream.STATS,"delayed-proof").getInt("phase"));
+            assertEquals(1,local.mirrored(peerIdentity,generation,RemoteProtocol.Stream.RUNTIME,"delayed-proof").getInt("phase"));
             assertFalse("Outgoing completion must leave the responder alive",window.isDone());
             long outgoingFinished=SystemClock.elapsedRealtime();
             Thread.sleep(750);
             assertFalse(window.isDone());assertTrue(SystemClock.elapsedRealtime()-outgoingFinished>=700);
             PeerTransport responder=(PeerTransport)field("endpoint").get(feature);assertNotNull(responder);
             assertEquals(localIdentity,responder.localIdentity());
-            remote.publish(localIdentity,generation,RemoteProtocol.Stream.STATS,"delayed-proof",new JSONObject().put("phase",2),false,System.currentTimeMillis());
-            RemoteProtocol.Batch pending=remote.nextBatch(localIdentity,generation,RemoteProtocol.Stream.STATS);assertFalse(pending.changes.isEmpty());
+            remote.publish(localIdentity,generation,RemoteProtocol.Stream.RUNTIME,"delayed-proof",new JSONObject().put("phase",2),false,System.currentTimeMillis());
+            RemoteProtocol.Batch pending=remote.nextBatch(localIdentity,generation,RemoteProtocol.Stream.RUNTIME);assertFalse(pending.changes.isEmpty());
             @SuppressWarnings("unchecked") Map<String,Long> due=(Map<String,Long>)field("nextAttempt").get(feature);
             String schedulingKey=peerIdentity+":"+generation;
             // An earlier outgoing retry must be postponed by the incoming authenticated duplex exchange.
@@ -102,8 +102,8 @@ public final class RemoteBackgroundResponderAndroidTest {
                 session().outgoing(connection,remote.peer(localIdentity,generation),System.nanoTime()+TimeUnit.SECONDS.toNanos(15));
             }
             await(()->((Set<?>)value("busy")).isEmpty());
-            assertEquals(2,local.mirrored(peerIdentity,generation,RemoteProtocol.Stream.STATS,"delayed-proof").getInt("phase"));
-            assertTrue(remote.nextBatch(localIdentity,generation,RemoteProtocol.Stream.STATS).changes.isEmpty());
+            assertEquals(2,local.mirrored(peerIdentity,generation,RemoteProtocol.Stream.RUNTIME,"delayed-proof").getInt("phase"));
+            assertTrue(remote.nextBatch(localIdentity,generation,RemoteProtocol.Stream.RUNTIME).changes.isEmpty());
             assertFalse("The delayed peer exchanged within the original window",window.isDone());
             assertEquals(2,credentialReceipts.get());
             assertTrue("Successful inbound must prevent a redundant outgoing retry",due.get(schedulingKey)>=inboundStarted+30_000);
@@ -115,6 +115,7 @@ public final class RemoteBackgroundResponderAndroidTest {
         RemoteSession session(){
             RemoteKeyholder keyholder=new RemoteKeyholder(context,remote,peerSecrets);
             return new RemoteSession(remote,peer,new RemoteSession.Hooks(){
+                @Override public boolean splitLanes() { return true; }
                 @Override public void authenticate(PeerTransport.Connection wire,RemoteStore.Peer current,long deadline)throws Exception{
                     wire.setReadTimeoutMillis(10_000);
                     RemoteProtocol.write(wire.output(),new JSONObject().put("version",1).put("type","keyholder_credential").put("generation",generation).put("authVersion",1).put("authSecret",keyholder.provisionSub(current,peerIdentity)));

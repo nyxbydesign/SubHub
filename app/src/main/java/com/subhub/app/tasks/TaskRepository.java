@@ -268,7 +268,7 @@ public final class TaskRepository {
                         throw new IllegalStateException("Sub timezone changed; reload the schedule");
                 }
                 runtime.store.append(target.scope, action, dom, target.peer == null && !dom);
-                runtime.effects(target); runtime.changed();
+                runtime.effects(target); runtime.changed(target.peer);
             }
         }
     }

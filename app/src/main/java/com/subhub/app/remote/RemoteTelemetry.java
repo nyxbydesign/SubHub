@@ -17,6 +17,11 @@ public final class RemoteTelemetry {
     private final Context context;private final RemoteStore store;
     public RemoteTelemetry(Context context,RemoteStore store){this.context=context.getApplicationContext();this.store=store;}
     public void prepare(RemoteStore.Peer peer) throws Exception {
+        prepareRuntime(peer);
+        prepareHistory(peer);
+    }
+
+    void prepareHistory(RemoteStore.Peer peer) throws Exception {
         if(peer.localRole!=RemoteProtocol.Role.SUB)return;
         StatsRepository repository=new StatsRepository(context);StatsSnapshot stats=repository.load();PenanceManager wallet=new PenanceManager(context);
         JSONObject totals=new JSONObject().put("schema",1).put("currency",wallet.getCurrency())
@@ -65,6 +70,11 @@ public final class RemoteTelemetry {
         }
         for(RemoteProtocol.Change old:store.published(peer.identity,peer.generation,RemoteProtocol.Stream.APP_CATALOG))
             if(!old.deleted && !catalog.contains(old.key))store.publish(peer.identity,peer.generation,RemoteProtocol.Stream.APP_CATALOG,old.key,new JSONObject(),true,System.currentTimeMillis());
+    }
+
+    void prepareRuntime(RemoteStore.Peer peer) throws Exception {
+        if (peer.localRole != RemoteProtocol.Role.SUB) return;
+        AppModeManager apps = new AppModeManager(context);
         SharedPreferences session=context.getSharedPreferences(StatsRepository.PREFS_NAME,0);
         boolean screen=ScreenCaptureService.isRunning(),recognition=ScreenshotAccessibilityService.isRecognitionActive();
         android.view.accessibility.AccessibilityManager accessibility=(android.view.accessibility.AccessibilityManager)context.getSystemService(Context.ACCESSIBILITY_SERVICE);

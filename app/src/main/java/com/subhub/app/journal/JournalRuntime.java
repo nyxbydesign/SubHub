@@ -24,7 +24,6 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -320,22 +319,6 @@ public final class JournalRuntime {
     }
 
     public void pruneRemote(RemoteStore.Peer peer) throws Exception { prune(scope(peer), entries.media(false, scope(peer))); }
-
-    public Map<String, JournalAttachment> published(RemoteStore.Peer peer) throws Exception {
-        requireActive(peer);
-        Map<String, JournalAttachment> result = new LinkedHashMap<>();
-        boolean dom = peer.localRole == RemoteProtocol.Role.DOM;
-        for (int offset = 0; offset < JournalStore.MAX_ENTRIES; offset += JournalStore.PAGE_SIZE) {
-            List<JournalEntry> page = entries.own(dom, offset);
-            for (int i = 0; i < Math.min(page.size(), JournalStore.PAGE_SIZE); i++) {
-                JournalEntry entry = page.get(i);
-                if (entries.audience(dom, entry.id).contains(scope(peer)))
-                    for (JournalAttachment attachment : entry.media()) result.put(attachment.hash, attachment);
-            }
-            if (page.size() <= JournalStore.PAGE_SIZE) break;
-        }
-        return result;
-    }
 
     public RemoteAssets ownAssets(RemoteStore.Peer peer) throws Exception {
         requireActive(peer); return assets(own(peer.localRole == RemoteProtocol.Role.DOM));

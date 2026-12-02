@@ -99,6 +99,22 @@ public final class JournalStore extends SQLiteOpenHelper {
         }
     }
 
+    synchronized JournalAttachment attachment(boolean dom, String relationship, String hash, boolean outgoing)
+            throws JSONException {
+        String sql = outgoing
+                ? "SELECT e.body FROM entries e JOIN audiences a ON a.id=e.id WHERE e.role=? AND a.scope=? AND instr(e.body,?)>0"
+                : "SELECT body FROM incoming WHERE scope=? AND instr(body,?)>0";
+        String[] params = outgoing ? new String[]{role(dom), scope(relationship), hash}
+                : new String[]{scope(relationship), hash};
+        try (Cursor rows = getReadableDatabase().rawQuery(sql, params)) {
+            while (rows.moveToNext()) {
+                for (JournalAttachment attachment : JournalEntry.parse(new JSONObject(rows.getString(0))).media())
+                    if (hash.equals(attachment.hash)) return attachment;
+            }
+        }
+        return null;
+    }
+
     public synchronized Set<String> audience(boolean dom, String id) throws JSONException {
         if (entry(dom, null, id) == null) return Set.of();
         Set<String> result = new LinkedHashSet<>();
@@ -190,11 +206,19 @@ public final class JournalStore extends SQLiteOpenHelper {
         scope(relationship);
         if (after < 0 || after > cursor(relationship, "offered")) throw new SecurityException("Unmatched journal cursor");
         JSONArray result = new JSONArray(); long through = after;
+        int bytes = 0;
         try (Cursor c = getReadableDatabase().query("outgoing", new String[]{"seq", "body"}, "scope=? AND seq>?",
                 new String[]{relationship, Long.toString(after)}, null, null, "seq", Integer.toString(SYNC_PAGE))) {
             while (c.moveToNext()) {
-                through = c.getLong(0);
-                result.put(new JSONObject().put("seq", through).put("change", new JSONObject(c.getString(1))));
+                long seq = c.getLong(0);
+                JSONObject row = new JSONObject().put("seq", seq).put("change", new JSONObject(c.getString(1)));
+                int size = RemoteProtocol.recordBytes(row);
+                if (result.length() > 0 && bytes + size > RemoteProtocol.UPDATE_PAGE_BYTES) break;
+                if (size >= RemoteProtocol.MAX_FRAME_BYTES - RemoteProtocol.UPDATE_PAGE_BYTES)
+                    throw new JSONException("Stored journal change exceeds the frame limit");
+                result.put(row);
+                through = seq;
+                bytes += size;
             }
         }
         getWritableDatabase().execSQL("INSERT OR IGNORE INTO cursors(scope) VALUES(?)", new Object[]{relationship});

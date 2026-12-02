@@ -1258,10 +1258,13 @@ public final class RemoteStore extends SQLiteOpenHelper {
             try (Cursor c = db.rawQuery("SELECT seq,item,body,deleted,observed FROM outbox WHERE peer=? AND generation=? AND stream=? AND seq>? ORDER BY seq LIMIT "
                     + RemoteProtocol.MAX_BATCH_RECORDS, new String[]{identity,generation,stream.name(),Long.toString(after)})) {
                 while (c.moveToNext()) {
-                    String body = StoredPayloads.read(c,2);
-                    int size = body.getBytes(StandardCharsets.UTF_8).length;
-                    if (!changes.isEmpty() && bytes + size > 512 * 1024) break;
-                    changes.add(new RemoteProtocol.Change(c.getLong(0),c.getString(1),body,c.getInt(3)!=0,c.getLong(4)));
+                    RemoteProtocol.Change row = new RemoteProtocol.Change(c.getLong(0),c.getString(1),
+                            StoredPayloads.read(c,2),c.getInt(3)!=0,c.getLong(4));
+                    int size;
+                    try { size = RemoteProtocol.recordBytes(row.json()); }
+                    catch (JSONException invalid) { throw new IllegalStateException("Invalid stored sync record", invalid); }
+                    if (!changes.isEmpty() && bytes + size > RemoteProtocol.UPDATE_PAGE_BYTES) break;
+                    changes.add(row);
                     through = c.getLong(0); bytes += size;
                 }
             }
@@ -1421,9 +1424,14 @@ public final class RemoteStore extends SQLiteOpenHelper {
         return FormalRelationshipStore.additionOrder(getReadableDatabase(), identity, generation);
     }
     synchronized JSONObject outgoingHeads(String identity,String generation,boolean activity) throws JSONException {
+        return outgoingHeads(identity, generation, activity, stream -> true);
+    }
+
+    synchronized JSONObject outgoingHeads(String identity,String generation,boolean activity,
+            java.util.function.Predicate<RemoteProtocol.Stream> included) throws JSONException {
         Peer peer=active(getReadableDatabase(),identity,generation);JSONObject result=new JSONObject();
         for(RemoteProtocol.Stream stream:RemoteProtocol.Stream.values()) {
-            if(stream==RemoteProtocol.Stream.EVENTS&&!activity)continue;
+            if(!included.test(stream) || stream==RemoteProtocol.Stream.EVENTS&&!activity)continue;
             if(stream.writer!=peer.localRole)continue;long head=0;
             try(Cursor c=getReadableDatabase().rawQuery("SELECT next_seq FROM outgoing WHERE peer=? AND generation=? AND stream=?",streamArgs(identity,generation,stream))) {
                 if(c.moveToFirst())head=c.getLong(0);
@@ -1437,12 +1445,17 @@ public final class RemoteStore extends SQLiteOpenHelper {
         confirmHeads(identity,generation,heads,false);
     }
     synchronized EnumSet<RemoteProtocol.Stream> confirmHeads(String identity,String generation,JSONObject heads,boolean activity) throws JSONException {
+        return confirmHeads(identity, generation, heads, activity, stream -> true);
+    }
+
+    synchronized EnumSet<RemoteProtocol.Stream> confirmHeads(String identity,String generation,JSONObject heads,
+            boolean activity,java.util.function.Predicate<RemoteProtocol.Stream> included) throws JSONException {
         EnumSet<RemoteProtocol.Stream> pending = EnumSet.noneOf(RemoteProtocol.Stream.class);
         SQLiteDatabase db=getWritableDatabase();db.beginTransaction();
         try {
             Peer peer=active(db,identity,generation);int expected=0;long observed=System.currentTimeMillis();
             for(RemoteProtocol.Stream stream:RemoteProtocol.Stream.values()) {
-                if(stream==RemoteProtocol.Stream.EVENTS&&!activity)continue;
+                if(!included.test(stream) || stream==RemoteProtocol.Stream.EVENTS&&!activity)continue;
                 if(stream.writer!=peer.remoteRole())continue;expected++;
                 long head=RemoteProtocol.integer(heads,stream.name()),received=0;
                 if(head==-1){putMetadata(identity,generation,"confirmed_"+stream.name(),"0");continue;}

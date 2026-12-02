@@ -14,6 +14,8 @@ public final class TaskPeer {
     private final TaskRepository.Target target;
     private final PeerTransport.Connection connection;
     private final long deadline;
+    private PeerSyncLane lane = PeerSyncLane.COMBINED;
+    private Runnable mediaPending = () -> {};
     private TaskPeer(Context context, PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) {
         this(TaskRuntime.get(context), connection, peer, deadline);
     }
@@ -25,19 +27,26 @@ public final class TaskPeer {
     public static boolean exchange(Context context, PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception {
         return new TaskPeer(context, connection, peer, deadline).exchange();
     }
+    public static boolean exchange(Context context, PeerTransport.Connection connection, RemoteStore.Peer peer,
+            long deadline, PeerSyncLane lane, Runnable mediaPending) throws Exception {
+        TaskPeer session = new TaskPeer(context, connection, peer, deadline);
+        session.lane = lane;
+        session.mediaPending = mediaPending;
+        return session.exchange();
+    }
     private boolean exchange() throws Exception {
-        runtime.sweep(target);
+        if (lane.updates) runtime.sweep(target);
         boolean localAllowed = runtime.enabled(target) && (!runtime.store.load(target.scope).hasCancellations()
                 || "1".equals(runtime.authorityLock().metadata(target.peer.identity, target.peer.generation, "tasks_cancel_version", "0")));
         JSONObject status = frame("tasks_status").put("allowed", localAllowed)
                 .put("received", localAllowed ? runtime.store.received(target.scope) : 0);
         JSONObject remote;
         boolean dom = target.peer.localRole == RemoteProtocol.Role.DOM;
-        if (!dom && runtime.enabled(target)) status.put("timezone", java.time.ZoneId.systemDefault().getId());
+        if (!dom && lane.updates && localAllowed) status.put("timezone", java.time.ZoneId.systemDefault().getId());
         if (dom) { send(status); remote = read("tasks_status"); }
         else { remote = read("tasks_status"); send(status); }
         boolean remoteAllowed = TaskJson.bool(remote, "allowed");
-        if (dom) synchronized (runtime.authorityLock()) {
+        if (dom && lane.updates) synchronized (runtime.authorityLock()) {
             runtime.requireActive(target);
             boolean previousAllowed = "true".equals(runtime.authorityLock().metadata(
                     target.peer.identity, target.peer.generation, "tasks_allowed", "false"));
@@ -67,20 +76,25 @@ public final class TaskPeer {
         boolean outgoing, incoming;
         if (dom) { outgoing = push(remoteThrough); incoming = pull(); }
         else { incoming = pull(); outgoing = push(remoteThrough); }
-        synchronized (SubFeaturePolicy.LOCK) { check(); runtime.effects(target); }
+        if (lane.updates) synchronized (SubFeaturePolicy.LOCK) { check(); runtime.effects(target); }
         return outgoing || incoming;
     }
     private boolean push(long through) throws Exception {
         JSONArray actions;
-        synchronized (SubFeaturePolicy.LOCK) { check(); actions = runtime.store.outgoing(target.scope, through); }
+        synchronized (SubFeaturePolicy.LOCK) {
+            check();
+            actions = lane.updates ? runtime.store.outgoing(target.scope, through) : new JSONArray();
+        }
         send(frame("tasks_actions").put("actions", actions));
         JSONObject receipt = read("tasks_receipt");
         long expected = actions.length() == 0 ? through : RemoteProtocol.integer(actions.getJSONObject(actions.length() - 1), "seq");
         if (RemoteProtocol.integer(receipt, "received") != expected) throw new SecurityException("Unmatched task receipt");
         // The next status repeats this receipt after reconnect, including a lost final acknowledgement.
         JSONArray wants = receipt.getJSONArray("assets");
-        if (wants.length() > MAX_WANTS) throw new IOException("Too many task attachments requested");
-        Map<String, TaskAttachment> references = TaskMedia.published(runtime.store.load(target.scope), target.peer.localRole == RemoteProtocol.Role.DOM);
+        if (wants.length() > (lane.media ? MAX_WANTS : 0)) throw new IOException("Unexpected task attachments requested");
+        if (!lane.media) return expected > through && runtime.store.hasOutgoingAfter(target.scope, expected);
+        Map<String, TaskAttachment> references = wants.length() == 0 ? Map.of()
+                : TaskMedia.published(runtime.store.load(target.scope), target.peer.localRole == RemoteProtocol.Role.DOM);
         Set<String> selected = new HashSet<>(); int chunks = 0;
         boolean assetsRemaining = false;
         for (int i = 0; i < wants.length(); i++) {
@@ -92,10 +106,13 @@ public final class TaskPeer {
                     || offset < 0 || offset >= reference.length) throw new SecurityException("Unreferenced task media request");
             RemoteAssets assets = runtime.assets(target.scope);
             if (!assets.isComplete(hash)) continue;
-            while (offset < reference.length && chunks < MAX_CHUNKS && remaining() > 1500) {
+            while (offset < reference.length && chunks < lane.chunkLimit(MAX_CHUNKS) && remaining() > 1500) {
                 byte[] bytes;
                 synchronized (SubFeaturePolicy.LOCK) { check(); bytes = assets.chunk(hash, offset); }
-                send(frame("tasks_chunk").put("hash", hash).put("offset", offset).put("data", Base64.getEncoder().encodeToString(bytes)));
+                check();
+                connection.setReadTimeoutMillis(Math.min(10_000, remaining()));
+                PeerMediaFrame.write(connection, frame("tasks_chunk").put("hash", hash).put("offset", offset),
+                        bytes, lane == PeerSyncLane.BULK);
                 JSONObject ack = read("tasks_chunk_receipt");
                 if (!hash.equals(TaskJson.text(ack, "hash", 64)) || RemoteProtocol.integer(ack, "offset") != offset + bytes.length)
                     throw new SecurityException("Unmatched task attachment receipt");
@@ -113,17 +130,20 @@ public final class TaskPeer {
     }
     private boolean pull() throws Exception {
         JSONArray actions = read("tasks_actions").getJSONArray("actions");
+        if (!lane.updates && actions.length() != 0) throw new IOException("Task updates on the media connection");
         long before, through;
         Map<String, TaskAttachment> needs = new LinkedHashMap<>(); JSONArray wants = new JSONArray();
         synchronized (SubFeaturePolicy.LOCK) {
             synchronized (runtime.authorityLock()) {
                 check();
                 before = runtime.store.received(target.scope);
-                through = runtime.store.receive(target.scope, actions, target.peer.localRole == RemoteProtocol.Role.SUB,
-                        target.peer.localRole == RemoteProtocol.Role.DOM);
-                RemoteAssets assets = runtime.assets(target.scope);
-                for (TaskAttachment attachment : TaskMedia.published(runtime.store.load(target.scope), target.peer.localRole == RemoteProtocol.Role.SUB).values()) {
+                through = lane.updates ? runtime.store.receive(target.scope, actions,
+                        target.peer.localRole == RemoteProtocol.Role.SUB, target.peer.localRole == RemoteProtocol.Role.DOM) : before;
+                if (!lane.media && through > before) mediaPending.run();
+                for (TaskAttachment attachment : lane.media ? TaskMedia.published(runtime.store.load(target.scope),
+                        target.peer.localRole == RemoteProtocol.Role.SUB).values() : List.<TaskAttachment>of()) {
                     if (needs.size() == MAX_WANTS) break;
+                    RemoteAssets assets = runtime.assets(target.scope);
                     assets.reserve(attachment.hash, attachment.length);
                     if (assets.isComplete(attachment.hash)) continue;
                     long offset = assets.offset(attachment.hash);
@@ -139,16 +159,17 @@ public final class TaskPeer {
             }
         }
         send(frame("tasks_receipt").put("received", through).put("assets", wants));
+        if (!lane.media) return through > before && actions.length() == TaskStore.PAGE_SIZE;
         int chunks = 0, completed = 0;
         while (true) {
             JSONObject message = read(null);
             if ("tasks_assets_complete".equals(message.getString("type"))) break;
-            if (!"tasks_chunk".equals(message.getString("type")) || ++chunks > MAX_CHUNKS) throw new IOException("Invalid Tasks media phase");
+            if (!"tasks_chunk".equals(message.getString("type")) || ++chunks > lane.chunkLimit(MAX_CHUNKS)) throw new IOException("Invalid Tasks media phase");
             String hash = TaskJson.text(message, "hash", 64);
             TaskAttachment attachment = needs.get(hash);
             if (attachment == null) throw new SecurityException("Unrequested task attachment");
-            String encoded = TaskJson.text(message, "data", (RemoteAssets.CHUNK_BYTES + 2) / 3 * 4);
-            byte[] bytes = Base64.getDecoder().decode(encoded); long offset;
+            byte[] bytes = PeerMediaFrame.read(connection, message, lane == PeerSyncLane.BULK);
+            long offset;
             synchronized (SubFeaturePolicy.LOCK) {
                 synchronized (runtime.authorityLock()) {
                     check(); RemoteAssets assets = runtime.assets(target.scope);
@@ -179,11 +200,12 @@ public final class TaskPeer {
     private void send(JSONObject value) throws Exception {
         synchronized (SubFeaturePolicy.LOCK) {
             synchronized (runtime.authorityLock()) {
-                runtime.requireActive(target); connection.setReadTimeoutMillis(Math.min(10_000, remaining()));
+                runtime.requireActive(target);
                 if (!"tasks_status".equals(value.getString("type"))) check();
-                RemoteProtocol.write(connection.output(), value);
             }
         }
+        connection.setReadTimeoutMillis(Math.min(10_000, remaining()));
+        RemoteProtocol.write(connection.output(), value);
     }
     private JSONObject read(String type) throws Exception {
         runtime.requireActive(target); connection.setReadTimeoutMillis(Math.min(10_000, remaining()));

@@ -87,6 +87,41 @@ public class RemoteProtocolTest {
         byte[] bytes=new byte[size];new java.util.Random(1701).nextBytes(bytes);return bytes;
     }
 
+    @Test public void binaryMediaIsBoundedAndLeavesSubsequentFramesAligned() throws Exception {
+        byte[] image = randomBytes(RemoteAssets.CHUNK_BYTES);
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        PeerMediaFrame.write(bufferedMedia(null, output), new JSONObject().put("version", 1)
+                .put("type", "asset_chunk").put("offset", 0), image, true);
+        int binaryBytes = output.size();
+        assertTrue(binaryBytes - image.length < 100);
+        ByteArrayOutputStream base64 = new ByteArrayOutputStream();
+        PeerMediaFrame.write(bufferedMedia(null, base64), new JSONObject().put("version", 1)
+                .put("type", "asset_chunk").put("offset", 0), image, false);
+        assertTrue(binaryBytes < base64.size());
+
+        RemoteProtocol.write(output, new JSONObject().put("version", 1).put("type", "after_media"));
+        ByteArrayInputStream input = new ByteArrayInputStream(output.toByteArray());
+        JSONObject header = RemoteProtocol.read(input);
+        assertFalse(header.has("data"));
+        assertArrayEquals(image, PeerMediaFrame.read(bufferedMedia(input, null), header, true));
+        assertEquals("after_media", RemoteProtocol.read(input).getString("type"));
+        assertThrows(IOException.class, () -> PeerMediaFrame.read(bufferedMedia(input, null),
+                header.put("bytes", RemoteAssets.CHUNK_BYTES + 1), true));
+        assertThrows(java.io.EOFException.class, () -> PeerMediaFrame.read(bufferedMedia(input, null),
+                header.put("bytes", 1), true));
+    }
+
+    private static PeerTransport.Connection bufferedMedia(ByteArrayInputStream input, ByteArrayOutputStream output) {
+        return new PeerTransport.Connection() {
+            @Override public String authenticatedPeerIdentity() { return SUB; }
+            @Override public ByteArrayInputStream input() { return input; }
+            @Override public ByteArrayOutputStream output() { return output; }
+            @Override public void setReadTimeoutMillis(long timeout) { }
+            @Override public boolean isDirect() { return true; }
+            @Override public void close() { }
+        };
+    }
+
     @Test public void refusesCompressionBombBeforeJsonParsing() throws Exception {
         ByteArrayOutputStream zipped = new ByteArrayOutputStream();
         try (GZIPOutputStream gzip = new GZIPOutputStream(zipped)) { gzip.write(new byte[RemoteProtocol.MAX_FRAME_BYTES + 1]); }

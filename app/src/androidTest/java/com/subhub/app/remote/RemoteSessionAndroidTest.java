@@ -440,6 +440,135 @@ public class RemoteSessionAndroidTest {
         assertTrue(sub.nextBatch(dt.localIdentity(),generation,RemoteProtocol.Stream.STATS).changes.isEmpty());
     }
 
+    @Test public void stalledBulkDoesNotDelayEitherSubAndResumesFromCheckpoint() throws Exception {
+        dh.splitLanes = sh.splitLanes = true;
+        dh.controls = sh.controls = true;
+        byte[] chunk = new byte[RemoteAssets.CHUNK_BYTES];
+        new Random(31).nextBytes(chunk);
+        byte[] data = new byte[chunk.length * 9];
+        for (int i = 0; i < 9; i++) System.arraycopy(chunk, 0, data, i * chunk.length, chunk.length);
+        String hash = RemoteProtocol.sha256(data);
+        dh.assets.reserve(hash, data.length);
+        for (int i = 0; i < 9; i++) dh.assets.append(hash, i * (long) chunk.length, chunk);
+        dh.assets.finish(hash);
+        dom.publish(st.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION, "fixture",
+                new JSONObject().put("hash", hash).put("length", data.length), false, 1);
+        sub.publish(dt.localIdentity(), generation, RemoteProtocol.Stream.STATS, "history", new JSONObject().put("count", 42), false, 1);
+
+        exchange(true, false);
+        assertTrue(dh.bulkRequested);
+        assertFalse(sh.startsReady);
+        assertNull(dom.mirrored(st.localIdentity(), generation, RemoteProtocol.Stream.STATS, "history"));
+        assertEquals(0, sh.assets.offset(hash));
+
+        var stalled = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        ExecutorService bulk = Executors.newFixedThreadPool(2);
+        String otherDb = "session-sibling-" + UUID.randomUUID();
+        try (PeerTransport other = IrohPeerTransport.open(context, seed(), new String[0], 10_000);
+                RemoteStore sibling = new RemoteStore(context, otherDb)) {
+            PairingInvite invite = PairingInvite.create(dt.localIdentity(), dt.inviteRoute(), 1000);
+            TimedPairingFixture.activeDom(dom, invite, other.localIdentity(), "Second Sub");
+            TimedPairingFixture.activeSub(sibling, invite, other.localIdentity(), "Dom");
+            FixtureHooks siblingHooks = new FixtureHooks(sibling, new RemoteAssets(new File(root, "sibling")));
+            siblingHooks.splitLanes = true;
+            String siblingId = invite.id;
+            FixtureHooks heldBulkHooks = new FixtureHooks(sub, sh.assets);
+            heldBulkHooks.splitLanes = true;
+            heldBulkHooks.onPrepareBulk = () -> {
+                stalled.countDown();
+                try { assertTrue(release.await(15, TimeUnit.SECONDS)); }
+                catch (InterruptedException stopped) { Thread.currentThread().interrupt(); throw new AssertionError(stopped); }
+            };
+            Future<Boolean> first = beginBulk(bulk, heldBulkHooks, dt, st);
+            assertTrue(stalled.await(5, TimeUnit.SECONDS));
+            try {
+                dom.publish(st.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION, "fresh",
+                        new JSONObject().put("revision", 2), false, 2);
+                dom.publish(other.localIdentity(), siblingId, RemoteProtocol.Stream.CONFIGURATION, "fresh",
+                        new JSONObject().put("revision", 3), false, 2);
+                exchange(false, false);
+                Future<?> served = server.submit(() -> {
+                    try (PeerTransport.Connection connection = other.accept(5_000)) {
+                        JSONObject hello = RemoteProtocol.read(connection.input());
+                        new RemoteSession(sibling, other, siblingHooks).incoming(connection, hello,
+                                System.nanoTime() + TimeUnit.SECONDS.toNanos(10));
+                    }
+                    return null;
+                });
+                try (PeerTransport.Connection connection = dt.connect(other.localIdentity(), other.inviteRoute(), 5_000)) {
+                    new RemoteSession(dom, dt, dh).outgoing(connection, dom.peer(other.localIdentity(), siblingId),
+                            System.nanoTime() + TimeUnit.SECONDS.toNanos(10));
+                    served.get(10, TimeUnit.SECONDS);
+                }
+                assertEquals(2, sub.mirrored(dt.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION, "fresh").getInt("revision"));
+                assertEquals(3, sibling.mirrored(dt.localIdentity(), siblingId, RemoteProtocol.Stream.CONFIGURATION, "fresh").getInt("revision"));
+                assertNull(sibling.mirrored(dt.localIdentity(), siblingId, RemoteProtocol.Stream.CONFIGURATION, "fixture"));
+                assertFalse(first.isDone());
+            } finally { release.countDown(); }
+            assertTrue(first.get(15, TimeUnit.SECONDS));
+            assertEquals(8L * chunk.length, sh.assets.offset(hash));
+            assertEquals(42, dom.mirrored(st.localIdentity(), generation, RemoteProtocol.Stream.STATS, "history").getInt("count"));
+            assertFalse(beginBulk(bulk, sh, dt, st).get(15, TimeUnit.SECONDS));
+            assertTrue(sh.assets.isComplete(hash));
+            assertEquals(hash, RemoteAssets.digest(sh.assets.finish(hash)));
+            exchange(true, false);
+            assertTrue(sh.startsReady);
+        } finally {
+            release.countDown();
+            bulk.shutdownNow();
+            bulk.awaitTermination(5, TimeUnit.SECONDS);
+            context.deleteDatabase(otherDb);
+        }
+    }
+
+    @Test public void incompatiblePeerRetainsQueuedStateAndGetsAnUpdateRequiredResponse() throws Exception {
+        sh.splitLanes = true;
+        dom.publish(st.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION, "desired",
+                new JSONObject().put("revision", 1), false, 1);
+        Future<?> served = server.submit(() -> {
+            try (PeerTransport.Connection connection = st.accept(5_000)) {
+                JSONObject hello = RemoteProtocol.read(connection.input());
+                assertThrows(RemoteSession.UpdateRequired.class, () -> new RemoteSession(sub, st, sh)
+                        .incoming(connection, hello, System.nanoTime() + TimeUnit.SECONDS.toNanos(10)));
+            }
+            return null;
+        });
+        try (PeerTransport.Connection connection = dt.connect(st.localIdentity(), st.inviteRoute(), 5_000)) {
+            JSONObject hello = new JSONObject().put("type", "hello").put("version", 1)
+                    .put("route", dt.syncRoute()).put("generation", generation);
+            RemoteProtocol.write(connection.output(), hello);
+            assertEquals("wire_update_required", RemoteProtocol.read(connection.input()).getString("type"));
+            served.get(10, TimeUnit.SECONDS);
+        }
+        assertNull(sub.mirrored(dt.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION, "desired"));
+        assertTrue(dom.hasPendingBatch(st.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION));
+        dh.splitLanes = true;
+        exchange(true, false);
+        assertFalse(dom.hasPendingBatch(st.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION));
+    }
+
+    private Future<Boolean> beginBulk(ExecutorService executor, FixtureHooks receiver,
+            PeerTransport source, PeerTransport destination) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(35);
+        Future<?> served = executor.submit(() -> {
+            try (PeerTransport.Connection connection = destination.accept(5_000)) {
+                JSONObject hello = RemoteProtocol.read(connection.input());
+                new RemoteSession(sub, destination, receiver).incomingBulk(connection,
+                        sub.peer(source.localIdentity(), generation), hello, deadline);
+            }
+            return null;
+        });
+        return executor.submit(() -> {
+            try (PeerTransport.Connection connection = source.connect(destination.localIdentity(), destination.inviteRoute(), 5_000)) {
+                boolean more = new RemoteSession(dom, source, dh).outgoingBulk(connection,
+                        dom.peer(destination.localIdentity(), generation), deadline);
+                served.get(25, TimeUnit.SECONDS);
+                return more;
+            }
+        });
+    }
+
     @Test public void assetResumeContinuesAfterMetadataWasAlreadyAcknowledged() throws Exception {
         dh.controls=sh.controls=true;
         File source=new File(root,"source.bin");Random random=new Random(17);
@@ -762,6 +891,14 @@ public class RemoteSessionAndroidTest {
         final RemoteStore store;final RemoteAssets assets;int prepares;
         final java.util.List<String> events=new java.util.ArrayList<>();
         boolean controls,probed,priority;int controlCalls;CheckedAction beforeControls=()->{};WireTrace trace;
+        boolean splitLanes, bulkRequested, startsReady;
+        @Override public boolean splitLanes() { return splitLanes; }
+        @Override public void requestBulk(RemoteStore.Peer peer) { bulkRequested = true; }
+        @Override public void sessionControl(PeerTransport.Connection connection, RemoteStore.Peer peer,
+                long deadline, boolean ready) throws Exception {
+            startsReady = ready;
+            sessionControl(connection, peer, deadline);
+        }
         public int sessionControlVersion(){return controls?1:0;}
         public void sessionControl(PeerTransport.Connection connection,RemoteStore.Peer peer,long deadline)throws Exception{
             events.add("controls");controlCalls++;beforeControls.run();
@@ -804,6 +941,8 @@ public class RemoteSessionAndroidTest {
             return value;
         }
         Runnable onPrepare = () -> {};
+        Runnable onPrepareBulk = () -> {};
+        @Override public void prepareBulk(RemoteStore.Peer peer) { onPrepareBulk.run(); }
         public void prepare(RemoteStore.Peer peer){prepares++;onPrepare.run();}
         Runnable beforeReceived = () -> {};
         public void received(RemoteStore.Peer peer,RemoteProtocol.Stream stream) {

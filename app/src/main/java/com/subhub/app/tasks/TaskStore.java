@@ -212,16 +212,19 @@ public final class TaskStore extends SQLiteOpenHelper {
             ensureCursor(db, scope);
             db.execSQL("UPDATE cursors SET acked=? WHERE scope=?", new Object[]{remoteThrough, scope});
             JSONArray rows = new JSONArray(); long offered = remoteThrough;
+            int bytes = 0;
             try (Cursor c = db.rawQuery("SELECT seq,body FROM journal WHERE scope=? AND seq>? ORDER BY seq LIMIT " + PAGE_SIZE,
                     new String[]{scope, Long.toString(remoteThrough)})) {
                 while (c.moveToNext()) {
-                    offered = c.getLong(0);
-                    rows.put(new JSONObject().put("seq", offered).put("action", new JSONObject(c.getString(1))));
-                    if (RemoteProtocol.canonical(rows).getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 512 * 1024) {
-                        rows.remove(rows.length() - 1);
-                        offered = rows.length() == 0 ? remoteThrough : RemoteProtocol.integer(rows.getJSONObject(rows.length() - 1), "seq");
-                        break;
-                    }
+                    long seq = c.getLong(0);
+                    JSONObject row = new JSONObject().put("seq", seq).put("action", new JSONObject(c.getString(1)));
+                    int size = RemoteProtocol.recordBytes(row);
+                    if (rows.length() > 0 && bytes + size > RemoteProtocol.UPDATE_PAGE_BYTES) break;
+                    if (size >= RemoteProtocol.MAX_FRAME_BYTES - RemoteProtocol.UPDATE_PAGE_BYTES)
+                        throw new JSONException("Stored task action exceeds the frame limit");
+                    rows.put(row);
+                    offered = seq;
+                    bytes += size;
                 }
             }
             db.execSQL("UPDATE cursors SET offered=MAX(offered,?) WHERE scope=?", new Object[]{offered, scope});

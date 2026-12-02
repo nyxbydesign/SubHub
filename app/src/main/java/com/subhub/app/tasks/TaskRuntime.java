@@ -60,9 +60,15 @@ public final class TaskRuntime {
                 new PeriodicWorkRequest.Builder(TaskWorker.class, 15, TimeUnit.MINUTES).build());
     }
     public void changed() {
+        changed(null);
+    }
+    public void changed(RemoteStore.Peer peer) {
         store.changed();
         executor.execute(this::tick);
-        if (scopedAuthority == null) RemoteFeature.get(context).changed();
+        if (scopedAuthority == null) {
+            if (peer == null) RemoteFeature.get(context).changed();
+            else RemoteFeature.get(context).changed(peer);
+        }
     }
     public void tick() {
         try {

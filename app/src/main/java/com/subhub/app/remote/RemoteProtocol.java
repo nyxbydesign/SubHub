@@ -29,6 +29,12 @@ public final class RemoteProtocol {
     public static final int MAX_FRAME_BYTES = 1024 * 1024;
     public static final int MAX_RECORD_BYTES = 256 * 1024;
     public static final int MAX_BATCH_RECORDS = 128;
+    public static final int UPDATE_PAGE_BYTES = 48 * 1024;
+
+    /** A page may carry one larger valid record to ensure ordered queues always make progress. */
+    public static int recordBytes(JSONObject record) {
+        return record.toString().getBytes(StandardCharsets.UTF_8).length + 1;
+    }
     private static final int MAGIC = 0x53554831;
 
     public enum Role { DOM, SUB }
@@ -198,6 +204,15 @@ public final class RemoteProtocol {
 
     // Package scope lets the bounded wire benchmark compare policies on identical frames.
     static void write(OutputStream output, JSONObject message, int threshold, int level) throws IOException {
+        writeFrame(output, message, threshold, level);
+        output.flush();
+    }
+
+    static void writeMediaHeader(OutputStream output, JSONObject message) throws IOException {
+        writeFrame(output, message, Integer.MAX_VALUE, Deflater.BEST_SPEED);
+    }
+
+    private static void writeFrame(OutputStream output, JSONObject message, int threshold, int level) throws IOException {
         byte[] plain = canonical(message).getBytes(StandardCharsets.UTF_8);
         if (plain.length > MAX_FRAME_BYTES) throw new IOException("Frame too large");
         ByteArrayOutputStream compressed = null;
@@ -217,7 +232,6 @@ public final class RemoteProtocol {
             frame.writeInt(compressed.size());
             compressed.writeTo(frame);
         }
-        frame.flush();
     }
 
     private static final class TunedGzip extends GZIPOutputStream {

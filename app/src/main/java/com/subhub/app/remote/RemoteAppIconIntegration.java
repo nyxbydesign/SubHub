@@ -115,7 +115,7 @@ final class RemoteAppIconIntegration implements RemoteAppIcons.Provider, AppIcon
 
     void exchange(PeerTransport.Connection connection,RemoteStore.Peer peer,long deadline) throws Exception {
         refresh();
-        exchange.exchange(connection,peer,deadline);
+        exchange.exchange(connection,peer,deadline,true);
     }
 
     /** Prepare the first icon-bearing projection on its existing worker. */
@@ -198,6 +198,18 @@ final class RemoteAppIconIntegration implements RemoteAppIcons.Provider, AppIcon
             for(String name:result){String key=peer.identity+"\n"+peer.generation+"\n"+name;if(demand.containsKey(key))lastAttempt.put(key,System.nanoTime());}
         }
         return result;
+    }
+
+    boolean pendingDemand(RemoteStore.Peer peer) {
+        if (peer.localRole != RemoteProtocol.Role.DOM || !viewerAllowed()) return false;
+        synchronized (demand) {
+            for (var entry : demand.entrySet()) {
+                RemoteAppIcon icon = entry.getValue();
+                if (peer.identity.equals(icon.peer) && peer.generation.equals(icon.generation)
+                        && !lastAttempt.containsKey(entry.getKey())) return true;
+            }
+        }
+        return false;
     }
     private static String demandKey(RemoteAppIcon icon){return icon.peer+"\n"+icon.generation+"\n"+icon.packageName;}
 

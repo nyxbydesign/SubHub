@@ -192,10 +192,10 @@ public final class RemoteBackgroundPeerSyncAndroidTest {
             long now = System.currentTimeMillis();
             local.publish(peerIdentity, generation, RemoteProtocol.Stream.CONFIGURATION, "background-proof",
                     new JSONObject().put("proof", prefix).put("direction", "dom-to-sub"), false, now);
-            remote.publish(localIdentity, generation, RemoteProtocol.Stream.STATS, "background-proof",
+            remote.publish(localIdentity, generation, RemoteProtocol.Stream.RUNTIME, "background-proof",
                     new JSONObject().put("proof", prefix).put("count", 42), false, now);
             localBatch = local.nextBatch(peerIdentity, generation, RemoteProtocol.Stream.CONFIGURATION);
-            remoteBatch = remote.nextBatch(localIdentity, generation, RemoteProtocol.Stream.STATS);
+            remoteBatch = remote.nextBatch(localIdentity, generation, RemoteProtocol.Stream.RUNTIME);
             assertEquals(1, localBatch.changes.size());
             assertEquals(1, remoteBatch.changes.size());
             singleton = field("instance");
@@ -283,11 +283,11 @@ public final class RemoteBackgroundPeerSyncAndroidTest {
             assertEquals(prefix, remote.mirrored(localIdentity, generation,
                     RemoteProtocol.Stream.CONFIGURATION, "background-proof").getString("proof"));
             assertEquals(prefix, local.mirrored(peerIdentity, generation,
-                    RemoteProtocol.Stream.STATS, "background-proof").getString("proof"));
+                    RemoteProtocol.Stream.RUNTIME, "background-proof").getString("proof"));
             assertEquals(42, local.mirrored(peerIdentity, generation,
-                    RemoteProtocol.Stream.STATS, "background-proof").getInt("count"));
+                    RemoteProtocol.Stream.RUNTIME, "background-proof").getInt("count"));
             assertDrained(local, peerIdentity, RemoteProtocol.Stream.CONFIGURATION, localBatch.through);
-            assertDrained(remote, localIdentity, RemoteProtocol.Stream.STATS, remoteBatch.through);
+            assertDrained(remote, localIdentity, RemoteProtocol.Stream.RUNTIME, remoteBatch.through);
             long localSync = local.peer(peerIdentity, generation).lastSyncedAt;
             long remoteSync = remote.peer(localIdentity, generation).lastSyncedAt;
             assertTrue("Local generation was not synced in worker window", localSync >= started && localSync <= finished);
@@ -296,7 +296,7 @@ public final class RemoteBackgroundPeerSyncAndroidTest {
                     remoteSync >= started && remoteSync <= proof.completedAt);
             assertEquals(0, local.peer(peerIdentity, retiredGeneration).lastSyncedAt);
             assertEquals(0, remote.peer(localIdentity, retiredGeneration).lastSyncedAt);
-            assertNull(local.mirrored(peerIdentity, retiredGeneration, RemoteProtocol.Stream.STATS, "background-proof"));
+            assertNull(local.mirrored(peerIdentity, retiredGeneration, RemoteProtocol.Stream.RUNTIME, "background-proof"));
             assertNull(remote.mirrored(localIdentity, retiredGeneration, RemoteProtocol.Stream.CONFIGURATION, "background-proof"));
             assertConsumer();
             assertOldPeriodicUnchanged();
@@ -352,6 +352,7 @@ public final class RemoteBackgroundPeerSyncAndroidTest {
                 assertEquals(generation, hello.getString("generation"));
                 RemoteKeyholder keyholder = new RemoteKeyholder(context, remote, remoteSecrets);
                 RemoteSession session = new RemoteSession(remote, peer, new RemoteSession.Hooks() {
+                @Override public boolean splitLanes() { return true; }
                     @Override public void authenticate(PeerTransport.Connection wire, RemoteStore.Peer current, long deadline)
                             throws Exception {
                         assertConsumer();
@@ -674,7 +675,7 @@ public final class RemoteBackgroundPeerSyncAndroidTest {
                     try {
                         if ("ack".equals(frame.optString("type")) && "CONFIGURATION".equals(frame.optString("stream")))
                             proof.configurationAckDigest = RemoteProtocol.Ack.parse(frame).digest;
-                        if ("batch".equals(frame.optString("type")) && "STATS".equals(frame.optString("stream"))) {
+                        if ("batch".equals(frame.optString("type")) && "RUNTIME".equals(frame.optString("stream"))) {
                             RemoteProtocol.Batch batch = RemoteProtocol.Batch.parse(frame);
                             assertFalse(batch.changes.isEmpty());
                             proof.statsBatchDigest = batch.digest();

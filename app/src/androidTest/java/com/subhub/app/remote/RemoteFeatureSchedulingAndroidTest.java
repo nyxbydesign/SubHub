@@ -131,10 +131,35 @@ public final class RemoteFeatureSchedulingAndroidTest {
         ((ThreadPoolExecutor)field("incomingSessions")).execute(incomingProgress::countDown);
         assertTrue(incomingProgress.await(5,TimeUnit.SECONDS));
         ThreadPoolExecutor out=(ThreadPoolExecutor)field("sessions"),in=(ThreadPoolExecutor)field("incomingSessions"),ops=(ThreadPoolExecutor)field("operations");
-        assertEquals(4,out.getMaximumPoolSize()+in.getMaximumPoolSize()+ops.getMaximumPoolSize());
+        assertEquals(5,out.getMaximumPoolSize()+in.getMaximumPoolSize()+ops.getMaximumPoolSize());
+        ThreadPoolExecutor bulk = (ThreadPoolExecutor) field("bulkOutgoing");
+        CountDownLatch occupied = new CountDownLatch(2);
+        for (int i = 0; i < 2; i++) bulk.execute(() -> { occupied.countDown(); blockIgnoringInterrupts(); });
+        assertTrue(occupied.await(5, TimeUnit.SECONDS));
+        CountDownLatch incomingWhileBulkStalls = new CountDownLatch(1);
+        in.execute(incomingWhileBulkStalls::countDown);
+        assertTrue(incomingWhileBulkStalls.await(5, TimeUnit.SECONDS));
+        assertEquals(8, bulk.getQueue().remainingCapacity());
         assertEquals(0,out.getQueue().size());assertEquals(12,in.getQueue().remainingCapacity()+ops.getQueue().remainingCapacity());
         assertEquals(90,store.peers(true).size());assertEquals("",store.metadata(identity(0),generation(0),"revocation_delivered",""));
         release.countDown();until(()->((Set<?>)unchecked("busy")).isEmpty());until(()->leases.get()==1);
+    }
+    @Test public void targetedEditKeepsAnotherSubsRetryAndQueuesItsOwnFollowup() throws Exception {
+        set("foreground", false);
+        RemoteStore.Peer first = store.peer(identity(87), generation(87));
+        String firstKey = identity(87) + ":" + generation(87);
+        String secondKey = identity(88) + ":" + generation(88);
+        Set<String> busy = (Set<String>) field("busy");
+        busy.add(firstKey);
+        busy.add(secondKey);
+        Map<String, Long> next = (Map<String, Long>) field("nextAttempt");
+        long oldGeneration = (Long) invoke("attemptGeneration", new Class<?>[0]);
+        feature.changed(first);
+        Class<?>[] args = {String.class, long.class, boolean.class, boolean.class, RemoteProtocol.Role.class, RemoteProtocol.Role.class};
+        invoke("finishAttempt", args, secondKey, oldGeneration, true, false, null, null);
+        invoke("finishAttempt", args, firstKey, oldGeneration, true, false, null, null);
+        assertFalse(next.containsKey(firstKey));
+        assertTrue(next.get(secondKey) > SystemClock.elapsedRealtime());
     }
     private Object unchecked(String name){try{return field(name);}catch(Exception e){throw new AssertionError(e);}}
     @Test public void cancellationRetainsRunningAdmissionAndRejectedQueuedWorkReleasesOwnership()throws Exception{

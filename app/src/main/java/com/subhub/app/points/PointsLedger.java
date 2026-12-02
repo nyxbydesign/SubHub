@@ -137,9 +137,13 @@ final class PointsLedger {
         return encode(projection, true);
     }
 
-    JSONObject encode(boolean projection, boolean canCancel) throws JSONException {
+    JSONArray catalog() throws JSONException {
         JSONArray catalog = new JSONArray();
         for (Item item : items.values()) catalog.put(itemJson(item));
+        return catalog;
+    }
+
+    JSONObject encode(boolean projection, boolean canCancel) throws JSONException {
         JSONArray requests = new JSONArray();
 
         List<Purchase> sortedPurchases = new ArrayList<>(purchases.values());
@@ -151,7 +155,7 @@ final class PointsLedger {
             }
         }
         int offset = projection ? Math.max(0, entries.size() - MAX_HISTORY) : 0;
-        return new JSONObject().put("total", total).put("held", held).put("items", catalog)
+        return new JSONObject().put("total", total).put("held", held).put("items", catalog())
                 .put("requests", requests).put("history", history(offset, projection ? MAX_HISTORY : MAX_ENTRIES))
                 .put("apps", projection ? new JSONObject() : new JSONObject(apps))
                 .put("features", projection ? new JSONObject() : new JSONObject(features));

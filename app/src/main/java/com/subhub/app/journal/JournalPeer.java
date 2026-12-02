@@ -1,11 +1,12 @@
 package com.subhub.app.journal;
 
 import com.subhub.app.remote.PeerTransport;
+import com.subhub.app.remote.PeerSyncLane;
+import com.subhub.app.remote.PeerMediaFrame;
 import com.subhub.app.remote.RemoteAssets;
 import com.subhub.app.remote.RemoteProtocol;
 import com.subhub.app.remote.RemoteStore;
 import java.io.IOException;
-import java.util.Base64;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -24,6 +25,8 @@ public final class JournalPeer {
     private final long deadline;
     private final String scope;
     private boolean titles;
+    private PeerSyncLane lane = PeerSyncLane.COMBINED;
+    private Runnable mediaPending = () -> {};
 
     private JournalPeer(JournalRuntime runtime, PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) {
         this.runtime = runtime; this.connection = connection; this.peer = peer; this.deadline = deadline;
@@ -33,6 +36,14 @@ public final class JournalPeer {
     public static boolean exchange(JournalRuntime runtime, PeerTransport.Connection connection,
             RemoteStore.Peer peer, long deadline) throws Exception {
         return new JournalPeer(runtime, connection, peer, deadline).exchange();
+    }
+
+    public static boolean exchange(JournalRuntime runtime, PeerTransport.Connection connection,
+            RemoteStore.Peer peer, long deadline, PeerSyncLane lane, Runnable mediaPending) throws Exception {
+        JournalPeer session = new JournalPeer(runtime, connection, peer, deadline);
+        session.lane = lane;
+        session.mediaPending = mediaPending;
+        return session.exchange();
     }
 
     private boolean exchange() throws Exception {
@@ -56,14 +67,15 @@ public final class JournalPeer {
         JSONArray changes;
         synchronized (runtime.authority) {
             check();
-            changes = projectedChanges(runtime.entries.outgoing(scope, after), titles);
-            send(frame("journal_changes").put("changes", changes));
+            changes = lane.updates ? projectedChanges(runtime.entries.outgoing(scope, after), titles) : new JSONArray();
         }
+        send(frame("journal_changes").put("changes", changes));
         JSONObject receipt = read("journal_receipt");
         long through = changes.length() == 0 ? after : RemoteProtocol.integer(changes.getJSONObject(changes.length() - 1), "seq");
         if (RemoteProtocol.integer(receipt, "received") != through) throw new SecurityException("Unmatched journal receipt");
         JSONArray wants = receipt.getJSONArray("assets");
-        if (wants.length() > MAX_WANTS) throw new IOException("Too many journal asset requests");
+        if (wants.length() > (lane.media ? MAX_WANTS : 0)) throw new IOException("Unexpected journal asset requests");
+        if (!lane.media) return through > after && runtime.entries.hasOutgoingAfter(scope, through);
         Set<String> selected = new HashSet<>(); int chunks = 0;
         boolean assetsRemaining = false;
         for (int i = 0; i < wants.length(); i++) {
@@ -72,19 +84,25 @@ public final class JournalPeer {
             String hash = JournalEntry.text(request, "hash");
             long offset = RemoteProtocol.integer(request, "offset"), length = RemoteProtocol.integer(request, "length");
             synchronized (runtime.authority) {
-                check(); JournalAttachment reference = runtime.published(peer).get(hash);
+                check();
+                JournalAttachment reference = runtime.entries.attachment(peer.localRole == RemoteProtocol.Role.DOM,
+                        scope, hash, true);
                 if (reference == null || reference.length != length || !selected.add(hash) || offset < 0 || offset >= length)
                     throw new SecurityException("Unreferenced journal asset");
             }
-            while (offset < length && chunks < MAX_CHUNKS) {
+            while (offset < length && chunks < lane.chunkLimit(MAX_CHUNKS) && deadline - System.nanoTime() > 1_500_000_000L) {
+                byte[] bytes;
                 synchronized (runtime.authority) {
-                    check(); JournalAttachment reference = runtime.published(peer).get(hash);
+                    check();
+                    JournalAttachment reference = runtime.entries.attachment(peer.localRole == RemoteProtocol.Role.DOM,
+                            scope, hash, true);
                     if (reference == null || reference.length != length) throw new SecurityException("Journal sharing changed");
-                    byte[] bytes = runtime.ownAssets(peer).chunk(hash, offset);
-                    send(frame("journal_asset").put("hash", hash).put("offset", offset)
-                            .put("data", Base64.getEncoder().encodeToString(bytes)));
-                    offset += bytes.length; chunks++;
+                    bytes = runtime.ownAssets(peer).chunk(hash, offset);
                 }
+                prepareIo();
+                PeerMediaFrame.write(connection, frame("journal_asset").put("hash", hash).put("offset", offset),
+                        bytes, lane == PeerSyncLane.BULK);
+                offset += bytes.length; chunks++;
             }
             assetsRemaining |= offset < length;
         }
@@ -99,8 +117,9 @@ public final class JournalPeer {
     }
 
     static JSONArray projectedChanges(JSONArray rows, boolean titles) throws Exception {
+        if (titles) return rows;
         JSONArray copy = new JSONArray(rows.toString());
-        if (!titles) for (int i = 0; i < copy.length(); i++) {
+        for (int i = 0; i < copy.length(); i++) {
             JSONObject change = copy.getJSONObject(i).getJSONObject("change");
             if (!change.getBoolean("deleted")) change.getJSONObject("entry").remove("title");
         }
@@ -109,14 +128,52 @@ public final class JournalPeer {
 
     private boolean pull() throws Exception {
         JSONArray changes = read("journal_changes").getJSONArray("changes");
+        if (!lane.updates && changes.length() != 0) throw new IOException("Journal updates on the media connection");
         JSONArray wants = new JSONArray(); Map<String, JournalAttachment> needed = new LinkedHashMap<>();
         long before, through;
         synchronized (runtime.authority) {
             check();
             before = runtime.entries.received(scope);
-            through = runtime.entries.receive(scope, changes);
-            RemoteAssets assets = runtime.assets(peer);
-            for (int offset = 0; offset < JournalStore.MAX_ENTRIES && needed.size() < MAX_WANTS; offset += JournalStore.PAGE_SIZE) {
+            through = lane.updates ? runtime.entries.receive(scope, changes) : before;
+            if (!lane.media && through > before) mediaPending.run();
+        }
+        if (lane.media) collectMedia(needed, wants);
+        send(frame("journal_receipt").put("received", through).put("assets", wants));
+        if (!lane.media) return through > before && changes.length() == JournalStore.SYNC_PAGE;
+        int chunks = 0, completed = 0;
+        while (true) {
+            JSONObject message = read(null);
+            if ("journal_assets_end".equals(message.getString("type"))) break;
+            if (!"journal_asset".equals(message.getString("type")) || ++chunks > lane.chunkLimit(MAX_CHUNKS))
+                throw new SecurityException("Invalid journal media phase");
+            String hash = JournalEntry.text(message, "hash");
+            if (!needed.containsKey(hash)) throw new SecurityException("Unrequested journal media");
+            byte[] bytes = PeerMediaFrame.read(connection, message, lane == PeerSyncLane.BULK);
+            synchronized (runtime.authority) {
+                check();
+                JournalAttachment current = runtime.entries.attachment(false, scope, hash, false);
+                if (current == null || current.length != needed.get(hash).length)
+                    throw new SecurityException("Journal sharing changed");
+                RemoteAssets assets = runtime.assets(peer);
+                long offset = RemoteProtocol.integer(message, "offset");
+                if (offset != assets.offset(hash)) throw new SecurityException("Journal media offset mismatch");
+                long complete = assets.append(hash, offset, bytes);
+                if (complete == needed.get(hash).length) {
+                    assets.finish(hash);
+                    completed++;
+                }
+            }
+        }
+        if (lane.media) synchronized (runtime.authority) { check(); runtime.pruneRemote(peer); }
+        return (through > before && changes.length() == JournalStore.SYNC_PAGE)
+                || (chunks > 0 && (completed < needed.size() || needed.size() == MAX_WANTS));
+    }
+
+    private void collectMedia(Map<String, JournalAttachment> needed, JSONArray wants) throws Exception {
+        RemoteAssets assets = runtime.assets(peer);
+        for (int offset = 0; offset < JournalStore.MAX_ENTRIES && needed.size() < MAX_WANTS; offset += JournalStore.PAGE_SIZE) {
+            synchronized (runtime.authority) {
+                check();
                 List<JournalEntry> entries = runtime.entries.shared(scope, offset);
                 for (int i = 0; i < Math.min(entries.size(), JournalStore.PAGE_SIZE) && needed.size() < MAX_WANTS; i++)
                     for (JournalAttachment file : entries.get(i).media()) {
@@ -127,35 +184,9 @@ public final class JournalPeer {
                     }
                 if (entries.size() <= JournalStore.PAGE_SIZE) break;
             }
-            for (JournalAttachment file : needed.values()) wants.put(new JSONObject().put("hash", file.hash)
-                    .put("length", file.length).put("offset", assets.offset(file.hash)));
-            send(frame("journal_receipt").put("received", through).put("assets", wants));
         }
-        int chunks = 0, completed = 0;
-        while (true) {
-            JSONObject message = read(null);
-            if ("journal_assets_end".equals(message.getString("type"))) break;
-            if (!"journal_asset".equals(message.getString("type")) || ++chunks > MAX_CHUNKS)
-                throw new SecurityException("Invalid journal media phase");
-            String hash = JournalEntry.text(message, "hash"), encoded = JournalEntry.text(message, "data");
-            if (!needed.containsKey(hash) || encoded.length() > (RemoteAssets.CHUNK_BYTES + 2) / 3 * 4)
-                throw new SecurityException("Unrequested journal media");
-            byte[] bytes = Base64.getDecoder().decode(encoded);
-            synchronized (runtime.authority) {
-                check(); RemoteAssets assets = runtime.assets(peer);
-                long offset = RemoteProtocol.integer(message, "offset");
-                if (offset != assets.offset(hash)) throw new SecurityException("Journal media offset mismatch");
-                long complete = assets.append(hash, offset, bytes);
-                if (complete == needed.get(hash).length) {
-                    assets.finish(hash);
-                    completed++;
-                }
-            }
-        }
-        synchronized (runtime.authority) { check(); runtime.pruneRemote(peer); }
-        // The legacy sender offers at most one page. A replay or empty page ends the probe.
-        return (through > before && changes.length() == JournalStore.SYNC_PAGE)
-                || (chunks > 0 && (completed < needed.size() || needed.size() == MAX_WANTS));
+        for (JournalAttachment file : needed.values()) wants.put(new JSONObject().put("hash", file.hash)
+                .put("length", file.length).put("offset", assets.offset(file.hash)));
     }
 
     private JSONObject frame(String type) throws Exception {
@@ -167,8 +198,14 @@ public final class JournalPeer {
         if (!peer.identity.equals(connection.authenticatedPeerIdentity())) throw new SecurityException("Journal peer mismatch");
         runtime.requireActive(peer);
     }
+    private void prepareIo() throws Exception {
+        synchronized (runtime.authority) { check(); }
+        connection.setReadTimeoutMillis((int) Math.max(1,
+                Math.min(8000, TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()))));
+    }
     private void send(JSONObject frame) throws Exception {
-        synchronized (runtime.authority) { check(); RemoteProtocol.write(connection.output(), frame); }
+        prepareIo();
+        RemoteProtocol.write(connection.output(), frame);
     }
     private JSONObject read(String type) throws Exception {
         synchronized (runtime.authority) { check(); }
@@ -186,7 +223,7 @@ public final class JournalPeer {
                 case "journal_status": fields.add("received"); break;
                 case "journal_changes": fields.add("changes"); break;
                 case "journal_receipt": fields.addAll(Set.of("received", "assets")); break;
-                case "journal_asset": fields.addAll(Set.of("hash", "offset", "data")); break;
+                case "journal_asset": fields.addAll(Set.of("hash", "offset", lane == PeerSyncLane.BULK ? "bytes" : "data")); break;
                 case "journal_assets_end": break;
                 default: throw new SecurityException("Unknown journal frame");
             }

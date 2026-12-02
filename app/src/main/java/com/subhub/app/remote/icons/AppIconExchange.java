@@ -1,6 +1,7 @@
 package com.subhub.app.remote.icons;
 
 import com.subhub.app.remote.PeerTransport;
+import com.subhub.app.remote.PeerMediaFrame;
 import com.subhub.app.remote.RemoteProtocol;
 import com.subhub.app.remote.RemoteStore;
 import com.subhub.app.util.RemoteAppIcon;
@@ -10,7 +11,6 @@ import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -60,7 +60,12 @@ public final class AppIconExchange {
      * Any failure aborts the phase: caller closes this connection instead of continuing outer frames.
      */
     public void exchange(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadlineNanos) throws Exception {
-        Session session = new Session(connection, peer, deadlineNanos);
+        exchange(connection, peer, deadlineNanos, false);
+    }
+
+    public void exchange(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadlineNanos, boolean binary)
+            throws Exception {
+        Session session = new Session(connection, peer, deadlineNanos, binary);
         active.add(session);
         try {
             session.check();
@@ -135,12 +140,8 @@ public final class AppIconExchange {
                         break;
                     }
                     requireType(frame, "icon_chunk");
-                    String encoded = frame.getString("data");
-                    if (encoded.length() > ((MAX_CHUNK_BYTES + 2) / 3) * 4) throw bad("Oversized icon chunk");
-                    byte[] chunk;
-                    try { chunk = Base64.getDecoder().decode(encoded); }
-                    catch (IllegalArgumentException malformed) { throw bad("Invalid icon chunk encoding"); }
-                    if (!Base64.getEncoder().encodeToString(chunk).equals(encoded)) throw bad("Noncanonical icon chunk");
+                    byte[] chunk = PeerMediaFrame.read(s.connection, frame, s.binary, MAX_CHUNK_BYTES);
+                    s.mirror(name);
                     s.charge(chunk.length);
                     int offset = integer(frame, "offset", 0, identity.descriptor.byteLength);
                     if (offset > bytes.length || chunk.length > identity.descriptor.byteLength - offset)
@@ -208,8 +209,9 @@ public final class AppIconExchange {
                 s.published(name);
                 byte[] chunk = Arrays.copyOfRange(png, offset, Math.min(png.length, offset + MAX_CHUNK_BYTES));
                 s.charge(chunk.length);
-                s.send(described(s, "icon_chunk", identity).put("offset", offset)
-                        .put("data", Base64.getEncoder().encodeToString(chunk)));
+                JSONObject frame = described(s, "icon_chunk", identity).put("offset", offset);
+                s.timeout();
+                PeerMediaFrame.write(s.connection, frame, chunk, s.binary);
                 offset += chunk.length;
                 ack(s, identity, offset);
             }
@@ -262,11 +264,12 @@ public final class AppIconExchange {
         final PeerTransport.Connection connection;
         final RemoteStore.Peer peer;
         final long deadline;
+        final boolean binary;
         int bytes, chunks;
         volatile boolean cancelled;
         boolean finished;
-        Session(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) {
-            this.connection = Objects.requireNonNull(connection); this.peer = Objects.requireNonNull(peer); this.deadline = deadline;
+        Session(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline, boolean binary) {
+            this.connection = Objects.requireNonNull(connection); this.peer = Objects.requireNonNull(peer); this.deadline = deadline; this.binary = binary;
         }
         void check() throws SocketTimeoutException {
             if (cancelled || !peer.identity.equals(connection.authenticatedPeerIdentity()) || !authority.current(peer))

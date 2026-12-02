@@ -174,6 +174,7 @@ public final class TaskEngine {
         return result;
     }
     List<TaskAction> pointsApprovals() { return Collections.unmodifiableList(pointsApprovals); }
+    java.util.Collection<TaskAction> actions() { return Collections.unmodifiableCollection(seen.values()); }
 
     private Occurrence pointsOccurrence(String occurrenceId, long now) {
         int split = occurrenceId.indexOf(':');

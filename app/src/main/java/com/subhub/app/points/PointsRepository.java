@@ -15,6 +15,7 @@ import com.subhub.app.remote.RemotePersonRepository;
 import com.subhub.app.points.PointsLedger.Purchase;
 import com.subhub.app.points.PointsLedger.Quote;
 import com.subhub.app.remote.RemoteFeature;
+import com.subhub.app.remote.RemoteProtocol;
 import com.subhub.app.remote.RemoteProtocol.Role;
 import com.subhub.app.remote.RemoteStore;
 import com.subhub.app.remote.RemoteUi;
@@ -416,18 +417,19 @@ public final class PointsRepository {
             notifyChanged();
             return;
         }
+        Peer updated;
         try {
             synchronized (authority) {
-                Peer peer = requirePerson(person, role);
-                State state = read(peer);
+                updated = requirePerson(person, role);
+                State state = read(updated);
                 change.apply(state);
-                write(peer, state);
+                write(updated, state);
             }
         } catch (Exception exception) {
             throw failure(exception);
         }
         notifyChanged();
-        RemoteFeature.get(context).changed();
+        RemoteFeature.get(context).changed(updated);
     }
 
     private Peer select(PersonId person) {
@@ -493,6 +495,13 @@ public final class PointsRepository {
         return new PointsRepository(context, authority).outgoing(peer);
     }
 
+    private static final String CATALOG_HEAD = "catalogHead";
+
+    private static String catalogDigest(JSONArray items, JSONObject taskRewards) {
+        String catalog = RemoteProtocol.canonical(items) + RemoteProtocol.canonical(taskRewards);
+        return RemoteProtocol.sha256(catalog.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
     private JSONObject outgoing(Peer peer) throws Exception {
         Map<String, String> apps = PointsEffects.appOptions(context, peer);
         Map<String, String> features = PointsFeaturePauses.options(context, peer);
@@ -508,7 +517,8 @@ public final class PointsRepository {
             }
             return new JSONObject().put("operations", ops).put("more", sendable > PAGE_SIZE).put("historyThrough", state.historyThrough)
                     .put("apps", new JSONObject(apps)).put("features", new JSONObject(features))
-                    .put("sessionPauses", true);
+                    .put("sessionPauses", true).put(CATALOG_HEAD, catalogDigest(state.ledger.catalog(),
+                            new JSONObject(state.taskRewards)));
         }
     }
 
@@ -575,6 +585,13 @@ public final class PointsRepository {
                 result = state.encode(true, cancellationSupported(peer)).put("acknowledged", acknowledged)
                         .put("historyFrom", through).put("historyPage", history)
                         .put("historyMore", next < state.ledger.entries.size());
+                JSONObject ledger = result.getJSONObject("ledger");
+                String catalog = catalogDigest(ledger.getJSONArray("items"), result.getJSONObject("taskRewards"));
+                if (catalog.equals(page.opt(CATALOG_HEAD))) {
+                    ledger.remove("items");
+                    result.remove("taskRewards");
+                    result.put(CATALOG_HEAD, catalog);
+                }
                 if (changed) write(peer, state);
             }
         }
@@ -606,10 +623,9 @@ public final class PointsRepository {
     }
 
     private boolean receive(Peer peer, JSONObject projection) throws Exception {
-        PointsLedger ledger = PointsLedger.decode(projection.getJSONObject("ledger"), true, true);
         Map<String, String> appOptions = PointsEffects.appOptions(context, peer);
         Map<String, String> featureOptions = PointsFeaturePauses.options(context, peer);
-        Map<String, Integer> rewards = decodeTaskRewards(projection.optJSONObject("taskRewards"));
+        PointsLedger ledger;
         boolean taskRewardsChanged;
         boolean changed;
         boolean pending;
@@ -618,6 +634,19 @@ public final class PointsRepository {
             requireActive(peer, Role.SUB);
             State state = read(peer);
             PointsLedger previous = state.ledger;
+            JSONObject wireLedger = projection.getJSONObject("ledger");
+            JSONObject wireRewards = projection.optJSONObject("taskRewards");
+            if (projection.has(CATALOG_HEAD)) {
+                JSONArray items = previous.catalog();
+                JSONObject cachedRewards = new JSONObject(state.taskRewards);
+                if (wireLedger.has("items") || wireRewards != null
+                        || !catalogDigest(items, cachedRewards).equals(projection.get(CATALOG_HEAD)))
+                    throw new JSONException("Unexpected Points catalog reference");
+                wireLedger.put("items", items);
+                wireRewards = cachedRewards;
+            }
+            ledger = PointsLedger.decode(wireLedger, true, true);
+            Map<String, Integer> rewards = decodeTaskRewards(wireRewards);
             if (state.historyThrough != PointsLedger.integer(projection, "historyFrom"))
                 throw new JSONException("Unexpected Points history position");
             JSONArray historyPage = PointsLedger.array(projection, "historyPage", PointsLedger.MAX_HISTORY);
