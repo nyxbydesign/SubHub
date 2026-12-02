@@ -139,6 +139,7 @@ public final class ContractActivity extends RolePage {
     private static final class ContractSections {
         private final android.content.Context context;
         private final boolean contractUnknown;
+        private final PersonSnapshot.Section censorApps;
         private final java.util.function.Supplier<String> expanded;
         private final java.util.function.Consumer<String> expand;
         private final Map<String, View> details = new LinkedHashMap<>();
@@ -151,28 +152,23 @@ public final class ContractActivity extends RolePage {
             this.contractUnknown = person.sync.contract == PersonSnapshot.Freshness.UNKNOWN;
             this.expanded = expanded;
             this.expand = expand;
-            LinearLayout scope = OverviewUi.card(body);
-            scope.setTag("person_contract_scope");
-            OverviewUi.heading(scope, R.string.person_apps_title, 0, null);
-            if (person.sync.hasPendingConfiguration()) PersonUi.text(scope, getString(R.string.role_changes_pending), false);
-            if (person.sync.contract != PersonSnapshot.Freshness.CURRENT) PersonUi.text(scope,
+            PersonSnapshot.Section apps = find(person, "apps");
+            censorApps = apps != null ? apps : new PersonSnapshot.Section("apps",
+                    getString(R.string.censor_apps_scope_title), getString(R.string.role_unknown_data), "");
+            LinearLayout features = OverviewUi.card(body);
+            features.setTag("person_contract_features");
+            OverviewUi.heading(features, R.string.overview_features, 0, null);
+            if (person.sync.hasPendingConfiguration()) PersonUi.text(features, getString(R.string.role_changes_pending), false);
+            if (person.sync.contract != PersonSnapshot.Freshness.CURRENT) PersonUi.text(features,
                     getString(person.sync.contract == PersonSnapshot.Freshness.STALE
                             ? R.string.role_stale_data : R.string.role_unknown_data), false);
-            PersonSnapshot.Section apps = find(person, "apps");
-            if (apps == null) apps = new PersonSnapshot.Section("apps", getString(R.string.person_apps_title),
-                    getString(R.string.role_unknown_data), "");
-            section(scope, apps, R.drawable.ic_settings_apps, false);
-            LinearLayout features = null;
+            boolean separator = false;
             for (PersonSnapshot.Section value : person.sections) {
                 if (!"censor".equals(value.key) && !"limits".equals(value.key)
                         && !"wallet".equals(value.key) && !"atmosphere".equals(value.key)) continue;
-                if (features == null) {
-                    features = OverviewUi.card(body);
-                    features.setTag("person_contract_features");
-                    OverviewUi.heading(features, R.string.overview_features, 0, null);
-                }
                 section(features, featureSections.getOrDefault(value.key, value),
-                        PersonUi.icon(value.key), features.getChildCount() > 1);
+                        PersonUi.icon(value.key), separator);
+                separator = true;
             }
             updateDetails();
         }
@@ -197,9 +193,11 @@ public final class ContractActivity extends RolePage {
                         && (count > 0 || value.summary.equals(context.getResources().getQuantityString(R.plurals.apps_included_count, 0, 0))))
                     summary = context.getResources().getQuantityString(R.plurals.overview_apps_selected, count, count);
             }
-            boolean hasDetails = !value.details.isEmpty() || !value.apps.isEmpty();
+            boolean censor = "censor".equals(value.key);
+            boolean hasDetails = censor || !value.details.isEmpty() || !value.apps.isEmpty();
             Runnable toggle = !hasDetails ? null : () -> {
-                expand.accept(value.key.equals(expanded.get()) ? "" : value.key);
+                String collapsedSelection = "apps".equals(value.key) ? "censor" : "";
+                expand.accept(isOpen(value.key) ? collapsedSelection : value.key);
                 updateDetails();
             };
             String title = switch (value.key) {
@@ -217,23 +215,34 @@ public final class ContractActivity extends RolePage {
             LinearLayout detail = PersonUi.column(context);
             detail.setTag("contract_details:" + value.key);
             detail.setPadding(PersonUi.dp(context, 36), PersonUi.dp(context, 4), 0, PersonUi.dp(context, 8));
-            if ("apps".equals(value.key)) ContractAppList.add(detail, value);
-            else if (hasDetails) for (String block : value.details.split("\\n\\s*\\n")) {
-                if ("atmosphere".equals(value.key) && block.startsWith(getString(R.string.atmosphere_whispers_title) + "\n"))
-                    block = getString(R.string.overview_whispers) + block.substring(block.indexOf('\n'));
-                SpannableString copyText = new SpannableString(block);
-                int firstLine = block.indexOf('\n');
-                if (firstLine > 0) copyText.setSpan(new StyleSpan(Typeface.BOLD), 0, firstLine, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                PersonUi.text(detail, copyText, false);
+            if ("apps".equals(value.key)) {
+                ContractAppList.add(detail, value);
+            } else {
+                if (censor) section(detail, censorApps, R.drawable.ic_settings_apps, false);
+                if (!value.details.isEmpty()) for (String block : value.details.split("\\n\\s*\\n")) {
+                    if ("atmosphere".equals(value.key) && block.startsWith(getString(R.string.atmosphere_whispers_title) + "\n"))
+                        block = getString(R.string.overview_whispers) + block.substring(block.indexOf('\n'));
+                    SpannableString copyText = new SpannableString(block);
+                    int firstLine = block.indexOf('\n');
+                    if (firstLine > 0) copyText.setSpan(new StyleSpan(Typeface.BOLD), 0, firstLine, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    PersonUi.text(detail, copyText, false);
+                }
             }
             parent.addView(detail, new LinearLayout.LayoutParams(-1, -2));
             details.put(value.key, detail); indicators.put(value.key, indicator); headers.put(value.key, header);
         }
 
+        private boolean isOpen(String key) {
+            String selected = expanded.get();
+            return key.equals(selected) || "censor".equals(key) && "apps".equals(selected);
+        }
+
         void updateDetails() {
-            if (!details.containsKey(expanded.get())) expand.accept("");
+            String selected = expanded.get();
+            if (!details.containsKey(selected))
+                expand.accept("apps".equals(selected) && details.containsKey("censor") ? "censor" : "");
             for (String key : details.keySet()) {
-                boolean open = key.equals(expanded.get());
+                boolean open = isOpen(key);
                 details.get(key).setVisibility(open ? View.VISIBLE : View.GONE);
                 indicators.get(key).setRotation(open ? -90 : 90);
                 ViewCompat.setStateDescription(headers.get(key), getString(open

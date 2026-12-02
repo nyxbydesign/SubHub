@@ -202,6 +202,8 @@ public final class OverviewUi {
         }
         android.widget.ProgressBar meter = com.subhub.app.appmode.AllowanceProgress.add(details, allowance, 0);
         ImageView icon = new ImageView(context);
+        int iconInset = dp(context, 2);
+        icon.setPadding(iconInset, iconInset, iconInset, iconInset);
         icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         LinearLayout meterRow = new com.subhub.app.appmode.AllowanceProgress.IconRow(icon, details, meter, 24, 12);
         parent.addView(meterRow, new LinearLayout.LayoutParams(-1, -2));

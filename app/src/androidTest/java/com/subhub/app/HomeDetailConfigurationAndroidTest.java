@@ -181,7 +181,7 @@ public final class HomeDetailConfigurationAndroidTest {
                 ready.set(!data.isPending("contract")
                         && text(body).contains(activity.getString(R.string.atmosphere_title))
                         && body.isLaidOut() && body.getWidth() > 0 && body.getHeight() > 0
-                        && body.findViewWithTag("person_contract_scope") != null);
+                        && body.findViewWithTag("person_contract_features") != null);
             });
             if (ready.get()) {
                 InstrumentationRegistry.getInstrumentation().waitForIdleSync();

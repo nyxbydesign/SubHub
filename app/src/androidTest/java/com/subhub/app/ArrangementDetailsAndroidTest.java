@@ -95,6 +95,12 @@ public class ArrangementDetailsAndroidTest {
     }
 
     private void verifyRenderedDetails(ActivityScenario<com.subhub.app.people.ContractActivity> page, boolean hasRules) {
+        openSection("censor");
+        page.onActivity(activity -> {
+            assertExpanded(activity, "censor");
+            View scope = detail(activity, "censor").findViewWithTag("contract_section:apps");
+            assertTrue(scope.isShown());
+        });
         openSection("apps");
         page.onActivity(activity -> {
             assertExpanded(activity, "apps");
@@ -103,6 +109,8 @@ public class ArrangementDetailsAndroidTest {
             assertAppRow(apps.getChildAt(0), "Chrome", CHROME);
             assertAppRow(apps.getChildAt(2), "Settings", SETTINGS);
         });
+        openSection("apps");
+        page.onActivity(activity -> assertExpanded(activity, "censor"));
         LocalContractDetails descriptions = new LocalContractDetails(context);
         openSection("limits");
         page.onActivity(activity -> {
@@ -125,9 +133,8 @@ public class ArrangementDetailsAndroidTest {
 
     private void assertSections(com.subhub.app.people.ContractActivity activity, int expectedRules) {
         View content = activity.findViewById(R.id.role_page_body);
-        String visible = text(content);
-        assertTrue(visible.contains(activity.getString(R.string.person_apps_title)));
-        assertSection(activity, content, "apps", R.string.censor_apps_scope_title,
+        assertNull(content.findViewWithTag("person_contract_scope"));
+        assertSection(activity, detail(activity, "censor"), "apps", R.string.censor_apps_scope_title,
                 activity.getResources().getQuantityString(R.plurals.overview_apps_selected, 2, 2));
         assertSection(activity, content, "censor", R.string.sub_censor_title,
                 activity.getString(R.string.role_disabled));
@@ -138,7 +145,6 @@ public class ArrangementDetailsAndroidTest {
                 : activity.getString(R.string.role_wallet_rule_count, expectedRules));
         assertSection(activity, content, "atmosphere", R.string.atmosphere_title,
                 AtmosphereContractDetails.local(activity).summary);
-        assertNull(detail(activity, "censor"));
         assertNull(detail(activity, "atmosphere"));
         if (expectedRules == 0) assertNull(detail(activity, "wallet"));
         View navigation = activity.findViewById(R.id.nav_contract);
@@ -184,8 +190,9 @@ public class ArrangementDetailsAndroidTest {
         if (!selected.isEmpty()) assertNotNull("Expanded section " + selected, detail(activity, selected));
         for (String key : new String[] {"apps", "censor", "limits", "wallet", "atmosphere"}) {
             View detail = detail(activity, key);
+            boolean expanded = selected.equals(key) || "apps".equals(selected) && "censor".equals(key);
             if (detail != null) assertEquals("Expansion for " + key,
-                    selected.equals(key) ? View.VISIBLE : View.GONE, detail.getVisibility());
+                    expanded ? View.VISIBLE : View.GONE, detail.getVisibility());
         }
     }
     private static ViewGroup detail(com.subhub.app.people.ContractActivity activity, String key) {

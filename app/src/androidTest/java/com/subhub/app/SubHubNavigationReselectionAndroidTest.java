@@ -136,6 +136,7 @@ public final class SubHubNavigationReselectionAndroidTest {
             ContractActivity activity = host(page);
             await(() -> activity.findViewById(android.R.id.content).findViewWithTag("contract_section:apps") != null);
             onView(withTagValue(is("contract_dom_about_expand"))).perform(NativeUiActions.revealAboveNavigation(), click());
+            onView(withTagValue(is("contract_section:censor"))).perform(NativeUiActions.revealAboveNavigation(), click());
             onView(withTagValue(is("contract_section:apps"))).perform(NativeUiActions.revealAboveNavigation(), click());
             await(() -> activity.findViewById(android.R.id.content).findViewWithTag("contract_details:apps").isShown());
             moveDown(activity);

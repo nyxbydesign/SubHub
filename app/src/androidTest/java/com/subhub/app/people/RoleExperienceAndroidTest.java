@@ -159,8 +159,9 @@ public final class RoleExperienceAndroidTest {
             });
             tap(home, R.id.nav_contract);
             ContractActivity contract = resumed(ContractActivity.class);
-            await(() -> hasTag(contract, "person_contract_scope"));
+            await(() -> hasTag(contract, "person_contract_features"));
             capture(contract, "sub-contract");
+            tapTag(contract, "contract_section:censor");
             tapTag(contract, "contract_section:apps");
             await(() -> {
                 AtomicReference<Boolean> visible = new AtomicReference<>(false);
@@ -337,7 +338,7 @@ public final class RoleExperienceAndroidTest {
         ControllerPinManager.enterSubMode();
         try (ActivityScenario<ContractActivity> scenario = ActivityScenario.launch(ContractActivity.class)) {
             ContractActivity activity = resumed(ContractActivity.class);
-            await(() -> hasTag(activity, "person_contract_scope"));
+            await(() -> hasTag(activity, "person_contract_features"));
             AtomicReference<ServiceElapsedView> witness = new AtomicReference<>();
             onMain(() -> {
                 LinearLayout body = activity.findViewById(R.id.role_page_body);

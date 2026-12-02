@@ -460,11 +460,16 @@ public final class OverviewReferenceAndroidTest {
             ContractActivity activity = resumed(ContractActivity.class);
             await(() -> tagged(activity, "contract_section:censor") != null);
             capture(activity, "contract-sub-top", null);
-            capture(activity, "contract-sub-apps-duration", "person_contract_scope");
+            onMain(() -> {
+                assertNull(tagged(activity, "person_contract_scope"));
+                assertFalse(tagged(activity, "contract_section:apps").isShown());
+            });
+            tap("contract_section:censor");
+            capture(activity, "contract-sub-censor-app-scope", "contract_section:apps");
             onMain(() -> {
                 View apps = tagged(activity, "contract_section:apps");
-                assertTrue(hasText(tagged(activity, "person_contract_scope"),
-                        activity.getString(R.string.person_apps_title)));
+                assertSame(tagged(activity, "contract_details:censor"), apps.getParent());
+                assertTrue(hasText(apps, activity.getString(R.string.censor_apps_scope_title)));
                 assertTrue(hasText(tagged(activity, "contract_section:limits"),
                         activity.getString(R.string.app_mode_title)));
                 assertTrue(hasText(apps, activity.getResources().getQuantityString(R.plurals.overview_apps_selected, 2, 2)));
@@ -481,6 +486,8 @@ public final class OverviewReferenceAndroidTest {
                 assertTrue(hasText(tagged(activity, "contract_details:apps"), "Chrome"));
             });
             tap("contract_section:apps");
+            onMain(() -> assertTrue(tagged(activity, "contract_details:censor").isShown()));
+            tap("contract_section:censor");
             capture(activity, "contract-sub-features", "person_contract_features");
             capture(activity, "contract-sub-atmosphere-collapsed", "contract_section:atmosphere");
             onMain(() -> {
@@ -562,11 +569,11 @@ public final class OverviewReferenceAndroidTest {
         }
         try (ActivityScenario<ContractActivity> scenario = ActivityScenario.launch(ContractActivity.class)) {
             ContractActivity activity = resumed(ContractActivity.class);
-            await(() -> tagged(activity, "person_contract_scope") != null);
-            capture(activity, "contract-sub-stale-pending", "person_contract_scope");
+            await(() -> tagged(activity, "person_contract_features") != null);
+            capture(activity, "contract-sub-stale-pending", "person_contract_features");
             onMain(() -> {
-                assertTrue(hasText(tagged(activity, "person_contract_scope"), activity.getString(R.string.role_changes_pending)));
-                assertTrue(hasText(tagged(activity, "person_contract_scope"), activity.getString(R.string.role_stale_data)));
+                assertTrue(hasText(tagged(activity, "person_contract_features"), activity.getString(R.string.role_changes_pending)));
+                assertTrue(hasText(tagged(activity, "person_contract_features"), activity.getString(R.string.role_stale_data)));
             });
         }
         syncOverride.set(new PersonSnapshot.SyncState(PersonSnapshot.Freshness.UNKNOWN,

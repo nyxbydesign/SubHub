@@ -387,6 +387,11 @@ public final class ProfileStatsActivityAndroidTest {
                 Math.abs(icon.getTop() + icon.getBottom() - ((View) icon.getParent()).getHeight()) <= 1);
         assertEquals(android.widget.ImageView.ScaleType.FIT_CENTER,
                 ((android.widget.ImageView) icon).getScaleType());
+        int inset = PersonUi.dp(icon.getContext(), 2);
+        assertEquals(inset, icon.getPaddingLeft());
+        assertEquals(inset, icon.getPaddingRight());
+        assertEquals(inset, icon.getPaddingTop());
+        assertEquals(inset, icon.getPaddingBottom());
     }
 
     private static void assertInlineAppTime(LinearLayout row, String expectedUsage) {
