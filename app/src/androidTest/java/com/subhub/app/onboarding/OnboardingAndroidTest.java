@@ -8,8 +8,11 @@ import static org.junit.Assert.*;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Rect;
+import android.os.SystemClock;
 import android.widget.EditText;
 import android.widget.TextView;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.filters.SdkSuppress;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -109,6 +112,10 @@ public class OnboardingAndroidTest {
             onView(withId(R.id.tour_next)).perform(click());
             assertEquals(OnboardingFlow.PROFILE, OnboardingTestSupport.pageId(tour));
             onView(withId(R.id.tour_next)).check(matches(withText(R.string.onboarding_profile_save_finish)));
+            assertProfileOpensForReading(tour);
+            onView(withTagValue(org.hamcrest.Matchers.is("setup_profile_name"))).perform(scrollTo(), click());
+            awaitProfileKeyboard(tour, true);
+            tour.onActivity(activity -> assertTrue(editProfileField(activity, "name").hasFocus()));
             tour.onActivity(activity -> {
                 editProfileField(activity, "name").setText("Alex");
                 editProfileField(activity, "gender").setText("Nonbinary");
@@ -118,7 +125,8 @@ public class OnboardingAndroidTest {
             assertEquals(profiles, context.getSharedPreferences("subhub_profile_names", 0).getAll());
             tour.recreate();
             assertEquals(OnboardingFlow.PROFILE, OnboardingTestSupport.pageId(tour));
-            pressBack();
+            assertProfileOpensForReading(tour);
+            onView(withId(R.id.button_back)).perform(click());
             assertEquals("device_permissions", OnboardingTestSupport.pageId(tour));
             onView(withId(R.id.tour_next)).perform(click());
             onView(withId(R.id.tour_next)).perform(click());
@@ -213,6 +221,28 @@ public class OnboardingAndroidTest {
 
     private static EditText editProfileField(OnboardingActivity activity, String field) {
         return activity.findViewById(R.id.tour_content).findViewWithTag("setup_profile_" + field);
+    }
+
+    private static void assertProfileOpensForReading(ActivityScenario<OnboardingActivity> tour) {
+        awaitProfileKeyboard(tour, false);
+        tour.onActivity(activity -> {
+            for (String field : new String[] {"name", "gender", "age", "about"})
+                assertFalse("Unexpected focus on profile " + field, editProfileField(activity, field).hasFocus());
+        });
+    }
+
+    private static void awaitProfileKeyboard(ActivityScenario<OnboardingActivity> tour, boolean visible) {
+        boolean[] ready = {false};
+        long deadline = SystemClock.uptimeMillis() + 5000;
+        do {
+            tour.onActivity(activity -> {
+                WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(editProfileField(activity, "name"));
+                ready[0] = insets != null && insets.isVisible(WindowInsetsCompat.Type.ime()) == visible;
+            });
+            if (ready[0]) return;
+            SystemClock.sleep(50);
+        } while (SystemClock.uptimeMillis() < deadline);
+        fail("Profile keyboard visibility should be " + visible);
     }
 
     private void capture(ActivityScenario<OnboardingActivity> page, String name) throws Exception {
