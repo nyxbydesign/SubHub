@@ -170,7 +170,8 @@ public final class RoleExperienceAndroidTest {
             });
             capture(contract, "sub-contract-apps");
             onMain(() -> {
-                TextView scope = contract.findViewWithTag("contract_censor_app_scope");
+                TextView scope = contract.findViewById(android.R.id.content)
+                        .findViewWithTag("contract_censor_app_scope");
                 assertTrue(scope.getText().toString().contains("Chrome, "));
                 assertFalse(scope.isClickable());
                 assertFalse(hasInput(contract.findViewById(R.id.role_page_body)));
