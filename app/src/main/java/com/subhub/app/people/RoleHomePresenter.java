@@ -708,8 +708,6 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
             if (hasIndividualBudget) com.subhub.app.appmode.AllowanceProgress.add(block, value);
             if (!selection.allUsage || value.packageName.isEmpty()) continue;
             if (app != null && requests != null) {
-                if (app.exhausted) PersonUi.text(block, activity.getString(app.combinedLimitReached
-                        ? R.string.extra_time_total_reached : R.string.extra_time_reached), false);
                 com.subhub.app.appmode.ExtraTimeEntry.inline(block, requests, app, extraTime.operation(app.packageName),
                         () -> extraTime.submit(activity.getApplicationContext(), data, app.packageName,
                                 requests.scope, requests.tributeCents, requests.currency));

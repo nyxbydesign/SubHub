@@ -1,6 +1,9 @@
 package com.subhub.app.appmode;
 
 import android.content.Context;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.RelativeSizeSpan;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -46,11 +49,18 @@ public final class ExtraTimeEntry {
         }
         if (!app.exhausted) return;
         boolean available = snapshot.supported && snapshot.canRequest && snapshot.tributeCents >= 0;
-        if (snapshot.tributeCents > 0) PersonUi.text(parent, context.getString(R.string.extra_time_request_tribute,
-                money(snapshot.tributeCents, snapshot.currency)), false);
-        else if (snapshot.tributeCents == 0) PersonUi.text(parent, context.getString(R.string.extra_time_no_tribute), false);
         TextView action = PersonUi.action(parent, available ? R.string.extra_time_request
                 : R.string.extra_time_request_unavailable, submit, true);
+        if (snapshot.tributeCents >= 0) {
+            String note = snapshot.tributeCents == 0 ? context.getString(R.string.extra_time_no_tribute)
+                    : context.getString(R.string.extra_time_request_tribute,
+                            money(snapshot.tributeCents, snapshot.currency));
+            SpannableStringBuilder label = new SpannableStringBuilder(action.getText()).append('\n');
+            int noteStart = label.length();
+            label.append(note);
+            label.setSpan(new RelativeSizeSpan(0.9f), noteStart, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            action.setText(label);
+        }
         action.setTag("extra_time_inline_submit:" + packageName);
         action.setEnabled(available);
         action.setAlpha(available ? 1f : 0.5f);
