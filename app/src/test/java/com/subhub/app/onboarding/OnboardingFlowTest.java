@@ -8,7 +8,7 @@ import java.util.Set;
 import org.junit.Test;
 
 public final class OnboardingFlowTest {
-    @Test public void eachRoleEndsWithOneDevicePermissionPageAndStableUniqueIds() {
+    @Test public void eachRoleEndsWithDevicePermissionsThenOneOptionalProfileAndStableUniqueIds() {
         for (Mode mode : Mode.values()) {
             List<OnboardingPage> pages = OnboardingFlow.pages(mode);
             Set<String> ids = new HashSet<>();
@@ -18,8 +18,14 @@ public final class OnboardingFlowTest {
                 if (page.kind == OnboardingPage.Kind.PERMISSIONS) permissions++;
             }
             assertEquals(1, permissions);
-            assertEquals(OnboardingPage.Kind.PERMISSIONS, pages.get(pages.size() - 1).kind);
+            assertEquals(OnboardingPage.Kind.PERMISSIONS, pages.get(pages.size() - 2).kind);
+            assertEquals(OnboardingPage.Kind.PROFILE, pages.get(pages.size() - 1).kind);
+            assertEquals(OnboardingFlow.PROFILE, pages.get(pages.size() - 1).id);
             assertEquals(OnboardingPage.Workspace.DEVICE, pages.get(pages.size() - 1).workspace);
+            assertEquals(pages.subList(0, pages.size() - 1).stream().map(page -> page.id)
+                    .collect(java.util.stream.Collectors.toList()),
+                    OnboardingFlow.pages(mode, false).stream().map(page -> page.id)
+                            .collect(java.util.stream.Collectors.toList()));
             assertThrows(UnsupportedOperationException.class, pages::clear);
             for (int step = 1; step <= pages.size(); step++)
                 assertEquals(step, OnboardingFlow.index(pages, OnboardingFlow.pageId(pages, step)));
@@ -73,7 +79,7 @@ public final class OnboardingFlowTest {
         assertEquals("dom_wallet", OnboardingFlow.resumePage(both, "dom_add_sub"));
         assertEquals("dom_add_sub", OnboardingFlow.resumePage(dom, "dom_add_sub"));
         assertEquals(OnboardingFlow.ROLE, OnboardingFlow.resumePage(sub, "dom_add_sub"));
-        assertEquals(6, sub.size()); assertEquals(9, dom.size()); assertEquals(12, both.size());
+        assertEquals(7, sub.size()); assertEquals(10, dom.size()); assertEquals(13, both.size());
     }
 
     private void assertKind(List<OnboardingPage> pages, int version, int old, OnboardingPage.Kind expected) {

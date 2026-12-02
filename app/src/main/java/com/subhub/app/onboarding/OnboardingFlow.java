@@ -13,16 +13,24 @@ public final class OnboardingFlow {
     public static final int VERSION = 5;
     public static final int STABLE_IDS_VERSION = 3;
     public static final String ROLE = "role";
+    public static final String PROFILE = "setup_profile";
     private static final String SUB_FEATURES = "sub_allowed_features";
     private OnboardingFlow() { }
 
     public static List<OnboardingPage> pages(DeviceRolePreferences.Mode role) {
+        return pages(role, true);
+    }
+
+    static List<OnboardingPage> pages(DeviceRolePreferences.Mode role, boolean includeProfile) {
         List<OnboardingPage> pages = new ArrayList<>(role == DeviceRolePreferences.Mode.SUB_ONLY
                 ? SubOnboardingFlow.pages() : role == DeviceRolePreferences.Mode.DOM_ONLY
                 ? DomOnboardingFlow.pages() : BothOnboardingFlow.pages());
         pages.add(OnboardingPage.setup("device_permissions", R.string.tour_permissions,
                 R.string.onboarding_permissions_body, OnboardingPage.Scene.PERMISSIONS,
                 OnboardingPage.Workspace.DEVICE, OnboardingPage.Kind.PERMISSIONS));
+        if (includeProfile) pages.add(OnboardingPage.setup(PROFILE, R.string.onboarding_profile_title,
+                R.string.onboarding_profile_body, OnboardingPage.Scene.PROFILE,
+                OnboardingPage.Workspace.DEVICE, OnboardingPage.Kind.PROFILE));
         Set<String> ids = new HashSet<>();
         for (OnboardingPage page : pages)
             if (!ids.add(page.id)) throw new IllegalStateException("Duplicate setup page identity");

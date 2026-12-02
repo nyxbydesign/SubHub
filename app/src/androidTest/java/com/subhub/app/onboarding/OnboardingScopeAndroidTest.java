@@ -113,7 +113,7 @@ public final class OnboardingScopeAndroidTest {
             Map<String, ?> rules = wallet();
             try (ActivityScenario<OnboardingActivity> page = ActivityScenario.launch(OnboardingActivity.class)) {
                 assertEquals("sub_allowed_features", OnboardingTestSupport.pageId(page)); page.recreate();
-                onView(withId(R.id.tour_skip)).perform(click());
+                OnboardingTestSupport.skipRemainingSetup(page);
             }
             assertEquals(CensorAppearance.Type.GLITCH, new SettingsRepository(context).loadAppearance().getType());
             assertEquals(rules, wallet()); assertTrue(OnboardingState.completed(context));

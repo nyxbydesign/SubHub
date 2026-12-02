@@ -33,6 +33,12 @@ public final class OnboardingTestSupport {
     public static void goTo(ActivityScenario<OnboardingActivity> page, String id) {
         goTo(page, id, Mode.BOTH);
     }
+
+    public static void skipRemainingSetup(ActivityScenario<OnboardingActivity> page) {
+        onView(withId(R.id.tour_skip)).perform(click());
+        assertEquals(OnboardingFlow.PROFILE, pageId(page));
+        onView(withId(R.id.tour_skip)).perform(click());
+    }
     public static void goTo(ActivityScenario<OnboardingActivity> page, String id, Mode role) {
         List<OnboardingPage> flow = OnboardingFlow.pages(role);
         int target = OnboardingFlow.index(flow, id);

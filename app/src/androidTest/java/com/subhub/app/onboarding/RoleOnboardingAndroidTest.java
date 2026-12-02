@@ -232,7 +232,8 @@ public final class RoleOnboardingAndroidTest {
             assertNotEquals(PackageManager.PERMISSION_GRANTED, context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS));
             assertEquals(overlay, android.provider.Settings.canDrawOverlays(context));
             assertEquals(accessibility, new AppModeManager(context).isAccessibilityEnabled());
-            onView(withId(R.id.tour_skip)).perform(click()); assertTrue(OnboardingState.completed(context));
+            OnboardingTestSupport.skipRemainingSetup(page);
+            assertTrue(OnboardingState.completed(context));
         }
     }
 

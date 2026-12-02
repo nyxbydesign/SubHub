@@ -7,9 +7,9 @@ import java.util.Objects;
 
 /** A walkthrough page describes a role; it never grants that role or changes a setting. */
 public final class OnboardingPage {
-    public enum Kind { STORY, SECURITY, PERMISSIONS }
+    public enum Kind { STORY, SECURITY, PERMISSIONS, PROFILE }
     public enum Scene { CONNECT_DOM, CONNECT_SUB, SUB_TASKS, HARDCORE, CONTRACTS,
-        CREATE_TASK, REVIEW_TASK, SWITCH_ROLES, CENSOR_SETTINGS, WALLET_RULES, LOCAL_FEATURES, SECURITY, PERMISSIONS }
+        CREATE_TASK, REVIEW_TASK, SWITCH_ROLES, CENSOR_SETTINGS, WALLET_RULES, LOCAL_FEATURES, SECURITY, PERMISSIONS, PROFILE }
     public enum Workspace { SUB, DOM, DEVICE }
     public enum Action { NONE, PAIR_DOM, PAIR_SUB, HARDCORE }
 

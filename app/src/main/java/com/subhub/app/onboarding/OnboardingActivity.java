@@ -13,7 +13,7 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import com.subhub.app.MainActivity;
 import com.subhub.app.R;
 import com.subhub.app.appmode.AppModeManager;
-import com.subhub.app.people.People;
+import com.subhub.app.people.*;
 import com.subhub.app.security.*;
 import com.subhub.app.settings.*;
 import com.subhub.app.util.*;
@@ -22,12 +22,23 @@ import java.util.List;
 /** Role-specific setup resumes stable page IDs; replay preserves saved role and feature choices. */
 public final class OnboardingActivity extends PreferencePage {
     public static final String REPLAY = "replay";
+    private static final String AVATAR_IMPORT = "setup-profile-avatar";
     private int step;
     private boolean replay, roleChosen, censor, limits, wallet;
     private DeviceRolePreferences.Mode selectedRole;
     private List<OnboardingPage> flow;
     private LinearLayout body;
     private boolean resumeRefresh;
+    private Bundle profileDraft;
+    private EditText profileName, profileGender, profileAge, profileAbout;
+    private LinearLayout profilePortrait;
+    private boolean profileDom;
+    private DeviceRolePreferences.Mode profileRole;
+    private boolean avatarPickerDom;
+    private String avatarPickerRole;
+    private String profileAvatar = "";
+    private final ActivityResultLauncher<String> avatarPicker = registerForActivityResult(
+            new ActivityResultContracts.GetContent(), this::importProfileAvatar);
     private final ActivityResultLauncher<String> notifications = registerForActivityResult(
             new ActivityResultContracts.RequestPermission(), ignored -> render(true));
 
@@ -37,7 +48,7 @@ public final class OnboardingActivity extends PreferencePage {
         FeatureModuleManager modules = new FeatureModuleManager(this);
         censor = modules.isCensorEnabled(); limits = modules.isLimitsEnabled(); wallet = modules.isWalletEnabled();
         selectedRole = DeviceRolePreferences.get(this);
-        flow = OnboardingFlow.pages(selectedRole);
+        flow = OnboardingFlow.pages(selectedRole, !replay);
         SharedPreferences draft = getSharedPreferences("subhub_onboarding", 0);
         if (!replay && state == null && OnboardingState.inProgress(this)) {
             int version = draft.getInt("draft_flow_version", 1);
@@ -57,7 +68,10 @@ public final class OnboardingActivity extends PreferencePage {
             String role = state.getString("role", selectedRole.name());
             try { if (replay) selectedRole = DeviceRolePreferences.Mode.valueOf(role); }
             catch (IllegalArgumentException invalid) { selectedRole = DeviceRolePreferences.get(this); }
-            flow = OnboardingFlow.pages(selectedRole);
+            profileDraft = state.getBundle("setup_profile_draft");
+            avatarPickerDom = state.getBoolean("setup_avatar_picker_dom");
+            avatarPickerRole = state.getString("setup_avatar_picker_role");
+            flow = OnboardingFlow.pages(selectedRole, !replay);
             roleChosen = state.getBoolean("role_chosen") && (replay || selectedRole.name().equals(role));
             step = roleChosen ? OnboardingFlow.index(flow, OnboardingFlow.resumePage(flow, state.getString("page", OnboardingFlow.ROLE))) : 0;
 
@@ -72,7 +86,7 @@ public final class OnboardingActivity extends PreferencePage {
         super.onResume();
         if (resumeRefresh && body != null) {
             if (!replay && selectedRole != DeviceRolePreferences.get(this)) {
-                selectedRole = DeviceRolePreferences.get(this); flow = OnboardingFlow.pages(selectedRole);
+                selectedRole = DeviceRolePreferences.get(this); flow = OnboardingFlow.pages(selectedRole, true);
                 step = 0; roleChosen = false;
             }
             render(true);
@@ -83,6 +97,10 @@ public final class OnboardingActivity extends PreferencePage {
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putString("role", selectedRole.name()); state.putBoolean("role_chosen", roleChosen);
         state.putString("page", OnboardingFlow.pageId(flow, step));
+        rememberProfile();
+        state.putBundle("setup_profile_draft", profileDraft);
+        state.putBoolean("setup_avatar_picker_dom", avatarPickerDom);
+        state.putString("setup_avatar_picker_role", avatarPickerRole);
         super.onSaveInstanceState(state);
     }
 
@@ -96,6 +114,9 @@ public final class OnboardingActivity extends PreferencePage {
         if (isFinishing() || isDestroyed()) return;
         ScrollView prior = findViewById(R.id.tour_scroll);
         int scroll = preserveScroll && prior != null ? prior.getScrollY() : 0;
+        rememberProfile();
+        profileName = null;
+        profilePortrait = null;
         step = Math.max(0, Math.min(flow.size(), step));
         saveDraft();
         setContentView(R.layout.activity_onboarding); page = findViewById(R.id.tour_content); body = page;
@@ -106,7 +127,8 @@ public final class OnboardingActivity extends PreferencePage {
         TextView count = findViewById(R.id.tour_progress);
         ((View) progress.getParent()).setVisibility(step == 0 ? View.GONE : View.VISIBLE);
         if (step > 0) {
-            count.setText(getString(R.string.tour_progress, step, flow.size()));
+            count.setText(atProfile() ? getString(R.string.onboarding_profile_final_step)
+                    : getString(R.string.tour_progress, step, flow.size()));
             for (int i = 0; i < flow.size(); i++) {
                 View segment = new View(this);
                 segment.setBackgroundResource(i < step ? R.drawable.bg_primary_button : R.drawable.bg_outline_button);
@@ -116,11 +138,15 @@ public final class OnboardingActivity extends PreferencePage {
         }
         if (step == 0) chooseRole(); else showPage(flow.get(step - 1));
         Button next = findViewById(R.id.tour_next);
-        next.setText(step == flow.size() ? R.string.tour_finish : R.string.tour_next);
-        next.setEnabled(step > 0 || roleChosen);
+        next.setText(canEditProfile() ? R.string.onboarding_profile_save_finish
+                : step == flow.size() ? R.string.tour_finish : R.string.tour_next);
+        next.setEnabled((step > 0 || roleChosen) && !avatarPending());
         next.setOnClickListener(v -> next());
-        View skip = findViewById(R.id.tour_skip); skip.setVisibility(step == 0 ? View.GONE : View.VISIBLE);
-        skip.setOnClickListener(v -> finishSetup());
+        TextView skip = findViewById(R.id.tour_skip);
+        skip.setVisibility(step == 0 ? View.GONE : View.VISIBLE);
+        skip.setText(replay ? R.string.tour_skip : atProfile() ? R.string.onboarding_profile_skip
+                : R.string.onboarding_skip_to_profile);
+        skip.setOnClickListener(v -> skip());
         InputFocusPolicy.openActivityForReading(this);
         ScrollView current = findViewById(R.id.tour_scroll);
         current.post(() -> { if (!isFinishing()) current.scrollTo(0, scroll); });
@@ -155,7 +181,7 @@ public final class OnboardingActivity extends PreferencePage {
 
     private void choose(DeviceRolePreferences.Mode role) {
         selectedRole = role; roleChosen = true;
-        flow = OnboardingFlow.pages(role); step = 0; render();
+        flow = OnboardingFlow.pages(role, !replay); step = 0; render();
     }
 
     private boolean localRoleAuthority() {
@@ -178,6 +204,7 @@ public final class OnboardingActivity extends PreferencePage {
         switch (spec.kind) {
             case SECURITY: security(); break;
             case PERMISSIONS: permissions(); break;
+            case PROFILE: if (canEditProfile()) profile(); break;
             default: break;
         }
         if (spec.action != OnboardingPage.Action.NONE)
@@ -194,7 +221,19 @@ public final class OnboardingActivity extends PreferencePage {
 
     private void next() {
         if (step == 0 && !roleChosen) return;
-        if (step == flow.size()) finishSetup(); else { step++; render(); }
+        if (step != flow.size()) {
+            step++; render(); return;
+        }
+        finishSetup(canEditProfile());
+    }
+
+    private void skip() {
+        if (replay || atProfile()) {
+            finishSetup(false);
+        } else if (canFinishSetup()) {
+            step = flow.size();
+            render();
+        }
     }
 
     private void performAction(OnboardingPage.Action action) {
@@ -282,6 +321,148 @@ public final class OnboardingActivity extends PreferencePage {
         c.getChildAt(c.getChildCount() - 1).setTag("onboarding_permission:" + getResources().getResourceEntryName(name));
     }
 
+    private boolean atProfile() {
+        return OnboardingFlow.PROFILE.equals(OnboardingFlow.pageId(flow, step));
+    }
+
+    private boolean canEditProfile() {
+        return atProfile() && !replay && selectedRole == DeviceRolePreferences.get(this)
+                && ProfileStore.mayEdit(this, DeviceRolePreferences.isDomWorkspace(this));
+    }
+
+    private boolean avatarPending() {
+        return canEditProfile() && AsyncUiScope.forPage(this).isPending(AVATAR_IMPORT);
+    }
+
+    private void profile() {
+        profileDom = DeviceRolePreferences.isDomWorkspace(this);
+        profileRole = selectedRole;
+        ProfileData saved = ProfileStore.load(this, profileDom);
+        Bundle draft = profileDraft != null && profileDraft.getBoolean("dom") == profileDom
+                && profileRole.name().equals(profileDraft.getString("role"))
+                ? profileDraft : Bundle.EMPTY;
+        profileAvatar = draft.getString("avatar", saved.avatar);
+        LinearLayout form = card(body);
+        form.setTag("setup_profile_form");
+        LinearLayout portraitRow = new LinearLayout(this);
+        portraitRow.setGravity(Gravity.CENTER_VERTICAL);
+        form.addView(portraitRow, new LinearLayout.LayoutParams(-1, -2));
+        profilePortrait = new LinearLayout(this);
+        LinearLayout.LayoutParams previewParams = new LinearLayout.LayoutParams(dp(56), -2);
+        previewParams.setMarginEnd(dp(16));
+        portraitRow.addView(profilePortrait, previewParams);
+        renderProfileAvatar();
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.VERTICAL);
+        portraitRow.addView(actions, new LinearLayout.LayoutParams(0, -2, 1));
+        button(actions, getString(R.string.onboarding_profile_choose_avatar), () -> {
+            if (!canEditProfile() || avatarPending()) return;
+            avatarPickerDom = profileDom;
+            avatarPickerRole = profileRole.name();
+            avatarPicker.launch("image/*");
+        }).setTag("setup_profile_choose_avatar");
+        profileName = profileInput(form, R.string.profile_names_title,
+                android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_WORDS,
+                ProfileNames.MAX_LENGTH, draft.getString("name", ProfileNames.chosen(this, profileDom)), "name");
+        FormRow details = new FormRow(this, null);
+        form.addView(details, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout gender = profileColumn(details), age = profileColumn(details);
+        profileGender = profileInput(gender, R.string.onboarding_profile_gender,
+                android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES,
+                ProfileData.MAX_GENDER_LENGTH, draft.getString("gender", saved.gender), "gender");
+        profileAge = profileInput(age, R.string.onboarding_profile_age, android.text.InputType.TYPE_CLASS_NUMBER, 3,
+                draft.getString("age", saved.age == 0 ? "" : Integer.toString(saved.age)), "age");
+        profileAbout = profileInput(form, R.string.profile_about_optional,
+                android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                        | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES,
+                ProfileData.MAX_ABOUT_LENGTH, draft.getString("about", saved.about), "about");
+        profileAbout.setSingleLine(false);
+        profileAbout.setMinLines(3);
+        profileAbout.setGravity(Gravity.TOP | Gravity.START);
+    }
+
+    private LinearLayout profileColumn(FormRow row) {
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        row.addView(column, new LinearLayout.LayoutParams(0, -2, 1));
+        return column;
+    }
+
+    private EditText profileInput(LinearLayout parent, int label, int type, int max, String value, String field) {
+        TextView heading = fieldLabel(parent, getString(label));
+        EditText edit = input(parent, label, type);
+        edit.setHint((CharSequence) null);
+        edit.setId(View.generateViewId());
+        heading.setLabelFor(edit.getId());
+        edit.setTag("setup_profile_" + field);
+        edit.setSaveEnabled(false);
+        InputBounds.limit(edit, max);
+        edit.setText(value);
+        return edit;
+    }
+
+    private void rememberProfile() {
+        if (profileName == null) return;
+        Bundle draft = new Bundle();
+        draft.putBoolean("dom", profileDom);
+        draft.putString("role", profileRole.name());
+        draft.putString("name", profileName.getText().toString());
+        draft.putString("gender", profileGender.getText().toString());
+        draft.putString("age", profileAge.getText().toString());
+        draft.putString("about", profileAbout.getText().toString());
+        draft.putString("avatar", profileAvatar);
+        profileDraft = draft;
+    }
+
+    private void renderProfileAvatar() {
+        profilePortrait.removeAllViews();
+        ProfileAvatarView preview = new ProfileAvatarView(this,
+                new ProfileData(ProfileStore.load(this, profileDom).name, "", profileAvatar));
+        profilePortrait.addView(preview, new LinearLayout.LayoutParams(dp(56), dp(56)));
+    }
+
+    private void importProfileAvatar(Uri uri) {
+        if (uri == null || !canEditProfile() || profileDom != avatarPickerDom
+                || !selectedRole.name().equals(avatarPickerRole)) return;
+        Context app = getApplicationContext();
+        boolean expectedDom = avatarPickerDom;
+        DeviceRolePreferences.Mode expectedRole = profileRole;
+        AsyncUiScope.forPage(this).load(AVATAR_IMPORT, () -> ProfileImages.importImage(app, uri),
+                avatar -> {
+                    if (!canEditProfile() || profileDom != expectedDom || profileRole != expectedRole) return;
+                    profileAvatar = avatar;
+                    renderProfileAvatar();
+                    findViewById(R.id.tour_next).setEnabled(true);
+                }, failure -> {
+                    if (!canEditProfile() || profileDom != expectedDom || profileRole != expectedRole) return;
+                    findViewById(R.id.tour_next).setEnabled(true);
+                    notice(getString(R.string.profile_image_failed));
+                });
+        findViewById(R.id.tour_next).setEnabled(false);
+    }
+
+    private boolean saveProfile() {
+        if (profileName == null || profileRole != selectedRole
+                || profileDom != DeviceRolePreferences.isDomWorkspace(this)) return false;
+        int age;
+        try { age = ProfileData.parseAge(profileAge.getText().toString()); }
+        catch (IllegalArgumentException invalid) {
+            profileAge.setError(getString(R.string.profile_age_invalid));
+            return false;
+        }
+        try {
+            if (ProfileStore.save(this, profileDom, profileName.getText().toString(),
+                    profileAbout.getText().toString(), profileAvatar, profileGender.getText().toString(), age)) {
+                com.subhub.app.remote.RemoteFeature.get(this).changed();
+                return true;
+            }
+        } catch (IllegalArgumentException invalid) {
+            // ProfileStore also validates the persisted image data.
+        }
+        notice(getString(R.string.profile_save_failed));
+        return false;
+    }
+
     private void saveDraft() {
         if (!replay && OnboardingState.inProgress(this)) getSharedPreferences("subhub_onboarding", 0).edit()
                 .putInt("draft_step", step).putInt("draft_flow_version", OnboardingFlow.VERSION)
@@ -292,12 +473,18 @@ public final class OnboardingActivity extends PreferencePage {
                 .remove("draft_censor").remove("draft_limits").remove("draft_wallet").apply();
     }
 
-    private void finishSetup() {
+    private boolean canFinishSetup() {
         if (!replay && DeviceRolePreferences.get(this) == DeviceRolePreferences.Mode.DOM_ONLY
                 && !ControllerPinManager.isConfigured(this)) {
             for (int i = 0; i < flow.size(); i++) if (flow.get(i).kind == OnboardingPage.Kind.SECURITY) { step = i + 1; break; }
-            render(); notice(getString(R.string.device_role_pin_setup_required)); return;
+            render(); notice(getString(R.string.device_role_pin_setup_required)); return false;
         }
+        return true;
+    }
+
+    private void finishSetup(boolean persistProfile) {
+        if (!canFinishSetup()) return;
+        if (persistProfile && (avatarPending() || !saveProfile())) return;
         if (!replay) {
             if (!ControllerPinManager.hasCredentials(this)) ControllerPinManager.useWithoutKeyholder(this);
             OnboardingState.complete(this); ControllerPinManager.enterSubMode();

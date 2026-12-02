@@ -86,7 +86,7 @@ public class SetupPickerAndroidTest {
                 assertFalse(content.contains("Configure the details"));
                 capture(activity, "setup-review.png");
             });
-            onView(withId(R.id.tour_skip)).perform(click());
+            OnboardingTestSupport.skipRemainingSetup(tour);
             assertTrue(new FeatureModuleManager(context).isWalletEnabled());
             assertEquals(walletRulesEnabled, new com.subhub.app.penance.PenanceManager(context).isEnabled());
             assertTrue(new FeatureModuleManager(context).isSubliminalEnabled());

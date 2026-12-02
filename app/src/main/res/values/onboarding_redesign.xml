@@ -22,4 +22,13 @@
     <item name="onboarding_workspace" type="id" />
     <item name="onboarding_graphic" type="id" />
     <item name="onboarding_role_status" type="id" />
+    <string name="onboarding_profile_final_step">Final step</string>
+    <string name="onboarding_profile_title">Edit your profile</string>
+    <string name="onboarding_profile_body">Personalize your session.</string>
+    <string name="onboarding_profile_save_finish">Save and finish</string>
+    <string name="onboarding_profile_choose_avatar">Choose avatar</string>
+    <string name="onboarding_profile_gender">Gender</string>
+    <string name="onboarding_profile_age">Age</string>
+    <string name="onboarding_profile_skip">Skip for now</string>
+    <string name="onboarding_skip_to_profile">Skip to profile</string>
 </resources>
