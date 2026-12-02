@@ -12,6 +12,7 @@ import androidx.appcompat.widget.AppCompatCheckBox;
 import androidx.core.view.ViewCompat;
 import com.subhub.app.R;
 import com.subhub.app.util.UiIdentity;
+import java.util.function.BooleanSupplier;
 
 /** Shared allowance geometry; only the Sub-owned version creates native checkable controls. */
 public final class FeatureConsentView extends ViewGroup {
@@ -33,8 +34,21 @@ public final class FeatureConsentView extends ViewGroup {
     }
 
     public CompoundButton editable(String key, int label, boolean allowed) {
+        return editable(key, label, allowed, null, null);
+    }
+
+    public CompoundButton editable(String key, int label, boolean allowed,
+            BooleanSupplier blocked, Runnable onBlocked) {
         Cell cell = new Cell(getContext(), label);
         AppCompatCheckBox control = new AppCompatCheckBox(getContext()) {
+            @Override public void toggle() {
+                if (blocked != null && blocked.getAsBoolean()) {
+                    onBlocked.run();
+                    return;
+                }
+                super.toggle();
+            }
+
             @Override public void setChecked(boolean value) {
                 super.setChecked(value);
                 cell.state(isChecked());
@@ -58,6 +72,10 @@ public final class FeatureConsentView extends ViewGroup {
     }
 
     public void readOnly(String key, int label, Boolean allowed) {
+        readOnly(key, label, allowed, 0, null);
+    }
+
+    public void readOnly(String key, int label, Boolean allowed, int unavailableHint, Runnable onUnavailable) {
         Cell cell = new Cell(getContext(), label);
         TextView name = new TextView(getContext()); name.setText(getContext().getString(label));
         UiIdentity.textSize(name, R.dimen.ui_text_row_title);
@@ -76,6 +94,12 @@ public final class FeatureConsentView extends ViewGroup {
         cell.describe();
         name.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         ViewCompat.setScreenReaderFocusable(cell, true);
+        if (onUnavailable != null) {
+            cell.setAlpha(0.55f);
+            cell.setFocusable(true);
+            cell.setOnClickListener(view -> onUnavailable.run());
+            ViewCompat.setStateDescription(cell, getContext().getString(unavailableHint));
+        }
         addView(cell, new LayoutParams(-1, -2));
     }
 

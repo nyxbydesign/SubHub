@@ -2,6 +2,7 @@ package com.subhub.app.security;
 
 import android.app.Activity;
 import android.widget.LinearLayout;
+import android.widget.Toast;
 import com.subhub.app.R;
 import com.subhub.app.atmosphere.GagParticipation;
 import com.subhub.app.people.FeatureConsentView;
@@ -26,16 +27,17 @@ public final class SubFeatureControls {
         return java.util.List.copyOf(choices);
     }
 
-    public static void bindReadOnly(Activity activity, LinearLayout parent, java.util.List<Boolean> choices, Boolean blackmail) {
-        bindChoices(activity, parent, null, choices, blackmail);
+    public static void bindReadOnly(Activity activity, LinearLayout parent, java.util.List<Boolean> choices,
+            Boolean deviceAccessEnabled, boolean requiresHardcore) {
+        bindChoices(activity, parent, null, choices, deviceAccessEnabled, requiresHardcore);
     }
 
     public static FeatureConsentView bindDraft(Activity activity, LinearLayout parent, Draft draft) {
-        return bindChoices(activity, parent, draft, null, null);
+        return bindChoices(activity, parent, draft, null, null, false);
     }
 
     private static FeatureConsentView bindChoices(Activity activity, LinearLayout parent, Draft draft,
-            java.util.List<Boolean> choices, Boolean blackmail) {
+            java.util.List<Boolean> choices, Boolean deviceAccessEnabled, boolean requiresHardcore) {
         parent.removeAllViews();
         if (!DeviceRolePreferences.supportsSub(activity) || DeviceRolePreferences.isDomWorkspace(activity)) return null;
         parent.setPadding(0, PersonUi.dp(activity, 10), 0, 0);
@@ -51,8 +53,14 @@ public final class SubFeatureControls {
                 control.setOnCheckedChangeListener((view, checked) -> draft.values.put(key, checked));
             }
         }
-        if (draft == null && blackmail != null && new HardcoreModeManager(activity).isEnabled())
-            grid.readOnly("blackmail", R.string.full_access_title, blackmail);
+        if (draft == null) {
+            if (requiresHardcore) {
+                grid.readOnly("blackmail", R.string.full_access_title, false, R.string.full_access_requires_hardcore,
+                        () -> Toast.makeText(activity, R.string.full_access_requires_hardcore, Toast.LENGTH_SHORT).show());
+            } else {
+                grid.readOnly("blackmail", R.string.full_access_title, deviceAccessEnabled);
+            }
+        }
         return grid;
     }
 

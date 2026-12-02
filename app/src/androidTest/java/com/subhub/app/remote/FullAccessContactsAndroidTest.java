@@ -241,11 +241,15 @@ public final class FullAccessContactsAndroidTest {
             try (ActivityScenario<ProfileEditorActivity> setup = ActivityScenario.launch(ProfileEditorActivity.class)) {
                 awaitToggle(setup, false);
                 hardcore.disable();
-                await("Disabling Hardcore removes Blackmail from the open Features grid", () -> {
-                    AtomicBoolean hidden = new AtomicBoolean();
-                    setup.onActivity(activity -> hidden.set(activity.findViewById(android.R.id.content)
-                            .findViewWithTag("sub_feature:blackmail") == null));
-                    return hidden.get();
+                await("Disabling Hardcore dims Device Access in the open Features grid", () -> {
+                    AtomicBoolean blocked = new AtomicBoolean();
+                    setup.onActivity(activity -> {
+                        android.widget.CompoundButton toggle = activity.findViewById(android.R.id.content)
+                                .findViewWithTag("sub_feature:blackmail");
+                        blocked.set(toggle != null && !toggle.isChecked()
+                                && ((android.view.View) toggle.getParent()).getAlpha() < 1f);
+                    });
+                    return blocked.get();
                 });
             }
             assertEquals(initialSms, context.checkSelfPermission(Manifest.permission.READ_SMS));

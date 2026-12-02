@@ -17,6 +17,7 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.view.ViewCompat;
 import com.subhub.app.R;
 import com.subhub.app.people.FeatureConsentView;
 import com.subhub.app.people.InternalSubData;
@@ -42,6 +43,7 @@ public final class FullAccessSetup {
     private final LinearLayout panel;
     private final LinearLayout demoToggleSlot;
     private boolean initialPaintPending;
+    private boolean hardcoreBlocked;
     private final FeatureConsentView features;
     private final BooleanSupplier allowed;
     private final DemoFullAccess demo;
@@ -109,7 +111,9 @@ public final class FullAccessSetup {
             List<String> steps = state.getStringArrayList("full_access_steps");
             if (steps != null) remaining.addAll(steps);
         }
-        if (allowed.getAsBoolean() && showable()) {
+        if (allowed.getAsBoolean() && !showable()) {
+            renderHardcoreUnavailable();
+        } else if (allowed.getAsBoolean()) {
             // Seed the actual control from the saved local choice before the editor can draw.
             // Pairing and permission discovery remain on the existing worker.
             installToggle(demo == null ? FullAccessGrant.hasLocalChoice(app) : demo.current());
@@ -164,9 +168,10 @@ public final class FullAccessSetup {
     private void refresh() {
         if (!resumed || !allowed.getAsBoolean()) return;
         if (!showable()) {
-            hide();
+            renderHardcoreUnavailable();
             return;
         }
+        if (hardcoreBlocked) featureToggle.setEnabled(false);
         work.load("profile-full-access-state", () -> {
             if (demo != null) return new State(demo.current(), demo.available(), "", "", 0,
                     FullAccessFiles.setupState(app, true, 0), DemoFullAccess.notificationChoice(app), List.of(), false);
@@ -181,7 +186,7 @@ public final class FullAccessSetup {
             if (!resumed || !allowed.getAsBoolean()) return;
             try {
                 if (showable()) render(state);
-                else hide();
+                else renderHardcoreUnavailable();
             } finally {
                 releaseInitialPaint();
             }
@@ -193,13 +198,15 @@ public final class FullAccessSetup {
 
     private boolean showable() { return demo != null || hardcore.isEnabled(); }
 
-    private void hide() {
+    private void renderHardcoreUnavailable() {
         work.cancel("profile-full-access-state");
-        if (featureToggle != null) {
-            if (features != null) features.removeView((View) featureToggle.getParent());
-            else demoToggleSlot.removeView(featureToggle);
-            featureToggle = null;
-        }
+        hardcoreBlocked = true;
+        CompoundButton toggle = installToggle(false);
+        toggle.setOnCheckedChangeListener(null);
+        toggle.setChecked(false);
+        toggle.setEnabled(true);
+        ((View) toggle.getParent()).setAlpha(0.55f);
+        ViewCompat.setStateDescription(toggle, host.getString(R.string.full_access_requires_hardcore));
         if (confirmation != null) confirmation.dismiss();
         panel.removeAllViews();
         releaseInitialPaint();
@@ -214,7 +221,11 @@ public final class FullAccessSetup {
     private CompoundButton installToggle(boolean enabled) {
         if (featureToggle != null) return featureToggle;
         if (features != null) {
-            featureToggle = features.editable("blackmail", R.string.full_access_title, enabled);
+            featureToggle = features.editable("blackmail", R.string.full_access_title, enabled,
+                    () -> hardcoreBlocked || !showable(), () -> {
+                        if (!showable()) notice(R.string.full_access_requires_hardcore);
+                        else refresh();
+                    });
         } else {
             StateToggle toggle = (StateToggle) host.getLayoutInflater()
                     .inflate(R.layout.view_form_toggle, demoToggleSlot, false);
@@ -231,6 +242,8 @@ public final class FullAccessSetup {
         panel.removeAllViews();
         CompoundButton toggle = installToggle(state.enabled);
         toggle.setOnCheckedChangeListener(null);
+        hardcoreBlocked = false;
+        if (features != null) ((View) toggle.getParent()).setAlpha(1f);
         toggle.setChecked(state.enabled);
         toggle.setEnabled(canChangeGrant(state.enabled, state.eligible, pending != null || !remaining.isEmpty(),
                 work.isPending("profile-full-access-switch")));

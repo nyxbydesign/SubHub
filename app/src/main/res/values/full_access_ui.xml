@@ -18,6 +18,7 @@
 
 
     <string name="full_access_pair_needed">Pair with your Dom to enable Device Access.</string>
+    <string name="full_access_requires_hardcore">Enable Hardcore Mode to use Device Access.</string>
 
     <string name="full_access_grant_title">Enable Device Access for %1$s?</string>
 

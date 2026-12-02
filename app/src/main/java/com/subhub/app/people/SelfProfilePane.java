@@ -96,8 +96,8 @@ public final class SelfProfilePane {
         if (revision != ControllerPinManager.domWorkspaceRevision() || !ProfileStore.mayEdit(app, dom))
             throw new SecurityException("Profile workspace unavailable");
         ProfileData profile = dom ? ProfileStore.load(app, true) : ProfileWarmup.loadSelf(app, revision);
-        Boolean blackmail = dom ? null : blackmailStatus(app);
-        ProfileInput input = new ProfileInput(profile, dom ? List.of() : SubFeatureControls.readOnlyChoices(app), blackmail);
+        ProfileInput input = new ProfileInput(profile, dom ? List.of() : SubFeatureControls.readOnlyChoices(app),
+                dom ? null : deviceAccess(app));
         // The attached Journal preview refreshes its own title if the other inputs stay the same.
         if (input.equals(previous)) return null;
         Bitmap avatar = ProfileImages.decode(profile.avatar);
@@ -105,11 +105,12 @@ public final class SelfProfilePane {
         return new ProfileProjection(input, avatar, journal);
     }
 
-    private static Boolean blackmailStatus(Context app) {
+    private static DeviceAccess deviceAccess(Context app) {
         try {
-            return new HardcoreModeManager(app).isEnabled() ? FullAccessGrant.isLocallyEnabled(app) : null;
+            if (!new HardcoreModeManager(app).isEnabled()) return new DeviceAccess(false, true);
+            return new DeviceAccess(FullAccessGrant.isLocallyEnabled(app), false);
         } catch (RuntimeException unavailable) {
-            return null;
+            return new DeviceAccess(null, false);
         }
     }
 
@@ -125,7 +126,8 @@ public final class SelfProfilePane {
                 && revision == ControllerPinManager.domWorkspaceRevision() && ProfileStore.mayEdit(activity, dom);
     }
 
-    private record ProfileInput(ProfileData profile, List<Boolean> choices, Boolean blackmail) {}
+    private record DeviceAccess(Boolean enabled, boolean requiresHardcore) {}
+    private record ProfileInput(ProfileData profile, List<Boolean> choices, DeviceAccess deviceAccess) {}
     private record ProfileProjection(ProfileInput input, Bitmap avatar, JournalPreview.Initial journal) {}
 
     private void render(boolean dom, long revision, ProfileProjection projection) {
@@ -141,7 +143,9 @@ public final class SelfProfilePane {
         if (!dom) {
             LinearLayout features = PersonUi.column(activity); features.setTag("self_profile_features");
             hero.addView(features, new LinearLayout.LayoutParams(-1, -2));
-            SubFeatureControls.bindReadOnly(activity, features, renderedInput.choices(), renderedInput.blackmail());
+            DeviceAccess deviceAccess = renderedInput.deviceAccess();
+            SubFeatureControls.bindReadOnly(activity, features, renderedInput.choices(), deviceAccess.enabled(),
+                    deviceAccess.requiresHardcore());
         }
         JournalPreview.add(hero, dom, PersonId.LOCAL,
                 () -> com.subhub.app.journal.JournalRoutes.own(activity, dom), projection.journal());
