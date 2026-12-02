@@ -64,11 +64,17 @@ public final class SettingsRepository {
 
     public SharedPreferences preferences() { return preferences; }
 
-    public DetectorConfig loadDetectorConfig() {
+    public Set<String> loadMediaCategories() {
         Set<String> stored = preferences.getStringSet(KEY_ENABLED_CATEGORIES, null);
-        Set<String> categories = stored == null
-                ? new LinkedHashSet<>(NudeNetClassCatalog.DEFAULT_ENABLED)
-                : new LinkedHashSet<>(stored);
+        return new LinkedHashSet<>(stored == null ? NudeNetClassCatalog.DEFAULT_ENABLED : stored);
+    }
+
+    public boolean isMediaCensorEnabled() {
+        Set<String> stored = preferences.getStringSet(KEY_ENABLED_CATEGORIES, null);
+        return stored == null || !stored.isEmpty();
+    }
+
+    public DetectorConfig loadDetectorConfig() {
         DetectionPreset preset = loadDetectionPreset();
         float confidence = preferences.contains(KEY_CONFIDENCE)
                 ? preferences.getInt(KEY_CONFIDENCE, Math.round(preset.getConfidence() * 100)) / 100f
@@ -76,7 +82,7 @@ public final class SettingsRepository {
         DetectorConfig.Builder builder = preset.applyTo(DetectorConfig.builder());
         return builder
                 .censorCoverage(loadCensorCoverage())
-                .enabledCategories(categories)
+                .enabledCategories(loadMediaCategories())
                 .confidenceThreshold(confidence)
                 .build();
     }
@@ -114,10 +120,11 @@ public final class SettingsRepository {
                 .apply();
     }
 
-    public void saveDetectionPreset(DetectionPreset preset) {
+    public void saveDetectionPreset(DetectionPreset preset, Set<String> categories) {
         preferences.edit()
                 .putString(KEY_DETECTION_PRESET, preset.preferenceValue())
                 .putInt(KEY_CONFIDENCE, Math.round(preset.getConfidence() * 100))
+                .putStringSet(KEY_ENABLED_CATEGORIES, new LinkedHashSet<>(categories))
                 .apply();
     }
 

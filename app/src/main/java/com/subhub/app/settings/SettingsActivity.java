@@ -271,13 +271,15 @@ public final class SettingsActivity extends AppCompatActivity {
         binding.borderPreview.setAppearance(appearance);
 
         DetectionPreset preset = repository.loadDetectionPreset();
-        binding.presetGroup.check(new FeatureModuleManager(FeatureEditorSession.context(this)).isCensorEnabled()
+        binding.presetGroup.check(repository.isMediaCensorEnabled()
+                && new FeatureModuleManager(FeatureEditorSession.context(this)).isCensorEnabled()
                 ? radioFor(preset) : R.id.radio_preset_off);
         DetectorConfig detector = repository.loadDetectorConfig();
         int confidence = Math.round(detector.getConfidenceThreshold() * 100);
         binding.confidenceSeek.setProgress(confidence);
         binding.confidenceValue.setText(percent(confidence));
-        Set<String> categories = detector.getEnabledCategories();
+        Set<String> categories = detector.getEnabledCategories().isEmpty()
+                ? rememberedMediaCategories() : detector.getEnabledCategories();
         binding.switchGenitalsFemale.setChecked(categories.contains("genitals_female"));
         binding.switchGenitalsMale.setChecked(categories.contains("genitals_male"));
         binding.switchBreasts.setChecked(categories.contains("breasts"));
@@ -341,20 +343,7 @@ public final class SettingsActivity extends AppCompatActivity {
                 applyLockState();
                 return;
             }
-            if (checkedId == R.id.radio_preset_off) {
-                new FeatureModuleManager(FeatureEditorSession.context(this)).setCensorEnabled(false);
-                SubHubNavigation.bind(this, binding.getRoot(), SubHubNavigation.Screen.CENSOR);
-                return;
-            }
-            DetectionPreset preset = presetFor(checkedId);
-            repository.saveDetectionPreset(preset);
-            bindingValues = true;
-            int confidence = Math.round(preset.getConfidence() * 100);
-            binding.confidenceSeek.setProgress(confidence);
-            binding.confidenceValue.setText(percent(confidence));
-            bindingValues = false;
-            saveAll();
-            new FeatureModuleManager(FeatureEditorSession.context(this)).setCensorEnabled(true);
+            saveMediaPreset(checkedId);
         });
         binding.intensitySeek.setOnSeekBarChangeListener(new SavingSeekListener() {
             @Override public void update(int progress, boolean fromUser) {
@@ -451,8 +440,8 @@ public final class SettingsActivity extends AppCompatActivity {
                 editing);
         setEnabledRecursive(binding.captureMethodGroup,
                 editing);
-        setEnabledRecursive(binding.coverageGroup,
-                editing);
+        boolean mediaEditing = editing && binding.presetGroup.getCheckedRadioButtonId() != R.id.radio_preset_off;
+        setEnabledRecursive(binding.coverageGroup, mediaEditing);
         binding.intensitySeek.setEnabled(
                 editing);
         binding.paddingSeek.setEnabled(
@@ -471,16 +460,13 @@ public final class SettingsActivity extends AppCompatActivity {
         images.refresh();
         setEnabledRecursive(binding.presetGroup,
                 editing);
-        binding.confidenceSeek.setEnabled(
-                editing);
-        boolean categoriesEnabled =
-                editing;
+        binding.confidenceSeek.setEnabled(mediaEditing);
         CompoundButton[] categories = {
                 binding.switchGenitalsFemale, binding.switchGenitalsMale, binding.switchBreasts,
                 binding.switchButtocks, binding.switchFaces,
                 binding.switchMaleChest, binding.switchBelly, binding.switchFeet,
                 binding.switchArmpits, binding.switchCovered};
-        for (CompoundButton category : categories) category.setEnabled(categoriesEnabled);
+        for (CompoundButton category : categories) category.setEnabled(mediaEditing);
         binding.switchSmutText.setEnabled(
                 editing);
         boolean smutDetailsEnabled = editing && binding.switchSmutText.isChecked();
@@ -696,7 +682,8 @@ public final class SettingsActivity extends AppCompatActivity {
             categories.add("feet_covered");
             categories.add("armpits_covered");
         }
-        repository.saveDetection(binding.confidenceSeek.getProgress(), categories);
+        if (binding.presetGroup.getCheckedRadioButtonId() != R.id.radio_preset_off)
+            repository.saveDetection(binding.confidenceSeek.getProgress(), categories);
         Set<String> smutCategories = new LinkedHashSet<>();
         if (binding.switchSmutExplicit.isChecked()) {
             smutCategories.add(TextSmutConfig.CATEGORY_EXPLICIT);
@@ -716,6 +703,33 @@ public final class SettingsActivity extends AppCompatActivity {
         if (!FeatureEditorSession.remote(this) && !selectedStyle.equals(previousStyle)) stats.incrementCensorStyleChanges();
         refreshBorderPreview();
         refreshSectionSummaries();
+    }
+
+    private void saveMediaPreset(int checkedId) {
+        Set<String> categories = repository.loadMediaCategories();
+        if (checkedId == R.id.radio_preset_off) {
+            if (!categories.isEmpty()) {
+                mediaEditorState().edit().putStringSet(FeatureEditorSession.localEditorStateKey(this), categories).apply();
+                // Empty is a supported wire selection, including on peers predating the Media control.
+                repository.preferences().edit().putStringSet(SettingsRepository.KEY_ENABLED_CATEGORIES, Set.of()).apply();
+            }
+        } else {
+            repository.saveDetectionPreset(presetFor(checkedId), categories.isEmpty()
+                    ? rememberedMediaCategories() : categories);
+            // Selecting a non-Off preset preserves the explicit opt-in path for old master-off profiles.
+            new FeatureModuleManager(FeatureEditorSession.context(this)).setCensorEnabled(true);
+        }
+        bindValues();
+        applyLockState();
+    }
+
+    private android.content.SharedPreferences mediaEditorState() {
+        return getSharedPreferences("censor_media_editor_state", MODE_PRIVATE);
+    }
+
+    private Set<String> rememberedMediaCategories() {
+        return mediaEditorState().getStringSet(FeatureEditorSession.localEditorStateKey(this),
+                com.subhub.app.detection.NudeNetClassCatalog.DEFAULT_ENABLED);
     }
 
     private void saveCustomPhrases() {

@@ -10,6 +10,7 @@ import android.app.UiAutomation;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.hardware.HardwareBuffer;
@@ -28,6 +29,7 @@ import androidx.test.filters.SdkSuppress;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.subhub.app.BuildConfig;
+import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.diagnostics.DiagnosticsRepository;
 import com.subhub.app.detection.BBox;
 import com.subhub.app.detection.Detection;
@@ -36,6 +38,9 @@ import com.subhub.app.detection.DetectorConfig;
 import com.subhub.app.detection.ObjectTracker;
 import com.subhub.app.detection.TrackedObject;
 import com.subhub.app.service.ScreenshotAccessibilityService;
+import com.subhub.app.settings.CaptureMethod;
+import com.subhub.app.settings.FeatureModuleManager;
+import com.subhub.app.settings.SettingsRepository;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -53,7 +58,10 @@ import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -75,6 +83,7 @@ public final class NativeImageSizeAndroidTest {
     private boolean automationOwned, componentOwned, passed, liveCohort;
     private boolean liveActivationOwned, coldScopeOwned;
     private java.util.Set<String> coldScopeBefore;
+    private Map<String, Object> mediaOffSettingsBefore;
     private JSONObject lastLiveDiagnostics;
     private CountDownLatch qualityHeld, qualityRelease, qualityReturned;
     private final AtomicReference<java.util.Map<String, Object>> heldQuality = new AtomicReference<>();
@@ -131,6 +140,7 @@ public final class NativeImageSizeAndroidTest {
                 instrumentation.runOnMainSync(() -> mode.save(true, Collections.emptySet()));
                 assertTrue(mode.getIncludedPackages().isEmpty()); assertFalse(mode.shouldRecognize(targetPackage));
             }
+            if ("liveLegacyMediaOffKeepsNativeTextActive".equals(testName.getMethodName())) configureMediaOff();
             String product = new ComponentName(context, ScreenshotAccessibilityService.class).flattenToString();
             liveActivationOwned = true;
             secure(product, "1");
@@ -207,6 +217,10 @@ public final class NativeImageSizeAndroidTest {
                 try { context.getPackageManager().setComponentEnabledSetting(component, componentBefore, PackageManager.DONT_KILL_APP); }
                 catch (Exception | Error failure) { if (cleanup == null) cleanup = failure; else cleanup.addSuppressed(failure); }
             }
+            if (mediaOffSettingsBefore != null) {
+                try { restoreMediaOff(); }
+                catch (Exception | Error failure) { if (cleanup == null) cleanup = failure; else cleanup.addSuppressed(failure); }
+            }
             boolean coldScopeRestored = !coldScopeOwned;
             JSONArray coldScopeAfter = null;
             if (coldScopeOwned) {
@@ -265,6 +279,68 @@ public final class NativeImageSizeAndroidTest {
         }
         if (cleanup instanceof Error) throw (Error) cleanup;
         if (cleanup instanceof Exception) throw (Exception) cleanup;
+    }
+
+    private void configureMediaOff() {
+        Map<String, Object> overrides = new LinkedHashMap<>();
+        overrides.put(AppModeManager.KEY_ARMED, true);
+        overrides.put(AppModeManager.KEY_CENSOR_ALL_APPS, false);
+        overrides.put(AppModeManager.KEY_CENSOR_PACKAGES, Set.of(targetPackage));
+        overrides.put(FeatureModuleManager.KEY_CENSOR_ENABLED, true);
+        overrides.put(SettingsRepository.KEY_CAPTURE_METHOD, CaptureMethod.APP_MODE.preferenceValue());
+        overrides.put(SettingsRepository.KEY_ENABLED_CATEGORIES, Set.of());
+        overrides.put(SettingsRepository.KEY_TEXT_SMUT_ENABLED, true);
+
+        SharedPreferences settings = new SettingsRepository(context).preferences();
+        Map<String, ?> before = settings.getAll();
+        mediaOffSettingsBefore = new LinkedHashMap<>();
+        SharedPreferences.Editor edit = settings.edit();
+        overrides.forEach((key, value) -> {
+            mediaOffSettingsBefore.put(key, before.get(key));
+            putFixtureSetting(edit, key, value);
+        });
+        assertTrue(edit.commit());
+        assertTrue(new AppModeManager(context).shouldRecognize(targetPackage));
+    }
+
+    private void restoreMediaOff() {
+        SharedPreferences settings = new SettingsRepository(context).preferences();
+        SharedPreferences.Editor restore = settings.edit();
+        mediaOffSettingsBefore.forEach((key, value) -> putFixtureSetting(restore, key, value));
+        assertTrue(restore.commit());
+        Map<String, ?> after = settings.getAll();
+        mediaOffSettingsBefore.forEach((key, value) -> assertEquals(value, after.get(key)));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void putFixtureSetting(SharedPreferences.Editor editor, String key, Object value) {
+        if (value == null) editor.remove(key);
+        else if (value instanceof Boolean) editor.putBoolean(key, (Boolean) value);
+        else if (value instanceof String) editor.putString(key, (String) value);
+        else if (value instanceof Set<?>) editor.putStringSet(key, (Set<String>) value);
+        else throw new AssertionError("Unexpected owned fixture setting type");
+    }
+
+    @Test public void liveLegacyMediaOffKeepsNativeTextActive() throws Exception {
+        String begin = "NATIVE_IMAGE_MEDIA_OFF phase=BEGIN", end = "NATIVE_IMAGE_MEDIA_OFF phase=END";
+        android.util.Log.i("NativeImageSizeFixture", begin);
+        // The large image is visible and above the policy's size threshold. Media Off is decisive.
+        show("large", null, true);
+        await("Real Accessibility text publishes with Media Off", 20000, () -> {
+            JSONObject state = liveDiagnostics();
+            return state.optBoolean("active") && state.optInt("textTracks") > 0;
+        });
+        JSONObject state = liveDiagnostics();
+        android.util.Log.i("NativeImageSizeFixture", end);
+        JSONArray runs = nativeRowsSince(begin, end);
+        records.put(new JSONObject().put("phase", "explicit-media-off").put("diagnostics", state).put("visualRuns", runs));
+        assertEquals(0, state.getInt("visualTracks"));
+        assertFalse(state.getBoolean("firstVisualFramePublished"));
+        assertEquals(0, state.getLong("decisions"));
+        assertEquals(0, runs.length());
+        assertNull("Text-only capture required no fast visual model", field(livePipeline(), "fastDetector"));
+        assertNull("Text-only capture required no quality model", field(livePipeline(), "detector"));
+        passed = true;
     }
 
     @Test public void nativeWindowScopeDiagnosticRecordsBoundServiceAndRequestedWindow() throws Exception {

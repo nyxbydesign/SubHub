@@ -203,7 +203,8 @@ public final class ScreenCaptureService extends Service {
         observedScreenGeneration = screenGeneration;
         String observed = usable ? ScreenshotAccessibilityService.observedCensorForeground() : "";
         syncPopupParticipation(observed);
-        boolean eligible = !observed.isEmpty() && observed.equals(ForegroundAppState.snapshot().packageName)
+        boolean eligible = settings != null && settings.isMediaCensorEnabled()
+                && !observed.isEmpty() && observed.equals(ForegroundAppState.snapshot().packageName)
                 && new AppModeManager(this).shouldCensorForeground(observed);
         if (projectionRevoked || !isInstanceRunning() || !usable) {
             suspendCensorPipeline();
@@ -1072,7 +1073,8 @@ public final class ScreenCaptureService extends Service {
     public IBinder onBind(Intent intent) { return null; }
 
     private boolean censorConfigured() {
-        return !projectionRevoked && censorScreen != null && censorScreen.eligible() && settings != null && new AppModeManager(this)
+        return !projectionRevoked && censorScreen != null && censorScreen.eligible() && settings != null
+                && settings.isMediaCensorEnabled() && new AppModeManager(this)
                         .shouldCensorForeground(ForegroundAppState.snapshot().packageName);
     }
 

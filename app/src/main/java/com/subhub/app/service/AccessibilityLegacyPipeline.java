@@ -154,7 +154,7 @@ final class AccessibilityLegacyPipeline {
         values.put("imageCount", decision == null ? -1 : decision.imageCount);
         values.put("minimumSourceSide", decision == null ? -1 : decision.minimumSourceSide);
         values.put("textOnly", candidate && selected.nativeImageTextOnly);
-        values.put("firstVisualFramePublished", selected.firstFrameReported.get());
+        values.put("firstVisualFramePublished", selected.firstVisualFrameReported.get());
         values.put("textOnlySourceReady", candidate && selected.nativeImageTextOnly
                 && selected.nativeImageOcrReadiness.ready(selected, selected.detectorConfig,
                         selected.captureEpoch.token(), selected.visualDocumentEpoch.get(),
@@ -448,6 +448,7 @@ final class AccessibilityLegacyPipeline {
     private final AtomicLong textContentGeneration = new AtomicLong();
     private final Object scrollStateLock = new Object();
     private final AtomicBoolean firstFrameReported = new AtomicBoolean();
+    private final AtomicBoolean firstVisualFrameReported = new AtomicBoolean();
     private final AtomicBoolean firstOverlayReported = new AtomicBoolean();
     private final AtomicBoolean initializing = new AtomicBoolean();
     private final AtomicBoolean qualityInitializing = new AtomicBoolean();
@@ -804,9 +805,14 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void schedulePipelineInitialization() {
+        schedulePipelineInitialization(false);
+    }
+
+    private void schedulePipelineInitialization(boolean keepTextTracks) {
         long generation = censorScreen.generation();
         worker.execute(() -> inferenceWorker.execute(() -> {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && censorScreen.isCurrent(generation)) initializePipeline();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && censorScreen.isCurrent(generation))
+                initializePipeline(keepTextTracks);
         }));
     }
 
@@ -1262,57 +1268,32 @@ final class AccessibilityLegacyPipeline {
     public int qualificationBoundPid() { return productQualificationRoute ? qualificationBoundPid : -1; }
 
     @RequiresApi(Build.VERSION_CODES.R)
-    private void initializePipeline() {
+    private void initializePipeline(boolean keepTextTracks) {
         if (!running || screenRetirementFailed || !censorScreen.eligible() || !initializing.compareAndSet(false, true)) return;
         long screenGeneration = censorScreen.generation();
         try {
             DetectorConfig config = settings.loadDetectorConfig();
-            if (!recognitionActive && (config.getInferenceThreads() < 4 || powerSaveEnabled())) return;
+            boolean mediaEnabled = !config.getEnabledCategories().isEmpty();
+            if (!recognitionActive && (!mediaEnabled || config.getInferenceThreads() < 4 || powerSaveEnabled())) return;
             DetectorConfig fastConfig = fastDetectorConfig(config);
             long startupSession = activeStartupSession;
             detectorConfig = config;
             textSmutConfig = settings.loadTextSmutConfig();
             warmTextModels(config);
-            long fastInitStarted = SystemClock.uptimeMillis();
-            Log.i(TAG, "STARTUP session=" + startupSession
-                    + " phase=fast-init-begin uptimeMs=" + fastInitStarted);
-            if (fastDetector == null) {
-                fastDetector = createDetector(fastConfig, true);
-                if (usesAtomicScenePipeline(config)) {
-                    try {
-                        // High/Ultra need two continuously available engines. CPU also unlocks
-                        // the aspect-preserving rectangular tensor (about 50% less model work),
-                        // while NNAPI remains exclusively available to the 512px quality lane.
-                        fastDetector.initializeForProvider("CPU");
-                    } catch (Exception cpuUnavailable) {
-                        Log.w(TAG, "Dedicated CPU fast topology unavailable; benchmarking fallback",
-                                cpuUnavailable);
-                        fastDetector.initialize();
-                    }
-                } else {
-                    fastDetector.initialize();
-                }
-            } else {
-                fastDetector.setConfig(fastConfig);
-            }
-            fastDetector.refreshPowerPolicy();
+            if (mediaEnabled) initializeFastModel(config, fastConfig, startupSession);
             if (!censorScreen.isCurrent(screenGeneration)) return;
             qualityConcurrencyGovernor.reset();
-            Log.i(TAG, "STARTUP session=" + startupSession
-                    + " phase=fast-init-end durationMs="
-                    + (SystemClock.uptimeMillis() - fastInitStarted)
-                    + " uptimeMs=" + SystemClock.uptimeMillis()
-                    + " provider=" + fastDetector.getActiveProvider());
             DetectorConfig trackerConfig = accessibilityTrackerConfig(config);
             if (tracker == null) tracker = new ObjectTracker(trackerConfig);
             else tracker.setConfig(trackerConfig);
-            tracker.clear();
+            if (!keepTextTracks) tracker.clear();
             sourceTrackContinuity.clear();
             if (!recognitionActive) {
                 Log.i(TAG, "Fast detector prewarmed; capture remains asleep");
                 return;
             }
-            String provider = fastDetector.getActiveProvider(), model = fastDetector.getActiveModel();
+            String provider = mediaEnabled ? fastDetector.getActiveProvider() : "",
+                    model = mediaEnabled ? fastDetector.getActiveModel() : "";
             main.post(() -> {
                 if (!running || !recognitionActive || !censorScreen.isCurrent(screenGeneration)) return;
                 DiagnosticsRepository.begin(DIAGNOSTICS_MODE, config.getInferenceResolution());
@@ -1331,6 +1312,33 @@ final class AccessibilityLegacyPipeline {
         } finally {
             initializing.set(false);
         }
+    }
+
+    private void initializeFastModel(DetectorConfig config, DetectorConfig fastConfig, long startupSession)
+            throws Exception {
+        long fastInitStarted = SystemClock.uptimeMillis();
+        Log.i(TAG, "STARTUP session=" + startupSession
+                + " phase=fast-init-begin uptimeMs=" + fastInitStarted);
+        if (fastDetector == null) {
+            fastDetector = createDetector(fastConfig, true);
+            if (usesAtomicScenePipeline(config)) {
+                try {
+                    // The CPU fast lane leaves the 512px quality lane free to use NNAPI.
+                    fastDetector.initializeForProvider("CPU");
+                } catch (Exception cpuUnavailable) {
+                    Log.w(TAG, "Dedicated CPU fast topology unavailable; benchmarking fallback", cpuUnavailable);
+                    fastDetector.initialize();
+                }
+            } else {
+                fastDetector.initialize();
+            }
+        } else {
+            fastDetector.setConfig(fastConfig);
+        }
+        fastDetector.refreshPowerPolicy();
+        Log.i(TAG, "STARTUP session=" + startupSession + " phase=fast-init-end durationMs="
+                + (SystemClock.uptimeMillis() - fastInitStarted)
+                + " uptimeMs=" + SystemClock.uptimeMillis() + " provider=" + fastDetector.getActiveProvider());
     }
 
     private void scheduleQualityDetectorInitialization(DetectorConfig requestedConfig) {
@@ -1353,7 +1361,10 @@ final class AccessibilityLegacyPipeline {
 
     /** Warms optional refinement without holding time-to-first-censor behind provider setup. */
     private void initializeQualityDetector(DetectorConfig requestedConfig) {
-        if (!censorScreen.eligible()) { qualityInitializing.set(false); return; }
+        if (!censorScreen.eligible() || !usesAtomicScenePipeline(detectorConfig)) {
+            qualityInitializing.set(false);
+            return;
+        }
         long screenGeneration = censorScreen.generation();
         optionalInferenceLock.lock();
         DetectionEngine candidate = null;
@@ -1375,9 +1386,9 @@ final class AccessibilityLegacyPipeline {
             DetectionEngine realtime = fastDetector;
             candidate.initializeWithoutBenchmark(
                     realtime == null ? "CPU" : realtime.getActiveProvider());
-            if (!running || !censorScreen.isCurrent(screenGeneration)) return;
             DetectorConfig latestConfig = detectorConfig;
-            if (latestConfig != null) candidate.setConfig(qualityDetectorConfig(latestConfig));
+            if (!running || !censorScreen.isCurrent(screenGeneration) || !usesAtomicScenePipeline(latestConfig)) return;
+            candidate.setConfig(qualityDetectorConfig(latestConfig));
             detector = candidate;
             candidate = null;
             qualityConcurrencyGovernor.reset();
@@ -1483,10 +1494,11 @@ final class AccessibilityLegacyPipeline {
             }
             long requestedDocumentEpoch = visualDocumentEpoch.get();
             boolean captureWindow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && activeWindowId >= 0;
+            DetectorConfig currentConfig = detectorConfig;
             boolean imageCandidate = captureWindow && Build.VERSION.SDK_INT >= 34
-                    && !livePackage.isEmpty();
+                    && !livePackage.isEmpty() && currentConfig != null && !currentConfig.getEnabledCategories().isEmpty();
             NativeImageSizeSnapshot.Source imageSource = imageCandidate ? new NativeImageSizeSnapshot.Source(
-                    this, detectorConfig, requestedEpoch, requestedDocumentEpoch,
+                    this, currentConfig, requestedEpoch, requestedDocumentEpoch,
                     nativeImageContentGeneration.get(), requestedGeneration) : null;
             NativeImageSizeSnapshot imageBefore = imageSource != null && Build.VERSION.SDK_INT >= 34
                     ? readNativeImageSize(imageSource, livePackage, activeWindowId) : null;
@@ -1636,7 +1648,7 @@ final class AccessibilityLegacyPipeline {
             latestCaptureWidth = wrapped.getWidth();
             latestCaptureHeight = wrapped.getHeight();
             DetectorConfig currentConfig = detectorConfig;
-            if (imageSource != null) {
+            if (imageSource != null && currentConfig != null && !currentConfig.getEnabledCategories().isEmpty()) {
                 NativeImageSizeSnapshot imageAfter = captureWindow && Build.VERSION.SDK_INT >= 34
                         ? readNativeImageSize(imageSource, foregroundPackage, requestedWindowId) : null;
                 NativeImageSizePolicy.Result imageAdmission = NativeImageSizePolicy.evaluate(
@@ -3116,6 +3128,11 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void runInference(InferenceFrame candidate) throws Exception {
+        DetectorConfig config = detectorConfig;
+        if (config != null && config.getEnabledCategories().isEmpty()) {
+            runInferencePass(candidate, null, true, true);
+            return;
+        }
         DetectionEngine realtime = fastDetector == null ? detector : fastDetector;
         if (realtime == null) return;
         FastPriorityInferenceGate.FastDemand fastDemand = candidate.fastDemand;
@@ -3268,7 +3285,9 @@ final class AccessibilityLegacyPipeline {
         int height = candidate.sourceHeight;
         boolean qualityActiveAtFastStart = fastPass && qualityInferenceExecuting.get();
         List<Detection> visualDetections;
-        if (fastPass) {
+        if (engine == null) {
+            visualDetections = Collections.emptyList();
+        } else if (fastPass) {
             visualDetections = detectFastFrame(engine, frame, width, height);
         } else {
             FastPriorityInferenceGate.QualityAdmission admission = tryAcquireQualityGate();
@@ -3285,7 +3304,7 @@ final class AccessibilityLegacyPipeline {
         boolean concurrentQualityOverlap = fastPass
                 && concurrentQualityConfigured()
                 && (qualityActiveAtFastStart || qualityInferenceExecuting.get());
-        if (fastPass) {
+        if (fastPass && engine != null) {
             observeFastConcurrency(engine.getLastRuntimeMs(), concurrentQualityOverlap);
         }
         if (!fastPass && engine.wasLastRunCancelled()) {
@@ -3698,12 +3717,13 @@ final class AccessibilityLegacyPipeline {
             if (track != null && track.isQualityOnly()) qualityOnlyTrackCount++;
         }
         recordSupplementedTrackState(tracks, width, height, candidate.labCensorFrame);
-        long inferenceMs = engine.getLastInferenceMs();
-        long preprocessMs = engine.getLastPreprocessMs();
-        long runtimeMs = engine.getLastRuntimeMs();
-        long postprocessMs = engine.getLastPostprocessMs();
+        long inferenceMs = engine == null ? 0 : engine.getLastInferenceMs();
+        long preprocessMs = engine == null ? 0 : engine.getLastPreprocessMs();
+        long runtimeMs = engine == null ? 0 : engine.getLastRuntimeMs();
+        long postprocessMs = engine == null ? 0 : engine.getLastPostprocessMs();
         boolean firstFastFrame = firstFrameReported.compareAndSet(false, true);
-        if (firstFastFrame) {
+        if (engine != null) firstVisualFrameReported.set(true);
+        if (firstFastFrame && engine != null) {
             Log.i(TAG, "First accessibility fast frame processed in "
                     + inferenceMs + " ms at " + width + "x" + height);
         }
@@ -4188,12 +4208,13 @@ final class AccessibilityLegacyPipeline {
 
     static boolean usesStreamingQualityPipeline(DetectorConfig config) {
         return usesContinuousMotionInference(config)
+                && !config.getEnabledCategories().isEmpty()
                 && config.getInferenceResolution() > FAST_INFERENCE_RESOLUTION;
     }
 
     /** HIGH and ULTRA have a distinct higher-resolution settled observation to join atomically. */
     static boolean usesAtomicScenePipeline(DetectorConfig config) {
-        return config != null && config.getInferenceThreads() >= 3
+        return config != null && !config.getEnabledCategories().isEmpty() && config.getInferenceThreads() >= 3
                 && config.getInferenceResolution() > FAST_INFERENCE_RESOLUTION;
     }
 
@@ -5861,9 +5882,21 @@ final class AccessibilityLegacyPipeline {
                 publishDiagnostics(diagnosticsOverlayText());
             }
         });
+        DetectorConfig previousConfig = detectorConfig;
         DetectorConfig config = settings.loadDetectorConfig();
         detectorConfig = config;
         invalidateWorldCache("settings-reload");
+        if (previousConfig != null && !previousConfig.getEnabledCategories().isEmpty()
+                && config.getEnabledCategories().isEmpty()) {
+            // Discard visual identities from the previous settings without resetting live text tracks.
+            if (tracker != null) tracker.clearVisualTracks();
+            discardPendingInference();
+            clearQualityBackfill();
+            cachedQualityVisual = VisualDetectionSnapshot.EMPTY;
+            qualityVisualStabilizer.clear();
+            clearVisualGeometryHistory();
+            sourceTrackContinuity.clear();
+        }
         main.post(() -> {
             if (overlay != null) {
                 // Accessibility deltas already move every box at event cadence. Detector
@@ -5881,6 +5914,9 @@ final class AccessibilityLegacyPipeline {
         textRefreshRequested.set(true);
         if (detector != null) detector.setConfig(qualityDetectorConfig(config));
         if (fastDetector != null) fastDetector.setConfig(fastDetectorConfig(config));
+        if (recognitionActive && fastDetector == null && previousConfig != null
+                && previousConfig.getEnabledCategories().isEmpty() && !config.getEnabledCategories().isEmpty())
+            schedulePipelineInitialization(true);
         refreshDetectorPowerPolicy(inferenceWorker, true);
         refreshDetectorPowerPolicy(qualityInferenceWorker, false);
         if (usesAtomicScenePipeline(config) && detector == null
@@ -6975,6 +7011,7 @@ final class AccessibilityLegacyPipeline {
         try {
             droppedInferenceFrames.set(0L);
             firstFrameReported.set(false);
+            firstVisualFrameReported.set(false);
             firstOverlayReported.set(false);
             lastFastOverlayGeneration = Long.MIN_VALUE;
             resetScrollCompensation();

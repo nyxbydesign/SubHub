@@ -131,7 +131,7 @@
                     </LinearLayout>
                 </LinearLayout>
                 <LinearLayout android:id="@+id/censor_detection_section" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="@dimen/ui_gap_group" android:orientation="vertical" android:padding="0dp">
-                    <TextView style="@style/Widget.SubHub.FieldLabel" android:layout_marginTop="0dp" android:text="@string/detection_title" />
+                    <TextView style="@style/Widget.SubHub.SectionHeader" android:accessibilityHeading="true" android:layout_marginTop="0dp" android:text="@string/censor_media_heading" />
                     <TextView style="@style/Widget.SubHub.FieldLabel" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="@dimen/ui_gap_section" android:text="@string/confidence" android:visibility="gone" />
                     <TextView style="@style/Widget.SubHub.FieldLabel" android:id="@+id/confidence_value" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="@color/accent_text" android:visibility="gone" />
                     <TextView style="@style/Widget.SubHub.FieldLabel" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="@dimen/ui_gap_group" android:text="@string/performance_preset" />
@@ -168,8 +168,9 @@
                         <RadioButton android:id="@+id/radio_coverage_person" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:buttonTint="@color/toggle_tint" android:text="@string/censor_coverage_person" />
                     </com.subhub.app.util.CompactChoiceGroup>
                 </LinearLayout>
+                <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginTop="@dimen/ui_gap_group" android:background="@color/outline_subtle" />
                 <LinearLayout android:id="@+id/censor_text_section" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="@dimen/ui_gap_group" android:orientation="vertical" android:padding="0dp">
-                    <TextView style="@style/Widget.SubHub.FieldLabel" android:layout_marginTop="0dp" android:text="@string/text_smut_title" />
+                    <TextView style="@style/Widget.SubHub.SectionHeader" android:accessibilityHeading="true" android:layout_marginTop="0dp" android:text="@string/censor_text_heading" />
                     <GridLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="@dimen/ui_gap_control" android:columnCount="2">
                         <com.subhub.app.util.StateToggle android:id="@+id/switch_smut_text" style="@style/Widget.SubHub.SettingsToggle" android:layout_columnSpan="2" android:text="@string/text_smut_enable" />
                     </GridLayout>

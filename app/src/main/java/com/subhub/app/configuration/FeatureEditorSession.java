@@ -229,6 +229,13 @@ public final class FeatureEditorSession {
         return current==null?scope.peer.name:current.name;
     }
     public static boolean internal(Context context){FeatureEditorSession scope=scope(context);return scope!=null&&scope.internal;}
+    /** Scope local editor-only UI state to the exact installation, Demo or pairing generation. */
+    public static String localEditorStateKey(AppCompatActivity activity) {
+        FeatureEditorSession scope = scope(activity);
+        if (scope == null) return "local";
+        if (scope.internal) return "demo:" + scope.internalGeneration;
+        return "peer:" + scope.peer.identity + ":" + scope.peer.generation;
+    }
     public static boolean canEditAppScope(AppCompatActivity activity) {
         FeatureEditorSession scope = scope(activity);
         if (scope == null) return !DummySubPreview.isRequested(activity.getIntent())

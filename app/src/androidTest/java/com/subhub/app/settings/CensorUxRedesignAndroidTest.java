@@ -146,6 +146,39 @@ public final class CensorUxRedesignAndroidTest {
         }
     }
 
+    @Test public void mediaOffKeepsTextIndependentAndRestoresPriorCategories() throws Exception {
+        SettingsRepository repository = new SettingsRepository(context);
+        Set<String> selected = Set.of("breasts", "face_female");
+        repository.saveDetection(25, selected);
+        preferences.edit().putBoolean(SettingsRepository.KEY_TEXT_SMUT_ENABLED, true).commit();
+        SharedPreferences editorState = context.getSharedPreferences("censor_media_editor_state", Context.MODE_PRIVATE);
+        Set<String> originalMemory = editorState.getStringSet("local", null);
+        try (ActivityScenario<SettingsActivity> scenario = ActivityScenario.launch(SettingsActivity.class)) {
+            onView(withId(R.id.radio_preset_off)).perform(revealAboveNavigation(), click());
+            assertTrue(new FeatureModuleManager(context).isCensorEnabled());
+            assertFalse(repository.isMediaCensorEnabled());
+            assertTrue(repository.loadTextSmutConfig().isEnabled());
+            assertEquals(0, com.subhub.app.configuration.ConfigurationSchema.captureSection(context, "censor")
+                    .getJSONArray(SettingsRepository.KEY_ENABLED_CATEGORIES).length());
+            scenario.recreate();
+            scenario.onActivity(activity ->
+                    assertTrue(((CompoundButton) activity.findViewById(R.id.radio_preset_off)).isChecked()));
+            onView(withId(R.id.switch_smut_text)).perform(revealAboveNavigation(), click());
+            assertFalse(repository.loadTextSmutConfig().isEnabled());
+            onView(withId(R.id.switch_smut_text)).perform(revealAboveNavigation(), click());
+            assertTrue(repository.loadTextSmutConfig().isEnabled());
+            assertFalse(repository.isMediaCensorEnabled());
+            onView(withId(R.id.radio_preset_low)).perform(revealAboveNavigation(), click());
+            assertEquals(selected, repository.loadMediaCategories());
+            assertTrue(repository.loadTextSmutConfig().isEnabled());
+        } finally {
+            SharedPreferences.Editor restore = editorState.edit();
+            if (originalMemory == null) restore.remove("local");
+            else restore.putStringSet("local", originalMemory);
+            assertTrue(restore.commit());
+        }
+    }
+
     @Test public void legacyAnusOnlyUsesTheCombinedAssTileAndSavesBothClassesOnEnable() {
         SettingsRepository repository = new SettingsRepository(context);
         repository.saveDetection(25, new LinkedHashSet<>(java.util.Arrays.asList("anus", "face")));
