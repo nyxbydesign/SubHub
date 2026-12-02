@@ -297,15 +297,17 @@ public final class FullAccessDataPresentationAndroidTest {
         var detail = new FullAccessNotificationListener.Preview("Synthetic background notice", "Approved fixture");
         var prefs = context.getSharedPreferences(com.subhub.app.remote.BackgroundSyncPreferences.STORE, 0);
         var original = new java.util.LinkedHashMap<>(prefs.getAll());
-        String enabled = com.subhub.app.remote.BackgroundSyncPreferences.ENABLED;
+        String enabled = "enabled";
         try {
             assertTrue(prefs.edit().putBoolean(enabled, false).commit());
+            assertFalse(com.subhub.app.remote.BackgroundSyncPreferences.enabled(context));
             DemoFullAccess.recordNotification(context, choice, event, pkg, "message", postedAt,
                     preview, detail, "", false);
             DemoFullAccess.recordNotification(context, choice, event, pkg, "message", postedAt,
                     preview, detail, "", true); // Disabled after Android delivered the callback.
             assertEquals(0, demoBackgroundRows(context, choice, pkg).length());
             assertTrue(prefs.edit().putBoolean(enabled, true).commit());
+            assertTrue(com.subhub.app.remote.BackgroundSyncPreferences.enabled(context));
             DemoFullAccess.recordNotification(context, choice, event, pkg, "message", postedAt,
                     preview, detail, "", true);
             var rows = demoBackgroundRows(context, choice, pkg);

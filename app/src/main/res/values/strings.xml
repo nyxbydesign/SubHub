@@ -582,10 +582,8 @@
     <string name="help_censored_downloads">Export &amp; Downloads</string>
     <string name="help_customisation">Censor Customisation</string>
     <string name="help_popup_storm">Popup Storm Safety</string>
-    <string name="help_body_started">1. Unlock Dom mode and open People.\n2. Choose This device, then Contract to set apps, duration and feature rules.\n3. Complete Android permission setup in Settings.\n4. Return to the device profile and tap Start session.\n5. Switch to Sub mode for the read-only Contract and permitted session actions.</string>
     <string name="help_body_perms">Display over other apps lets SubHub draw censors and safety controls. Accessibility powers App Mode, foreground-app assignment, visible-text geometry, taps, scrolling, and daily limits. Android 13+ notification access keeps protection status visible. Screen Capture is optional and Android asks for MediaProjection approval every session. Hardcore requests Device Admin separately; ordinary censoring never needs it.</string>
     <string name="help_body_dom_sub">Dom configures a selected device through People → Profile → Contract and ends its session from the profile. Sub can view the contract and statistics, start a local session, and use permitted Wallet actions. Sub has no End session control. Profile contains your name, avatar and About me, alongside Stats and Achievements. Settings contains local security, permissions and recovery. Sub can disable Censor, Limits, Tributes, Whispers or Popup Storm in Profile → Allowed features. Disabled sections cannot run or be changed by a Dom, including queued updates. Switching roles preserves settings and the active session.</string>
-    <string name="help_body_service_timers">Choose a duration in the device’s Contract before starting a session. Start session opens the local start flow. Dom can use End session on the device profile to release an active session. After reboot, an active lock can resume App Mode when Android allows it. Screen Capture needs fresh Android approval.</string>
     <string name="help_body_app_assignment">Dom → People → This device → Contract → Apps has one include/exclude list. Every enabled service feature uses it: Censor, Limits, Subliminal Messaging and Popup Storm. Excluded apps do not participate. The list does not turn features on or change app-specific daily allowances. Existing selections migrate to one combined list; new installations start empty.</string>
     <string name="help_body_subliminal">Enable Subliminal Messaging and choose its phrases, opacity and timing in Contract → Atmosphere. It uses the same included-app list as the other service features. Accessibility shows one faint, touch-through message at a random safe position and removes it smoothly. Messages do not appear in SubHub, the keyboard, Android Settings or excluded apps. Only aggregate impression counts are stored; message history and screen content are not.</string>
     <string name="help_body_censoring">Censor uses on-device detection for visible images and explicit text. Appearance stays independent from detection coverage. Censor photos is in the Censor editor and creates censored copies on this device; originals remain unless deletion is explicitly selected.</string>
@@ -603,12 +601,6 @@
     <string name="shortcut_start_protection">Enter Service</string>
     <string name="shortcut_start_protection_long">Enter SubHub service</string>
     <string name="commitment_time_served">Time served · %1$s</string>
-    <string name="commitment_view_pact">View Service Lock</string>
-    <string name="commitment_timer_1h">1 h</string>
-    <string name="commitment_timer_24h">24 h</string>
-    <string name="commitment_timer_7d">7 d</string>
-    <string name="commitment_timer_30d">30 d</string>
-    <string name="commitment_timer_permanent">Permanent · Until Released</string>
     <string name="penance_title">Wallet</string>
     <string name="penance_subtitle">Temptation, tribute, and your ledger.</string>
     <string name="penance_home_title">Tributes</string>

@@ -22,6 +22,7 @@ import com.subhub.app.databinding.ViewWalletConnectionBinding;
 import com.subhub.app.help.HelpActivity;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.settings.FeatureModuleManager;
+import com.subhub.app.settings.SharedPreferenceTestRestore;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
@@ -150,36 +151,43 @@ public final class WalletCurrencyAndroidTest {
             host.onActivity(activity -> {
                 var binding = ViewWalletConnectionBinding.inflate(LayoutInflater.from(activity));
                 var summary = new TextView(activity);
-                var autoPay = new HardcoreAutoPayManager(context);
-                autoPay.pause("Fixture pause");
-                try (var connection = new WalletConnectionController(activity, binding, summary,
-                        (message, duration) -> fail("Refreshing Wallet labels must not show feedback"))) {
-                    TextView[] labels = {summary, binding.paypalSandboxStatus, binding.paypalVaultStatus,
-                            binding.buttonLinkPaypalWallet, binding.walletCurrencyStatus, binding.paypalAutoPayStatus};
-                    int[] writes = new int[labels.length];
-                    for (int i = 0; i < labels.length; i++) {
-                        int index = i;
-                        labels[i].addTextChangedListener(new TextWatcher() {
-                            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
-                            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
-                                writes[index]++;
-                            }
-                            @Override public void afterTextChanged(Editable text) {}
-                        });
+                var preferences = context.getSharedPreferences("subhub_hardcore_auto_pay", Context.MODE_PRIVATE);
+                var original = preferences.getAll();
+                try {
+                    // This fixture observes paused UI state without authorizing any payment.
+                    assertTrue(preferences.edit().remove("enabled")
+                            .putString("permanent_session_status_v1", "PAUSED")
+                            .putString("permanent_session_error_v1", "Fixture pause").commit());
+                    try (var connection = new WalletConnectionController(activity, binding, summary,
+                            (message, duration) -> fail("Refreshing Wallet labels must not show feedback"))) {
+                        TextView[] labels = {summary, binding.paypalSandboxStatus, binding.paypalVaultStatus,
+                                binding.buttonLinkPaypalWallet, binding.walletCurrencyStatus, binding.paypalAutoPayStatus};
+                        int[] writes = new int[labels.length];
+                        for (int i = 0; i < labels.length; i++) {
+                            int index = i;
+                            labels[i].addTextChangedListener(new TextWatcher() {
+                                @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+                                @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                                    writes[index]++;
+                                }
+                                @Override public void afterTextChanged(Editable text) {}
+                            });
+                        }
+
+                        connection.refresh();
+                        connection.onResume();
+                        assertArrayEquals(new int[6], writes);
+
+                        assertTrue(preferences.edit()
+                                .putString("permanent_session_error_v1", "Changed fixture pause").commit());
+                        connection.refresh();
+                        connection.onResume();
+                        assertArrayEquals(new int[]{0, 0, 0, 0, 0, 1}, writes);
+                        assertEquals(activity.getString(R.string.paypal_auto_pay_paused_status, "Changed fixture pause"),
+                                binding.paypalAutoPayStatus.getText().toString());
                     }
-
-                    connection.refresh();
-                    connection.onResume();
-                    assertArrayEquals(new int[6], writes);
-
-                    autoPay.pause("Changed fixture pause");
-                    connection.refresh();
-                    connection.onResume();
-                    assertArrayEquals(new int[]{0, 0, 0, 0, 0, 1}, writes);
-                    assertEquals(activity.getString(R.string.paypal_auto_pay_paused_status, "Changed fixture pause"),
-                            binding.paypalAutoPayStatus.getText().toString());
                 } finally {
-                    autoPay.disable();
+                    SharedPreferenceTestRestore.restore(preferences, original);
                 }
             });
         }
