@@ -352,8 +352,17 @@ public final class TasksAndroidTest {
             assertEquals(detail ? View.VISIBLE : View.GONE, badge.getVisibility());
             assertEquals("Exactly one role indicator", 1,
                     (badge.isShown() ? 1 : 0) + (control.isShown() ? 1 : 0));
-            assertFalse("No manual refresh control", containsText(
-                    activity.findViewById(R.id.role_page_body), "Refresh"));
+            View body = activity.findViewById(R.id.role_page_body);
+            assertFalse("No manual refresh control", containsText(body, "Refresh"));
+            View target = body.findViewWithTag("tasks_target");
+            if (dom) {
+                assertNotNull("Dom keeps the Sub target label", target);
+                assertEquals(repository.name(), ((android.widget.TextView) target).getText().toString());
+            } else {
+                assertNull("Sub has no name row below the header", target);
+            }
+            assertEquals(activity.getString(R.string.tasks_title),
+                    ((android.widget.TextView) root.findViewById(R.id.primary_header_title)).getText().toString());
             assertEquals(activity.getString(dom ? R.string.role_dom : R.string.role_sub),
                     badge.getText().toString());
             assertFalse("Detail role badge is read-only", badge.isClickable());
@@ -649,7 +658,7 @@ public final class TasksAndroidTest {
             awaitTag(page, "tasks_create"); tap("tasks_create");
             edit("tasks_title", titlePrefix + "must not be submitted");
             switchRole(page, false);
-            awaitTag(page, "tasks_target");
+            awaitTag(page, "tasks_summary");
             onView(withTagValue(is("tasks_allowed"))).check(doesNotExist());
             onView(withTagValue(is("tasks_save"))).check(doesNotExist());
             onView(withTagValue(is("tasks_create"))).check(doesNotExist());
@@ -671,7 +680,12 @@ public final class TasksAndroidTest {
             profile.onActivity(activity -> assertNull(activity.findViewById(android.R.id.content).findViewWithTag("sub_feature:tasks")));
         }
         try (ActivityScenario<TasksActivity> page = launch()) {
-            awaitTag(page, "tasks_target");
+            await(() -> {
+                AtomicBoolean ready = new AtomicBoolean();
+                page.onActivity(activity -> ready.set(containsText(activity.findViewById(R.id.role_page_body),
+                        activity.getString(R.string.tasks_disabled))));
+                return ready.get();
+            });
             onView(withTagValue(is("tasks_allowed"))).check(doesNotExist());
             onView(withText(R.string.tasks_disabled)).check(matches(isDisplayed()));
             switchRole(page, true);

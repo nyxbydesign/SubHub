@@ -64,7 +64,7 @@ public final class TasksActivity extends RolePage {
     private boolean taskDataDirty;
     private final List<TaskAttachmentView> inlineMedia = new ArrayList<>();
     private List<Object> renderedState, renderedLocation;
-    private boolean renderedLoading;
+    private boolean renderedLoading, renderedTaskContent;
     private final java.util.Map<String, TaskCard> taskCards = new java.util.HashMap<>();
     private final Set<String> shownCards = new HashSet<>();
     private final Handler clock = new Handler(Looper.getMainLooper());
@@ -303,7 +303,7 @@ public final class TasksActivity extends RolePage {
         if (model.form.isEmpty() && model.failure == null && signature.equals(renderedState)
                 && body.getChildCount() > 0 && inlineMedia.stream().noneMatch(TaskAttachmentView::isClosed)
                 && (inlineMedia.isEmpty() || inlineAuthorized()) && (!renderedLoading || model.loading)) return;
-        boolean changedLocation = renderedLocation != null && body.findViewWithTag("tasks_target") != null
+        boolean changedLocation = renderedLocation != null && renderedTaskContent && body.getChildCount() > 0
                 && !location.equals(renderedLocation);
         if (changedLocation) resetPagePosition();
         renderedState = signature; renderedLocation = location; renderedLoading = model.loading;
@@ -317,6 +317,7 @@ public final class TasksActivity extends RolePage {
         Snapshot state = model.snapshot;
         closeInlineMedia();
         body.removeAllViews();
+        renderedTaskContent = false;
         boolean nested = !primary || repository.internal() && !allowsPrimaryDemoNavigation()
                 || !model.form.isEmpty() || !model.selected.isEmpty();
         TextView back = com.subhub.app.util.PrimaryHeader.backButton(findViewById(android.R.id.content));
@@ -348,7 +349,8 @@ public final class TasksActivity extends RolePage {
             PersonUi.text(PersonUi.card(body), getString(R.string.tasks_unavailable), true);
             return;
         }
-        PersonUi.text(body, state.name, true).setTag("tasks_target");
+        renderedTaskContent = true;
+        if (state.dom) PersonUi.text(body, state.name, true).setTag("tasks_target");
         if (repository.internal()) {
             PersonUi.text(body, getString(internalSubView ? R.string.internal_tasks_sub_view : R.string.internal_tasks_author_view), false);
             if (model.form.isEmpty() && model.selected.isEmpty()) PersonUi.action(body,
@@ -896,7 +898,7 @@ public final class TasksActivity extends RolePage {
             Snapshot value = new Snapshot();
             TaskRepository.Target target = repo.target();
             value.scope = target.scope; value.dom = repo.isDom(); value.allowed = repo.allowed(); value.internal = repo.internal();
-            value.name = repo.name();
+            if (value.dom) value.name = repo.name();
             value.chosen = repo.internal() || SubFeaturePolicy.chosen(app, "tasks");
             value.canOptOut = repo.person.isLocal() && !value.dom && !DeviceRolePreferences.isDomWorkspace(app);
             value.supported = repo.supported();
