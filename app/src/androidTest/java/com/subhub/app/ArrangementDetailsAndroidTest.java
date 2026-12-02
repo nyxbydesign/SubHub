@@ -17,6 +17,7 @@ import androidx.test.core.app.ActivityScenario;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.people.AtmosphereContractDetails;
 import com.subhub.app.people.LocalContractDetails;
+import com.subhub.app.detection.text.TextSmutConfig;
 import com.subhub.app.penance.PenanceInfraction;
 import com.subhub.app.penance.PenanceManager;
 import com.subhub.app.security.ControllerPinManager;
@@ -91,6 +92,42 @@ public class ArrangementDetailsAndroidTest {
             page.onActivity(a -> assertExpanded(a, ""));
             verifyRenderedDetails(page, false);
             page.onActivity(a -> assertSections(a, 0));
+        }
+    }
+
+    @Test public void censorContractGroupsMediaOffAndActiveTextBelowAppScope() {
+        assertTrue(settings.edit().putBoolean(FeatureModuleManager.KEY_CENSOR_ENABLED, true)
+                .putStringSet(SettingsRepository.KEY_ENABLED_CATEGORIES, java.util.Set.of())
+                .putBoolean(SettingsRepository.KEY_TEXT_SMUT_ENABLED, true)
+                .putStringSet(SettingsRepository.KEY_TEXT_SMUT_CATEGORIES,
+                        java.util.Set.of(TextSmutConfig.CATEGORY_EXPLICIT)).commit());
+        try (ActivityScenario<com.subhub.app.people.ContractActivity> page =
+                ActivityScenario.launch(com.subhub.app.people.ContractActivity.class)) {
+            awaitContract(page);
+            openSection("censor");
+            page.onActivity(activity -> {
+                View content = activity.findViewById(R.id.role_page_body);
+                assertSection(activity, content, "censor", R.string.sub_censor_title,
+                        activity.getString(R.string.role_filter_count, 1));
+                ViewGroup details = detail(activity, "censor");
+                assertSame(details, details.findViewWithTag("contract_section:apps").getParent());
+                assertTrue(text(details).contains(activity.getString(R.string.arrangement_censor_look)));
+                int last = details.getChildCount() - 1;
+                View media = details.getChildAt(last - 2);
+                View divider = details.getChildAt(last - 1);
+                View textBlock = details.getChildAt(last);
+                assertTrue(media.isShown());
+                assertTrue(textBlock.isShown());
+                assertEquals(View.class, divider.getClass());
+                assertTrue(divider.getHeight() > 0);
+                assertTrue(text(media).contains(activity.getString(R.string.censor_media_heading)));
+                assertTrue(text(media).contains(activity.getString(R.string.arrangement_detail_line,
+                        activity.getString(R.string.arrangement_censor_quality),
+                        activity.getString(R.string.control_state_off))));
+                assertTrue(text(textBlock).contains(activity.getString(R.string.censor_text_heading)));
+                assertTrue(text(textBlock).contains(activity.getString(R.string.arrangement_censor_text)));
+                assertFalse(text(textBlock).contains(activity.getString(R.string.control_state_off)));
+            });
         }
     }
 

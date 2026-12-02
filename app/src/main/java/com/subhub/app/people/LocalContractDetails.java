@@ -28,7 +28,11 @@ public final class LocalContractDetails extends ContextWrapper {
     public String forSection(String section) {
         List<ArrangementDetail> rows;
         switch (section) {
-            case "censor": rows = censorArrangementRows(); break;
+            case "censor":
+                SettingsRepository repository = new SettingsRepository(this);
+                rows = censorArrangementRows(repository, repository.loadDetectorConfig(),
+                        repository.loadTextSmutConfig());
+                break;
             case "limits":
                 AppTimerManager timers = new AppTimerManager(this);
                 rows = limitsArrangementDetails(timers, timers.loadSettings(), false);
@@ -57,15 +61,41 @@ public final class LocalContractDetails extends ContextWrapper {
 
     private String format(List<ArrangementDetail> rows) {
         List<String> values = new ArrayList<>();
-        for (ArrangementDetail row : rows) values.add(getString(
-                R.string.arrangement_detail_line, getString(row.label), row.value));
+        for (ArrangementDetail row : rows) values.add(format(row));
         return String.join("\n\n", values);
     }
 
-    private List<ArrangementDetail> censorArrangementRows() {
-        SettingsRepository repository = new SettingsRepository(this);
+    private String format(ArrangementDetail row) {
+        return getString(R.string.arrangement_detail_line, getString(row.label), row.value);
+    }
+
+    PersonSnapshot.Section censorSection(SettingsRepository repository, boolean enabled) {
         DetectorConfig detector = repository.loadDetectorConfig();
         TextSmutConfig text = repository.loadTextSmutConfig();
+        int filterCount = detector.getEnabledCategories().size()
+                + (text.isEnabled() ? text.getEnabledCategories().size() : 0);
+        List<ArrangementDetail> rows = censorArrangementRows(repository, detector, text);
+        List<String> sharedRows = new ArrayList<>();
+        List<String> mediaRows = new ArrayList<>();
+        List<String> textRows = new ArrayList<>();
+        for (ArrangementDetail row : rows) {
+            switch (row.label) {
+                case R.string.arrangement_censor_quality, R.string.arrangement_censor_images -> mediaRows.add(format(row));
+                case R.string.arrangement_censor_text -> textRows.add(format(row));
+                default -> sharedRows.add(format(row));
+            }
+        }
+        return new PersonSnapshot.Section("censor", getString(R.string.sub_censor_title),
+                enabled && filterCount > 0 ? getString(R.string.role_filter_count, filterCount)
+                        : getString(R.string.role_disabled),
+                format(rows), Collections.emptyList(), List.of(
+                        new PersonSnapshot.Section.DetailGroup(0, sharedRows),
+                        new PersonSnapshot.Section.DetailGroup(R.string.censor_media_heading, mediaRows),
+                        new PersonSnapshot.Section.DetailGroup(R.string.censor_text_heading, textRows)));
+    }
+
+    private List<ArrangementDetail> censorArrangementRows(SettingsRepository repository,
+            DetectorConfig detector, TextSmutConfig text) {
         CensorAppearance appearance = repository.loadAppearance();
         List<ArrangementDetail> lines = new ArrayList<>();
         lines.add(
@@ -80,7 +110,8 @@ public final class LocalContractDetails extends ContextWrapper {
         lines.add(
                 detailLine(
                         R.string.arrangement_censor_quality,
-                        friendlyDetectionPreset(repository.loadDetectionPreset())));
+                        detector.getEnabledCategories().isEmpty() ? getString(R.string.control_state_off)
+                                : friendlyDetectionPreset(repository.loadDetectionPreset())));
         lines.add(
                 detailLine(
                         R.string.arrangement_censor_capture,
@@ -204,10 +235,7 @@ public final class LocalContractDetails extends ContextWrapper {
     }
 
     String censorArrangementDetails() {
-        List<String> lines = new ArrayList<>();
-        for (ArrangementDetail row : censorArrangementRows())
-            lines.add(getString(R.string.arrangement_detail_line, getString(row.label), row.value));
-        return android.text.TextUtils.join("\n\n", lines);
+        return forSection("censor");
     }
 
     private String friendlyCategories(Set<String> categories) {

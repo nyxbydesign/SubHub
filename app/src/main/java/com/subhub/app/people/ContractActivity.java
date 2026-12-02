@@ -219,17 +219,40 @@ public final class ContractActivity extends RolePage {
                 ContractAppList.add(detail, value);
             } else {
                 if (censor) section(detail, censorApps, R.drawable.ic_settings_apps, false);
-                if (!value.details.isEmpty()) for (String block : value.details.split("\\n\\s*\\n")) {
+                if (!value.detailGroups.isEmpty()) addDetailGroups(detail, value.detailGroups);
+                else if (!value.details.isEmpty()) for (String block : value.details.split("\\n\\s*\\n")) {
                     if ("atmosphere".equals(value.key) && block.startsWith(getString(R.string.atmosphere_whispers_title) + "\n"))
                         block = getString(R.string.overview_whispers) + block.substring(block.indexOf('\n'));
-                    SpannableString copyText = new SpannableString(block);
-                    int firstLine = block.indexOf('\n');
-                    if (firstLine > 0) copyText.setSpan(new StyleSpan(Typeface.BOLD), 0, firstLine, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    PersonUi.text(detail, copyText, false);
+                    addDetailBlock(detail, block);
                 }
             }
             parent.addView(detail, new LinearLayout.LayoutParams(-1, -2));
             details.put(value.key, detail); indicators.put(value.key, indicator); headers.put(value.key, header);
+        }
+
+        private void addDetailGroups(LinearLayout detail, java.util.List<PersonSnapshot.Section.DetailGroup> groups) {
+            boolean previousHeading = false;
+            for (PersonSnapshot.Section.DetailGroup group : groups) {
+                LinearLayout block = detail;
+                if (group.heading() != 0) {
+                    if (previousHeading) OverviewUi.divider(detail);
+                    block = PersonUi.column(context);
+                    LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
+                    size.topMargin = PersonUi.dp(context, 6);
+                    size.bottomMargin = PersonUi.dp(context, 4);
+                    detail.addView(block, size);
+                    OverviewUi.heading(block, group.heading(), 0, null);
+                    previousHeading = true;
+                }
+                for (String row : group.rows()) addDetailBlock(block, row);
+            }
+        }
+
+        private void addDetailBlock(LinearLayout detail, String block) {
+            SpannableString copy = new SpannableString(block);
+            int firstLine = block.indexOf('\n');
+            if (firstLine > 0) copy.setSpan(new StyleSpan(Typeface.BOLD), 0, firstLine, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            PersonUi.text(detail, copy, false);
         }
 
         private boolean isOpen(String key) {

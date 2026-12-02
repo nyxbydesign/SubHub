@@ -210,12 +210,24 @@ public final class PersonSnapshot {
     public static final class Section {
         public final String key, title, summary, details;
         public final List<App> apps;
+        final List<DetailGroup> detailGroups;
         public Section(String key, String title, String summary, String details) {
             this(key, title, summary, details, Collections.emptyList());
         }
         public Section(String key, String title, String summary, String details, List<App> apps) {
+            this(key, title, summary, details, apps, Collections.emptyList());
+        }
+        Section(String key, String title, String summary, String details, List<App> apps,
+                List<DetailGroup> detailGroups) {
             this.key = key; this.title = title; this.summary = summary; this.details = details;
             this.apps = Collections.unmodifiableList(new ArrayList<>(apps));
+            this.detailGroups = List.copyOf(detailGroups);
+        }
+
+        record DetailGroup(int heading, List<String> rows) {
+            DetailGroup {
+                rows = List.copyOf(rows);
+            }
         }
     }
 

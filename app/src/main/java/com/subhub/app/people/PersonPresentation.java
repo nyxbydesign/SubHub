@@ -12,7 +12,8 @@ final class PersonPresentation {
                 person.featureConsent, person.sync.runtime,
                 person.sync.contract, person.sync.hasPendingConfiguration()));
         for (PersonSnapshot.Section section : person.sections) {
-            result.addAll(Arrays.asList(section.key, section.title, section.summary, section.details));
+            result.addAll(Arrays.asList(section.key, section.title, section.summary, section.details,
+                    section.detailGroups));
             for (PersonSnapshot.App app : section.apps)
                 result.addAll(Arrays.asList(app.packageName, app.label, app.appIcon));
         }

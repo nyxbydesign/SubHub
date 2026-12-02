@@ -178,13 +178,7 @@ public final class LocalPersonRepository implements PersonRepository {
                         : context.getResources().getQuantityString(R.plurals.apps_included_count, apps.size(), apps.size()),
                 String.join("\n", names), apps));
 
-        Set<String> imageCategories = settings.loadDetectorConfig().getEnabledCategories();
-        com.subhub.app.detection.text.TextSmutConfig text = settings.loadTextSmutConfig();
-        int filterCount = imageCategories.size() + (text.isEnabled() ? text.getEnabledCategories().size() : 0);
-        sections.add(new PersonSnapshot.Section("censor", context.getString(R.string.sub_censor_title),
-                modules.isCensorEnabled() ? context.getString(R.string.role_filter_count, filterCount)
-                        : context.getString(R.string.role_disabled),
-                descriptions.forSection("censor")));
+        sections.add(descriptions.censorSection(settings, modules.isCensorEnabled()));
         boolean limitsEnabled = subLimits == null || (SubFeaturePolicy.allowed(context, "limits")
                 && settings.preferences().getBoolean(FeatureModuleManager.KEY_LIMITS_ENABLED, true)
                 && (subLimits.settings.perAppEnabled || subLimits.settings.totalEnabled));
