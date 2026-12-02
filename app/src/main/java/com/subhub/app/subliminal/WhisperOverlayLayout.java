@@ -41,8 +41,6 @@ class WhisperOverlayLayout extends FrameLayout {
         message.setShadowLayer(shadowRadius, 0f, shadowOffset, Color.BLACK);
         int shadowPadding = shadowRadius + shadowOffset;
         message.setPadding(shadowPadding, shadowPadding, shadowPadding, shadowPadding);
-        message.setBreakStrategy(Layout.BREAK_STRATEGY_SIMPLE);
-        message.setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE);
         addView(message, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
     }
 
