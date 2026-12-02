@@ -11,6 +11,7 @@ import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -20,6 +21,7 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.lifecycle.ViewModel;
 import androidx.lifecycle.ViewModelProvider;
 import com.subhub.app.R;
+import com.subhub.app.people.OverviewUi;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonRoutes;
 import com.subhub.app.people.PersonUi;
@@ -32,6 +34,7 @@ import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.SubFeaturePolicy;
 import com.subhub.app.util.InputFocusPolicy;
 import com.subhub.app.util.SubHubNavigation;
+import com.subhub.app.util.UiIdentity;
 import java.time.DayOfWeek;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -50,6 +53,7 @@ import org.json.JSONObject;
 
 /** Native, relationship-scoped task authoring and completion review. */
 public final class TasksActivity extends RolePage {
+    private static final int HISTORY_PREVIEW_ROWS = 3;
     private static final DateTimeFormatter START = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
             .withResolverStyle(ResolverStyle.STRICT);
     private static final String[] MIME_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif",
@@ -66,8 +70,8 @@ public final class TasksActivity extends RolePage {
     private final List<TaskAttachmentView> inlineMedia = new ArrayList<>();
     private List<Object> renderedState, renderedLocation;
     private boolean renderedLoading, renderedTaskContent;
-    private final java.util.Map<String, TaskCard> taskCards = new java.util.HashMap<>();
-    private final Set<String> shownCards = new HashSet<>();
+    private final Map<String, TaskRow> taskRows = new java.util.HashMap<>();
+    private final Set<String> shownRows = new HashSet<>();
     private final Handler clock = new Handler(Looper.getMainLooper());
     private final Runnable checkRouteAuthority = new Runnable() {
         @Override public void run() {
@@ -222,6 +226,7 @@ public final class TasksActivity extends RolePage {
         model.closeForm();
         model.selected = "";
         model.proofAttachments = false;
+        model.historyPage = false;
         render();
         scrollTop();
         if (isPrimaryDomTab()) refresh();
@@ -238,6 +243,7 @@ public final class TasksActivity extends RolePage {
         bindRoleNavigation();
         taskObservation = repository.observe(this::refresh);
         model.closeForm(); model.selected = ""; model.snapshot = null; renderedState = null;
+        model.historyPage = false;
         model.readSequence++;
         model.loading = false;
         taskDataDirty = false;
@@ -249,6 +255,7 @@ public final class TasksActivity extends RolePage {
         if (!model.form.isEmpty()) { model.closeForm(); render(); scrollTop(); }
         else if (model.proofAttachments) { model.proofAttachments = false; render(); scrollTop(); }
         else if (!model.selected.isEmpty()) { model.selected = ""; render(); scrollTop(); }
+        else if (model.historyPage) { model.historyPage = false; render(); scrollTop(); }
         else finish();
     }
 
@@ -296,9 +303,9 @@ public final class TasksActivity extends RolePage {
         if (mainTarget != null && model.loading && body.getChildCount() == 0) return;
         Snapshot state = model.snapshot;
         List<Object> location = java.util.Arrays.asList(model.scope, repository.domView(),
-                primary, model.form, model.selected, model.proofAttachments);
+                primary, model.form, model.selected, model.proofAttachments, model.historyPage);
         List<Object> signature = new ArrayList<>(location);
-        java.util.Collections.addAll(signature, model.busy, model.history, model.message,
+        java.util.Collections.addAll(signature, model.busy, model.message,
                 state == null ? null : model.selected.isEmpty() ? state.contentSignature
                         : java.util.Arrays.asList(state.contextSignature, state.rowSignatures.get(model.selected)));
         if (model.form.isEmpty() && model.failure == null && signature.equals(renderedState)
@@ -308,10 +315,10 @@ public final class TasksActivity extends RolePage {
                 && !location.equals(renderedLocation);
         if (changedLocation) resetPagePosition();
         renderedState = signature; renderedLocation = location; renderedLoading = model.loading;
-        shownCards.clear();
+        shownRows.clear();
         if (state == null) renderContent(); // Keep a saved position pending until real content arrives.
         else renderPage(this::renderContent);
-        taskCards.keySet().retainAll(shownCards);
+        taskRows.keySet().retainAll(shownRows);
     }
 
     private void renderContent() {
@@ -320,7 +327,7 @@ public final class TasksActivity extends RolePage {
         body.removeAllViews();
         renderedTaskContent = false;
         boolean nested = !primary || repository.internal() && !allowsPrimaryDemoNavigation()
-                || !model.form.isEmpty() || !model.selected.isEmpty();
+                || !model.form.isEmpty() || !model.selected.isEmpty() || model.historyPage;
         TextView back = com.subhub.app.util.PrimaryHeader.backButton(findViewById(android.R.id.content));
         back.setVisibility(nested ? View.VISIBLE : View.GONE);
         back.setOnClickListener(v -> navigateBack());
@@ -329,7 +336,8 @@ public final class TasksActivity extends RolePage {
         findViewById(R.id.primary_header_settings).setVisibility(nested ? View.GONE : View.VISIBLE);
         // Fit after all controls are set: the role badge and icon depend on this page's state.
         title("create".equals(model.form) ? R.string.tasks_new
-                : !model.form.isEmpty() ? R.string.tasks_request : R.string.tasks_title);
+                : !model.form.isEmpty() ? R.string.tasks_request
+                : model.historyPage && model.selected.isEmpty() ? R.string.tasks_history : R.string.tasks_title);
         if (state == null) return;
         if (state.dom != repository.domView()) {
             model.snapshot = null;
@@ -354,7 +362,7 @@ public final class TasksActivity extends RolePage {
         if (state.dom) PersonUi.text(body, state.name, true).setTag("tasks_target");
         if (repository.internal()) {
             PersonUi.text(body, getString(internalSubView ? R.string.internal_tasks_sub_view : R.string.internal_tasks_author_view), false);
-            if (model.form.isEmpty() && model.selected.isEmpty()) PersonUi.action(body,
+            if (model.form.isEmpty() && model.selected.isEmpty() && !model.historyPage) PersonUi.action(body,
                     internalSubView ? R.string.internal_tasks_switch_author : R.string.internal_tasks_switch_sub,
                     this::switchInternalTaskView, false).setTag("internal_tasks_switch_view");
         }
@@ -386,6 +394,10 @@ public final class TasksActivity extends RolePage {
             else { model.proofAttachments = false; detail(state, selected); }
             return;
         }
+        if (model.historyPage) {
+            historyPage(state);
+            return;
+        }
         List<TaskEngine.Occurrence> active = new ArrayList<>(), pending = new ArrayList<>(),
                 scheduled = new ArrayList<>(), historyRows = new ArrayList<>();
         Set<String> completed = new HashSet<>();
@@ -398,9 +410,7 @@ public final class TasksActivity extends RolePage {
                 case ACTIVE -> active.add(occurrence);
                 case PENDING -> pending.add(occurrence);
                 case SCHEDULED -> scheduled.add(occurrence);
-                case ACCEPTED, DENIED, TIMED_OUT, REFUSED, SKIPPED, CANCELLED, FORGIVEN -> {
-                    if (model.history) historyRows.add(occurrence);
-                }
+                case ACCEPTED, DENIED, TIMED_OUT, REFUSED, SKIPPED, CANCELLED, FORGIVEN -> historyRows.add(occurrence);
             }
         }
         SummaryCounterCard.add(body, "tasks_counts",
@@ -420,21 +430,50 @@ public final class TasksActivity extends RolePage {
             model.draft.putString("duration", "60");
             render(); scrollTop(); InputFocusPolicy.openActivityForReading(this);
         }, true);
-        CheckBox history = check(body, R.string.tasks_show_history, "tasks_history", model.history);
-        history.setOnCheckedChangeListener((button, checked) -> { model.history = checked; render(); });
-        if (active.isEmpty() && pending.isEmpty() && scheduled.isEmpty() && historyRows.isEmpty())
+        if (active.isEmpty() && pending.isEmpty() && scheduled.isEmpty())
             TasksUi.empty(body, R.string.tasks_no_open);
-        else {
-            section(state, R.string.tasks_active, active);
-            section(state, R.string.tasks_pending, pending);
-            section(state, R.string.tasks_scheduled, scheduled);
-            section(state, R.string.tasks_history, historyRows);
-        }
+        section(state, "active", R.string.tasks_active, active);
+        section(state, "pending", R.string.tasks_pending, pending);
+        section(state, "scheduled", R.string.tasks_scheduled, scheduled);
+        historyPreview(state, historyRows);
     }
 
-    private void section(Snapshot state, int heading, List<TaskEngine.Occurrence> visible) {
+    private void section(Snapshot state, String key, int heading, List<TaskEngine.Occurrence> visible) {
         if (visible.isEmpty()) return;
-        PersonUi.text(body, getString(R.string.tasks_section_count, getString(heading), visible.size()), true);
+        LinearLayout group = PersonUi.card(body);
+        group.setTag("tasks_group:" + key);
+        PersonUi.text(group, sectionTitle(heading, visible.size()), true);
+        appendTaskRows(group, state, visible, false);
+    }
+
+    private void historyPreview(Snapshot state, List<TaskEngine.Occurrence> rows) {
+        LinearLayout card = PersonUi.card(body);
+        card.setTag("tasks_history_preview");
+        LinearLayout heading = PersonUi.row(card, 0, sectionTitle(R.string.tasks_history, rows.size()), "", null);
+        heading.setTag("tasks_history");
+        UiIdentity.addActionChevron(heading);
+        UiIdentity.bindClick(card, () -> {
+            if (model.busy || model.loading) return;
+            model.historyPage = true;
+            render(); scrollTop();
+        });
+        appendTaskRows(card, state, rows.subList(0, Math.min(HISTORY_PREVIEW_ROWS, rows.size())), true);
+    }
+
+    private void historyPage(Snapshot state) {
+        LinearLayout card = PersonUi.card(body);
+        card.setTag("tasks_history_page");
+        List<TaskEngine.Occurrence> rows = new ArrayList<>();
+        for (TaskEngine.Occurrence occurrence : state.rows) if (occurrence.inHistory()) rows.add(occurrence);
+        if (rows.isEmpty()) PersonUi.text(card, getString(R.string.tasks_no_history), false);
+        else appendTaskRows(card, state, rows, false);
+    }
+
+    private String sectionTitle(int heading, int count) {
+        return getString(R.string.tasks_section_count, getString(heading), count);
+    }
+
+    private void appendTaskRows(LinearLayout group, Snapshot state, List<TaskEngine.Occurrence> visible, boolean preview) {
         DateTimeFormatter dateTime = TasksUi.shortDateTime(this);
         for (TaskEngine.Occurrence occurrence : visible) {
             DateTimeFormatter display = dateTime.withZone(occurrence.task.zone);
@@ -445,32 +484,33 @@ public final class TasksActivity extends RolePage {
                 default -> display.format(java.time.Instant.ofEpochMilli(occurrence.outcomeAt));
             };
             List<Object> signature = java.util.Arrays.asList(state.scope, state.dom,
-                    occurrence.task.title, timing, occurrence.status);
-            shownCards.add(occurrence.id);
-            TaskCard previous = taskCards.get(occurrence.id);
+                    occurrence.task.title, timing, occurrence.status, preview);
+            shownRows.add(occurrence.id);
+            if (group.getChildCount() > 0) OverviewUi.divider(group);
+            TaskRow previous = taskRows.get(occurrence.id);
             if (previous != null && signature.equals(previous.signature)) {
-                body.addView(previous.view);
+                if (previous.view.getParent() instanceof ViewGroup oldGroup) oldGroup.removeView(previous.view);
+                group.addView(previous.view);
                 continue;
             }
-            LinearLayout card = PersonUi.card(body);
-            card.setTag("task:" + occurrence.id);
-            taskCards.put(occurrence.id, new TaskCard(card, signature));
+            LinearLayout cell = PersonUi.column(this);
+            cell.setTag((preview ? "task_history_preview:" : "task:") + occurrence.id);
+            group.addView(cell, new LinearLayout.LayoutParams(-1, -2));
+            taskRows.put(occurrence.id, new TaskRow(cell, signature));
             String status = getString(statusLabel(occurrence.status));
-            PersonUi.row(card, R.drawable.ic_nav_tasks, occurrence.task.title, "", () -> {
+            Runnable open = preview ? null : () -> {
                 if (model.busy || model.loading) return;
                 model.selected = occurrence.id;
                 model.proofAttachments = false;
                 render(); scrollTop();
-            }, copy -> TasksUi.previewTiming(copy, occurrence.id, status, timing))
-                    .setTag("task_open:" + occurrence.id);
+            };
+            View row = PersonUi.row(cell, R.drawable.ic_nav_tasks, occurrence.task.title, "", open,
+                    copy -> TasksUi.previewTiming(copy, occurrence.id, status, timing));
+            if (!preview) row.setTag("task_open:" + occurrence.id);
         }
     }
 
-    private static final class TaskCard {
-        final LinearLayout view;
-        final List<Object> signature;
-        TaskCard(LinearLayout view, List<Object> signature) { this.view = view; this.signature = signature; }
-    }
+    private record TaskRow(LinearLayout view, List<Object> signature) { }
 
     private void detail(Snapshot state, TaskEngine.Occurrence occurrence) {
         LinearLayout card = PersonUi.card(body);
@@ -970,7 +1010,7 @@ public final class TasksActivity extends RolePage {
         private Snapshot snapshot;
         private Exception failure;
         private String person, scope = "", form = "", formToken = "", selected = "";
-        private boolean dom, busy, history, loading, proofAttachments;
+        private boolean dom, busy, historyPage, loading, proofAttachments;
         private int message;
         private long readSequence;
         private Bundle draft = new Bundle();
@@ -990,6 +1030,7 @@ public final class TasksActivity extends RolePage {
                 if (!form.isEmpty()) message = R.string.tasks_changed;
                 closeForm();
                 selected = "";
+                historyPage = false;
             }
             scope = next.scope; dom = next.dom; snapshot = next;
             if ("create".equals(form) && next.zone != null) draft.putString("zone", next.zone.getId());
@@ -1050,7 +1091,7 @@ public final class TasksActivity extends RolePage {
             if (state == null || !target.equals(state.getString("tasks.person"))) return;
             scope = state.getString("tasks.scope", ""); dom = state.getBoolean("tasks.dom");
             form = state.getString("tasks.form", ""); formToken = state.getString("tasks.token", "");
-            history = state.getBoolean("tasks.history");
+            historyPage = state.getBoolean("tasks.history_page");
             selected = state.getString("tasks.selected", "");
             proofAttachments = state.getBoolean("tasks.proofAttachments");
             Bundle saved = state.getBundle("tasks.draft"); if (saved != null) draft = saved;
@@ -1059,7 +1100,7 @@ public final class TasksActivity extends RolePage {
         private void save(Bundle state) {
             state.putString("tasks.person", person); state.putString("tasks.scope", scope); state.putBoolean("tasks.dom", dom);
             state.putString("tasks.form", form); state.putString("tasks.token", formToken); state.putBundle("tasks.draft", draft);
-            state.putBoolean("tasks.history", history); state.putBoolean("tasks.picker", picker != null);
+            state.putBoolean("tasks.history_page", historyPage); state.putBoolean("tasks.picker", picker != null);
             state.putString("tasks.selected", selected);
             state.putBoolean("tasks.proofAttachments", proofAttachments);
         }

@@ -791,6 +791,7 @@ public final class TasksAndroidTest {
         try (ActivityScenario<TasksActivity> page = launch()) {
             String id = occurrenceId(task);
             awaitTag(page, "tasks_history");
+            awaitTag(page, "task_history_preview:" + id);
             onView(withTagValue(is("task:" + id))).check(doesNotExist());
             tap("tasks_history");
             awaitTag(page, "task:" + id);
@@ -843,6 +844,12 @@ public final class TasksAndroidTest {
                     running.end(running.firstStart.toLocalDate()));
             assertPreviewTiming(page, approved, R.string.tasks_pending, 0,
                     Instant.ofEpochMilli(approvedProof.at));
+            page.onActivity(activity -> {
+                ViewGroup body = activity.findViewById(R.id.role_page_body);
+                assertGroupedTask(body, "active", running);
+                assertGroupedTask(body, "pending", approved);
+                assertGroupedTask(body, "scheduled", scheduled);
+            });
             page.onActivity(this::assertNarrowPreviewTiming);
             openTask(page, scheduled);
             assertDetailTiming(page, scheduled, R.string.tasks_scheduled);
@@ -890,7 +897,7 @@ public final class TasksAndroidTest {
             assertCompletionText(page, approved, requested);
             captureHistoryView(page, "approved-detail", "task_submission:" + occurrenceId(approved));
             androidx.test.espresso.Espresso.pressBack();
-            awaitTag(page, "tasks_history");
+            awaitTag(page, "tasks_history_page");
             openTask(page, declined);
             assertCompletionText(page, declined, submissionTimeText(declined, declinedProof.at));
             assertSubmissionVerdict(page, occurrenceId(declined), declinedProof.id, R.string.tasks_denied);
@@ -905,14 +912,23 @@ public final class TasksAndroidTest {
                 onView(withTagValue(is("task_completion_time:" + occurrenceId(noRequest)))).check(doesNotExist());
                 androidx.test.espresso.Espresso.pressBack();
             }
+            androidx.test.espresso.Espresso.pressBack();
+            assertHistoryPreview(page, expected.subList(0, 3));
+            tap("tasks_history");
+            assertHistoryPreviews(page, expected, approved, declined, cancelled, refused, skipped, expired);
             switchRole(page, false);
             awaitTag(page, "tasks_history");
+            tap("tasks_history");
             assertHistoryPreviews(page, expected, approved, declined, cancelled, refused, skipped, expired);
             assertPreviewTiming(page, approved, R.string.tasks_approved, 0, Instant.ofEpochMilli(at + 20_000L));
             captureHistoryView(page, "history-sub", null);
             TaskDefinition unrelated = seed("unrelated refresh", false);
-            awaitTag(page, "task:" + occurrenceId(unrelated));
+            refreshTasks(page);
             assertHistoryPreviews(page, expected, approved, declined, cancelled, refused, skipped, expired);
+            awaitNativeTaskControl(page, R.id.nav_tasks);
+            tapTaskControl(page, R.id.nav_tasks);
+            awaitTag(page, "task:" + occurrenceId(unrelated));
+            assertHistoryPreview(page, expected.subList(0, 3));
         }
     }
 
@@ -932,16 +948,13 @@ public final class TasksAndroidTest {
         Locale savedFormat = Locale.getDefault(Locale.Category.FORMAT);
         try (ActivityScenario<TasksActivity> page = launch()) {
             awaitTag(page, "task_preview_timing:" + occurrenceId(scheduled));
-            page.onActivity(activity -> {
-                // Android adopts the activity locale during launch. Set the divergent FORMAT
-                // locale after launch and ask the regular history control to rerender the list.
-                Locale.setDefault(Locale.Category.FORMAT, processLocale);
-                android.widget.CheckBox history =
-                        activity.findViewById(android.R.id.content).findViewWithTag("tasks_history");
-                assertNotNull(history);
-                assertFalse(history.isChecked());
-                history.setChecked(true);
-            });
+            // Android adopts the activity locale during launch. Navigate normally to render
+            // both lists after setting a different process FORMAT locale.
+            page.onActivity(activity -> Locale.setDefault(Locale.Category.FORMAT, processLocale));
+            tap("tasks_history");
+            awaitTag(page, "tasks_history_page");
+            androidx.test.espresso.Espresso.pressBack();
+            awaitTag(page, "task_preview_timing:" + occurrenceId(scheduled));
             capture("tasks-locale-list");
             page.onActivity(activity -> {
                 assertEquals(resourceLocale, activity.getResources().getConfiguration().getLocales().get(0));
@@ -952,6 +965,8 @@ public final class TasksAndroidTest {
                         "tasks_starts", taskTime(start, zone, resourceLocale));
             });
             String outcome = "task_preview_timing:" + occurrenceId(approved);
+            tap("tasks_history");
+            awaitTag(page, "tasks_history_page");
             awaitTag(page, outcome);
             onView(withTagValue(is(outcome))).perform(NativeUiActions.revealAboveNavigation());
             capture("tasks-locale-history");
@@ -1106,15 +1121,13 @@ public final class TasksAndroidTest {
             awaitTag(page, "task:" + occurrenceId(task));
         page.onActivity(activity -> {
             ViewGroup body = activity.findViewById(R.id.role_page_body);
-            List<String> actual = new ArrayList<>();
-            for (int i = 0; i < body.getChildCount(); i++) {
-                Object tag = body.getChildAt(i).getTag();
-                if (tag instanceof String && ((String) tag).startsWith("task:")) {
-                    String id = ((String) tag).substring(5);
-                    if (expected.contains(id)) actual.add(id);
-                }
-            }
-            assertEquals("History must follow transition time, with stable identity ties", expected, actual);
+            ViewGroup history = body.findViewWithTag("tasks_history_page");
+            assertNotNull(history);
+            assertEquals(activity.getString(R.string.tasks_history), ((android.widget.TextView)
+                    activity.findViewById(R.id.primary_header_title)).getText().toString());
+            assertEquals("History follows transition time, with stable identity ties",
+                    expected, taskRowIds(history, "task:"));
+            assertNull(body.findViewWithTag("tasks_summary"));
             for (TaskDefinition task : List.of(approved, declined, cancelled, refused, skipped, expired))
                 assertNull(body.findViewWithTag("task_completion_time:" + occurrenceId(task)));
         });
@@ -1125,6 +1138,40 @@ public final class TasksAndroidTest {
         onView(withTagValue(is(declinedTag))).perform(NativeUiActions.revealAboveNavigation()).check(matches(isDisplayed()));
         assertLayoutText(page, declinedTag, context.getString(R.string.tasks_denied));
         assertLayoutText(page, "task_preview_status:" + occurrenceId(cancelled), context.getString(R.string.tasks_cancelled));
+    }
+
+    private void assertHistoryPreview(ActivityScenario<TasksActivity> page, List<String> expected) throws Exception {
+        awaitTag(page, "tasks_history_preview");
+        page.onActivity(activity -> {
+            ViewGroup body = activity.findViewById(R.id.role_page_body);
+            ViewGroup preview = body.findViewWithTag("tasks_history_preview");
+            assertTrue(preview.isClickable());
+            assertTrue(preview.isFocusable());
+            assertEquals(expected, taskRowIds(preview, "task_history_preview:"));
+            assertNull(body.findViewWithTag("tasks_history_page"));
+            for (String id : expected) assertNull("Only the History card opens from this preview",
+                    body.findViewWithTag("task_open:" + id));
+        });
+    }
+
+    private void assertGroupedTask(ViewGroup body, String key, TaskDefinition task) {
+        ViewGroup group = body.findViewWithTag("tasks_group:" + key);
+        assertNotNull(group);
+        assertSame(body, group.getParent());
+        assertNotNull(group.getBackground());
+        View row = group.findViewWithTag("task:" + occurrenceId(task));
+        assertNotNull(row);
+        assertSame(group, row.getParent());
+        assertNull("A row does not add a second card inside its group", row.getBackground());
+    }
+
+    private static List<String> taskRowIds(ViewGroup group, String prefix) {
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < group.getChildCount(); i++) {
+            Object tag = group.getChildAt(i).getTag();
+            if (tag instanceof String label && label.startsWith(prefix)) ids.add(label.substring(prefix.length()));
+        }
+        return ids;
     }
 
     private void assertLayoutText(ActivityScenario<TasksActivity> page, String tag, String expected) throws Exception {
@@ -1484,8 +1531,10 @@ public final class TasksAndroidTest {
             page.recreate();
             awaitCounterRow(page, 1, 1, 0, 1);
             tap("tasks_history");
-            awaitCounterRow(page, 1, 1, 0, 1);
+            awaitTag(page, "tasks_history_page");
             openTask(page, pending);
+            androidx.test.espresso.Espresso.pressBack();
+            awaitTag(page, "tasks_history_page");
             androidx.test.espresso.Espresso.pressBack();
             awaitCounterRow(page, 1, 1, 0, 1);
         }

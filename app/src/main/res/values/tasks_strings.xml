@@ -25,7 +25,6 @@
     <string name="tasks_media_title">Task attachment</string>
     <string name="tasks_media_unavailable">This attachment is unavailable or cannot be played.</string>
     <string name="tasks_cancel">Cancel</string>
-    <string name="tasks_show_history">Show history</string>
     <string name="tasks_empty">No tasks.</string>
     <string name="tasks_empty_group">No tasks in this section.</string>
     <string name="tasks_active">Active</string>
