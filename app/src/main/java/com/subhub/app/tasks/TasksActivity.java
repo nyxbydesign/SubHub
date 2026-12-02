@@ -414,10 +414,10 @@ public final class TasksActivity extends RolePage {
             }
         }
         SummaryCounterCard.add(body, "tasks_counts",
-                new SummaryCounterCard.Counter(Integer.toString(completed.size()), R.string.tasks_completed),
+                new SummaryCounterCard.Counter(Integer.toString(scheduled.size()), R.string.tasks_scheduled),
                 new SummaryCounterCard.Counter(Integer.toString(active.size()), R.string.tasks_active),
                 new SummaryCounterCard.Counter(Integer.toString(pending.size()), R.string.tasks_pending),
-                new SummaryCounterCard.Counter(Integer.toString(scheduled.size()), R.string.tasks_scheduled))
+                new SummaryCounterCard.Counter(Integer.toString(completed.size()), R.string.tasks_completed))
                 .setTag("tasks_summary");
         if (state.canCreate && state.allowed && state.zone == null) {
             PersonUi.text(body, getString(R.string.tasks_timezone_unavailable), false);

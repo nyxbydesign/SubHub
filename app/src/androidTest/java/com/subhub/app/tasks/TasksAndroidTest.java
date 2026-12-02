@@ -1681,9 +1681,9 @@ public final class TasksAndroidTest {
 
     private void awaitCounterRow(ActivityScenario<? extends Activity> page,
             int completed, int active, int pending, int scheduled) throws Exception {
-        int[] numbers = {completed, active, pending, scheduled};
-        int[] captions = {R.string.tasks_completed, R.string.tasks_active,
-                R.string.tasks_pending, R.string.tasks_scheduled};
+        int[] numbers = {scheduled, active, pending, completed};
+        int[] captions = {R.string.tasks_scheduled, R.string.tasks_active,
+                R.string.tasks_pending, R.string.tasks_completed};
         awaitCounterRow(page, numbers, captions);
     }
 
