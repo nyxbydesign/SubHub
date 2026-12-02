@@ -645,11 +645,20 @@ public final class TasksActivity extends RolePage {
         }
         card = PersonUi.card(body);
         PersonUi.text(card, getString(R.string.tasks_completion), true);
-        CheckBox refusal = check(card, R.string.tasks_allow_refusal, "tasks_refusal", model.draft.getBoolean("refusal"));
+        LinearLayout completionOptions = new LinearLayout(this);
+        completionOptions.setOrientation(LinearLayout.HORIZONTAL);
+        completionOptions.setBaselineAligned(false);
+        card.addView(completionOptions, new LinearLayout.LayoutParams(-1, -2));
+        CheckBox refusal = check(completionOptions, R.string.tasks_allow_refusal, "tasks_refusal", model.draft.getBoolean("refusal"));
+        refusal.setSingleLine(false);
+        refusal.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
         refusal.setOnCheckedChangeListener((button, checked) -> model.draft.putBoolean("refusal", checked));
-        CheckBox tribute = check(card, R.string.tasks_failure_tribute, "tasks_tribute", model.draft.getBoolean("tribute"));
+        CheckBox tribute = check(completionOptions, R.string.tasks_failure_tribute, "tasks_tribute", model.draft.getBoolean("tribute"));
+        tribute.setSingleLine(false);
+        LinearLayout.LayoutParams tributeCell = new LinearLayout.LayoutParams(0, -2, 1);
+        tributeCell.setMarginStart(PersonUi.dp(this, 8));
+        tribute.setLayoutParams(tributeCell);
         tribute.setOnCheckedChangeListener((button, checked) -> model.draft.putBoolean("tribute", checked));
-        PersonUi.text(card, getString(R.string.tasks_failure_help), false);
         EditText reward = model.snapshot.canAwardPoints
                 ? field(card, R.string.tasks_points_reward, "pointsReward", 10, false) : null;
         if (reward != null) reward.setInputType(InputType.TYPE_CLASS_NUMBER);

@@ -12,7 +12,6 @@
     <string name="tasks_repeat_help">Leave all days unselected for a single task.</string>
     <string name="tasks_allow_refusal">Allow refusal</string>
     <string name="tasks_failure_tribute">Failure tribute</string>
-    <string name="tasks_failure_help">Requires the enabled Task failure rule in Tributes. Uses its amount and existing caps, armed state and wallet consent. Does not schedule automatic payment.</string>
     <string name="tasks_completion_notification">Task completion requested</string>
     <string name="tasks_review_notification">Open Tasks to review</string>
     <string name="tasks_attachment">Open attachment · %1$s</string>

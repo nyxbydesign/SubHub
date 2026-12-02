@@ -26,6 +26,8 @@ import android.service.notification.StatusBarNotification;
 import android.util.Base64;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.CheckBox;
+import android.widget.LinearLayout;
 import androidx.lifecycle.Lifecycle;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.espresso.intent.Intents;
@@ -197,8 +199,39 @@ public final class TasksAndroidTest {
             edit("tasks_text", "A synthetic task with clear instructions.");
             edit("tasks_duration", "45");
             tap("tasks_day_1"); tap("tasks_day_5"); tap("tasks_refusal");
+            tap("tasks_tribute");
+            page.onActivity(activity -> {
+                View body = activity.findViewById(R.id.role_page_body);
+                CheckBox refusal = body.findViewWithTag("tasks_refusal");
+                CheckBox tribute = body.findViewWithTag("tasks_tribute");
+                LinearLayout options = (LinearLayout) refusal.getParent();
+                assertSame(options, tribute.getParent());
+                assertEquals(LinearLayout.HORIZONTAL, options.getOrientation());
+                assertEquals(2, options.getChildCount());
+                assertEquals(refusal.getTop(), tribute.getTop());
+                assertTrue("Both controls fit side-by-side in reading order",
+                        activity.getResources().getConfiguration().getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
+                                ? tribute.getRight() <= refusal.getLeft() : refusal.getRight() <= tribute.getLeft());
+                for (CheckBox option : new CheckBox[]{refusal, tribute}) {
+                    android.text.Layout label = option.getLayout();
+                    assertNotNull(label);
+                    assertTrue(label.getHeight() <= option.getHeight()
+                            - option.getCompoundPaddingTop() - option.getCompoundPaddingBottom());
+                    assertEquals(option.length(), label.getLineEnd(label.getLineCount() - 1));
+                    for (int line = 0; line < label.getLineCount(); line++)
+                        assertEquals(0, label.getEllipsisCount(line));
+                    assertTrue(option.isChecked());
+                }
+                assertFalse(containsText(body, "Requires the enabled Task failure rule in Tributes. "
+                        + "Uses its amount and existing caps, armed state and wallet consent. "
+                        + "Does not schedule automatic payment."));
+            });
             page.recreate();
             awaitTag(page, "tasks_save");
+            onView(withTagValue(is("tasks_refusal"))).check(matches(androidx.test.espresso.matcher.ViewMatchers.isChecked()));
+            onView(withTagValue(is("tasks_tribute"))).check(matches(androidx.test.espresso.matcher.ViewMatchers.isChecked()));
+            tap("tasks_tribute");
+            onView(withTagValue(is("tasks_refusal"))).check(matches(androidx.test.espresso.matcher.ViewMatchers.isChecked()));
             onView(withTagValue(is("tasks_zone"))).check(doesNotExist());
             onView(withTagValue(is("tasks_timezone"))).check(matches(withText(
                     context.getString(R.string.tasks_timezone, ZoneId.systemDefault().getId()))));
