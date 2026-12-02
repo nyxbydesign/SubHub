@@ -12,18 +12,19 @@ import android.view.animation.DecelerateInterpolator;
 import androidx.core.view.ViewCompat;
 import com.subhub.app.R;
 
-/** Draws current time served, or a separately labeled configured duration. */
-public final class ServiceCountdownView extends View {
+/** Draws elapsed time for the current service. */
+public final class ServiceElapsedView extends View {
     private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint arc = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
     private final RectF circle = new RectF(), center = new RectF();
     private String label = "", overviewLabel = "";
     private float fraction;
+    private long renderedSeconds = -1;
     private boolean overview;
     private ValueAnimator reveal;
 
-    public ServiceCountdownView(Context context, AttributeSet attributes) {
+    public ServiceElapsedView(Context context, AttributeSet attributes) {
         super(context, attributes);
         track.setColor(context.getColor(R.color.outline_subtle));
         track.setStyle(Paint.Style.STROKE);
@@ -38,24 +39,15 @@ public final class ServiceCountdownView extends View {
 
     public void setServed(long elapsed, boolean animate) {
         long seconds = Math.max(0L, elapsed) / 1000L;
-        updateLabels(seconds * 1000L, seconds);
-        setContentDescription(getContext().getString(R.string.commitment_time_served, label));
+        boolean changed = renderedSeconds != seconds;
+        if (changed) {
+            renderedSeconds = seconds;
+            updateLabels(seconds * 1000L, seconds);
+            setContentDescription(getContext().getString(R.string.commitment_time_served, label));
+        }
         // A count-up never implies a finish time, including through the decorative ring.
         setFraction(1f, animate);
-        invalidate();
-    }
-
-    /** Remote profiles show configured limits, not invented live peer timing. */
-    public void setConfiguredDuration(long duration, CharSequence description) {
-        if (duration < 0) {
-            label = "\u221e";
-            overviewLabel = label;
-        } else {
-            updateLabels(duration, duration / 1000L);
-        }
-        setContentDescription(description);
-        setFraction(1f, false);
-        invalidate();
+        if (changed) invalidate();
     }
 
     private void updateLabels(long millis, long seconds) {
@@ -91,14 +83,13 @@ public final class ServiceCountdownView extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
+        if (getWidth() <= 0 || getHeight() <= 0) return;
         if (overview) {
             float width = Math.max(0, getWidth());
             float height = Math.min(getHeight(), width * 76 / 240f);
             center.set(0, (getHeight() - height) / 2f, width, (getHeight() + height) / 2f);
             text.setTextAlign(Paint.Align.LEFT);
-            text.setTextSize(32 * getResources().getDisplayMetrics().scaledDensity);
-            float measured = text.measureText(overviewLabel);
-            if (measured > width) text.setTextSize(text.getTextSize() * width / measured);
+            fitText(overviewLabel, 32);
             canvas.drawText(overviewLabel, 0, (getHeight() - text.ascent() - text.descent()) / 2f, text);
             return;
         }
@@ -106,6 +97,7 @@ public final class ServiceCountdownView extends View {
         float size = Math.min(getWidth(), getHeight());
         float stroke = Math.max(dp(7), size * .047f);
         float radius = Math.max(0, (size - stroke - dp(8)) / 2);
+        if (radius <= 0) return;
         float x = getWidth() / 2f, y = getHeight() / 2f;
         circle.set(x - radius, y - radius, x + radius, y + radius);
         track.setStrokeWidth(stroke); arc.setStrokeWidth(stroke);
@@ -113,10 +105,17 @@ public final class ServiceCountdownView extends View {
         canvas.drawArc(circle, -90, 360 * fraction, false, arc);
         float width = radius * 1.65f, height = width * 76 / 240;
         center.set(x - width / 2, y - height / 2, x + width / 2, y + height / 2);
-        text.setTextSize(26 * getResources().getDisplayMetrics().scaledDensity);
-        float measured = text.measureText(label);
-        if (measured > width) text.setTextSize(text.getTextSize() * width / measured);
+        fitText(label, 26);
         canvas.drawText(label, x, y - (text.ascent() + text.descent()) / 2, text);
+    }
+
+    private void fitText(String value, int sp) {
+        float preferred = android.util.TypedValue.applyDimension(
+                android.util.TypedValue.COMPLEX_UNIT_SP, sp, getResources().getDisplayMetrics());
+        text.setTextSize(preferred);
+        float widthScale = center.width() / Math.max(1f, text.measureText(value));
+        float heightScale = center.height() / Math.max(1f, text.descent() - text.ascent());
+        text.setTextSize(preferred * Math.min(1f, Math.min(widthScale, heightScale)));
     }
 
     @Override protected void onDetachedFromWindow() {

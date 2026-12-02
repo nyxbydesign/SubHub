@@ -75,8 +75,7 @@ public final class ControllerEditSessionTest {
                         assertTrue(activity.findViewById(R.id.button_protection).isEnabled());
                         assertEquals(
                                 View.VISIBLE,
-                                activity.findViewById(R.id.commitment_card).getVisibility());
-                        assertTrue(activity.findViewById(R.id.home_service_widget).isShown());
+                                activity.findViewById(R.id.home_service_widget).getVisibility());
                     });
         }
     }

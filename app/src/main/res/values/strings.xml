@@ -38,11 +38,11 @@
     <string name="wallet_currency_label">Wallet currency</string>
     <string name="wallet_currency_eur">Euro (EUR)</string>
     <string name="wallet_currency_usd">US dollar (USD)</string>
-    <string name="wallet_currency_help">Choose EUR or USD when PayPal cannot report its primary currency. Settle unpaid amounts before switching. Existing amounts are not converted; auto-pay turns off until reviewed.</string>
+    <string name="wallet_currency_help">Choose EUR or USD when PayPal cannot report its primary currency. Settle unpaid amounts before switching. Existing amounts keep their original currency. A currency change turns off Auto-Pay until you review and enable it again.</string>
     <string name="wallet_currency_primary">PayPal primary: %1$s. Wallet: %2$s. Unpaid amounts must be settled before a change.</string>
     <string name="wallet_currency_refresh">Read PayPal currency</string>
     <string name="wallet_currency_blocked">Settle unpaid amounts before changing currency.</string>
-    <string name="wallet_currency_changed">Currency updated. Review costs and re-enable auto-pay if wanted.</string>
+    <string name="wallet_currency_changed">Currency updated. Review costs before re-enabling Auto-Pay.</string>
     <string name="wallet_currency_unavailable">Primary currency unavailable. Choose EUR or USD.</string>
     <string name="censor_coverage_title">Image coverage</string>
     <string name="censor_coverage_areas">Detected areas (default)</string>
@@ -66,7 +66,7 @@
     <string name="global_feature_limits">App limits</string>
     <string name="global_feature_limits_help">Give your Sub an app allowance. Decide when playtime ends.</string>
     <string name="global_feature_wallet">Wallet</string>
-    <string name="global_feature_wallet_help">Set tribute rules, review balances, and connect PayPal. Hardcore auto-pay is optional.</string>
+    <string name="global_feature_wallet_help">Set tribute rules, review balances, connect PayPal, and manage Auto-Pay.</string>
     <string name="global_app_settings_title">App</string>
     <string name="global_settings_subtitle_sub">Active contract</string>
     <string name="global_help">Help &amp; safety</string>
@@ -350,7 +350,6 @@
     <string name="achievement_category_export">Photo Tools</string>
     <string name="achievement_category_app_mode">App Mode</string>
     <string name="achievement_category_limits">Limits</string>
-    <string name="achievement_category_pacts">Service Locks</string>
     <string name="achievement_category_hardcore">Hardcore</string>
     <string name="achievement_category_text_filter">Text Filter</string>
     <string name="achievement_category_control">SubHub Control</string>
@@ -409,8 +408,6 @@
     <string name="achievement_app_assignment_curator">Chosen Temptations</string>
     <string name="achievement_limits_setter">Clocked and Kept</string>
     <string name="achievement_limits_dual_guard">Double Curfew</string>
-    <string name="achievement_pact_sealed">Service Bound</string>
-    <string name="achievement_pact_long_haul">Seven Days Protected</string>
     <string name="achievement_hardcore_guardian">No Easy Exit</string>
     <string name="achievement_text_filter_enabled">Dirty Words Denied</string>
     <string name="achievement_text_filter_catalog">Full Vocabulary</string>
@@ -463,8 +460,6 @@
     <string name="achievement_desc_app_assignment_curator">Assign censoring to 3 apps</string>
     <string name="achievement_desc_limits_setter">Set a daily app allowance</string>
     <string name="achievement_desc_limits_dual_guard">Use both per-app and shared allowances</string>
-    <string name="achievement_desc_pact_sealed">Start service with a selected duration</string>
-    <string name="achievement_desc_pact_long_haul">Keep service locked for 7 days or longer</string>
     <string name="achievement_desc_hardcore_guardian">Enable Hardcore Mode and its admin friction</string>
     <string name="achievement_desc_text_filter_enabled">Turn on smut-text filtering</string>
     <string name="achievement_desc_text_filter_catalog">Enable every smut-text category</string>
@@ -572,7 +567,6 @@
     <string name="help_getting_started">Start Here</string>
     <string name="help_permissions">Permissions</string>
     <string name="help_dom_sub">Dom &amp; Sub</string>
-    <string name="help_service_timers">Service Duration</string>
     <string name="help_app_assignment">Included apps</string>
     <string name="help_subliminal">Subliminal Messaging</string>
     <string name="help_censoring">Censoring</string>
@@ -596,7 +590,7 @@
     <string name="help_body_subliminal">Enable Subliminal Messaging and choose its phrases, opacity and timing in Contract → Atmosphere. It uses the same included-app list as the other service features. Accessibility shows one faint, touch-through message at a random safe position and removes it smoothly. Messages do not appear in SubHub, the keyboard, Android Settings or excluded apps. Only aggregate impression counts are stored; message history and screen content are not.</string>
     <string name="help_body_censoring">Censor uses on-device detection for visible images and explicit text. Appearance stays independent from detection coverage. Censor photos is in the Censor editor and creates censored copies on this device; originals remain unless deletion is explicitly selected.</string>
     <string name="help_body_limits">Limits shows today’s recorded app usage, a combined daily budget and an allowance for each included app. Use either budget or both; the smaller remaining time applies. Usage resets at local midnight. When a budget is exhausted, SubHub returns the covered app to Home. Removing an app preserves the recorded combined total for that day. SubHub, keyboards and essential Android surfaces are excluded. Accessibility is required; Screen Capture alone cannot enforce foreground-app time.</string>
-    <string name="help_body_wallet">A little tribute for temptation. Wallet is optional and local until checkout. The Dom chooses enabled events, prices, batching, correction time, and daily and weekly caps. Manual checkout requires the payer to be present. Saved-wallet auto-pay is separate and explicit; it runs only while Wallet, Hardcore Mode, an active service lock, and a verified saved PayPal wallet are all active. PayPal may still decline or ask the payer to authorize again.</string>
+    <string name="help_body_wallet">A little tribute for temptation. Wallet is optional and local until checkout. The Dom chooses enabled events, prices, batching, correction time, and daily and weekly caps. The payer approves each payment in manual checkout. Auto-Pay requires separate consent and can make repeat payments within your caps while Hardcore Mode and a permanent session are active. PayPal may ask you to authorize again.</string>
     <string name="help_body_paypal_setup">Use a PayPal Business account and create or select a REST app in the PayPal Developer Dashboard. Start with Sandbox credentials and a sandbox personal buyer; Live credentials are separate and move real money. Enable Save payment methods/Vault for the same app and complete PayPal’s business-profile eligibility step under Account Settings › Payment Preferences. In Wallet → PayPal with Dom access, choose the matching environment, connect its Client ID and secret, then Link Payer Wallet and approve the billing agreement in PayPal. Linking itself creates no charge. PayPal’s dashboard may label the eligible wallet capability “PayPal and Venmo”; Venmo is US-only and is not a German/EUR payment option.</string>
     <string name="help_body_hardcore">Hardcore Mode is optional platform-supported friction. It asks for Device Admin, adds a deliberate Dom release before protected uninstall/data-clear paths, and can guard Android settings while service is active. It does not wipe data, set passwords, use the camera, force-lock the device, or make Android unbreakable. Confirm the Dom PIN and recovery path before handing over control.</string>
     <string name="help_body_troubleshooting">If censors do not appear, open Permission Check and fix the missing permission. Check the included-app list and the feature settings. If App Mode stalls, turn SubHub off and on in Android Accessibility, then ask the Dom to end and restart the session from the device profile. Android secure windows may block capture. Diagnostics shows service state, detector, frame rate, latency, and recent errors. For PayPal, check the selected environment and credentials, and confirm the saved-wallet status is Ready.</string>
@@ -610,8 +604,6 @@
     <string name="shortcut_start_protection_long">Enter SubHub service</string>
     <string name="commitment_time_served">Time served · %1$s</string>
     <string name="commitment_view_pact">View Service Lock</string>
-    <string name="commitment_stop_requires_dom">Service is locked — release comes when the countdown ends.</string>
-    <string name="commitment_timer_title">Service Duration</string>
     <string name="commitment_timer_1h">1 h</string>
     <string name="commitment_timer_24h">24 h</string>
     <string name="commitment_timer_7d">7 d</string>
@@ -745,7 +737,7 @@
     <string name="paypal_sandbox_cleared">PayPal disconnected.</string>
     <string name="paypal_sandbox_invalid">Enter both the client ID and client secret.</string>
     <string name="paypal_sandbox_store_failed">The credentials could not be saved securely.</string>
-    <string name="paypal_vault_help">Authorize a payer wallet once for future tribute. Linking creates no charge. When PayPal says it is done, close the tab and return here.</string>
+    <string name="paypal_vault_help">A saved payer wallet can be used for Auto-Pay after you enable it. Linking creates no charge. When PayPal says it is done, close the tab and return here.</string>
     <string name="paypal_vault_status_off">Saved Wallet Off</string>
     <string name="paypal_vault_status_requested">Payer Wallet Not Linked</string>
     <string name="paypal_vault_status_pending">PayPal Approval Pending</string>
@@ -765,13 +757,14 @@
     <string name="paypal_vault_still_pending">PayPal is still waiting for approval. Finish it there, then return to SubHub.</string>
     <string name="paypal_vault_not_enabled">PayPal has not enabled Wallet vaulting for this merchant. Ask PayPal to enable billing agreements and reference transactions for this Live REST app.</string>
     <string name="paypal_auto_pay_enable">Auto-send tribute in Hardcore Mode</string>
-    <string name="paypal_auto_pay_help">When Hardcore Mode and an active service lock are on, eligible tribute is sent after its grace window, within both caps.</string>
-    <string name="paypal_auto_pay_allow_title">Auto-Send Hardcore Tribute?</string>
-    <string name="paypal_auto_pay_allow_body">While Hardcore Mode and an active service lock are on, SubHub may create and capture PayPal payments from the linked wallet without another approval after correction windows expire. Daily and weekly caps still apply. PayPal may decline or require the wallet owner to approve again.</string>
+    <string name="paypal_auto_pay_help">Auto-Pay sends eligible Tribute after its correction window while Hardcore Mode and a permanent session are active. Daily and weekly caps apply.</string>
+    <string name="paypal_auto_pay_allow_title">Enable Automatic Tribute Payments?</string>
+    <string name="paypal_auto_pay_allow_body">While Hardcore Mode and a permanent session are active, SubHub may repeatedly create and capture PayPal payments from the linked wallet without asking you to approve each payment. The session stays active until ended. Eligible Tribute is charged after its correction window, within your daily and weekly caps. Ending the session or turning off Auto-Pay stops new automatic payments. PayPal may require you to authorize the wallet again.</string>
     <string name="paypal_auto_pay_allow">Enable Auto-Pay</string>
     <string name="paypal_auto_pay_link_first">Link the payer wallet first.</string>
     <string name="paypal_auto_pay_paused_status">Auto-pay paused: %1$s</string>
-    <string name="paypal_auto_pay_unavailable">Auto-pay is paused. Check the saved wallet in Settings.</string>
+    <string name="paypal_auto_pay_review_permanent">Review and enable Auto-Pay for permanent sessions.</string>
+    <string name="paypal_auto_pay_unavailable">Auto-pay is paused. Review PayPal settings.</string>
     <string name="paypal_order_item_name">%1$s × %2$d</string>
     <string name="paypal_bill_line">%1$s: %2$s</string>
     <string name="paypal_order_item_when">Recorded %1$s</string>

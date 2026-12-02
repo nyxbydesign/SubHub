@@ -69,7 +69,6 @@ public final class MainActivity extends AppCompatActivity {
     public static final String EXTRA_LOCAL_SESSION = "com.subhub.app.extra.LOCAL_SESSION";
     private ActivityMainBinding binding;
     private TextView editLockButton;
-    private int durationDisplay = -1;
     private MediaProjectionManager projectionManager;
     private ActivityResultLauncher<Intent> projectionPermission;
     private ActivityResultLauncher<Intent> overlayPermission;
@@ -118,7 +117,7 @@ public final class MainActivity extends AppCompatActivity {
                 showStartRouteCapacity(); return;
             }
             if (state == AppRuntimeGateway.StartState.ACTIVE) {
-                renderCommitmentState();
+                renderServiceState();
                 updateProtectionButton(true);
                 if (localSessionPage && ControllerPinManager.isDomModeActive()) finish();
             } else {
@@ -161,6 +160,7 @@ public final class MainActivity extends AppCompatActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        CommitmentManager.retireLegacyTimedSession(this);
         if (!com.subhub.app.people.PersonRoutes.isLocalTarget(getIntent())) {
             finish();
             return;
@@ -179,7 +179,6 @@ public final class MainActivity extends AppCompatActivity {
         setContentView(binding.getRoot());
         roleHome = new com.subhub.app.people.RoleHomePresenter(this, uiData);
         roleHome.setSessionPage(localSessionPage);
-        binding.commitmentStartPanel.setEditable(false);
         PrimaryHeader.bindPrimary(binding.getRoot(), R.drawable.ic_tab_home, R.string.role_overview, 0);
         editLockButton = findViewById(R.id.button_edit_lock);
         projectionManager =
@@ -207,12 +206,12 @@ public final class MainActivity extends AppCompatActivity {
                                 // service begins asynchronously, so its static running flag can lag
                                 // this
                                 // callback by one UI frame.
-                                armSelectedService(new AppModeManager(this));
+                                if (!armLegacyPermanentService(new AppModeManager(this))) return;
                                 Intent service =
                                         ScreenCaptureService.startIntent(
                                                 this, result.getResultCode(), result.getData());
                                 ContextCompat.startForegroundService(this, service);
-                                startSelectedPact();
+                                onPermanentServiceStarted();
                                 updateProtectionButton(true);
                             } else {
                                 showStatus(R.string.capture_cancelled);
@@ -256,11 +255,6 @@ public final class MainActivity extends AppCompatActivity {
                             }
                         });
 
-        binding.commitmentCard.addOnLayoutChangeListener((view, left, top, right, bottom,
-                oldLeft, oldTop, oldRight, oldBottom) -> {
-            if (durationDisplay > 0 && right - left != oldRight - oldLeft)
-                binding.commitmentCard.post(this::sizeServiceCountdown);
-        });
         binding.buttonProtection.setOnClickListener(this::toggleProtection);
         editLockButton.setOnClickListener(view -> toggleEditSession());
         SubHubNavigation.bind(this, binding.getRoot(), SubHubNavigation.Screen.HOME);
@@ -302,7 +296,6 @@ public final class MainActivity extends AppCompatActivity {
         if (localSessionPage && com.subhub.app.people.PersonRoutes.consumeLocalSessionStart(intent)) {
             binding.getRoot().post(() -> {
                 if (!localSessionPage || !ControllerPinManager.isDomModeActive()) return;
-                binding.commitmentStartPanel.reload();
                 toggleProtection(binding.buttonProtection);
             });
         }
@@ -331,18 +324,13 @@ public final class MainActivity extends AppCompatActivity {
         if (stopping) {
             return;
         }
-        if (!binding.commitmentStartPanel.validateSelection()) return;
         if (deviceStart != null && deviceStart.busy()) return;
         AppRuntimeGateway gateway = AppRuntimeGateway.current(this);
         if (gateway != null) {
             if (canOpenFreshStartHome()) { showStartRouteCapacity(); return; }
-            com.subhub.app.commitment.ServiceDurationView.Selection selected = binding.commitmentStartPanel.selection();
             CaptureMethod capture = !featureModules.isCensorEnabled() ? CaptureMethod.APP_MODE
                     : new SettingsRepository(this).loadCaptureMethod();
-            AppRuntimeGateway.DeviceStartSpec start = binding.commitmentStartPanel.isPermanentSelected()
-                    ? AppRuntimeGateway.DeviceStartSpec.permanentService(capture, false)
-                    : new AppRuntimeGateway.DeviceStartSpec(capture, selected.minimum, selected.maximum, false);
-            deviceStart.begin(gateway, start);
+            deviceStart.begin(gateway, AppRuntimeGateway.DeviceStartSpec.permanentService(capture));
             return; // Pending, failure and rejection never fall through to the pre-install path.
         }
         if (!featureModules.isCensorEnabled()
@@ -353,8 +341,8 @@ public final class MainActivity extends AppCompatActivity {
                 updateProtectionButton(false);
                 return;
             }
-            armSelectedService(appMode);
-            startSelectedPact();
+            if (!armLegacyPermanentService(appMode)) return;
+            onPermanentServiceStarted();
             ResumeNotificationManager.show(this);
             updateProtectionButton(false);
             return;
@@ -434,91 +422,37 @@ public final class MainActivity extends AppCompatActivity {
         }
     }
 
-    private void armSelectedService(AppModeManager mode) {
-        if (binding.commitmentStartPanel.isPermanentSelected()) mode.startPermanentService();
-        else mode.setArmed(true);
+    private boolean armLegacyPermanentService(AppModeManager appMode) {
+        try {
+            if (appMode.startPermanentService()) return true;
+        } catch (AppRuntimeGateway.DeviceAdmissionException denied) {
+            // Foreground service ownership can change while a permission dialog is open.
+        }
+        showStatus(R.string.device_start_unavailable);
+        return false;
     }
 
-    private void startSelectedPact() {
-        if (AppRuntimeGateway.current(this) != null) {
-            showStatus(R.string.device_start_unavailable);
-            return;
-        }
-        if (!DeviceRolePreferences.supportsSub(this)) return;
-        if (CommitmentManager.isActive(this)) return;
-        com.subhub.app.commitment.ServiceDurationView.Selection selection =
-                binding.commitmentStartPanel.selection();
-        if (selection.minimum > 0) {
-            boolean started =
-                    CommitmentManager.start(
-                            this, selection.minimum, selection.maximum, false);
-            if (!started) {
-                new AppModeManager(this).setArmed(false);
-                startService(ScreenCaptureService.stopIntent(this));
-                showStatus(R.string.pact_start_unavailable);
-                return;
-            }
-        }
-        renderCommitmentState();
+    private void onPermanentServiceStarted() {
+        renderServiceState();
         if (localSessionPage && ControllerPinManager.isDomModeActive()
                 && com.subhub.app.people.LocalSessionControls.isActive(this)) finish();
     }
 
-    private void renderCommitmentState() {
-        if (binding == null) return;
-        if (!DeviceRolePreferences.supportsSub(this)) {
-            binding.commitmentCard.setVisibility(View.GONE);
-            binding.serviceCountdown.stop();
-            return;
-        }
-        boolean active = CommitmentManager.isActive(this);
-        AppModeManager appMode = new AppModeManager(this);
-        CaptureMethod method = new SettingsRepository(this).loadCaptureMethod();
-        boolean protectionAvailable =
-                ScreenCaptureService.isRunning()
-                        || (appMode.isArmed()
-                                && (method == CaptureMethod.SCREEN_RECORDING
-                                        || appMode.isAccessibilityEnabled()));
-        if (active && !protectionAvailable) {
-            // A process restart or a short Accessibility reconnect must never erase a timed
-            // service. Re-arm the stored arrangement and keep the original expiry intact.
-            CommitmentManager.reinforceProtection(this);
-        }
+    private void renderServiceState() {
+        if (binding == null || !DeviceRolePreferences.supportsSub(this)) return;
         boolean paused = new PaidPauseManager(this).isActive();
-        boolean service = active || appMode.isArmed() || ScreenCaptureService.isRunning()
+        boolean service = new AppModeManager(this).isArmed() || ScreenCaptureService.isRunning()
                 || ScreenshotAccessibilityService.isRecognitionActive() || paused;
         if (roleHome != null) roleHome.renderOverviewSession(service, paused);
-        int next = !service ? 0 : active ? 1 : 2;
-        boolean animate = durationDisplay >= 0 && durationDisplay != next
-                && binding.commitmentCard.isLaidOut() && android.animation.ValueAnimator.areAnimatorsEnabled();
-        if (animate) {
-            android.transition.TransitionSet change = new android.transition.TransitionSet()
-                    .setOrdering(android.transition.TransitionSet.ORDERING_TOGETHER)
-                    .addTransition(new android.transition.ChangeBounds())
-                    .addTransition(new android.transition.Fade()).setDuration(380);
-            android.transition.TransitionManager.beginDelayedTransition(binding.commitmentCard, change);
+        long elapsed = service ? CommitmentManager.currentServiceElapsedMillis(this) : -1;
+        if (elapsed < 0) {
+            binding.serviceElapsedPanel.setVisibility(View.GONE);
+            binding.serviceElapsed.stop();
+        } else {
+            boolean reveal = binding.serviceElapsedPanel.getVisibility() != View.VISIBLE;
+            binding.serviceElapsedPanel.setVisibility(View.VISIBLE);
+            binding.serviceElapsed.setServed(elapsed, reveal);
         }
-        if (next != 0 && durationDisplay != next) sizeServiceCountdown();
-        binding.commitmentCard.setVisibility(View.VISIBLE);
-        binding.commitmentStartPanel.setVisibility(View.GONE);
-        TextView configured = findViewById(R.id.service_configured_duration);
-        configured.setVisibility(next == 0 ? View.VISIBLE : View.GONE);
-        configured.setText(getString(R.string.role_service_duration) + "\n"
-                + com.subhub.app.people.ServiceDurationSettings.label(this, !ControllerPinManager.isDomModeActive()));
-        binding.commitmentActivePanel.setVisibility(next != 0 ? View.VISIBLE : View.GONE);
-        binding.serviceCountdown.setVisibility(next != 0 ? View.VISIBLE : View.GONE);
-        if (next != 0) binding.serviceCountdown.setServed(
-                CommitmentManager.currentServiceElapsedMillis(this), animate);
-        else binding.serviceCountdown.stop();
-        durationDisplay = next;
-    }
-
-    private void sizeServiceCountdown() {
-        if (binding == null) return;
-        int height = dp(Math.round((roleHome != null && roleHome.overviewSession() ? 44 : 180)
-                * Math.max(1f, getResources().getConfiguration().fontScale)));
-        android.view.ViewGroup.LayoutParams size = binding.serviceCountdown.getLayoutParams();
-        if (size.height != height) { size.height = height; binding.serviceCountdown.setLayoutParams(size); }
     }
 
     private void updateProtectionButton(boolean running) {
@@ -555,10 +489,9 @@ public final class MainActivity extends AppCompatActivity {
                 renderPermissionReadiness();
                 return;
             }
-            binding.commitmentStartPanel.reload();
             uiTimer.removeCallbacks(uiTick);
             uiTimer.post(uiTick);
-            renderCommitmentState();
+            renderServiceState();
             uiActive = true;
             achievementsDirty = true;
             notifyProgressOnResume = true;
@@ -741,16 +674,14 @@ public final class MainActivity extends AppCompatActivity {
         if (!DeviceRolePreferences.supportsSub(this)) {
             findViewById(R.id.home_service_widget).setVisibility(View.GONE);
             binding.subDashboard.setVisibility(View.GONE);
-            binding.commitmentCard.setVisibility(View.GONE);
             binding.buttonProtection.setVisibility(View.GONE);
             binding.subWalletPay.setVisibility(View.GONE);
             binding.subWalletPause.setVisibility(View.GONE);
-            binding.serviceCountdown.stop();
             if (roleHome != null) roleHome.refresh(true);
             return;
         }
         renderSubDashboard();
-        renderCommitmentState();
+        renderServiceState();
         updateProtectionButton(ScreenCaptureService.isRunning());
         if (roleHome != null) roleHome.refresh(true);
     }
@@ -860,7 +791,7 @@ public final class MainActivity extends AppCompatActivity {
         }
 
         renderAchievementsPreview();
-        renderCommitmentState();
+        renderServiceState();
         renderSubDashboard();
         if (roleHome != null) roleHome.refresh(false);
     }

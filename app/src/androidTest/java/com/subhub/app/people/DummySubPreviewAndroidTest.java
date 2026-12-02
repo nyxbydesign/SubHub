@@ -38,6 +38,7 @@ import androidx.test.runner.lifecycle.Stage;
 import androidx.test.uiautomator.UiDevice;
 import com.subhub.app.OwnedUiIntegrationFixture;
 import com.subhub.app.R;
+import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.UiAutomationStateRule;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.remote.DummyPreviewEndpointFixture;
@@ -253,7 +254,7 @@ public final class DummySubPreviewAndroidTest {
                     assertScopedControls(profile.findViewById(android.R.id.content));
                     android.widget.TextView start = profile.findViewById(com.subhub.app.R.id.person_session_action);
                     assertEquals(context.getString(com.subhub.app.R.string.role_start_session), start.getText().toString());
-                    assertNotNull(profile.findViewById(com.subhub.app.R.id.person_duration_control));
+                    assertNull(tagged(profile, "person_duration"));
                 });
                 capture(profile, "dummy-preview-profile");
                 tapTag("person_tab:connection");
@@ -272,14 +273,10 @@ public final class DummySubPreviewAndroidTest {
                     assertFalse(hasText(scope, context.getString(com.subhub.app.R.string.role_changes_pending)));
                     assertFalse(hasText(scope, context.getString(com.subhub.app.R.string.profile_contract_scope)));
                 });
-                for (String section : new String[]{"censor", "limits", "wallet", "atmosphere", "apps", "duration"}) {
+                for (String section : new String[]{"censor", "limits", "wallet", "atmosphere", "apps"}) {
                     Class<? extends Activity> expected = PersonRoutes.sectionActivity(section);
                     Instrumentation.ActivityMonitor pageMonitor = instrumentation.addMonitor(expected.getName(), null, false);
                     try {
-                        if ("duration".equals(section)) {
-                            nativeBack(profile);
-                            await(() -> tagged(profile, "person_duration") != null);
-                        }
                         openContractEditor(profile, section);
                         Activity page = instrumentation.waitForMonitorWithTimeout(pageMonitor, 5000);
                         assertNotNull("Native section did not open: " + section, page);
@@ -501,10 +498,6 @@ public final class DummySubPreviewAndroidTest {
         exerciseNativeEditor("apps");
     }
 
-    @Test public void durationEditorRecreatesAndRejectsForgedTargets() throws Exception {
-        exerciseNativeEditor("duration");
-    }
-
     private void exerciseNativeEditor(String section) throws Exception {
         assertTrue(DummySubPreview.toggle(context));
         Intent profile = authorizedProfileIntent();
@@ -557,29 +550,6 @@ public final class DummySubPreviewAndroidTest {
         assertRejected(profile);
         assertRejected(censor);
         assertEquals("Live revocation and stale routes must not submit endpoint work", revocationWork, endpoint.completedEndpointWork());
-        assertRealState(before, rows);
-    }
-
-    @Test public void internalDurationNativeTapPersistsAcrossReopenAndHide() throws Exception {
-        assertTrue(DummySubPreview.toggle(context));
-        Intent profile = authorizedProfileIntent();
-        Intent duration = authorizedSectionIntent(profile, "duration");
-        Map<String, Map<String, ?>> before = realPreferences();
-        Map<String, List<String>> rows = endpoint.snapshot(); history.capture(true);
-        try (ActivityScenario<Activity> scenario = ActivityScenario.launch(duration)) {
-            AtomicReference<Activity> page = new AtomicReference<>(); scenario.onActivity(page::set);
-            await(() -> resumed(page.get()));
-            onView(androidx.test.espresso.matcher.ViewMatchers.withId(com.subhub.app.R.id.commitment_timer_1h))
-                    .perform(com.subhub.app.NativeUiActions.revealAboveNavigation(), click());
-            await(() -> Long.valueOf(3_600_000L).equals(internalFixture.data.acknowledged().configuration().get("duration").get("duration")));
-            scenario.recreate(); scenario.onActivity(page::set); await(() -> resumed(page.get()));
-            assertEquals(3_600_000L, com.subhub.app.configuration.FeatureEditorSession.context(page.get())
-                    .getSharedPreferences("subhub_service_duration_ui", 0).getLong("duration", -1));
-        }
-        assertFalse(DummySubPreview.toggle(context));
-        assertTrue(DummySubPreview.toggle(context));
-        assertRejected(duration);
-        assertEquals(Long.valueOf(3_600_000L), internalFixture.data.store.read().configuration().get("duration").get("duration"));
         assertRealState(before, rows);
     }
 
@@ -755,7 +725,7 @@ public final class DummySubPreviewAndroidTest {
 
     @Test public void queuedInternalEditorSaveCannotPersistAfterControllerRevocation() throws Exception {
         assertTrue(DummySubPreview.toggle(context));
-        Intent duration = authorizedSectionIntent(authorizedProfileIntent(), "duration");
+        Intent limits = internalCombinedLimitRoute();
         java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.CountDownLatch release = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.CountDownLatch drained = new java.util.concurrent.CountDownLatch(1);
@@ -765,24 +735,23 @@ public final class DummySubPreviewAndroidTest {
             catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
         });
         assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS));
-        long original = (Long) internalFixture.data.store.read().configuration().get("duration").get("duration");
-        try (ActivityScenario<Activity> scenario = ActivityScenario.launch(duration)) {
+        int original = internalTotalMinutes(false);
+        try (ActivityScenario<Activity> scenario = ActivityScenario.launch(limits)) {
             AtomicReference<Activity> page = new AtomicReference<>(); scenario.onActivity(page::set); await(() -> resumed(page.get()));
-            onView(androidx.test.espresso.matcher.ViewMatchers.withId(com.subhub.app.R.id.commitment_timer_1h))
-                    .perform(com.subhub.app.NativeUiActions.revealAboveNavigation(), click());
+            editInternalTotalLimit("47");
             scenario.onActivity(activity -> com.subhub.app.configuration.FeatureEditorSession.saveState(
                     (androidx.appcompat.app.AppCompatActivity) activity, new android.os.Bundle()));
             ControllerPinManager.enterSubMode();
             release.countDown(); internalFixture.data.execute(drained::countDown);
             assertTrue(drained.await(5, java.util.concurrent.TimeUnit.SECONDS));
-            assertEquals(Long.valueOf(original), internalFixture.data.store.read().configuration().get("duration").get("duration"));
+            assertEquals(original, internalTotalMinutes(false));
             await(() -> page.get().isFinishing() || page.get().isDestroyed());
         } finally { release.countDown(); assertTrue(ControllerPinManager.verify(context, "2468")); }
     }
 
-    @Test public void rapidInternalDurationEditAndBackDrainTheLatestStagedValueAfterAck() throws Exception {
+    @Test public void rapidInternalLimitEditAndBackDrainsTheLatestStagedValueAfterAck() throws Exception {
         assertTrue(DummySubPreview.toggle(context));
-        Intent duration = authorizedSectionIntent(authorizedProfileIntent(), "duration");
+        Intent limits = internalCombinedLimitRoute();
         Map<String, Map<String, ?>> before = realPreferences();
         Map<String, List<String>> rows = endpoint.snapshot(); history.capture(true);
         java.util.concurrent.CountDownLatch entered = new java.util.concurrent.CountDownLatch(1);
@@ -793,25 +762,23 @@ public final class DummySubPreviewAndroidTest {
             catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
         });
         assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS));
-        try (ActivityScenario<Activity> scenario = ActivityScenario.launch(duration)) {
+        try (ActivityScenario<Activity> scenario = ActivityScenario.launch(limits)) {
             AtomicReference<Activity> page = new AtomicReference<>(); scenario.onActivity(page::set); await(() -> resumed(page.get()));
-            onView(androidx.test.espresso.matcher.ViewMatchers.withId(com.subhub.app.R.id.commitment_timer_1h))
-                    .perform(com.subhub.app.NativeUiActions.revealAboveNavigation(), click());
+            editInternalTotalLimit("47");
             scenario.onActivity(activity -> com.subhub.app.configuration.FeatureEditorSession.saveState(
                     (androidx.appcompat.app.AppCompatActivity) activity, new android.os.Bundle()));
-            onView(androidx.test.espresso.matcher.ViewMatchers.withId(com.subhub.app.R.id.commitment_timer_24h))
-                    .perform(com.subhub.app.NativeUiActions.revealAboveNavigation(), click());
+            editInternalTotalLimit("57");
             nativeBack(page.get());
             await(() -> page.get().isDestroyed());
             release.countDown();
-            await(() -> Long.valueOf(86_400_000L).equals(internalFixture.data.acknowledged().configuration().get("duration").get("duration")));
+            await(() -> internalTotalMinutes(true) == 57);
         } finally { release.countDown(); }
         assertRealState(before, rows);
     }
 
     @Test public void heldAckRotationSharesOneDrainAndAcceptsLaterEdits() throws Exception {
         assertTrue(DummySubPreview.toggle(context));
-        Intent duration=authorizedSectionIntent(authorizedProfileIntent(),"duration");
+        Intent limits = internalCombinedLimitRoute();
         java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.CountDownLatch release=new java.util.concurrent.CountDownLatch(1);
         internalFixture.data.execute(()->{
@@ -820,17 +787,14 @@ public final class DummySubPreviewAndroidTest {
             catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
         });
         assertTrue(entered.await(5,java.util.concurrent.TimeUnit.SECONDS));
-        try(ActivityScenario<Activity> scenario=ActivityScenario.launch(duration)){
+        try(ActivityScenario<Activity> scenario=ActivityScenario.launch(limits)){
             AtomicReference<Activity> page=new AtomicReference<>();scenario.onActivity(page::set);await(()->resumed(page.get()));
-            onView(androidx.test.espresso.matcher.ViewMatchers.withId(com.subhub.app.R.id.commitment_timer_1h))
-                    .perform(com.subhub.app.NativeUiActions.revealAboveNavigation(),click());
+            editInternalTotalLimit("47");
             scenario.onActivity(activity->com.subhub.app.configuration.FeatureEditorSession.saveState(
                     (androidx.appcompat.app.AppCompatActivity)activity,new android.os.Bundle()));
             scenario.recreate();scenario.onActivity(page::set);await(()->resumed(page.get()));
-            onView(androidx.test.espresso.matcher.ViewMatchers.withId(com.subhub.app.R.id.commitment_timer_24h))
-                    .perform(com.subhub.app.NativeUiActions.revealAboveNavigation(),click());
-            onView(androidx.test.espresso.matcher.ViewMatchers.withId(com.subhub.app.R.id.commitment_timer_7d))
-                    .perform(com.subhub.app.NativeUiActions.revealAboveNavigation(),click());
+            editInternalTotalLimit("57");
+            editInternalTotalLimit("87");
             // Let the replacement binding's real debounce execute while the first owner ACK is held.
             java.util.concurrent.CountDownLatch replacementTimer=new java.util.concurrent.CountDownLatch(1);
             instrumentation.runOnMainSync(()->new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(replacementTimer::countDown,700));
@@ -838,16 +802,38 @@ public final class DummySubPreviewAndroidTest {
             onView(tag("internal_configuration_save_status")).check(androidx.test.espresso.assertion.ViewAssertions.matches(
                     androidx.test.espresso.matcher.ViewMatchers.withText(com.subhub.app.R.string.remote_autosave_saving)));
             release.countDown();
-            await(()->Long.valueOf(604_800_000L).equals(internalFixture.data.acknowledged().configuration().get("duration").get("duration")));
+            await(()->internalTotalMinutes(true) == 87);
             await(()->context.getString(com.subhub.app.R.string.internal_sub_saved).contentEquals(
                     ((android.widget.TextView)tagged(page.get(),"internal_configuration_save_status")).getText()));
             onView(tag("internal_configuration_save_status")).check(androidx.test.espresso.assertion.ViewAssertions.matches(
                     androidx.test.espresso.matcher.ViewMatchers.withText(com.subhub.app.R.string.internal_sub_saved)));
-            onView(androidx.test.espresso.matcher.ViewMatchers.withId(com.subhub.app.R.id.commitment_timer_24h))
-                    .perform(com.subhub.app.NativeUiActions.revealAboveNavigation(),click());
-            await(()->Long.valueOf(86_400_000L).equals(internalFixture.data.acknowledged().configuration().get("duration").get("duration")));
+            editInternalTotalLimit("57");
+            await(()->internalTotalMinutes(true) == 57);
             nativeBack(page.get());await(()->page.get().isDestroyed());
         }finally{release.countDown();}
+    }
+
+    private Intent internalCombinedLimitRoute() {
+        Intent limits = authorizedSectionIntent(authorizedProfileIntent(), "limits");
+        try (ActivityScenario<Activity> scenario = ActivityScenario.launch(limits)) {
+            if (!Boolean.TRUE.equals(internalFixture.data.acknowledged().configuration().get("limits")
+                    .get(AppTimerManager.KEY_TOTAL_ENABLED))) {
+                onView(withId(R.id.total_limit_enabled)).perform(com.subhub.app.NativeUiActions.revealAboveNavigation(), click());
+                await(() -> Boolean.TRUE.equals(internalFixture.data.acknowledged().configuration().get("limits")
+                        .get(AppTimerManager.KEY_TOTAL_ENABLED)));
+            }
+        }
+        return authorizedSectionIntent(authorizedProfileIntent(), "limits");
+    }
+
+    private int internalTotalMinutes(boolean acknowledged) {
+        var record = acknowledged ? internalFixture.data.acknowledged() : internalFixture.data.store.read();
+        return ((Number) record.configuration().get("limits").get(AppTimerManager.KEY_TOTAL_MINUTES)).intValue();
+    }
+
+    private static void editInternalTotalLimit(String value) {
+        onView(withId(R.id.total_limit_minutes)).perform(
+                com.subhub.app.NativeUiActions.revealAboveNavigation(), replaceText(value));
     }
 
     @Test public void failedEndpointCloseStillRestoresInternalGlobalsAndDisposesOwnedHandles() throws Exception {
@@ -1067,14 +1053,11 @@ public final class DummySubPreviewAndroidTest {
         try (ActivityScenario<PersonActivity> scenario = ActivityScenario.launch(profile)) {
             AtomicReference<PersonActivity> host = new AtomicReference<>(); scenario.onActivity(host::set);
             await(() -> resumed(host.get()));
-            if (!"duration".equals(section)) {
-                await(() -> tagged(host.get(), "person_tab:contracts") != null);
-                tapTag("person_tab:contracts");
-            }
+            await(() -> tagged(host.get(), "person_tab:contracts") != null);
+            tapTag("person_tab:contracts");
             Instrumentation.ActivityMonitor monitor = instrumentation.addMonitor(PersonRoutes.sectionActivity(section).getName(), null, false);
             try {
-                if ("duration".equals(section)) tapTag("person_duration");
-                else openContractEditor(host.get(), section);
+                openContractEditor(host.get(), section);
                 Activity page = instrumentation.waitForMonitorWithTimeout(monitor, 5000);
                 assertNotNull(page); await(() -> resumed(page));
                 Intent route = new Intent(page.getIntent());
@@ -1094,7 +1077,6 @@ public final class DummySubPreviewAndroidTest {
     private void openContractEditor(Activity profile, String section) {
         String route = switch (section) {
             case "apps" -> "person_apps";
-            case "duration" -> "person_duration";
             default -> "person_section:" + section;
         };
         await(() -> tagged(profile, route) != null);
@@ -1125,7 +1107,7 @@ public final class DummySubPreviewAndroidTest {
                 case "wallet": witness = com.subhub.app.R.id.wallet_editor; break;
                 case "atmosphere": witness = com.subhub.app.R.id.whispers_card; break;
                 case "apps": witness = com.subhub.app.R.id.person_apps_panel; break;
-                default: witness = com.subhub.app.R.id.person_duration_control;
+                default: throw new AssertionError("Unexpected editor " + section);
             }
             assertNotNull("Normal native layout is present: " + section, page.findViewById(witness));
 

@@ -89,7 +89,7 @@ public final class SubOnboardingFlowTest {
                 "without in-app proof", "acceptance is still required");
     }
 
-    @Test public void optionalHardcoreRespectsFeatureChoicesAndExplainsReleaseAndSeparatePaymentConsent() {
+    @Test public void optionalHardcoreRespectsFeatureChoicesAndExplainsReleaseAndPermanentPaymentConsent() {
         OnboardingPage hardcore = scene(Scene.HARDCORE);
         assertEquals(Kind.STORY, hardcore.kind);
         assertEquals(Action.HARDCORE, hardcore.action);
@@ -99,7 +99,8 @@ public final class SubOnboardingFlowTest {
         contains(text(hardcore), "optional", "opt in locally", "accessibility", "device admin",
                 "does not start protection", "respects your allowed features",
                 "turning it off", "releases the guard", "deactivation", "separate consent",
-                "if already enabled", "active service lock", "within your caps");
+                "permanent session active", "repeated tribute payments", "daily and weekly caps",
+                "if you enabled auto-pay for timed sessions, review and enable it again");
         contains(text(page("sub_allowed_features")), "disable", "locally", "queued updates",
                 "cannot run", "accept changes from your dom");
     }

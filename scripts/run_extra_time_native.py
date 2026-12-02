@@ -99,19 +99,9 @@ NATIVE = {
 # Reviewed single-guest integration contracts. These do not include the two-device
 # RemoteFlow/RemoteActivityFlow suites or every method of their shared test classes.
 SUBHUB_PASS_NATIVE = {
-    "com.subhub.app.commitment.DurationChoicesAndroidTest": [
-        "sixOriginalChoicesBindSilentlyAndDispatchOnlyChangedEditableSelections",
-        "nativeChoiceLabelsFitNarrowAndLargeFontLayouts"
-    ],
-    "com.subhub.app.commitment.ServiceDurationRetentionAndroidTest": [
-        "refreshedPickerAdoptsExternalSettingsAndKeepsIncompleteInput",
-        "legacyVisibilityDoesNotChangeRetainedDurationOrBounds",
-        "durationChoiceDoesNotOverwriteLegacyVisibilityOrBounds"
-    ],
     "com.subhub.app.people.PersonRefreshAndroidTest": [
         "telemetryAndDeferredRefreshKeepTheProfileDraftAndDeliveryTimeScroll",
         "changedIdentityRecreationAndBackRetainPositionButRoleRevocationClosesPage",
-        "retainedLocalDurationRefreshesOnReturnWithoutLosingAnIncompleteDraft"
     ],
     "com.subhub.app.remote.RemoteAppIconPresentationAndroidTest": [
         "sharedNativeLimitsAndAppSelectorKeepRemoteIconScope"
@@ -123,10 +113,6 @@ SUBHUB_PASS_NATIVE = {
         "explicitConflictReloadKeepsNextRevisionAboveTheReceiver",
         "staleWorkspaceRevisionCannotSaveOrDiscardConfigurationEdits"
     ],
-    "com.subhub.app.remote.RemoteDurationAndroidTest": [
-        "staleInlineEditCannotQueueAfterDeviceCapabilityOrRelationshipRevocation",
-        "openingAndRecreatingInlineDurationNeverQueuesUnchangedConfiguration"
-    ],
     "com.subhub.app.remote.RemoteEditorAndroidTest": [
         "pairedAppsNavigationSelectsAnAppAndPreservesTheExistingAllowance",
         "rapidInputCoalescesAndClosingFlushesTheLastValidEdit",
@@ -136,7 +122,7 @@ SUBHUB_PASS_NATIVE = {
     "com.subhub.app.remote.RemoteSessionControlsAndroidTest": [
         "oneActionTracksActiveAndStaleStateWithoutGrantingAuthority",
         "repeatedActionClickWhileReviewIsPendingQueuesOnlyOnce",
-        "actualDurationAutosaveAndPendingReceiptFenceTheSharedStartControls",
+        "timedReviewFromAnOlderPeerCannotQueueStart",
         "legacyEndPollRetainsUnchangedRowsAndUpdatesReceipts"
     ],
     "com.subhub.app.stats.LazySessionDurationAndroidTest": [
@@ -192,12 +178,6 @@ SUBHUB_PASS_SOURCE_ONLY = {
         "optionalNotificationChoicesDoNotChangeAppliedWriterReceiptsOrReplay",
         "incompletePriorNotificationDocumentCannotFailCommittedConfiguration"
     ],
-    "com.subhub.app.remote.RemoteDurationAndroidTest": [
-        "nativeInlineChoiceSurvivesRecreationAndQueuesOnlyTheSelectedPeersDuration",
-        "inlineRemoteProfileFitsTheRequestedNativeFontAndShowsRandomBoundsInPlace",
-        "fixedInlineDurationIgnoresHiddenRandomBounds",
-        "missingDurationBaselineOffersRetryAndRecoversWithoutSaving"
-    ],
     "com.subhub.app.remote.RemoteEditorAndroidTest": [
         "pairedContractKeepsManageAppsAboveAnExpandablePreview",
         "atmosphereRouteOpensSubliminalAndRoleLossClosesEditor",
@@ -219,9 +199,9 @@ SUBHUB_PASS_SOURCE_ONLY = {
         "unsupportedPeerHasOneDisabledStartAndRecreationQueuesNothing",
         "delayedReviewCannotConfirmAfterRecreationOrControllerLock",
         "failedSnapshotInvalidatesAnOutstandingReviewBeforeItCanConfirm",
-        "dirtyDurationBlocksStartAndReceiptRemainsSeparateFromAppliedProof",
-        "changedSourceReviewCannotQueueAndStopDoesNotDependOnDurationDraftOrHardcore",
-        "nativeStartStopControlsFitAndKeepTheirAppliedDurationVisible",
+        "permanentStartReceiptRemainsSeparateFromAppliedProof",
+        "changedSourceReviewCannotQueueAndStopDoesNotRequireHardcore",
+        "nativeStartStopControlsFitWithoutATimer",
         "snapshotFailureRecoversAutomaticallyAndObservationResumesWithoutCommands"
     ]
 }
@@ -405,17 +385,15 @@ DEVICE_PASS_SOURCE_ONLY = {
         "domCanArchiveOnlyOneOccurrenceAndArchiveWhileTasksAreDisabled",
     ],
     "com.subhub.app.people.ProfileStatsActivityAndroidTest": [
-        "inlineDurationChangesFutureSelectionWithoutChangingTheActiveSession",
-        "aDomOnlyModeChangeRejectsTheAlreadyDeliveredDurationListener",
         "oldStatsSectionRedirectsOnceAndRecreationReturnsToProfile",
-        "remoteDurationAndStatsStayBoundToTheSelectedPerson",
+        "remoteSessionAndStatsStayBoundToTheSelectedPerson",
         "recentActivitySitsBelowDestinationsAndRefreshesOnlyWhileStarted",
         "activityChangesCoalesceBehindOneInFlightRead",
         "switchingToSubOnlyRejectsAnInFlightPreviewAndItsStaleViewAllAction",
         "selectedPreviewRejectsFactsFromAnotherPerson",
         "emptyLocalPreviewOpensLocalHistoryWithoutRequiringAnEntryKey",
         "switchingToSubOnlyRejectsAnInFlightRemoteProfileWithoutClearingLocalAuthentication",
-        "localProfileInlineDurationAndFlatStatsFitActualRequestedFontAndViewport",
+        "localProfileSessionAndFlatStatsFitActualRequestedFontAndViewport",
     ],
     "com.subhub.app.remote.RemoteAppIconPresentationAndroidTest": [
         "actualActivityPreviewOpensFullHistoryAndUsesArrivingRemotePixels",
@@ -530,15 +508,13 @@ DUMMY_PREVIEW_NATIVE = {
         "atmosphereEditorRecreatesAndRejectsForgedTargets",
         "gagWordPairsSaveThroughTheSharedEditorAndSurviveRecreation",
         "appsEditorRecreatesAndRejectsForgedTargets",
-        "durationEditorRecreatesAndRejectsForgedTargets",
         "profileAuthorityRejectsForgeryAndLiveEditorRevocation",
-        "internalDurationNativeTapPersistsAcrossReopenAndHide",
         "internalProfileSaveCancelAndRecreationAreIndependent",
         "internalTasksSubmitAndReviewWithoutChangingPhysicalRoleOrLedger",
         "internalFavoriteAndTasksOverviewRetainIdentityAcrossRecreation",
         "internalPresentationBuildsOffMainAndRejectsStaleRevisionAndController",
         "queuedInternalEditorSaveCannotPersistAfterControllerRevocation",
-        "rapidInternalDurationEditAndBackDrainTheLatestStagedValueAfterAck",
+        "rapidInternalLimitEditAndBackDrainsTheLatestStagedValueAfterAck",
         "heldAckRotationSharesOneDrainAndAcceptsLaterEdits",
         "failedEndpointCloseStillRestoresInternalGlobalsAndDisposesOwnedHandles",
         "failedFirstRegistryRestoreStillRestoresOtherRegistriesAndOwnedHandles",
@@ -586,7 +562,6 @@ DUMMY_PREVIEW_NATIVE = {
     "com.subhub.app.people.PersonRefreshAndroidTest": [
         "telemetryAndDeferredRefreshKeepTheProfileDraftAndDeliveryTimeScroll",
         "changedIdentityRecreationAndBackRetainPositionButRoleRevocationClosesPage",
-        "retainedLocalDurationRefreshesOnReturnWithoutLosingAnIncompleteDraft"
     ],
     "com.subhub.app.remote.DummyPreviewEndpointFixtureAndroidTest": [
         "constructorFailureRestoresRealAdaptersAndDeletesOwnedStore",
@@ -733,10 +708,6 @@ DUMMY_PREVIEW_NATIVE = {
     ]
 }
 DUMMY_PREVIEW_SOURCE_ONLY = {
-    "com.subhub.app.remote.RemoteDurationAndroidTest": [
-        "fixedInlineDurationIgnoresHiddenRandomBounds",
-        "missingDurationBaselineOffersRetryAndRecoversWithoutSaving",
-    ],
     "com.subhub.app.remote.RemoteEditorAndroidTest": [
         "pairedAppsNavigationSelectsAnAppAndPreservesTheExistingAllowance",
         "pairedContractKeepsManageAppsAboveAnExpandablePreview",
@@ -789,7 +760,7 @@ ALL_SELECTORS = [f"{cls}#{method}" for cls, methods in NATIVE.items() for method
 ALL_SELECTORS.remove(LARGE_FONT)
 ALL_SELECTORS.append(LARGE_FONT)
 # Keep the global font-scale mutation last in both suites. New rendering fixtures
-# otherwise run at 1.0; DurationChoices tests supply their own scoped font contexts.
+# otherwise run at 1.0.
 SUBHUB_PASS_SELECTORS = ALL_SELECTORS[:-1] + [
     f"{cls}#{method}" for cls, methods in SUBHUB_PASS_NATIVE.items() for method in methods
 ] + [LARGE_FONT]
@@ -798,7 +769,7 @@ BATTERY_SELECTORS = [f"{cls}#{method}" for cls, methods in BATTERY_NATIVE.items(
 DEVICE_PASS_SELECTORS = [f"{cls}#{method}" for cls, methods in DEVICE_PASS_NATIVE.items() for method in methods]
 DUMMY_PREVIEW_SELECTORS = [f"{cls}#{method}" for cls, methods in DUMMY_PREVIEW_NATIVE.items() for method in methods]
 SUITES = {"extra-time": ALL_SELECTORS, "subhub-pass": SUBHUB_PASS_SELECTORS, "reconnect": RECONNECT_SELECTORS, "battery": BATTERY_SELECTORS, "device-pass": DEVICE_PASS_SELECTORS, "dummy-preview": DUMMY_PREVIEW_SELECTORS}
-SUITE_COUNTS = {"extra-time": 24, "subhub-pass": 56, "reconnect": 6, "battery": 34, "device-pass": 61, "dummy-preview": 228}
+SUITE_COUNTS = {"extra-time": 24, "subhub-pass": 48, "reconnect": 6, "battery": 34, "device-pass": 61, "dummy-preview": 225}
 PR_SUBSET_LABEL = "native-subset"
 PR_SUBSET_START = "<!-- native-selectors:start -->"
 PR_SUBSET_END = "<!-- native-selectors:end -->"
@@ -810,7 +781,7 @@ UI_SCREENSHOTS = {
     "com.subhub.app.people.DummySubPreviewAndroidTest#rosterPreviewBrowsesEverySectionWithoutRealStateMutation": [
         "dummy-preview-profile", "dummy-preview-censor", "dummy-preview-limits",
         "dummy-preview-wallet", "dummy-preview-atmosphere", "dummy-preview-apps",
-        "dummy-preview-duration", "dummy-preview-subliminal", "dummy-preview-popup",
+        "dummy-preview-subliminal", "dummy-preview-popup",
         "dummy-preview-presets"],
     "com.subhub.app.people.ProfileStatsActivityAndroidTest#profileAppTimeSharesSessionCardAcrossRefreshAndRecreation": [
         "local-session-app-time-active", "local-session-app-time-idle"],

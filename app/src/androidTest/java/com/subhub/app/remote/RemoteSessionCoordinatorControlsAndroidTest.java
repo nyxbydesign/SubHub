@@ -137,7 +137,6 @@ public final class RemoteSessionCoordinatorControlsAndroidTest {
     private Field singleton, pinApplication;
     private Object originalPinApplication;
     private boolean selected;
-    private final AtomicBoolean dirtyDuration = new AtomicBoolean();
 
     @Before public void setup() throws Exception {
         observeOwnedPages();
@@ -204,7 +203,7 @@ public final class RemoteSessionCoordinatorControlsAndroidTest {
             public void openConnection(Activity activity, PersonId id) { throw new AssertionError("Connection is outside this fixture"); }
             @Override public boolean bindSessionControls(Activity activity, LinearLayout parent, PersonSnapshot person) {
                 assertEquals(RemotePersonRepository.id(peer), person.id);
-                new RemoteSessionControls(activity, parent, person, dirtyDuration::get, gateway).bind();
+                new RemoteSessionControls(activity, parent, person, gateway).bind();
                 return true;
             }
         });
@@ -257,12 +256,11 @@ public final class RemoteSessionCoordinatorControlsAndroidTest {
     }
 
     @Test public void nativeStopQueuesExactReviewAcrossSyntheticStartAdviceChangesAndRecreation() throws Exception {
-        dirtyDuration.set(true);
         Attempt attempt = gateway.holdReview();
         try (ActivityScenario<PersonActivity> page = open()) {
             await(() -> enabled(page, "remote_session_stop"));
             RemoteSessionRuntime.Snapshot clicked = coordinator.snapshot(peer);
-            page.onActivity(a -> assertFalse(tag(a, "remote_session_start").isEnabled()));
+            page.onActivity(a -> assertNull(tag(a, "remote_session_start")));
             assertEquals(0, gateway.reviews.get()); assertEquals(0, journalCount());
             tap("remote_session_stop");
             await(() -> attempt.minted != null);
@@ -272,7 +270,7 @@ public final class RemoteSessionCoordinatorControlsAndroidTest {
             // Synthetic outcomes of failing Start providers/configuration; authority itself is unchanged.
             syntheticAdvice(SESSION, 99, 86_400_000, RemoteSessionRuntime.Readiness.UNAVAILABLE,
                     RemoteSessionCommands.Reason.HARDCORE_REQUIRED);
-            await(() -> durationIs(page, 1440));
+            await(() -> hasText(page, "remote_session_reason", target.getString(R.string.remote_session_hardcore_required)));
             RemoteSessionRuntime.Snapshot current = coordinator.snapshot(peer);
             assertTrue(current.canStop); assertFalse(current.canStart);
             assertEquals(clicked.sourceWitness, current.sourceWitness);
@@ -300,7 +298,7 @@ public final class RemoteSessionCoordinatorControlsAndroidTest {
             tap("remote_session_stop"); await(() -> changedView.minted != null);
             syntheticAdvice(repeat('d'), 7, 86_400_000, RemoteSessionRuntime.Readiness.NEEDS_SUB_ACTION,
                     RemoteSessionCommands.Reason.READINESS_REQUIRED);
-            await(() -> durationIs(page, 1440));
+            await(() -> hasText(page, "remote_session_reason", target.getString(R.string.remote_session_needs_action)));
             assertNotEquals(changedView.minted.sourceWitness, coordinator.snapshot(peer).sourceWitness);
             changedView.release(); awaitReviewDrained(firstScope);
             assertEquals(0, gateway.confirms.get()); assertNoIntent();
@@ -446,10 +444,6 @@ public final class RemoteSessionCoordinatorControlsAndroidTest {
         page.onActivity(a -> {
             View view = tag(a, value); result.set(view instanceof TextView && text.contentEquals(((TextView) view).getText()));
         }); return result.get();
-    }
-    private boolean durationIs(ActivityScenario<PersonActivity> page, int minutes) {
-        return hasText(page, "remote_session_applied_duration", target.getString(R.string.remote_session_applied_duration,
-                minutes + " " + target.getString(R.string.remote_minutes)));
     }
     private static void tap(String value) {
         drainMain();

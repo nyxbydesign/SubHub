@@ -162,9 +162,7 @@ public final class RemoteUi implements ConnectionUi {
     public void openStats(Activity activity,PersonId id){open(activity,id,com.subhub.app.stats.StatsActivity.class);}
     @Override public boolean bindSessionControls(Activity activity,android.widget.LinearLayout parent,PersonSnapshot person) {
         if (person.id.isLocal()) return false;
-        RemoteDurationControls duration = new RemoteDurationControls(activity,parent,person);
-        new RemoteSessionControls(activity,parent,person,duration::hasUnappliedDraft).bind();
-        duration.bind();
+        new RemoteSessionControls(activity, parent, person, null).bind();
         return true;
     }
     @Override public boolean canEditSection(PersonId id, String section) {

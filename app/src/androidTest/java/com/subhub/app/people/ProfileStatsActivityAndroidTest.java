@@ -3,7 +3,6 @@ package com.subhub.app.people;
 import static org.junit.Assert.*;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
-import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withTagValue;
 import static org.hamcrest.Matchers.is;
 
@@ -103,27 +102,6 @@ public final class ProfileStatsActivityAndroidTest {
         if (prior != null) ActivitySources.install(prior);
         for (Map.Entry<String, Map<String, ?>> saved : original.entrySet()) {
             SharedPreferenceTestRestore.restore(context.getSharedPreferences(saved.getKey(), 0), saved.getValue());
-        }
-    }
-
-    @Test public void inlineDurationChangesFutureSelectionWithoutChangingTheActiveSession() throws Exception {
-        assertTrue(CommitmentManager.start(context, 3_600_000L));
-        long started = CommitmentManager.startedAtMillis(context);
-        try (ActivityScenario<PersonActivity> page = ActivityScenario.launch(profile(PersonId.LOCAL))) {
-            PersonActivity activity = resumed(PersonActivity.class);
-            await(() -> tag(activity, "person_duration:local") != null && tag(activity, "person_current_countdown") != null);
-            assertNotNull(activity.findViewById(R.id.person_session_action));
-            onView(withId(R.id.commitment_timer_24h)).perform(com.subhub.app.NativeUiActions.revealAboveNavigation(), click());
-            assertEquals(86_400_000L, context.getSharedPreferences("subhub_service_duration_ui", 0).getLong("duration", 0));
-            assertEquals(3_600_000L, CommitmentManager.originalDurationMillis(context));
-            assertEquals(started, CommitmentManager.startedAtMillis(context));
-            assertTrue(CommitmentManager.isActive(context));
-            AtomicReference<View> stale = new AtomicReference<>();
-            page.onActivity(value -> stale.set(value.findViewById(R.id.commitment_timer_1h)));
-            ControllerPinManager.enterSubMode();
-            onMain(() -> stale.get().performClick());
-            assertEquals(86_400_000L, context.getSharedPreferences("subhub_service_duration_ui", 0).getLong("duration", 0));
-            assertEquals(started, CommitmentManager.startedAtMillis(context));
         }
     }
 
@@ -359,20 +337,6 @@ public final class ProfileStatsActivityAndroidTest {
                 < parent.indexOfChild(activity.findViewById(R.id.stats_lifetime_summary)));
     }
 
-    @Test public void aDomOnlyModeChangeRejectsTheAlreadyDeliveredDurationListener() throws Exception {
-        assertTrue(context.getSharedPreferences("subhub_service_duration_ui", 0).edit().putLong("duration", 86_400_000L).commit());
-        try (ActivityScenario<PersonActivity> page = ActivityScenario.launch(profile(PersonId.LOCAL))) {
-            PersonActivity profile = resumed(PersonActivity.class);
-            await(() -> tag(profile, "person_duration:local") != null);
-            AtomicReference<View> stale = new AtomicReference<>();
-            page.onActivity(activity -> stale.set(activity.findViewById(R.id.commitment_timer_1h)));
-            assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.DOM_ONLY));
-            assertTrue(ControllerPinManager.isDomModeActive());
-            onMain(() -> stale.get().performClick());
-            assertEquals(86_400_000L, context.getSharedPreferences("subhub_service_duration_ui", 0).getLong("duration", 0));
-        }
-    }
-
     @Test public void oldStatsSectionRedirectsOnceAndRecreationReturnsToProfile() throws Exception {
         try (ActivityScenario<PersonActivity> page = ActivityScenario.launch(
                 profile(PersonId.LOCAL).putExtra("person_section", "stats"))) {
@@ -382,34 +346,35 @@ public final class ProfileStatsActivityAndroidTest {
             await(() -> tag(profile, "person_tab:stats") != null);
             page.recreate();
             PersonActivity recreated = resumed(PersonActivity.class);
-            await(() -> tag(recreated, "person_duration:local") != null);
+            await(() -> tag(recreated, "person_session:local") != null);
             assertNotNull(tag(recreated, "person_tab:stats"));
         }
     }
 
-    @Test public void remoteDurationAndStatsStayBoundToTheSelectedPerson() throws Exception {
+    @Test public void remoteSessionAndStatsStayBoundToTheSelectedPerson() throws Exception {
         PersonId peer = new PersonId("peer:profile-duration-fixture");
         PersonSnapshot snapshot = remote(peer);
         People.installRemoteRepository(new PersonRepository() {
             public List<PersonId> people() { return List.of(peer); }
             public PersonSnapshot load(PersonId id) { assertEquals(peer, id); return snapshot; }
         });
-        AtomicReference<PersonId> duration = new AtomicReference<>(), stats = new AtomicReference<>();
+        AtomicReference<PersonId> session = new AtomicReference<>(), stats = new AtomicReference<>();
         People.installConnectionUi(new ConnectionUi() {
             public void openPairing(Activity activity) { }
             public void openConnection(Activity activity, PersonId id) { }
-            public void bindSessionDuration(Activity activity, LinearLayout parent, PersonSnapshot selected) {
-                duration.set(selected.id);
-                PersonUi.text(parent, "Selected remote duration", false).setTag("remote_duration_fixture");
+            public boolean bindSessionControls(Activity activity, LinearLayout parent, PersonSnapshot selected) {
+                session.set(selected.id);
+                PersonUi.text(parent, "Remote session", false).setTag("remote_session_fixture");
+                return true;
             }
             public void openStats(Activity activity, PersonId id) { stats.set(id); }
         });
         Map<String, ?> before = new LinkedHashMap<>(context.getSharedPreferences("subhub_service_duration_ui", 0).getAll());
         try (ActivityScenario<PersonActivity> page = ActivityScenario.launch(profile(peer))) {
             PersonActivity profile = resumed(PersonActivity.class);
-            await(() -> tag(profile, "remote_duration_fixture") != null);
-            assertEquals(peer, duration.get());
-            onMain(() -> assertNull(profile.findViewById(R.id.commitment_timer_1h)));
+            await(() -> tag(profile, "remote_session_fixture") != null);
+            assertEquals(peer, session.get());
+            onMain(() -> assertNull(tag(profile, "person_duration:" + peer.value())));
             onView(withTagValue(is("person_tab:stats"))).perform(com.subhub.app.NativeUiActions.revealAboveNavigation(), click());
             assertEquals(peer, stats.get());
             assertNull(tag(profile, "person_full_stats"));
@@ -545,7 +510,7 @@ public final class ProfileStatsActivityAndroidTest {
     }
 
     @Test @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
-    public void localProfileInlineDurationAndFlatStatsFitActualRequestedFontAndViewport() throws Exception {
+    public void localProfileSessionAndFlatStatsFitActualRequestedFontAndViewport() throws Exception {
         long start = System.currentTimeMillis() - 600000;
         assertTrue(context.getSharedPreferences(StatsRepository.PREFS_NAME, 0).edit()
                 .putString("session_history", "2," + start + ",90,4,120000,1,2,123,4,5,0")
@@ -554,7 +519,7 @@ public final class ProfileStatsActivityAndroidTest {
         source.entries = List.of(event(PersonId.LOCAL, "visual-local", 1));
         try (ActivityScenario<PersonActivity> page = ActivityScenario.launch(profile(PersonId.LOCAL))) {
             PersonActivity profile = resumed(PersonActivity.class);
-            await(() -> tag(profile, "person_duration:local") != null
+            await(() -> tag(profile, "person_session:local") != null
                     && tag(profile, "activity_preview_entry:local:visual-local") != null);
             captureLocal(profile, "profile-top", null, () -> {
                 assertEquals(PersonId.LOCAL, PersonRoutes.requireId(profile.getIntent()));
@@ -562,24 +527,12 @@ public final class ProfileStatsActivityAndroidTest {
                 assertLocalTextFits(profile.findViewById(R.id.role_page_body));
                 assertLocalTextFits(profile.findViewById(R.id.primary_header_title));
             });
-            View duration = tag(profile, "person_duration:local");
-            captureLocal(profile, "profile-inline-duration", duration, () -> {
-                assertTrue(duration instanceof com.subhub.app.commitment.ServiceDurationView);
-                assertLocalTextFits(duration);
-                int[] choices = {R.id.commitment_timer_1h, R.id.commitment_timer_24h,
-                        R.id.commitment_timer_7d, R.id.commitment_timer_30d,
-                        R.id.commitment_timer_permanent, R.id.service_duration_random};
-                for (int index = 0; index < choices.length; index++) {
-                    View choice = profile.findViewById(choices[index]);
-                    assertTrue("Inline duration remains editable", choice.isEnabled());
-                    assertTrue("Native touch height", choice.getHeight() >= PersonUi.dp(profile, 48));
-                    assertFullyVisibleAboveNavigation(profile, choice);
-                    if (index % 2 == 1) {
-                        android.graphics.Rect first = screenBounds(profile.findViewById(choices[index - 1]));
-                        android.graphics.Rect second = screenBounds(choice);
-                        assertTrue("Duration choices do not overlap", first.right <= second.left);
-                    }
-                }
+            View session = tag(profile, "person_session:local");
+            captureLocal(profile, "profile-session", session, () -> {
+                assertNull(tag(profile, "person_duration:local"));
+                assertLocalTextFits(session);
+                assertTrue("Native touch height", session.getHeight() >= PersonUi.dp(profile, 48));
+                assertFullyVisibleAboveNavigation(profile, session);
             });
             onView(withTagValue(is("person_tab:stats")))
                     .perform(com.subhub.app.NativeUiActions.revealAboveNavigation(), click());

@@ -98,18 +98,17 @@ public final class ContractActivity extends RolePage {
                     ? previousPortrait : new Portrait(encoded, ProfileImages.decode(encoded));
             return new ContractData(person, subFeatureSections(application, person), portrait);
         }, value -> {
-            String duration = ServiceDurationSettings.label(this, !ControllerPinManager.isDomModeActive());
             java.util.List<Object> signature = PersonPresentation.contract(value.person);
             java.util.Collections.addAll(signature, value.person.contractDom, value.person.contractDomId,
                     value.person.contractDomContact,
                     People.keyholder(), com.subhub.app.relationships.RelationshipUi.provider(),
-                    ControllerPinManager.domWorkspaceRevision(), duration);
+                    ControllerPinManager.domWorkspaceRevision());
             for (PersonSnapshot.Section section : value.featureSections.values())
                 java.util.Collections.addAll(signature, section.key, section.summary, section.details);
             if (signature.equals(renderedContract)) return;
             renderedContract = signature;
             renderedPortrait = value.portrait;
-            renderPage(() -> render(value, duration));
+            renderPage(() -> render(value));
         }, failure -> { renderedContract = null; renderedPortrait = null; unavailable(); });
     }
 
@@ -126,14 +125,14 @@ public final class ContractActivity extends RolePage {
         return result;
     }
 
-    private void render(ContractData contract, String duration) {
+    private void render(ContractData contract) {
         PersonSnapshot person = contract.person;
         body.removeAllViews();
         LinearLayout identity = OverviewUi.card(body);
         OverviewUi.heading(identity, R.string.overview_your_dom, 0, null);
         identity.setTag("person_contract_identity");
         ContractHeader.add(identity, person, expandedAbout, value -> expandedAbout = value, contract.portrait.bitmap());
-        sections = new ContractSections(body, person, contract.featureSections, duration,
+        sections = new ContractSections(body, person, contract.featureSections,
                 () -> expandedSection, value -> expandedSection = value);
     }
 
@@ -147,7 +146,6 @@ public final class ContractActivity extends RolePage {
         private final Map<String, View> headers = new LinkedHashMap<>();
 
         ContractSections(LinearLayout body, PersonSnapshot person, Map<String, PersonSnapshot.Section> featureSections,
-                String durationFallback,
                 java.util.function.Supplier<String> expanded, java.util.function.Consumer<String> expand) {
             this.context = body.getContext();
             this.contractUnknown = person.sync.contract == PersonSnapshot.Freshness.UNKNOWN;
@@ -155,7 +153,7 @@ public final class ContractActivity extends RolePage {
             this.expand = expand;
             LinearLayout scope = OverviewUi.card(body);
             scope.setTag("person_contract_scope");
-            OverviewUi.heading(scope, R.string.overview_apps_duration, 0, null);
+            OverviewUi.heading(scope, R.string.overview_apps, 0, null);
             if (person.sync.hasPendingConfiguration()) PersonUi.text(scope, getString(R.string.role_changes_pending), false);
             if (person.sync.contract != PersonSnapshot.Freshness.CURRENT) PersonUi.text(scope,
                     getString(person.sync.contract == PersonSnapshot.Freshness.STALE
@@ -164,10 +162,6 @@ public final class ContractActivity extends RolePage {
             if (apps == null) apps = new PersonSnapshot.Section("apps", getString(R.string.person_apps_title),
                     getString(R.string.role_unknown_data), "");
             section(scope, apps, R.drawable.ic_settings_apps, false);
-            PersonSnapshot.Section duration = find(person, "duration");
-            if (duration == null) duration = new PersonSnapshot.Section("duration", getString(R.string.person_duration_title),
-                    durationFallback, "");
-            section(scope, duration, R.drawable.ic_nav_limits, true);
             LinearLayout features = null;
             for (PersonSnapshot.Section value : person.sections) {
                 if (!"censor".equals(value.key) && !"limits".equals(value.key)
@@ -210,9 +204,9 @@ public final class ContractActivity extends RolePage {
             };
             String title = "limits".equals(value.key) ? getString(R.string.overview_app_limits)
                     : "wallet".equals(value.key) ? getString(R.string.overview_wallet)
-                    : "duration".equals(value.key) ? getString(R.string.role_service_duration) : value.title;
+                    : value.title;
             int actualIcon = "censor".equals(value.key) ? R.drawable.ic_overview_filter
-                    : "duration".equals(value.key) || "limits".equals(value.key) ? R.drawable.ic_overview_clock : icon;
+                    : "limits".equals(value.key) ? R.drawable.ic_overview_clock : icon;
             LinearLayout header = OverviewUi.row(parent, actualIcon, title, summary, toggle, "atmosphere".equals(value.key));
             header.setTag("contract_section:" + value.key);
             if (toggle == null) return;

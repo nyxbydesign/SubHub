@@ -28,10 +28,6 @@ public final class InternalPersonPresentation {
         boolean all = Boolean.TRUE.equals(config.get("apps").get("app_include_all_v1"));
         sections.add(new PersonSnapshot.Section("apps", context.getString(R.string.remote_apps),
                 all ? context.getString(R.string.remote_all_apps) : context.getString(R.string.remote_app_count, apps.size()), "", apps));
-        Map<String, Object> duration = config.get("duration");
-        sections.add(new PersonSnapshot.Section("duration", context.getString(R.string.role_service_duration),
-                ServiceDurationSettings.label(context, number(duration, "duration"), number(duration, "minimum"),
-                        number(duration, "maximum")), ""));
         List<PersonSnapshot.Allowance> allowances = new ArrayList<>();
         if (Boolean.TRUE.equals(config.get("limits").get("app_timer_per_app_enabled"))) for (PersonSnapshot.App app : apps)
             allowances.add(new PersonSnapshot.Allowance(app.packageName, app.label, observed == null ? -1 : observed.usage(app.packageName).appUsedMillis,
@@ -58,7 +54,6 @@ public final class InternalPersonPresentation {
                 observed == null ? 0 : observed.statistics().getSessions(), false, sync)
                 .withProfile(profile, Collections.emptyMap());
     }
-    private static long number(Map<String, Object> fields, String key) { return ((Number) fields.get(key)).longValue(); }
 
     static PersonSnapshot summary(Context context, InternalSubRecord record) {
         ProfileData profile=InternalProfileAdapter.toProfileData(record.profile);

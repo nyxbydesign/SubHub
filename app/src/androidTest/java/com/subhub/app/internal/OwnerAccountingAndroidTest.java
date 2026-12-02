@@ -512,7 +512,7 @@ public final class OwnerAccountingAndroidTest {
         AchievementManager.OwnerFacts failing = new AchievementManager.OwnerFacts() {
             @Override public boolean isAccessible() { return true; }
             @Override public long current(String id) {
-                if ("pact_sealed".equals(id) && queries.incrementAndGet() == 2) {
+                if ("hardcore_guardian".equals(id) && queries.incrementAndGet() == 2) {
                     sawStagedReceipts.set(a.data.preferences("achievements").getStringSet("unlocked", Set.of()).contains("first_session"));
                     throw unavailable;
                 }
@@ -977,7 +977,7 @@ public final class OwnerAccountingAndroidTest {
             @Override public long current(String id) {
                 switch (id) {
                     case "app_mode_guardian": case "app_assignment_curator": case "limits_setter":
-                    case "limits_dual_guard": case "pact_sealed": case "pact_long_haul":
+                    case "limits_dual_guard":
                     case "hardcore_guardian": case "text_filter_enabled": case "text_filter_catalog":
                     case "wallet_keeper": case "tribute_rulesmith": case "paypal_vault": case "paid_pause":
                     case "wallet_paid_10": case "wallet_paid_100": case "wallet_paid_500": case "wallet_paid_1000":

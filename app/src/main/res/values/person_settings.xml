@@ -1,7 +1,6 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
     <string name="person_apps_title">Apps</string>
-    <string name="person_duration_title">Session duration</string>
     <item name="person_apps_panel" type="id" />
     <item name="person_duration_control" type="id" />
     <item name="person_editor_target" type="id" />

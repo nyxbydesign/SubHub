@@ -59,8 +59,14 @@ Live vault eligibility is reviewed and enabled in PayPal's account/developer set
 generic preflight API result. Switching to Live therefore requires Live credentials and a fresh
 payer authorization even if Sandbox was already ready.
 
-When automatic Wallet settlement is explicitly enabled and its Hardcore/timed-protection boundary
-is active, an eligible balance uses the saved payment token directly. The app creates a single-step
+Automatic Wallet settlement requires separate local consent, a verified saved wallet, Hardcore
+Mode, and an active permanent session. A permanent session stays active until ended. While it
+continues, Auto-Pay may make repeated charges after correction windows close, within the configured
+daily and weekly caps. Turning it off or ending the session stops new automatic payments.
+Authorization previously given for timed sessions must be renewed before Auto-Pay can charge during
+permanent sessions.
+
+When this boundary is active, an eligible balance uses the saved payment token directly. The app creates a single-step
 Orders v2 request with `paypal.vault_id` and a merchant-initiated `SUBSEQUENT` /
 `UNSCHEDULED_POSTPAID` stored credential. SubHub keeps one aggregate purchase row for this saved
 wallet flow: quantity one, the unchanged settlement total, and the complete cause/count/amount bill

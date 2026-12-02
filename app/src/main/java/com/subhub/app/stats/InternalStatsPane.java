@@ -84,8 +84,6 @@ final class InternalStatsPane extends LinearLayout {
                         .withLocale(activity.getResources().getConfiguration().getLocales().get(0))
                         .withZone(java.time.ZoneId.of(snapshot.observed.zone)).format(java.time.Instant.ofEpochMilli(snapshot.observed.at))
                         + " · " + snapshot.observed.zone),false);
-        // Session occupancy is owned by the runtime gateway, never inferred from historical counters.
-        activity.row(totals,R.string.role_service_duration,activity.getString(R.string.role_unknown_data));
         allowances.removeAllViews();PersonUi.allowances(allowances,value.person);
         allowances.setVisibility(allowances.getChildCount()==0?GONE:VISIBLE);
         details.removeAllViews();

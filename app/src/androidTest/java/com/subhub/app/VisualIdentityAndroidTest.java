@@ -107,13 +107,13 @@ public final class VisualIdentityAndroidTest {
 
     @Test public void secondaryPagesUseReadableLayoutsAndFullTouchTargets() throws Exception {
         for (String page : new String[] {"help.HelpActivity", "help.PermissionSetupActivity",
-                "people.LocalAppsActivity", "people.ServiceDurationActivity", "security.AuthenticatorActivity",
+                "people.LocalAppsActivity", "security.AuthenticatorActivity",
                 "stats.StatsActivity", "stats.AchievementsActivity",
                 "subliminal.SubliminalSettingsActivity", "popup.PopupStormActivity",
                 "capture.CustomImagesActivity", "capture.ExportActivity",
                 "capture.export.ExportAppearanceActivity",
                 "diagnostics.DiagnosticsActivity",
-                "update.UpdatesActivity", "people.ServiceDurationActivity"}) review(page);
+                "update.UpdatesActivity"}) review(page);
         finishReview("secondary");
     }
 
@@ -244,8 +244,7 @@ public final class VisualIdentityAndroidTest {
         Class<? extends Activity> type = (Class<? extends Activity>) Class.forName("com.subhub.app." + name);
         Intent intent = new Intent(context, type);
         if (type == MainActivity.class) intent.setAction(Intent.ACTION_MAIN);
-        if (type == com.subhub.app.people.LocalAppsActivity.class
-                || type == com.subhub.app.people.ServiceDurationActivity.class)
+        if (type == com.subhub.app.people.LocalAppsActivity.class)
             intent.putExtra(com.subhub.app.people.PersonRoutes.EXTRA_PERSON_ID,
                     com.subhub.app.people.PersonId.LOCAL.value());
         try (ActivityScenario<? extends Activity> page = ActivityScenario.launch(intent)) {

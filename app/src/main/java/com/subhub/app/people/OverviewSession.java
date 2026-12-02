@@ -8,20 +8,20 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
 import com.subhub.app.R;
-import com.subhub.app.commitment.ServiceCountdownView;
+import com.subhub.app.commitment.ServiceElapsedView;
 
-/** Reuses the service's actual clock and controls in the compact overview card. */
+/** Displays the current service status and elapsed time in the compact overview card. */
 final class OverviewSession {
     private final AppCompatActivity activity;
-    private final LinearLayout service, active, status, commitment;
-    private final ServiceCountdownView clock;
+    private final LinearLayout service, active, status;
+    private final ServiceElapsedView clock;
     private final View originalCaption;
     private final ViewGroup.LayoutParams originalClockSize;
     private final OverviewUi.HomeHeader header;
     private final LinearLayout time;
     private final TextView state;
     private final View stateDot;
-    private final int[] originalPadding, commitmentPadding;
+    private final int[] originalPadding;
     private final int originalTopMargin;
     private boolean compact;
     private int renderedState;
@@ -29,15 +29,13 @@ final class OverviewSession {
     OverviewSession(AppCompatActivity activity) {
         this.activity = activity;
         service = activity.findViewById(R.id.home_service_widget);
-        active = activity.findViewById(R.id.commitment_active_panel);
+        active = activity.findViewById(R.id.service_elapsed_panel);
         status = activity.findViewById(R.id.protection_status_row);
-        commitment = activity.findViewById(R.id.commitment_card);
-        clock = activity.findViewById(R.id.service_countdown);
+        clock = activity.findViewById(R.id.service_elapsed);
         originalClockSize = new LinearLayout.LayoutParams((LinearLayout.LayoutParams) clock.getLayoutParams());
         originalCaption = active.getChildAt(0);
         originalPadding = new int[]{service.getPaddingStart(), service.getPaddingTop(), service.getPaddingEnd(), service.getPaddingBottom()};
         originalTopMargin = ((ViewGroup.MarginLayoutParams) service.getLayoutParams()).topMargin;
-        commitmentPadding = new int[]{commitment.getPaddingStart(), commitment.getPaddingTop(), commitment.getPaddingEnd(), commitment.getPaddingBottom()};
         header = new OverviewUi.HomeHeader(activity, R.string.role_session);
         LinearLayout statusLine = new LinearLayout(activity); statusLine.setGravity(Gravity.CENTER_VERTICAL);
         stateDot = new View(activity); stateDot.setBackgroundResource(R.drawable.bg_status_dot);
@@ -68,22 +66,19 @@ final class OverviewSession {
         if (enabled) {
             service.setBackgroundResource(R.drawable.bg_overview_card);
             com.subhub.app.util.UiIdentity.cardPadding(service);
-            commitment.setPadding(0, dp(8), 0, 0);
             service.addView(header, 0, new LinearLayout.LayoutParams(-1, -2));
             originalCaption.setVisibility(View.GONE);
             LinearLayout copy = (LinearLayout) time.getChildAt(1);
             copy.addView(clock, new LinearLayout.LayoutParams(-1, clockHeight()));
             TextView caption = OverviewUi.text(activity, activity.getString(R.string.overview_time_served), 13, false);
-            caption.setTag("overview_time_caption"); copy.addView(caption, new LinearLayout.LayoutParams(-1, -2));
+            caption.setTag("overview_time_served"); copy.addView(caption, new LinearLayout.LayoutParams(-1, -2));
             active.addView(time, new LinearLayout.LayoutParams(-1, -2));
         } else {
             service.removeView(header);
             active.removeView(time); ((LinearLayout) time.getChildAt(1)).removeAllViews();
-            originalClockSize.height = dp(Math.round(180 * Math.max(1f, activity.getResources().getConfiguration().fontScale)));
             active.addView(clock, originalClockSize); originalCaption.setVisibility(View.VISIBLE);
             service.setBackgroundResource(R.drawable.bg_card);
             service.setPaddingRelative(originalPadding[0], originalPadding[1], originalPadding[2], originalPadding[3]);
-            commitment.setPaddingRelative(commitmentPadding[0], commitmentPadding[1], commitmentPadding[2], commitmentPadding[3]);
         }
     }
 

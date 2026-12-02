@@ -35,7 +35,7 @@ Choose the included apps, set individual or shared daily allowances, and configu
 - **Censor** detects explicit images and text on the device and draws a configurable overlay. Choose detection rules, capture settings, and how the overlay looks.
 - **Atmosphere** opens from Contract. Whispers, Popup Storm, and Gagging share one page. Whispers opens first, and the open panel shows its controls directly. The Sub’s consent determines which features the Dom can edit.
 - **SubHub Keyboard** settings are in global Settings. Preview changes to suggestions, English and German dictionaries and layouts, clipboard shortcuts, key sizing, and colors. Preferences apply only on the current phone and do not change a paired Gag contract. Turn Clipboard history off to stop the keyboard from collecting recent clips; Android's own clipboard and prior pins are not cleared.
-- **Wallet** handles optional Tributes and spending caps. The Wallet records assessed Tributes separately from completed PayPal payments. Saved-wallet auto-pay requires separate consent on Sub. [Wallet and Tributes](docs/paypal-penance.md) · [PayPal setup](docs/paypal-setup.md)
+- **Wallet** handles optional Tributes and spending caps. The Wallet records assessed Tributes separately from completed PayPal payments. Auto-Pay during permanent sessions requires separate local consent. [Wallet and Tributes](docs/paypal-penance.md) · [PayPal setup](docs/paypal-setup.md)
 
 ## Tasks, Journal, and progress
 

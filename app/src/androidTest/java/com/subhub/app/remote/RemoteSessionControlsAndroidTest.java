@@ -102,8 +102,7 @@ public class RemoteSessionControlsAndroidTest {
     private String database, mode;
     private boolean hadMode;
     private java.lang.reflect.Field singleton;
-    private final AtomicBoolean dirty = new AtomicBoolean();
-    private final RemoteSessionCommands.Duration service = new RemoteSessionCommands.Duration(3_600_000, 1_800_000, 7_200_000, false);
+    private final RemoteSessionCommands.Duration service = new RemoteSessionCommands.Duration(-1, 3_600_000, 3_600_000, false);
 
     @Before public void setup() throws Exception {
         observeOwnedPages();
@@ -346,18 +345,16 @@ public class RemoteSessionControlsAndroidTest {
             inject(page, gateway); tap("remote_session_start"); await(() -> gateway.reviews.get() == 1);
             gateway.failSnapshot = true;
             await(() -> hasText(page, "remote_session_status", context.getString(R.string.role_refresh_failed)));
-            assertAppliedDurationRetained(page);
+            assertUnavailableWithLastActionDisabled(page);
             gateway.reviewed.complete(review(RemoteSessionCommands.Action.START, WITNESS));
             InstrumentationRegistry.getInstrumentation().waitForIdleSync(); assertEquals(0, gateway.confirms.get());
         }
     }
 
-    @Test public void dirtyDurationBlocksStartAndReceiptRemainsSeparateFromAppliedProof() throws Exception {
-        Gateway gateway = new Gateway(); dirty.set(true);
+    @Test public void permanentStartReceiptRemainsSeparateFromAppliedProof() throws Exception {
+        Gateway gateway = new Gateway();
         try (ActivityScenario<PersonActivity> page = open()) {
             inject(page, gateway);
-            page.onActivity(a -> assertFalse(tag(a, "remote_session_start").isEnabled()));
-            dirty.set(false); await(() -> enabled(page, "remote_session_start"));
             tap("remote_session_start"); await(() -> gateway.confirms.get() == 1);
             RemoteSessionCommands.Request request = gateway.confirmed.request;
             gateway.receipt(request, RemoteSessionCommands.State.ACKNOWLEDGED, null);
@@ -365,7 +362,7 @@ public class RemoteSessionControlsAndroidTest {
             await(() -> hasText(page, "remote_session_status", context.getString(R.string.remote_session_received)));
             assertFalse(hasText(page, "remote_session_status", context.getString(R.string.remote_session_applied)));
             RemoteSessionCommands.Proof proof = new RemoteSessionCommands.Proof(true, repeat('e'), request.issuedAt,
-                    request.issuedAt + 3_600_000, 3_600_000);
+                    0, -1);
             gateway.receipt(request, RemoteSessionCommands.State.APPLIED, proof);
 
             await(() -> hasText(page, "remote_session_status", context.getString(R.string.remote_session_applied)));
@@ -374,13 +371,13 @@ public class RemoteSessionControlsAndroidTest {
         }
     }
 
-    @Test public void changedSourceReviewCannotQueueAndStopDoesNotDependOnDurationDraftOrHardcore() throws Exception {
+    @Test public void changedSourceReviewCannotQueueAndStopDoesNotRequireHardcore() throws Exception {
         Gateway gateway = new Gateway(); gateway.reviewWitness = repeat('f');
         try (ActivityScenario<PersonActivity> page = open()) {
             inject(page, gateway); tap("remote_session_start"); await(() -> gateway.reviews.get() == 1);
             await(() -> hasText(page, "remote_session_status", context.getString(R.string.remote_unknown)));
             assertEquals(0, gateway.confirms.get());
-            gateway.reviewWitness = WITNESS; gateway.stopAvailable = true; dirty.set(true);
+            gateway.reviewWitness = WITNESS; gateway.stopAvailable = true;
             await(() -> enabled(page, "remote_session_stop"));
             tap("remote_session_stop"); await(() -> gateway.confirms.get() == 1);
             assertEquals(RemoteSessionCommands.Action.STOP, gateway.confirmed.request.action);
@@ -410,7 +407,7 @@ public class RemoteSessionControlsAndroidTest {
             assertEquals(0, gateway.reviews.get()); assertEquals(0, gateway.confirms.get());
             gateway.failSnapshot = true;
             await(() -> hasText(page, "remote_session_status", context.getString(R.string.role_refresh_failed)));
-            assertAppliedDurationRetained(page);
+            assertUnavailableWithLastActionDisabled(page);
             page.onActivity(a -> {
                 assertFalse(tag(a, "remote_session_stop").isEnabled());
                 assertNull(tag(a, "remote_session_start"));
@@ -419,6 +416,17 @@ public class RemoteSessionControlsAndroidTest {
             await(() -> enabled(page, "remote_session_start"));
             page.onActivity(a -> assertNull(tag(a, "remote_session_stop")));
             assertEquals(0, gateway.reviews.get()); assertEquals(0, gateway.confirms.get());
+        }
+    }
+
+    @Test public void timedReviewFromAnOlderPeerCannotQueueStart() throws Exception {
+        Gateway gateway = new Gateway(new RemoteSessionCommands.Duration(3_600_000, 3_600_000, 3_600_000, false));
+        try (ActivityScenario<PersonActivity> page = open()) {
+            inject(page, gateway);
+            tap("remote_session_start");
+            await(() -> hasText(page, "remote_session_status", context.getString(R.string.remote_unknown)));
+            assertEquals(1, gateway.reviews.get());
+            assertEquals(0, gateway.confirms.get());
         }
     }
 
@@ -438,108 +446,8 @@ public class RemoteSessionControlsAndroidTest {
         }
     }
 
-    @Test public void actualDurationAutosaveAndPendingReceiptFenceTheSharedStartControls() throws Exception {
-        RemoteSessionCommands.Duration applied = RemoteSessionCommands.Duration.parse(
-                feature.contracts.current(peer).getJSONObject("service"));
-        assertEquals("The native choice must change the applied baseline", -1L, applied.duration);
-        Gateway gateway = new Gateway(applied);
-        SharedDurationUi ui = new SharedDurationUi(gateway);
-        // Saving advances desiredRevision, so PersonActivity rebuilds its session panel.
-        // Install the fixture at the composition boundary, including every replacement.
-        People.installConnectionUi(ui);
-        try (ActivityScenario<PersonActivity> page = open()) {
-            await(() -> enabled(page, "remote_session_start"));
-            assertSharedDurationBinding(page, ui, -1L);
-            View originalControls = ui.controls.get();
-            assertNull(feature.store.latestCommand(peer.identity, peer.generation));
-            onView(withTagValue(is("duration_choice:3600000"))).perform(com.subhub.app.NativeUiActions.revealAboveNavigation(), click());
-
-            awaitPendingDuration(page, ui);
-            page.onActivity(a -> assertFalse(tag(a, "remote_session_start").isEnabled()));
-            assertEquals(0, gateway.reviews.get()); assertEquals(0, gateway.confirms.get());
-            await(() -> feature.store.latestCommand(peer.identity, peer.generation) != null);
-            RemoteStore.Command queued = feature.store.latestCommand(peer.identity, peer.generation);
-            assertEquals(3_600_000L, new org.json.JSONObject(queued.body)
-                    .getJSONObject("configuration").getJSONObject("service").getLong("duration"));
-            await(() -> ui.controls.get() != originalControls
-                    && Long.toString(queued.revision).equals(ui.desiredRevision));
-            awaitPendingDuration(page, ui);
-            assertSharedDurationBinding(page, ui, 3_600_000L);
-            View refreshedControls = ui.controls.get();
-            page.recreate();
-            await(() -> ui.controls.get() != refreshedControls);
-            awaitPendingDuration(page, ui);
-            assertSharedDurationBinding(page, ui, 3_600_000L);
-            page.onActivity(a -> assertEquals(3_600_000L, ((com.subhub.app.commitment.DurationChoicesView) tag(a, "remote_duration_choice")).duration()));
-            await(() -> feature.store.latestCommand(peer.identity, peer.generation) != null);
-
-            page.onActivity(a -> assertFalse(tag(a, "remote_session_start").isEnabled()));
-            RemoteStore.Command retained = feature.store.latestCommand(peer.identity, peer.generation);
-            assertEquals(RemoteStore.CommandState.QUEUED, retained.state);
-            assertEquals("Refresh and recreation must retain the accepted command", queued.id, retained.id);
-            assertEquals(queued.revision, retained.revision);
-            assertEquals(queued.body, retained.body);
-            assertEquals("A local save is not an applied receipt", -1L,
-                    feature.contracts.current(peer).getJSONObject("service").getLong("duration"));
-            assertEquals(0, gateway.reviews.get()); assertEquals(0, gateway.confirms.get());
-        }
-    }
-
-    private final class SharedDurationUi implements ConnectionUi {
-        final Gateway gateway;
-        final AtomicInteger bindings = new AtomicInteger();
-        final AtomicReference<View> controls = new AtomicReference<>();
-        volatile String desiredRevision;
-        SharedDurationUi(Gateway gateway) { this.gateway = gateway; }
-        public void openPairing(android.app.Activity activity) { throw new AssertionError("Unexpected pairing command"); }
-        public void openConnection(android.app.Activity activity, PersonId person) { throw new AssertionError("Unexpected connection command"); }
-        @Override public boolean bindSessionControls(android.app.Activity activity, LinearLayout parent, PersonSnapshot person) {
-            assertEquals(RemotePersonRepository.id(peer), person.id);
-            RemoteDurationControls duration = new RemoteDurationControls(activity, parent, person);
-            // Match RemoteUi's production composition, changing only the session gateway.
-            new RemoteSessionControls(activity, parent, person, duration::hasUnappliedDraft, gateway).bind();
-            duration.bind();
-            desiredRevision = person.sync.desiredRevision;
-            controls.set(parent.findViewWithTag("remote_session_controls"));
-            android.util.Log.i("SessionDurationFixture", "binding=" + bindings.incrementAndGet()
-                    + " desired=" + desiredRevision + " applied=" + person.sync.appliedRevision);
-            return true;
-        }
-    }
-
-    private void assertSharedDurationBinding(ActivityScenario<PersonActivity> page, SharedDurationUi ui, long selection) {
-        page.onActivity(a -> {
-            assertSame("Visible controls must retain the fixture gateway", ui.controls.get(), tag(a, "remote_session_controls"));
-            assertTrue(ui.controls.get().isAttachedToWindow());
-            assertEquals(1, count(a.findViewById(android.R.id.content), "remote_session_controls"));
-            assertEquals(1, countSessionActions(a.findViewById(android.R.id.content)));
-            assertEquals(selection, ((com.subhub.app.commitment.DurationChoicesView) tag(a, "remote_duration_choice")).duration());
-            assertEquals(context.getString(R.string.remote_session_applied_duration,
-                    context.getString(R.string.role_permanent_duration)),
-                    ((TextView) tag(a, "remote_session_applied_duration")).getText().toString());
-        });
-    }
-
-    private void awaitPendingDuration(ActivityScenario<PersonActivity> page, SharedDurationUi ui) throws Exception {
-        try { await(() -> hasText(page, "remote_session_reason", context.getString(R.string.remote_session_apply_duration))
-                && hasTag(page, "remote_configuration_save_status")); }
-        catch (AssertionError failure) {
-            AtomicReference<String> visible = new AtomicReference<>();
-            page.onActivity(a -> {
-                View reason = tag(a, "remote_session_reason");
-                visible.set("owned=" + (ui.controls.get() == tag(a, "remote_session_controls"))
-                        + " reason=" + (reason instanceof TextView ? ((TextView) reason).getText() : "missing"));
-            });
-            RemoteStore.Command command = feature.store.latestCommand(peer.identity, peer.generation);
-            throw new AssertionError("Pending duration fence: bindings=" + ui.bindings.get()
-                    + " gatewayReads=" + ui.gateway.reads.get() + " desired=" + ui.desiredRevision
-                    + " command=" + (command == null ? "missing" : command.state + ":" + command.revision)
-                    + " " + visible.get(), failure);
-        }
-    }
-
     @Test @SdkSuppress(minSdkVersion = 29)
-    public void nativeStartStopControlsFitAndKeepTheirAppliedDurationVisible() throws Exception {
+    public void nativeStartStopControlsFitWithoutATimer() throws Exception {
         Gateway gateway = new Gateway();
         try (ActivityScenario<PersonActivity> page = open()) {
             inject(page, gateway); AtomicReference<PersonActivity> activity = new AtomicReference<>();
@@ -548,26 +456,21 @@ public class RemoteSessionControlsAndroidTest {
                 String font = args.getString("shell_expected_font_scale"), width = args.getString("shell_expected_width_dp");
                 if (font != null) assertEquals(Float.parseFloat(font), a.getResources().getConfiguration().fontScale, .01f);
                 if (width != null) assertEquals(Integer.parseInt(width), a.getResources().getConfiguration().screenWidthDp);
-                assertTrue(tag(a, "remote_session_applied_duration").isShown());
-                View timer = tag(a, "remote_session_clock");
-                assertTrue("Use the established session time widget", timer instanceof com.subhub.app.commitment.ServiceCountdownView);
-                assertTrue(timer.isShown());
-                assertEquals(tag(a, "remote_session_applied_duration") instanceof TextView
-                        ? ((TextView) tag(a, "remote_session_applied_duration")).getText() : "", timer.getContentDescription());
+                assertNull(tag(a, "remote_session_applied_duration"));
+                assertNull(tag(a, "remote_session_clock"));
                 assertTrue(tag(a, "remote_session_start") instanceof androidx.appcompat.widget.AppCompatButton);
                 assertNull(tag(a, "remote_session_stop"));
                 assertEquals(1, countSessionActions(a.findViewById(android.R.id.content)));
-                assertEquals(1, count(a.findViewById(android.R.id.content), "remote_session_timer_actions"));
+                assertEquals(1, count(a.findViewById(android.R.id.content), "remote_session_controls"));
             });
-            ProfileStatsActivityAndroidTest.captureNativeProfile(activity.get(), "remote-session-actions", "remote_session_timer_actions");
-            AtomicReference<TextView> duration = new AtomicReference<>(); AtomicReference<View> scroll = new AtomicReference<>();
+            ProfileStatsActivityAndroidTest.captureNativeProfile(activity.get(), "remote-session-actions", "remote_session_controls");
+            AtomicReference<TextView> action = new AtomicReference<>(); AtomicReference<View> scroll = new AtomicReference<>();
             page.onActivity(a -> {
-                duration.set((TextView) tag(a, "remote_session_applied_duration"));
-                scroll.set(com.subhub.app.UiRefreshWitness.scroll(duration.get()));
-                assertTimerGlyphFits((com.subhub.app.commitment.ServiceCountdownView) tag(a, "remote_session_clock"));
-                View controls = tag(a, "remote_session_timer_actions"); int[] origin = new int[2]; controls.getLocationOnScreen(origin);
+                action.set((TextView) tag(a, "remote_session_start"));
+                scroll.set(com.subhub.app.UiRefreshWitness.scroll(action.get()));
+                View controls = tag(a, "remote_session_controls"); int[] origin = new int[2]; controls.getLocationOnScreen(origin);
                 android.graphics.Rect target = new android.graphics.Rect(origin[0], origin[1], origin[0] + controls.getWidth(), origin[1] + controls.getHeight());
-                assertTrue("Complete time and Start/Stop panel must clear its scroll viewport", com.subhub.app.TextFrameWitness.screenClip(scroll.get()).contains(target));
+                assertTrue("Start/Stop panel must clear its scroll viewport", com.subhub.app.TextFrameWitness.screenClip(scroll.get()).contains(target));
                 View navigation = a.findViewById(R.id.bottom_navigation);
                 if (navigation != null && navigation.isShown()) {
                     int[] nav = new int[2]; navigation.getLocationOnScreen(nav);
@@ -577,27 +480,10 @@ public class RemoteSessionControlsAndroidTest {
             String run = InstrumentationRegistry.getArguments().getString("evidence_run", "refresh");
             String suffix = activity.get().getResources().getConfiguration().fontScale + "-"
                     + activity.get().getResources().getConfiguration().screenWidthDp;
-            com.subhub.app.TextFrameWitness.capture(duration.get(), scroll.get(), run, "remote-session-actions-composed-" + suffix);
+            com.subhub.app.TextFrameWitness.capture(action.get(), scroll.get(), run, "remote-session-actions-composed-" + suffix);
             java.nio.file.Files.deleteIfExists(new java.io.File(context.getFilesDir(),
                     "ui-v3/" + run + "/remote-session-actions-" + suffix + ".png").toPath());
         }
-    }
-
-    private static void assertTimerGlyphFits(com.subhub.app.commitment.ServiceCountdownView timer) {
-        assertTrue(timer.getWidth() > 0 && timer.getHeight() > 0);
-        android.graphics.Bitmap bitmap = android.graphics.Bitmap.createBitmap(timer.getWidth(), timer.getHeight(), android.graphics.Bitmap.Config.ARGB_8888);
-        try {
-            timer.draw(new android.graphics.Canvas(bitmap));
-            java.lang.reflect.Field paintField = timer.getClass().getDeclaredField("text");
-            java.lang.reflect.Field areaField = timer.getClass().getDeclaredField("center");
-            java.lang.reflect.Field labelField = timer.getClass().getDeclaredField("label");
-            paintField.setAccessible(true); areaField.setAccessible(true); labelField.setAccessible(true);
-            android.graphics.Paint paint = (android.graphics.Paint) paintField.get(timer);
-            android.graphics.RectF area = (android.graphics.RectF) areaField.get(timer);
-            assertTrue("Native Canvas timer text must fit its allotted region",
-                    paint.measureText((String) labelField.get(timer)) <= area.width() + 1f);
-        } catch (ReflectiveOperationException failure) { throw new AssertionError(failure); }
-        finally { bitmap.recycle(); }
     }
 
     @Test public void snapshotFailureRecoversAutomaticallyAndObservationResumesWithoutCommands() throws Exception {
@@ -607,7 +493,7 @@ public class RemoteSessionControlsAndroidTest {
             public void openPairing(android.app.Activity activity) { throw new AssertionError("Unexpected pairing command"); }
             public void openConnection(android.app.Activity activity, PersonId person) { throw new AssertionError("Unexpected connection command"); }
             @Override public boolean bindSessionControls(android.app.Activity activity, LinearLayout parent, PersonSnapshot person) {
-                new RemoteSessionControls(activity, parent, person, dirty::get, gateway).bind();
+                new RemoteSessionControls(activity, parent, person, gateway).bind();
                 return true;
             }
         });
@@ -616,7 +502,7 @@ public class RemoteSessionControlsAndroidTest {
             page.onActivity(a -> assertNull(tag(a, "remote_session_refresh")));
             gateway.failSnapshot = true;
             await(() -> hasText(page, "remote_session_status", context.getString(R.string.role_refresh_failed)));
-            assertAppliedDurationRetained(page);
+            assertUnavailableWithLastActionDisabled(page);
             gateway.failSnapshot = false;
             await(() -> enabled(page, "remote_session_start"));
             page.moveToState(androidx.lifecycle.Lifecycle.State.CREATED);
@@ -698,22 +584,21 @@ public class RemoteSessionControlsAndroidTest {
         PersonSnapshot person = new RemotePersonRepository(context, feature).load(RemotePersonRepository.id(peer));
         page.onActivity(a -> {
             View old = tag(a, "remote_session_controls"); LinearLayout parent = (LinearLayout) old.getParent();
-            parent.removeView(old); new RemoteSessionControls(a, parent, person, dirty::get, gateway).bind();
+            parent.removeView(old); new RemoteSessionControls(a, parent, person, gateway).bind();
             // Still in the binding callback, before the first asynchronously delivered snapshot.
             assertTrue(tag(a, "person_service_label").isShown());
             TextView commandStatus = (TextView) tag(a, "remote_session_status");
             assertEquals(0, commandStatus.length());
             assertEquals(View.GONE, commandStatus.getVisibility());
         });
-        await(() -> hasText(page, "remote_session_applied_duration", context.getString(R.string.remote_session_applied_duration,
-                "60 " + context.getString(R.string.remote_minutes))));
+        await(() -> gateway.reads.get() > 0);
+        await(() -> enabled(page, "remote_session_start") || enabled(page, "remote_session_stop")
+                || hasText(page, "remote_session_status", context.getString(R.string.remote_unknown)));
     }
-    private void assertAppliedDurationRetained(ActivityScenario<PersonActivity> page) {
+
+    private void assertUnavailableWithLastActionDisabled(ActivityScenario<PersonActivity> page) {
         page.onActivity(a -> {
-            View duration = tag(a, "remote_session_applied_duration");
-            assertTrue("Last applied duration remains visible after a read failure", duration.isShown());
-            assertEquals(context.getString(R.string.remote_session_applied_duration,
-                    "60 " + context.getString(R.string.remote_minutes)), ((TextView) duration).getText().toString());
+            assertTrue(tag(a, "person_service_label").isShown());
             View start = tag(a, "remote_session_start"), stop = tag(a, "remote_session_stop");
             assertTrue("No stale action permission", (start == null || !start.isEnabled())
                     && (stop == null || !stop.isEnabled()));

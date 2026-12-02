@@ -596,8 +596,7 @@ public class RemoteEditorAndroidTest {
         Map<String,?> before=new HashMap<>(local.getAll()),walletBefore=new HashMap<>(wallet.getAll());
         Class<?>[] destinations={com.subhub.app.settings.SettingsActivity.class,com.subhub.app.appmode.AppModeActivity.class,
                 com.subhub.app.penance.PenanceActivity.class,com.subhub.app.subliminal.SubliminalSettingsActivity.class,
-                com.subhub.app.popup.PopupStormActivity.class,com.subhub.app.people.LocalAppsActivity.class,
-                com.subhub.app.people.ServiceDurationActivity.class};
+                com.subhub.app.popup.PopupStormActivity.class,com.subhub.app.people.LocalAppsActivity.class};
         for(Class<?> destination:destinations)try(ActivityScenario<?> page=ActivityScenario.launch(new Intent(context,destination)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID,RemotePersonRepository.id(peer).value()))) {
             page.onActivity(a->{

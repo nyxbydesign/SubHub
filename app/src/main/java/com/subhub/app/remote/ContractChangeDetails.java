@@ -43,18 +43,6 @@ final class ContractChangeDetails {
         for (String name : packages) if (!same(allowancesA.opt(name), allowancesB.opt(name)))
             lines.add(context.getString(R.string.notification_change_line,
                     context.getString(R.string.notification_app_allowance, app(context, name)), allowance(context, allowancesA.opt(name)), allowance(context, allowancesB.opt(name))));
-        JSONObject as = a.getJSONObject("service"), bs = b.getJSONObject("service");
-        for (String key : new String[]{"duration", "minimum", "maximum", "hidden"}) if (!same(as.get(key), bs.get(key))) {
-            int label = switch (key) {
-                case "duration" -> R.string.notification_session_duration;
-                case "minimum" -> R.string.notification_duration_minimum;
-                case "maximum" -> R.string.notification_duration_maximum;
-                default -> R.string.notification_duration_hidden;
-            };
-            lines.add(context.getString(R.string.notification_change_line, context.getString(label),
-                    key.equals("hidden") ? text(context, as.get(key)) : duration(context, as.getLong(key)),
-                    key.equals("hidden") ? text(context, bs.get(key)) : duration(context, bs.getLong(key))));
-        }
         return lines;
     }
     private static boolean same(Object a, Object b) throws JSONException { return RemoteProtocol.canonical(a).equals(RemoteProtocol.canonical(b)); }
@@ -84,11 +72,6 @@ final class ContractChangeDetails {
         return result;
     }
     private static String allowance(Context c, Object value) { return value == null ? c.getString(R.string.notification_default_allowance) : c.getString(R.string.notification_minutes, text(c, value)); }
-    private static String duration(Context c, long value) {
-        if (value == -1) return c.getString(R.string.notification_duration_permanent);
-        if (value == -2) return c.getString(R.string.notification_duration_random);
-        return c.getString(R.string.notification_minutes, Long.toString(value / 60_000));
-    }
     private static String apps(Context c, JSONArray values) throws JSONException {
         List<String> names = new ArrayList<>(); for (int i = 0; i < values.length(); i++) names.add(app(c, values.getString(i)));
         return names.isEmpty() ? c.getString(R.string.notification_value_empty) : clean(String.join(", ", names));

@@ -34,7 +34,6 @@
     <string name="role_retry">Retry</string>
     <string name="role_contract_unavailable">Contract details are unavailable.</string>
     <string name="role_changes_pending">Changes pending</string>
-    <string name="role_service_duration">Service duration</string>
     <string name="role_session">Session</string>
     <string name="role_start_session">Start session</string>
     <string name="role_end_session">End session</string>
@@ -46,8 +45,6 @@
     <string name="role_service_inactive">Service inactive</string>
     <string name="role_service_active">Service active</string>
     <string name="role_service_paused">Service paused</string>
-    <string name="role_permanent_duration">Until released</string>
-    <string name="role_random_duration">%1$s–%2$s</string>
     <string name="role_stat_service_time">Service time</string>
     <string name="role_stat_sessions">Sessions</string>
     <string name="role_stat_tribute">Tribute</string>

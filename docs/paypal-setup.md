@@ -63,9 +63,10 @@ the same credentials. See PayPal's
 5. Finish the PayPal approval, return to SubHub, and wait for **Saved Wallet Ready** or the masked
    linked-payer status. Linking creates no charge. A pending or expired setup must be resumed or
    started again.
-6. Enable automatic Wallet payment only after reviewing its confirmation. Auto-pay is available
-   only while Hardcore Mode and an active service lock are active, and it pauses rather
-   than opening an interactive checkout when PayPal requires the payer again.
+6. To allow automatic Tribute payments, review and confirm Auto-Pay on this device. While Hardcore
+   Mode and a permanent session are active, SubHub may charge the saved wallet repeatedly after
+   correction windows close, within your daily and weekly caps. Auto-Pay consent from a timed
+   session must be renewed. End the session or turn off Auto-Pay to stop new automatic payments.
 
 ## Troubleshooting
 

@@ -8,7 +8,7 @@ import com.subhub.app.util.InputFocusPolicy;
 import com.subhub.app.util.SubHubNavigation;
 import java.util.function.BooleanSupplier;
 
-/** Keeps the Apps and Duration editors bound to their original contract throughout the page lifecycle. */
+/** Keeps the Apps editor bound to its original contract throughout the page lifecycle. */
 abstract class ContractEditorPage extends RolePage {
     private final String section;
     private final int title;

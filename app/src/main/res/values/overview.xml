@@ -20,7 +20,7 @@
     <string name="overview_days_hours">%1$dd %2$dh</string>
     <string name="overview_read_only">Read-only</string>
     <string name="overview_profile">Profile</string>
-    <string name="overview_apps_duration">Apps &amp; duration</string>
+    <string name="overview_apps">Apps</string>
     <string name="overview_features">Features</string>
     <string name="overview_show_all">Show all</string>
     <string name="overview_session_active">Session active</string>

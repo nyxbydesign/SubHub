@@ -205,7 +205,7 @@ The maintained header and Help surfaces use the project-owned gothic header and 
 
 ## Service lock
 
-`CommitmentManager` is the internal compatibility name for the private service-lock state. The selected duration can be 1 hour, 24 hours, 7 days, 30 days, or Permanent. Home and Settings duration controls show the active lock, with the countdown control hidden for Permanent. The service lock no longer has a separate Settings entry; Dom release remains available through the service controls. While active, protected settings remain behind the controller boundary. Sub mode cannot stop service from Home or either notification action; Dom mode can release it after the control PIN unlocks the session.
+`CommitmentManager` handles service-lock compatibility. New sessions stay active until the Dom ends them. Updating ends any running timed session from an earlier version. While service is active, protected settings remain behind the controller boundary. Dom authorization is required to end the session.
 
 The service lock does not activate Device Admin. Starting service immediately arms App Mode, reboot re-arms it when Android has already enabled Accessibility, and an unexpected MediaProjection end falls back to the persistent armed state. Android uninstall and data clearing remain outside the app unless the separate Hardcore option is enabled.
 

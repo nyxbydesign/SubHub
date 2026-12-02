@@ -34,12 +34,6 @@
     <string name="notification_all_apps">All apps</string>
     <string name="notification_app_allowance">%1$s daily allowance</string>
     <string name="notification_default_allowance">Default allowance</string>
-    <string name="notification_session_duration">Session duration</string>
-    <string name="notification_duration_minimum">Minimum duration</string>
-    <string name="notification_duration_maximum">Maximum duration</string>
-    <string name="notification_duration_hidden">Duration hidden</string>
-    <string name="notification_duration_permanent">Permanent</string>
-    <string name="notification_duration_random">Random</string>
     <string name="notification_session_started_detail">Your Dom started a session. Open SubHub to view its current status.</string>
     <string name="notification_session_stopped_detail">The session has ended. Open SubHub to view its current status.</string>
     <string name="notification_task_new">New task</string>

@@ -11,7 +11,7 @@ import com.subhub.app.R;
 import com.subhub.app.activity.ActivityPreview;
 import com.subhub.app.appmode.DeviceStartResultRegistry;
 import com.subhub.app.appmode.DeviceStartViewModel;
-import com.subhub.app.commitment.ServiceDurationView;
+import com.subhub.app.commitment.CommitmentManager;
 import com.subhub.app.configuration.FeatureEditorSession;
 import com.subhub.app.journal.JournalPreview;
 import com.subhub.app.runtime.AppRuntimeGateway;
@@ -38,7 +38,7 @@ public final class PersonActivity extends RolePage {
     private long appIconEpoch;
     private com.subhub.app.relationships.RelationshipUi.Provider appIconProvider;
     private com.subhub.app.security.KeyholderProvider appIconAuthority;
-    private TextView currentCountdown;
+    private TextView currentTimeServed;
     private DeviceStartViewModel demoStart;
     private DeviceStartResultRegistry demoResults;
     private TextView demoStartAction, demoStartStatus, demoServiceLabel;
@@ -159,7 +159,7 @@ public final class PersonActivity extends RolePage {
         boolean canOpen = idle || demoRuntime == null && demoGateway() == null;
         demoStartAction.setText(active ? R.string.role_end_session : R.string.role_start_session);
         demoStartAction.setEnabled(demoStart != null && demoUi.available() && !demoEndPending && !demoStart.busy()
-                && (active || canOpen && FeatureEditorSession.canEdit(this, "duration")));
+                && (active || canOpen));
         if (demoServiceLabel != null)
             demoServiceLabel.setText(active ? R.string.status_active : canOpen ? R.string.status_inactive : R.string.role_unknown_data);
     }
@@ -226,14 +226,12 @@ public final class PersonActivity extends RolePage {
         }
         if (gateway != null && (demoRuntime == null || demoRuntime.phase != AppRuntimeGateway.InternalPhase.IDLE)) return;
         android.content.Context physical = getApplicationContext();
-        long controllerRevision = ControllerPinManager.domWorkspaceRevision();
+        AppRuntimeGateway.InternalStartSpec expected = demoSpecification();
         if (demoStartStatus != null) demoStartStatus.setVisibility(View.GONE);
-        demoStart.beginInternal(physical, () -> FeatureEditorSession.acknowledgeInternalDuration(this).thenApply(saved -> {
-            if (!DummySubPreview.current(physical, saved.generation, controllerRevision))
-                throw new SecurityException("Demo Start authority changed");
-            return new AppRuntimeGateway.InternalStartSpec(saved.targetId, saved.generation,
-                    saved.configurationRevision, controllerRevision);
-        }));
+        demoStart.beginInternal(physical, () -> {
+            if (!sameDemoProfile(expected)) throw new SecurityException("Demo Start authority changed");
+            return java.util.concurrent.CompletableFuture.completedFuture(expected);
+        });
     }
 
     private void observeRemoteChanges() {
@@ -280,10 +278,8 @@ public final class PersonActivity extends RolePage {
         if (!guardTarget()) return;
         if (internal) { observeDemoRuntime(false); refreshInternal(false); return; }
         observeRemoteChanges();
-        if (currentCountdown != null && personId != null && personId.isLocal()
-                && LocalSessionControls.isActive(this)) {
-            currentCountdown.setText(com.subhub.app.commitment.CommitmentManager.timeServedLabel(this));
-        }
+        if (currentTimeServed != null && personId.isLocal())
+            updateTimeServed(LocalSessionControls.isActive(this));
         if (data.isPending("person") || data.isPending("person-observe")) return;
         runtimeRefreshPending = false;
         PersonId requested = personId;
@@ -315,7 +311,6 @@ public final class PersonActivity extends RolePage {
             stopRemoteChanges();
             clock.removeCallbacks(observe);
             if (data != null) { data.cancel("person"); data.cancel("person-observe"); }
-            currentCountdown = null;
             if (demoStart != null) demoStart.cancel();
             if (body != null) body.removeAllViews();
             finish();
@@ -341,7 +336,7 @@ public final class PersonActivity extends RolePage {
             demoResults.restore(state == null ? null : state.getBundle("demo_start_result_routes"), demoStart.pendingRoute());
         }
         if (internal && (!DummySubPreview.isAllowed(this)
-                || !FeatureEditorSession.attach(this, "duration", state))) { demoStart.cancel(); finish(); return; }
+                || !FeatureEditorSession.attach(this, "", state))) { demoStart.cancel(); finish(); return; }
         try { personId = PersonRoutes.requireId(getIntent()); }
         catch (IllegalArgumentException invalid) { finish(); return; }
         section = state == null ? getIntent().getStringExtra("person_section")
@@ -392,7 +387,6 @@ public final class PersonActivity extends RolePage {
     @Override protected void refresh() {
         if (!guardTarget()) return;
         if (internal) { refreshInternal(true); return; }
-        refreshLocalDuration();
         observeRemoteChanges();
         data.cancel("person-observe");
         data.cancel("contract-cover");
@@ -427,7 +421,8 @@ public final class PersonActivity extends RolePage {
         InternalSubData backend=InternalSubData.get(this);
         com.subhub.app.internal.InternalSubRecord record=backend.acknowledged();
         long ownerRevision=backend.presentationRevisionHint();
-        if(!force&&renderedInternalStamp!=null&&renderedInternalStamp.current(record,ownerRevision,ControllerPinManager.domWorkspaceRevision())){refreshLocalDuration();return;}
+        if (!force && renderedInternalStamp != null
+                && renderedInternalStamp.current(record, ownerRevision, ControllerPinManager.domWorkspaceRevision())) return;
         PersonSnapshot cached=backend.peekPresentation();
         if(cached!=null){
             InternalPresentationStamp stamp=backend.presentationStamp(cached);
@@ -466,7 +461,8 @@ public final class PersonActivity extends RolePage {
         }
         renderPage(() -> {
             if (!section.equals(renderedSection)) {
-                body.removeAllViews(); panels.clear(); signatures.clear(); currentCountdown = null;
+                body.removeAllViews(); panels.clear(); signatures.clear();
+                currentTimeServed = null;
                 renderedSection = section;
             }
             if ("profile".equals(section)) {
@@ -489,9 +485,7 @@ public final class PersonActivity extends RolePage {
                         person.capabilities, internal ? null : person.sync.desiredRevision, internal ? null : person.sync.appliedRevision,
                         internal ? null : People.connectionUi(), internal ? null : People.keyholder(),
                         com.subhub.app.security.ControllerPinManager.domWorkspaceRevision()));
-                if (person.id.isLocal()) session.add(com.subhub.app.commitment.CommitmentManager.isActive(this));
                 reconcile("session", session, parent -> session(parent, person));
-                refreshLocalDuration();
                 TextView label = panels.get("session").findViewWithTag("person_service_label");
                 if (label != null) label.setText(!person.id.isLocal() && person.sync.runtime == PersonSnapshot.Freshness.UNKNOWN
                         ? getString(R.string.role_unknown_data) : person.serviceLabel);
@@ -556,12 +550,6 @@ public final class PersonActivity extends RolePage {
         });
     }
 
-    private void refreshLocalDuration() {
-        if (personId == null || (!personId.isLocal() && !internal) || body == null) return;
-        ServiceDurationView duration = body.findViewWithTag("person_duration:" + personId.value());
-        if (duration != null) duration.reloadIfChanged();
-    }
-
     private void reconcile(String key, java.util.List<Object> signature,
             java.util.function.Consumer<LinearLayout> render) {
         LinearLayout panel = panels.get(key);
@@ -612,28 +600,13 @@ public final class PersonActivity extends RolePage {
                 demoStartAction = PersonUi.action(session, R.string.role_start_session, this::beginDemoStart, true);
                 demoStartAction.setId(R.id.person_session_action);
                 demoStartAction.setTag("person_session:" + person.id.value());
-                PersonUi.text(session, getString(R.string.role_service_duration), true);
-                ServiceDurationView duration = new ServiceDurationView(this, null,
-                        FeatureEditorSession.context(this), () -> guardTarget() && FeatureEditorSession.canEdit(this, "duration"));
-                duration.setId(R.id.person_duration_control);
-                duration.setTag("person_duration:" + person.id.value());
-                duration.setHeadingVisible(false);
-                duration.setEditable(FeatureEditorSession.canEdit(this, "duration"));
-                duration.setSaveEnabled(false);
-                session.addView(duration, new LinearLayout.LayoutParams(-1, -2));
-                FeatureEditorSession.bind(this, findViewById(android.R.id.content), "duration", duration::validateSelection);
                 demoStartStatus = PersonUi.text(session, getString(R.string.internal_sub_session_unavailable), false);
                 demoStartStatus.setVisibility(demoAuthorized() ? View.GONE : View.VISIBLE);
                 updateDemoStartAction();
-                PersonUi.row(session, R.drawable.ic_nav_limits, getString(R.string.role_service_duration),
-                        getString(R.string.dummy_sub_defaults), () -> {
-                            if (guardTarget()) startActivity(FeatureEditorSession.child(this, ServiceDurationActivity.class));
-                        }).setTag("person_duration");
                 return;
             }
             ConnectionUi remote = People.connectionUi();
             if (remote == null) return;
-            remote.bindSessionDuration(this, session, person);
             if (remote.bindSessionControls(this, session, person)) return;
             if (person.serviceActive && person.sync.runtime == PersonSnapshot.Freshness.CURRENT
                     && person.can(PersonSnapshot.Capability.END_SESSION) && !person.sessionIdentity.isEmpty()) {
@@ -651,11 +624,9 @@ public final class PersonActivity extends RolePage {
             PersonUi.text(session, getString(R.string.role_session), true);
             PersonUi.text(session, person.serviceLabel, false).setTag("person_service_label");
             boolean active = LocalSessionControls.isActive(this);
-            if (active) {
-                currentCountdown = PersonUi.text(session,
-                        com.subhub.app.commitment.CommitmentManager.timeServedLabel(this), true);
-                currentCountdown.setTag("person_current_countdown");
-            }
+            currentTimeServed = PersonUi.text(session, "", true);
+            currentTimeServed.setTag("person_time_served");
+            updateTimeServed(active);
             TextView manageSession = PersonUi.action(session,
                     active ? R.string.role_end_session : R.string.role_start_session,
                     () -> {
@@ -671,16 +642,14 @@ public final class PersonActivity extends RolePage {
                     }, !active);
             manageSession.setId(R.id.person_session_action);
             manageSession.setTag("person_session:local");
-            if (PersonRoutes.canEditLocal(this, person.id)) {
-                PersonUi.text(session, getString(active ? R.string.profile_next_session_duration
-                        : R.string.role_service_duration), true);
-                ServiceDurationView duration = new ServiceDurationView(this, null);
-                duration.setHeadingVisible(false);
-                duration.setTag("person_duration:local");
-                duration.setEditable(true);
-                session.addView(duration, new LinearLayout.LayoutParams(-1, -2));
-            }
         }
+    }
+
+    private void updateTimeServed(boolean active) {
+        long elapsed = active ? CommitmentManager.currentServiceElapsedMillis(this) : -1;
+        currentTimeServed.setVisibility(elapsed < 0 ? View.GONE : View.VISIBLE);
+        if (elapsed >= 0) com.subhub.app.util.UiIdentity.setTextIfChanged(currentTimeServed,
+                getString(R.string.commitment_time_served, CommitmentManager.formatDuration(elapsed / 1000L * 1000L)));
     }
 
     private void contracts(LinearLayout body, PersonSnapshot person) {
@@ -756,7 +725,7 @@ public final class PersonActivity extends RolePage {
     private void contractSection(LinearLayout parent, PersonSnapshot person,
             PersonSnapshot.Section value, boolean editable) {
         int icon = "apps".equals(value.key) ? R.drawable.ic_settings_apps
-                : "duration".equals(value.key) ? R.drawable.ic_nav_limits : PersonUi.icon(value.key);
+                : PersonUi.icon(value.key);
         boolean allowed = internal ? FeatureEditorSession.canEdit(this, value.key) : (person.id.isLocal()
                 ? !com.subhub.app.security.SubFeaturePolicy.FEATURES.contains(value.key) || com.subhub.app.security.SubFeaturePolicy.allowed(this, value.key)
                 : People.connectionUi() != null && People.connectionUi().canEditSection(person.id, value.key));
@@ -770,7 +739,7 @@ public final class PersonActivity extends RolePage {
         LinearLayout row = PersonUi.row(parent, icon, value.title, summary,
                 canOpen ? () -> editSection(person, value.key) : null);
         row.setTag("apps".equals(value.key) ? "person_apps"
-                : "duration".equals(value.key) && editable ? "person_duration" : "person_section:" + value.key);
+                : "person_section:" + value.key);
         if (atmosphere && known && !internal && !compactAtmosphere) {
             for (String block : value.details.split("\\n\\s*\\n")) {
                 android.text.SpannableString copy = new android.text.SpannableString(block);

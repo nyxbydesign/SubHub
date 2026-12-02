@@ -34,15 +34,14 @@ class NativeSuiteInventoryTest(unittest.TestCase):
         self.assertEqual(["extra-time-dom-action-failed"], native.UI_WITNESSES[selector])
         self.assertEqual(native.LARGE_FONT, native.selectors("")[-1])
 
-    def test_pass_adds_32_exact_methods_without_repeating_the_new_extra_time_case(self):
+    def test_pass_adds_24_exact_methods_without_repeating_the_new_extra_time_case(self):
         selected = native.selectors("", "subhub-pass")
-        self.assertEqual(56, len(selected))
-        self.assertEqual(56, len(set(selected)))
+        self.assertEqual(48, len(selected))
+        self.assertEqual(48, len(set(selected)))
         self.assertTrue(set(native.ALL_SELECTORS) < set(selected))
         self.assertEqual({
-            "DurationChoicesAndroidTest": 2, "ServiceDurationRetentionAndroidTest": 3,
-            "PersonRefreshAndroidTest": 3, "RemoteAppIconPresentationAndroidTest": 1,
-            "RemoteConfigurationAndroidTest": 5, "RemoteDurationAndroidTest": 2,
+            "PersonRefreshAndroidTest": 2, "RemoteAppIconPresentationAndroidTest": 1,
+            "RemoteConfigurationAndroidTest": 5,
             "RemoteEditorAndroidTest": 4, "RemoteSessionControlsAndroidTest": 4,
             "LazySessionDurationAndroidTest": 5, "PageScrollViewAndroidTest": 3,
         }, {cls.rsplit(".", 1)[1]: len(methods) for cls, methods in native.SUBHUB_PASS_NATIVE.items()})
@@ -168,7 +167,7 @@ class NativeSuiteInventoryTest(unittest.TestCase):
     def test_missing_or_duplicate_suite_members_fail_admission(self):
         values = native.SUITES["subhub-pass"]
         for changed in (values[:-1], values[:-2] + [values[0], values[-1]]):
-            with mock.patch.dict(native.SUITES, {"subhub-pass": changed}), self.assertRaisesRegex(ValueError, "56 unique"):
+            with mock.patch.dict(native.SUITES, {"subhub-pass": changed}), self.assertRaisesRegex(ValueError, "48 unique"):
                 native.suite_selectors("subhub-pass")
 
     def test_global_font_case_cannot_precede_other_cases(self):
@@ -210,7 +209,7 @@ class NativeSuiteInventoryTest(unittest.TestCase):
         path.write_text(source.replace(before, after, 1))
 
     def test_missing_selected_method_fails_source_admission(self):
-        cls = "com.subhub.app.commitment.DurationChoicesAndroidTest"
+        cls = "com.subhub.app.people.PersonRefreshAndroidTest"
         method = native.SUBHUB_PASS_NATIVE[cls][0]
         with self.source_copy() as root:
             self.edit_source(root, cls, method, "renamedSelectedMethod")
@@ -218,7 +217,7 @@ class NativeSuiteInventoryTest(unittest.TestCase):
                 native.source_inventory("subhub-pass")
 
     def test_unreviewed_older_method_change_still_fails_source_admission(self):
-        cls = "com.subhub.app.remote.RemoteDurationAndroidTest"
+        cls = "com.subhub.app.remote.RemoteAppIconPresentationAndroidTest"
         method = native.SUBHUB_PASS_SOURCE_ONLY[cls][0]
         with self.source_copy() as root:
             self.edit_source(root, cls, method, "renamedSourceOnlyMethod")
@@ -233,7 +232,7 @@ class NativeSuiteInventoryTest(unittest.TestCase):
                 native.source_inventory()
 
     def test_duplicate_source_method_fails_admission(self):
-        cls = "com.subhub.app.commitment.DurationChoicesAndroidTest"
+        cls = "com.subhub.app.people.PersonRefreshAndroidTest"
         first, second = native.SUBHUB_PASS_NATIVE[cls]
         with self.source_copy() as root:
             self.edit_source(root, cls, second, first)
@@ -241,14 +240,14 @@ class NativeSuiteInventoryTest(unittest.TestCase):
                 native.source_inventory("subhub-pass")
 
     def test_wrong_source_package_fails_admission(self):
-        cls = "com.subhub.app.commitment.DurationChoicesAndroidTest"
+        cls = "com.subhub.app.people.PersonRefreshAndroidTest"
         with self.source_copy() as root:
-            self.edit_source(root, cls, "package com.subhub.app.commitment;", "package wrong.package;")
+            self.edit_source(root, cls, "package com.subhub.app.people;", "package wrong.package;")
             with self.assertRaisesRegex(ValueError, "Wrong selected native class"):
                 native.source_inventory("subhub-pass")
 
     def test_selected_eligibility_and_fully_qualified_sdk_annotations(self):
-        cls = "com.subhub.app.commitment.DurationChoicesAndroidTest"
+        cls = "com.subhub.app.people.PersonRefreshAndroidTest"
         for annotation, accepted in (
             ("@androidx.test.filters.SdkSuppress(minSdkVersion = 29)", True),
             ("@SdkSuppress(minSdkVersion = 36)", False),
@@ -277,7 +276,7 @@ class NativeSuiteInventoryTest(unittest.TestCase):
             self.assertEqual(native.SUBHUB_PASS_SELECTORS, receipt["suiteSelectors"])
             self.assertEqual(selected, receipt["selected"])
             self.assertEqual(selected, receipt["remaining"])
-            self.assertEqual(54, len(receipt["notSelected"]))
+            self.assertEqual(46, len(receipt["notSelected"]))
             self.assertEqual(35 * 60, receipt["producerSoftTimeoutSeconds"])
             self.assertTrue(receipt["hostedFreshGuest"])
 
@@ -294,7 +293,7 @@ class NativeSuiteInventoryTest(unittest.TestCase):
         self.assertEqual(producer.selected, methods)
         self.assertEqual(("settings", "system", "font_scale", "1.0"), events[0])
         self.assertEqual(("settings", "system", "font_scale", "1.5"), events[-2])
-        self.assertEqual(("method", native.LARGE_FONT, 56), events[-1])
+        self.assertEqual(("method", native.LARGE_FONT, 48), events[-1])
         self.assertEqual("selected_native_passed", producer.record["state"])
 
     def test_failed_method_is_not_retried_and_remaining_work_does_not_run(self):
@@ -318,7 +317,7 @@ class NativeSuiteInventoryTest(unittest.TestCase):
         value = json.loads(output.getvalue())
         self.assertEqual("subhub-pass", value["suite"])
         self.assertEqual([selected], value["selectors"])
-        self.assertEqual(56, len(value["suiteSelectors"]))
+        self.assertEqual(48, len(value["suiteSelectors"]))
 
     def test_cli_suite_argument_overrides_environment(self):
         with mock.patch.dict(os.environ, {"EXTRA_TIME_SUITE": "subhub-pass", "EXTRA_TIME_SELECTORS": ""}), \
@@ -479,8 +478,8 @@ class NativePrSubsetTest(unittest.TestCase):
             self.assertEqual("subhub-pass", receipt["suite"])
             self.assertEqual(self.chosen, receipt["selected"])
             self.assertEqual(self.chosen, receipt["remaining"])
-            self.assertEqual(54, len(receipt["notSelected"]))
-            self.assertEqual(56, len(receipt["suiteSelectors"]))
+            self.assertEqual(46, len(receipt["notSelected"]))
+            self.assertEqual(48, len(receipt["suiteSelectors"]))
             self.assertEqual("admission", receipt["state"])
             self.assertEqual({}, receipt["methods"])
 

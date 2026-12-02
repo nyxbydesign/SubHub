@@ -37,7 +37,7 @@ import com.subhub.app.activity.ActivitySources;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.commitment.CommitmentManager;
-import com.subhub.app.commitment.ServiceCountdownView;
+import com.subhub.app.commitment.ServiceElapsedView;
 import com.subhub.app.journal.JournalActivity;
 import com.subhub.app.journal.JournalEntry;
 import com.subhub.app.journal.JournalRuntime;
@@ -48,7 +48,6 @@ import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.settings.GlobalSettingsActivity;
-import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
@@ -280,7 +279,7 @@ public final class OverviewReferenceAndroidTest {
         android.content.SharedPreferences consent = context.getSharedPreferences(consentStore, 0);
         originals.put(consentStore, new LinkedHashMap<>(consent.getAll()));
         assertTrue(consent.edit().putBoolean("limits", true).commit());
-        assertTrue(CommitmentManager.start(context, 5_040_000L, 5_040_000L, false));
+        new AppModeManager(context).startPermanentService();
         ControllerPinManager.enterSubMode();
         java.util.concurrent.CountDownLatch readEntered = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.CountDownLatch releaseRead = new java.util.concurrent.CountDownLatch(1);
@@ -308,8 +307,9 @@ public final class OverviewReferenceAndroidTest {
                     ViewGroup sub = candidate.findViewById(R.id.home_sub_summary);
                     if (!session.isShown() && sub.getChildCount() == 0) return;
                     List<String> missing = new ArrayList<>();
-                    if (!session.isShown() || !candidate.findViewById(R.id.service_countdown).isShown())
-                        missing.add("Session time served");
+                    if (!session.isShown() || tagged(candidate, "overview_session_state") == null)
+                        missing.add("Session status");
+                    if (!candidate.findViewById(R.id.service_elapsed).isShown()) missing.add("Session time served");
                     for (String tag : List.of("home_contract_dom_name", "home_tasks", "home_app_time",
                             "achievement_next", "home_help"))
                         if (tagged(candidate, tag) == null) missing.add(tag);
@@ -387,13 +387,13 @@ public final class OverviewReferenceAndroidTest {
                 }
                 assertNull(tagged(a, "home_tasks").findViewWithTag("home_card_header"));
                 assertNull(tagged(a, "home_help").findViewWithTag("home_card_header"));
-                assertCanvasFits((ServiceCountdownView) a.findViewById(R.id.service_countdown));
+                assertTimeServedCanvasFits(a.findViewById(R.id.service_elapsed));
                 try {
                     TextView state = (TextView) tagged(a, "overview_session_state");
                     android.text.Layout layout = state.getLayout(); assertNotNull(layout);
                     java.lang.reflect.Field field = MainActivity.class.getDeclaredField("roleHome"); field.setAccessible(true);
                     ((RoleHomePresenter) field.get(a)).renderOverviewSession(true, false);
-                    assertSame("Unchanged clock ticks retain the laid-out session label", layout, state.getLayout());
+                    assertSame("Unchanged session status retains the laid-out session label", layout, state.getLayout());
                 } catch (ReflectiveOperationException failure) { throw new AssertionError(failure); }
             });
             tap("home_journal:sub"); JournalActivity own = resumed(JournalActivity.class);
@@ -572,28 +572,20 @@ public final class OverviewReferenceAndroidTest {
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
-    public void timedPermanentAndInactiveSessionsPreserveClockAndStartVisibility() throws Exception {
-        assertTrue(CommitmentManager.start(context, 5_040_000L, 5_040_000L, true));
+    public void permanentAndInactiveSessionsShowTimeServedAndStartVisibility() throws Exception {
+        new AppModeManager(context).startPermanentService();
         ControllerPinManager.enterSubMode();
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
             MainActivity activity = resumed(MainActivity.class);
-            await(() -> activity.findViewById(R.id.service_countdown).isShown());
-            onMain(() -> activity.findViewById(R.id.home_service_widget).setTag("overview_session_card"));
-            capture(activity, "overview-sub-time-served", "overview_session_card");
+            await(() -> tagged(activity, "overview_session_state") instanceof TextView
+                    && activity.getString(R.string.overview_session_active).contentEquals(
+                        ((TextView) tagged(activity, "overview_session_state")).getText()));
+            await(() -> activity.findViewById(R.id.service_elapsed).isShown());
+            capture(activity, "overview-sub-time-served", "overview_time_served");
             onMain(() -> {
                 assertFalse(activity.findViewById(R.id.button_protection).isShown());
-                assertTrue(activity.findViewById(R.id.service_countdown).getContentDescription().toString()
-                        .startsWith(activity.getString(R.string.commitment_time_served, "")));
-            });
-        }
-        CommitmentManager.emergencyRelease(context); new AppModeManager(context).setArmed(true);
-        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
-            MainActivity activity = resumed(MainActivity.class);
-            await(() -> activity.findViewById(R.id.service_countdown).isShown());
-            capture(activity, "overview-sub-permanent", null);
-            onMain(() -> {
-                assertFalse(activity.findViewById(R.id.button_protection).isShown());
-                assertTrue(activity.findViewById(R.id.service_countdown).getContentDescription().toString()
+                View elapsed = activity.findViewById(R.id.service_elapsed);
+                assertTrue(elapsed.getContentDescription().toString()
                         .startsWith(activity.getString(R.string.commitment_time_served, "")));
             });
         }
@@ -603,7 +595,7 @@ public final class OverviewReferenceAndroidTest {
             await(() -> activity.findViewById(R.id.button_protection).isShown());
             onMain(() -> activity.findViewById(R.id.button_protection).setTag("overview_session_start"));
             capture(activity, "overview-sub-inactive", "overview_session_start");
-            onMain(() -> assertFalse(activity.findViewById(R.id.service_countdown).isShown()));
+            onMain(() -> assertFalse(activity.findViewById(R.id.service_elapsed).isShown()));
         }
     }
 
@@ -854,14 +846,19 @@ public final class OverviewReferenceAndroidTest {
             }
         });
     }
-    private static void assertCanvasFits(ServiceCountdownView clock) {
+    private static void assertTimeServedCanvasFits(ServiceElapsedView elapsed) {
         try {
-            java.lang.reflect.Field p = ServiceCountdownView.class.getDeclaredField("text"), l = ServiceCountdownView.class.getDeclaredField("overviewLabel");
-            p.setAccessible(true); l.setAccessible(true); Paint paint = (Paint) p.get(clock);
-            assertTrue(paint.measureText((String) l.get(clock)) <= clock.getWidth() + 1);
-            assertTrue(paint.descent() - paint.ascent() <= clock.getHeight() + 1);
+            java.lang.reflect.Field paint = ServiceElapsedView.class.getDeclaredField("text");
+            java.lang.reflect.Field label = ServiceElapsedView.class.getDeclaredField("overviewLabel");
+            java.lang.reflect.Field center = ServiceElapsedView.class.getDeclaredField("center");
+            paint.setAccessible(true); label.setAccessible(true); center.setAccessible(true);
+            Paint text = (Paint) paint.get(elapsed);
+            android.graphics.RectF region = (android.graphics.RectF) center.get(elapsed);
+            assertTrue(text.measureText((String) label.get(elapsed)) <= region.width() + 1f);
+            assertTrue(text.descent() - text.ascent() <= region.height() + 1f);
         } catch (ReflectiveOperationException failure) { throw new AssertionError(failure); }
     }
+
     /** Bind the scrolled target and a content-layer draw witness to the actual screenshot. */
     private static void captureVisible(Activity activity, String label, String targetTag) throws Exception {
         String run = InstrumentationRegistry.getArguments().getString("evidence_run");

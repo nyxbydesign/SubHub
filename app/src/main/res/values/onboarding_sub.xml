@@ -20,7 +20,7 @@
     <string name="onboarding_sub_appearance_title">Choose a censor style</string>
     <string name="onboarding_sub_appearance_body">Preview box, pixelation, blur, or static for this device.</string>
     <string name="onboarding_sub_wallet_title">Set Wallet rules</string>
-    <string name="onboarding_sub_wallet_body">Choose optional tribute events, prices, correction time, and daily and weekly caps. Rules do not authorize payment; saved-wallet auto-pay requires separate consent.</string>
+    <string name="onboarding_sub_wallet_body">Choose optional tribute events, prices, correction time, and daily and weekly caps. The payer approves each payment in manual checkout. Auto-Pay requires separate local consent.</string>
     <string name="onboarding_sub_apps_title">Select apps</string>
     <string name="onboarding_sub_apps_body">Choose which installed apps use your contract. Daily allowances are configured in Limits. A paired Dom manages these settings.</string>
 
@@ -36,7 +36,7 @@
     <string name="onboarding_sub_hardcore_choices_title">Feature choices and release</string>
     <string name="onboarding_sub_hardcore_choices_body">Hardcore respects your Allowed features. Turning it off in Settings releases the guard. Android also permits Device Admin deactivation.</string>
     <string name="onboarding_sub_hardcore_payments_title">Separate payment consent</string>
-    <string name="onboarding_sub_hardcore_payments_body">Saved-wallet auto-pay needs separate consent, a verified linked wallet, and an active service lock. If already enabled, it can send eligible tribute while Hardcore is on, within your caps.</string>
+    <string name="onboarding_sub_hardcore_payments_body">Auto-Pay needs separate consent and a verified saved wallet. When enabled with Hardcore Mode and a permanent session active, it can send repeated Tribute payments after their correction windows, within your daily and weekly caps. The session stays active until ended. If you enabled Auto-Pay for timed sessions, review and enable it again.</string>
     <string name="onboarding_sub_hardcore_action">Hardcore settings</string>
 
     <string name="onboarding_sub_security_title">Keyholder and recovery</string>

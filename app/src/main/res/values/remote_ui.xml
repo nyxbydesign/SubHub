@@ -27,14 +27,10 @@
     <string name="remote_autosave_reload_warning">Discard unconfirmed changes and reload the device’s configuration?</string>
     <string name="remote_name">Contract name</string>
     <string name="remote_apps">Apps and allowances</string>
-    <string name="remote_duration">Session duration</string>
     <string name="remote_settings">Keyholder settings</string>
     <string name="remote_expired">Invitation expired</string>
     <string name="remote_reload">Configuration changed or could not be saved. Reload and check the values.</string>
     <string name="remote_all_apps">All selectable apps</string>
-    <string name="remote_hide_duration">Hide duration</string>
-    <string name="remote_minimum_minutes">Minimum duration (minutes)</string>
-    <string name="remote_maximum_minutes">Maximum duration (minutes)</string>
     <string name="remote_invalid_value">Check this value</string>
     <string name="remote_read_only">Read only</string>
     <string name="remote_runtime">Session and device state</string>

@@ -15,7 +15,7 @@ public final class DummySubPreview {
     private static final String REVISION = "subhub.dummy.revision";
     private static volatile String token = java.util.UUID.randomUUID().toString();
     private static final java.util.Set<String> SECTIONS = java.util.Set.of(
-            "censor", "limits", "wallet", "apps", "duration", "atmosphere");
+            "censor", "limits", "wallet", "apps", "atmosphere");
     private static final String GENERATION = "subhub.dummy.generation";
     // A failed commit can update SharedPreferences' in-memory map. Never trust that map afterward.
     private static volatile boolean persistenceFailed;

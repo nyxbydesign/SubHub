@@ -23,7 +23,6 @@ import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.util.AsyncUiScope;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.function.BooleanSupplier;
 
 /** Explicit profile actions keep receipts separate from the recipient's application proof. */
 public final class RemoteSessionControls implements DefaultLifecycleObserver {
@@ -46,7 +45,6 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
     private final PersonSnapshot observed;
     private final RemoteFeature feature;
     private final RemoteStore.Peer peer;
-    private final BooleanSupplier durationDraft;
     private final Lifecycle lifecycle;
     private final AsyncUiScope work;
     private final Operation operation;
@@ -54,9 +52,8 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
     private final Handler clock = new Handler(Looper.getMainLooper());
     private final String key;
     private RemoteSessionRuntime.Snapshot snapshot;
-    private TextView action, status, reason, duration;
+    private TextView action, status, reason;
     private boolean showingStop;
-    private com.subhub.app.commitment.ServiceCountdownView time;
     private boolean reviewing, readUnavailable;
     private long observationEpoch;
     private final Runnable poll = new Runnable() {
@@ -67,16 +64,9 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
         }
     };
 
-    RemoteSessionControls(Activity activity, LinearLayout parent, PersonSnapshot person,
-            BooleanSupplier durationDraft) {
-        this(activity, parent, person, durationDraft, null);
-    }
-
-    RemoteSessionControls(Activity activity, LinearLayout parent, PersonSnapshot person,
-            BooleanSupplier durationDraft, Gateway provided) {
+    RemoteSessionControls(Activity activity, LinearLayout parent, PersonSnapshot person, Gateway provided) {
         this.activity = activity; this.application = activity.getApplicationContext();
         this.parent = parent; this.person = person.id; this.observed = person;
-        this.durationDraft = durationDraft;
         controls = PersonUi.column(activity); controls.setTag("remote_session_controls");
         feature = RemoteFeature.get(application);
         peer = new RemotePersonRepository(application, feature).peer(person.id);
@@ -97,13 +87,6 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
     void bind() {
         parent.addView(controls);
         android.view.LayoutInflater.from(activity).inflate(R.layout.view_remote_session_control, controls, true);
-        time = controls.findViewById(R.id.remote_session_clock);
-        time.setTag("remote_session_clock"); time.setVisibility(View.GONE);
-        android.view.ViewGroup.LayoutParams clockSize = time.getLayoutParams();
-        clockSize.height = PersonUi.dp(activity, Math.round(160 * Math.max(1f,
-                activity.getResources().getConfiguration().fontScale))); time.setLayoutParams(clockSize);
-        duration = controls.findViewById(R.id.remote_session_duration_caption);
-        duration.setTag("remote_session_applied_duration");
         action = controls.findViewById(R.id.remote_session_action_button);
         showAction(observed.serviceActive);
         action.setOnClickListener(v -> {
@@ -155,7 +138,6 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
     }
 
     private void render() {
-        boolean changedDuration = durationDraft.getAsBoolean();
         // A stale active report still presents Stop, but never authorizes it. Unknown
         // state keeps the observed mode instead of advertising an unrelated Start.
         showAction(snapshot.supported
@@ -164,17 +146,7 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
                 : observed.serviceActive);
         action.setEnabled(!readUnavailable && !busy() && (showingStop
                 ? snapshot.supported ? snapshot.canStop : legacyStopAvailable()
-                : snapshot.supported && snapshot.canStart && !changedDuration));
-        duration.setText(snapshot.service == null ? "" : activity.getString(R.string.remote_session_applied_duration,
-                durationLabel(snapshot.service)));
-        duration.setVisibility(snapshot.service == null ? View.GONE : View.VISIBLE);
-        // This is the applied configuration, never an invented live peer countdown.
-        // Random duration remains a range until the peer reports a concrete session duration.
-        if (snapshot.service == null || snapshot.service.duration == -2) time.setVisibility(View.GONE);
-        else {
-            time.setConfiguredDuration(snapshot.service.duration, duration.getText());
-            time.setVisibility(View.VISIBLE);
-        }
+                : snapshot.supported && snapshot.canStart));
         RemoteSessionCommands.Result result = snapshot.latestResult;
         String queued = operation.saved.get("operation");
         status.setText(operation.pending != null && !operation.pending.isDone()
@@ -184,7 +156,7 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
                 : result != null ? activity.getString(stateLabel(result.state)) : "");
         status.setVisibility(status.length() == 0 ? View.GONE : View.VISIBLE);
         int explanation = !snapshot.supported ? R.string.remote_session_unsupported
-                : changedDuration ? R.string.remote_session_apply_duration : reasonLabel(snapshot.reason);
+                : reasonLabel(snapshot.reason);
         reason.setText(explanation == 0 ? "" : activity.getString(explanation));
         reason.setVisibility(explanation == 0 ? View.GONE : View.VISIBLE);
     }
@@ -193,12 +165,6 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
         showingStop = stop;
         action.setText(stop ? R.string.remote_session_stop : R.string.remote_session_start_action);
         action.setTag(stop ? "remote_session_stop" : "remote_session_start");
-    }
-
-    private String durationLabel(RemoteSessionCommands.Duration service) {
-        if (service.duration == -1) return activity.getString(R.string.role_permanent_duration);
-        return (service.duration == -2 ? service.minimum / 60_000 + "–" + service.maximum / 60_000
-                : Long.toString(service.duration / 60_000)) + " " + activity.getString(R.string.remote_minutes);
     }
 
     private boolean legacyStopAvailable() {
@@ -217,7 +183,7 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
 
     private void request(RemoteSessionCommands.Action action) {
         if (!attached() || !authorized() || snapshot == null || readUnavailable || busy()
-                || (action == RemoteSessionCommands.Action.START ? !snapshot.canStart || durationDraft.getAsBoolean()
+                || (action == RemoteSessionCommands.Action.START ? !snapshot.canStart
                         : !snapshot.canStop)) return;
         RemoteSessionRuntime.Snapshot source = snapshot;
         ControllerPinGate.requireDomWorkspace(activity, () -> review(action, source), false);
@@ -225,8 +191,7 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
 
     private void review(RemoteSessionCommands.Action action, RemoteSessionRuntime.Snapshot source) {
         if (!attached() || !authorized() || busy() || snapshot == null
-                || !source.sourceWitness.equals(snapshot.sourceWitness)
-                || action == RemoteSessionCommands.Action.START && durationDraft.getAsBoolean()) return;
+                || !source.sourceWitness.equals(snapshot.sourceWitness)) return;
         reviewing = true; render();
         long epoch = observationEpoch;
         long revision=ControllerPinManager.domWorkspaceRevision();
@@ -239,7 +204,8 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
                     || !source.sourceWitness.equals(value.sourceWitness) || !peer.identity.equals(value.request.recipient)
                     || !peer.generation.equals(value.request.generation)
                     || value.request.action != action
-                    || action == RemoteSessionCommands.Action.START && durationDraft.getAsBoolean()) {
+                    || action == RemoteSessionCommands.Action.START
+                            && (value.request.service == null || value.request.service.duration != -1)) {
                 unavailable(); return;
             }
             // Only an explicit attached click reaches confirmation; restoration never queues an operation.
@@ -257,7 +223,7 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
     private void readFailed() {
         if (snapshot == null) { unavailable(); return; }
         observationEpoch++; reviewing = false; work.cancel(key + ":review");
-        // Preserve already observed duration and session facts, never old command permission.
+        // Preserve already observed session facts, never old command permission.
         readUnavailable = true; action.setEnabled(false);
         status.setText(R.string.role_refresh_failed); status.setVisibility(View.VISIBLE);
         reason.setText(R.string.remote_session_changed); reason.setVisibility(View.VISIBLE);
@@ -265,8 +231,7 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
 
     private void unavailable() {
         observationEpoch++; reviewing = false; work.cancel(key + ":review");
-        snapshot = null; action.setEnabled(false); duration.setVisibility(View.GONE);
-        time.stop(); time.setVisibility(View.GONE);
+        snapshot = null; action.setEnabled(false);
         status.setText(R.string.remote_unknown); status.setVisibility(View.VISIBLE);
         reason.setText(R.string.remote_session_changed); reason.setVisibility(View.VISIBLE);
     }
@@ -297,7 +262,7 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
 
     @Override public void onStart(LifecycleOwner owner) { clock.removeCallbacks(poll); clock.post(poll); }
     @Override public void onStop(LifecycleOwner owner) {
-        observationEpoch++; clock.removeCallbacks(poll); if (time != null) time.stop(); work.cancel(key + ":snapshot"); work.cancel(key + ":review"); reviewing = false;
+        observationEpoch++; clock.removeCallbacks(poll); work.cancel(key + ":snapshot"); work.cancel(key + ":review"); reviewing = false;
     }
     @Override public void onDestroy(LifecycleOwner owner) { onStop(owner); lifecycle.removeObserver(this); }
 }
