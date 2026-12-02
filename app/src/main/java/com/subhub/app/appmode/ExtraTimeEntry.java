@@ -3,6 +3,7 @@ package com.subhub.app.appmode;
 import android.content.Context;
 import android.text.SpannableStringBuilder;
 import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
 import android.view.View;
 import android.widget.LinearLayout;
@@ -59,6 +60,8 @@ public final class ExtraTimeEntry {
             int noteStart = label.length();
             label.append(note);
             label.setSpan(new RelativeSizeSpan(0.9f), noteStart, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            label.setSpan(new ForegroundColorSpan(context.getColor(R.color.text_secondary)),
+                    noteStart, label.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
             action.setText(label);
         }
         action.setTag("extra_time_inline_submit:" + packageName);

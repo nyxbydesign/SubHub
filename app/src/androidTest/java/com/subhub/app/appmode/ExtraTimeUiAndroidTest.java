@@ -938,6 +938,13 @@ public final class ExtraTimeUiAndroidTest {
         assertEquals(action.length() + 1, label.getSpanStart(spans[0]));
         assertEquals(label.length(), label.getSpanEnd(spans[0]));
         assertTrue(spans[0].getSizeChange() >= 0.8f && spans[0].getSizeChange() < 1f);
+        android.text.style.ForegroundColorSpan[] colors = label.getSpans(0, label.length(),
+                android.text.style.ForegroundColorSpan.class);
+        assertEquals(1, colors.length);
+        assertEquals(button.getContext().getColor(R.color.text_primary), button.getCurrentTextColor());
+        assertEquals(button.getContext().getColor(R.color.text_secondary), colors[0].getForegroundColor());
+        assertEquals(action.length() + 1, label.getSpanStart(colors[0]));
+        assertEquals(label.length(), label.getSpanEnd(colors[0]));
         View row = (View) button.getParent();
         assertFalse(hasText(row, note));
         assertFalse(hasText(row, "Limit reached"));
