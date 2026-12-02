@@ -301,28 +301,19 @@ public final class PayPalOrdersClient {
     }
 
     /** Captures a saved PayPal wallet for explicitly authorized timed protection. */
-    public void createStoredWalletPayment(PayPalCredentialStore.Credentials credentials,
-            String settlementId, int amountCents, String vaultId,
-            Callback<Capture> callback) {
-        createStoredWalletPayment(credentials, settlementId, amountCents,
-                PenanceManager.CURRENCY, vaultId, callback);
-    }
-
-    public void createStoredWalletPayment(PayPalCredentialStore.Credentials credentials,
+    void createStoredWalletPayment(PayPalCredentialStore.Credentials credentials,
             String settlementId, int amountCents, String currency, String vaultId,
-            Callback<Capture> callback) {
-        createStoredWalletPayment(credentials, settlementId, amountCents, currency,
-                vaultId, Collections.emptyList(), callback);
-    }
-
-    public void createStoredWalletPayment(PayPalCredentialStore.Credentials credentials,
-            String settlementId, int amountCents, String currency, String vaultId,
-            List<OrderItem> orderItems, Callback<Capture> callback) {
+            List<OrderItem> orderItems, java.util.function.BooleanSupplier authorized, Callback<Capture> callback) {
         WalletCurrency.requireSupported(currency);
         List<OrderItem> items = orderItems == null
                 ? Collections.emptyList() : new ArrayList<>(orderItems);
         network.execute(() -> {
+            boolean submissionStarted = false;
             try {
+                if (!authorized.getAsBoolean()) {
+                    deliver(callback, Result.failure("Wallet authorization changed", ErrorKind.AUTHORIZATION_CHANGED));
+                    return;
+                }
                 PayPalRequestPolicy.StoredWalletRequest stored;
                 try {
                     stored = PayPalRequestPolicy.storedWalletRequest(vaultId);
@@ -338,6 +329,11 @@ public final class PayPalOrdersClient {
                 }
                 String token = accessToken(credentials);
                 JSONObject body = createStoredWalletBody(unit, stored);
+                if (!authorized.getAsBoolean()) {
+                    deliver(callback, Result.failure("Wallet authorization changed", ErrorKind.AUTHORIZATION_CHANGED));
+                    return;
+                }
+                submissionStarted = true;
                 JSONObject response = request(credentials.environment(), "POST",
                         "/v2/checkout/orders", token, body.toString(),
                         PayPalRequestPolicy.autoRequestId(settlementId), clientMetadataId);
@@ -357,7 +353,11 @@ public final class PayPalOrdersClient {
                 deliver(callback, Result.success(parseCapture(
                         response, settlementId, amountCents, currency)));
             } catch (Exception error) {
-                deliver(callback, Result.failure(safeMessage(error), classify(error)));
+                ErrorKind kind = classify(error);
+                if (submissionStarted && kind != ErrorKind.REAUTHORIZATION_REQUIRED && kind != ErrorKind.VAULT_UNAVAILABLE
+                        && kind != ErrorKind.NETWORK && kind != ErrorKind.TRANSIENT)
+                    kind = ErrorKind.TRANSIENT;
+                deliver(callback, Result.failure(safeMessage(error), kind));
             }
         });
     }
@@ -798,7 +798,7 @@ public final class PayPalOrdersClient {
 
     public enum ErrorKind {
         NETWORK, TRANSIENT, AUTHENTICATION, VAULT_UNAVAILABLE,
-        REAUTHORIZATION_REQUIRED, CONFIGURATION, API
+        REAUTHORIZATION_REQUIRED, AUTHORIZATION_CHANGED, CONFIGURATION, API
     }
 
     public static final class Result<T> {

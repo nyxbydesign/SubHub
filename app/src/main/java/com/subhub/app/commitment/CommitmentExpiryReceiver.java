@@ -4,7 +4,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 
-/** Ends protection when the selected pact timer expires. */
+/** Ignores stale pact alarms after the upgrade, and retries retirement for an exact legacy pact. */
 public final class CommitmentExpiryReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
         com.subhub.app.appmode.SessionReceiverLifetime.Work work = com.subhub.app.appmode.SessionReceiverLifetime.begin(this);
@@ -14,6 +14,6 @@ public final class CommitmentExpiryReceiver extends BroadcastReceiver {
     private void receive(Context context, Intent intent) {
         String target = com.subhub.app.appmode.SessionExpiryAlarms.target(intent,
                 com.subhub.app.appmode.SessionExpiryAlarms.Kind.PACT);
-        if (target == null || !target.isEmpty()) CommitmentManager.expireIfDue(context, target);
+        if (target != null && !target.isEmpty()) CommitmentManager.expireIfDue(context, target);
     }
 }

@@ -163,10 +163,13 @@ final class RemoteSessionControlCoordinator {
                 0, null, "", "", RemoteSessionRuntime.Readiness.UNAVAILABLE, RemoteSessionCommands.Reason.READINESS_REQUIRED, "", latest);
         RemoteSessionControlState state = received.state;
         boolean fresh = received.fresh(now);
-        return new RemoteSessionRuntime.Snapshot(peer.identity, peer.generation, true, fresh && state.canStart, fresh && state.canStop,
+        boolean permanentStart = state.service != null && state.service.isPermanent();
+        return new RemoteSessionRuntime.Snapshot(peer.identity, peer.generation, true,
+                fresh && state.canStart && permanentStart, fresh && state.canStop,
                 state.appliedRevision, state.service, state.idleFence, state.sessionIdentity,
                 fresh ? state.readiness : RemoteSessionRuntime.Readiness.UNAVAILABLE,
-                fresh ? state.reason : RemoteSessionCommands.Reason.CLOCK_CHANGED,
+                !fresh ? RemoteSessionCommands.Reason.CLOCK_CHANGED
+                        : state.canStart && !permanentStart ? RemoteSessionCommands.Reason.UNSUPPORTED : state.reason,
                 fresh ? requestWitness(state, state.active ? RemoteSessionCommands.Action.STOP : RemoteSessionCommands.Action.START) : "", latest);
     }
     RemoteSessionRuntime.Snapshot snapshot(RemoteStore.Peer requested) throws JSONException {
@@ -260,6 +263,7 @@ final class RemoteSessionControlCoordinator {
     /** Receiver advice uses independent Start providers and a clock-only Stop observation; neither authorizes application. */
     RemoteSessionControlState receiverState(RemoteStore.Peer peer) throws JSONException {
         outsideLocks();
+        boolean upgradeReady = com.subhub.app.commitment.CommitmentManager.retireLegacyTimedSession(context);
         RemoteSessionReadiness.Observation start = systemSource == null ? RemoteSessionReadiness.observe(context, store)
                 : RemoteSessionReadiness.observe(store, systemSource);
         RemoteSessionReadiness.Observation clock = systemSource == null ? RemoteSessionReadiness.observeClock(context, store)
@@ -274,11 +278,9 @@ final class RemoteSessionControlCoordinator {
                     RemoteSessionClock.Sample now = RemoteSessionClock.local();
                     if (!clock.fresh(now)) throw new IllegalStateException("Local session clock unavailable");
                     RuntimeSessionIdentity.Observed runtime = RuntimeSessionIdentity.observe(context, now);
-                    RemoteSessionCommands.Duration service = null; long revision = 0; boolean revisionKnown = false;
+                    RemoteSessionCommands.Duration service = RemoteSessionCommands.Duration.permanent();
+                    long revision = 0; boolean revisionKnown = false;
                     try {
-                        android.content.SharedPreferences duration = context.getSharedPreferences(RemoteConfiguration.DURATION_PREFS, 0);
-                        service = new RemoteSessionCommands.Duration(duration.getLong("duration", -1), duration.getLong("minimum", 3600000),
-                                duration.getLong("maximum", 86400000), duration.getBoolean("hidden", false));
                         revision = Long.parseLong(store.metadata(peer.identity, peer.generation, "applied_revision", "0"));
                         revisionKnown = revision >= 0;
                     } catch (RuntimeException unavailable) { /* Invalid Start configuration never disables an independently observed Stop. */ }
@@ -293,7 +295,7 @@ final class RemoteSessionControlCoordinator {
                     if (!hardcore || !start.fresh(now) || !start.adminActive) reason = RemoteSessionCommands.Reason.HARDCORE_REQUIRED;
                     else if (consent == null || consent.acceptedAt > now.wall || !peer.identity.equals(consent.dom)
                             || !self.equals(consent.recipient) || !peer.generation.equals(consent.generation)) reason = RemoteSessionCommands.Reason.CONSENT_REQUIRED;
-                    else if (!revisionKnown || service == null) reason = RemoteSessionCommands.Reason.REVISION_CHANGED;
+                    else if (!revisionKnown || !upgradeReady) reason = RemoteSessionCommands.Reason.REVISION_CHANGED;
                     else if (runtime.active || runtime.idleFence.isEmpty()) reason = RemoteSessionCommands.Reason.SESSION_CHANGED;
                     else if (readiness != RemoteSessionRuntime.Readiness.APP_MODE_READY) reason = RemoteSessionCommands.Reason.READINESS_REQUIRED;
                     else reason = RemoteSessionCommands.Reason.NONE;

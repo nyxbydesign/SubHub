@@ -4,7 +4,6 @@ import android.app.Application;
 import android.content.Context;
 import android.content.Intent;
 import com.subhub.app.appmode.RuntimeSessionIdentity;
-import com.subhub.app.commitment.PactDuration;
 import com.subhub.app.people.InternalVisibilityBarrier;
 import com.subhub.app.settings.CaptureMethod;
 import java.util.Objects;
@@ -23,23 +22,14 @@ public final class AppRuntimeGateway {
     /** New managed physical lifecycle only; ordinary legacy rearm keeps its separate API. */
     public enum ManagedDevicePhase { STARTUP, CLEANUP }
 
-    /** User-selected duration/capture values; neither this object nor its fields grant authority. */
+    /** User-selected capture path. The specification grants no authority. */
     public static final class DeviceStartSpec {
         public final CaptureMethod capture;
-        public final long minimum, maximum;
-        public final boolean hidden, permanentSelected;
-        public DeviceStartSpec(CaptureMethod capture, long minimum, long maximum, boolean hidden) {
-            this(capture, minimum, maximum, hidden, false);
-        }
-        public static DeviceStartSpec permanentService(CaptureMethod capture, boolean hidden) {
-            return new DeviceStartSpec(capture, 0, 0, hidden, true);
-        }
-        private DeviceStartSpec(CaptureMethod capture, long minimum, long maximum, boolean hidden,
-                boolean permanentSelected) {
+        private DeviceStartSpec(CaptureMethod capture) {
             this.capture = Objects.requireNonNull(capture);
-            if (minimum != 0 || maximum != 0) PactDuration.validate(minimum, maximum);
-            this.minimum = minimum; this.maximum = maximum; this.hidden = hidden;
-            this.permanentSelected = permanentSelected;
+        }
+        public static DeviceStartSpec permanentService(CaptureMethod capture) {
+            return new DeviceStartSpec(capture);
         }
     }
     /** The factory derives these from the exact admitted DEVICE config, never from a peer/INTERNAL. */
@@ -217,6 +207,25 @@ public final class AppRuntimeGateway {
         if (installed == null && BOOTSTRAP.legacyAdmissionOpen())
             com.subhub.app.service.ScreenshotAccessibilityService.resumeLegacySource(physical);
     }
+    /** Reconcile only the prior DEVICE owner linked to the persisted timed retirement. */
+    public static boolean verifyRetiredTimedDeviceOwner(Context context, String identity, boolean finishing) {
+        if (!Thread.holdsLock(RuntimeSessionIdentity.LOCK)) throw new IllegalStateException("Runtime transaction required");
+        if (!(context.getApplicationContext() instanceof Application) || current(context) != null || !legacyMutationAllowed()
+                || !com.subhub.app.commitment.CommitmentManager.matchesRetiredManagedDeviceOwner(context, identity, finishing))
+            return false;
+        try (SQLiteRuntimeOwnerBackend journal = new SQLiteRuntimeOwnerBackend(context.getApplicationContext())) {
+            RuntimeOwnerStore.Record record = journal.read();
+            if (record.phase == RuntimeOwnerStore.Phase.IDLE) return finishing;
+            if (record.owner.target.kind != RuntimeTarget.Kind.DEVICE || !identity.equals(record.owner.session)
+                    || record.owner.origin.kind != RuntimeOrigin.Kind.LOCAL_UI) return false;
+            if (!finishing) return true;
+            return journal.compareAndSet(record, RuntimeOwnerStore.Record.idle(Math.addExact(record.revision, 1)))
+                    == RuntimeOwnerStore.Outcome.COMMITTED;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
     /** For legacy transitions whose full synchronous body holds the shared session lock. */
     public static boolean legacyMutationAllowed() {
         if (!Thread.holdsLock(RuntimeSessionIdentity.LOCK)) throw new IllegalStateException("Runtime lock required");

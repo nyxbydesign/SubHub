@@ -98,6 +98,8 @@ public final class PenanceManager implements PenanceRuleSettings {
     private static final String KEY_APPROVAL_URL = "active_approval_url";
     private static final String KEY_PAYPAL_BOUNDARY = "active_paypal_boundary";
     private static final String KEY_CHECKOUT_MODE = "active_checkout_mode";
+    private static final String KEY_AUTO_GRANT = "active_permanent_auto_grant_v1";
+    private static final String KEY_AUTO_SESSION = "active_permanent_auto_session_v1";
     private static final int MAX_EVENTS = 200;
     private static final Object LOCK = new Object();
 
@@ -723,15 +725,68 @@ public final class PenanceManager implements PenanceRuleSettings {
         }
     }
 
+    Settlement beginPermanentAutomaticSettlement(long now, boolean manualCashout,
+            HardcoreAutoPayManager.Authorization authorization) {
+        com.subhub.app.remote.RemoteActivityRecorder.PaymentAudience audience =
+                com.subhub.app.remote.RemoteActivityRecorder.paymentAudience(context);
+        synchronized (LOCK) {
+            List<PenanceEvent> events = loadEvents();
+            String existing = getActiveSettlementId();
+            if (!existing.isEmpty()) {
+                return samePermanentAutomaticCheckout(authorization) && !containsPaidPause(events, existing)
+                        && preferences.edit().commit() ? settlement(events, existing) : null;
+            }
+            if (getActiveCheckoutMode() != CheckoutMode.NONE) return null;
+            long total = 0;
+            for (PenanceEvent event : events) if (eligibleAutomaticRow(event) && event.isDue(now))
+                total += event.getAmountCents();
+            if (total <= 0 || total > Integer.MAX_VALUE || !manualCashout && total < AutoCashoutPolicy.MINIMUM_CENTS)
+                return null;
+            String id = UUID.randomUUID().toString();
+            for (int i = 0; i < events.size(); ++i) {
+                PenanceEvent event = events.get(i);
+                if (eligibleAutomaticRow(event) && event.isDue(now))
+                    events.set(i, event.withStatus(PenanceEvent.Status.CHECKOUT, id));
+            }
+            SharedPreferences.Editor edit = preferences.edit().putString(KEY_EVENTS, encodeEvents(events))
+                    .remove(KEY_ORDER_ID).remove(KEY_APPROVAL_URL).putString(KEY_PAYPAL_BOUNDARY, authorization.boundary)
+                    .putString(KEY_CHECKOUT_MODE, CheckoutMode.HARDCORE_AUTO.name())
+                    .putString(KEY_AUTO_GRANT, authorization.grant).putString(KEY_AUTO_SESSION, authorization.session);
+            PaymentActivityStore.bind(edit, id, audience);
+            return edit.commit() ? settlement(events, id) : null;
+        }
+    }
+
+    private boolean eligibleAutomaticRow(PenanceEvent event) {
+        return event.getInfraction() != PenanceInfraction.PAID_PAUSE && getCurrency().equals(event.getCurrency());
+    }
+
+    private boolean samePermanentAutomaticCheckout(HardcoreAutoPayManager.Authorization authorization) {
+        return getActiveCheckoutMode() == CheckoutMode.HARDCORE_AUTO
+                && authorization.grant.equals(preferences.getString(KEY_AUTO_GRANT, ""))
+                && authorization.session.equals(preferences.getString(KEY_AUTO_SESSION, ""))
+                && authorization.boundary.equals(getActivePayPalBoundary());
+    }
+
+    boolean ownsPermanentAutomaticCheckout(String id, HardcoreAutoPayManager.Authorization authorization) {
+        synchronized (LOCK) {
+            return samePermanentAutomaticCheckout(authorization) && id.equals(getActiveSettlementId());
+        }
+    }
+
+    long nextPermanentAutomaticDueAt(long now, HardcoreAutoPayManager.Authorization authorization) {
+        synchronized (LOCK) {
+            String id = getActiveSettlementId();
+            if (!id.isEmpty()) return samePermanentAutomaticCheckout(authorization) ? 0 : -1;
+            if (getActiveCheckoutMode() != CheckoutMode.NONE) return -1;
+            List<PenanceEvent> rows = loadEvents();
+            rows.removeIf(event -> !eligibleAutomaticRow(event));
+            long due = AutoCashoutPolicy.nextEligibleAt(rows, now);
+            return due > 0 ? due : -1;
+        }
+    }
+
     public Settlement beginSettlement(long nowMillis) {
-        return beginSettlement(nowMillis, 0);
-    }
-
-    Settlement beginAutomaticSettlement(long nowMillis) {
-        return beginSettlement(nowMillis, AutoCashoutPolicy.MINIMUM_CENTS);
-    }
-
-    private Settlement beginSettlement(long nowMillis, int minimumCents) {
         com.subhub.app.remote.RemoteActivityRecorder.PaymentAudience audience =
                 com.subhub.app.remote.RemoteActivityRecorder.paymentAudience(context);
         synchronized (LOCK) {
@@ -742,20 +797,13 @@ public final class PenanceManager implements PenanceRuleSettings {
                     existingId = event.getSettlementId();
                 }
             }
-            if (!existingId.isEmpty()) {
-                Settlement existing = settlement(events, existingId);
-                // An already-submitted automatic payment must reconcile with the same ID,
-                // even if it predates this minimum. Never cancel/recreate an ambiguous charge.
-                if (existing != null && existing.getAmountCents() < minimumCents
-                        && getActiveCheckoutMode() != CheckoutMode.HARDCORE_AUTO) return null;
-                return existing;
-            }
+            if (!existingId.isEmpty()) return settlement(events, existingId);
 
             int amount = 0;
             for (PenanceEvent event : events) {
                 if (event.isDue(nowMillis)) amount += event.getAmountCents();
             }
-            if (amount <= 0 || amount < minimumCents) return null;
+            if (amount <= 0) return null;
             String settlementId = UUID.randomUUID().toString();
             for (int index = 0; index < events.size(); index++) {
                 PenanceEvent event = events.get(index);
@@ -826,17 +874,6 @@ public final class PenanceManager implements PenanceRuleSettings {
                     .putString(KEY_PAYPAL_BOUNDARY,
                             paypalBoundary == null ? "" : paypalBoundary)
                     .putString(KEY_CHECKOUT_MODE, mode.name()).apply();
-        }
-    }
-
-    public void markAutomaticSettlement(String settlementId, String paypalBoundary) {
-        if (settlementId == null || settlementId.isEmpty()) return;
-        synchronized (LOCK) {
-            if (!settlementExists(loadEvents(), settlementId)) return;
-            preferences.edit().remove(KEY_ORDER_ID).remove(KEY_APPROVAL_URL)
-                    .putString(KEY_PAYPAL_BOUNDARY,
-                            paypalBoundary == null ? "" : paypalBoundary)
-                    .putString(KEY_CHECKOUT_MODE, CheckoutMode.HARDCORE_AUTO.name()).apply();
         }
     }
 
@@ -1066,12 +1103,6 @@ public final class PenanceManager implements PenanceRuleSettings {
         }
     }
 
-    long nextAutomaticDueAtMillis(long nowMillis) {
-        synchronized (LOCK) {
-            return AutoCashoutPolicy.nextEligibleAt(loadEvents(), nowMillis);
-        }
-    }
-
     /** Waits for pending ledger writes before projecting assessed facts to another device. */
     public List<PenanceEvent> durableActivityEvents() {
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
@@ -1193,7 +1224,7 @@ public final class PenanceManager implements PenanceRuleSettings {
 
     private void clearOrderState() {
         preferences.edit().remove(KEY_ORDER_ID).remove(KEY_APPROVAL_URL)
-                .remove(KEY_PAYPAL_BOUNDARY).remove(KEY_CHECKOUT_MODE).apply();
+                .remove(KEY_PAYPAL_BOUNDARY).remove(KEY_CHECKOUT_MODE).remove(KEY_AUTO_GRANT).remove(KEY_AUTO_SESSION).apply();
     }
 
     public enum CheckoutMode { NONE, LINK, API_APPROVAL, HARDCORE_AUTO }

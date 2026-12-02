@@ -86,15 +86,12 @@ public final class RemoteContracts {
         AppModeManager apps=new AppModeManager(context);Set<String> selected=apps.getSelectedPackages();JSONObject allowances=new JSONObject();
         for(Map.Entry<String,Integer> allowance:new AppTimerManager(context).loadAllowances(selected).entrySet())allowances.put(allowance.getKey(),allowance.getValue());
         JSONObject appDoc=new JSONObject().put("all",apps.isAllApps()).put("packages",new JSONArray(new TreeSet<>(selected))).put("allowances",allowances);
-        SharedPreferences duration=context.getSharedPreferences(RemoteConfiguration.DURATION_PREFS,0);
-        JSONObject service=new JSONObject().put("duration",duration.getLong("duration",-1)).put("minimum",duration.getLong("minimum",3_600_000))
-                .put("maximum",duration.getLong("maximum",86_400_000)).put("hidden",duration.getBoolean("hidden",false));
         JSONObject remembered=localApplied();
         if(remembered!=null) {
             JSONObject previous=remembered.getJSONObject("contract");
             for(String key:new String[]{"id","origin","name","author","description","version","minimumAppVersion","createdAt"})metadata.put(key,previous.get(key));
         }
-        return RemoteConfiguration.active(RemoteConfiguration.fromSections(metadata,sections,refs,appDoc,service));
+        return RemoteConfiguration.active(RemoteConfiguration.fromSections(metadata,sections,refs,appDoc,RemoteConfiguration.permanentService()));
     }
 
     /** Retained settings remain the active contract after unpairing until a local edit replaces them. */
@@ -107,9 +104,6 @@ public final class RemoteContracts {
         JSONObject apps=doc.getJSONObject("apps");
         if(apps.getBoolean("all")!=main.getBoolean(AppModeManager.KEY_ALL_APPS,false) || !RemoteConfiguration.selected(doc).equals(main.getStringSet(AppModeManager.KEY_INCLUDED_PACKAGES,Collections.emptySet())))return null;
         JSONObject budgets=apps.getJSONObject("allowances");Iterator<String> names=budgets.keys();while(names.hasNext()){String name=names.next();if(budgets.getInt(name)!=main.getInt("app_timer_allowance_minutes:"+name,30))return null;}
-        JSONObject duration=doc.getJSONObject("service");SharedPreferences saved=context.getSharedPreferences(RemoteConfiguration.DURATION_PREFS,0);
-        for(String key:new String[]{"duration","minimum","maximum"})if(duration.getLong(key)!=saved.getLong(key,Long.MIN_VALUE))return null;
-        if(duration.getBoolean("hidden")!=saved.getBoolean("hidden",false))return null;
         String command=RemoteProtocol.identifier(main.getString("remote_active_command",""));
         File directory=new File(context.getNoBackupFilesDir(),"remote-configuration/assets/"+command);
         JSONArray assets=doc.getJSONObject("contract").getJSONArray("assets");boolean censor=false,popup=false;

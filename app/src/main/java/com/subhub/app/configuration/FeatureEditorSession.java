@@ -76,7 +76,7 @@ public final class FeatureEditorSession {
             internalArtwork=new InternalEditorArtwork(app,internalData.storage,internalDraft,this::requireAuthority);
             for(String name:List.of(SettingsRepository.PREFERENCES_NAME,
                     ConfigurationSchema.preferenceStore(ConfigurationSchema.WALLET),
-                    InternalConfigurationStore.DURATION_PREFERENCES,InternalConfigurationStore.PRESET_PREFERENCES))
+                    InternalConfigurationStore.PRESET_PREFERENCES))
                 context.getSharedPreferences(name,0).registerOnSharedPreferenceChangeListener((store,key)->draftChanged(name,key));
             return;
         }else{
@@ -120,10 +120,7 @@ public final class FeatureEditorSession {
         main.commit();
         context.getSharedPreferences(com.subhub.app.penance.PenanceManager.PREFS_NAME,0).edit()
                 .putBoolean(com.subhub.app.penance.PenanceManager.KEY_RULE_PARTICIPATION_MIGRATED,true).commit();
-        JSONObject service=document.getJSONObject("service");
-        SharedPreferences.Editor duration=context.getSharedPreferences(RemoteConfiguration.DURATION_PREFS,0).edit();
-        for(String key:new String[]{"duration","minimum","maximum"})duration.putLong(key,service.getLong(key));
-        duration.putBoolean("hidden",service.getBoolean("hidden")).commit();
+
     }
     public static boolean attach(AppCompatActivity activity,String section,Bundle saved) {
         if(!DummySubPreview.isRequested(activity.getIntent())&&PersonRoutes.isLocalTarget(activity.getIntent()))return true;
@@ -400,22 +397,6 @@ public final class FeatureEditorSession {
         void close(){if(internalAutosave!=null)internalAutosave.close();else if(autosave!=null)autosave.close();}
     }
 
-    /** Stage the current duration widgets and wait for their exact broker acknowledgement. */
-    public static java.util.concurrent.CompletableFuture<InternalSubRecord> acknowledgeInternalDuration(AppCompatActivity activity) {
-        FeatureEditorSession scope = scope(activity);
-        EditorBinding binding = scope == null ? null : scope.bindings.get(activity);
-        if (scope == null || !scope.internal || binding == null || binding.internalAutosave == null
-                || !canEdit(activity, "duration"))
-            throw new SecurityException("Internal duration editor unavailable");
-        Context physical = activity.getApplicationContext();
-        return binding.internalAutosave.acknowledge().thenApply(ignored -> {
-            InternalSubRecord saved = scope.internalDraft.acknowledgedBase();
-            if (!DummySubPreview.current(physical, scope.internalGeneration, scope.controllerRevision)
-                    || scope.internalDraft.hasUnflushedChanges() || !saved.equals(scope.internalData.acknowledged()))
-                throw new SecurityException("Internal duration acknowledgement changed");
-            return saved;
-        });
-    }
     private void remember(EditorBinding binding){
         if(binding.autosave==null)return;
         try{editBase=binding.autosave.base();}catch(Exception ignored){/* Keep the prior acknowledged base. */}
@@ -431,7 +412,6 @@ public final class FeatureEditorSession {
         for(EditorBinding binding:bindings.values())if(binding.active){userDirty=true;binding.changed();}
     }
     static boolean configurationKey(String store,String key){
-        if(RemoteConfiguration.DURATION_PREFS.equals(store))return Arrays.asList("duration","minimum","maximum","hidden").contains(key);
         if(SettingsRepository.PREFERENCES_NAME.equals(store)&&(AppModeManager.KEY_ALL_APPS.equals(key)
                 ||AppModeManager.KEY_INCLUDED_PACKAGES.equals(key)||key.startsWith("app_timer_allowance_minutes:")
                 ||com.subhub.app.capture.CustomImageManager.REVISION_KEY.equals(key)))return true;
@@ -480,9 +460,8 @@ public final class FeatureEditorSession {
         for(Map.Entry<String,?> entry:main.getAll().entrySet())if(entry.getKey().startsWith("app_timer_allowance_minutes:"))
             allowances.put(entry.getKey().substring("app_timer_allowance_minutes:".length()),entry.getValue());
         apps.put("allowances",allowances);
-        SharedPreferences duration=context.getSharedPreferences(RemoteConfiguration.DURATION_PREFS,0);
-        JSONObject service=result.getJSONObject("service");for(String key:new String[]{"duration","minimum","maximum"})service.put(key,duration.getLong(key,service.getLong(key)));
-        service.put("hidden",duration.getBoolean("hidden",false));
+
+        result.put("service", RemoteConfiguration.permanentService());
         JSONArray selected=new JSONArray(),refs=document.getJSONObject("contract").getJSONArray("assets");
         for(int index=0;index<refs.length();index++){JSONObject ref=refs.getJSONObject(index);if(!disabledArtwork.contains(ref.getString("path")))selected.put(ref);}
         result.getJSONObject("contract").put("assets",selected);

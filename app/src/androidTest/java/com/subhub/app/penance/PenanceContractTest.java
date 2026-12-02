@@ -71,28 +71,33 @@ public final class PenanceContractTest {
         assertTrue(manager.snapshot(now).getEvents().isEmpty());
     }
 
+    private static HardcoreAutoPayManager.Authorization paymentAuthority(String grant, String session) {
+        return new HardcoreAutoPayManager.Authorization(grant, "fixture-wallet", session);
+    }
+
     @Test public void automaticMinimumLeavesSmallBalanceOpenButManualCashoutStillWorks() {
         long now = System.currentTimeMillis();
         manager.configure(true, 1499, 10000, 20000, 0);
         assertEquals(1499, manager.recordStrikes(1, now));
-        org.junit.Assert.assertNull(manager.beginAutomaticSettlement(now));
-        assertEquals(0, manager.nextAutomaticDueAtMillis(now));
+        HardcoreAutoPayManager.Authorization authorization = paymentAuthority("grant-a", "session-a");
+        org.junit.Assert.assertNull(manager.beginPermanentAutomaticSettlement(now, false, authorization));
+        assertEquals(-1, manager.nextPermanentAutomaticDueAt(now, authorization));
         assertEquals(PenanceEvent.Status.OPEN, manager.snapshot(now).getEvents().get(0).getStatus());
         assertEquals(1499, manager.beginSettlement(now).getAmountCents());
     }
 
-    @Test public void exactAutomaticMinimumSettlesAndExistingSmallerAutomaticRetryKeepsItsId() {
+    @Test public void automaticCheckoutRetryRequiresItsExactFreshGrantAndSession() {
         long now = System.currentTimeMillis();
         manager.configure(true, 1500, 10000, 20000, 0);
         manager.recordStrikes(1, now);
-        assertEquals(1500, manager.beginAutomaticSettlement(now).getAmountCents());
-        manager.forgiveAllUnpaid();
-        manager.configure(true, 100, 10000, 20000, 0);
-        manager.recordStrikes(1, now + 1);
-        PenanceManager.Settlement existing = manager.beginSettlement(now + 1);
-        manager.markAutomaticSettlement(existing.getId(), "test-boundary");
-        assertEquals(existing.getId(), manager.beginAutomaticSettlement(now + 2).getId());
-        assertEquals(100, manager.beginAutomaticSettlement(now + 2).getAmountCents());
+        HardcoreAutoPayManager.Authorization authorization = paymentAuthority("grant-a", "session-a");
+        PenanceManager.Settlement first = manager.beginPermanentAutomaticSettlement(now, false, authorization);
+        assertEquals(1500, first.getAmountCents());
+        assertTrue(manager.ownsPermanentAutomaticCheckout(first.getId(), authorization));
+        assertEquals(first.getId(), manager.beginPermanentAutomaticSettlement(now + 2, false, authorization).getId());
+        org.junit.Assert.assertNull(manager.beginPermanentAutomaticSettlement(now + 2, false, paymentAuthority("grant-b", "session-a")));
+        org.junit.Assert.assertNull(manager.beginPermanentAutomaticSettlement(now + 2, false, paymentAuthority("grant-a", "session-b")));
+        assertEquals(first.getId(), manager.getActiveSettlementId());
     }
 
     @Test public void paidPauseUsesItsExactConfiguredCheckoutAndStartsAfterPayment() {
@@ -100,8 +105,7 @@ public final class PenanceContractTest {
         manager.configure(true, 100, 500, 2_000, 0);
         PaidPauseManager pause = new PaidPauseManager(context);
         pause.configure(true, 375, 12);
-        CommitmentManager.start(context, 60L * 60L * 1000L);
-        new AppModeManager(context).setArmed(true);
+        com.subhub.app.remote.RemoteSessionExpiryAndroidTest.seedLegacyTimedSession(context, 3600000L, 3600000L);
 
         assertTrue(manager.requestPaidPause(now));
         PenanceManager.Settlement settlement = manager.beginPaidPauseSettlement(now);
@@ -117,8 +121,7 @@ public final class PenanceContractTest {
         PaidPauseManager pause = new PaidPauseManager(context);
         manager.configure(false, 100, 500, 2_000, 0);
         pause.configure(false, 375, 12);
-        CommitmentManager.start(context, 60L * 60L * 1000L);
-        new AppModeManager(context).setArmed(true);
+        com.subhub.app.remote.RemoteSessionExpiryAndroidTest.seedLegacyTimedSession(context, 3600000L, 3600000L);
 
         assertFalse(pause.canPurchase());
         assertFalse(manager.requestPaidPause(now));
@@ -141,7 +144,7 @@ public final class PenanceContractTest {
         rules.put(PenanceInfraction.TAMPER_ATTEMPT, 500);
         manager.configure(true, rules, 2_000, 10_000, 0, 10, 1, 5);
         new PaidPauseManager(context).configure(true, 375, 12);
-        CommitmentManager.start(context, 60L * 60L * 1000L);
+        com.subhub.app.remote.RemoteSessionExpiryAndroidTest.seedLegacyTimedSession(context, 3600000L, 3600000L);
         context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, Context.MODE_PRIVATE)
                 .edit().putBoolean(HardcoreModeManager.KEY_REQUESTED, true).commit();
         context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
@@ -215,7 +218,7 @@ public final class PenanceContractTest {
         assertTrue(manager.getActiveOrderId().isEmpty());
     }
 
-    @Test public void autoPayRequiresAReadyEnvironmentBoundSavedWallet() {
+    @Test public void storedTimedConsentCannotAuthorizeAutomaticPaymentOnPermanentService() {
         PayPalCredentialStore store = new PayPalCredentialStore(context);
         assertTrue(store.save(PayPalEnvironment.SANDBOX, "client", "secret"));
         assertTrue(store.markCredentialsVerified());
@@ -224,10 +227,15 @@ public final class PenanceContractTest {
                 "payer@example.com", "PAYER-1234");
         assertEquals("p•••@e•••.com", store.vaultState().maskedPayer());
         HardcoreAutoPayManager auto = new HardcoreAutoPayManager(context);
-        assertTrue(auto.enable());
-        assertTrue(auto.isEnabled());
-        store.selectEnvironment(PayPalEnvironment.LIVE);
-        assertFalse(auto.isEnabled());
+        assertTrue(context.getSharedPreferences("subhub_hardcore_auto_pay", 0).edit().putBoolean("enabled", true).commit());
+        try {
+            assertTrue(auto.requiresPermanentConsent());
+            assertFalse(auto.isEnabled());
+            assertFalse(auto.enable(-1)); // A stale or forged review can never grant permanent authorization.
+            assertTrue(store.vaultState().isReady());
+        } finally {
+            context.getSharedPreferences("subhub_hardcore_auto_pay", 0).edit().remove("enabled").commit();
+        }
     }
 
     @Test public void automaticCheckoutIsNotMistakenForManualConfirmation() {
@@ -236,12 +244,14 @@ public final class PenanceContractTest {
         manager.recordStrikes(1, now);
         PenanceManager.Settlement settlement = manager.beginSettlement(now);
         assertNotNull(settlement);
-        manager.markAutomaticSettlement(settlement.getId(), "boundary");
+        assertTrue(context.getSharedPreferences(PenanceManager.PREFS_NAME, 0).edit()
+                .putString("active_checkout_mode", PenanceManager.CheckoutMode.HARDCORE_AUTO.name())
+                .putString("active_paypal_boundary", "boundary").commit());
         assertEquals(PenanceManager.CheckoutMode.HARDCORE_AUTO,
                 manager.getActiveCheckoutMode());
     }
 
-    @Test public void enablingAutoPayClearsAnInteractiveCheckoutRoute() {
+    @Test public void newAutomaticAttemptLeavesInteractiveCheckoutUntouched() {
         long now = System.currentTimeMillis();
         manager.configure(true, 100, 500, 2_000, 0);
         manager.recordStrikes(1, now);
@@ -259,10 +269,10 @@ public final class PenanceContractTest {
         store.recordVaultResult(credentials, "VAULTED", "vault-1", "customer-1",
                 "payer@example.com", "PAYER-1234");
 
-        assertTrue(new HardcoreAutoPayManager(context).enable());
-        assertEquals(PenanceManager.CheckoutMode.NONE, manager.getActiveCheckoutMode());
-        assertTrue(manager.getActiveApprovalUrl().isEmpty());
-        assertEquals(100, manager.snapshot(now).getDueCents());
+        org.junit.Assert.assertNull(manager.beginPermanentAutomaticSettlement(now, true, paymentAuthority("grant-a", "session-a")));
+        assertEquals(PenanceManager.CheckoutMode.API_APPROVAL, manager.getActiveCheckoutMode());
+        assertEquals("https://www.paypal.com/checkoutnow?token=ORDER-123", manager.getActiveApprovalUrl());
+        assertEquals(100, manager.snapshot(now).getCheckoutCents());
     }
 
     @Test public void settlementRequiresAnExactConfirmedAmount() {
@@ -441,7 +451,7 @@ public final class PenanceContractTest {
         manager.configure(true, 100, 500, 2_000, 0);
         assertEquals(100, manager.recordStrikes(1, now));
         new PaidPauseManager(context).configure(true, 375, 12);
-        CommitmentManager.start(context, 60L * 60L * 1000L);
+        com.subhub.app.remote.RemoteSessionExpiryAndroidTest.seedLegacyTimedSession(context, 3600000L, 3600000L);
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(
                 new android.content.Intent(context, MainActivity.class).setAction(android.content.Intent.ACTION_MAIN))) {
             scenario.onActivity(activity -> {

@@ -453,6 +453,23 @@ public final class StatsRepository {
         }
     }
 
+    /** Match the exact active origin, including pre-UUID legacy statistics, or an earlier closure receipt. */
+    public boolean finishTimedUpgradeSession(String expected, long startedAt, long endedAt) {
+        requireDevice();
+        requireSessionIdentity(expected);
+        synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+            synchronized (state.lock) {
+                if (expected.equals(preferences.getString(NATIVE_ENDED, "")))
+                    return acknowledgeEndedSession(expected);
+                String active = preferences.getString("active_session_identity", "");
+                long started = preferences.getLong(KEY_ACTIVE_SESSION_START, 0);
+                if (started != startedAt || started <= 0 || !active.isEmpty() && !active.equals(expected)) return false;
+                if (active.isEmpty() && !edit().putString("active_session_identity", expected).commit()) return false;
+                return endSessionForIdentity(expected, Math.max(started, endedAt), Math.max(0, endedAt - started) / 1000);
+            }
+        }
+    }
+
     /** History, totals, the closure receipt and active-field removal share one checked preference commit. */
     public boolean endSessionForIdentity(String expected, long observedAt, long durationSeconds) {
         requireDevice();

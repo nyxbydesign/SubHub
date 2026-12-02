@@ -1143,14 +1143,13 @@ final class AndroidRuntimeFactory implements RuntimeCaptureHost.Gateway, Interna
         if(binding.device!=null&&result==ActiveRuntimeCoordinator.Result.NOT_READY)
             binding.device.activationMayHaveCommitted=previouslyPossible;
         if(result==ActiveRuntimeCoordinator.Result.OK) {
-            if (binding.device != null) {
+            if (binding.device != null && !binding.device.activeAcknowledged) {
                 DeviceAssembly device = binding.device;
-                boolean firstAcknowledgement = !device.activeAcknowledged;
                 device.activeAcknowledged = true;
-                if (firstAcknowledgement && device.admission.configuration.specification.permanentSelected
-                        && device.statistics != null) {
-                    com.subhub.app.commitment.PermanentServiceMilestone.recordManagedStart(physical,
+                if (device.statistics != null) {
+                    com.subhub.app.commitment.PermanentServiceClock.recordStart(physical,
                             device.runtime.identity().session, device.statistics.statisticsIdentity());
+                    com.subhub.app.penance.HardcoreAutoPayManager.schedule(physical);
                 }
             }
             for(RuntimeCaptureHost.Selection selection:selections.values()) {

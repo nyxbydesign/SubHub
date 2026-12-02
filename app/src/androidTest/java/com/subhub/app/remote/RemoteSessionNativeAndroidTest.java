@@ -77,13 +77,13 @@ public class RemoteSessionNativeAndroidTest {
     }
     private SharedPreferences main() { return context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0); }
     private int count() { return context.getSharedPreferences(StatsRepository.PREFS_NAME, 0).getInt("sessions_count", 0); }
-    private RemoteSessionNative.PreparedStart prepare(boolean random) throws Exception {
+    private RemoteSessionNative.PreparedStart prepare() throws Exception {
         RemoteSessionClock.Sample now = RemoteSessionClock.observe(context);
         RemoteSessionCommands.Request request = RemoteSessionCommands.Request.start(UUID.randomUUID().toString(),
                 String.join("", Collections.nCopies(64, "a")), String.join("", Collections.nCopies(64, "b")),
                 "native_generation", 1, 0, now.wall, now.wall + 120000,
                 RuntimeSessionIdentity.observe(context, now).idleFence,
-                new RemoteSessionCommands.Duration(random ? -2 : -1, 1800000, 3600000, random));
+                RemoteSessionCommands.Duration.permanent());
         return RemoteSessionNative.prepare(request, now);
     }
     private boolean apply(RemoteSessionNative.PreparedStart prepared) throws Exception {
@@ -91,76 +91,8 @@ public class RemoteSessionNativeAndroidTest {
     }
     private void endLocally() { assertTrue(LocalSessionControls.end(context, PersonId.LOCAL)); }
 
-    @Test public void localPermanentEvidenceIsBoundToTheAdmittedIdentityAndArchivedOnce() {
-        long eightDays = 8 * 86400_000L;
-        AppModeManager mode = new AppModeManager(context);
-        mode.setArmed(true);
-        assertFalse(stats.activeSessionIdentity().isEmpty());
-        assertEquals(0, CommitmentManager.observedElapsedMillis(context));
-        endLocally();
-
-        mode.startPermanentService();
-        String identity = stats.activeSessionIdentity();
-        assertFalse(identity.isEmpty());
-        assertEquals(identity, main().getString("permanent_milestone_statistics", ""));
-        long start = System.currentTimeMillis() - eightDays;
-        assertTrue(main().edit().putLong("permanent_milestone_wall", start)
-                .putInt("permanent_milestone_boot", -1).commit());
-        var before = main().getAll();
-        assertTrue(CommitmentManager.observedElapsedMillis(context) >= eightDays);
-        assertEquals(before, main().getAll());
-        assertTrue(main().edit().putString(AppModeManager.KEY_MANAGED_DEVICE_SESSION,
-                UUID.randomUUID().toString()).commit());
-        assertEquals(0, CommitmentManager.observedElapsedMillis(context));
-        assertTrue(main().edit().remove(AppModeManager.KEY_MANAGED_DEVICE_SESSION).commit());
-
-        SharedPreferences counters = context.getSharedPreferences(StatsRepository.PREFS_NAME, 0);
-        assertTrue(counters.edit().putString("active_session_identity", UUID.randomUUID().toString()).commit());
-        assertEquals(0, CommitmentManager.observedElapsedMillis(context));
-        assertTrue(counters.edit().putString("active_session_identity", identity).commit());
-        mode.startPermanentService(); // A repeated arm cannot reset already admitted elapsed time.
-        assertEquals(start, main().getLong("permanent_milestone_wall", 0));
-        endLocally();
-        long earned = CommitmentManager.observedElapsedMillis(context);
-        assertTrue(earned >= eightDays);
-        assertFalse(main().contains("permanent_milestone_statistics"));
-        mode.setArmed(true);
-        assertEquals(earned, CommitmentManager.observedElapsedMillis(context));
-        endLocally();
-        assertEquals(earned, CommitmentManager.observedElapsedMillis(context));
-    }
-
-    @Test public void oldRemotePermanentMarkerMatchesActiveOwnerAndSurvivesReplacement() throws Exception {
-        long eightDays = 8 * 86400_000L;
-        RemoteSessionNative.PreparedStart prepared = prepare(false);
-        assertTrue(apply(prepared));
-        RemoteSessionClock.Sample later = new RemoteSessionClock.Sample(
-                prepared.statistics.startedAt + eightDays, prepared.startedElapsed + eightDays, prepared.boot);
-        RemoteSessionNative.PreparedStart older = RemoteSessionNative.PreparedStart.parse(
-                prepared.json().put("process", UUID.randomUUID().toString()));
-        String active = RemoteProtocol.canonical(new RemoteSessionNative.Marker(older, false, true, null, 0).json());
-        assertTrue(main().edit().putString(RemoteSessionNative.MAIN_KEY, active).commit());
-        var before = main().getAll();
-        assertEquals(eightDays, RemoteSessionNative.observedPermanentElapsedMillis(context, later));
-        assertEquals(before, main().getAll());
-        assertTrue(main().edit().remove(StatsRepository.NATIVE_OWNER_KEY).commit());
-        assertEquals(0, RemoteSessionNative.observedPermanentElapsedMillis(context, later));
-        assertTrue(main().edit().putString(StatsRepository.NATIVE_OWNER_KEY, prepared.statistics.identity).commit());
-
-        endLocally();
-        assertTrue(nativeSession.marker().ended);
-        String ended = RemoteProtocol.canonical(new RemoteSessionNative.Marker(
-                older, true, true, later, eightDays / 1000).json());
-        assertTrue(main().edit().putString(RemoteSessionNative.MAIN_KEY, ended).commit());
-        assertEquals(eightDays, CommitmentManager.observedElapsedMillis(context));
-        assertTrue(apply(prepare(true)));
-        assertEquals(eightDays, CommitmentManager.observedElapsedMillis(context));
-        endLocally();
-        assertEquals(eightDays, CommitmentManager.observedElapsedMillis(context));
-    }
-
     @Test public void currentRemotePermanentTimeUsesMonotonicOriginAndRejectsRetiredOwners() throws Exception {
-        RemoteSessionNative.PreparedStart prepared = prepare(false);
+        RemoteSessionNative.PreparedStart prepared = prepare();
         assertTrue(apply(prepared));
         int boot = 42;
         RemoteSessionNative.PreparedStart witness = RemoteSessionNative.PreparedStart.parse(
@@ -182,24 +114,55 @@ public class RemoteSessionNativeAndroidTest {
                 witness, true, true, skewed, 1).json());
         assertTrue(main().edit().putString(RemoteSessionNative.MAIN_KEY, ended).commit());
         assertEquals(-1L, RemoteSessionNative.currentPermanentElapsedMillis(context, skewed));
-        assertEquals(1_500L, RemoteSessionNative.observedPermanentElapsedMillis(context, skewed));
     }
 
-    @Test public void chosenDurationAndIdentitiesSurviveSerializationAndReplay() throws Exception {
-        RemoteSessionNative.PreparedStart prepared = prepare(true);
+    @Test public void permanentStartIdentitySurvivesSerializationAndReplay() throws Exception {
+        RemoteSessionNative.PreparedStart prepared = prepare();
         RemoteSessionNative.PreparedStart decoded = RemoteSessionNative.PreparedStart.parse(prepared.json());
         assertEquals(prepared.selectedDuration, decoded.selectedDuration);
         assertEquals(prepared.statistics.identity, decoded.statistics.identity);
         assertEquals(prepared.pactIdentity, decoded.pactIdentity);
         assertTrue(apply(decoded)); assertTrue(apply(prepared));
-        assertEquals(1, count()); assertEquals(prepared.selectedDuration, main().getLong("commitment_duration", 0));
+        assertEquals(1, count()); assertFalse(main().contains("commitment_duration"));
         assertEquals(prepared.pactIdentity, main().getString("commitment_session_identity", ""));
         assertEquals(prepared.statistics.identity, stats.activeSessionIdentity());
         endLocally(); assertFalse(apply(prepared)); assertFalse(new AppModeManager(context).isArmed());
         assertEquals(1, stats.getSessionHistory().size());
     }
+    @Test public void retiredNativeStartRetriesHistoryWithoutRearmingOrReapplying() throws Exception {
+        RemoteSessionNative.PreparedStart permanent = prepare();
+        long duration = 3_600_000L;
+        String pact = UUID.randomUUID().toString();
+        JSONObject alreadyPrepared = permanent.json();
+        RemoteSessionCommands.Request legacy = RemoteSessionCommands.Request.parse(permanent.request.json()
+                .put("service", new RemoteSessionCommands.Duration(duration, 1_800_000L, duration, false).json()));
+        RemoteSessionNative.PreparedStart finite = RemoteSessionNative.PreparedStart.parse(alreadyPrepared
+                .put("request", legacy.json()).put("requestDigest", legacy.digest())
+                .put("pact", pact).put("selected", duration));
+        assertTrue(main().edit().putBoolean(AppModeManager.KEY_ARMED, true)
+                .putString("commitment_session_identity", pact)
+                .putLong("commitment_started_at", finite.statistics.startedAt)
+                .putLong("commitment_ends_at", finite.endsAt)
+                .putLong("commitment_duration", duration)
+                .putString(StatsRepository.NATIVE_OWNER_KEY, finite.statistics.identity)
+                .putString(RemoteSessionNative.MAIN_KEY, RemoteProtocol.canonical(
+                        new RemoteSessionNative.Marker(finite, false, false, null, 0).json())).commit());
+        refuseStats.set(true);
+        assertFalse(CommitmentManager.retireLegacyTimedSession(context));
+        assertFalse(new AppModeManager(context).isArmed());
+        assertTrue(nativeSession.marker().ended);
+        assertFalse(apply(finite));
+        refuseStats.set(false);
+        assertTrue(CommitmentManager.retireLegacyTimedSession(context));
+        assertTrue(CommitmentManager.retireLegacyTimedSession(context));
+        assertEquals(1, count());
+        assertEquals(1, stats.getSessionHistory().size());
+        assertTrue(stats.activeSessionIdentity().isEmpty());
+        assertFalse(apply(finite));
+    }
+
     @Test public void mainCommittedStatisticsPendingThenLocalEndCreatesOnlyClosedHistory() throws Exception {
-        RemoteSessionNative.PreparedStart prepared = prepare(false);
+        RemoteSessionNative.PreparedStart prepared = prepare();
         refuseStats.set(true); assertFalse(apply(prepared));
         assertTrue(main().getBoolean(AppModeManager.KEY_ARMED, false)); assertEquals(0, count());
         endLocally(); assertFalse(main().getBoolean(AppModeManager.KEY_ARMED, false));
@@ -209,7 +172,7 @@ public class RemoteSessionNativeAndroidTest {
         assertEquals("", stats.activeSessionIdentity()); assertFalse(apply(prepared));
     }
     @Test public void failedStatisticsMustBeReconciledBeforeAReplacementLocalStart() throws Exception {
-        RemoteSessionNative.PreparedStart prepared = prepare(false);
+        RemoteSessionNative.PreparedStart prepared = prepare();
         refuseStats.set(true); assertFalse(apply(prepared)); endLocally();
         new AppModeManager(context).setArmed(true); assertFalse(main().getBoolean(AppModeManager.KEY_ARMED, false));
         refuseStats.set(false); new AppModeManager(context).setArmed(true);
@@ -220,7 +183,7 @@ public class RemoteSessionNativeAndroidTest {
         endLocally(); assertEquals(2, stats.getSessionHistory().size());
     }
     @Test public void reopeningBookkeepingNeverRearmsAnEndedSession() throws Exception {
-        RemoteSessionNative.PreparedStart prepared = prepare(false);
+        RemoteSessionNative.PreparedStart prepared = prepare();
         assertTrue(apply(prepared)); refuseStats.set(true); endLocally();
         nativeSession.close(); stats = RemoteSessionStatsFixture.create(context);
         nativeSession = RemoteSessionNative.installLegacyFixture(context, () -> stats,
@@ -230,31 +193,31 @@ public class RemoteSessionNativeAndroidTest {
         assertEquals(1, count()); assertEquals(1, stats.getSessionHistory().size());
     }
     @Test public void oldProcessPreparationWithoutMainMarkerCannotStart() throws Exception {
-        JSONObject saved = prepare(false).json().put("process", UUID.randomUUID().toString());
+        JSONObject saved = prepare().json().put("process", UUID.randomUUID().toString());
         assertFalse(apply(RemoteSessionNative.PreparedStart.parse(saved)));
         assertFalse(main().getBoolean(AppModeManager.KEY_ARMED, false)); assertEquals(0, count());
     }
     @Test public void localTransitionInvalidatesPreviouslyObservedIdleFence() throws Exception {
-        RemoteSessionNative.PreparedStart prepared = prepare(false);
+        RemoteSessionNative.PreparedStart prepared = prepare();
         new AppModeManager(context).setArmed(true); endLocally();
         assertFalse(apply(prepared)); assertEquals(1, count());
         assertFalse(main().getBoolean(AppModeManager.KEY_ARMED, false));
     }
     @Test public void mainCommitRefusalDoesNotCreateStatisticsOrAnApplication() throws Exception {
-        RemoteSessionNative.PreparedStart prepared = prepare(false);
+        RemoteSessionNative.PreparedStart prepared = prepare();
         refuseMain.set(true); assertFalse(apply(prepared)); refuseMain.set(false);
         assertNull(nativeSession.marker()); assertEquals(0, count());
         // A failed application invalidates the observed idle fence, even before a successful main write.
         assertFalse(apply(prepared));
     }
     @Test public void unacknowledgedMainWriteReconcilesExactlyOnceWithoutFreshArming() throws Exception {
-        RemoteSessionNative.PreparedStart prepared = prepare(false);
+        RemoteSessionNative.PreparedStart prepared = prepare();
         uncertainMain.set(true); assertFalse(apply(prepared)); assertEquals(0, count());
         assertTrue(apply(prepared)); assertEquals(1, count()); endLocally();
         assertFalse(apply(prepared)); assertEquals(1, stats.getSessionHistory().size());
     }
     @Test public void changedPreparationForTheSameCommandIsRejected() throws Exception {
-        RemoteSessionNative.PreparedStart prepared = prepare(true); assertTrue(apply(prepared));
+        RemoteSessionNative.PreparedStart prepared = prepare(); assertTrue(apply(prepared));
         JSONObject changed = prepared.json().put("statistics", UUID.randomUUID().toString());
         try { apply(RemoteSessionNative.PreparedStart.parse(changed)); fail("Reused command identity accepted"); }
         catch (SecurityException expected) { }

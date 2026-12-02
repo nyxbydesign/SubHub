@@ -42,7 +42,7 @@ public final class VerifiedPaymentActivityAndroidTest {
         target = InstrumentationRegistry.getInstrumentation().getTargetContext();
         assertFalse("Owned guest must have no live capture", com.subhub.app.service.ScreenCaptureService.isRunning());
         assertFalse("Owned guest must have no live recognition", com.subhub.app.service.ScreenshotAccessibilityService.isRunning());
-        assertFalse("Do not disturb a configured automatic payment owner", new HardcoreAutoPayManager(target).isEnabled());
+        assertFalse("Do not disturb a configured automatic payment owner", new HardcoreAutoPayManager(target).isConfigured());
         prefix = "verified-payment-fixture-" + UUID.randomUUID() + "-";
         context = scoped("sub", true); domContext = scoped("dom", false);
         DailyStatsStore.awaitWrites();
@@ -307,7 +307,7 @@ public final class VerifiedPaymentActivityAndroidTest {
         boolean wasDom = com.subhub.app.security.ControllerPinManager.isDomModeActive();
         try {
             com.subhub.app.security.ControllerPinManager.enterDomMode();
-            assertTrue(com.subhub.app.commitment.CommitmentManager.start(context, 3600000));
+            assertTrue(com.subhub.app.remote.RemoteSessionExpiryAndroidTest.seedLegacyTimedSession(context, 3600000, 3600000) != null);
         } finally { if (!wasDom) com.subhub.app.security.ControllerPinManager.enterSubMode(); }
         PaidPauseManager pause = new PaidPauseManager(context); pause.configure(true, 500, 15);
         assertTrue(wallet.requestPaidPause(System.currentTimeMillis()));

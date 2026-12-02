@@ -27,25 +27,24 @@ final class HardcoreAutoPayEngine {
             finished.run();
             return;
         }
+        try {
+            start(app, manualCashout, finished);
+        } catch (RuntimeException unavailable) {
+            android.util.Log.w("HardcoreAutoPay", "Wallet authorization or dispatch unavailable");
+            done(finished);
+        }
+    }
+
+    private static void start(Context app, boolean manualCashout, Runnable finished) {
         HardcoreAutoPayManager policy = new HardcoreAutoPayManager(app);
-        if (!policy.isEligibleNow()) {
+        HardcoreAutoPayManager.Authorization authorization = policy.authorization();
+        if (authorization == null) {
             done(finished);
             return;
         }
         PenanceManager penance = new PenanceManager(app);
-        PenanceManager.CheckoutMode existingMode = penance.getActiveCheckoutMode();
-        if (existingMode != PenanceManager.CheckoutMode.NONE
-                && existingMode != PenanceManager.CheckoutMode.HARDCORE_AUTO) {
-            String settlementId = penance.getActiveSettlementId();
-            if (!settlementId.isEmpty()) penance.cancelSettlement(settlementId);
-            policy.pause("An interactive checkout blocked automatic Wallet payment");
-            notify(app, false, "Automatic Wallet payment paused");
-            done(finished);
-            return;
-        }
-        long now = System.currentTimeMillis();
-        PenanceManager.Settlement settlement = manualCashout ? penance.beginSettlement(now)
-                : penance.beginAutomaticSettlement(now);
+        PenanceManager.Settlement settlement = penance.beginPermanentAutomaticSettlement(
+                System.currentTimeMillis(), manualCashout, authorization);
         if (settlement == null) {
             HardcoreAutoPayManager.schedule(app);
             done(finished);
@@ -54,10 +53,9 @@ final class HardcoreAutoPayEngine {
         PayPalCredentialStore store = new PayPalCredentialStore(app);
         PayPalCredentialStore.Credentials credentials = store.load();
         PayPalCredentialStore.VaultState vault = store.vaultState();
-        if (!credentials.isComplete() || !vault.isReady()) {
-            penance.cancelSettlement(settlement.getId());
-            policy.pause("Saved wallet authorization is no longer ready");
-            notify(app, false, "Automatic Wallet payment paused");
+        if (!credentials.isComplete() || !vault.isReady()
+                || !authorization.boundary.equals(HardcoreAutoPayManager.walletBoundary(credentials, vault))
+                || !policy.stillAuthorized(authorization)) {
             done(finished);
             return;
         }
@@ -65,41 +63,43 @@ final class HardcoreAutoPayEngine {
         try {
             bill = PayPalOrderDetails.from(app, settlement);
         } catch (RuntimeException invalidBill) {
-            penance.cancelSettlement(settlement.getId());
-            policy.pause("The local settlement bill was invalid");
+            policy.pause(authorization, "The local settlement bill was invalid");
             notify(app, false, "Automatic Wallet payment paused");
             done(finished);
             return;
         }
-        penance.markAutomaticSettlement(settlement.getId(), credentials.boundaryId());
         PayPalOrdersClient client = new PayPalOrdersClient(app);
         client.createStoredWalletPayment(credentials, settlement.getId(),
-                settlement.getAmountCents(), settlement.getCurrency(), vault.vaultId(), bill, result -> {
+                settlement.getAmountCents(), settlement.getCurrency(), vault.vaultId(), bill,
+                () -> policy.stillAuthorized(authorization)
+                        && penance.ownsPermanentAutomaticCheckout(settlement.getId(), authorization),
+                result -> {
                     try {
                         if (result.isSuccess()) {
                             if (penance.completeVerifiedSettlement(
                                     settlement.getId(), settlement.getAmountCents(), result.value())) {
-                                policy.markPaid();
+                                policy.markPaid(authorization);
                                 notify(app, true, "Wallet payment completed · "
                                         + WalletCurrency.format(settlement.getCurrency(),
                                                 settlement.getAmountCents()));
                             } else {
-                                policy.pause("The local settlement no longer matched");
+                                policy.pause(authorization, "The local settlement no longer matched");
                                 notify(app, false, "Automatic Wallet payment paused");
                             }
                             HardcoreAutoPayManager.schedule(app);
+                        } else if (result.errorKind() == PayPalOrdersClient.ErrorKind.AUTHORIZATION_CHANGED) {
+                            // The exact claim remains for review or a still-authorized retry.
                         } else if (result.errorKind() == PayPalOrdersClient.ErrorKind.NETWORK
                                 || result.errorKind() == PayPalOrdersClient.ErrorKind.TRANSIENT) {
                             // The result may be ambiguous. Keep the same settlement and request ID.
-                            HardcoreAutoPayManager.scheduleRetry(app);
+                            HardcoreAutoPayManager.scheduleRetry(app, authorization);
                         } else {
-                            penance.cancelSettlement(settlement.getId());
                             if (result.errorKind() == PayPalOrdersClient.ErrorKind.VAULT_UNAVAILABLE
                                     || result.errorKind()
                                     == PayPalOrdersClient.ErrorKind.REAUTHORIZATION_REQUIRED) {
                                 store.markVaultUnavailable(credentials);
                             }
-                            policy.pause(result.error());
+                            policy.pause(authorization, result.error());
                             notify(app, false, result.errorKind()
                                     == PayPalOrdersClient.ErrorKind.REAUTHORIZATION_REQUIRED
                                     ? "PayPal wallet approval is needed again"

@@ -103,7 +103,7 @@ public final class SwitchWorkspaceAndroidTest {
             assertFalse(ControllerPinManager.isDomModeActive());
             assertFalse(ControllerPinManager.canEditConfiguration());
             assertFalse(LocalSessionControls.end(context, PersonId.LOCAL));
-            assertEquals(ProtectionStopPolicy.Decision.TIMER_LOCKED, ProtectionStopPolicy.decision(context));
+            assertEquals(ProtectionStopPolicy.Decision.REQUIRE_CONTROLLER, ProtectionStopPolicy.decision(context));
             assertFalse(ControllerPinManager.setPin(context, "9371"));
             assertFalse(ControllerPinManager.removePin(context));
             assertFalse(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.DOM_ONLY));

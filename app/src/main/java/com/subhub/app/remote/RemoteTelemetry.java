@@ -65,7 +65,7 @@ public final class RemoteTelemetry {
         }
         for(RemoteProtocol.Change old:store.published(peer.identity,peer.generation,RemoteProtocol.Stream.APP_CATALOG))
             if(!old.deleted && !catalog.contains(old.key))store.publish(peer.identity,peer.generation,RemoteProtocol.Stream.APP_CATALOG,old.key,new JSONObject(),true,System.currentTimeMillis());
-        SharedPreferences main=context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME,0),session=context.getSharedPreferences(StatsRepository.PREFS_NAME,0);
+        SharedPreferences session=context.getSharedPreferences(StatsRepository.PREFS_NAME,0);
         boolean screen=ScreenCaptureService.isRunning(),recognition=ScreenshotAccessibilityService.isRecognitionActive();
         android.view.accessibility.AccessibilityManager accessibility=(android.view.accessibility.AccessibilityManager)context.getSystemService(Context.ACCESSIBILITY_SERVICE);
         boolean enabled=false;
@@ -76,7 +76,7 @@ public final class RemoteTelemetry {
                 .put("accessibilityBound",ScreenshotAccessibilityService.isRunning()).put("accessibilityEnabled",enabled).put("overlayPermission",Settings.canDrawOverlays(context))
                 .put("notifications",Build.VERSION.SDK_INT<33 || context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_GRANTED)
                 .put("armed",apps.isArmed()).put("paused",new PaidPauseManager(context).isActive()).put("sessionStart",session.getLong("active_session_start_ms",0))
-                .put("sessionEnd",main.getLong("commitment_ends_at",0)).put("appliedRevision",Long.parseLong(store.metadata(peer.identity,peer.generation,"applied_revision","0")));
+                .put("sessionEnd",0L).put("appliedRevision",Long.parseLong(store.metadata(peer.identity,peer.generation,"applied_revision","0")));
         JSONObject consent = new JSONObject();
         for (String feature : com.subhub.app.security.SubFeaturePolicy.FEATURES)
             consent.put(feature, com.subhub.app.security.SubFeaturePolicy.allowed(context, feature));

@@ -8,7 +8,6 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.net.Uri;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.appmode.AppModeManager;
@@ -99,17 +98,23 @@ public final class RemoteSessionExpiryAndroidTest {
     private SharedPreferences main() { return context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0); }
     private SharedPreferences pause() { return context.getSharedPreferences(PenanceManager.PREFS_NAME, 0); }
     private static String id() { return UUID.randomUUID().toString(); }
-    private void pact(String identity, long remaining) {
+    /** Establish the state written by the previous app, without using a timed runtime API. */
+    public static String seedLegacyTimedSession(Context context, long duration, long remaining) {
         synchronized (RuntimeSessionIdentity.LOCK) {
             RemoteSessionClock.Sample clock = RemoteSessionClock.local();
-            assertTrue(main().edit().putString("commitment_session_identity", identity)
-                    .putLong("commitment_started_at", clock.wall - 60000)
+            String identity = id();
+            assertTrue(context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
+                    .putBoolean(AppModeManager.KEY_ARMED, true)
+                    .putString("commitment_session_identity", identity)
+                    .putLong("commitment_started_at", clock.wall + remaining - duration)
                     .putLong("commitment_ends_at", clock.wall + remaining)
                     .putLong("commitment_ends_elapsed", clock.elapsed + remaining)
-                    .putInt("commitment_boot", clock.boot).putLong("commitment_duration", 1800000).commit());
+                    .putInt("commitment_boot", clock.boot).putLong("commitment_duration", duration).commit());
             RuntimeSessionIdentity.changed();
+            return identity;
         }
     }
+
     private void pause(String identity, long remaining, boolean rearm) {
         synchronized (RuntimeSessionIdentity.LOCK) {
             assertTrue(pause().edit().putString("paid_pause_session_identity", identity)
@@ -136,181 +141,46 @@ public final class RemoteSessionExpiryAndroidTest {
         return PendingIntent.getBroadcast(context, kind == SessionExpiryAlarms.Kind.PACT ? 8317 : 8349,
                 SessionExpiryAlarms.intent(context, kind, identity), PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE);
     }
-    private void schedule(String retired, String identity) {
-        synchronized (RuntimeSessionIdentity.LOCK) {
-            SessionExpiryAlarms.update(context, SessionExpiryAlarms.Kind.PACT, retired, identity,
-                    android.os.SystemClock.elapsedRealtime() + 3600000L);
-        }
+    @Test public void packageUpdateRetiresExactFiniteSessionAndStaleAlarmCannotEndReplacement() throws Exception {
+        stats.startSession();
+        String statistics = stats.activeSessionIdentity();
+        String pact = seedLegacyTimedSession(context, 3_600_000L, 3_500_000L);
+        PendingIntent old = PendingIntent.getBroadcast(context, 8317,
+                SessionExpiryAlarms.intent(context, SessionExpiryAlarms.Kind.PACT, pact), PendingIntent.FLAG_IMMUTABLE);
+        assertNotNull(old);
+        new com.subhub.app.appmode.BootReceiver().onReceive(context, new Intent(Intent.ACTION_MY_PACKAGE_REPLACED));
+        drain();
+        assertFalse(new AppModeManager(context).isArmed());
+        assertFalse(main().contains("commitment_ends_at"));
+        assertTrue(stats.activeSessionIdentity().isEmpty());
+        assertEquals(1, stats.getSessionHistory().size());
+        assertNull(pending(SessionExpiryAlarms.Kind.PACT, pact));
+        assertTrue(new AppModeManager(context).startPermanentService());
+        String current = stats.activeSessionIdentity();
+        assertFalse(current.isEmpty());
+        assertNotEquals(statistics, current);
+        pactDelivery(pact);
+        assertTrue(CommitmentManager.retireLegacyTimedSession(context));
+        assertTrue(new AppModeManager(context).isArmed());
+        assertEquals(current, stats.activeSessionIdentity());
+        assertEquals(1, stats.getSessionHistory().size());
     }
 
-    @Test public void pactReceiverRequiresCurrentDueGenerationAndLegacyNeverEndsAFuturePact() throws Exception {
-        Context unregistered = new ContextWrapper(target) {
-            @Override public Context getApplicationContext() { return this; }
-        };
-        assertThrows(SecurityException.class,
-                () -> com.subhub.app.runtime.AppRuntimeGateway.tryBeginLegacyWork(unregistered));
-        assertThrows(SecurityException.class, () -> com.subhub.app.runtime.AppRuntimeGateway.current(context));
-        new AppModeManager(context).setArmed(true);
-        String statistics = stats.activeSessionIdentity(), old = id(), current = id();
-        pact(old, -1000); pact(current, 60000);
-        Map<String, ?> future = main().getAll();
-        pactDelivery(old); pactDelivery(current); pactDelivery(null);
-        assertEquals(future, main().getAll()); assertEquals(statistics, stats.activeSessionIdentity());
-        pact(current, -1000);
-        Map<String, ?> due = main().getAll(); pactDelivery(old);
-        assertEquals(due, main().getAll());
-        pactDelivery(current);
-        assertFalse(main().getBoolean(AppModeManager.KEY_ARMED, true));
-        assertEquals("", main().getString("commitment_session_identity", ""));
-        assertEquals("", stats.activeSessionIdentity()); assertEquals(1, stats.getSessionHistory().size());
-        pactDelivery(current); pactDelivery(null); assertEquals(1, stats.getSessionHistory().size());
-        new AppModeManager(context).setArmed(true); String laterStatistics = stats.activeSessionIdentity();
-        pact(id(), 60000); Map<String, ?> later = main().getAll(); pactDelivery(current);
-        assertEquals(later, main().getAll()); assertEquals(laterStatistics, stats.activeSessionIdentity());
-        drain();
+    @Test public void upgradeKeepsPaidPauseIdentityAndDeadlineWithoutRearmingRetiredService() {
+        seedLegacyTimedSession(context, 3_600_000L, 3_500_000L);
+        String paused = id();
+        pause(paused, 60_000L, true);
+        long until = pause().getLong("paid_pause_active_until", 0);
+        assertTrue(CommitmentManager.retireLegacyTimedSession(context));
+        assertEquals(paused, pause().getString("paid_pause_session_identity", ""));
+        assertEquals(until, pause().getLong("paid_pause_active_until", 0));
+        assertTrue(CommitmentManager.suppressRetiredPauseRearm(context, paused, until));
+        assertFalse(CommitmentManager.suppressRetiredPauseRearm(context, id(), until));
+        new PaidPauseManager(context).finish();
+        assertFalse(new AppModeManager(context).isArmed());
+        assertFalse(pause().contains("paid_pause_session_identity"));
     }
-    @Test public void pauseReceiverRequiresCurrentDueGenerationAndRearmsOnlyItsCommittedPact() {
-        String old = id(), current = id(), pact = id();
-        pact(pact, 60000); pause(old, -1000, true); pause(current, 60000, true);
-        Map<String, ?> future = pause().getAll(); pauseDelivery(old); pauseDelivery(current); pauseDelivery(null);
-        assertEquals(future, pause().getAll()); assertFalse(new AppModeManager(context).isArmed());
-        pause(current, -1000, true); Map<String, ?> due = pause().getAll(); pauseDelivery(old);
-        assertEquals(due, pause().getAll()); pauseDelivery(current);
-        assertEquals(0L, pause().getLong("paid_pause_active_until", 0)); assertTrue(new AppModeManager(context).isArmed());
-        String statistics = stats.activeSessionIdentity(); assertFalse(statistics.isEmpty());
-        pauseDelivery(current); assertEquals(statistics, stats.activeSessionIdentity());
-        assertEquals(pact, main().getString("commitment_session_identity", ""));
-        pause(id(), 60000, false); Map<String, ?> later = pause().getAll(); pauseDelivery(current);
-        assertEquals(later, pause().getAll()); assertEquals(statistics, stats.activeSessionIdentity());
-    }
-    @Test public void legacyDueTimersStillExpireAndExplicitRecoveryCanEndFutureTimers() {
-        pact("", 60000); pactDelivery(null); assertTrue(CommitmentManager.observedActive(context));
-        pact("", -1000); pactDelivery(null); assertEquals(0L, main().getLong("commitment_ends_at", 0));
-        pause("", 60000, false); pauseDelivery(null); assertTrue(pause().contains("paid_pause_active_until"));
-        pause("", -1000, false); pauseDelivery(null); assertFalse(pause().contains("paid_pause_active_until"));
-        pact(id(), 60000); CommitmentManager.emergencyRelease(context);
-        assertFalse(CommitmentManager.observedActive(context));
-        pause(id(), 60000, false); new PaidPauseManager(context).finish(); assertFalse(pause().contains("paid_pause_active_until"));
-    }
-    @Test public void malformedAlarmTargetsAndWrongKindCannotFallBackToLegacy() {
-        String identity = id(); pact(identity, -1000); pause(identity, -1000, false);
-        Map<String, ?> originalPact = main().getAll(), originalPause = pause().getAll();
-        for (String uri : new String[]{"subhub-expiry://pact/nope", "subhub-expiry://pause/" + identity,
-                "subhub-expiry://pact/" + identity + "?legacy=true", "subhub-expiry://pact/x/" + identity})
-            new CommitmentExpiryReceiver().onReceive(context, new Intent("com.subhub.app.action.PACT_EXPIRED").setData(Uri.parse(uri)));
-        new PaidPauseExpiryReceiver().onReceive(context, new Intent("com.subhub.app.action.PAID_PAUSE_EXPIRED")
-                .setData(Uri.parse("subhub-expiry://pact/" + identity)));
-        new CommitmentExpiryReceiver().onReceive(context, new Intent("wrong.action"));
-        assertEquals(originalPact, main().getAll()); assertEquals(originalPause, pause().getAll());
-    }
-    @Test public void pactDueCheckUsesMatchingBootElapsedClockAndWallFallbackAfterBootMismatch() {
-        String identity = id(); pact(identity, 60000);
-        main().edit().putLong("commitment_ends_at", System.currentTimeMillis() - 1000).commit();
-        pactDelivery(identity); assertEquals(identity, main().getString("commitment_session_identity", ""));
-        pact(identity, -1000);
-        main().edit().putInt("commitment_boot", RemoteSessionClock.local().boot + 1)
-                .putLong("commitment_ends_at", System.currentTimeMillis() + 60000).commit();
-        pactDelivery(identity); assertEquals(identity, main().getString("commitment_session_identity", ""));
-        main().edit().putLong("commitment_ends_at", System.currentTimeMillis() - 1000).commit();
-        pactDelivery(identity); assertFalse(main().contains("commitment_ends_at"));
-    }
-    @Test @androidx.test.filters.SdkSuppress(minSdkVersion = 31)
-    public void immutableAlarmTokensAreGenerationSpecificAndOldCancellationCannotReplaceNewIntent() throws Exception {
-        String old = id(), current = id();
-        pact(old, 60000); schedule("", old); drain();
-        PendingIntent oldToken = pending(SessionExpiryAlarms.Kind.PACT, old); assertNotNull(oldToken);
-        assertTrue(oldToken.isImmutable());
-        pact(current, 60000); schedule(old, current); drain();
-        PendingIntent currentToken = pending(SessionExpiryAlarms.Kind.PACT, current);
-        assertNotNull(currentToken); assertNotEquals(oldToken, currentToken);
-        assertNull(pending(SessionExpiryAlarms.Kind.PACT, old));
-        synchronized (RuntimeSessionIdentity.LOCK) {
-            SessionExpiryAlarms.update(context, SessionExpiryAlarms.Kind.PACT, old, "", 0);
-        }
-        drain(); assertEquals(currentToken, pending(SessionExpiryAlarms.Kind.PACT, current));
-        try { oldToken.send(); fail("Retired token still sends"); } catch (PendingIntent.CanceledException expected) { }
-        assertEquals(current, main().getString("commitment_session_identity", ""));
-    }
-    @Test public void blockedAndroidAlarmWorkerCoalescesReplacementAndRetiresLegacyOutsideRuntime() throws Exception {
-        Intent legacyIntent = new Intent(context, CommitmentExpiryReceiver.class).setAction("com.subhub.app.action.PACT_EXPIRED");
-        PendingIntent legacy = PendingIntent.getBroadcast(context, 8317, legacyIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        context.getSystemService(AlarmManager.class).setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                android.os.SystemClock.elapsedRealtime() + 3600000, legacy);
-        String old = id(), current = id();
-        alarmEntered = new CountDownLatch(1); releaseAlarm = new CountDownLatch(1); blockAlarm.set(true);
-        pact(old, 60000); schedule("", old); assertTrue(alarmEntered.await(10, TimeUnit.SECONDS));
-        for (int i = 0; i < 128; i++) {
-            String next = id(); pact(next, 60000); schedule(old, next); old = next;
-        }
-        pact(current, 60000); schedule(old, current);
-        releaseAlarm.countDown(); drain();
-        assertNotNull(pending(SessionExpiryAlarms.Kind.PACT, current));
-        assertNull(PendingIntent.getBroadcast(context, 8317, legacyIntent,
-                PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE));
-        try { legacy.send(); fail("Legacy token still sends"); } catch (PendingIntent.CanceledException expected) { }
-        assertTrue(lockViolations.toString(), lockViolations.isEmpty());
-    }
-    @Test public void dueNativePactClosesItsMainMarkerAndStatisticsOnceWithoutRearmingOnReplay() throws Exception {
-        RemoteSessionClock.Sample clock = RemoteSessionClock.local();
-        RemoteSessionCommands.Request request = RemoteSessionCommands.Request.start(id(),
-                String.join("", Collections.nCopies(64, "a")), String.join("", Collections.nCopies(64, "b")),
-                "expiry_generation", 1, 0, clock.wall, clock.wall + 120000,
-                RuntimeSessionIdentity.observe(context, clock).idleFence,
-                new RemoteSessionCommands.Duration(3600000, 1800000, 3600000, false));
-        RemoteSessionNative.PreparedStart prepared = RemoteSessionNative.prepare(request, clock);
-        assertTrue(nativeSession.commitPreparedStart(prepared, RemoteSessionClock.local()));
-        assertEquals(prepared.statistics.identity, stats.activeSessionIdentity());
-        pact(prepared.pactIdentity, -1000); pactDelivery(prepared.pactIdentity);
-        assertTrue(nativeSession.marker().ended); assertEquals("", stats.activeSessionIdentity());
-        assertEquals(1, stats.getSessionHistory().size()); assertFalse(main().getBoolean(AppModeManager.KEY_ARMED, true));
-        assertFalse(nativeSession.commitPreparedStart(prepared, RemoteSessionClock.local()));
-        pactDelivery(prepared.pactIdentity); assertEquals(1, stats.getSessionHistory().size());
-    }
-    @Test public void delayedExpiryEffectsCannotCancelAReplacementSessionsNotification() throws Exception {
-        new AppModeManager(context).setArmed(true);
-        String old = id(); pact(old, -1000);
-        CountDownLatch blocked = new CountDownLatch(1), release = new CountDownLatch(1);
-        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
-            blocked.countDown();
-            try { assertTrue(release.await(15, TimeUnit.SECONDS)); }
-            catch (InterruptedException interrupted) { throw new AssertionError(interrupted); }
-        });
-        assertTrue(blocked.await(10, TimeUnit.SECONDS)); serviceCalls.clear();
-        try {
-            pactDelivery(old);
-            String replacement = id(); pact(replacement, 60000); new AppModeManager(context).setArmed(true);
-            release.countDown(); InstrumentationRegistry.getInstrumentation().waitForIdleSync(); drain();
-            assertEquals(replacement, main().getString("commitment_session_identity", ""));
-            assertTrue(new AppModeManager(context).isArmed());
-            assertFalse("Stale notification effect escaped", serviceCalls.contains(Context.NOTIFICATION_SERVICE));
-        } finally { release.countDown(); }
-    }
-    @Test public void localStartBootRescheduleAndSyntheticPaidPauseKeepTheirChosenTimerIdentities() throws Exception {
-        assertTrue(CommitmentManager.start(context, 1800000, 3600000, true));
-        String pact = main().getString("commitment_session_identity", "");
-        long deadline = main().getLong("commitment_ends_at", 0), duration = CommitmentManager.originalDurationMillis(context);
-        assertTrue(SessionExpiryAlarms.validIdentity(pact)); assertTrue(duration >= 1800000 && duration <= 3600000);
-        assertTrue(new AppModeManager(context).isArmed());
-        drain(); PendingIntent pactToken = pending(SessionExpiryAlarms.Kind.PACT, pact); assertNotNull(pactToken);
-        CommitmentManager.applyBootPolicy(context); drain();
-        assertEquals(pact, main().getString("commitment_session_identity", ""));
-        assertEquals(deadline, main().getLong("commitment_ends_at", 0));
-        assertEquals(duration, CommitmentManager.originalDurationMillis(context));
-        assertEquals(pactToken, pending(SessionExpiryAlarms.Kind.PACT, pact));
-        new PenanceManager(context); // Complete the fresh wallet migration before choosing pause participation.
-        PaidPauseManager paidPause = new PaidPauseManager(context); paidPause.configure(true, 500, 15);
-        assertTrue(paidPause.activate());
-        String pause = pause().getString("paid_pause_session_identity", "");
-        assertTrue(SessionExpiryAlarms.validIdentity(pause)); assertFalse(new AppModeManager(context).isArmed());
-        drain(); PendingIntent pauseToken = pending(SessionExpiryAlarms.Kind.PAUSE, pause); assertNotNull(pauseToken);
-        paidPause.applyBootPolicy(); drain();
-        assertEquals(pause, pause().getString("paid_pause_session_identity", ""));
-        assertEquals(pauseToken, pending(SessionExpiryAlarms.Kind.PAUSE, pause));
-        paidPause.finish(); assertTrue(new AppModeManager(context).isArmed()); drain();
-        assertNull(pending(SessionExpiryAlarms.Kind.PAUSE, pause));
-        CommitmentManager.emergencyRelease(context); drain(); assertNull(pending(SessionExpiryAlarms.Kind.PACT, pact));
-    }
+
     @Test public void expiredPauseObservesDeniedAndroidAdminOutsideRuntimeWithoutGrantingARearm() {
         main().edit().putBoolean(com.subhub.app.security.HardcoreModeManager.KEY_REQUESTED, true).commit();
         assertFalse("Fixture requires the unchanged ungranted admin state",

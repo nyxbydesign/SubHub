@@ -137,7 +137,7 @@ Additional explicit data schemas are:
   `app_timer_allowance_minutes:<package>` preference keys. Missing allowances use the caller's
   normal default; removing a selection does not erase its stored allowance. No real usage counters,
   remote credits, armed marker or statistics are imported.
-- `duration`: the normal permanent/random/fixed choice, minimum, maximum and hidden-countdown flag.
+- `duration`: legacy record fields retained for compatibility. New Demo sessions always start with permanent service.
   There is no pact state, boot timestamp, password, session identity or scheduled expiry.
 - `artwork`: up to 512 Censor/Popup content-hash references and an explicit disabled set. No content
   URI, external folder grant, absolute path or remote asset reference is accepted. A typed manifest

@@ -440,9 +440,9 @@ public final class InternalOwnerDataBroker {
         private volatile RuntimeExecution<RuntimeConfiguration> clockRuntime;
         /** Same acknowledged statistics session and exact in-process execution, never a persisted lease. */
         public InternalSessionClock.State initializeSessionClock(RuntimeExecution<RuntimeConfiguration> execution,
-                InternalSessionClock.Sample startedAt, java.security.SecureRandom random) {
+                InternalSessionClock.Sample startedAt) {
             queue.requireWrite(OwnedResourceRegistry.Effect.STARTUP);
-            Objects.requireNonNull(execution); Objects.requireNonNull(startedAt); Objects.requireNonNull(random);
+            Objects.requireNonNull(execution); Objects.requireNonNull(startedAt);
             if (!identity().equals(execution.identity()) || clockRuntime != null)
                 throw new SecurityException("Clock execution is different or already bound");
             // The serial writer already holds this owner's STARTUP permit. Clock data must not
@@ -455,11 +455,8 @@ public final class InternalOwnerDataBroker {
                 acknowledgedSessionStamp();
                 RuntimeConfiguration configuration = execution.configuration();
                 if (!identity().equals(configuration.owner)) throw new SecurityException("Different clock configuration owner");
-                InternalSessionClock.Selection selection = new InternalSessionClock.Selection(
-                        configuration.duration.getLong("duration", -1), configuration.duration.getLong("minimum", 3_600_000),
-                        configuration.duration.getLong("maximum", 86_400_000), configuration.duration.getBoolean("hidden", false));
                 return handle.atomic(() -> {
-                    InternalSessionClock.State clock = InternalSessionClock.begin(readClock(handle), identity(), startedAt, selection, random);
+                    InternalSessionClock.State clock = InternalSessionClock.begin(readClock(handle), identity(), startedAt);
                     writeClock(handle, clock); return clock;
                 });
             });

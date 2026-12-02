@@ -165,8 +165,18 @@ public final class RemoteSessionNativeControllerAndroidTest {
     private RemoteSessionRuntime.Record advance(Request request) throws Exception { return controller.advance(DOM, GEN, request.id); }
     private int count() { return context.getSharedPreferences(StatsRepository.PREFS_NAME, 0).getInt("sessions_count", 0); }
 
+    @Test public void legacyTimedCommandIsRejectedWithoutNativePreparation() throws Exception {
+        Request request = start(true);
+        RemoteSessionRuntime.Record rejected = advance(request);
+        assertEquals(State.REJECTED, rejected.result.state);
+        assertEquals(Reason.UNSUPPORTED, rejected.result.reason);
+        assertNull(nativeSession.marker());
+        assertEquals(0, count());
+        assertEquals(RemoteProtocol.canonical(rejected.result.json()), RemoteProtocol.canonical(advance(request).result.json()));
+    }
+
     @Test public void durablePreparationIsVisibleToIndependentHandleBeforeNativeCommitAndReplayIsImmutable() throws Exception {
-        Request request = start(true); AtomicBoolean witnessed = new AtomicBoolean();
+        Request request = start(false); AtomicBoolean witnessed = new AtomicBoolean();
         beforeNativeCommit = () -> {
             try {
                 assertEquals(State.APPLYING, independent.sessionControl(DOM, GEN, INCOMING, request.id).result.state);
@@ -176,8 +186,8 @@ public final class RemoteSessionNativeControllerAndroidTest {
         };
         RemoteSessionRuntime.Record first = advance(request); assertTrue(witnessed.get());
         assertEquals(State.APPLIED, first.result.state); assertNotNull(first.result.proof); assertEquals(1, count());
-        long chosen = first.result.proof.selectedDuration; assertTrue(chosen >= 1800000 && chosen <= 3600000);
-        assertEquals(chosen, main().getLong("commitment_duration", 0));
+        long chosen = first.result.proof.selectedDuration; assertEquals(-1L, chosen);
+        assertFalse(main().contains("commitment_duration"));
         assertEquals(RemoteProtocol.canonical(first.result.json()), RemoteProtocol.canonical(advance(request).result.json()));
         assertEquals(1, count()); assertTrue(RemoteSessionRuntime.applicationEnabled());
     }
@@ -191,7 +201,7 @@ public final class RemoteSessionNativeControllerAndroidTest {
         assertNull(store.nativeSessionPreparation(DOM, GEN, request.id));
     }
     @Test public void terminalDatabaseFailureRecoversExistingMarkerWithoutChoosingOrCountingAgain() throws Exception {
-        Request request = start(true);
+        Request request = start(false);
         store.getWritableDatabase().execSQL("CREATE TRIGGER refuse_terminal BEFORE UPDATE OF state ON session_control_journal "
                 + "WHEN NEW.state='APPLIED' BEGIN SELECT RAISE(ABORT,'synthetic terminal failure'); END");
         assertThrows(SQLiteException.class, () -> advance(request));
@@ -201,7 +211,7 @@ public final class RemoteSessionNativeControllerAndroidTest {
         assertEquals(chosen, advance(request).result.proof.selectedDuration); assertEquals(1, count());
     }
     @Test public void failedStatisticsCannotSupplySuccessAndRetryUsesSamePreparation() throws Exception {
-        Request request = start(true); refuseStats.set(true);
+        Request request = start(false); refuseStats.set(true);
         assertEquals(State.APPLYING, advance(request).result.state); assertEquals(0, count());
         assertTrue(main().getBoolean(AppModeManager.KEY_ARMED, false));
         String saved = RemoteProtocol.canonical(store.nativeSessionPreparation(DOM, GEN, request.id));
@@ -335,7 +345,7 @@ public final class RemoteSessionNativeControllerAndroidTest {
         org.junit.Assume.assumeTrue("Explicit host crash selection required", crashFixture);
         String phase = InstrumentationRegistry.getArguments().getString("controller_boundary", "");
         assertTrue(phase.equals("prepared") || phase.equals("main") || phase.equals("terminal"));
-        Request request = start(true);
+        Request request = start(false);
         if (phase.equals("prepared")) {
             RemoteSessionClock.Sample now = RemoteSessionClock.local();
             store.prepareNativeSessionControl(DOM, GEN, request.id, RemoteSessionNative.prepare(request, now).json(), now);

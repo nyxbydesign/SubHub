@@ -7,8 +7,6 @@ import android.content.SharedPreferences;
 import android.provider.Settings;
 import android.view.accessibility.AccessibilityManager;
 
-import com.subhub.app.commitment.PermanentServiceMilestone;
-import com.subhub.app.remote.RemoteSessionClock;
 import com.subhub.app.runtime.AppRuntimeGateway;
 import com.subhub.app.settings.CaptureMethod;
 import com.subhub.app.settings.FeatureModuleManager;
@@ -42,31 +40,32 @@ public final class AppModeManager {
         return preferences.getBoolean(KEY_ARMED, false);
     }
 
-    public void setArmed(boolean armed) {
-        setArmed(armed, false);
+    /** User-selected permanent Start shares the usual App Mode admission. */
+    public boolean startPermanentService() {
+        boolean armed = changeArmed(true, true);
+        if (armed) com.subhub.app.penance.HardcoreAutoPayManager.schedule(context);
+        return armed;
     }
 
-    /** The selected local Service Start, distinct from generic App Mode arm and re-arm. */
-    public void startPermanentService() {
-        setArmed(true, true);
-    }
+    public void setArmed(boolean armed) { changeArmed(armed, false); }
 
-    private void setArmed(boolean armed, boolean permanentSelected) {
+    private boolean changeArmed(boolean armed, boolean explicitStart) {
         AppRuntimeGateway.DeviceMutationPermit permit = AppRuntimeGateway.admitDeviceMutation(
                 context, armed ? AppRuntimeGateway.Mutation.ARM : AppRuntimeGateway.Mutation.DISARM);
         try {
             synchronized (RuntimeSessionIdentity.LOCK) {
-                if (armed && !com.subhub.app.remote.RemoteSessionNative.beforeLocalStart(context)) return;
+                if (armed && !com.subhub.app.remote.RemoteSessionNative.beforeLocalStart(context)) return false;
                 boolean wasArmed = isArmed();
-                boolean recordPermanent = permanentSelected && !wasArmed
-                        && PermanentServiceMilestone.canRecordLocalStart(context);
                 SharedPreferences.Editor edit = preferences.edit().putBoolean(KEY_ARMED, armed);
                 if (!armed) com.subhub.app.remote.RemoteSessionNative.appendLocalEnd(context, edit);
-                boolean saved = edit.commit();
+                if (!edit.commit()) return false;
                 RuntimeSessionIdentity.changed();
                 if (!armed) com.subhub.app.remote.RemoteSessionNative.reconcile(context);
                 syncProtectionSession(wasArmed, armed);
-                if (saved && recordPermanent) PermanentServiceMilestone.recordLocalStart(context);
+                if (explicitStart && !wasArmed)
+                    com.subhub.app.commitment.PermanentServiceClock.recordStart(context, "",
+                            com.subhub.app.remote.RemoteSessionNative.statistics(context).activeSessionIdentity());
+                return true;
             }
         } finally { permit.close(); }
     }
@@ -161,7 +160,6 @@ public final class AppModeManager {
                     if (!active.isEmpty() && !active.equals(statisticsIdentity))
                         throw new SecurityException("Different or uncertain physical statistics session");
                     SharedPreferences.Editor edit = main.edit().putBoolean(KEY_ARMED, false);
-                    PermanentServiceMilestone.appendLocalEnd(context, edit, RemoteSessionClock.local());
                     if (!edit.commit())
                         throw new IllegalStateException("Physical disarm was not acknowledged");
                     RuntimeSessionIdentity.changed();

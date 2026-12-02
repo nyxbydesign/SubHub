@@ -14,14 +14,14 @@ public final class FeatureEditorSessionTest {
                 assertFalse(field.key,FeatureEditorSession.configurationKey("unrelated-store",field.key));
             }
     }
-    @Test public void appDurationAndArtworkChangesAreIncludedButPrivateUiStateIsNot(){
+    @Test public void appAndArtworkChangesAreIncludedButRetiredDurationAndPrivateUiStateAreNot(){
         String main=SettingsRepository.PREFERENCES_NAME;
         assertTrue(FeatureEditorSession.configurationKey(main,AppModeManager.KEY_ALL_APPS));
         assertTrue(FeatureEditorSession.configurationKey(main,AppModeManager.KEY_INCLUDED_PACKAGES));
         assertTrue(FeatureEditorSession.configurationKey(main,"app_timer_allowance_minutes:com.example.app"));
         assertTrue(FeatureEditorSession.configurationKey(main,com.subhub.app.capture.CustomImageManager.REVISION_KEY));
         for(String key:new String[]{"duration","minimum","maximum","hidden"})
-            assertTrue(FeatureEditorSession.configurationKey(RemoteConfiguration.DURATION_PREFS,key));
+            assertFalse(FeatureEditorSession.configurationKey(RemoteConfiguration.DURATION_PREFS,key));
         assertFalse(FeatureEditorSession.configurationKey(main,"local_only_witness"));
         assertFalse(FeatureEditorSession.configurationKey(main,"app_include_all_packages_v1"));
         assertFalse(FeatureEditorSession.configurationKey("credentials","password"));
@@ -37,7 +37,7 @@ public final class FeatureEditorSessionTest {
         }
         assertEquals(45,first.getJSONObject("apps").getJSONObject("allowances").getInt("preview.reader"));
         assertEquals(60,first.getJSONObject("apps").getJSONObject("allowances").getInt("preview.music"));
-        assertEquals(-2L,first.getJSONObject("service").getLong("duration"));
+        assertEquals(-1L,first.getJSONObject("service").getLong("duration"));
         assertEquals(0,first.getJSONObject("contract").getJSONArray("assets").length());
         first.getJSONObject("contract").put("name","mutated");
         first.getJSONObject("contract").getJSONObject("sections").getJSONObject("limits").put("app_timer_per_app_enabled",false);

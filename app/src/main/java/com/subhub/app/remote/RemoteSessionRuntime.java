@@ -207,11 +207,12 @@ public final class RemoteSessionRuntime {
             return facts.runtimeActive && request.sessionIdentity.equals(facts.sessionIdentity)
                     ? RemoteSessionCommands.Reason.NONE : RemoteSessionCommands.Reason.SESSION_CHANGED;
         }
+        if (request.isTimedStart()) return RemoteSessionCommands.Reason.UNSUPPORTED;
         if (!facts.hardcoreEnabled) return RemoteSessionCommands.Reason.HARDCORE_REQUIRED;
         if (facts.consent == null || facts.consent.acceptedAt > now || !facts.consent.matches(request))
             return RemoteSessionCommands.Reason.CONSENT_REQUIRED;
         if (request.appliedRevision != facts.appliedRevision || facts.service == null
-                || !RemoteProtocol.canonical(request.service.json()).equals(RemoteProtocol.canonical(facts.service.json())))
+                || !facts.service.isPermanent())
             return RemoteSessionCommands.Reason.REVISION_CHANGED;
         if (facts.runtimeActive || facts.idleFence.isEmpty() || !request.idleFence.equals(facts.idleFence))
             return RemoteSessionCommands.Reason.SESSION_CHANGED;

@@ -28,11 +28,11 @@ public final class BootReceiver extends BroadcastReceiver {
 
     private void receive(Context context, Intent intent) {
         String action = intent == null ? "" : intent.getAction();
+        if (!CommitmentManager.retireLegacyTimedSession(context)) return;
         AppModeManager mode = new AppModeManager(context);
         if (ACTION_DISARM.equals(action)) {
             if (ProtectionStopPolicy.decision(context)
                     != ProtectionStopPolicy.Decision.ALLOW) {
-                CommitmentManager.reinforceProtection(context);
                 new HardcoreModeManager(context).applyBootPolicy();
                 return;
             }
@@ -48,7 +48,6 @@ public final class BootReceiver extends BroadcastReceiver {
                 paidPause.applyBootPolicy();
             } else {
                 mode.applyBootPolicy();
-                CommitmentManager.applyBootPolicy(context);
                 new HardcoreModeManager(context).applyBootPolicy();
                 HardcoreAutoPayManager.schedule(context);
             }

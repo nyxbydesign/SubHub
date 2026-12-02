@@ -363,6 +363,17 @@ public final class ScreenCaptureService extends Service {
         }
     }
 
+    /** A recorded upgrade may look up only its original component identities. */
+    @Nullable public static StopTarget observedStopTarget(String statistics, String pact, String pause) {
+        synchronized (RuntimeSessionIdentity.LOCK) {
+            CaptureRunOwnership.Token owner = ownership.current();
+            ScreenCaptureService service = liveInstance;
+            if (owner == null || service == null || service.destroyed || !owner.equals(service.captureOwner)) return null;
+            return owner.components.equals(new CaptureRunOwnership.Components(statistics, pact, pause))
+                    ? new StopTarget(owner) : null;
+        }
+    }
+
     /** Delivers only to the already observed instance; it never creates or globally stops a service. */
     public static boolean requestStop(StopTarget target) {
         if (target == null) return false;
@@ -610,6 +621,10 @@ public final class ScreenCaptureService extends Service {
         }
         try (var admitted = com.subhub.app.runtime.AppRuntimeGateway.tryBeginLegacyWork(this)) {
             if (admitted == null) {
+                stopSelfResult(startId);
+                return START_NOT_STICKY;
+            }
+            if (!CommitmentManager.retireLegacyTimedSession(this)) {
                 stopSelfResult(startId);
                 return START_NOT_STICKY;
             }
@@ -1158,9 +1173,7 @@ public final class ScreenCaptureService extends Service {
             try { if (!original.components.permitsCleanupOf(components(this))) return; }
             catch (IllegalArgumentException | ClassCastException corrupt) { return; }
             RuntimeSessionIdentity.Observed current = RuntimeSessionIdentity.observe(this, clock);
-            boolean pactRearm = current.pact && !current.paused;
-            if (pactRearm) new AppModeManager(this).setArmed(true);
-            notify = pactRearm || hardcore && new AppModeManager(this).isArmed() && !current.paused;
+            notify = hardcore && new AppModeManager(this).isArmed() && !current.paused;
             notificationScope = RuntimeSessionIdentity.componentObservation(this);
         }
         if (!notificationScope.isCurrent()) return;

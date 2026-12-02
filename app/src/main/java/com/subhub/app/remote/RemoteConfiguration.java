@@ -22,7 +22,12 @@ import java.util.UUID;
 public final class RemoteConfiguration {
     public static final int SCHEMA=1;
     public static final String MINIMUM_APP_VERSION="0.6.5-0";
-    public static final String DURATION_PREFS="subhub_service_duration_ui";
+    /** Historical settings namespace kept for stored configuration compatibility. */
+    public static final String DURATION_PREFS = "subhub_service_duration_ui";
+
+    public static JSONObject permanentService() throws JSONException {
+        return RemoteSessionCommands.Duration.permanent().json();
+    }
     private RemoteConfiguration(){}
 
     public static JSONObject validate(JSONObject input) throws JSONException {

@@ -9,7 +9,6 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.appmode.RuntimeSessionIdentity;
 import com.subhub.app.appmode.SessionExpiryAlarms;
-import com.subhub.app.commitment.CommitmentManager;
 import com.subhub.app.notifications.NotificationPreferences;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.stats.RemoteSessionStatsFixture;
@@ -22,7 +21,7 @@ import org.json.JSONObject;
 import org.junit.*;
 import org.junit.runner.RunWith;
 
-/** Real native Start/expiry persistence and receiving ledger; deliberately no OS notification permission claim. */
+/** Real native permanent Start persistence and receiving ledger; deliberately no OS notification permission claim. */
 @RunWith(AndroidJUnit4.class)
 public final class SubSessionNotificationsAndroidTest {
     private static final String DOM = String.join("", Collections.nCopies(64, "a"));
@@ -55,7 +54,7 @@ public final class SubSessionNotificationsAndroidTest {
         RemoteSessionClock.Sample now = RemoteSessionClock.observe(context);
         RemoteSessionCommands.Request request = RemoteSessionCommands.Request.start("owned-start", DOM, SUB, generation,
                 1, 0, now.wall, now.wall + 120000, RuntimeSessionIdentity.observe(context, now).idleFence,
-                new RemoteSessionCommands.Duration(3600000, 1800000, 3600000, false));
+                RemoteSessionCommands.Duration.permanent());
         prepared = RemoteSessionNative.prepare(request, now);
         assertTrue(nativeSession.commitPreparedStart(prepared, RemoteSessionClock.observe(context)));
     }
@@ -104,15 +103,6 @@ public final class SubSessionNotificationsAndroidTest {
         }
         return first;
     }
-    private long expire() throws Exception {
-        RemoteSessionClock.Sample now = RemoteSessionClock.observe(context);
-        assertTrue(main().edit().putLong("commitment_ends_at", now.wall - 1)
-                .putLong("commitment_ends_elapsed", now.elapsed - 1).putInt("commitment_boot", now.boot).commit());
-        assertTrue(CommitmentManager.expireIfDue(context, prepared.pactIdentity));
-        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
-        assertFalse(RuntimeSessionIdentity.observe(context, RemoteSessionClock.local()).active);
-        return main().getLong("notification_pact_expiry_sequence", 0);
-    }
     private RemoteSessionRuntime.Record appliedRecord() throws Exception {
         RemoteSessionCommands.Request request = prepared.request;
         RemoteSessionCommands.Result result = new RemoteSessionCommands.Result(request, RemoteSessionCommands.State.APPLIED,
@@ -133,75 +123,6 @@ public final class SubSessionNotificationsAndroidTest {
         RemoteAppliedNotifications.session(context, dom.peer(SUB, generation), record);
         assertEquals(first, receipts.getAll());
         assertEquals("", dom.metadata(SUB, generation, "notification_applied_session", ""));
-    }
-    @Test public void naturalExpiryConsumesSubStopWithoutCreatingDomLifecycleMetadata() throws Exception {
-        long sequence = expire();
-        assertEquals(sequence, context.getSharedPreferences("local_notification_receipts", 0)
-                .getLong("SUB:SESSION_STOPPED:local-pact-expiry", 0));
-        assertFalse(main().contains("notification_pact_expiry_receipt"));
-        assertFalse(main().contains("notification_pact_expiry_ready"));
-        assertTrue(sub.published(DOM, generation, RemoteProtocol.Stream.RUNTIME).isEmpty());
-    }
-    @Test public void delayedNativeExpiryClosureRejectsReplacementStartAndStop() throws Exception { delayedExpiryRejectsReplacement(true); }
-    @Test public void delayedLocalOnlyExpiryClosureRejectsReplacementStartAndStop() throws Exception { delayedExpiryRejectsReplacement(false); }
-    @Test public void localOnlyExpiryWithoutReplacementConsumesItsOwnPersistedIdentity() throws Exception {
-        java.util.concurrent.CompletableFuture<Void> done = deferredExpiry(false, () -> true);
-        done.get(5, java.util.concurrent.TimeUnit.SECONDS);
-        assertEquals(1, context.getSharedPreferences("local_notification_receipts", 0)
-                .getLong("SUB:SESSION_STOPPED:local-pact-expiry", 0));
-    }
-    @Test public void disablingSessionsRetiresPendingExpiryEvenAfterReenable() throws Exception {
-        java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
-        java.util.concurrent.CountDownLatch observed = new java.util.concurrent.CountDownLatch(1);
-        java.util.concurrent.CompletableFuture<Void> done = deferredExpiry(false, () -> {
-            observed.countDown(); return closed.get();
-        });
-        try {
-            assertTrue(observed.await(5, java.util.concurrent.TimeUnit.SECONDS));
-            assertTrue(NotificationPreferences.set(context, NotificationPreferences.Role.SUB, NotificationPreferences.Event.SESSIONS, false));
-            assertTrue(NotificationPreferences.set(context, NotificationPreferences.Role.SUB, NotificationPreferences.Event.SESSIONS, true));
-        } finally { closed.set(true); done.get(5, java.util.concurrent.TimeUnit.SECONDS); }
-        assertFalse(com.subhub.app.notifications.PeerNotifications.consume(context, NotificationPreferences.Role.SUB,
-                NotificationPreferences.Event.SESSION_STOPPED, "local-pact-expiry", 1));
-    }
-    private void delayedExpiryRejectsReplacement(boolean nativeStart) throws Exception {
-        java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
-        java.util.concurrent.CountDownLatch observedPending = new java.util.concurrent.CountDownLatch(1);
-        java.util.concurrent.CompletableFuture<Void> done = deferredExpiry(nativeStart, () -> {
-            observedPending.countDown(); return closed.get();
-        });
-        try {
-            assertTrue(observedPending.await(5, java.util.concurrent.TimeUnit.SECONDS));
-            new AppModeManager(context).setArmed(true);
-            assertTrue(RuntimeSessionIdentity.observe(context, RemoteSessionClock.local()).active);
-            new AppModeManager(context).setArmed(false);
-            assertFalse(RuntimeSessionIdentity.observe(context, RemoteSessionClock.local()).active);
-        } finally { closed.set(true); done.get(5, java.util.concurrent.TimeUnit.SECONDS); }
-        assertFalse(context.getSharedPreferences("local_notification_receipts", 0).contains("SUB:SESSION_STOPPED:local-pact-expiry"));
-        assertFalse(main().contains("notification_pact_expiry_receipt"));
-    }
-    @SuppressWarnings("unchecked")
-    private java.util.concurrent.CompletableFuture<Void> deferredExpiry(boolean nativeStart,
-            java.util.function.BooleanSupplier closed) throws Exception {
-        if (!nativeStart) {
-            CommitmentManager.emergencyRelease(context);
-            boolean wasDom = com.subhub.app.security.ControllerPinManager.isDomModeActive();
-            try {
-                com.subhub.app.security.ControllerPinManager.enterDomMode();
-                assertTrue(CommitmentManager.start(context, 3600000));
-            } finally { if (!wasDom) com.subhub.app.security.ControllerPinManager.enterSubMode(); }
-        }
-        synchronized (RuntimeSessionIdentity.LOCK) {
-            SharedPreferences.Editor edit = main().edit().putLong("notification_pact_expiry_sequence", 1);
-            com.subhub.app.notifications.LocalPactExpiryNotifications.append(edit,
-                    main().getString("commitment_session_identity", ""), statistics.activeSessionIdentity(), 1);
-            assertTrue(edit.commit());
-            CommitmentManager.emergencyRelease(context);
-        }
-        java.lang.reflect.Method deferred = com.subhub.app.notifications.LocalPactExpiryNotifications.class.getDeclaredMethod(
-                "afterCaptureClosure", Context.class, java.util.function.BooleanSupplier.class, long.class);
-        deferred.setAccessible(true);
-        return (java.util.concurrent.CompletableFuture<Void>) deferred.invoke(null, context, closed, 1L);
     }
     @Test public void failedPostCommitPeerLookupCannotEscapeAppliedResultObserver() throws Exception {
         RemoteSessionRuntime.Record record = appliedRecord();

@@ -508,6 +508,24 @@ public final class RemoteStore extends SQLiteOpenHelper {
             putMetadata(identity, generation, wireKey(record.direction, id, "protected"), record.request.digest());
     }
 
+    /** Retire a legacy offer locally. Without a wire result there is no peer acknowledgment to send. */
+    synchronized void retireTimedSessionOffer(String identity, String generation, String id,
+            RemoteSessionClock.Sample clock) throws JSONException {
+        SQLiteDatabase db = getWritableDatabase();
+        if (!db.inTransaction()) throw new IllegalStateException("Offer retirement requires transaction");
+        RemoteSessionRuntime.Direction direction = RemoteSessionRuntime.Direction.OUTGOING;
+        RemoteSessionRuntime.Record record = sessionControl(db, identity, generation, direction, id);
+        if (record == null || !record.request.isTimedStart() || record.result.state.terminal())
+            throw new SecurityException("Pending timed offer required");
+        requireSessionControlPeer(db, identity, generation, direction, record.request);
+        advanceSessionControl(identity, generation, direction, id, new RemoteSessionCommands.Result(
+                record.request, RemoteSessionCommands.State.FAILED, RemoteSessionCommands.Reason.UNSUPPORTED,
+                clock.wall, null).json());
+        for (String field : new String[]{"protected", "timeout"})
+            db.delete("remote_metadata", "peer=? AND generation=? AND name=?",
+                    new String[]{identity, generation, wireKey(direction, id, field)});
+    }
+
     /** Queries cannot create a first delivery or initiate application of a known unprepared intent. */
     synchronized RemoteSessionRuntime.Record reconcileSessionControlReceipt(String identity, String generation,
             RemoteSessionCommands.Request request, RemoteSessionClock.Sample clock) throws JSONException {

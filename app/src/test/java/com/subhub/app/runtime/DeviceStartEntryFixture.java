@@ -18,7 +18,7 @@ public final class DeviceStartEntryFixture implements AppRuntimeGateway.DeviceSt
     public RuntimeStartAttempt.Prompt lastPrompt;
 
     public DeviceStartEntryFixture(CaptureMethod capture, boolean accessibility, boolean overlay, boolean notifications) {
-        specification = new AppRuntimeGateway.DeviceStartSpec(capture, 0, 0, false);
+        specification = AppRuntimeGateway.DeviceStartSpec.permanentService(capture);
         plan = new AppRuntimeGateway.DevicePlan(capture, accessibility, overlay, notifications);
     }
     @Override public RuntimeLease.Identity identity() { return attempt.identity(); }

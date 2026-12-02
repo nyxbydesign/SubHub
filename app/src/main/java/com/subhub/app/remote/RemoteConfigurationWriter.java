@@ -206,9 +206,7 @@ public final class RemoteConfigurationWriter {
         main.put(CustomImageManager.PREFS_KEY,"[]");main.put(PopupStormSettings.K_FOLDERS,Collections.emptySet());
         main.put("remote_active_configuration",RemoteProtocol.canonical(doc));main.put("remote_active_command",prepared.getName());
         main.put(CustomImageManager.REVISION_KEY,System.currentTimeMillis());
-        Map<String,Object> duration=new LinkedHashMap<>();JSONObject service=doc.getJSONObject("service");
-        for(String key:new String[]{"duration","minimum","maximum"})duration.put(key,service.getLong(key));duration.put("hidden",service.getBoolean("hidden"));
-        result.put(RemoteConfiguration.DURATION_PREFS,duration);return result;
+        return result;
     }
 
     private JSONObject snapshot(Map<String,Map<String,Object>> writes) throws Exception {

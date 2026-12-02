@@ -8,7 +8,6 @@ import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.appmode.RuntimeSessionIdentity;
 import com.subhub.app.appmode.SessionExpiryAlarms;
 import com.subhub.app.appmode.SessionExpiryEffects;
-import com.subhub.app.remote.RemoteSessionClock;
 import com.subhub.app.commitment.CommitmentManager;
 import com.subhub.app.security.HardcoreModeManager;
 import com.subhub.app.service.ScreenCaptureService;
@@ -109,7 +108,7 @@ public final class PaidPauseManager implements PaidPauseRuleSettings {
     public boolean activate() {
         synchronized (RuntimeSessionIdentity.LOCK) {
             if (!AppRuntimeGateway.legacyMutationAllowed()) return false;
-            if (!com.subhub.app.remote.RemoteSessionNative.beforeLocalStart(context)) return false;
+            if (!com.subhub.app.remote.RemoteSessionNative.reconcile(context)) return false;
             if (!canPurchase()) return false;
             boolean rearm = isProtectionRunning();
             long until = System.currentTimeMillis() + getDurationMinutes() * 60_000L;
@@ -137,7 +136,7 @@ public final class PaidPauseManager implements PaidPauseRuleSettings {
     /** The verified Wallet transaction owns both its paid rows and the exact pause grant in this store. */
     SettlementActivation prepareSettlement(String settlement, SharedPreferences.Editor completion) {
         if (!Thread.holdsLock(RuntimeSessionIdentity.LOCK)) throw new IllegalStateException("Runtime transaction required");
-        if (!com.subhub.app.remote.RemoteSessionNative.beforeLocalStart(context) || !canPurchase()) return null;
+        if (!com.subhub.app.remote.RemoteSessionNative.reconcile(context) || !canPurchase()) return null;
         String identity = java.util.UUID.randomUUID().toString();
         String retired = preferences.getString("paid_pause_session_identity", "");
         long until = System.currentTimeMillis() + getDurationMinutes() * 60_000L;
@@ -230,6 +229,14 @@ public final class PaidPauseManager implements PaidPauseRuleSettings {
         }
     }
 
+    public static void recordRetiredServicePause(Context context, SharedPreferences.Editor main,
+            String keyIdentity, String keyUntil) {
+        if (!Thread.holdsLock(RuntimeSessionIdentity.LOCK)) throw new IllegalStateException("Runtime transaction required");
+        SharedPreferences pause = context.getSharedPreferences(PenanceManager.PREFS_NAME, 0);
+        main.putString(keyIdentity, pause.getString("paid_pause_session_identity", ""))
+                .putLong(keyUntil, pause.getLong(KEY_ACTIVE_UNTIL, 0));
+    }
+
     private boolean finishLocked(String expectedIdentity, long expectedUntil, boolean dueOnly, Boolean hardcore) {
         String identity = preferences.getString("paid_pause_session_identity", "");
         long until = preferences.getLong(KEY_ACTIVE_UNTIL, 0L);
@@ -239,20 +246,21 @@ public final class PaidPauseManager implements PaidPauseRuleSettings {
         if (com.subhub.app.remote.RemoteSessionNative.requiresNonRearmingPauseCleanup(context, identity)) {
             return finishNativeStop(identity) && com.subhub.app.remote.RemoteSessionNative.reconcile(context);
         }
-        boolean rearm = preferences.getBoolean(KEY_REARM, false);
+        boolean rearm = CommitmentManager.retireLegacyTimedSession(context)
+                && !CommitmentManager.suppressRetiredPauseRearm(context, identity, until)
+                && preferences.getBoolean(KEY_REARM, false);
         boolean saved = preferences.edit().remove("paid_pause_session_identity")
                 .remove(KEY_ACTIVE_UNTIL).remove(KEY_REARM).commit();
         RuntimeSessionIdentity.changed();
         if (!saved) return false;
         SessionExpiryAlarms.update(context, SessionExpiryAlarms.Kind.PAUSE, identity, "", 0L);
-        boolean pact = RuntimeSessionIdentity.observe(context, RemoteSessionClock.local()).pact;
         boolean observedHardcore = Boolean.TRUE.equals(hardcore)
                 && context.getSharedPreferences(com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME, 0)
                         .getBoolean(HardcoreModeManager.KEY_REQUESTED, false);
-        boolean arm = rearm && (pact || observedHardcore);
+        boolean arm = rearm && observedHardcore;
         if (arm) new AppModeManager(context).setArmed(true);
         SessionExpiryEffects.post(context, RuntimeSessionIdentity.componentObservation(context), null,
-                rearm && !pact && hardcore == null, arm);
+                rearm && hardcore == null, arm);
         return true;
     }
 

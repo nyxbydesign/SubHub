@@ -44,11 +44,6 @@ public final class PeerNotifications {
         try { synchronized (DELIVERY_LOCK) { deliver(context, role, event, scope, sequence, details); } }
         catch (RuntimeException unavailable) { /* Optional presentation cannot fail a committed application effect. */ }
     }
-    /** A saved expiry cannot claim Stop until its exact historical capture and runtime fence settle. */
-    public static void pactExpired(Context context, com.subhub.app.service.ScreenCaptureService.StopTarget capture,
-            long sequence) {
-        LocalPactExpiryNotifications.schedule(context, capture, sequence);
-    }
     private static void deliver(Context context, Role role, Event event, String scope, long sequence, java.util.List<String> details) {
         if (!consume(context, role, event, scope, sequence)) return;
         if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)

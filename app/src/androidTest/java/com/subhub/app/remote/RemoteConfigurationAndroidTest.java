@@ -48,7 +48,7 @@ public class RemoteConfigurationAndroidTest {
         assertFalse(main().getBoolean("module_censor_enabled",true));
         assertEquals("credential",main().getString("paypal_secret_fixture",""));assertTrue(main().getBoolean("app_mode_armed",false));
         assertEquals(77L,main().getLong("commitment_end",0));
-        assertEquals(-1L,context.getSharedPreferences(RemoteConfiguration.DURATION_PREFS,0).getLong("duration",0));
+        assertFalse(context.getSharedPreferences(RemoteConfiguration.DURATION_PREFS,0).contains("duration"));
         assertEquals(RemoteStore.CommandState.APPLIED,sub.command(DOM,generation,command.id).state);
         RemoteProtocol.Batch receipt=sub.nextBatch(DOM,generation,RemoteProtocol.Stream.COMMAND_RESULT);dom.receive(SUB,receipt);
         dom.acceptResult(SUB,generation,new JSONObject(receipt.changes.get(0).body));
@@ -304,13 +304,13 @@ public class RemoteConfigurationAndroidTest {
         assertThrows(IllegalArgumentException.class,()->RemoteConfiguration.active(doc));
     }
 
-    @Test public void optingOutOfOneFeatureStillAllowsAnUnrelatedDurationChange() throws Exception {
+    @Test public void legacyDurationDecodesButDoesNotChangeLocalPreferences() throws Exception {
         seed();JSONObject doc=configuration();doc.getJSONObject("contract").getJSONObject("sections").getJSONObject("modules").put("module_censor_enabled",true);
-        doc.getJSONObject("service").put("hidden",true);
+        doc.getJSONObject("service").put("duration",3_600_000L).put("hidden",true);
         assertTrue(com.subhub.app.security.SubFeaturePolicy.setAllowed(context,"censor",false));
         RemoteStore.Command command=deliver(doc);assertTrue(writer().apply(sub.peer(DOM,generation),command,assets,Set.of()));
         assertEquals(RemoteStore.CommandState.APPLIED,sub.command(DOM,generation,command.id).state);
-        assertTrue(context.getSharedPreferences(RemoteConfiguration.DURATION_PREFS,0).getBoolean("hidden",false));
+        assertFalse(context.getSharedPreferences(RemoteConfiguration.DURATION_PREFS,0).contains("hidden"));
         assertTrue(main().getBoolean("module_censor_enabled",false));
         assertFalse(new com.subhub.app.settings.FeatureModuleManager(context).isCensorEnabled());
     }

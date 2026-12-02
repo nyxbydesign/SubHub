@@ -135,7 +135,7 @@ public final class RemoteSessionNativeStopAndroidTest {
                 String.join("", Collections.nCopies(64, "a")), String.join("", Collections.nCopies(64, "b")),
                 "native_stop_generation", 1, 0, now.wall, now.wall + 120000,
                 RuntimeSessionIdentity.observe(context, now).idleFence,
-                new RemoteSessionCommands.Duration(3600000, 1800000, 3600000, false));
+                RemoteSessionCommands.Duration.permanent());
         RemoteSessionNative.PreparedStart start = RemoteSessionNative.prepare(request, now);
         assertTrue(nativeSession.commitPreparedStart(start, RemoteSessionClock.local()));
         assertTrue(stop(prepare())); assertTrue(nativeSession.marker().ended); assertTrue(nativeSession.stopMarker().ready);
@@ -156,7 +156,7 @@ public final class RemoteSessionNativeStopAndroidTest {
         assertFalse(main().getBoolean(AppModeManager.KEY_ARMED, true)); assertTrue(stop(prepared));
     }
     @Test public void pendingPauseCommitRecoversWithoutUsingItsRearmFlag() throws Exception {
-        assertTrue(CommitmentManager.start(context, 1800000));
+        assertTrue(new AppModeManager(context).startPermanentService());
         String pauseId = id(); pause().edit().putString("paid_pause_session_identity", pauseId)
                 .putLong("paid_pause_active_until", System.currentTimeMillis() + 60000).putBoolean("paid_pause_rearm", true).commit();
         RuntimeSessionIdentity.changed(); RemoteSessionNative.PreparedStop prepared = prepare();
@@ -169,7 +169,7 @@ public final class RemoteSessionNativeStopAndroidTest {
         assertEquals("", stats.activeSessionIdentity()); assertEquals(1, stats.getSessionHistory().size());
     }
     @Test public void changedPactWithTheSameStatisticsRejectsAnOldPreparedStop() throws Exception {
-        assertTrue(CommitmentManager.start(context, 1800000)); RemoteSessionNative.PreparedStop prepared = prepare();
+        assertTrue(new AppModeManager(context).startPermanentService()); RemoteSessionNative.PreparedStop prepared = prepare();
         String statistics = stats.activeSessionIdentity(), laterPact = id();
         main().edit().putString("commitment_session_identity", laterPact).commit(); RuntimeSessionIdentity.changed();
         Map<String, ?> later = main().getAll(); assertFalse(stop(prepared));
@@ -239,7 +239,7 @@ public final class RemoteSessionNativeStopAndroidTest {
         assertEquals(1, stats.getSessionHistory().size());
     }
     @Test public void pauseMemoryAdvanceStillRequiresAnAcknowledgedEmptyStateBeforeReady() throws Exception {
-        assertTrue(CommitmentManager.start(context, 1800000)); String pause = id();
+        assertTrue(new AppModeManager(context).startPermanentService()); String pause = id();
         pause().edit().putString("paid_pause_session_identity", pause).putLong("paid_pause_active_until", System.currentTimeMillis() + 60000)
                 .putBoolean("paid_pause_rearm", true).commit(); RuntimeSessionIdentity.changed();
         RemoteSessionNative.PreparedStop prepared = prepare(); memoryPause.set(true); assertFalse(stop(prepared));
@@ -253,7 +253,7 @@ public final class RemoteSessionNativeStopAndroidTest {
         assertEquals(0L, backing.getLong("paid_pause_active_until", 0));
     }
     @Test public void ordinaryExpiryCannotRearmTheExactPauseOwnedByAPendingNativeStop() throws Exception {
-        assertTrue(CommitmentManager.start(context, 1800000)); String pause = id();
+        assertTrue(new AppModeManager(context).startPermanentService()); String pause = id();
         pause().edit().putString("paid_pause_session_identity", pause).putLong("paid_pause_active_until", System.currentTimeMillis() + 60000)
                 .putBoolean("paid_pause_rearm", true).commit(); RuntimeSessionIdentity.changed();
         RemoteSessionNative.PreparedStop prepared = prepare(); refusePause.set(true); assertFalse(stop(prepared)); refusePause.set(false);
@@ -276,7 +276,7 @@ public final class RemoteSessionNativeStopAndroidTest {
         assertTrue("A later ordinary pause keeps its existing Hardcore rearm", main().getBoolean(AppModeManager.KEY_ARMED, false));
     }
     @Test public void stopWithoutAStatisticsUuidStillRequiresAnAcknowledgedEmptyStore() throws Exception {
-        assertTrue(CommitmentManager.start(context, 1800000)); new AppModeManager(context).setArmed(false);
+        assertTrue(new AppModeManager(context).startPermanentService()); new AppModeManager(context).setArmed(false);
         assertEquals("", stats.activeSessionIdentity()); assertEquals(1, stats.getSessionHistory().size());
         RemoteSessionNative.PreparedStop prepared = prepare(); assertEquals("", prepared.statistics);
         refuseStats.set(true); assertFalse(stop(prepared)); assertFalse(nativeSession.stopMarker().ready);
@@ -285,7 +285,7 @@ public final class RemoteSessionNativeStopAndroidTest {
         assertEquals(1, context.getSharedPreferences(StatsRepository.PREFS_NAME, 0).getInt("sessions_count", 0));
     }
     @Test public void malformedPendingStopCannotUseThePauseRearmFlag() throws Exception {
-        assertTrue(CommitmentManager.start(context, 1800000)); String pause = id(), statistics = stats.activeSessionIdentity();
+        assertTrue(new AppModeManager(context).startPermanentService()); String pause = id(), statistics = stats.activeSessionIdentity();
         pause().edit().putString("paid_pause_session_identity", pause).putLong("paid_pause_active_until", System.currentTimeMillis() + 60000)
                 .putBoolean("paid_pause_rearm", true).commit(); RuntimeSessionIdentity.changed();
         refusePause.set(true); assertFalse(stop(prepare())); refusePause.set(false);
