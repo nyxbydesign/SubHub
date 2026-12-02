@@ -190,6 +190,27 @@ class NativeSuiteInventoryTest(unittest.TestCase):
                 self.assertEqual(count, len(selected))
                 self.assertEqual(set(native.suite_selectors(suite)), selected)
 
+    def test_scoped_censor_and_demo_regressions_do_not_expand_pr_subsets(self):
+        remote_editor = "com.subhub.app.remote.RemoteEditorAndroidTest"
+        censor_dropdown = "pairedCensorDropdownScrollsToAppsBelowItsHeightCapAndSavesTheSelection"
+        cases = {
+            "subhub-pass": ((remote_editor, censor_dropdown),),
+            "dummy-preview": (
+                (remote_editor, censor_dropdown),
+                ("com.subhub.app.people.DummySubPreviewAndroidTest",
+                 "soleDemoPrimaryPointsRefreshesAfterReauthAndMatchesProfile"),
+                ("com.subhub.app.people.InternalSubRegistryAndroidTest",
+                 "pointsRosterHydratesAnOlderDemoBeforeSelectingItsOnlySub"),
+            ),
+        }
+        for suite, methods in cases.items():
+            inventory = native.source_inventory(suite)
+            for cls, method in methods:
+                with self.subTest(suite=suite, method=method):
+                    self.assertIn(method, inventory[cls]["sourceOnlyMethods"])
+                    with self.assertRaisesRegex(ValueError, "unique subset"):
+                        native.selectors(f"{cls}#{method}", suite)
+
     @contextlib.contextmanager
     def source_copy(self):
         with tempfile.TemporaryDirectory() as folder:

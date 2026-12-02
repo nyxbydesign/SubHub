@@ -139,7 +139,7 @@ SUBHUB_PASS_NATIVE = {
         "pendingPositionSurvivesMultipleReplacementsBeforeTheFirstFrame"
     ]
 }
-# Retain exact class-wide source drift checks without admitting these older methods
+# Retain exact class-wide source drift checks without admitting these additional methods
 # as runnable selectors. Adding/renaming a test requires an explicit inventory review.
 SUBHUB_PASS_SOURCE_ONLY = {
     "com.subhub.app.remote.RemoteAppIconPresentationAndroidTest": [
@@ -182,6 +182,7 @@ SUBHUB_PASS_SOURCE_ONLY = {
         "negotiatedAppScopesPersistIndependentlyAndConsentBlocksScopeChanges"
     ],
     "com.subhub.app.remote.RemoteEditorAndroidTest": [
+        "pairedCensorDropdownScrollsToAppsBelowItsHeightCapAndSavesTheSelection",
         "pairedContractKeepsManageAppsAboveAnExpandablePreview",
         "atmosphereRouteOpensSubliminalAndRoleLossClosesEditor",
         "pairedAtmosphereOpensGagAndQueuesRulesForThatSub",
@@ -715,8 +716,15 @@ DUMMY_PREVIEW_NATIVE = {
     ]
 }
 DUMMY_PREVIEW_SOURCE_ONLY = {
+    "com.subhub.app.people.DummySubPreviewAndroidTest": [
+        "soleDemoPrimaryPointsRefreshesAfterReauthAndMatchesProfile",
+    ],
+    "com.subhub.app.people.InternalSubRegistryAndroidTest": [
+        "pointsRosterHydratesAnOlderDemoBeforeSelectingItsOnlySub",
+    ],
     "com.subhub.app.remote.RemoteEditorAndroidTest": [
         "pairedAppsNavigationSelectsAnAppAndPreservesTheExistingAllowance",
+        "pairedCensorDropdownScrollsToAppsBelowItsHeightCapAndSavesTheSelection",
         "pairedContractKeepsManageAppsAboveAnExpandablePreview",
         "rapidInputCoalescesAndClosingFlushesTheLastValidEdit",
         "newerEditsRemainVisibleAndDurableWhileFirstCommandIsPending",
