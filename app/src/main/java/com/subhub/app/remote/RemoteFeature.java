@@ -59,6 +59,8 @@ public final class RemoteFeature {
     private final ThreadPoolExecutor bulkOutgoing = bulkWorker("send", 2, 8);
     private final Set<String> activeBulk = ConcurrentHashMap.newKeySet();
     private final Set<String> requestedBulk = ConcurrentHashMap.newKeySet();
+    private final Set<String> verifiedIconLanes = ConcurrentHashMap.newKeySet();
+    private final Set<String> pendingIconWakes = ConcurrentHashMap.newKeySet();
     private final Set<PeerTransport.Connection> bulkConnections = ConcurrentHashMap.newKeySet();
     private record BulkCheckpoint(long revision, long elapsedAt) { }
     private final Map<String,BulkCheckpoint> bulkCaughtUp = new ConcurrentHashMap<>();
@@ -210,7 +212,7 @@ public final class RemoteFeature {
         if (!Thread.holdsLock(store)) RemoteSessionClock.observeAtStartup(this.context);
         com.subhub.app.security.SubFeaturePolicy.registerHardcoreAuthority(this.context, store);
         keyholder=new RemoteKeyholder(this.context,store,secrets);
-        appIcons=new RemoteAppIconIntegration(this.context,store,timer,this::kick);
+        appIcons=new RemoteAppIconIntegration(this.context,store,timer,this::requestAppIconSync);
         activity=new RemoteActivityRepository(this.context,store,()->requestDeviceDataSync(true));
         store.onActivityReceived(activity::received);
         store.onPairingApproval((approved,sampled)->{
@@ -220,6 +222,8 @@ public final class RemoteFeature {
         store.onRevoked((identity, generation) -> {
             String retired = identity + ":" + generation;
             requestedBulk.remove(retired);
+            verifiedIconLanes.remove(retired);
+            pendingIconWakes.remove(retired);
             bulkCaughtUp.remove(retired);
             bulkBackoff.remove(retired);
             bulkFailures.remove(retired);
@@ -1159,6 +1163,27 @@ public final class RemoteFeature {
                 && (hasConnectedService() || backgroundWindows.get() > 0));
     }
 
+    private void requestAppIconSync(com.subhub.app.util.RemoteAppIcon request) {
+        String scope = request.peer + ":" + request.generation;
+        if (stopped || !pendingIconWakes.add(scope)) return;
+        try {
+            timer.execute(() -> {
+                pendingIconWakes.remove(scope);
+                if (stopped) return;
+                try {
+                    RemoteStore.Peer peer = store.authorityAccess(() -> store.peer(request.peer, request.generation));
+                    if (peer == null || peer.state != RemoteStore.State.ACTIVE || !appIcons.pendingDemand(peer)) return;
+                    if (verifiedIconLanes.contains(scope)) requestBulk(peer);
+                    else requestPeerSync(peer, false);
+                } catch (RuntimeException unavailable) {
+                    // A later wake can try the retained, peer-scoped icon demand again.
+                }
+            });
+        } catch (RejectedExecutionException stopped) {
+            pendingIconWakes.remove(scope);
+        }
+    }
+
     private void requestBulk(RemoteStore.Peer peer) {
         if (!bulkAllowed() || peer.localRole != RemoteProtocol.Role.DOM) return;
         String scope = key(peer);
@@ -1798,7 +1823,14 @@ public final class RemoteFeature {
             @Override public void presenceReceived(RemoteStore.Peer peer) { receivedPresence(peer); }
             @Override public int appIconsVersion() { return com.subhub.app.remote.icons.AppIconExchange.VERSION; }
             @Override public void appIcons(PeerTransport.Connection connection,RemoteStore.Peer peer,long deadline) throws Exception {
-                requireActive(peer);appIcons.exchange(connection,peer,deadline);
+                requireActive(peer);
+                appIcons.exchange(connection, peer, deadline);
+                if (peer.localRole == RemoteProtocol.Role.DOM) {
+                    withActivePeer(peer, () -> {
+                        verifiedIconLanes.add(key(peer));
+                        return null;
+                    });
+                }
             }
             @Override public int sessionControlVersion() { return RemoteSessionRuntime.applicationEnabled() ? RemoteSessionCommands.VERSION : 0; }
             @Override public void sessionControl(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception {

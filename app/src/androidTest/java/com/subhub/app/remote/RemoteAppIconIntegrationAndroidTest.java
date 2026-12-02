@@ -25,6 +25,7 @@ import org.junit.Test;
 public final class RemoteAppIconIntegrationAndroidTest extends LinkingFixture {
     static final String PACKAGE="com.example.recorded";
     private RemoteAppIconIntegration icons;
+    private final List<RemoteAppIcon> wakes = new CopyOnWriteArrayList<>();
     private RemoteStore.Peer peer;
     private File cacheRoot;
     private String generation;
@@ -73,7 +74,7 @@ public final class RemoteAppIconIntegrationAndroidTest extends LinkingFixture {
             @Override public Context getApplicationContext(){return this;}
             @Override public File getCacheDir(){return cacheRoot;}
         };
-        icons=new RemoteAppIconIntegration(owned,store,iconWorker,()->{});
+        icons=new RemoteAppIconIntegration(owned,store,iconWorker,wakes::add);
         store.onRevoked(icons::revoked);
         catalog(1,false);icons.refresh();
         installed=installIconProvider(icons);
@@ -232,7 +233,7 @@ public final class RemoteAppIconIntegrationAndroidTest extends LinkingFixture {
             @Override public Context getApplicationContext() { return this; }
             @Override public File getCacheDir() { return cacheRoot; }
         };
-        icons = new RemoteAppIconIntegration(owned, store, iconWorker, () -> { });
+        icons = new RemoteAppIconIntegration(owned, store, iconWorker, ignored -> { });
         store.onRevoked(icons::revoked);
         icons.refresh();
         installed = installIconProvider(icons);
@@ -332,7 +333,7 @@ public final class RemoteAppIconIntegrationAndroidTest extends LinkingFixture {
                 @Override public File getCacheDir(){return new File(cacheRoot,"guard-cache");}
                 @Override public android.content.SharedPreferences getSharedPreferences(String name,int mode){assertNotEquals(android.os.Looper.getMainLooper(),android.os.Looper.myLooper());return super.getSharedPreferences(name,mode);}
             };
-            try(RemoteAppIconIntegration guarded=new RemoteAppIconIntegration(noUiIo,store,iconWorker,()->{})){
+            try(RemoteAppIconIntegration guarded=new RemoteAppIconIntegration(noUiIo,store,iconWorker,ignored->{})){
                 guarded.refresh();assertEquals(0,reads.get());
                 InstrumentationRegistry.getInstrumentation().runOnMainSync(()->assertFalse(guarded.currentAuthority().permits(new RemoteAppIcon(SUB,generation,PACKAGE,null))));
                 assertEquals(0,reads.get());
@@ -356,7 +357,16 @@ public final class RemoteAppIconIntegrationAndroidTest extends LinkingFixture {
             store.receive(SUB,new RemoteProtocol.Batch(generation,RemoteProtocol.Stream.APP_CATALOG,sequence-1,sequence,
                     Collections.singletonList(new RemoteProtocol.Change(sequence,name,body.toString(),false,System.currentTimeMillis()))));
         }
-        icons.refresh();for(String name:names)icons.identity(SUB,generation,name);
+        icons.refresh();
+        wakes.clear();
+        for (String name : names) icons.identity(SUB, generation, name);
+        icons.identity(SUB, generation, names.get(names.size() - 1));
+        assertEquals(12, wakes.size());
+        for (RemoteAppIcon requested : wakes) {
+            assertEquals(SUB, requested.peer);
+            assertEquals(generation, requested.generation);
+            assertTrue(names.contains(requested.packageName));
+        }
         List<String> first=new ArrayList<>(names);Collections.reverse(first);first=new ArrayList<>(first.subList(0,8));
         byte[] image=png();List<JSONObject> replies=new ArrayList<>();
         for(int i=0;i<first.size();i++){
@@ -374,7 +384,7 @@ public final class RemoteAppIconIntegrationAndroidTest extends LinkingFixture {
         for(int i=0;i<8;i++)assertEquals(first.get(i),requested.getJSONArray("packages").getString(i));
         assertNotNull(icons.identity(SUB,generation,first.get(0)).descriptor);assertNull(icons.identity(SUB,generation,first.get(1)).descriptor);
         assertTrue("The four unattempted authorized icons should request another pass", icons.pendingDemand(peer));
-        List<String> second=icons.wanted(peer);assertEquals(8,second.size());Set<String> covered=new HashSet<>(first);covered.addAll(second);assertEquals(new HashSet<>(names),covered);
+        List<String> second=icons.wanted(peer);assertEquals(4,second.size());Set<String> covered=new HashSet<>(first);covered.addAll(second);assertEquals(new HashSet<>(names),covered);
         assertTrue("Sending a request does not settle it if the connection ends early", icons.pendingDemand(peer));
         second.forEach(name -> icons.settled(peer, name));
         assertFalse("Settled icons need no urgent repeat", icons.pendingDemand(peer));

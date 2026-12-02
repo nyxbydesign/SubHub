@@ -19,7 +19,7 @@ final class RemoteAppIconIntegration implements RemoteAppIcons.Provider, AppIcon
     private final Context context;
     private final RemoteStore store;
     private final Executor cancelWorker;
-    private final Runnable synchronize;
+    private final java.util.function.Consumer<RemoteAppIcon> requestSync;
     private final Object initialization = new Object();
     private final CopyOnWriteArrayList<Runnable> listeners = new CopyOnWriteArrayList<>();
     private final Map<String, RemoteAppIcon> demand = new LinkedHashMap<>();
@@ -37,9 +37,10 @@ final class RemoteAppIconIntegration implements RemoteAppIcons.Provider, AppIcon
         if(key==null||com.subhub.app.security.DeviceRolePreferences.KEY_MODE.equals(key))viewerChanged();
     };
 
-    RemoteAppIconIntegration(Context context, RemoteStore store, Executor cancelWorker, Runnable synchronize) {
+    RemoteAppIconIntegration(Context context, RemoteStore store, Executor cancelWorker,
+            java.util.function.Consumer<RemoteAppIcon> requestSync) {
         this.context=context.getApplicationContext();this.store=store;
-        this.cancelWorker=cancelWorker;this.synchronize=synchronize;
+        this.cancelWorker=cancelWorker;this.requestSync=requestSync;
     }
 
     private void initialize() throws IOException {
@@ -146,7 +147,7 @@ final class RemoteAppIconIntegration implements RemoteAppIcons.Provider, AppIcon
                 settled.remove(oldest);
             }
         }
-        if (requested) synchronize.run();
+        if (requested) requestSync.accept(bare);
         return currentIdentity(bare);
     }
 
@@ -194,9 +195,10 @@ final class RemoteAppIconIntegration implements RemoteAppIcons.Provider, AppIcon
             for (RemoteAppIcon icon : demand.values())
                 if (samePeer(peer, icon) && references.contains(icon)) requested.add(icon);
             Collections.reverse(requested);
-            // Retry unfinished icons before refreshing completed ones. Within each group, rotate earlier requests.
-            requested.sort(Comparator.comparing((RemoteAppIcon icon) -> settled.contains(demandKey(icon)))
-                    .thenComparingLong(icon -> lastAttempt.getOrDefault(demandKey(icon), 0L)));
+            // Drain new and interrupted requests before spending time refreshing settled icons.
+            if (requested.stream().anyMatch(icon -> !settled.contains(demandKey(icon))))
+                requested.removeIf(icon -> settled.contains(demandKey(icon)));
+            requested.sort(Comparator.comparingLong(icon -> lastAttempt.getOrDefault(demandKey(icon), 0L)));
         }
         List<String> result=new ArrayList<>();
         for(RemoteAppIcon icon:requested) {

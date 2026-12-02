@@ -343,7 +343,7 @@ public final class RemoteExtraTimeUiFixture implements AutoCloseable {
             @Override public Context getApplicationContext() { return this; }
             @Override public java.io.File getCacheDir() { return iconCacheRoot; }
         };
-        RemoteAppIconIntegration icons = new RemoteAppIconIntegration(iconContext, dom.store, Runnable::run, () -> { });
+        RemoteAppIconIntegration icons = new RemoteAppIconIntegration(iconContext, dom.store, Runnable::run, ignored -> { });
         Field integration = RemoteFeature.class.getDeclaredField("appIcons"); integration.setAccessible(true);
         integration.set(dom, icons); assertSame(icons, dom.appIcons);
         dom.appIcons.refresh();
