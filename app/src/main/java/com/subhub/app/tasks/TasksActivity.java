@@ -176,7 +176,7 @@ public final class TasksActivity extends RolePage {
         rememberPagePosition();
         closeInlineMedia();
         renderedState = null; renderedLocation = null;
-        taskCards.clear(); shownCards.clear();
+        taskRows.clear(); shownRows.clear();
         if (body != null) body.removeAllViews();
         super.onPause();
     }
