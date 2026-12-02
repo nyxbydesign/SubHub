@@ -62,6 +62,15 @@ public class AppModePolicyTest {
                         "home.app"));
     }
 
+    @Test public void activityAppVisitsDoNotRequireCensorOrTimerAssignment() {
+        assertTrue(AppModePolicy.isAppVisit("outside.app", "own.app", "keyboard.app", "home.app"));
+        assertTrue(AppModePolicy.isAppVisit("com.android.settings", "own.app", "keyboard.app", "home.app"));
+        for (String packageName : Set.of("home.app", "own.app", "keyboard.app", "android",
+                "com.android.systemui", "com.android.permissioncontroller")) {
+            assertFalse(packageName, AppModePolicy.isAppVisit(packageName, "own.app", "keyboard.app", "home.app"));
+        }
+    }
+
     @Test public void sanitizeRejectsMalformedNamesAndReturnsImmutableSet() {
         Set<String> clean = AppModePolicy.sanitizePackages(Set.of(" chosen.app ", "nope", "a/b", "", "other.app"));
         assertEquals(Set.of("chosen.app", "other.app"), clean);

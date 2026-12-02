@@ -78,7 +78,7 @@ public final class RemoteActivityFlowAndroidTest {
             List<ActivityEntry> entries=feature.activity.recent(RemotePersonRepository.id(sub),100);assertEquals(3,entries.size());
             for(ActivityEntry entry:entries) {
                 assertTrue(entry.unread);assertEquals(RemotePersonRepository.id(sub),entry.personId);
-                if(entry.event.kind==ActivityEvent.Kind.TRIBUTE_TRIGGERED){assertEquals(123,entry.event.amountCents);assertEquals("watched_app_open",entry.event.reason);}
+                if(entry.event.kind==ActivityEvent.Kind.TRIBUTE_TRIGGERED){assertEquals(123,entry.event.amountCents);assertEquals("censored_dwell",entry.event.reason);}
                 if(entry.event.kind==ActivityEvent.Kind.APP_LIMIT_REACHED)assertEquals(1,entry.event.limitMinutes);
             }
             assertTrue(ActivityNotifications.enabled(context));await(()->notificationCount(sub)==3,10_000);
@@ -101,16 +101,16 @@ public final class RemoteActivityFlowAndroidTest {
             RemoteFeature.Enrollment enrollment=feature.prepareEnrollment(read("invite")).get(30,TimeUnit.SECONDS);
             feature.confirmEnrollment(enrollment).get(30,TimeUnit.SECONDS);await(()->active(RemoteProtocol.Role.SUB)!=null,90_000);
             RemoteStore.Peer dom=active(RemoteProtocol.Role.SUB);write("generation",dom.generation);
-            AppModeManager mode=new AppModeManager(context);mode.setAllAppsEnabled(false);mode.saveIncludedPackages(Collections.singleton(SELECTED));
-            new FeatureModuleManager(context).save(false,true,true,false);
+            AppModeManager mode=configureActivityScopes();
             AppTimerManager timers=new AppTimerManager(context);timers.saveSettings(true,1,false,60);
             timers.saveAllowances(Collections.singleton(SELECTED),Collections.singletonMap(SELECTED,1));
-            Map<PenanceInfraction,Integer> rules=new EnumMap<>(PenanceInfraction.class);rules.put(PenanceInfraction.WATCHED_APP_OPEN,123);
+            Map<PenanceInfraction,Integer> rules=new EnumMap<>(PenanceInfraction.class);rules.put(PenanceInfraction.CENSORED_DWELL,123);
             new PenanceManager(context).configure(true,rules,1000,5000,10,10,1);
             timers.recordUsage(SELECTED,60_000,Collections.singleton(SELECTED),System.currentTimeMillis());mode.setArmed(true);
             write("sub-state","enable-live-service");await(()->"service-enabled".equals(read("host-state")),30_000);
             await(()->"com.subhub.app".equals(ForegroundAppState.snapshot().packageName),20_000);
-            launchSelected();await(()->sourceKinds(dom).containsAll(EnumSet.of(ActivityEvent.Kind.APP_OPENED,ActivityEvent.Kind.TRIBUTE_TRIGGERED,ActivityEvent.Kind.APP_LIMIT_REACHED)),30_000);
+            launchSelected();recordDwellTribute();
+            await(()->sourceKinds(dom).containsAll(EnumSet.of(ActivityEvent.Kind.APP_OPENED,ActivityEvent.Kind.TRIBUTE_TRIGGERED,ActivityEvent.Kind.APP_LIMIT_REACHED)),30_000);
             assertEquals(3,sourceCount(dom));write("sub-state","online-produced");
             await(()->"dom-offline".equals(read("host-state")),120_000);
             timers.saveSettings(false,1,false,60);new PenanceManager(context).configure(false,rules,1000,5000,10,10,1);
@@ -164,7 +164,7 @@ public final class RemoteActivityFlowAndroidTest {
                 assertTrue(entry.unread);
                 if(ids.contains(entry.event.id)) {
                     episodeCount++;assertTrue(episodeKinds.add(entry.event.kind));
-                    if(entry.event.kind==ActivityEvent.Kind.TRIBUTE_TRIGGERED){assertEquals(123,entry.event.amountCents);assertEquals("watched_app_open",entry.event.reason);}
+                    if(entry.event.kind==ActivityEvent.Kind.TRIBUTE_TRIGGERED){assertEquals(123,entry.event.amountCents);assertEquals("censored_dwell",entry.event.reason);}
                     if(entry.event.kind==ActivityEvent.Kind.APP_LIMIT_REACHED)assertEquals(2,entry.event.limitMinutes);
                     await(()->{for(StatusBarNotification item:notifications(sub))if(item.getTag().endsWith(entry.key))return true;return false;},10_000);
                 }
@@ -186,12 +186,12 @@ public final class RemoteActivityFlowAndroidTest {
             assertTrue("An already recorded episode must be continued without reproducing it",read("episode-witness").isEmpty());
             int prior=sourceCount(dom);assertTrue(prior<=96);long boundary=sourceBoundary(dom);
             Set<String> priorLedger=new HashSet<>();for(PenanceEvent event:new PenanceManager(context).durableActivityEvents())priorLedger.add(event.getId());
-            AppModeManager mode=new AppModeManager(context);mode.setAllAppsEnabled(false);mode.saveIncludedPackages(Collections.singleton(SELECTED));
-            new FeatureModuleManager(context).save(false,true,true,false);AppTimerManager timers=new AppTimerManager(context);timers.saveSettings(true,2,false,60);
-            timers.saveAllowances(Collections.singleton(SELECTED),Collections.singletonMap(SELECTED,2));Map<PenanceInfraction,Integer> rules=new EnumMap<>(PenanceInfraction.class);rules.put(PenanceInfraction.WATCHED_APP_OPEN,123);
+            AppModeManager mode=configureActivityScopes();
+            AppTimerManager timers=new AppTimerManager(context);timers.saveSettings(true,2,false,60);
+            timers.saveAllowances(Collections.singleton(SELECTED),Collections.singletonMap(SELECTED,2));Map<PenanceInfraction,Integer> rules=new EnumMap<>(PenanceInfraction.class);rules.put(PenanceInfraction.CENSORED_DWELL,123);
             new PenanceManager(context).configure(true,rules,1000,5000,10,10,1);timers.recordUsage(SELECTED,120_000,Collections.singleton(SELECTED),System.currentTimeMillis());mode.setArmed(true);
             write("sub-state","enable-live-service");await(()->"service-enabled".equals(read("host-state")),30_000);await(()->"com.subhub.app".equals(ForegroundAppState.snapshot().packageName),20_000);
-            launchSelected();await(()->sourceCount(dom)>=prior+3,30_000);
+            launchSelected();recordDwellTribute();await(()->sourceCount(dom)>=prior+3,30_000);
             android.content.pm.ResolveInfo home=context.getPackageManager().resolveActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME),0);assertNotNull(home);
             await(()->home.activityInfo.packageName.equals(ForegroundAppState.snapshot().packageName),20_000);drainActivity();
             assertEquals(prior+3,sourceCount(dom));List<ActivityEvent> episode=sourceAfter(dom,boundary);assertEquals(3,episode.size());
@@ -219,8 +219,8 @@ public final class RemoteActivityFlowAndroidTest {
         }}
         for(String name:List.of(SettingsRepository.PREFERENCES_NAME,PenanceManager.PREFS_NAME,"subhub_app_timer_usage"))preferences.putIfAbsent(name,new HashMap<>(context.getSharedPreferences(name,0).getAll()));
         try(ActivityScenario<RemoteConnectionActivity> page=ActivityScenario.launch(new Intent(context,RemoteConnectionActivity.class).putExtra(PersonRoutes.EXTRA_PERSON_ID,RemotePersonRepository.id(dom).value()))) {
-            AppModeManager mode=new AppModeManager(context);mode.setAllAppsEnabled(false);mode.saveIncludedPackages(Collections.singleton(SELECTED));new FeatureModuleManager(context).save(false,true,true,false);
-            new AppTimerManager(context).saveSettings(false,2,false,60);Map<PenanceInfraction,Integer> rules=new EnumMap<>(PenanceInfraction.class);rules.put(PenanceInfraction.WATCHED_APP_OPEN,123);
+            AppModeManager mode=configureActivityScopes();
+            new AppTimerManager(context).saveSettings(false,2,false,60);Map<PenanceInfraction,Integer> rules=new EnumMap<>(PenanceInfraction.class);rules.put(PenanceInfraction.CENSORED_DWELL,123);
             new PenanceManager(context).configure(false,rules,1000,5000,10,10,1);mode.setArmed(true);feature.changed();
             write("sub-state","enable-offline-service");await(()->"service-enabled".equals(read("host-state")),30_000);await(()->"com.subhub.app".equals(ForegroundAppState.snapshot().packageName),20_000);
             await(()->"dom-offline".equals(read("host-state")),120_000);launchSelected();await(()->sourceCount(dom)==expected+1,30_000);write("sub-state","offline-queued");
@@ -317,6 +317,22 @@ public final class RemoteActivityFlowAndroidTest {
     }
     private boolean hasTag(ActivityScenario<PersonActivity> page,String tag) {java.util.concurrent.atomic.AtomicBoolean result=new java.util.concurrent.atomic.AtomicBoolean();page.onActivity(a->result.set(a.findViewById(android.R.id.content).findViewWithTag(tag)!=null));return result.get();}
     private void launchSelected(){Intent launch=context.getPackageManager().getLaunchIntentForPackage(SELECTED);assertNotNull(launch);context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));}
+
+    private AppModeManager configureActivityScopes() {
+        AppModeManager mode = new AppModeManager(context);
+        mode.setCensorAllAppsEnabled(false);
+        mode.saveCensorSelectedPackages(Set.of());
+        mode.setTimeLimitsAllAppsEnabled(false);
+        mode.saveTimeLimitSelectedPackages(Set.of(SELECTED));
+        new FeatureModuleManager(context).save(true, true, true, false);
+        return mode;
+    }
+
+    private void recordDwellTribute() {
+        // Use the ordinary ledger producer without enabling live censor analysis in this transport fixture.
+        assertEquals(123, new PenanceManager(context).recordInfraction(
+                PenanceInfraction.CENSORED_DWELL, 1, System.currentTimeMillis()));
+    }
     private RemoteStore.Invitation candidate(String id){for(RemoteStore.Invitation item:feature.store.invitations(System.currentTimeMillis()))if(id.equals(item.id)&&item.candidate!=null)return item;return null;}
     private RemoteStore.Peer active(RemoteProtocol.Role role){for(RemoteStore.Peer peer:feature.store.peers(false))if(peer.localRole==role&&peer.state==RemoteStore.State.ACTIVE)return peer;return null;}
     private Set<ActivityEvent.Kind> kinds(RemoteStore.Peer peer)throws Exception {Set<ActivityEvent.Kind> result=EnumSet.noneOf(ActivityEvent.Kind.class);for(ActivityEntry item:feature.activity.recent(RemotePersonRepository.id(peer),100))result.add(item.event.kind);return result;}

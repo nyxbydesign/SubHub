@@ -20,6 +20,7 @@ public final class InternalPenanceRules implements PenanceRuleSettings {
         return preferences.getBoolean(PaidPauseManager.KEY_ENABLED, false);
     }
     @Override public boolean isInfractionEnabled(PenanceInfraction rule) {
+        if (rule.retired()) return false;
         if (rule == PenanceInfraction.PAID_PAUSE) return preferences.getBoolean(PaidPauseManager.KEY_ENABLED, false);
         return preferences.getBoolean(enabled(rule), rule == PenanceInfraction.NEW_DETECTION && rule.enabledByDefault());
     }
@@ -44,7 +45,8 @@ public final class InternalPenanceRules implements PenanceRuleSettings {
         Map<PenanceInfraction, Integer> rules = enabledRuleCosts == null ? Collections.emptyMap() : enabledRuleCosts;
         int largest = PenancePolicy.MIN_STRIKE_CENTS;
         for (Map.Entry<PenanceInfraction, Integer> rule : rules.entrySet()) {
-            if (rule.getKey() != null && rule.getKey() != PenanceInfraction.PAID_PAUSE && rule.getValue() != null)
+            if (rule.getKey() != null && rule.getKey() != PenanceInfraction.PAID_PAUSE
+                    && !rule.getKey().retired() && rule.getValue() != null)
                 largest = Math.max(largest, PenancePolicy.clampStrikeCents(rule.getValue()));
         }
         int daily = PenancePolicy.clampDailyCapCents(dailyCapCents, largest);
@@ -57,6 +59,10 @@ public final class InternalPenanceRules implements PenanceRuleSettings {
                 .putInt("tamper_cooldown_minutes", clampTamper(tamperCooldownMinutes));
         for (PenanceInfraction rule : PenanceInfraction.values()) {
             if (rule == PenanceInfraction.PAID_PAUSE) continue;
+            if (rule.retired()) {
+                edit.putBoolean(enabled(rule), false);
+                continue;
+            }
             Integer price = rules.get(rule);
             edit.putBoolean(enabled(rule), enabled && rules.containsKey(rule))
                     .putInt(cents(rule), price == null ? getInfractionCents(rule) : PenancePolicy.clampStrikeCents(price));

@@ -1,6 +1,7 @@
 package com.subhub.app.censor.android;
 
 import android.content.SharedPreferences;
+import com.subhub.app.appmode.AppFeatureScopes;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.capture.CustomImageManager;
 import com.subhub.app.capture.export.ExportSettings;
@@ -16,9 +17,13 @@ final class ProductCensorSettings implements SharedPreferences {
             FeatureModuleManager.KEY_CENSOR_ENABLED, AppModeManager.KEY_ARMED,
             com.subhub.app.points.PointsFeaturePauses.CENSOR_REFRESH_KEY,
             com.subhub.app.appmode.SessionPauses.REFRESH_KEY,
-            AppModeManager.KEY_INCLUDED_PACKAGES, AppModeManager.KEY_ALL_APPS,
-            "app_include_all_packages_v1", "app_include_revision_v1", CustomImageManager.REVISION_KEY)));
+            AppFeatureScopes.CENSOR_PACKAGES, AppFeatureScopes.CENSOR_ALL_APPS, AppFeatureScopes.CATALOG_PACKAGES,
+            AppFeatureScopes.LEGACY_CATALOG_PACKAGES,
+            AppFeatureScopes.LEGACY_PACKAGES, AppFeatureScopes.LEGACY_ALL_APPS, AppFeatureScopes.PRE_SHARED_CENSOR,
+            AppFeatureScopes.PRE_SHARED_KIND, AppFeatureScopes.PRE_SHARED_EXPLICIT_KIND,
+            AppFeatureScopes.PRE_SHARED_LIMITS, AppFeatureScopes.PRE_SHARED_WHISPERS, CustomImageManager.REVISION_KEY)));
     private final Map<String, Object> values;
+    private final Set<String> censorPackages;
     ProductCensorSettings(SharedPreferences source) {
         Map<String, Object> copy = new HashMap<>();
         for (Map.Entry<String, ?> entry : source.getAll().entrySet()) {
@@ -28,6 +33,7 @@ final class ProductCensorSettings implements SharedPreferences {
             copy.put(entry.getKey(), value);
         }
         values = Collections.unmodifiableMap(copy);
+        censorPackages = AppFeatureScopes.effective(this, AppFeatureScopes.censor(this));
     }
     static boolean relevant(String key) { return EXTRA.contains(key) || ExportSettings.allowed(key); }
     boolean same(ProductCensorSettings other) { return other != null && values.equals(other.values); }
@@ -40,11 +46,7 @@ final class ProductCensorSettings implements SharedPreferences {
                 && Objects.equals(getString(SettingsRepository.KEY_CAPTURE_METHOD, null),
                     other.getString(SettingsRepository.KEY_CAPTURE_METHOD, null));
     }
-    Set<String> included() {
-        Set<String> selected = getStringSet(AppModeManager.KEY_INCLUDED_PACKAGES, Collections.emptySet());
-        return com.subhub.app.appmode.AppModePolicy.sanitizePackages(getBoolean(AppModeManager.KEY_ALL_APPS, false)
-                ? getStringSet("app_include_all_packages_v1", selected) : selected);
-    }
+    Set<String> included() { return censorPackages; }
     public Map<String, ?> getAll() { return values; }
     public String getString(String k, String d) { return (String) values.getOrDefault(k, d); }
     @SuppressWarnings("unchecked") public Set<String> getStringSet(String k, Set<String> d) { return (Set<String>) values.getOrDefault(k, d); }

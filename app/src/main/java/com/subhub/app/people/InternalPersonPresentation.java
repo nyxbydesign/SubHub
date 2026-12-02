@@ -2,6 +2,7 @@ package com.subhub.app.people;
 
 import android.content.Context;
 import com.subhub.app.R;
+import com.subhub.app.appmode.AppFeatureScopes;
 import com.subhub.app.internal.InternalProfileAdapter;
 import com.subhub.app.internal.InternalSubRecord;
 import java.util.*;
@@ -18,21 +19,20 @@ public final class InternalPersonPresentation {
         Map<String, Map<String, Object>> config = record.configuration();
         List<PersonSnapshot.Section> sections = new ArrayList<>();
         List<PersonSnapshot.App> apps = new ArrayList<>();
-        @SuppressWarnings("unchecked") Set<String> selected = (Set<String>) config.get("apps").get("app_included_packages_v1");
-        if (Boolean.TRUE.equals(config.get("apps").get("app_include_all_v1"))) {
-            @SuppressWarnings("unchecked") Set<String> catalog = (Set<String>) config.get("apps").get("app_include_all_packages_v1");
-            selected = catalog;
-        }
-        for (String name : selected) apps.add(new PersonSnapshot.App(name, appLabel(context, name)));
+        AppFeatureScopes.Scope censor = AppFeatureScopes.internalCensor(config.get("apps"));
+        if (!censor.all()) for (String name : censor.selected()) apps.add(new PersonSnapshot.App(name, appLabel(context, name)));
         apps.sort(Comparator.comparing(value -> value.label, String.CASE_INSENSITIVE_ORDER));
-        boolean all = Boolean.TRUE.equals(config.get("apps").get("app_include_all_v1"));
         sections.add(new PersonSnapshot.Section("apps", context.getString(R.string.remote_apps),
-                all ? context.getString(R.string.remote_all_apps) : context.getString(R.string.remote_app_count, apps.size()), "", apps));
+                censor.all() ? context.getString(R.string.remote_all_apps) : context.getString(R.string.remote_app_count, apps.size()), "", apps));
         List<PersonSnapshot.Allowance> allowances = new ArrayList<>();
-        if (Boolean.TRUE.equals(config.get("limits").get("app_timer_per_app_enabled"))) for (PersonSnapshot.App app : apps)
-            allowances.add(new PersonSnapshot.Allowance(app.packageName, app.label, observed == null ? -1 : observed.usage(app.packageName).appUsedMillis,
-                    ((Number) config.get("allowances").getOrDefault(app.packageName,
-                            config.get("limits").get("app_timer_per_app_minutes"))).intValue()));
+        if (Boolean.TRUE.equals(config.get("limits").get("app_timer_per_app_enabled"))) {
+            for (String name : AppFeatureScopes.internalTimeLimitPackages(config.get("apps"))) {
+                allowances.add(new PersonSnapshot.Allowance(name, appLabel(context, name),
+                        observed == null ? -1 : observed.usage(name).appUsedMillis,
+                        ((Number) config.get("allowances").getOrDefault(name,
+                                config.get("limits").get("app_timer_per_app_minutes"))).intValue()));
+            }
+        }
         for (String group : List.of("censor", "limits", "wallet"))
             sections.add(ContractFeatureDetails.section(context, group, config.get(group)));
         AtmosphereContractDetails atmosphere = AtmosphereContractDetails.internal(context, config);

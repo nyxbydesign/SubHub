@@ -153,7 +153,7 @@ public final class ExtraTimeRequests {
                 List<App> apps = new ArrayList<>();
                 if (!dom) {
                     AppModeManager mode = new AppModeManager(context);
-                    Set<String> packages = mode.getIncludedPackages();
+                    Set<String> packages = mode.getTimeLimitPackages();
                     if (!packages.isEmpty()) {
                         if (peer != null) requireActive(authority, peer);
                         List<ExtraTimeStore.Row> pointsGrants = peer == null ? List.of() : journal.pointsRows(scope(peer));
@@ -223,7 +223,7 @@ public final class ExtraTimeRequests {
             synchronized (SubFeaturePolicy.LOCK) {
                 synchronized (feature.store) {
                     requireActive(feature.store, peer);
-                    return pointsIncludedPackages(context, peer);
+                    return pointsTimeLimitPackages(context, peer);
                 }
             }
         });
@@ -259,10 +259,10 @@ public final class ExtraTimeRequests {
         return result.isEmpty() ? packageName.substring(0, Math.min(96, packageName.length())) : result;
     }
 
-    private static Set<String> pointsIncludedPackages(Context context, RemoteStore.Peer peer) {
+    private static Set<String> pointsTimeLimitPackages(Context context, RemoteStore.Peer peer) {
         if (!locallyEnabled(context, peer) || !new AppTimerManager(context).loadSettings().anyEnabled())
             return Set.of();
-        return AppModeManager.observedIncludedPackages(context);
+        return AppModeManager.observedTimeLimitPackages(context);
     }
 
     /** Applies every quoted package under one durable receipt or declines the whole grant. */
@@ -293,7 +293,7 @@ public final class ExtraTimeRequests {
                         if (!localZone.getId().equals(zone)
                                 || !Instant.ofEpochMilli(appliedAt).atZone(localZone).toLocalDate().toString().equals(day)
                                 || !installed.keySet().containsAll(targets)
-                                || !pointsIncludedPackages(context, peer).containsAll(targets)) return false;
+                                || !pointsTimeLimitPackages(context, peer).containsAll(targets)) return false;
                         List<ExtraTimeStore.Row> grants = journal.pointsRows(scope);
                         grants.removeIf(row -> !row.today(appliedAt) || !row.zone.equals(zone));
                         if (grants.size() + targets.size() > ExtraTimeStore.MAX_ROWS) return false;
@@ -347,7 +347,7 @@ public final class ExtraTimeRequests {
                 if (!mode.isEffectivelyArmed(now) || !new com.subhub.app.settings.FeatureModuleManager(context).isLimitsEnabled())
                     throw new IllegalStateException("App limits are not active");
                 AppTimerManager timers = new AppTimerManager(context);
-                Set<String> selected = mode.getIncludedPackages();
+                Set<String> selected = mode.getTimeLimitPackages();
                 if (!selected.contains(packageName) || timers.limitStatus(packageName, selected, now) == AppTimerManager.LimitStatus.NONE)
                     throw new IllegalStateException("This app still has time available");
                 List<ExtraTimeStore.Row> rows = journal.load(scope(peer));
@@ -463,7 +463,7 @@ public final class ExtraTimeRequests {
                             if (!List.of("APPROVED", "DECLINED", "EXPIRED").contains(offered.state))
                                 throw new SecurityException("Invalid app-time outcome");
                             boolean current = saved.today(now) && saved.zone.equals(ZoneId.systemDefault().getId())
-                                    && new AppModeManager(context).getIncludedPackages().contains(saved.packageName)
+                                    && new AppModeManager(context).isTimeLimitPackage(saved.packageName)
                                     && saved.configuration.equals(configuration(context, saved.packageName));
                             long used = new AppTimerManager(context).snapshot(saved.packageName, now).appUsedMillis;
                             long ceiling = offered.state.equals("APPROVED") && current
@@ -616,7 +616,7 @@ public final class ExtraTimeRequests {
     static String scope(RemoteStore.Peer peer) { return peer.identity + "_" + peer.generation; }
     private static String configuration(Context context, String packageName) throws Exception {
         AppTimerManager timers = new AppTimerManager(context); AppTimerManager.Settings settings = timers.loadSettings();
-        return configuration(packageName, new AppModeManager(context).getIncludedPackages().contains(packageName),
+        return configuration(packageName, new AppModeManager(context).isTimeLimitPackage(packageName),
                 settings, timers.allowanceMinutes(packageName));
     }
     private static String configuration(String packageName, boolean included, AppTimerManager.Settings settings,

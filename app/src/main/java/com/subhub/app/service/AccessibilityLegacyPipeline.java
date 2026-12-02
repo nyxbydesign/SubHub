@@ -6512,15 +6512,9 @@ final class AccessibilityLegacyPipeline {
         com.subhub.app.appmode.ForegroundAppState.update(packageName);
         durationChanged();
         if (!productQualificationRoute) resetTextSnapshots();
-        AppModeManager mode = new AppModeManager(host);
-        boolean selectedActivityApp = mode.getIncludedPackages().contains(packageName);
-        if (!productQualificationRoute && !CensorLabCensorSession.isActive())
-            com.subhub.app.remote.RemoteActivityRecorder.foreground(activityPreviousPackage, packageName, selectedActivityApp, now);
-        if (!CensorLabCensorSession.isActive() && selectedActivityApp) {
-            int charged = penance.recordInfraction(
-                    PenanceInfraction.WATCHED_APP_OPEN, 1, now);
-            PenanceChargeNotifier.show(host, penance,
-                    PenanceInfraction.WATCHED_APP_OPEN, charged, now);
+        if (!productQualificationRoute && !CensorLabCensorSession.isActive()) {
+            boolean eligible = new AppModeManager(host).isActivityApp(packageName);
+            com.subhub.app.remote.RemoteActivityRecorder.foreground(activityPreviousPackage, packageName, eligible, now);
         }
         dwellTracker.clear();
         tapTracker.clear();
@@ -6767,7 +6761,7 @@ final class AccessibilityLegacyPipeline {
                 + " censorEnabled=" + modules.isCensorEnabled()
                 + " captureMethod=" + settings.loadCaptureMethod().name()
                 + " selected="
-                + appMode.getIncludedPackages().contains(foregroundPackage)
+                + appMode.isCensorPackage(foregroundPackage)
                 + " settingsPackage=" + settingsPackage);
         if (shouldRun && !recognitionActive) activateRecognition();
         else if (!shouldRun && recognitionActive) deactivateRecognition();

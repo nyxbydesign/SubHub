@@ -48,23 +48,26 @@ public final class LegacyAppSelectionAndroidTest {
             assertTrue(saved.contains("app_mode_selected_packages"));
 
             AppModeManager mode = new AppModeManager(isolated);
-            assertTrue(saved.contains(AppModeManager.KEY_INCLUDED_PACKAGES));
-            assertEquals(Set.of(), saved.getStringSet(AppModeManager.KEY_INCLUDED_PACKAGES, null));
-            assertFalse(mode.isAllApps());
+            assertFalse(mode.isCensorAllApps());
+            assertFalse(mode.isTimeLimitsAllApps());
+            assertEquals(Set.of(), mode.getCensorSelectedPackages());
+            assertEquals(Set.of(), mode.getTimeLimitPackages());
             for (String key : Set.of("app_mode_kind", "app_mode_kind_explicit_v2",
                     "app_mode_selected_packages", "app_timer_selected_packages",
                     "subliminal_selected_packages")) {
-                assertFalse(saved.contains(key));
+                assertTrue(saved.contains(key));
             }
 
             Set<String> override = Set.of("override.app");
-            mode.saveAllApps(override);
-            assertEquals(Set.of(), new AppModeManager(isolated).getSelectedPackages());
-            assertEquals(override, AppModeManager.observedIncludedPackages(isolated));
-            assertEquals(override, mode.getIncludedPackages());
-            mode.setAllAppsEnabled(false);
+            mode.setCensorAllAppsEnabled(true);
+            mode.refreshAppCatalog(mode.scopeRevision(), override);
+            assertEquals(Set.of(), new AppModeManager(isolated).getCensorSelectedPackages());
+            assertEquals(Set.of(), AppModeManager.observedIncludedPackages(isolated));
+            assertEquals(override, mode.getCensorPackages());
+            assertEquals(Set.of(), mode.getTimeLimitPackages());
+            mode.setCensorAllAppsEnabled(false);
             AppModeManager reloaded = new AppModeManager(isolated);
-            assertEquals(Set.of(), reloaded.getIncludedPackages());
+            assertEquals(Set.of(), reloaded.getCensorPackages());
             assertEquals(Set.of(), AppModeManager.observedIncludedPackages(isolated));
             assertFalse(reloaded.isArmed());
         } finally {

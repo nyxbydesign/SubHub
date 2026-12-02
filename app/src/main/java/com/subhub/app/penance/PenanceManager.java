@@ -137,7 +137,7 @@ public final class PenanceManager implements PenanceRuleSettings {
                     || !global.getBoolean(FeatureModuleManager.KEY_WALLET_ENABLED, true)) return false;
         }
         for (PenanceInfraction rule : PenanceInfraction.values()) {
-            if (rule == PenanceInfraction.PAID_PAUSE) continue;
+            if (rule == PenanceInfraction.PAID_PAUSE || rule.retired()) continue;
             if (stored.getBoolean(ruleEnabledKey(rule), rule == PenanceInfraction.NEW_DETECTION && rule.enabledByDefault())) return true;
         }
         return stored.getBoolean(PaidPauseManager.KEY_ENABLED, false);
@@ -148,7 +148,8 @@ public final class PenanceManager implements PenanceRuleSettings {
         SharedPreferences stored = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         int count = 0;
         for (PenanceInfraction rule : PenanceInfraction.values())
-            if (stored.getBoolean(ruleEnabledKey(rule), rule == PenanceInfraction.NEW_DETECTION && rule.enabledByDefault())) count++;
+            if (!rule.retired() && stored.getBoolean(ruleEnabledKey(rule),
+                    rule == PenanceInfraction.NEW_DETECTION && rule.enabledByDefault())) count++;
         return count;
     }
 
@@ -178,7 +179,7 @@ public final class PenanceManager implements PenanceRuleSettings {
     }
 
     public boolean isInfractionEnabled(PenanceInfraction infraction) {
-        if (!com.subhub.app.security.SubFeaturePolicy.allowed(context, "wallet")) return false;
+        if (infraction.retired() || !com.subhub.app.security.SubFeaturePolicy.allowed(context, "wallet")) return false;
         String key = ruleEnabledKey(infraction);
         if (preferences.contains(key)) {
             return preferences.getBoolean(key, infraction.enabledByDefault());
@@ -292,7 +293,7 @@ public final class PenanceManager implements PenanceRuleSettings {
                 ? Collections.emptyMap() : enabledRuleCosts;
         int largestRule = PenancePolicy.MIN_STRIKE_CENTS;
         for (Map.Entry<PenanceInfraction, Integer> entry : rules.entrySet()) {
-            if (entry.getKey() != null && entry.getValue() != null) {
+            if (entry.getKey() != null && !entry.getKey().retired() && entry.getValue() != null) {
                 largestRule = Math.max(largestRule,
                         PenancePolicy.clampStrikeCents(entry.getValue()));
             }
@@ -314,6 +315,10 @@ public final class PenanceManager implements PenanceRuleSettings {
                 .remove(LEGACY_KEY_BACKEND_URL);
         if (resetDetectionProgress) editor.putInt(KEY_DETECTION_REMAINDER, 0);
         for (PenanceInfraction infraction : PenanceInfraction.values()) {
+            if (infraction.retired()) {
+                editor.putBoolean(ruleEnabledKey(infraction), false);
+                continue;
+            }
             boolean ruleEnabled = enabled && rules.containsKey(infraction);
             int cents = rules.containsKey(infraction) && rules.get(infraction) != null
                     ? PenancePolicy.clampStrikeCents(rules.get(infraction))

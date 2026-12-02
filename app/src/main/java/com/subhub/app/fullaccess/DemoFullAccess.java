@@ -153,8 +153,8 @@ final class DemoFullAccess {
             var prefs = draft.preferences(com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME);
             var edit = prefs.edit().putInt(com.subhub.app.internal.InternalConfigurationStore.ALLOWANCE_PREFIX + pkg, minutes);
             if (state.needsInclusion()) {
-                String selectedKey = com.subhub.app.appmode.AppModeManager.KEY_INCLUDED_PACKAGES;
-                var selected = new java.util.LinkedHashSet<>(prefs.getStringSet(selectedKey, java.util.Set.of()));
+                String selectedKey = com.subhub.app.appmode.AppFeatureScopes.TIME_LIMIT_PACKAGES;
+                var selected = new java.util.LinkedHashSet<>(com.subhub.app.appmode.AppFeatureScopes.timeLimits(prefs).selected());
                 selected.add(pkg);
                 edit.putStringSet(selectedKey, selected).putLong("app_include_revision_v1",
                         Math.addExact(prefs.getLong("app_include_revision_v1", 0), 1));
@@ -176,12 +176,12 @@ final class DemoFullAccess {
         var apps = config.get("apps");
         var limits = config.get("limits");
         var allowances = config.get("allowances");
-        boolean all = Boolean.TRUE.equals(apps.get("app_include_all_v1"));
-        boolean included = ((java.util.Set<?>) apps.get("app_included_packages_v1")).contains(pkg);
+        var scope = com.subhub.app.appmode.AppFeatureScopes.internalTimeLimits(apps);
         boolean enabled = Boolean.TRUE.equals(limits.get(com.subhub.app.appmode.AppTimerManager.KEY_PER_APP_ENABLED));
         int defaultMinutes = ((Number) limits.getOrDefault(com.subhub.app.appmode.AppTimerManager.KEY_PER_APP_MINUTES, 30)).intValue();
         int minutes = ((Number) allowances.getOrDefault(pkg, defaultMinutes)).intValue();
-        return new FullAccessAppActions.State(all, included, enabled, allowances.containsKey(pkg), minutes);
+        return new FullAccessAppActions.State(scope.all(), scope.selected().contains(pkg), enabled,
+                allowances.containsKey(pkg), minutes);
     }
 
     boolean importSms(Uri source) throws IOException, JSONException {

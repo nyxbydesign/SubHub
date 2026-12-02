@@ -5,7 +5,7 @@ import android.content.SharedPreferences;
 
 import com.subhub.app.R;
 import com.subhub.app.appmode.AppModeManager;
-import com.subhub.app.appmode.AppModePolicy;
+import com.subhub.app.appmode.AppFeatureScopes;
 import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.detection.text.TextSmutConfig;
 import com.subhub.app.penance.PaidPauseManager;
@@ -89,9 +89,7 @@ public final class AchievementManager {
     private static OwnerFacts forInternalCensor(RuntimeConfiguration image, boolean windowCapture) {
         java.util.Objects.requireNonNull(image);
         SharedPreferences settings = image.main;
-        Set<String> selected = settings.getStringSet(AppModeManager.KEY_INCLUDED_PACKAGES, Collections.emptySet());
-        int included = AppModePolicy.sanitizePackages(settings.getBoolean(AppModeManager.KEY_ALL_APPS, false)
-                ? settings.getStringSet("app_include_all_packages_v1", selected) : selected).size();
+        int included = AppFeatureScopes.effective(settings, AppFeatureScopes.censor(settings)).size();
         boolean perApp = settings.getBoolean(AppTimerManager.KEY_PER_APP_ENABLED, false);
         boolean total = settings.getBoolean(AppTimerManager.KEY_TOTAL_ENABLED, false);
         InternalPenanceRules rules = new InternalPenanceRules(image.penance);
@@ -203,7 +201,7 @@ public final class AchievementManager {
                 return context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0)
                         .getBoolean(AppModeManager.KEY_ARMED, false) ? 1 : 0;
             case "app_assignment_curator":
-                return AppModeManager.observedIncludedPackages(context).size();
+                return new AppModeManager(context).getCensorPackages().size();
             case "limits_setter":
                 return new AppTimerManager(context).loadSettings().anyEnabled() ? 1 : 0;
             case "limits_dual_guard": {

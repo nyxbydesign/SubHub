@@ -3,7 +3,7 @@ package com.subhub.app.appmode;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
-/** One-time conversion only; retired feature assignments never participate in live policy. */
+/** Interprets selections stored before Censor and Time Limits had separate app scopes. */
 public final class LegacyAppSelection {
     private LegacyAppSelection() {}
 

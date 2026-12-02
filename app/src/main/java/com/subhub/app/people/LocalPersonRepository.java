@@ -67,14 +67,15 @@ public final class LocalPersonRepository implements PersonRepository {
         SettingsRepository settings = new SettingsRepository(context);
         FeatureModuleManager modules = new FeatureModuleManager(context);
         AppModeManager apps = new AppModeManager(context);
-        Set<String> packages = includeContract ? apps.getIncludedPackages() : Set.of();
-        List<PersonSnapshot.Allowance> allowances = includeAllowances ? loadAllowances(packages) : List.of();
+        Set<String> timerPackages = includeContract || includeAllowances ? apps.getTimeLimitPackages() : Set.of();
+        List<PersonSnapshot.Allowance> allowances = includeAllowances ? loadAllowances(timerPackages) : List.of();
         PenanceManager wallet = new PenanceManager(context);
         List<PersonSnapshot.Section> sections = List.of();
         if (includeContract) {
             int allowanceCount = includeAllowances ? allowances.size()
-                    : configuredAllowanceCount(packages, settings);
-            sections = contractSections(settings, modules, apps.isAllApps(), packages, allowanceCount, wallet, null);
+                    : configuredAllowanceCount(timerPackages, settings);
+            sections = contractSections(settings, modules, apps.isCensorAllApps(), apps.getCensorSelectedPackages(),
+                    allowanceCount, wallet, null);
         }
         StatsSnapshot stats = new StatsRepository(context).load();
         boolean paused = new PaidPauseManager(context).isActive()
@@ -93,7 +94,7 @@ public final class LocalPersonRepository implements PersonRepository {
     }
 
     public List<PersonSnapshot.Allowance> loadAllowances() {
-        return loadAllowances(new AppModeManager(context).getIncludedPackages());
+        return loadAllowances(new AppModeManager(context).getTimeLimitPackages());
     }
 
     /** Sub Overview uses the contract owner and app-time rows. Session has its own live controls. */
@@ -150,11 +151,12 @@ public final class LocalPersonRepository implements PersonRepository {
         AppTimerManager timers = AppTimerManager.forConfiguration(settings.preferences());
         AppTimerManager.Settings limits = timers.loadSettings();
         AppModeManager apps = new AppModeManager(context);
-        Set<String> packages = apps.getIncludedPackages();
+        Set<String> packages = apps.getTimeLimitPackages();
         int allowances = (limits.perAppEnabled ? packages.size() : 0)
                 + (limits.totalEnabled && !packages.isEmpty() ? 1 : 0);
         List<PersonSnapshot.Section> sections = contractSections(settings, new FeatureModuleManager(context),
-                apps.isAllApps(), packages, allowances, new PenanceManager(context), new SubLimits(timers, limits));
+                apps.isCensorAllApps(), apps.getCensorSelectedPackages(), allowances,
+                new PenanceManager(context), new SubLimits(timers, limits));
         return withContractOwner(new PersonSnapshot(PersonId.LOCAL, context.getString(R.string.header_subtitle_sub),
                 Build.MODEL, context.getString(R.string.role_local_configuration), "",
                 PersonSnapshot.Connection.LOCAL, PersonSnapshot.Freshness.CURRENT, 0, localCapabilities(), sections,

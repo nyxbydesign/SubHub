@@ -96,7 +96,7 @@ public final class MasterParticipationAndroidTest {
             page.onActivity(activity -> {
                 activity.findViewById(android.R.id.content).findViewWithTag("wallet:rules").performClick();
                 for (int id : new int[] {R.id.rule_detection_enabled, R.id.rule_dwell_enabled,
-                        R.id.rule_tap_enabled, R.id.rule_app_open_enabled, R.id.rule_tamper_enabled})
+                        R.id.rule_tap_enabled, R.id.rule_tamper_enabled})
                     ((CompoundButton) activity.findViewById(id)).setChecked(false);
                 activity.findViewById(R.id.button_back).performClick();
                 activity.findViewById(android.R.id.content).findViewWithTag("wallet:pause").performClick();

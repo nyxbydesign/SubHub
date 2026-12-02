@@ -37,7 +37,8 @@ public final class AllAppsScopeObserver {
             }
         }, changes, ContextCompat.RECEIVER_EXPORTED);
         selectionChanged = (preferences, key) -> {
-            if (AppModeManager.KEY_ALL_APPS.equals(key)) request();
+            if (AppModeManager.KEY_ALL_APPS.equals(key) || AppModeManager.KEY_CENSOR_ALL_APPS.equals(key)
+                    || AppModeManager.KEY_TIME_LIMIT_ALL_APPS.equals(key)) request();
         };
         app.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0)
                 .registerOnSharedPreferenceChangeListener(selectionChanged);
@@ -49,7 +50,7 @@ public final class AllAppsScopeObserver {
     }
 
     private void request() {
-        if (!new AppModeManager(app).isAllApps()) return;
+        if (!new AppModeManager(app).needsAppCatalog()) return;
         pending.set(true);
         if (!running.compareAndSet(false, true)) return;
         worker.execute(() -> {
@@ -58,8 +59,8 @@ public final class AllAppsScopeObserver {
                     pending.set(false);
                     AppModeManager scope = new AppModeManager(app);
                     long revision = scope.scopeRevision();
-                    if (scope.isAllApps()) {
-                        try { scope.refreshAllApps(revision, InstalledAppCatalog.packageNames(app)); }
+                    if (scope.needsAppCatalog()) {
+                        try { scope.refreshAppCatalog(revision, InstalledAppCatalog.packageNames(app)); }
                         catch (RuntimeException unavailable) { /* Keep the last durable snapshot. */ }
                     }
                 } while (pending.get());

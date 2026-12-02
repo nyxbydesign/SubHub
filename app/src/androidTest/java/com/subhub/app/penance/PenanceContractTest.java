@@ -417,14 +417,26 @@ public final class PenanceContractTest {
         rules.put(PenanceInfraction.CENSORED_DWELL, 175);
         rules.put(PenanceInfraction.WATCHED_APP_OPEN, 50);
         manager.configure(true, rules, 500, 2_000, 0, 10, 1);
+        assertFalse(manager.isInfractionEnabled(PenanceInfraction.WATCHED_APP_OPEN));
+        long old = now - 60_000L;
+        var stored = context.getSharedPreferences(PenanceManager.PREFS_NAME, Context.MODE_PRIVATE);
+        assertTrue(stored.edit().putBoolean("rule_watched_app_open_enabled", true).putString("events_v1",
+                "previous-open," + old + "," + old + ",50,1,OPEN,,WATCHED_APP_OPEN,EUR;"
+                        + "previous-paid," + old + "," + old + ",50,1,PAID,,WATCHED_APP_OPEN,EUR").commit());
         assertEquals(175, manager.recordInfraction(
                 PenanceInfraction.CENSORED_DWELL, 1, now));
         assertEquals(0, manager.recordInfraction(
                 PenanceInfraction.CENSORED_TAP, 1, now));
-        assertEquals(50, manager.recordInfraction(
+        assertEquals(0, manager.recordInfraction(
                 PenanceInfraction.WATCHED_APP_OPEN, 1, now));
-        assertTrue(manager.snapshot(now).getEvents().stream().anyMatch(event ->
-                event.getInfraction() == PenanceInfraction.WATCHED_APP_OPEN));
+        var history = manager.snapshot(now).getEvents().stream().filter(event ->
+                event.getInfraction() == PenanceInfraction.WATCHED_APP_OPEN)
+                .collect(java.util.stream.Collectors.toList());
+        assertEquals(2, history.size());
+        assertTrue(history.stream().anyMatch(event -> event.getId().equals("previous-open")
+                && event.getStatus() == PenanceEvent.Status.OPEN && event.getAmountCents() == 50));
+        assertTrue(history.stream().anyMatch(event -> event.getId().equals("previous-paid")
+                && event.getStatus() == PenanceEvent.Status.PAID && event.getAmountCents() == 50));
     }
 
     @Test public void enabledCensorTapCreatesItsOwnLedgerEntry() {

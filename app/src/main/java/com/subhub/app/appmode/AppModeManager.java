@@ -15,16 +15,20 @@ import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.stats.StatsRepository;
 import com.subhub.app.diagnostics.CensorLabCensorSession;
 
-import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
-/** One included-app scope shared by every enabled runtime feature. */
+/** Active contract lifetime and the independent Censor and Time Limits app scopes. */
 public final class AppModeManager {
     public static final String KEY_ARMED = "app_mode_armed";
-    public static final String KEY_INCLUDED_PACKAGES = "app_included_packages_v1";
-    public static final String KEY_ALL_APPS = "app_include_all_v1";
-    private static final String KEY_ALL_APPS_PACKAGES = "app_include_all_packages_v1";
+    public static final String KEY_INCLUDED_PACKAGES = AppFeatureScopes.LEGACY_PACKAGES;
+    public static final String KEY_ALL_APPS = AppFeatureScopes.LEGACY_ALL_APPS;
+    public static final String KEY_CENSOR_PACKAGES = AppFeatureScopes.CENSOR_PACKAGES;
+    public static final String KEY_CENSOR_ALL_APPS = AppFeatureScopes.CENSOR_ALL_APPS;
+    public static final String KEY_TIME_LIMIT_PACKAGES = AppFeatureScopes.TIME_LIMIT_PACKAGES;
+    public static final String KEY_TIME_LIMIT_ALL_APPS = AppFeatureScopes.TIME_LIMIT_ALL_APPS;
+    private static final String KEY_ALL_APPS_PACKAGES = AppFeatureScopes.CATALOG_PACKAGES;
+    private static final String KEY_LEGACY_ALL_APPS_PACKAGES = AppFeatureScopes.LEGACY_CATALOG_PACKAGES;
     private static final String KEY_SCOPE_REVISION = "app_include_revision_v1";
 
     private final Context context;
@@ -34,7 +38,6 @@ public final class AppModeManager {
         this.context = context.getApplicationContext();
         preferences = this.context.getSharedPreferences(
                 SettingsRepository.PREFERENCES_NAME, Context.MODE_PRIVATE);
-        migrateAppSelection();
     }
 
     public boolean isArmed() {
@@ -188,12 +191,80 @@ public final class AppModeManager {
             throw new SecurityException("Managed physical writes require the installed gateway");
     }
 
-    /** Effective runtime scope; All Apps never changes the saved checkbox selection. */
+    public Set<String> getCensorSelectedPackages() { return AppFeatureScopes.censor(preferences).selected(); }
+
+    public Set<String> getCensorPackages() {
+        return AppFeatureScopes.effective(preferences, AppFeatureScopes.censor(preferences));
+    }
+
+    public boolean isCensorAllApps() { return AppFeatureScopes.censor(preferences).all(); }
+
+    public boolean isCensorPackage(String packageName) {
+        return AppFeatureScopes.includesCensor(preferences, packageName);
+    }
+
+    public Set<String> getTimeLimitSelectedPackages() { return AppFeatureScopes.timeLimits(preferences).selected(); }
+
+    public Set<String> getTimeLimitPackages() { return observedTimeLimitPackages(context); }
+
+    public static Set<String> observedTimeLimitPackages(Context context) {
+        SharedPreferences saved = context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, Context.MODE_PRIVATE);
+        return AppFeatureScopes.effective(saved, AppFeatureScopes.timeLimits(saved));
+    }
+
+    public boolean isTimeLimitsAllApps() { return AppFeatureScopes.timeLimits(preferences).all(); }
+
+    public boolean isTimeLimitPackage(String packageName) {
+        return AppFeatureScopes.includesTimeLimits(preferences, packageName);
+    }
+
+    public void saveCensorSelectedPackages(Set<String> packages) {
+        synchronized (AppModeManager.class) {
+            saveFeatureScope(KEY_CENSOR_PACKAGES, KEY_CENSOR_ALL_APPS, packages, isCensorAllApps());
+        }
+    }
+
+    public void setCensorAllAppsEnabled(boolean all) {
+        synchronized (AppModeManager.class) {
+            saveFeatureScope(KEY_CENSOR_PACKAGES, KEY_CENSOR_ALL_APPS, getCensorSelectedPackages(), all);
+        }
+    }
+
+    public void saveTimeLimitSelectedPackages(Set<String> packages) {
+        synchronized (AppModeManager.class) {
+            saveFeatureScope(KEY_TIME_LIMIT_PACKAGES, KEY_TIME_LIMIT_ALL_APPS, packages, isTimeLimitsAllApps());
+        }
+    }
+
+    public void setTimeLimitsAllAppsEnabled(boolean all) {
+        synchronized (AppModeManager.class) {
+            saveFeatureScope(KEY_TIME_LIMIT_PACKAGES, KEY_TIME_LIMIT_ALL_APPS, getTimeLimitSelectedPackages(), all);
+        }
+    }
+
+    private void saveFeatureScope(String packagesKey, String allKey, Set<String> packages, boolean all) {
+        preferences.edit().putStringSet(packagesKey, new LinkedHashSet<>(AppModePolicy.sanitizePackages(packages)))
+                .putBoolean(allKey, all)
+                .putLong(KEY_SCOPE_REVISION, scopeRevision() + 1).apply();
+    }
+
+    public boolean needsAppCatalog() { return isCensorAllApps() || isTimeLimitsAllApps(); }
+
+    /** Package identities of All Apps selections are refreshed only off the capture thread. */
+    public void refreshAppCatalog(long expectedRevision, Set<String> installedPackages) {
+        synchronized (AppModeManager.class) {
+            if (!needsAppCatalog() || expectedRevision != scopeRevision()) return;
+            Set<String> sanitized = AppModePolicy.sanitizePackages(installedPackages);
+            if (!sanitized.equals(preferences.getAll().get(KEY_ALL_APPS_PACKAGES))) {
+                preferences.edit().putStringSet(KEY_ALL_APPS_PACKAGES, new LinkedHashSet<>(sanitized)).apply();
+            }
+        }
+    }
+
+    /** Shared app selection retained for historical records and the legacy wire/settings boundary. */
+    @Deprecated
     public Set<String> getIncludedPackages() {
-        migrateAppSelection();
-        if (isAllApps()) return AppModePolicy.sanitizePackages(preferences.getStringSet(
-                KEY_ALL_APPS_PACKAGES, getSelectedPackages()));
-        return getSelectedPackages();
+        return observedIncludedPackages(context);
     }
 
     /** Observe the effective saved scope without applying the legacy selection migration. */
@@ -201,21 +272,24 @@ public final class AppModeManager {
         SharedPreferences saved = context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, Context.MODE_PRIVATE);
         Set<String> selected;
         if (saved.contains(KEY_INCLUDED_PACKAGES))
-            selected = saved.getStringSet(KEY_INCLUDED_PACKAGES, Collections.emptySet());
+            selected = AppFeatureScopes.strings(saved, KEY_INCLUDED_PACKAGES, Set.of());
         else {
-            Set<String> censor = saved.getStringSet("app_mode_selected_packages", Collections.emptySet());
+            Set<String> censor = AppFeatureScopes.strings(saved, AppFeatureScopes.PRE_SHARED_CENSOR, Set.of());
             selected = LegacyAppSelection.merge(false, censor,
-                    saved.getStringSet("app_timer_selected_packages", censor),
-                    saved.getStringSet("subliminal_selected_packages", Collections.emptySet()), Collections.emptySet());
+                    AppFeatureScopes.strings(saved, AppFeatureScopes.PRE_SHARED_LIMITS, censor),
+                    AppFeatureScopes.strings(saved, AppFeatureScopes.PRE_SHARED_WHISPERS, Set.of()), Set.of());
         }
-        return AppModePolicy.sanitizePackages(saved.getBoolean(KEY_ALL_APPS, false)
-                ? saved.getStringSet(KEY_ALL_APPS_PACKAGES, selected) : selected);
+        return AppModePolicy.sanitizePackages(legacyAllApps(saved)
+                ? AppFeatureScopes.strings(saved, KEY_LEGACY_ALL_APPS_PACKAGES, selected) : selected);
     }
 
+    @Deprecated
     public Set<String> getSelectedPackages() {
-        migrateAppSelection();
-        return AppModePolicy.sanitizePackages(preferences.getStringSet(
-                KEY_INCLUDED_PACKAGES, Collections.emptySet()));
+        if (preferences.contains(KEY_INCLUDED_PACKAGES))
+            return AppModePolicy.sanitizePackages(preferences.getStringSet(KEY_INCLUDED_PACKAGES, Set.of()));
+        return LegacyAppSelection.merge(false, preferences.getStringSet(AppFeatureScopes.PRE_SHARED_CENSOR, Set.of()),
+                preferences.getStringSet(AppFeatureScopes.PRE_SHARED_LIMITS, Set.of()),
+                preferences.getStringSet(AppFeatureScopes.PRE_SHARED_WHISPERS, Set.of()), Set.of());
     }
 
     /** Edit the retained selection without disabling a global override or changing allowances. */
@@ -227,7 +301,17 @@ public final class AppModeManager {
     }
 
     public boolean isAllApps() {
-        return preferences.getBoolean(KEY_ALL_APPS, false);
+        return legacyAllApps(preferences);
+    }
+
+    private static boolean legacyAllApps(SharedPreferences saved) {
+        if (saved.contains(KEY_ALL_APPS) || saved.contains(KEY_INCLUDED_PACKAGES)) {
+            return AppFeatureScopes.flag(saved, KEY_ALL_APPS);
+        }
+        return LegacyAppSelection.wasAllApps(AppFeatureScopes.legacyKind(saved),
+                AppFeatureScopes.flag(saved, AppFeatureScopes.PRE_SHARED_EXPLICIT_KIND),
+                AppFeatureScopes.strings(saved, AppFeatureScopes.PRE_SHARED_CENSOR, Set.of()),
+                AppFeatureScopes.hasPreSharedScope(saved));
     }
 
     public long scopeRevision() {
@@ -236,7 +320,7 @@ public final class AppModeManager {
 
     public void saveAllApps(Set<String> installedPackages) {
         synchronized (AppModeManager.class) {
-            preferences.edit().putStringSet(KEY_ALL_APPS_PACKAGES,
+            preferences.edit().putStringSet(KEY_LEGACY_ALL_APPS_PACKAGES,
                     new LinkedHashSet<>(AppModePolicy.sanitizePackages(installedPackages)))
                     .putBoolean(KEY_ALL_APPS, true)
                     .putLong(KEY_SCOPE_REVISION, scopeRevision() + 1).apply();
@@ -254,7 +338,7 @@ public final class AppModeManager {
     public boolean refreshAllApps(long expectedRevision, Set<String> installedPackages) {
         synchronized (AppModeManager.class) {
             if (!isAllApps() || expectedRevision != scopeRevision()) return false;
-            preferences.edit().putStringSet(KEY_ALL_APPS_PACKAGES,
+            preferences.edit().putStringSet(KEY_LEGACY_ALL_APPS_PACKAGES,
                     new LinkedHashSet<>(AppModePolicy.sanitizePackages(installedPackages))).apply();
             return true;
         }
@@ -284,53 +368,16 @@ public final class AppModeManager {
         } finally { permit.close(); }
     }
 
-    private void migrateAppSelection() {
-        if (preferences.contains(KEY_INCLUDED_PACKAGES)) return;
-        synchronized (AppModeManager.class) {
-            if (preferences.contains(KEY_INCLUDED_PACKAGES)) return;
-            Set<String> censor = preferences.getStringSet("app_mode_selected_packages", Set.of());
-            Set<String> limits = preferences.getStringSet("app_timer_selected_packages", censor);
-            Set<String> whispers =
-                    preferences.getStringSet("subliminal_selected_packages", Set.of());
-            boolean legacy =
-                    preferences.contains(KEY_ARMED)
-                            || preferences.contains("app_mode_kind")
-                            || preferences.contains("app_mode_selected_packages")
-                            || preferences.contains("app_timer_selected_packages")
-                            || preferences.contains("subliminal_selected_packages");
-            boolean all =
-                    LegacyAppSelection.wasAllApps(
-                            preferences.getString("app_mode_kind", "always"),
-                            preferences.getBoolean("app_mode_kind_explicit_v2", false),
-                            censor,
-                            legacy);
-            preferences
-                    .edit()
-                    .putStringSet(
-                            KEY_INCLUDED_PACKAGES,
-                            new LinkedHashSet<>(
-                                    LegacyAppSelection.merge(
-                                            false, censor, limits, whispers, Collections.emptySet())))
-                    .putBoolean(KEY_ALL_APPS, all)
-                    .remove("app_mode_kind")
-                    .remove("app_mode_kind_explicit_v2")
-                    .remove("app_mode_selected_packages")
-                    .remove("app_timer_selected_packages")
-                    .remove("subliminal_selected_packages")
-                    .apply();
-        }
-    }
-
     /** Capture-method independent participation used by projection as well as Accessibility. */
     public boolean shouldCensorForeground(String foregroundPackage) {
         return !PointsFeaturePauses.paused(context, PointsFeaturePauses.CENSOR)
-                && new FeatureModuleManager(context).isCensorEnabled() && participates(foregroundPackage);
+                && new FeatureModuleManager(context).isCensorEnabled()
+                && isCensorPackage(foregroundPackage) && participates(foregroundPackage);
     }
 
     private boolean participates(String foregroundPackage) {
-        return AppModePolicy.shouldRecognize(
+        return AppModePolicy.participates(
                 isEffectivelyArmed(System.currentTimeMillis()),
-                getIncludedPackages(),
                 foregroundPackage,
                 context.getPackageName(),
                 inputMethodPackage());
@@ -340,7 +387,7 @@ public final class AppModeManager {
         // Lab reserves MediaProjection for video and runs only Accessibility censoring. It does
         // not replace the saved capture method, module switches or normal-session intent.
         if (CensorLabCensorSession.isActive()) {
-            return AppModePolicy.shouldRecognize(true, getIncludedPackages(), foregroundPackage,
+            return isCensorPackage(foregroundPackage) && AppModePolicy.participates(true, foregroundPackage,
                     context.getPackageName(), inputMethodPackage());
         }
         if (PointsFeaturePauses.paused(context, PointsFeaturePauses.CENSOR)
@@ -348,7 +395,7 @@ public final class AppModeManager {
         if (new SettingsRepository(context).loadCaptureMethod() != CaptureMethod.APP_MODE) {
             return false;
         }
-        return participates(foregroundPackage);
+        return isCensorPackage(foregroundPackage) && participates(foregroundPackage);
     }
 
     public boolean shouldShowSubliminal(String foregroundPackage) {
@@ -362,14 +409,21 @@ public final class AppModeManager {
     public Set<String> timerScopeForForeground(String foregroundPackage) {
         if (CensorLabCensorSession.isActive()) return Set.of();
         if (!limitsRuntimeEnabled()) return Set.of();
+        boolean eligible = AppModePolicy.shouldLimit(isEffectivelyArmed(System.currentTimeMillis()),
+                        isTimeLimitPackage(foregroundPackage), foregroundPackage,
+                context.getPackageName(), inputMethodPackage(), homePackage());
+        return eligible ? Set.of(foregroundPackage.trim()) : Set.of();
+    }
+
+    public boolean isActivityApp(String foregroundPackage) {
+        return AppModePolicy.isAppVisit(foregroundPackage, context.getPackageName(), inputMethodPackage(), homePackage());
+    }
+
+    private String homePackage() {
         android.content.pm.ResolveInfo home = context.getPackageManager().resolveActivity(
                 new android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_HOME),
                 android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
-        String homePackage = home == null || home.activityInfo == null ? "" : home.activityInfo.packageName;
-        boolean eligible = AppModePolicy.shouldLimit(isEffectivelyArmed(System.currentTimeMillis()),
-                        getIncludedPackages(), foregroundPackage,
-                context.getPackageName(), inputMethodPackage(), homePackage);
-        return eligible ? Set.of(foregroundPackage.trim()) : Set.of();
+        return home == null || home.activityInfo == null ? "" : home.activityInfo.packageName;
     }
 
     public boolean limitsRuntimeEnabled() {
@@ -377,7 +431,7 @@ public final class AppModeManager {
                 && new FeatureModuleManager(context).isLimitsEnabled();
     }
 
-    /** Effects use the same included apps without requiring the Censor module. */
+    /** Popup participation follows the active contract regardless of Censor app scope. */
     public boolean shouldShowPopups(String foregroundPackage) {
         if (CensorLabCensorSession.isActive()) return false;
         if (PointsFeaturePauses.paused(context, PointsFeaturePauses.POPUPS)

@@ -93,14 +93,8 @@ public final class InternalSubData {
             throw new IllegalStateException("Load internal observations from a separate page worker");
         long controller=ControllerPinManager.domWorkspaceRevision();
         if (!DummySubPreview.current(physical,record.generation,controller)) throw new SecurityException("Internal presentation authority changed");
-        java.util.Set<String> packages=new java.util.LinkedHashSet<>();
         Map<String,Object> apps=record.configuration().get("apps");
-        @SuppressWarnings("unchecked") java.util.Set<String> selected=(java.util.Set<String>)apps.get("app_included_packages_v1");
-        packages.addAll(selected);
-        if(Boolean.TRUE.equals(apps.get("app_include_all_v1"))) {
-            @SuppressWarnings("unchecked") java.util.Set<String> catalog=(java.util.Set<String>)apps.get("app_include_all_packages_v1");
-            packages.addAll(catalog);
-        }
+        java.util.Set<String> packages=com.subhub.app.appmode.AppFeatureScopes.internalTimeLimitPackages(apps);
         InternalRuntimePresentationSnapshot observed=await(ownerData().readProjection(record.generation,
                 com.subhub.app.stats.OwnerObservation.capture(System.currentTimeMillis()), packages));
         if(!DummySubPreview.current(physical,record.generation,controller)||!observed.record.equals(record)

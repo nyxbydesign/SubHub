@@ -209,7 +209,7 @@ public class RemoteActivityAndroidTest {
         receiver.revoke(SUB,generation);assertThrows(SecurityException.class,()->receiver.receive(SUB,replay));assertTrue(receiving.locate(oldest,20).entries.isEmpty());assertEquals(0,receiving.unreadCount());
         assertEquals(123,count(receiver,"activity_receipts"));
     }
-    @Test public void unpairedServiceWindowCallbacksPersistLocalSelectedAppAndReopenOnActivity() throws Exception {
+    @Test public void unpairedServiceWindowCallbacksPersistAppsOutsideBothFeatureLists() throws Exception {
         scope.outgoing();
         RemoteStore local = database(); String name = databases.get(databases.size() - 1);
         RemoteActivityRepository repository = new RemoteActivityRepository(context, local, () -> {}, notifications);
@@ -217,9 +217,12 @@ public class RemoteActivityAndroidTest {
         java.lang.reflect.Field installed = RemoteActivityRecorder.class.getDeclaredField("installed"); installed.setAccessible(true);
         RemoteActivityRecorder.Sink priorRecorder = (RemoteActivityRecorder.Sink) installed.get(null);
         com.subhub.app.appmode.AppModeManager mode = new com.subhub.app.appmode.AppModeManager(context);
-        mode.saveIncludedPackages(Collections.singleton("com.example.selected"));
-        context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
-                .putBoolean(com.subhub.app.appmode.AppModeManager.KEY_ALL_APPS, false).commit();
+        mode.setCensorAllAppsEnabled(false);
+        mode.saveCensorSelectedPackages(Set.of("com.example.censor"));
+        mode.setTimeLimitsAllAppsEnabled(false);
+        mode.saveTimeLimitSelectedPackages(Set.of("com.example.timer"));
+        assertFalse(mode.isCensorPackage("com.example.outside"));
+        assertFalse(mode.isTimeLimitPackage("com.example.outside"));
         try {
             assertTrue(local.peers(false).isEmpty()); RemoteActivityRecorder.install(repository);
             java.util.concurrent.atomic.AtomicReference<com.subhub.app.service.ScreenshotAccessibilityService> service = new java.util.concurrent.atomic.AtomicReference<>();
@@ -234,7 +237,7 @@ public class RemoteActivityAndroidTest {
             });
             // Invoke the actual callback without granting/binding Accessibility or starting capture.
             // This proves the service-to-recorder edge, not Android's live event delivery.
-            for (String app : Arrays.asList("com.example.unselected", "com.example.selected", "com.example.selected")) {
+            for (String app : Arrays.asList("com.example.seed", "com.example.outside", "com.example.outside", "com.android.systemui")) {
                 androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
                     android.view.accessibility.AccessibilityEvent event = android.view.accessibility.AccessibilityEvent.obtain(
                             android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED);
@@ -244,7 +247,7 @@ public class RemoteActivityAndroidTest {
             }
             drain(repository); assertEquals(1, repository.recent(PersonId.LOCAL, 20).size());
             ActivityEntry entry = repository.recent(PersonId.LOCAL, 1).get(0);
-            assertEquals("com.example.selected", entry.event.packageName); assertFalse(entry.unread);
+            assertEquals("com.example.outside", entry.event.packageName); assertFalse(entry.unread);
             assertTrue(repository.load(null, 20).entries.isEmpty());
             assertTrue(repository.recent(null, 20).isEmpty()); assertEquals(0, repository.unreadCount());
             assertEquals(entry.key, repository.load("local:MAX", 20).entries.get(0).key);
