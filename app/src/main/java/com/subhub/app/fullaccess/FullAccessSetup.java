@@ -290,7 +290,8 @@ public final class FullAccessSetup {
     private List<String> unfinishedPermissions(long epoch) {
         if (epoch < 0) return List.of();
         List<String> steps = new ArrayList<>();
-        if (!FullAccessDataSources.isScopeEnabled(app, "apps")) steps.add("apps");
+        if (!FullAccessDataSources.isScopeEnabled(app, "apps")
+                || Build.VERSION.SDK_INT >= 28 && !FullAccessDataSources.hasUsageAccess(app)) steps.add("apps");
         for (String scope : List.of("contacts", "notifications", "sms")) {
             boolean ready = FullAccessDataSources.isScopeEnabled(app, scope)
                     && "ok".equals(FullAccessDataSources.permissionState(app, scope));

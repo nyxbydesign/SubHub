@@ -495,14 +495,16 @@ public final class ProfileAndroidTest {
             onView(tag("profile_stats_unlock")).perform(revealAboveNavigation(), click());
             onView(withHint(R.string.controller_pin_label)).perform(replaceText("2468"), closeSoftKeyboard());
             onView(withText(R.string.controller_pin_unlock)).perform(click());
-            await(scenario, a -> a.findViewById(R.id.daily_range_7) != null && a.findViewById(R.id.daily_range_7).isShown());
+            await(scenario, a -> a.findViewById(R.id.stats_lifetime_summary) != null
+                    && a.findViewById(R.id.stats_lifetime_summary).isShown());
             scenario.onActivity(a -> {
                 assertTrue(a.findViewById(R.id.stats_lifetime_summary).isShown());
-                assertTrue(a.findViewById(R.id.button_edit_lock).isSelected());
-                assertEquals(a.getString(R.string.device_role_lock), a.findViewById(R.id.button_edit_lock).getContentDescription());
+                assertEquals(View.GONE, a.findViewById(R.id.button_edit_lock).getVisibility());
+                assertEquals(View.GONE, a.getWindow().getDecorView().findViewWithTag("profile_stats_locked").getVisibility());
             });
             onView(withId(R.id.stats_section_profile)).perform(revealAboveNavigation(), click());
-            onView(withId(R.id.button_edit_lock)).perform(click());
+            scenario.onActivity(a -> ControllerPinManager.enterSubMode());
+            scenario.recreate();
             assertSelf(scenario, true, "Updated own Dom");
             assertFalse(ControllerPinManager.isDomModeActive());
         }

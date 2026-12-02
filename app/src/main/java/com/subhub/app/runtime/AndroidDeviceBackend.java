@@ -77,8 +77,8 @@ final class AndroidDeviceBackend implements AppRuntimeGateway.Backend {
         return result;
     }
     @Override public CompletableFuture<Boolean> endLocalDevice(RuntimeSessionIdentity.ComponentObservation expected,
-            long controllerRevision) {
-        return factory.endLocalDevice(expected, controllerRevision);
+            long controllerRevision, boolean asSub) {
+        return factory.endLocalDevice(expected, controllerRevision, asSub);
     }
     @Override public CompletableFuture<AppRuntimeGateway.InternalStatus> internalStatus(
             AppRuntimeGateway.InternalStartSpec specification) {

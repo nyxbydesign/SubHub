@@ -10,6 +10,7 @@ import androidx.annotation.StringRes;
 import androidx.core.view.ViewCompat;
 
 import com.subhub.app.R;
+import com.subhub.app.security.ControllerEditMode;
 
 /** Shared, accessible header geometry for primary destinations and secondary pages. */
 public final class PrimaryHeader {
@@ -75,6 +76,7 @@ public final class PrimaryHeader {
 
     private static void fitHeader(View root, ImageView icon, TextView title, boolean hasIcon, boolean keepIcon) {
         TextView control = editLockButton(root);
+        if (!ControllerEditMode.canSwitchWorkspace(root.getContext())) control.setVisibility(View.GONE);
         ViewGroup header = (ViewGroup) view(root);
         float density = root.getResources().getDisplayMetrics().density;
         int widthDp = root.getResources().getConfiguration().screenWidthDp;

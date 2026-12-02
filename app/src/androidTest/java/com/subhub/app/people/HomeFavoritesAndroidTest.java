@@ -513,7 +513,11 @@ public final class HomeFavoritesAndroidTest {
             awaitTag(scenario, "home_favorite:" + roster.get(0).id.value());
             awaitTag(scenario, "activity_preview_entry:fact-1");
             assertEquals(0, localReads.get());
-            onView(withId(R.id.button_edit_lock)).perform(click());
+            scenario.onActivity(activity -> {
+                assertEquals(View.GONE, activity.findViewById(R.id.button_edit_lock).getVisibility());
+                ControllerPinManager.enterSubMode();
+            });
+            scenario.recreate();
             awaitTag(scenario, "home_dom_unlock");
             int beforePeople = peopleReads.get(), beforeActivity = activityReads.get();
             SystemClock.sleep(1100);

@@ -197,7 +197,7 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
     }
 
     private boolean lockedOwnProfile() {
-        return hasSections && profileSelected && workspace == AchievementRole.DOM
+        return hasSections && profileSelected && workspace == AchievementRole.DOM && !workspace.accessible(this)
                 && com.subhub.app.security.DeviceRolePreferences.get(this)
                         == com.subhub.app.security.DeviceRolePreferences.Mode.DOM_ONLY;
     }

@@ -127,7 +127,7 @@ public final class AppRuntimeGateway {
             return result;
         }
         default CompletableFuture<Boolean> endLocalDevice(RuntimeSessionIdentity.ComponentObservation expected,
-                long controllerRevision) { return CompletableFuture.completedFuture(false); }
+                long controllerRevision, boolean asSub) { return CompletableFuture.completedFuture(false); }
         default CompletableFuture<InternalStatus> internalStatus(InternalStartSpec specification) {
             return CompletableFuture.completedFuture(new InternalStatus(InternalPhase.UNAVAILABLE, null));
         }
@@ -457,7 +457,12 @@ public final class AppRuntimeGateway {
     /** Completes true only when the exact local DEVICE owner has durably retired. */
     public CompletableFuture<Boolean> endLocalDevice(RuntimeSessionIdentity.ComponentObservation expected,
             long controllerRevision) {
-        return Objects.requireNonNull(backend.endLocalDevice(Objects.requireNonNull(expected), controllerRevision));
+        return Objects.requireNonNull(backend.endLocalDevice(Objects.requireNonNull(expected), controllerRevision, false));
+    }
+
+    public CompletableFuture<Boolean> endSubDevice(RuntimeSessionIdentity.ComponentObservation expected,
+            long controllerRevision) {
+        return Objects.requireNonNull(backend.endLocalDevice(Objects.requireNonNull(expected), controllerRevision, true));
     }
     public CompletableFuture<StartResult> rearmDevice(RearmReason reason,
             RuntimeSessionIdentity.ComponentObservation expected, Runnable admittedLegacyAction) {

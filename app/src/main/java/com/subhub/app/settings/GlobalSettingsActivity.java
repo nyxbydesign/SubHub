@@ -45,6 +45,7 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
     private DeviceRoleView role;
     private LinearLayout privacy, permissions, localPermissions, notifications, backgroundSync;
     private View permissionsHeading;
+    private View lockDomWorkspace;
     private HardcoreModeManager hardcore;
     private ActivityResultLauncher<Intent> hardcoreActivation, hardcoreAccessibility;
     private boolean updatingHardcore, restoreSubAfterHardcore, hardcoreAwaitingAndroid;
@@ -117,6 +118,11 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
             recreate();
         });
         device.addView(role, new LinearLayout.LayoutParams(-1, -2));
+        lockDomWorkspace = action(device, R.string.device_role_lock_workspace, () -> {
+            if (DeviceRolePreferences.get(this) != DeviceRolePreferences.Mode.DOM_ONLY) return;
+            ControllerPinManager.lockNow();
+            applyState();
+        });
 
         heading(body, R.string.device_settings_connections, "connections");
         LinearLayout connections = PersonUi.card(body);
@@ -164,6 +170,15 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
         action(localPermissions, R.string.settings_overlay,
                 () -> startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                         android.net.Uri.parse("package:" + getPackageName()))));
+        if (android.os.Build.VERSION.SDK_INT >= 28) {
+            action(localPermissions, R.string.full_access_usage_settings, () -> {
+                if (!DeviceRolePreferences.supportsSub(this)) return;
+                try { startActivity(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)); }
+                catch (android.content.ActivityNotFoundException unavailable) {
+                    android.widget.Toast.makeText(this, R.string.full_access_unavailable, android.widget.Toast.LENGTH_SHORT).show();
+                }
+            }).setTag("settings_usage_access");
+        }
         action(localPermissions, R.string.settings_battery,
                 () -> startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)));
         heading(body, R.string.device_settings_app, "app");
@@ -286,6 +301,8 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
     private void applyState() {
         if (binding == null || role == null) return;
         role.refresh();
+        lockDomWorkspace.setVisibility(DeviceRolePreferences.get(this) == DeviceRolePreferences.Mode.DOM_ONLY
+                && ControllerPinManager.isDomWorkspaceUnlocked() ? View.VISIBLE : View.GONE);
         com.subhub.app.remote.BackgroundSyncControls.bind(this, backgroundSync);
         com.subhub.app.notifications.NotificationControls.bind(this, notifications);
         refreshConnection();
@@ -300,13 +317,16 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
             binding.settingsSections.addView(binding.hardcoreCard, position, new LinearLayout.LayoutParams(-1, -2));
             refreshHardcoreState();
         }
-        boolean connected = new AppModeManager(this).isAccessibilityEnabled() && ScreenshotAccessibilityService.isRunning();
-        binding.serviceStatus.setText(connected ? "" : getString(new AppModeManager(this).isAccessibilityEnabled()
+        boolean accessibility = local && new AppModeManager(this).isAccessibilityEnabled();
+        boolean connected = accessibility && ScreenshotAccessibilityService.isRunning();
+        if (local) binding.serviceStatus.setText(connected ? "" : getString(accessibility
                 ? R.string.apps_accessibility_reconnecting : R.string.apps_accessibility_off));
         binding.serviceStatus.setVisibility(local && !connected ? View.VISIBLE : View.GONE);
         com.subhub.app.privacy.PrivacyControls.bind(this, privacy, this::applyState);
         PrimaryHeader.backButton(binding.getRoot()).setVisibility(View.GONE);
-        ControllerEditMode.renderButton(this, PrimaryHeader.editLockButton(binding.getRoot()));
+        TextView switchRole = PrimaryHeader.editLockButton(binding.getRoot());
+        switchRole.setVisibility(ControllerEditMode.canSwitchWorkspace(this) ? View.VISIBLE : View.GONE);
+        ControllerEditMode.renderButton(this, switchRole);
         PrimaryHeader.bindPrimary(binding.getRoot(), R.drawable.ic_tab_settings, R.string.global_settings_title, 0);
         SubHubNavigation.bind(this, binding.getRoot(), SubHubNavigation.Screen.SETTINGS);
         if (requestedGroup != null) {

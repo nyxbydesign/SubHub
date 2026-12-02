@@ -24,7 +24,7 @@ final class OverviewSession {
     private final OverviewUi.HomeHeader header, pairedHeader;
     private final LinearLayout pairedMetrics, statusLine, time, timeCopy;
     private final ImageView clockIcon;
-    private final TextView state, caption, pay, pause;
+    private final TextView state, caption, pay, pause, end;
     private final View stateDot;
     private final ActionFooter footer;
     private final Drawable normalPauseBackground;
@@ -43,6 +43,7 @@ final class OverviewSession {
         clock = activity.findViewById(R.id.service_elapsed);
         pay = activity.findViewById(R.id.sub_wallet_pay);
         pause = activity.findViewById(R.id.sub_wallet_pause);
+        end = activity.findViewById(R.id.sub_session_end);
         normalPauseBackground = pause.getBackground();
         normalPauseText = pause.getTextColors();
         originalPausePadding = new int[]{pause.getPaddingStart(), pause.getPaddingTop(),
@@ -109,7 +110,7 @@ final class OverviewSession {
         service.setLayoutParams(serviceSize);
         service.setTouchDelegate(null);
         for (View view : new View[]{header, pairedHeader, active, pairedMetrics, time, clock, statusLine,
-                caption, footer, relationship, pay, pause}) detach(view);
+                caption, footer, relationship, pay, pause, end}) detach(view);
         status.setVisibility(compact ? View.GONE : View.VISIBLE);
         clock.setOverview(compact);
         originalCaption.setVisibility(compact ? View.GONE : View.VISIBLE);
@@ -136,7 +137,7 @@ final class OverviewSession {
                 service.addView(active, 2, originalActiveSize);
             }
         }
-        attachWalletActions(merged);
+        attachActions(merged);
     }
 
     private void addPairedMetrics() {
@@ -152,7 +153,7 @@ final class OverviewSession {
         pairedMetrics.addView(statusLine, stateSize);
     }
 
-    private void attachWalletActions(boolean merged) {
+    private void attachActions(boolean merged) {
         pause.setBackground(merged ? activity.getDrawable(R.drawable.bg_role_primary) : normalPauseBackground);
         pause.setPaddingRelative(originalPausePadding[0], originalPausePadding[1],
                 originalPausePadding[2], originalPausePadding[3]);
@@ -165,6 +166,9 @@ final class OverviewSession {
             service.addView(pay, new LinearLayout.LayoutParams(-1, -2));
             service.addView(pause, new LinearLayout.LayoutParams(-1, -2));
         }
+        LinearLayout.LayoutParams endSize = new LinearLayout.LayoutParams(-1, -2);
+        endSize.topMargin = dp(6);
+        service.addView(end, endSize);
     }
 
     private static void detach(View view) {

@@ -37,6 +37,7 @@
     <string name="role_session">Session</string>
     <string name="role_start_session">Start session</string>
     <string name="role_end_session">End session</string>
+    <string name="role_end_session_unavailable">The session could not be ended.</string>
     <string name="role_no_app_limits">No daily app limits configured</string>
     <string name="role_app_time">App time</string>
     <string name="role_allowance_usage">%1$d / %2$d min</string>

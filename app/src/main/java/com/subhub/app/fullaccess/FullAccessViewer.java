@@ -821,8 +821,22 @@ final class FullAccessViewer implements AutoCloseable {
                                 R.string.paired_notification_signal_title) : preview.title(),
                                 preview.detail(), R.drawable.ic_notification_subhub, false, null, null)));
         }
-        if (pages.usageMissing) entries.add(note("usage", session.usagePermissionMissing
-                ? R.string.full_access_usage_permission_remote : R.string.full_access_usage_unavailable));
+        if (pages.usageMissing) {
+            if (session.usagePermissionMissing && demo != null) {
+                entries.add(new BlackmailList.Row("usage", (row, position) -> {
+                    PersonUi.text(row, activity.getText(R.string.full_access_usage_permission_local), false);
+                    PersonUi.action(row, R.string.full_access_usage_settings, () -> {
+                        if (!current(session)) return;
+                        try { activity.startActivity(new Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS)); }
+                        catch (android.content.ActivityNotFoundException unavailable) {
+                            android.widget.Toast.makeText(activity, R.string.full_access_unavailable,
+                                    android.widget.Toast.LENGTH_SHORT).show();
+                        }
+                    }, false);
+                }));
+            } else entries.add(note("usage", session.usagePermissionMissing
+                    ? R.string.full_access_usage_permission_remote : R.string.full_access_usage_unavailable));
+        }
         if (session.legacyRows) entries.add(note("legacy", R.string.blackmail_detail_update));
         boolean contacts = "contacts".equals(session.scope);
         int visibleItems = 0;

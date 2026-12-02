@@ -118,7 +118,9 @@
     <string name="demo_full_access_notifications_setup_required">In Edit profile, choose Review notification access to start saving new notifications on this phone.</string>
     <string name="full_access_browse_files">Browse files</string>
     <string name="full_access_close_view">Close</string>
-    <string name="full_access_usage_permission_remote">Usage Access is off on the sharing device. Enable it in Android Settings to see app times.</string>
+    <string name="full_access_usage_permission_remote">On the sharing device, open SubHub → Settings → Permissions → Usage Access, then allow SubHub to see app times.</string>
+    <string name="full_access_usage_permission_local">Allow Usage Access on this device to see app times.</string>
+    <string name="full_access_usage_settings">Usage Access</string>
     <string name="full_access_copy_number">Copy phone number</string>
     <string name="full_access_phone_number">Phone number</string>
     <string name="full_access_number_copied">Phone number copied</string>

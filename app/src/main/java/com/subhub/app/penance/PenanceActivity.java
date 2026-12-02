@@ -374,7 +374,7 @@ public final class PenanceActivity extends AppCompatActivity {
         boolean editing = FeatureEditorSession.canEdit(this, "wallet");
         ControllerEditMode.renderButton(this, PrimaryHeader.editLockButton(binding.getRoot()));
         PrimaryHeader.editLockButton(binding.getRoot())
-                .setVisibility(editing ? View.VISIBLE : View.GONE);
+                .setVisibility(editing && ControllerEditMode.canSwitchWorkspace(this) ? View.VISIBLE : View.GONE);
         PrimaryHeader.subtitle(binding.getRoot()).setText(com.subhub.app.people.ProfileNames.get(this, false));
         PrimaryHeader.subtitle(binding.getRoot()).setVisibility(
                 ControllerPinManager.isDomModeActive() ? View.VISIBLE : View.GONE);

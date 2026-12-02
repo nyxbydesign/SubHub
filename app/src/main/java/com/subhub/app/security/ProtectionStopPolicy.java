@@ -18,6 +18,11 @@ public final class ProtectionStopPolicy {
         return domMode || paidPauseActive ? Decision.ALLOW : Decision.REQUIRE_CONTROLLER;
     }
 
+    public static boolean allowsSubSessionEnd(Context context) {
+        return DeviceRolePreferences.supportsSub(context) && !DeviceRolePreferences.isDomWorkspace(context)
+                && !new HardcoreModeManager(context).isRequested();
+    }
+
     /** Notification actions cannot present the controller-PIN UI. */
     public static boolean showNotificationStop(Context context) {
         return ControllerPinManager.isDomModeActive()

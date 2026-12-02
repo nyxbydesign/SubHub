@@ -564,15 +564,17 @@ final class AndroidRuntimeFactory implements RuntimeCaptureHost.Gateway, Interna
                     ||state.persisted.phase==RuntimeOwnerStore.Phase.STOPPING);
     }
     CompletableFuture<Boolean> endLocalDevice(RuntimeSessionIdentity.ComponentObservation expected,
-            long controllerRevision) {
+            long controllerRevision, boolean asSub) {
         Objects.requireNonNull(expected);
         return submitDevice(() -> {
             final DeviceAssembly exact;
             final CompletableFuture<Boolean> end = new CompletableFuture<>();
             synchronized (RuntimeSessionIdentity.LOCK) {
                 Binding selected = current;
+                boolean allowed = asSub ? com.subhub.app.security.ProtectionStopPolicy.allowsSubSessionEnd(physical)
+                        : ControllerPinManager.isDomModeActive();
                 if (selected == null || selected.device == null
-                        || !ControllerPinManager.isDomModeActive()
+                        || !allowed
                         || controllerRevision != ControllerPinManager.domWorkspaceRevision())
                     return CompletableFuture.completedFuture(false);
                 exact = selected.device;

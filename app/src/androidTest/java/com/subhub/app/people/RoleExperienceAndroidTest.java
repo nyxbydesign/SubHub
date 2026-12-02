@@ -35,6 +35,7 @@ import com.subhub.app.commitment.ServiceElapsedView;
 import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.settings.GlobalSettingsActivity;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.stats.StatsActivity;
@@ -444,22 +445,27 @@ public final class RoleExperienceAndroidTest {
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
-    public void subHasNoEndSessionControlAndCannotInvokeTheLocalAction() throws Exception {
+    public void subCanEndSessionOnlyWhenHardcoreIsOff() throws Exception {
         ControllerPinManager.enterDomMode();
-        new AppModeManager(context).startPermanentService();
+        assertTrue(new AppModeManager(context).startPermanentService());
+        var hardcore = new com.subhub.app.security.HardcoreModeManager(context);
+        hardcore.beginActivation();
         ControllerPinManager.enterSubMode();
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
             MainActivity session = resumed(MainActivity.class);
             await(() -> session.findViewById(R.id.button_protection).getVisibility() == View.GONE);
-            onMain(() -> {
-                assertFalse(session.findViewById(R.id.button_protection).isShown());
-                session.findViewById(R.id.button_protection).performClick();
-            });
+            onMain(() -> assertFalse(session.findViewById(R.id.sub_session_end).isShown()));
             assertFalse(LocalSessionControls.end(context, PersonId.LOCAL));
+            assertFalse(LocalSessionControls.endAsSub(context).get(5, java.util.concurrent.TimeUnit.SECONDS));
             assertTrue(LocalSessionControls.isActive(context));
+            hardcore.cancelPendingActivation();
+            await(() -> session.findViewById(R.id.sub_session_end).isShown());
+            tap(session, R.id.sub_session_end);
+            await(() -> !LocalSessionControls.isActive(context)
+                    && session.findViewById(R.id.sub_session_end).getVisibility() == View.GONE);
+            assertFalse(new AppModeManager(context).isArmed());
             assertFalse(ControllerPinManager.isDomModeActive());
-            capture(session, "sub-active-session-read-only");
-        }
+        } finally { hardcore.cancelPendingActivation(); }
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
@@ -482,6 +488,32 @@ public final class RoleExperienceAndroidTest {
             assertFalse(context.getSharedPreferences("subhub_penance", 0).contains("paid_pause_active_until"));
             new com.subhub.app.penance.PaidPauseManager(context).finish();
             assertFalse(new AppModeManager(context).isArmed());
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void fixedRoleHomeAndSettingsHideTheWorkspaceSwitch() {
+        SharedPreferences settings = new SettingsRepository(context).preferences();
+        for (DeviceRolePreferences.Mode role : new DeviceRolePreferences.Mode[]{
+                DeviceRolePreferences.Mode.SUB_ONLY, DeviceRolePreferences.Mode.DOM_ONLY}) {
+            assertTrue(settings.edit().putString(DeviceRolePreferences.KEY_MODE, role.name()).commit());
+            try (ActivityScenario<MainActivity> home = ActivityScenario.launch(home())) {
+                home.onActivity(activity -> {
+                    assertEquals(View.GONE, activity.findViewById(R.id.button_edit_lock).getVisibility());
+                    assertEquals(activity.getString(role == DeviceRolePreferences.Mode.DOM_ONLY
+                                    ? R.string.role_dom : R.string.role_sub),
+                            ((TextView) activity.findViewById(R.id.header_role_badge)).getText().toString());
+                });
+            }
+            try (ActivityScenario<GlobalSettingsActivity> page = ActivityScenario.launch(GlobalSettingsActivity.class)) {
+                page.onActivity(activity -> {
+                    assertEquals(View.GONE, activity.findViewById(R.id.button_edit_lock).getVisibility());
+                    assertEquals(role == DeviceRolePreferences.Mode.SUB_ONLY,
+                            activity.findViewById(R.id.android_access_card).isShown());
+                    assertEquals(role == DeviceRolePreferences.Mode.SUB_ONLY,
+                            activity.findViewById(android.R.id.content).findViewWithTag("settings_usage_access").isShown());
+                });
+            }
         }
     }
 

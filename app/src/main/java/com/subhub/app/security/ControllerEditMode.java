@@ -1,6 +1,7 @@
 package com.subhub.app.security;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.view.View;
 import android.widget.TextView;
@@ -43,18 +44,19 @@ public final class ControllerEditMode {
 
     public static void renderButton(Activity activity, TextView button) {
         boolean unlocked = ControllerPinManager.isDomWorkspaceUnlocked();
-        DeviceRolePreferences.Mode mode = DeviceRolePreferences.get(activity);
-        boolean both = mode == DeviceRolePreferences.Mode.BOTH;
+        if (!canSwitchWorkspace(activity)) button.setVisibility(View.GONE);
         boolean domWorkspace = DeviceRolePreferences.isDomWorkspace(activity);
-        button.setText(both ? unlocked ? R.string.role_dom : R.string.role_sub
-                : unlocked ? R.string.device_role_lock : R.string.device_role_unlock);
+        button.setText(unlocked ? R.string.role_dom : R.string.role_sub);
         button.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, 0, 0);
-        button.setContentDescription(activity.getString(both ? unlocked ? R.string.role_enter_sub : R.string.role_enter_dom
-                : unlocked ? R.string.device_role_lock : R.string.device_role_unlock));
+        button.setContentDescription(activity.getString(unlocked ? R.string.role_enter_sub : R.string.role_enter_dom));
         androidx.appcompat.widget.TooltipCompat.setTooltipText(button, button.getContentDescription());
         button.setSelected(unlocked);
         TextView badge = activity.findViewById(R.id.header_role_badge);
         if (badge != null) badge.setText(domWorkspace ? R.string.role_dom : R.string.role_sub);
+    }
+
+    public static boolean canSwitchWorkspace(Context context) {
+        return DeviceRolePreferences.get(context) == DeviceRolePreferences.Mode.BOTH;
     }
 
     public boolean isEditing() {

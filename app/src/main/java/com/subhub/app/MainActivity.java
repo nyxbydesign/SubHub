@@ -134,6 +134,7 @@ public final class MainActivity extends AppCompatActivity {
     private boolean startFlowAwaitingOverlay;
     private boolean startFlowAwaitingNotification;
     private boolean localSessionPage;
+    private boolean endingSubSession;
     private final EnumSet<HomePermissionPolicy.Requirement> attemptedPermissions =
             EnumSet.noneOf(HomePermissionPolicy.Requirement.class);
     private com.subhub.app.util.AsyncUiScope uiData;
@@ -261,6 +262,7 @@ public final class MainActivity extends AppCompatActivity {
         binding.subWalletPay.setOnClickListener(
                 view -> startActivity(new Intent(this, PenanceActivity.class)));
         binding.subWalletPause.setOnClickListener(view -> beginPaidPause());
+        binding.subSessionEnd.setOnClickListener(view -> endSubSession());
         View.OnClickListener openContract = view -> startActivity(new Intent(this,
                 com.subhub.app.people.ContractActivity.class));
         binding.subCensorCard.setOnClickListener(openContract);
@@ -445,6 +447,9 @@ public final class MainActivity extends AppCompatActivity {
         boolean service = new AppModeManager(this).isArmed() || ScreenCaptureService.isRunning()
                 || ScreenshotAccessibilityService.isRecognitionActive() || paused;
         if (roleHome != null) roleHome.renderOverviewSession(service, paused);
+        binding.subSessionEnd.setVisibility(service && com.subhub.app.security.ProtectionStopPolicy.allowsSubSessionEnd(this)
+                ? View.VISIBLE : View.GONE);
+        binding.subSessionEnd.setEnabled(!endingSubSession);
         long elapsed = service ? CommitmentManager.currentServiceElapsedMillis(this) : -1;
         if (elapsed < 0) {
             binding.serviceElapsedPanel.setVisibility(View.GONE);
@@ -650,9 +655,7 @@ public final class MainActivity extends AppCompatActivity {
     private void renderEditState() {
         if (binding == null) return;
         ControllerEditMode.renderButton(this, editLockButton);
-        editLockButton.setVisibility(DeviceRolePreferences.supportsDom(this)
-                || ControllerPinManager.isDomWorkspaceUnlocked() ? View.VISIBLE : View.GONE);
-        if (!DeviceRolePreferences.supportsSub(this)) editLockButton.setText(R.string.role_dom);
+        editLockButton.setVisibility(ControllerEditMode.canSwitchWorkspace(this) ? View.VISIBLE : View.GONE);
         PrimaryHeader.backButton(binding.getRoot()).setVisibility(localSessionPage ? View.VISIBLE : View.GONE);
         PrimaryHeader.backButton(binding.getRoot()).setOnClickListener(view -> finish());
         PrimaryHeader.bindPrimary(binding.getRoot(), localSessionPage
@@ -678,6 +681,7 @@ public final class MainActivity extends AppCompatActivity {
             binding.buttonProtection.setVisibility(View.GONE);
             binding.subWalletPay.setVisibility(View.GONE);
             binding.subWalletPause.setVisibility(View.GONE);
+            binding.subSessionEnd.setVisibility(View.GONE);
             if (roleHome != null) roleHome.refresh(true);
             return;
         }
@@ -737,6 +741,20 @@ public final class MainActivity extends AppCompatActivity {
         startActivity(
                 new Intent(this, PenanceActivity.class)
                         .putExtra(PenanceActivity.EXTRA_BEGIN_PAID_PAUSE, true));
+    }
+
+    private void endSubSession() {
+        if (endingSubSession || !com.subhub.app.security.ProtectionStopPolicy.allowsSubSessionEnd(this)) return;
+        endingSubSession = true;
+        binding.subSessionEnd.setEnabled(false);
+        com.subhub.app.people.LocalSessionControls.endAsSub(this).whenComplete((ended, failure) ->
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) return;
+                    endingSubSession = false;
+                    renderServiceState();
+                    updateProtectionButton(ScreenCaptureService.isRunning());
+                    if (failure != null || !Boolean.TRUE.equals(ended)) showStatus(R.string.role_end_session_unavailable);
+                }));
     }
 
     public Intent singleSubTasksIntent() {
