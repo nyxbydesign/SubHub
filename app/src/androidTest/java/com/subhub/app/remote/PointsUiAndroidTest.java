@@ -96,7 +96,7 @@ public final class PointsUiAndroidTest {
                 expectReason(scenario, "Newer reward three");
                 scenario.onActivity(activity -> assertFalse(hasReason(
                         activity.findViewById(R.id.role_page_body), "Helped prepare dinner")));
-                onView(withText(R.string.points_view_activity)).perform(NativeUiActions.revealAboveNavigation(), click());
+                onView(withText(R.string.view_activity)).perform(NativeUiActions.revealAboveNavigation(), click());
                 awaitTag(scenario, "points_balance_history");
                 expectReason(scenario, "Helped prepare dinner");
             } finally {
@@ -215,7 +215,7 @@ public final class PointsUiAndroidTest {
                         .findFirst().orElseThrow();
                 try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
                     awaitTag(scenario, "points_recent_activity");
-                    onView(withText(R.string.points_view_activity)).perform(NativeUiActions.revealAboveNavigation(), click());
+                    onView(withText(R.string.view_activity)).perform(NativeUiActions.revealAboveNavigation(), click());
                     String returnTag = "points_return_use:" + used.id();
                     awaitTag(scenario, returnTag);
                     onView(withTagValue(is((Object) returnTag))).perform(NativeUiActions.revealAboveNavigation());

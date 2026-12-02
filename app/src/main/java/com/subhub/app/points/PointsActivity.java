@@ -657,22 +657,19 @@ public final class PointsActivity extends RolePage {
     private void recentActivity(ViewState state) {
         LinearLayout card = PersonUi.card(body);
         card.setTag("points_recent_activity");
-        OverviewUi.homeHeader(card, R.string.points_recent_activity);
+        List<Entry> history = state.history().stream().filter(PointsRepository::visibleHistoryEntry).limit(3)
+                .collect(Collectors.toList());
+        boolean hasActivity = !history.isEmpty() || state.requests().stream()
+                .anyMatch(request -> request.waitingPurchase() || !openRequest(request));
+        OverviewUi.HomeHeader header = OverviewUi.homeHeader(card, R.string.overview_activity);
+        if (hasActivity)
+            header.action(R.string.view_activity, () -> move(Page.HISTORY)).setTag("points_view_activity");
         for (Request request : state.requests()) {
             if (request.waitingPurchase()) PointsViews.row(card, null, request.item().title(),
                     getString(R.string.points_purchase_waiting), "", null);
         }
-        List<Entry> history = state.history().stream().filter(PointsRepository::visibleHistoryEntry).limit(3)
-                .collect(Collectors.toList());
         for (Entry row : history) entry(card, row, state, false);
-        if (history.isEmpty() && state.requests().stream().noneMatch(Request::waitingPurchase)
-                && state.requests().stream().allMatch(PointsActivity::openRequest)) {
-            PersonUi.text(card, getString(R.string.points_no_history), false);
-        } else {
-            OverviewUi.row(card, R.drawable.ic_shell_activity,
-                    getString(R.string.points_view_activity), "", () -> move(Page.HISTORY))
-                    .setTag("points_view_activity");
-        }
+        if (!hasActivity) PersonUi.text(card, getString(R.string.points_no_history), false);
     }
 
     private void balance(ViewState state) {

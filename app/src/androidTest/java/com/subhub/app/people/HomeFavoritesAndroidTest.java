@@ -348,11 +348,14 @@ public final class HomeFavoritesAndroidTest {
                 assertTrue(header instanceof OverviewUi.HomeHeader);
                 assertNotNull(header.findViewWithTag("home_card_underline"));
                 assertTrue(contains(header, a.getString(R.string.overview_activity)));
-                ViewGroup action = card.findViewWithTag("people_activity_open");
+                ViewGroup preview = card.findViewWithTag("activity_preview:all");
+                assertEquals(2, preview.getChildCount());
+                assertSame(header, preview.getChildAt(0));
+                TextView action = header.findViewWithTag("people_activity_open");
+                assertNotNull(action);
                 assertTrue(action.isShown() && action.isEnabled() && action.isClickable());
-                assertTrue(action.getHeight() >= PersonUi.dp(a, 48));
-                assertTrue(contains(action, a.getString(R.string.people_show_all_activity)));
-                assertTrue(action.getChildAt(0) instanceof android.widget.ImageView);
+                assertEquals(a.getString(R.string.view_activity), action.getText().toString());
+                assertNotNull(action.getCompoundDrawablesRelative()[2]);
             });
         }
     }
@@ -366,7 +369,7 @@ public final class HomeFavoritesAndroidTest {
             scenario.onActivity(a->{
                 View preview=a.findViewById(android.R.id.content).findViewWithTag("activity_preview:all");
                 assertEquals(java.util.Arrays.asList("activity_preview_entry:fact-0","activity_preview_entry:fact-1","activity_preview_entry:fact-2"),tags(preview,"activity_preview_entry:"));
-                assertTrue(contains(preview,a.getString(R.string.people_show_all_activity)));
+                assertTrue(contains(preview,a.getString(R.string.view_activity)));
                 assertEquals(3,recentLimit.get());assertEquals(0,markedReads.get());
             });
             ProfileStatsActivityAndroidTest.captureNativeProfile(rosterHost,"subs-preview-three","activity_preview:all");

@@ -6,5 +6,5 @@
     <string name="profile_stats_feature_totals">Feature totals</string>
     <item type="id" name="profile_stats_allowances" />
     <item type="id" name="profile_stats_current" />
-    <string name="people_show_all_activity">Show all activity</string>
+    <string name="view_activity">View activity</string>
 </resources>

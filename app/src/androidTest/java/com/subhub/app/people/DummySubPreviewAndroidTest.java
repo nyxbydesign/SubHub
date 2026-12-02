@@ -558,8 +558,9 @@ public final class DummySubPreviewAndroidTest {
                 assertNull(tagged(activity, "points_sub:" + DummySubPreview.ID.value()));
                 View pending = pointsSectionCard(activity, "points_pending_requests", R.string.points_pending_uses);
                 assertTrue(hasText(pending, context.getString(R.string.points_no_pending)));
-                View recent = pointsSectionCard(activity, "points_recent_activity", R.string.points_recent_activity);
+                View recent = pointsSectionCard(activity, "points_recent_activity", R.string.overview_activity);
                 assertTrue(hasText(recent, context.getString(R.string.points_no_history)));
+                assertNull(recent.findViewWithTag("points_view_activity"));
             });
             Instrumentation.ActivityMonitor monitor = instrumentation.addMonitor(PointsActivity.class.getName(), null, false);
             try {
@@ -576,7 +577,7 @@ public final class DummySubPreviewAndroidTest {
                     assertEquals(View.GONE, buyer.findViewById(R.id.primary_header_settings).getVisibility());
                     assertNull(tagged(buyer, "points_add_adjustment"));
                     assertNull(tagged(buyer, "points_pending_requests"));
-                    View recent = pointsSectionCard(buyer, "points_recent_activity", R.string.points_recent_activity);
+                    View recent = pointsSectionCard(buyer, "points_recent_activity", R.string.overview_activity);
                     assertTrue(hasText(recent, context.getString(R.string.points_no_history)));
                 });
                 PointsRepository shop = new PointsRepository(context);
@@ -621,14 +622,14 @@ public final class DummySubPreviewAndroidTest {
             scenario.onActivity(activity::set);
             await(() -> tagged(activity.get(), "points_recent_activity") != null);
             scenario.onActivity(page -> {
-                ViewGroup action = (ViewGroup) tagged(page, "points_view_activity");
+                ViewGroup preview = pointsSectionCard(page, "points_recent_activity", R.string.overview_activity);
+                assertEquals(4, preview.getChildCount());
+                TextView action = preview.getChildAt(0).findViewWithTag("points_view_activity");
                 assertNotNull(action);
-                assertTrue(action.getChildAt(0) instanceof android.widget.ImageView);
-                android.widget.ImageView icon = (android.widget.ImageView) action.getChildAt(0);
-                assertEquals(page.getColor(R.color.text_primary), icon.getImageTintList().getDefaultColor());
-                assertNull(icon.getBackground());
+                assertEquals(page.getString(R.string.view_activity), action.getText().toString());
+                assertNotNull(action.getCompoundDrawablesRelative()[2]);
             });
-            onView(withText(R.string.points_view_activity)).perform(revealAboveNavigation(), click());
+            onView(withText(R.string.view_activity)).perform(revealAboveNavigation(), click());
             await(() -> tagged(activity.get(), "points_balance_history") != null);
             scenario.onActivity(page -> assertEquals(24,
                     pointsSectionCard(page, "points_balance_history", R.string.points_recent_activity).getChildCount() - 1));
@@ -724,8 +725,8 @@ public final class DummySubPreviewAndroidTest {
                     assertTrue(hasText(group, request.item().title()));
                     assertTrue(hasText(group, context.getString(R.string.points_approve)));
                 }
-                View recent = pointsSectionCard(activity, "points_recent_activity", R.string.points_recent_activity);
-                assertTrue(hasText(recent, context.getString(R.string.points_view_activity)));
+                View recent = pointsSectionCard(activity, "points_recent_activity", R.string.overview_activity);
+                assertTrue(hasText(recent, context.getString(R.string.view_activity)));
                 return true;
             });
             onView(withText(startsWith("Retained Demo credit\n"))).perform(revealAboveNavigation())

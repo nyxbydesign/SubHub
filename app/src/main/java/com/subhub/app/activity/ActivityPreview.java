@@ -116,20 +116,16 @@ public final class ActivityPreview {
             setTag("activity_preview:" + (person == null ? "all" : person.value()));
             setBackgroundResource(overview || subs ? R.drawable.bg_overview_card : R.drawable.bg_card);
             com.subhub.app.util.UiIdentity.cardPadding(this);
-            if (subs) OverviewUi.homeHeader(this, R.string.overview_activity);
-            else {
-                int title = R.string.overview_activity;
-                if (!overview) title = ActivitySources.repository().localOnly()
-                        ? R.string.dom_activity_recent_local : R.string.dom_activity_recent;
-                OverviewUi.homeHeader(this, title)
-                        .action(R.string.dom_activity_view_all, this::openAll)
-                        .setTag("activity_preview_view_all:" + (person == null ? "all" : person.value()));
-            }
+            int title = R.string.overview_activity;
+            if (!overview && !subs) title = ActivitySources.repository().localOnly()
+                    ? R.string.dom_activity_recent_local : R.string.dom_activity_recent;
+            OverviewUi.homeHeader(this, title)
+                    .action(subs ? R.string.view_activity : R.string.dom_activity_view_all, this::openAll)
+                    .setTag(subs ? "people_activity_open"
+                            : "activity_preview_view_all:" + (person == null ? "all" : person.value()));
             rows = PersonUi.column(context);
             addView(rows, new LayoutParams(-1, -2));
             PersonUi.text(rows, context.getString(R.string.role_loading), false);
-            if (subs) OverviewUi.row(this, R.drawable.ic_shell_activity,
-                    context.getString(R.string.people_show_all_activity), "", this::openAll).setTag("people_activity_open");
         }
 
         private void openAll() {
