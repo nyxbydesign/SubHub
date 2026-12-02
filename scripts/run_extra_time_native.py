@@ -170,7 +170,7 @@ SUBHUB_PASS_SOURCE_ONLY = {
         "hardcoreStateCannotOverrideAnySavedFeatureChoice",
         "hardcoreStateCannotBypassQueuedFeatureRefusal",
         "remoteSnapshotsCannotContainLocalConsentOrHardcoreAuthority",
-        "optingOutOfOneFeatureStillAllowsAnUnrelatedDurationChange",
+        "legacyDurationDecodesButDoesNotChangeLocalPreferences",
         "disabledLimitsAlsoRefuseChangesToIndividualAllowances",
         "gagRulesRequireNegotiationAndAnAppliedCommandFromTheCurrentPairing",
         "contractDomProfileFollowsAppliedOwnerDespiteOtherRelationshipsAndUpdates",
