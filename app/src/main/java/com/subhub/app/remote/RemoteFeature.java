@@ -68,6 +68,8 @@ public final class RemoteFeature {
     private final Semaphore revocations=new Semaphore(1);
     private final ThreadPoolExecutor fullAccessIncoming = fullAccessWorkers("subhub-full-access-share");
     private final ThreadPoolExecutor fullAccessOutgoing = fullAccessWorkers("subhub-full-access-view");
+    private final ThreadPoolExecutor screenShareIncoming = fullAccessWorkers("subhub-screen-share-send");
+    private final ThreadPoolExecutor screenShareOutgoing = fullAccessWorkers("subhub-screen-share-open");
     private final ThreadPoolExecutor notificationSignalIncoming = notificationSignalWorker("receive");
     private final ThreadPoolExecutor notificationSignalOutgoing = notificationSignalWorker("send");
     private final NotificationPreviewInbox notificationPreviewInbox = new NotificationPreviewInbox();
@@ -107,6 +109,11 @@ public final class RemoteFeature {
                 new SynchronousQueue<>(), runnable -> new Thread(runnable, name),
                 new ThreadPoolExecutor.AbortPolicy());
     }
+    private ThreadPoolExecutor fullAccessPool(String scope, boolean incoming) {
+        if ("screen".equals(scope)) return incoming ? screenShareIncoming : screenShareOutgoing;
+        return incoming ? fullAccessIncoming : fullAccessOutgoing;
+    }
+
     private final Set<String> busy=ConcurrentHashMap.newKeySet();
     private final Map<String,OutboundHello> outboundHellos=new ConcurrentHashMap<>();
     private static final class OutboundHello {
@@ -1301,7 +1308,7 @@ public final class RemoteFeature {
             if (pending != null) close(pending);
         });
         try {
-            fullAccessOutgoing.execute(task);
+            fullAccessPool(scope, false).execute(task);
         } catch (RejectedExecutionException unavailable) {
             result.complete(FullAccessChannel.denied(scope, "busy"));
             task.cancel(false);
@@ -1553,7 +1560,7 @@ public final class RemoteFeature {
         connectionDeadlines.remove(connection);
         connections.put(connection, key(peer));
         try {
-            fullAccessIncoming.execute(() -> {
+            fullAccessPool(scope, true).execute(() -> {
                 try {
                     if (epoch >= 0) {
                         ScheduledFuture<?> watch = timer.scheduleWithFixedDelay(() -> {
@@ -2175,10 +2182,10 @@ public final class RemoteFeature {
         for(PairingOperationLease lease:pairingLeases.values())lease.close();
         foreground=false;timer.shutdownNow();synchronized(endpointLock){PeerTransport previous=endpoint;endpoint=null;if(previous!=null)close(previous);}
         acceptor.shutdownNow();
-        for(ThreadPoolExecutor pool:new ThreadPoolExecutor[]{operations,incomingOpeners,incomingSessions,sessions,bulkIncoming,bulkOutgoing,fullAccessIncoming,fullAccessOutgoing,notificationSignalIncoming,notificationSignalOutgoing}) {
+        for(ThreadPoolExecutor pool:new ThreadPoolExecutor[]{operations,incomingOpeners,incomingSessions,sessions,bulkIncoming,bulkOutgoing,fullAccessIncoming,fullAccessOutgoing,screenShareIncoming,screenShareOutgoing,notificationSignalIncoming,notificationSignalOutgoing}) {
             for(Runnable queued:pool.shutdownNow())if(queued instanceof Future<?>)((Future<?>)queued).cancel(false);
         }
-        for(ThreadPoolExecutor pool:new ThreadPoolExecutor[]{operations,incomingOpeners,incomingSessions,sessions,bulkIncoming,bulkOutgoing,fullAccessIncoming,fullAccessOutgoing,notificationSignalIncoming,notificationSignalOutgoing})
+        for(ThreadPoolExecutor pool:new ThreadPoolExecutor[]{operations,incomingOpeners,incomingSessions,sessions,bulkIncoming,bulkOutgoing,fullAccessIncoming,fullAccessOutgoing,screenShareIncoming,screenShareOutgoing,notificationSignalIncoming,notificationSignalOutgoing})
             if(!pool.awaitTermination(10,TimeUnit.SECONDS))throw new IllegalStateException("Peer work did not stop");
         acceptor.awaitTermination(10,TimeUnit.SECONDS);
         if(!pairingDeadlineTimer.awaitTermination(10,TimeUnit.SECONDS))throw new IllegalStateException("Pairing deadlines did not stop");

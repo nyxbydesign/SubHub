@@ -85,6 +85,7 @@ final class FullAccessViewer implements AutoCloseable {
     private final BooleanSupplier allowed;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AsyncUiScope worker;
+    private final AsyncUiScope screenWorker;
     private final LinearLayout overview;
     private final DeviceAccessDashboard dashboard;
     private final LinearLayout conversationPanel;
@@ -158,6 +159,7 @@ final class FullAccessViewer implements AutoCloseable {
         this.demoActivity = demoActivity;
         this.allowed = allowed;
         worker = AsyncUiScope.forPage(activity);
+        screenWorker = new AsyncUiScope(activity, "subhub-ui-screen-share");
 
         overview = PersonUi.column(activity);
         parent.addView(overview, new LinearLayout.LayoutParams(-1, -2));
@@ -276,7 +278,7 @@ final class FullAccessViewer implements AutoCloseable {
         for (Map.Entry<String, Section> entry : sections.entrySet()) {
             Section section = entry.getValue();
             section.retire();
-            worker.cancelPrefix("full-access-view:" + section.scope + ":");
+            cancelSectionWork(section);
             section.panel.removeAllViews();
             entry.setValue(new Section(section.scope, section.panel));
         }
@@ -562,6 +564,7 @@ final class FullAccessViewer implements AutoCloseable {
 
     @Override public void close() {
         pause();
+        screenWorker.close();
         pageBackCallback.remove();
         if (pageBack != null) pageBack.setOnClickListener(view -> activity.finish());
     }
@@ -584,6 +587,12 @@ final class FullAccessViewer implements AutoCloseable {
 
     private String workKey(Section session, String operation) {
         return "full-access-view:" + session.scope + ":" + operation;
+    }
+
+    private void cancelSectionWork(Section session) {
+        String prefix = "full-access-view:" + session.scope + ":";
+        worker.cancelPrefix(prefix);
+        if ("screen".equals(session.scope)) screenWorker.cancelPrefix(prefix);
     }
 
     void screenRequestEnded() {
@@ -611,7 +620,7 @@ final class FullAccessViewer implements AutoCloseable {
 
     private void retireLive(Section session) {
         session.retire();
-        worker.cancelPrefix("full-access-view:" + session.scope + ":");
+        cancelSectionWork(session);
         if (continuous(session)) {
             queuedPages.clear();
             pageInFlight = false;
@@ -1718,7 +1727,7 @@ final class FullAccessViewer implements AutoCloseable {
     private void pollScreen(Section session) {
         if (!current(session)) return;
         long started = SystemClock.elapsedRealtime();
-        worker.load(workKey(session, "frame"), () -> {
+        screenWorker.load(workKey(session, "frame"), () -> {
             if (session.localScreen != null) {
                 String state = session.localScreen.status();
                 byte[] frame = session.localScreen.takeLatest();
@@ -1780,7 +1789,7 @@ final class FullAccessViewer implements AutoCloseable {
                 opened = true;
                 // Codec output goes directly to this surface. Coalesce UI changes to actual visibility edges.
                 AtomicBoolean visible = new AtomicBoolean();
-                worker.load(workKey(session, "video"), () -> {
+                screenWorker.load(workKey(session, "video"), () -> {
                     Surface surface = new Surface(texture);
                     try (FullAccessVideoDecoder decoder = new FullAccessVideoDecoder(surface,
                             () -> session.live.get() && channel.isCurrent(),

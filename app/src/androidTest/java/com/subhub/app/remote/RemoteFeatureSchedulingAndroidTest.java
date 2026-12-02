@@ -140,6 +140,18 @@ public final class RemoteFeatureSchedulingAndroidTest {
         in.execute(incomingWhileBulkStalls::countDown);
         assertTrue(incomingWhileBulkStalls.await(5, TimeUnit.SECONDS));
         assertEquals(8, bulk.getQueue().remainingCapacity());
+
+        Class<?>[] lane = {String.class, boolean.class};
+        for (boolean inbound : new boolean[]{true, false}) {
+            ThreadPoolExecutor screens = (ThreadPoolExecutor) invoke("fullAccessPool", lane, "screen", inbound);
+            ThreadPoolExecutor files = (ThreadPoolExecutor) invoke("fullAccessPool", lane, "files", inbound);
+            assertNotSame(screens, files);
+            CountDownLatch streaming = new CountDownLatch(2);
+            for (int i = 0; i < 2; i++) screens.execute(() -> { streaming.countDown(); blockIgnoringInterrupts(); });
+            assertTrue(streaming.await(5, TimeUnit.SECONDS));
+            assertThrows(RejectedExecutionException.class, () -> screens.execute(() -> {}));
+            assertEquals("file while streaming", files.submit(() -> "file while streaming").get(5, TimeUnit.SECONDS));
+        }
         assertEquals(0,out.getQueue().size());assertEquals(12,in.getQueue().remainingCapacity()+ops.getQueue().remainingCapacity());
         assertEquals(90,store.peers(true).size());assertEquals("",store.metadata(identity(0),generation(0),"revocation_delivered",""));
         release.countDown();until(()->((Set<?>)unchecked("busy")).isEmpty());until(()->leases.get()==1);
