@@ -194,10 +194,10 @@ public final class AtmosphereContractDetailsAndroidTest {
                         if (((ViewGroup) body).getChildCount() == 0) return true;
                         body.getViewTreeObserver().removeOnPreDrawListener(this);
                         try {
-                            for (String key : List.of("apps", "censor", "limits", "wallet", "atmosphere"))
+                            for (String key : List.of("censor", "limits", "wallet", "atmosphere"))
                                 assertNotNull(key, tagged(activity, "contract_section:" + key));
                             assertEquals("Cached Dom", text(tagged(activity, "contract_dom_name")));
-                            assertTrue(text(tagged(activity, "contract_details:apps")).contains(appLabel));
+                            assertTrue(text(tagged(activity, "contract_censor_app_scope")).contains(appLabel));
                             assertTrue(text(tagged(activity, "contract_details:atmosphere")).contains("Placement: Center"));
                             ViewGroup avatar = (ViewGroup) tagged(activity, "contract_dom_avatar");
                             ImageView image = (ImageView) avatar.getChildAt(1);

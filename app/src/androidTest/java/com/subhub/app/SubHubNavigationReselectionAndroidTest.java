@@ -134,17 +134,16 @@ public final class SubHubNavigationReselectionAndroidTest {
         ControllerPinManager.enterSubMode();
         try (ActivityScenario<ContractActivity> page = ActivityScenario.launch(ContractActivity.class)) {
             ContractActivity activity = host(page);
-            await(() -> activity.findViewById(android.R.id.content).findViewWithTag("contract_section:apps") != null);
+            await(() -> activity.findViewById(android.R.id.content).findViewWithTag("contract_section:censor") != null);
             onView(withTagValue(is("contract_dom_about_expand"))).perform(NativeUiActions.revealAboveNavigation(), click());
             onView(withTagValue(is("contract_section:censor"))).perform(NativeUiActions.revealAboveNavigation(), click());
-            onView(withTagValue(is("contract_section:apps"))).perform(NativeUiActions.revealAboveNavigation(), click());
-            await(() -> activity.findViewById(android.R.id.content).findViewWithTag("contract_details:apps").isShown());
+            await(() -> activity.findViewById(android.R.id.content).findViewWithTag("contract_censor_app_scope").isShown());
             moveDown(activity);
             onView(withId(R.id.nav_contract)).perform(click());
             await(() -> scroll(activity).getScrollY() == 0);
             page.onActivity(value -> {
                 assertEquals(View.GONE, value.findViewById(android.R.id.content)
-                        .findViewWithTag("contract_details:apps").getVisibility());
+                        .findViewWithTag("contract_details:censor").getVisibility());
                 assertEquals(2, ((android.widget.TextView) value.findViewById(android.R.id.content)
                         .findViewWithTag("contract_dom_about")).getMaxLines());
                 assertFalse(ControllerPinManager.isDomModeActive());
@@ -152,11 +151,11 @@ public final class SubHubNavigationReselectionAndroidTest {
             onView(withId(R.id.nav_contract)).perform(click());
             page.recreate();
             ContractActivity recreated = host(page);
-            await(() -> recreated.findViewById(android.R.id.content).findViewWithTag("contract_details:apps") != null);
+            await(() -> recreated.findViewById(android.R.id.content).findViewWithTag("contract_censor_app_scope") != null);
             page.onActivity(value -> {
                 assertEquals(0, scroll(value).getScrollY());
                 assertEquals(View.GONE, value.findViewById(android.R.id.content)
-                        .findViewWithTag("contract_details:apps").getVisibility());
+                        .findViewWithTag("contract_details:censor").getVisibility());
                 assertFalse(ControllerPinManager.isDomModeActive());
             });
         }

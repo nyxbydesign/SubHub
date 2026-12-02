@@ -456,37 +456,29 @@ public final class OverviewReferenceAndroidTest {
         originals.put(SettingsRepository.PREFERENCES_NAME, new LinkedHashMap<>(settings.getAll()));
         assertTrue(settings.edit().putBoolean(PopupStormSettings.K_ENABLED, true).commit());
         assertTrue("Popup Storm must be enabled to expand Atmosphere", PopupStormSettings.load(context).isEnabled());
+        android.content.pm.PackageManager packages = context.getPackageManager();
+        String chrome = packages.getApplicationLabel(packages.getApplicationInfo("com.android.chrome", 0)).toString();
+        String playStore = packages.getApplicationLabel(packages.getApplicationInfo("com.android.vending", 0)).toString();
         try (ActivityScenario<ContractActivity> scenario = ActivityScenario.launch(ContractActivity.class)) {
             ContractActivity activity = resumed(ContractActivity.class);
             await(() -> tagged(activity, "contract_section:censor") != null);
             capture(activity, "contract-sub-top", null);
             onMain(() -> {
                 assertNull(tagged(activity, "person_contract_scope"));
-                assertFalse(tagged(activity, "contract_section:apps").isShown());
+                assertFalse(tagged(activity, "contract_censor_app_scope").isShown());
             });
             tap("contract_section:censor");
-            capture(activity, "contract-sub-censor-app-scope", "contract_section:apps");
+            capture(activity, "contract-sub-censor-app-scope", "contract_censor_app_scope");
             onMain(() -> {
-                View apps = tagged(activity, "contract_section:apps");
+                TextView apps = (TextView) tagged(activity, "contract_censor_app_scope");
                 assertSame(tagged(activity, "contract_details:censor"), apps.getParent());
-                assertTrue(hasText(apps, activity.getString(R.string.censor_apps_scope_title)));
+                assertEquals(activity.getString(R.string.arrangement_detail_line,
+                        activity.getString(R.string.censor_apps_scope_title), chrome + ", " + playStore),
+                        apps.getText().toString());
+                assertFalse(apps.hasOnClickListeners());
                 assertTrue(hasText(tagged(activity, "contract_section:limits"),
                         activity.getString(R.string.app_mode_title)));
-                assertTrue(hasText(apps, activity.getResources().getQuantityString(R.plurals.overview_apps_selected, 2, 2)));
-                assertFalse(hasText(apps, "Chrome"));
-                android.widget.ImageView arrow = (android.widget.ImageView) ((ViewGroup) apps).getChildAt(((ViewGroup) apps).getChildCount() - 1);
-                assertEquals(90f, arrow.getRotation(), 0f);
             });
-            tap("contract_section:apps");
-            await(() -> tagged(activity, "contract_details:apps").getVisibility() == View.VISIBLE);
-            capture(activity, "contract-sub-apps-expanded", "contract_details:apps");
-            onMain(() -> {
-                ViewGroup apps = (ViewGroup) tagged(activity, "contract_section:apps");
-                assertEquals(-90f, apps.getChildAt(apps.getChildCount() - 1).getRotation(), 0f);
-                assertTrue(hasText(tagged(activity, "contract_details:apps"), "Chrome"));
-            });
-            tap("contract_section:apps");
-            onMain(() -> assertTrue(tagged(activity, "contract_details:censor").isShown()));
             tap("contract_section:censor");
             capture(activity, "contract-sub-features", "person_contract_features");
             capture(activity, "contract-sub-atmosphere-collapsed", "contract_section:atmosphere");
@@ -575,6 +567,8 @@ public final class OverviewReferenceAndroidTest {
                 assertTrue(hasText(tagged(activity, "person_contract_features"), activity.getString(R.string.role_changes_pending)));
                 assertTrue(hasText(tagged(activity, "person_contract_features"), activity.getString(R.string.role_stale_data)));
             });
+            tap("contract_section:censor");
+            onMain(() -> assertTrue(hasText(tagged(activity, "contract_censor_app_scope"), "Chrome, ")));
         }
         syncOverride.set(new PersonSnapshot.SyncState(PersonSnapshot.Freshness.UNKNOWN,
                 PersonSnapshot.Freshness.CURRENT, PersonSnapshot.Freshness.CURRENT, "", ""));
@@ -587,6 +581,12 @@ public final class OverviewReferenceAndroidTest {
                 assertTrue(hasText(features, activity.getString(R.string.overview_unknown)));
                 assertFalse(hasText(features, "0 Effects")); assertFalse(hasText(features, "Whispers Off"));
                 assertNull(tagged(activity, "contract_details:atmosphere"));
+            });
+            tap("contract_section:censor");
+            onMain(() -> {
+                View scope = tagged(activity, "contract_censor_app_scope");
+                assertTrue(hasText(scope, activity.getString(R.string.overview_unknown)));
+                assertFalse(hasText(scope, "Chrome"));
             });
         }
     }

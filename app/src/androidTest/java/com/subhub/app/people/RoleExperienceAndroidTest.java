@@ -162,16 +162,17 @@ public final class RoleExperienceAndroidTest {
             await(() -> hasTag(contract, "person_contract_features"));
             capture(contract, "sub-contract");
             tapTag(contract, "contract_section:censor");
-            tapTag(contract, "contract_section:apps");
             await(() -> {
                 AtomicReference<Boolean> visible = new AtomicReference<>(false);
                 onMain(() -> visible.set(contract.findViewById(android.R.id.content)
-                        .findViewWithTag("contract_app_icon:com.android.chrome").isShown()));
+                        .findViewWithTag("contract_censor_app_scope").isShown()));
                 return visible.get();
             });
             capture(contract, "sub-contract-apps");
             onMain(() -> {
-                assertContractIcons(contract);
+                TextView scope = contract.findViewWithTag("contract_censor_app_scope");
+                assertTrue(scope.getText().toString().contains("Chrome, "));
+                assertFalse(scope.isClickable());
                 assertFalse(hasInput(contract.findViewById(R.id.role_page_body)));
                 assertTrue(contract.findViewById(R.id.nav_contract).isSelected());
                 assertFits(contract.getWindow().getDecorView());

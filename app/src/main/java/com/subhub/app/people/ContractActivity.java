@@ -11,6 +11,7 @@ import android.text.style.StyleSpan;
 import android.view.View;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 import androidx.core.view.ViewCompat;
 import androidx.lifecycle.Lifecycle;
 import com.subhub.app.R;
@@ -49,6 +50,7 @@ public final class ContractActivity extends RolePage {
         super.onCreate(state);
         if (state != null) {
             expandedSection = state.getString("contract_expanded_section", "");
+            if ("apps".equals(expandedSection)) expandedSection = "censor";
             expandedAbout = state.getBoolean("contract_about_expanded");
         }
         page(R.string.role_contract, SubHubNavigation.Screen.CONTRACT, false);
@@ -139,7 +141,7 @@ public final class ContractActivity extends RolePage {
     private static final class ContractSections {
         private final android.content.Context context;
         private final boolean contractUnknown;
-        private final PersonSnapshot.Section censorApps;
+        private final String appScope;
         private final java.util.function.Supplier<String> expanded;
         private final java.util.function.Consumer<String> expand;
         private final Map<String, View> details = new LinkedHashMap<>();
@@ -152,9 +154,7 @@ public final class ContractActivity extends RolePage {
             this.contractUnknown = person.sync.contract == PersonSnapshot.Freshness.UNKNOWN;
             this.expanded = expanded;
             this.expand = expand;
-            PersonSnapshot.Section apps = find(person, "apps");
-            censorApps = apps != null ? apps : new PersonSnapshot.Section("apps",
-                    getString(R.string.censor_apps_scope_title), getString(R.string.role_unknown_data), "");
+            appScope = appScopeValue(find(person, "apps"));
             LinearLayout features = OverviewUi.card(body);
             features.setTag("person_contract_features");
             OverviewUi.heading(features, R.string.overview_features, 0, null);
@@ -180,92 +180,83 @@ public final class ContractActivity extends RolePage {
             return null;
         }
 
+        private String appScopeValue(PersonSnapshot.Section apps) {
+            if (contractUnknown) return getString(R.string.overview_unknown);
+            if (apps == null) return getString(R.string.role_unknown_data);
+            if (getString(R.string.app_mode_always).equals(apps.summary)) return apps.summary;
+            String labels = ContractAppList.commaSeparatedLabels(apps);
+            if (!labels.isEmpty()) return labels;
+            if (apps.summary.equals(context.getResources().getQuantityString(R.plurals.apps_included_count, 0, 0)))
+                return context.getResources().getQuantityString(R.plurals.overview_apps_selected, 0, 0);
+            return apps.summary;
+        }
+
         private void section(LinearLayout parent, PersonSnapshot.Section source, int icon, boolean separator) {
             PersonSnapshot.Section value = contractUnknown ? new PersonSnapshot.Section(source.key, source.title,
                     getString(R.string.overview_unknown), "") : source;
             if (separator) OverviewUi.divider(parent);
-            String summary = value.summary;
-            if ("apps".equals(value.key) && !contractUnknown) {
-                int count = value.apps.size();
-                if (count == 0 && !value.details.isEmpty())
-                    for (String label : value.details.split("\n")) if (!label.trim().isEmpty()) count++;
-                if (!value.summary.equals(getString(R.string.app_mode_always))
-                        && (count > 0 || value.summary.equals(context.getResources().getQuantityString(R.plurals.apps_included_count, 0, 0))))
-                    summary = context.getResources().getQuantityString(R.plurals.overview_apps_selected, count, count);
-            }
             boolean censor = "censor".equals(value.key);
-            boolean hasDetails = censor || !value.details.isEmpty() || !value.apps.isEmpty();
+            boolean hasDetails = censor || !value.details.isEmpty() || !value.detailGroups.isEmpty();
             Runnable toggle = !hasDetails ? null : () -> {
-                String collapsedSelection = "apps".equals(value.key) ? "censor" : "";
-                expand.accept(isOpen(value.key) ? collapsedSelection : value.key);
+                expand.accept(value.key.equals(expanded.get()) ? "" : value.key);
                 updateDetails();
             };
             String title = switch (value.key) {
-                case "apps" -> getString(R.string.censor_apps_scope_title);
                 case "limits" -> getString(R.string.app_mode_title);
                 case "wallet" -> getString(R.string.overview_wallet);
                 default -> value.title;
             };
             int actualIcon = "censor".equals(value.key) ? R.drawable.ic_overview_filter
                     : "limits".equals(value.key) ? R.drawable.ic_overview_clock : icon;
-            LinearLayout header = OverviewUi.row(parent, actualIcon, title, summary, toggle, "atmosphere".equals(value.key));
+            LinearLayout header = OverviewUi.row(parent, actualIcon, title, value.summary, toggle, "atmosphere".equals(value.key));
             header.setTag("contract_section:" + value.key);
             if (toggle == null) return;
             ImageView indicator = (ImageView) header.getChildAt(header.getChildCount() - 1);
             LinearLayout detail = PersonUi.column(context);
             detail.setTag("contract_details:" + value.key);
             detail.setPadding(PersonUi.dp(context, 36), PersonUi.dp(context, 4), 0, PersonUi.dp(context, 8));
-            if ("apps".equals(value.key)) {
-                ContractAppList.add(detail, value);
-            } else {
-                if (censor) section(detail, censorApps, R.drawable.ic_settings_apps, false);
-                if (!value.detailGroups.isEmpty()) addDetailGroups(detail, value.detailGroups);
-                else if (!value.details.isEmpty()) for (String block : value.details.split("\\n\\s*\\n")) {
-                    if ("atmosphere".equals(value.key) && block.startsWith(getString(R.string.atmosphere_whispers_title) + "\n"))
-                        block = getString(R.string.overview_whispers) + block.substring(block.indexOf('\n'));
-                    addDetailBlock(detail, block);
-                }
+            if (censor) addCensorDetails(detail, value.detailGroups);
+            if (value.detailGroups.isEmpty() && !value.details.isEmpty()) for (String block : value.details.split("\\n\\s*\\n")) {
+                if ("atmosphere".equals(value.key) && block.startsWith(getString(R.string.atmosphere_whispers_title) + "\n"))
+                    block = getString(R.string.overview_whispers) + block.substring(block.indexOf('\n'));
+                addDetailBlock(detail, block);
             }
             parent.addView(detail, new LinearLayout.LayoutParams(-1, -2));
             details.put(value.key, detail); indicators.put(value.key, indicator); headers.put(value.key, header);
         }
 
-        private void addDetailGroups(LinearLayout detail, java.util.List<PersonSnapshot.Section.DetailGroup> groups) {
-            boolean previousHeading = false;
+        private void addCensorDetails(LinearLayout detail, java.util.List<PersonSnapshot.Section.DetailGroup> groups) {
+            boolean hasModeDetails = false;
             for (PersonSnapshot.Section.DetailGroup group : groups) {
-                LinearLayout block = detail;
-                if (group.heading() != 0) {
-                    if (previousHeading) OverviewUi.divider(detail);
-                    block = PersonUi.column(context);
-                    LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
-                    size.topMargin = PersonUi.dp(context, 6);
-                    size.bottomMargin = PersonUi.dp(context, 4);
-                    detail.addView(block, size);
-                    OverviewUi.heading(block, group.heading(), 0, null);
-                    previousHeading = true;
-                }
+                if (group.heading() == 0) continue;
+                if (hasModeDetails) OverviewUi.divider(detail);
+                LinearLayout block = PersonUi.column(context);
+                detail.addView(block, new LinearLayout.LayoutParams(-1, -2));
+                TextView heading = PersonUi.text(block, getString(group.heading()), false);
+                heading.setTypeface(null, Typeface.BOLD);
+                ViewCompat.setAccessibilityHeading(heading, true);
                 for (String row : group.rows()) addDetailBlock(block, row);
+                hasModeDetails = true;
+            }
+            if (hasModeDetails) OverviewUi.divider(detail);
+            addDetailBlock(detail, context.getString(R.string.arrangement_detail_line,
+                    getString(R.string.censor_apps_scope_title), appScope)).setTag("contract_censor_app_scope");
+            for (PersonSnapshot.Section.DetailGroup group : groups) {
+                if (group.heading() == 0) for (String row : group.rows()) addDetailBlock(detail, row);
             }
         }
 
-        private void addDetailBlock(LinearLayout detail, String block) {
+        private TextView addDetailBlock(LinearLayout detail, String block) {
             SpannableString copy = new SpannableString(block);
             int firstLine = block.indexOf('\n');
             if (firstLine > 0) copy.setSpan(new StyleSpan(Typeface.BOLD), 0, firstLine, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-            PersonUi.text(detail, copy, false);
-        }
-
-        private boolean isOpen(String key) {
-            String selected = expanded.get();
-            return key.equals(selected) || "censor".equals(key) && "apps".equals(selected);
+            return PersonUi.text(detail, copy, false);
         }
 
         void updateDetails() {
-            String selected = expanded.get();
-            if (!details.containsKey(selected))
-                expand.accept("apps".equals(selected) && details.containsKey("censor") ? "censor" : "");
+            if (!details.containsKey(expanded.get())) expand.accept("");
             for (String key : details.keySet()) {
-                boolean open = isOpen(key);
+                boolean open = key.equals(expanded.get());
                 details.get(key).setVisibility(open ? View.VISIBLE : View.GONE);
                 indicators.get(key).setRotation(open ? -90 : 90);
                 ViewCompat.setStateDescription(headers.get(key), getString(open

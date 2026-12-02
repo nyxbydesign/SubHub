@@ -95,7 +95,7 @@ public class ArrangementDetailsAndroidTest {
         }
     }
 
-    @Test public void censorContractGroupsMediaOffAndActiveTextBelowAppScope() {
+    @Test public void censorContractShowsMediaAndTextBeforePlainAppScope() {
         assertTrue(settings.edit().putBoolean(FeatureModuleManager.KEY_CENSOR_ENABLED, true)
                 .putStringSet(SettingsRepository.KEY_ENABLED_CATEGORIES, java.util.Set.of())
                 .putBoolean(SettingsRepository.KEY_TEXT_SMUT_ENABLED, true)
@@ -110,16 +110,20 @@ public class ArrangementDetailsAndroidTest {
                 assertSection(activity, content, "censor", R.string.sub_censor_title,
                         activity.getString(R.string.role_filter_count, 1));
                 ViewGroup details = detail(activity, "censor");
-                assertSame(details, details.findViewWithTag("contract_section:apps").getParent());
-                assertTrue(text(details).contains(activity.getString(R.string.arrangement_censor_look)));
-                int last = details.getChildCount() - 1;
-                View media = details.getChildAt(last - 2);
-                View divider = details.getChildAt(last - 1);
-                View textBlock = details.getChildAt(last);
+                assertSame(details.getChildAt(4), assertAppScope(activity, "Chrome, Settings"));
+                assertTrue(text(details.getChildAt(5)).contains(activity.getString(R.string.arrangement_censor_look)));
+                ViewGroup media = (ViewGroup) details.getChildAt(0);
+                View modeDivider = details.getChildAt(1);
+                ViewGroup textBlock = (ViewGroup) details.getChildAt(2);
+                View scopeDivider = details.getChildAt(3);
                 assertTrue(media.isShown());
                 assertTrue(textBlock.isShown());
-                assertEquals(View.class, divider.getClass());
-                assertTrue(divider.getHeight() > 0);
+                assertEquals(View.class, modeDivider.getClass());
+                assertTrue(modeDivider.getHeight() > 0);
+                assertEquals(View.class, scopeDivider.getClass());
+                assertTrue(scopeDivider.getHeight() > 0);
+                assertRegularDetailHeading(media);
+                assertRegularDetailHeading(textBlock);
                 assertTrue(text(media).contains(activity.getString(R.string.censor_media_heading)));
                 assertTrue(text(media).contains(activity.getString(R.string.arrangement_detail_line,
                         activity.getString(R.string.arrangement_censor_quality),
@@ -128,6 +132,17 @@ public class ArrangementDetailsAndroidTest {
                 assertTrue(text(textBlock).contains(activity.getString(R.string.arrangement_censor_text)));
                 assertFalse(text(textBlock).contains(activity.getString(R.string.control_state_off)));
             });
+            com.subhub.app.appmode.AppModeManager scope = new com.subhub.app.appmode.AppModeManager(context);
+            scope.setCensorAllAppsEnabled(true);
+            page.recreate();
+            awaitContract(page);
+            page.onActivity(activity -> assertAppScope(activity, activity.getString(R.string.app_mode_always)));
+            scope.setCensorAllAppsEnabled(false);
+            scope.saveCensorSelectedPackages(java.util.Set.of());
+            page.recreate();
+            awaitContract(page);
+            page.onActivity(activity -> assertAppScope(activity,
+                    activity.getResources().getQuantityString(R.plurals.overview_apps_selected, 0, 0)));
         }
     }
 
@@ -135,19 +150,8 @@ public class ArrangementDetailsAndroidTest {
         openSection("censor");
         page.onActivity(activity -> {
             assertExpanded(activity, "censor");
-            View scope = detail(activity, "censor").findViewWithTag("contract_section:apps");
-            assertTrue(scope.isShown());
+            assertSame(detail(activity, "censor").getChildAt(0), assertAppScope(activity, "Chrome, Settings"));
         });
-        openSection("apps");
-        page.onActivity(activity -> {
-            assertExpanded(activity, "apps");
-            ViewGroup apps = detail(activity, "apps");
-            assertEquals("Two app rows and a separator", 3, apps.getChildCount());
-            assertAppRow(apps.getChildAt(0), "Chrome", CHROME);
-            assertAppRow(apps.getChildAt(2), "Settings", SETTINGS);
-        });
-        openSection("apps");
-        page.onActivity(activity -> assertExpanded(activity, "censor"));
         LocalContractDetails descriptions = new LocalContractDetails(context);
         openSection("limits");
         page.onActivity(activity -> {
@@ -171,8 +175,7 @@ public class ArrangementDetailsAndroidTest {
     private void assertSections(com.subhub.app.people.ContractActivity activity, int expectedRules) {
         View content = activity.findViewById(R.id.role_page_body);
         assertNull(content.findViewWithTag("person_contract_scope"));
-        assertSection(activity, detail(activity, "censor"), "apps", R.string.censor_apps_scope_title,
-                activity.getResources().getQuantityString(R.plurals.overview_apps_selected, 2, 2));
+        assertNull(content.findViewWithTag("contract_section:apps"));
         assertSection(activity, content, "censor", R.string.sub_censor_title,
                 activity.getString(R.string.role_disabled));
         assertSection(activity, content, "limits", R.string.app_mode_title,
@@ -225,22 +228,31 @@ public class ArrangementDetailsAndroidTest {
     }
     private static void assertExpanded(com.subhub.app.people.ContractActivity activity, String selected) {
         if (!selected.isEmpty()) assertNotNull("Expanded section " + selected, detail(activity, selected));
-        for (String key : new String[] {"apps", "censor", "limits", "wallet", "atmosphere"}) {
+        for (String key : new String[] {"censor", "limits", "wallet", "atmosphere"}) {
             View detail = detail(activity, key);
-            boolean expanded = selected.equals(key) || "apps".equals(selected) && "censor".equals(key);
             if (detail != null) assertEquals("Expansion for " + key,
-                    expanded ? View.VISIBLE : View.GONE, detail.getVisibility());
+                    selected.equals(key) ? View.VISIBLE : View.GONE, detail.getVisibility());
         }
     }
     private static ViewGroup detail(com.subhub.app.people.ContractActivity activity, String key) {
         return activity.findViewById(R.id.role_page_body).findViewWithTag("contract_details:" + key);
     }
 
-    private static void assertAppRow(View row, String label, String packageName) {
-        assertEquals("contract_app:" + label, row.getTag());
-        assertTrue(text(row).contains(label));
-        assertNotNull(row.findViewWithTag("contract_app_icon:" + packageName));
-        assertFalse(row.hasOnClickListeners());
+    private static TextView assertAppScope(com.subhub.app.people.ContractActivity activity, String value) {
+        ViewGroup details = detail(activity, "censor");
+        TextView scope = details.findViewWithTag("contract_censor_app_scope");
+        assertTrue(scope.isShown());
+        assertFalse(scope.isClickable());
+        assertEquals(activity.getString(R.string.arrangement_detail_line,
+                activity.getString(R.string.censor_apps_scope_title), value), scope.getText().toString());
+        return scope;
+    }
+
+    private static void assertRegularDetailHeading(ViewGroup group) {
+        TextView heading = (TextView) group.getChildAt(0);
+        TextView detail = (TextView) group.getChildAt(1);
+        assertEquals(detail.getTextSize(), heading.getTextSize(), 0f);
+        assertTrue(heading.getTypeface().isBold());
     }
 
     private static void assertDetailBlocks(ViewGroup detail, String key, String description) {
