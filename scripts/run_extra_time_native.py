@@ -509,6 +509,7 @@ DUMMY_PREVIEW_NATIVE = {
         "atmosphereEditorRecreatesAndRejectsForgedTargets",
         "gagWordPairsSaveThroughTheSharedEditorAndSurviveRecreation",
         "appsEditorRecreatesAndRejectsForgedTargets",
+        "soleDemoUsesPrimaryPointsAndOpensAnIsolatedSubShop",
         "profileAuthorityRejectsForgeryAndLiveEditorRevocation",
         "internalProfileSaveCancelAndRecreationAreIndependent",
         "internalTasksSubmitAndReviewWithoutChangingPhysicalRoleOrLedger",
@@ -613,7 +614,8 @@ DUMMY_PREVIEW_NATIVE = {
         "legacyIdsRollbackExactDedupAndReturnOnlyAfterOuterAck",
         "legacyIdsUnacknowledgedWriteCannotReturnCountOrBorrowStamp",
         "censoredTapUsesPinnedRulesCurrencyAndEventDateWithNoDeviceEffects",
-        "censoredTapLedgerAndStatsRollbackTogetherAndUncertainAckFences"
+        "censoredTapLedgerAndStatsRollbackTogetherAndUncertainAckFences",
+        "demoTaskWaiverKeepsOnlyTheExactAssessedRowForgivenAfterReopen",
     ],
     "com.subhub.app.stats.OwnerStatsRepositoryAndroidTest": [
         "ownedCountersAndTokensNeverEnterTheDeviceOrAnotherLane",
@@ -770,7 +772,7 @@ BATTERY_SELECTORS = [f"{cls}#{method}" for cls, methods in BATTERY_NATIVE.items(
 DEVICE_PASS_SELECTORS = [f"{cls}#{method}" for cls, methods in DEVICE_PASS_NATIVE.items() for method in methods]
 DUMMY_PREVIEW_SELECTORS = [f"{cls}#{method}" for cls, methods in DUMMY_PREVIEW_NATIVE.items() for method in methods]
 SUITES = {"extra-time": ALL_SELECTORS, "subhub-pass": SUBHUB_PASS_SELECTORS, "reconnect": RECONNECT_SELECTORS, "battery": BATTERY_SELECTORS, "device-pass": DEVICE_PASS_SELECTORS, "dummy-preview": DUMMY_PREVIEW_SELECTORS}
-SUITE_COUNTS = {"extra-time": 25, "subhub-pass": 49, "reconnect": 6, "battery": 34, "device-pass": 61, "dummy-preview": 225}
+SUITE_COUNTS = {"extra-time": 25, "subhub-pass": 49, "reconnect": 6, "battery": 34, "device-pass": 61, "dummy-preview": 227}
 PR_SUBSET_LABEL = "native-subset"
 PR_SUBSET_START = "<!-- native-selectors:start -->"
 PR_SUBSET_END = "<!-- native-selectors:end -->"

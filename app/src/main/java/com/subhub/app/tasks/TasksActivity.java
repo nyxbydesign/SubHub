@@ -120,9 +120,11 @@ public final class TasksActivity extends RolePage {
         } catch (IllegalArgumentException invalid) { finish(); return; }
         if (com.subhub.app.people.DummySubPreview.isRequested(getIntent())
                 && !com.subhub.app.people.DummySubPreview.isAllowed(this)) { finish(); return; }
+        if (mainTarget != null && mainTarget.demo() && !hasPrimaryDemoRoute()) { finish(); return; }
         internalSubView = com.subhub.app.people.DummySubPreview.ID.equals(person)
                 && state != null && state.getBoolean("tasks.internal_sub_view");
-        repository = new TaskRepository(getApplicationContext(), person, internalSubView);
+        try { repository = repositoryForView(); }
+        catch (SecurityException unavailable) { finish(); return; }
         model = new ViewModelProvider(this).get(UiState.class);
         model.app = getApplicationContext();
         model.mainTarget = mainTarget;
@@ -197,6 +199,20 @@ public final class TasksActivity extends RolePage {
 
     public boolean isPrimaryDomTab() { return mainTarget != null; }
 
+    @Override public boolean allowsPrimaryDemoNavigation() { return !internalSubView && hasPrimaryDemoRoute(); }
+
+    private boolean hasPrimaryDemoRoute() {
+        return mainTarget != null && mainTarget.demo() && mainTarget.currentRole(this)
+                && com.subhub.app.people.DummySubPreview.isPrimaryTasksRoute(this);
+    }
+
+    private TaskRepository repositoryForView() {
+        return mainTarget != null && mainTarget.demo()
+                ? new TaskRepository(getApplicationContext(), person, internalSubView, mainTarget.demoGeneration(),
+                        mainTarget.controllerRevision())
+                : new TaskRepository(getApplicationContext(), person, internalSubView);
+    }
+
     @Override public void showSectionHome() {
         if (model == null || model.busy) return;
         primary = isPrimaryDomTab() || person.isLocal();
@@ -214,7 +230,9 @@ public final class TasksActivity extends RolePage {
         closeInlineMedia();
         if (taskObservation != null) { taskObservation.close(); taskObservation = null; }
         internalSubView = !internalSubView;
-        repository = new TaskRepository(getApplicationContext(), person, internalSubView);
+        try { repository = repositoryForView(); }
+        catch (SecurityException unavailable) { finish(); return; }
+        bindRoleNavigation();
         taskObservation = repository.observe(this::refresh);
         model.closeForm(); model.selected = ""; model.snapshot = null; renderedState = null;
         refresh();
@@ -295,13 +313,14 @@ public final class TasksActivity extends RolePage {
         Snapshot state = model.snapshot;
         closeInlineMedia();
         body.removeAllViews();
-        boolean nested = !primary || !model.form.isEmpty() || !model.selected.isEmpty();
+        boolean nested = !primary || repository.internal() && !allowsPrimaryDemoNavigation()
+                || !model.form.isEmpty() || !model.selected.isEmpty();
         TextView back = com.subhub.app.util.PrimaryHeader.backButton(findViewById(android.R.id.content));
         back.setVisibility(nested ? View.VISIBLE : View.GONE);
         back.setOnClickListener(v -> navigateBack());
         com.subhub.app.util.PrimaryHeader.editLockButton(findViewById(android.R.id.content))
-                .setVisibility(nested || repository.internal() ? View.GONE : View.VISIBLE);
-        findViewById(R.id.primary_header_settings).setVisibility(nested || repository.internal() ? View.GONE : View.VISIBLE);
+                .setVisibility(nested ? View.GONE : View.VISIBLE);
+        findViewById(R.id.primary_header_settings).setVisibility(nested ? View.GONE : View.VISIBLE);
         // Fit after all controls are set: the role badge and icon depend on this page's state.
         title("create".equals(model.form) ? R.string.tasks_new
                 : !model.form.isEmpty() ? R.string.tasks_request : R.string.tasks_title);
@@ -854,13 +873,15 @@ public final class TasksActivity extends RolePage {
     private static final class Snapshot {
         String scope, name;
         ZoneId zone;
-        boolean valid = true, dom, allowed, chosen, canCreate, canOptOut, supported, canCancel, canAwardPoints;
+        boolean valid = true, dom, allowed, chosen, canCreate, canOptOut, supported, canCancel, canAwardPoints, internal;
         List<TaskEngine.Occurrence> rows = List.of();
         Map<String, Integer> pointsRewards = Map.of();
         final Set<String> refused = new HashSet<>();
         List<Object> contentSignature, contextSignature;
         final java.util.Map<String, List<Object>> rowSignatures = new java.util.HashMap<>();
-        int pointsReward(TaskDefinition task) { return dom ? task.pointsReward : pointsRewards.getOrDefault(task.id, 0); }
+        int pointsReward(TaskDefinition task) {
+            return dom || internal ? task.pointsReward : pointsRewards.getOrDefault(task.id, 0);
+        }
 
         TaskEngine.Occurrence find(String id) {
             for (TaskEngine.Occurrence row : rows) if (row.id.equals(id)) return row;
@@ -870,7 +891,7 @@ public final class TasksActivity extends RolePage {
             if (mainTarget != null) mainTarget.requireCurrent(app);
             Snapshot value = new Snapshot();
             TaskRepository.Target target = repo.target();
-            value.scope = target.scope; value.dom = repo.isDom(); value.allowed = repo.allowed();
+            value.scope = target.scope; value.dom = repo.isDom(); value.allowed = repo.allowed(); value.internal = repo.internal();
             value.name = repo.name();
             value.chosen = repo.internal() || SubFeaturePolicy.chosen(app, "tasks");
             value.canOptOut = repo.person.isLocal() && !value.dom && !DeviceRolePreferences.isDomWorkspace(app);

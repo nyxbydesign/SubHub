@@ -92,4 +92,5 @@
     <string name="points_icon_shield">Shield</string>
     <string name="points_no_session_pause">Session pause is unavailable for this Sub.</string>
     <string name="points_date_changed">The date changed. Review this item again before requesting it.</string>
+    <string name="points_view_as_sub">View as Sub</string>
 </resources>

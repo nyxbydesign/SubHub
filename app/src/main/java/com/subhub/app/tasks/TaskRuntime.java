@@ -91,14 +91,17 @@ public final class TaskRuntime {
         synchronized (authorityLock()) {
             TaskRepository.Target target = pointsTarget(peer);
             if (peer.localRole != RemoteProtocol.Role.DOM) throw new SecurityException("Points rewards require the task author");
-            TaskEngine engine = store.load(target.scope);
-            List<PointsCredit> credits = new ArrayList<>();
-            for (TaskAction approval : engine.pointsApprovals()) {
-                TaskEngine.Occurrence occurrence = engine.occurrence(approval.taskId, approval.date, approval.at);
-                credits.add(new PointsCredit(occurrence.id, occurrence.task.pointsReward, approval.at, occurrence.task.title));
-            }
-            return List.copyOf(credits);
+            return approvedPoints(store.load(target.scope));
         }
+    }
+
+    static List<PointsCredit> approvedPoints(TaskEngine engine) {
+        List<PointsCredit> credits = new ArrayList<>();
+        for (TaskAction approval : engine.pointsApprovals()) {
+            TaskEngine.Occurrence occurrence = engine.occurrence(approval.taskId, approval.date, approval.at);
+            credits.add(new PointsCredit(occurrence.id, occurrence.task.pointsReward, approval.at, occurrence.task.title));
+        }
+        return List.copyOf(credits);
     }
 
     /** The Points projection may only publish rewards for tasks this Sub has agreed to receive. */
@@ -122,9 +125,13 @@ public final class TaskRuntime {
     public String latestFailedPointsTask(RemoteStore.Peer peer) throws Exception {
         synchronized (authorityLock()) {
             TaskRepository.Target target = pointsTarget(peer);
-            return store.load(target.scope).recorded(System.currentTimeMillis()).stream()
-                    .filter(TaskEngine.Occurrence::failed).min(TaskEngine.LIST_ORDER).map(row -> row.id).orElse("");
+            return latestFailedPointsTask(store.load(target.scope), System.currentTimeMillis());
         }
+    }
+
+    static String latestFailedPointsTask(TaskEngine engine, long now) {
+        return engine.recorded(now).stream().filter(TaskEngine.Occurrence::failed)
+                .min(TaskEngine.LIST_ORDER).map(row -> row.id).orElse("");
     }
 
     public boolean isPointsTaskForgiven(RemoteStore.Peer peer, String occurrenceId, String requestId) throws Exception {

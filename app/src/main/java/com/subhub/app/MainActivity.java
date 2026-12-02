@@ -714,9 +714,17 @@ public final class MainActivity extends AppCompatActivity {
                                     CommitmentManager.formatDuration(paidPause.remainingMillis()))
                             : getString(
                                     R.string.paid_pause_buy,
-                                    paidPause.getDurationMinutes(),
-                                    new PenanceManager(this).money(paidPause.getPriceCents())));
+                                    walletManager.money(paidPause.getPriceCents()),
+                                    paidPauseDuration(paidPause.getDurationMinutes())));
         }
+    }
+
+    private String paidPauseDuration(int minutes) {
+        if (minutes % 60 == 0) {
+            int hours = minutes / 60;
+            return getResources().getQuantityString(R.plurals.paid_pause_hours, hours, hours);
+        }
+        return getResources().getQuantityString(R.plurals.paid_pause_minutes, minutes, minutes);
     }
 
     private void beginPaidPause() {

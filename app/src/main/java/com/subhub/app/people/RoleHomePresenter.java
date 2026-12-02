@@ -76,17 +76,13 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
         relationship = PersonUi.column(activity);
         relationship.setId(R.id.home_assigned_dom);
         relationship.setVisibility(View.GONE);
-        LinearLayout content = (LinearLayout) service.getParent();
-        LinearLayout.LayoutParams relationshipParams = new LinearLayout.LayoutParams(-1, -2);
-        relationshipParams.topMargin = activity.getResources().getDimensionPixelSize(R.dimen.primary_header_content_gap);
-        content.addView(relationship, content.indexOfChild(service), relationshipParams);
         View status = activity.findViewById(R.id.protection_status_row);
         ((android.view.ViewGroup) status.getParent()).removeView(status);
         ((LinearLayout) service).addView(status, 0, new LinearLayout.LayoutParams(-1, -2));
         status.setVisibility(View.VISIBLE);
         reparent(activity.findViewById(R.id.sub_wallet_pay));
         reparent(activity.findViewById(R.id.sub_wallet_pause));
-        session = new OverviewSession(activity);
+        session = new OverviewSession(activity, relationship, this::openSubContract);
         domBody.addOnAttachStateChangeListener(this); subBody.addOnAttachStateChangeListener(this);
         activity.getLifecycle().addObserver(this);
         extraTime.changes().observe(activity, ignored -> {
@@ -156,7 +152,10 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
         domBody.setVisibility(dom && !sessionPage ? View.VISIBLE : View.GONE);
         subBody.setVisibility(!dom && !sessionPage ? View.VISIBLE : View.GONE);
         updateSessionVisibility(dom);
-        if (dom || sessionPage) relationship.setVisibility(View.GONE);
+        if (dom || sessionPage) {
+            relationship.setVisibility(View.GONE);
+            session.paired(false);
+        }
         oldDashboard.setVisibility(View.GONE);
         if (dom && !ControllerPinManager.isDomWorkspaceUnlocked()) {
             data.cancel("role-home");
@@ -268,6 +267,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
                         || dom != domWorkspace()
                         || dom && !ControllerPinManager.isDomWorkspaceUnlocked()) return;
                 relationship.setVisibility(View.GONE);
+                session.paired(false);
                 if (dom) {
                     renderDomUnavailable(failure instanceof RelationshipUnavailable
                             ? R.string.relationships_unavailable : R.string.role_person_unavailable);
@@ -573,34 +573,30 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
             renderedRelationship = relationSignature;
             relationship.removeAllViews();
             if (subRelationshipUnavailable) {
-                LinearLayout unavailable = OverviewUi.card(relationship);
-                PersonUi.text(unavailable, activity.getString(R.string.relationships_unavailable), false);
-                PersonUi.action(unavailable, R.string.role_retry, () -> refresh(true), false);
+                PersonUi.text(relationship, activity.getString(R.string.relationships_unavailable), false);
+                PersonUi.action(relationship, R.string.role_retry, () -> refresh(true), false);
             } else if (assigned) {
-                LinearLayout linked = OverviewUi.card(relationship);
-                Runnable open = () -> { if (!domWorkspace()) activity.startActivity(new Intent(activity, ContractActivity.class)); };
-                OverviewUi.homeHeader(linked, R.string.overview_your_dom)
-                        .action(R.string.overview_open_contract, open).setTag("home_open_contract");
                 // Formal delivery has already selected an identity-bound source; never cross-feed a legacy profile.
                 ProfileData profile = subFormal ? dom.profile
                         : dom != null && dom.profile != null ? dom.profile : person.contractDom;
                 if (profile == null) profile = ProfileData.empty(dom == null
                         ? activity.getString(R.string.role_unknown_data) : dom.name);
-                OverviewUi.Identity identity = OverviewUi.identity(linked, profile, true, "home_contract_dom");
+                OverviewUi.Identity identity = OverviewUi.identity(relationship, profile, true, "home_contract_dom");
                 if (!profile.about.isEmpty()) {
                     TextView about = OverviewUi.text(activity, profile.about, 13, false);
                     about.setMaxLines(2); about.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     about.setTag("home_dom_about"); identity.copy.addView(about);
                 }
-                OverviewUi.click(identity.view, open);
+                OverviewUi.click(identity.view, this::openSubContract);
                 identity.view.setTag("home_assigned_dom_connection");
-                if (person.sync.hasPendingConfiguration()) PersonUi.text(linked, activity.getString(R.string.role_changes_pending), false);
-                if (person.sync.contract != PersonSnapshot.Freshness.CURRENT) PersonUi.text(linked,
+                if (person.sync.hasPendingConfiguration()) PersonUi.text(relationship, activity.getString(R.string.role_changes_pending), false);
+                if (person.sync.contract != PersonSnapshot.Freshness.CURRENT) PersonUi.text(relationship,
                         activity.getString(person.sync.contract == PersonSnapshot.Freshness.STALE
                                 ? R.string.role_stale_data : R.string.role_unknown_data), false);
             }
         }
         relationship.setVisibility(assigned || subRelationshipUnavailable ? View.VISIBLE : View.GONE);
+        session.paired(assigned && !subRelationshipUnavailable);
         String subtitle = taskSubtitle();
         if (!android.text.TextUtils.equals(subTasksDetail.getText(), subtitle)) subTasksDetail.setText(subtitle);
         List<Object> usageSignature = new ArrayList<>();
@@ -613,6 +609,10 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
             renderedUsage = usageSignature; subUsage.removeAllViews(); usage(person);
         }
         observeRemoteChanges();
+    }
+
+    private void openSubContract() {
+        if (!domWorkspace()) activity.startActivity(new Intent(activity, ContractActivity.class));
     }
 
     private void ensureSubSections(JournalPreview.Initial journal) {

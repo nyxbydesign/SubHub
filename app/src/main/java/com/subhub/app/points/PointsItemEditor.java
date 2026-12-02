@@ -192,7 +192,7 @@ final class PointsItemEditor {
 
     private void chooseEffect() {
         Effect[] effects = java.util.Arrays.stream(Effect.values())
-                .filter(option -> option != Effect.SESSION_PAUSE || state.sessionPauseSupported())
+                .filter(this::canOffer)
                 .toArray(Effect[]::new);
         String[] labels = new String[effects.length];
         for (int i = 0; i < effects.length; i++) labels[i] = context.getString(effectName(effects[i]));
@@ -204,6 +204,15 @@ final class PointsItemEditor {
                     renderEffectFields();
                     dismissChoice();
                 }).setNegativeButton(android.R.string.cancel, null).show();
+    }
+
+    private boolean canOffer(Effect option) {
+        return switch (option) {
+            case SESSION_PAUSE -> state.sessionPauseSupported();
+            case APP_TIME -> !state.internalSub() || !state.apps().isEmpty();
+            case FEATURE_PAUSE -> !state.internalSub() || !state.features().isEmpty();
+            case CUSTOM, TASK_FORGIVENESS -> true;
+        };
     }
 
     private void renderEffectFields() {

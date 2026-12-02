@@ -23,14 +23,23 @@ public final class TaskRepository {
     private final boolean internalSubView;
     public TaskRepository(Context context, PersonId person) { this(context, person, false); }
     public TaskRepository(Context context, PersonId person, boolean internalSubView) {
-        if (internalSubView && !DummySubPreview.ID.equals(person)) throw new IllegalArgumentException("Internal completion target required");
+        this(context, person, internalSubView, null, -1);
+    }
+
+    /** Keep a Demo Points operation bound to the displayed profile and controller. */
+    public TaskRepository(Context context, PersonId person, boolean internalSubView, String expectedGeneration,
+            long expectedController) {
+        if ((internalSubView || expectedGeneration != null) && !DummySubPreview.ID.equals(person))
+            throw new IllegalArgumentException("Internal Tasks target required");
         this.internalSubView = internalSubView;
         this.context = context.getApplicationContext(); this.person = person;
         if (DummySubPreview.ID.equals(person)) {
             if (!DummySubPreview.isEnabled(this.context)) throw new SecurityException("Internal Tasks unavailable");
             internal = InternalTaskBackend.get(this.context);
-            internalGeneration = InternalSubData.get(this.context).acknowledged().generation;
-            internalController = ControllerPinManager.domWorkspaceRevision();
+            internalGeneration = expectedGeneration == null ? InternalSubData.get(this.context).acknowledged().generation
+                    : expectedGeneration;
+            internalController = expectedGeneration == null ? ControllerPinManager.domWorkspaceRevision() : expectedController;
+            internal.current(internalGeneration, internalController);
             remote = null; authority = null; scopedRuntime = null;
         } else {
             internal = null; internalGeneration = null; internalController = -1;
@@ -144,8 +153,29 @@ public final class TaskRepository {
     }
     public boolean pointsRewardsSupported() {
         Target target = target();
-        return target.peer != null && target.peer.localRole == RemoteProtocol.Role.DOM
+        return internal != null || target.peer != null && target.peer.localRole == RemoteProtocol.Role.DOM
                 && "1".equals(authority.metadata(target.peer.identity, target.peer.generation, PointsPeer.CAPABILITY, "0"));
+    }
+
+    public List<TaskRuntime.PointsCredit> approvedPoints() throws Exception {
+        Target target = target(); requireDom(target);
+        if (internal != null) return TaskRuntime.approvedPoints(engine());
+        return target.peer == null ? List.of() : runtime().approvedPoints(target.peer);
+    }
+
+    public String latestFailedPointsTask() throws Exception {
+        Target target = target();
+        if (internal == null) return target.peer == null ? "" : runtime().latestFailedPointsTask(target.peer);
+        long now = System.currentTimeMillis();
+        internal.sweep(internalGeneration, internalController, now);
+        return TaskRuntime.latestFailedPointsTask(engine(), now);
+    }
+
+    /** Apply an approved Demo Points request through the isolated Tasks and tribute stores. */
+    public boolean forgivePointsTask(String occurrenceId, String requestId) throws Exception {
+        Target target = target(); requireDom(target);
+        if (internal == null) throw new SecurityException("Demo Tasks approval required");
+        return internal.forgivePointsTask(internalGeneration, internalController, occurrenceId, requestId);
     }
 
     public void create(TaskDefinition definition) throws Exception {

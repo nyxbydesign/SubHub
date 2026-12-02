@@ -67,6 +67,21 @@ final class InternalTaskBackend {
         });
         InternalTaskRuntime.changed(physical, data, generation);
     }
+    boolean forgivePointsTask(String generation, long controller, String occurrenceId, String requestId) {
+        boolean applied = edit(generation, controller, access -> {
+            access.requireCurrent();
+            if (store.load(DATA_SCOPE).pointsForgivenessApplied(occurrenceId, requestId)) return true;
+            if (!store.recordPointsForgiveness(DATA_SCOPE, occurrenceId, requestId, false, false)) return false;
+            access.waivePointsTaskFailure(DATA_SCOPE + ":" + occurrenceId);
+            access.requireCurrent();
+            if (!store.recordPointsForgiveness(DATA_SCOPE, occurrenceId, requestId, true, false))
+                throw new IllegalStateException("Prepared Demo task forgiveness changed");
+            return true;
+        });
+        if (applied) InternalTaskRuntime.changed(physical, data, generation);
+        return applied;
+    }
+
     void sweep(String generation,long controller,long now){
         current(generation,controller);
         data.await(data.ownerData().submitTask(generation,access->{
@@ -96,7 +111,7 @@ final class InternalTaskBackend {
             public boolean failure(TaskStore.Effect effect) { return "failure".equals(effect.kind); }
             public void assess(TaskStore.Effect effect) {
                 TaskEngine.Occurrence row = engine.occurrence(effect.action.taskId, effect.action.date, observed.at);
-                if (row.failed() && row.task.failureTribute) {
+                if (row.failed() && row.task.failureTribute && !engine.pointsForgivenessReserved(row.id)) {
                     com.subhub.app.penance.OwnerPenanceLedger.Result result = access.assessTaskFailure(DATA_SCOPE + ":" + effect.id, observed);
                     if (result.status != com.subhub.app.penance.OwnerPenanceLedger.Status.ACKNOWLEDGED)
                         throw new IllegalStateException("Internal task assessment was not acknowledged");

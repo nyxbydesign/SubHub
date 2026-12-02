@@ -148,8 +148,8 @@ public final class InternalOwnerDataBroker {
     }
     public <T> CompletableFuture<T> submitEditor(String generation, long controllerRevision, Function<EditorAccess, T> command) {
         Objects.requireNonNull(command);
-        return broker.submitEditor(generation, controllerRevision, ignored -> {
-            EditorAccess access = new EditorAccess(generation, controllerRevision);
+        return broker.submitEditor(generation, controllerRevision, handle -> {
+            EditorAccess access = new EditorAccess(generation, controllerRevision, handle);
             editorCommand.set(access);
             try { return command.apply(access); }
             finally { editorCommand.remove(); }
@@ -373,7 +373,18 @@ public final class InternalOwnerDataBroker {
     public final class EditorAccess {
         private final String generation;
         private final long controller;
-        private EditorAccess(String generation, long controller) { this.generation = generation; this.controller = controller; }
+        private final Handle handle;
+        private EditorAccess(String generation, long controller, Handle handle) {
+            this.generation = generation; this.controller = controller; this.handle = handle;
+        }
+        public void waivePointsTaskFailure(String scopedOccurrence) {
+            requireCurrent();
+            handle.observeAck(() -> {
+                OwnerPenanceLedger.waiveTaskFailure(handle.statistics, scopedOccurrence);
+                return null;
+            });
+            requireCurrent();
+        }
         public InternalSubRecord record() { requireCurrent(); return host.acknowledged(); }
         public InternalStorageScope storage() { requireCurrent(); return host.storage; }
         public void requireCurrent() {

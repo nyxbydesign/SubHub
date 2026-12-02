@@ -8,7 +8,7 @@ Open a Sub profile and choose **Tasks** in the Contract group. A Sub can also op
 
 A Dom creates a task with a title, instructions, a start time, duration, and optionally one image, audio track or video. Select weekdays from Monday through Sunday for a recurring task; leave them unselected for a single task.
 
-When both paired devices support Points, the Dom can set a points reward. The Sub can see the reward in the open task. Each approved occurrence earns it once.
+The Dom can set a points reward for Demo Sub and for paired Subs whose devices support Points. The Sub can see the reward in the open task. Each approved occurrence earns it once.
 
 Recurring tasks keep their chosen local time and time zone when either device changes zones. A spring DST gap moves the start forward by the gap. An autumn overlap uses the earlier offset once. Duration is elapsed time from that resolved start. Each occurrence has a stable identity based on the task and its calendar date in the task's zone.
 

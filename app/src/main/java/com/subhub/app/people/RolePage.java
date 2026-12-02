@@ -79,11 +79,16 @@ public abstract class RolePage extends AppCompatActivity implements SubHubNaviga
             ControllerEditMode.enterSubMode(this);
             return;
         }
+        bindRoleNavigation();
+        refresh();
+    }
+
+    protected final void bindRoleNavigation() {
         PrimaryHeader.bindPrimary(findViewById(android.R.id.content), headerIcon(), pageTitle, 0);
         TextView role = PrimaryHeader.editLockButton(findViewById(android.R.id.content));
         ControllerEditMode.renderButton(this, role);
         role.setOnClickListener(v -> {
-            if (DummySubPreview.isRequested(getIntent())) return;
+            if (DummySubPreview.isRequested(getIntent()) && !allowsPrimaryDemoNavigation()) return;
             if (ControllerPinManager.isDomWorkspaceUnlocked()) ControllerEditMode.enterSubMode(this);
             else ControllerPinGate.unlockDomWorkspace(this, () -> {
                 startActivity(new Intent(this, MainActivity.class)
@@ -92,7 +97,6 @@ public abstract class RolePage extends AppCompatActivity implements SubHubNaviga
             }, false);
         });
         SubHubNavigation.bind(this, findViewById(android.R.id.content), screen);
-        refresh();
     }
 
     protected final void title(int title) {
@@ -104,6 +108,8 @@ public abstract class RolePage extends AppCompatActivity implements SubHubNaviga
         return PrimaryHeader.backButton(findViewById(android.R.id.content)).getVisibility() == View.VISIBLE
                 ? 0 : PrimaryHeader.icon(screen);
     }
+
+    protected boolean allowsPrimaryDemoNavigation() { return false; }
 
     protected abstract void refresh();
 

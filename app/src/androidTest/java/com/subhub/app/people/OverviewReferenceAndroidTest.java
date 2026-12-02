@@ -362,29 +362,35 @@ public final class OverviewReferenceAndroidTest {
                 assertEquals("Nova", ((TextView) tagged(a, "home_contract_dom_name")).getText().toString());
                 assertTrue(((TextView) tagged(a, "home_contract_dom_details")).getText().toString().contains("34"));
                 ViewGroup identity = (ViewGroup) tagged(a, "home_assigned_dom_connection");
-                ViewGroup domCard = (ViewGroup) identity.getParent();
                 ViewGroup sessionCard = a.findViewById(R.id.home_service_widget);
+                ViewGroup identitySlot = a.findViewById(R.id.home_assigned_dom);
+                ViewGroup header = sessionCard.findViewWithTag("home_card_header");
+                TextView title = header.findViewWithTag("home_card_title");
                 View usageCard = tagged(a, "home_app_time");
-                assertHomeHeader(domCard, R.string.overview_your_dom);
-                assertHomeHeader(sessionCard, R.string.role_session);
+                assertEquals(a.getString(R.string.role_session), title.getText().toString());
+                assertNull(sessionCard.findViewWithTag("home_card_underline"));
+                assertSame(identitySlot, identity.getParent());
+                assertSame(sessionCard, identitySlot.getParent());
+                assertNull(identitySlot.getBackground());
+                assertTrue(header.getBottom() <= identitySlot.getTop());
+                View metrics = tagged(a, "overview_session_metrics");
+                assertSame(sessionCard, metrics.getParent());
+                assertTrue(identitySlot.getBottom() <= metrics.getTop());
                 assertHomeHeader(usageCard, R.string.role_app_time);
                 assertHomeHeader(tagged(a, "home_journal:sub"), R.string.overview_your_journal);
                 assertHomeHeader(tagged(a, "achievement_preview"), R.string.achievements_title);
-                assertEquals(sessionCard.getPaddingTop(), domCard.getPaddingTop());
-                assertEquals(domCard.getPaddingTop(), usageCard.getPaddingTop());
-                assertEquals(domCard.getPaddingStart(), usageCard.getPaddingStart());
+                assertEquals(sessionCard.getPaddingTop(), usageCard.getPaddingTop());
+                assertEquals(sessionCard.getPaddingStart(), usageCard.getPaddingStart());
                 View openContract = tagged(a, "home_open_contract");
+                assertSame(header, openContract.getParent());
                 assertTrue(openContract.isClickable());
+                assertTrue(openContract.getHeight() >= PersonUi.dp(a, 48));
                 if (a.getResources().getConfiguration().fontScale < 1.3f) {
                     View journalCard = (View) tagged(a, "home_journal:sub").getParent();
-                    assertHomeHeaderAlignment(journalCard, domCard);
-                    assertHomeHeaderAlignment(journalCard, sessionCard);
                     assertHomeHeaderAlignment(journalCard, usageCard);
-                    assertNotNull(domCard.getTouchDelegate());
                     assertNotNull(usageCard.getTouchDelegate());
-                } else {
-                    assertTrue(openContract.getHeight() >= PersonUi.dp(a, 48));
                 }
+                assertSessionActionsFit(a, sessionCard);
                 assertNull(tagged(a, "home_tasks").findViewWithTag("home_card_header"));
                 assertNull(tagged(a, "home_help").findViewWithTag("home_card_header"));
                 assertTimeServedCanvasFits(a.findViewById(R.id.service_elapsed));
@@ -776,6 +782,40 @@ public final class OverviewReferenceAndroidTest {
     private Intent home() { return new Intent(context, MainActivity.class).setAction(Intent.ACTION_MAIN)
             .putExtra(MainActivity.EXTRA_SUPPRESS_PERMISSION_READINESS, true); }
     private static void tap(String tag) { onView(withTagValue(is(tag))).perform(NativeUiActions.revealAboveNavigation(), click()); }
+    private static void assertSessionActionsFit(MainActivity a, ViewGroup sessionCard) {
+        LinearLayout footer = sessionCard.findViewWithTag("overview_session_actions");
+        TextView review = a.findViewById(R.id.sub_wallet_pay), pause = a.findViewById(R.id.sub_wallet_pause);
+        assertSame(sessionCard, footer.getParent());
+        assertSame(footer, review.getParent());
+        assertSame(footer, pause.getParent());
+        int reviewVisibility = review.getVisibility(), pauseVisibility = pause.getVisibility();
+        CharSequence quote = pause.getText();
+        try {
+            review.setVisibility(View.VISIBLE);
+            pause.setVisibility(View.VISIBLE);
+            pause.setText(a.getString(R.string.paid_pause_buy, "€100.00",
+                    a.getResources().getQuantityString(R.plurals.paid_pause_hours, 24, 24)));
+            int wide = View.MeasureSpec.makeMeasureSpec(PersonUi.dp(a, 370), View.MeasureSpec.EXACTLY);
+            int narrow = View.MeasureSpec.makeMeasureSpec(PersonUi.dp(a, 240), View.MeasureSpec.EXACTLY);
+            int height = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+            footer.measure(wide, height);
+            boolean normalFont = a.getResources().getConfiguration().fontScale < 1.3f;
+            assertEquals(normalFont ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL, footer.getOrientation());
+            if (normalFont) {
+                assertEquals(review.getMeasuredWidth(), pause.getMeasuredWidth(), 1);
+                assertEquals(review.getMeasuredHeight(), pause.getMeasuredHeight());
+            }
+            footer.measure(narrow, height);
+            assertEquals(LinearLayout.VERTICAL, footer.getOrientation());
+            assertEquals(review.getMeasuredWidth(), pause.getMeasuredWidth());
+        } finally {
+            pause.setText(quote);
+            review.setVisibility(reviewVisibility);
+            pause.setVisibility(pauseVisibility);
+            footer.requestLayout();
+        }
+    }
+
     private static void assertHomeHeaderAlignment(View reference, View card) {
         android.graphics.Rect title = homeHeaderBounds(card, "home_card_title");
         android.graphics.Rect referenceTitle = homeHeaderBounds(reference, "home_card_title");

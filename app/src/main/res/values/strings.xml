@@ -885,7 +885,15 @@
     <string name="paid_pause_price_label">Tribute for pause</string>
     <string name="paid_pause_price_help">Tribute required for one release.</string>
     <string name="paid_pause_minutes_label">Pause duration (minutes)</string>
-    <string name="paid_pause_buy">Pay %2$s for %1$d Min Off</string>
+    <string name="paid_pause_buy">Pause for %1$s\n%2$s</string>
+    <plurals name="paid_pause_hours">
+        <item quantity="one">%1$d hour</item>
+        <item quantity="other">%1$d hours</item>
+    </plurals>
+    <plurals name="paid_pause_minutes">
+        <item quantity="one">%1$d minute</item>
+        <item quantity="other">%1$d minutes</item>
+    </plurals>
     <string name="paid_pause_active">Paused · %1$s Left</string>
     <string name="paid_pause_button">Service paused</string>
     <string name="paid_pause_active_protection">Service resumes when the paid pause ends.</string>

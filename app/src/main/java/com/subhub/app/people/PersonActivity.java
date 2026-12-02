@@ -498,6 +498,12 @@ public final class PersonActivity extends RolePage {
                                 : new Intent(this, com.subhub.app.tasks.TasksActivity.class)
                                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, person.id.value()));
                     }).setTag("person_tab:tasks");
+                    if (internal) {
+                        PersonUi.row(destinations, R.drawable.ic_nav_points, getString(R.string.points_title), "", () -> {
+                            if (guardTarget()) startActivity(DummySubPreview.childIntent(this,
+                                    com.subhub.app.points.PointsActivity.class));
+                        }).setTag("person_tab:points");
+                    }
                     if (person.can(PersonSnapshot.Capability.VIEW_STATS))
                         destination(destinations, person, "stats", R.drawable.ic_nav_stats, R.string.role_stats);
                     if (internal || person.can(PersonSnapshot.Capability.VIEW_BLACKMAIL)) {

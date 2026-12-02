@@ -95,7 +95,8 @@ public final class SubHubNavigation {
         View navigation = root.findViewById(R.id.bottom_navigation);
         // A preview reuses native screens, but never subscribes to the real activity feed
         // or offers a route from its synthetic identity into the user's live workspace.
-        if (com.subhub.app.people.DummySubPreview.isRequested(activity.getIntent())) {
+        if (com.subhub.app.people.DummySubPreview.isRequested(activity.getIntent())
+                && !(activity instanceof TasksActivity tasks && tasks.allowsPrimaryDemoNavigation())) {
             setVisible(navigation, false);
             View settings = root.findViewById(R.id.primary_header_settings);
             if (settings != null) { settings.setOnClickListener(null); settings.setVisibility(View.GONE); }

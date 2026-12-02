@@ -26,6 +26,8 @@ import androidx.annotation.StringRes;
 import androidx.appcompat.app.AlertDialog;
 
 import com.subhub.app.R;
+import com.subhub.app.people.DummySubPreview;
+import com.subhub.app.people.InternalRoster;
 import com.subhub.app.people.People;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonUi;
@@ -53,7 +55,7 @@ import java.util.Objects;
 /** Role-scoped shop, review queue, and point history. */
 public final class PointsActivity extends RolePage {
     private enum Page { HOME, SUB, SHOP, EDITOR, HISTORY }
-    private record RosterRow(PersonId id, ViewState state) {}
+    private record RosterRow(PersonId id, ViewState state, String demoGeneration) {}
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable observeRefresh = this::refresh;
@@ -70,17 +72,29 @@ public final class PointsActivity extends RolePage {
     private PointsItemEditor editor;
     private Dialog activeDialog;
     private boolean foreground;
-    private boolean dom, singleSub;
+    private boolean dom, singleSub, demoRoute, demoSubView;
+    private String demoRouteGeneration = "", selectedDemoGeneration = "";
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        demoRoute = DummySubPreview.isRequested(getIntent());
+        if (demoRoute) {
+            demoRouteGeneration = DummySubPreview.pointsGeneration(this);
+            if (demoRouteGeneration.isEmpty()) { finish(); return; }
+            demoSubView = DummySubPreview.isPointsSubView(this);
+            selected = PersonId.INTERNAL;
+            selectedDemoGeneration = demoRouteGeneration;
+        }
         page(R.string.points_title, SubHubNavigation.Screen.POINTS, false);
-        repository = new PointsRepository(getApplicationContext());
-        dom = domAllowed(this);
+        repository = new PointsRepository(getApplicationContext(), demoSubView);
+        dom = actingAsDom();
         if (state != null && state.getBoolean("points_dom") == dom) {
             destination = Page.valueOf(state.getString("points_page", Page.HOME.name()));
             String person = state.getString("points_person");
-            if (person != null) selected = new PersonId(person);
+            if (!demoRoute && person != null) {
+                selected = new PersonId(person);
+                selectedDemoGeneration = state.getString("points_demo_generation", "");
+            }
             itemId = state.getString("points_item");
             singleSub = state.getBoolean("points_single_sub");
             restoredDraft = state.getBundle("points_editor");
@@ -93,6 +107,7 @@ public final class PointsActivity extends RolePage {
         state.putString("points_page", destination.name());
         state.putBoolean("points_single_sub", singleSub);
         if (selected != null) state.putString("points_person", selected.value());
+        if (!selectedDemoGeneration.isEmpty()) state.putString("points_demo_generation", selectedDemoGeneration);
         if (itemId != null) state.putString("points_item", itemId);
         if (editor != null || restoredDraft != null)
             state.putBundle("points_editor", editor != null ? editor.draft() : restoredDraft);
@@ -100,7 +115,7 @@ public final class PointsActivity extends RolePage {
     }
 
     @Override protected void onResume() {
-        boolean nextDom = domAllowed(this);
+        boolean nextDom = actingAsDom();
         if (dom != nextDom) clearSelection();
         dom = nextDom;
         foreground = true;
@@ -109,6 +124,7 @@ public final class PointsActivity extends RolePage {
         observations.add(repository.observe(this::scheduleRefresh));
         observations.add(RemoteUi.observePresence(this::scheduleRefresh));
         observations.add(ControllerPinManager.observeSession(this::scheduleRefresh));
+        observations.add(DummySubPreview.observeVisibility(this::scheduleRefresh));
     }
 
     @Override protected void onPause() {
@@ -119,11 +135,13 @@ public final class PointsActivity extends RolePage {
         }
         observations.clear();
         main.removeCallbacks(observeRefresh);
-        data.cancel("points-read");
+        if (data != null) data.cancel("points-read");
         dismissDialog();
         preserveDraft();
-        rememberPagePosition();
-        body.removeAllViews();
+        if (body != null) {
+            rememberPagePosition();
+            body.removeAllViews();
+        }
         displayed = null;
         super.onPause();
     }
@@ -135,6 +153,11 @@ public final class PointsActivity extends RolePage {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (demoRoute || DummySubPreview.isRequested(intent)) {
+            finish();
+            startActivity(new Intent(intent).setFlags(0));
+            return;
+        }
         if (intent.getBooleanExtra(SubHubNavigation.EXTRA_SECTION_HOME, false)) showSectionHome();
     }
 
@@ -149,7 +172,8 @@ public final class PointsActivity extends RolePage {
         editor = null;
         restoredDraft = null;
         displayed = null;
-        selected = null;
+        selected = demoRoute ? PersonId.INTERNAL : null;
+        selectedDemoGeneration = demoRouteGeneration;
         singleSub = false;
         itemId = null;
         destination = Page.HOME;
@@ -164,7 +188,13 @@ public final class PointsActivity extends RolePage {
 
     @Override protected void refresh() {
         if (!foreground || isFinishing()) return;
-        boolean nowDom = domAllowed(this);
+        if (demoRoute && !DummySubPreview.isAllowed(this)) {
+            dismissDialog();
+            body.removeAllViews();
+            finish();
+            return;
+        }
+        boolean nowDom = actingAsDom();
         if (dom != nowDom) {
             clearSelection();
             body.removeAllViews();
@@ -176,45 +206,61 @@ public final class PointsActivity extends RolePage {
         boolean expectedDom = dom;
         long revision = ControllerPinManager.domWorkspaceRevision();
         PointsRepository source = repository;
-        if (dom && destination == Page.HOME) {
+        if (dom && destination == Page.HOME && !demoRoute) {
             data.load("points-read", () -> {
-                requireRole(app, true, revision);
+                requireRole(app, true, revision, "");
+                String demoGeneration = InternalRoster.generation(app);
                 List<PersonId> roster = source.people();
                 List<RosterRow> rows = new ArrayList<>();
-                for (PersonId id : roster) rows.add(new RosterRow(id, source.state(id)));
-                requireRole(app, true, revision);
-                if (!roster.equals(source.people())) throw new IllegalStateException("Points roster changed");
+                for (PersonId id : roster) {
+                    String generation = PersonId.INTERNAL.equals(id) ? demoGeneration : "";
+                    if (PersonId.INTERNAL.equals(id) && generation.isEmpty())
+                        throw new IllegalStateException("Demo Points target changed");
+                    rows.add(new RosterRow(id, source.state(id), generation));
+                }
+                requireRole(app, true, revision, "");
+                if (!roster.equals(source.people()) || !InternalRoster.current(app, demoGeneration))
+                    throw new IllegalStateException("Points roster changed");
                 return rows;
             }, rows -> {
-                if (current(true, revision)) renderPage(() -> renderDomHome(rows));
-            }, failure -> showLoadFailure(true, revision));
+                if (current(true, revision, "")) {
+                    boolean staleDemo = rows.stream().anyMatch(row -> PersonId.INTERNAL.equals(row.id())
+                            && !DummySubPreview.current(this, row.demoGeneration(), revision));
+                    if (staleDemo) refresh(); else renderPage(() -> renderDomHome(rows));
+                }
+            }, failure -> showLoadFailure(true, revision, ""));
             return;
         }
-        if (!dom && !DeviceRolePreferences.supportsSub(this)) {
+        if (!dom && !demoSubView && !DeviceRolePreferences.supportsSub(this)) {
             body.removeAllViews();
             PersonUi.text(body, getString(R.string.points_unlock), false);
             return;
         }
-        PersonId person = dom ? selected : PersonId.LOCAL;
+        PersonId person = targetPerson();
+        String demoGeneration = selectedDemoGeneration;
         if (person == null) {
             showSectionHome();
             return;
         }
         data.load("points-read", () -> {
-            requireRole(app, expectedDom, revision);
+            requireRole(app, expectedDom, revision, demoGeneration);
             return source.state(person);
         }, state -> {
-            if (!current(expectedDom, revision)) return;
+            if (!current(expectedDom, revision, demoGeneration)) return;
             displayed = state;
             configureHeader();
             boolean sameEditor = destination == Page.EDITOR && editor != null && state.supported();
             if (sameEditor) editor.update(state);
             else renderPage(() -> renderPerson(state));
-        }, failure -> showLoadFailure(expectedDom, revision));
+        }, failure -> showLoadFailure(expectedDom, revision, demoGeneration));
     }
 
-    private void showLoadFailure(boolean expectedDom, long revision) {
-        if (!current(expectedDom, revision)) return;
+    private void showLoadFailure(boolean expectedDom, long revision, String demoGeneration) {
+        if (!current(expectedDom, revision, "")) return;
+        if (!demoGeneration.isEmpty() && !DummySubPreview.current(this, demoGeneration, revision)) {
+            if (demoRoute) finish(); else showSectionHome();
+            return;
+        }
         displayed = null;
         preserveDraft();
         configureHeader();
@@ -225,7 +271,7 @@ public final class PointsActivity extends RolePage {
 
     private void configureHeader() {
         View root = findViewById(android.R.id.content);
-        boolean secondary = destination != Page.HOME;
+        boolean secondary = demoRoute || destination != Page.HOME;
         View backView = PrimaryHeader.backButton(root);
         backView.setVisibility(secondary ? View.VISIBLE : View.GONE);
         backView.setOnClickListener(secondary ? view -> backPage() : null);
@@ -241,18 +287,22 @@ public final class PointsActivity extends RolePage {
             default -> R.string.points_title;
         };
         title(heading);
-        if (displayed != null && dom) {
+        if (demoRoute) {
+            TextView role = root.findViewById(R.id.header_role_badge);
+            role.setText(demoSubView ? R.string.role_sub : R.string.role_dom);
+        }
+        if (displayed != null && (dom || demoRoute)) {
             if (destination == Page.SUB) ((TextView) root.findViewById(R.id.primary_header_title))
                     .setText(displayed.name());
             if (destination == Page.SHOP || destination == Page.HISTORY || destination == Page.EDITOR
-                    || destination == Page.HOME && singleSub) {
+                    || destination == Page.HOME && (singleSub || demoRoute)) {
                 TextView subtitle = PrimaryHeader.subtitle(root);
                 subtitle.setText(displayed.name());
                 subtitle.setVisibility(View.VISIBLE);
             }
         }
         View nav = root.findViewById(R.id.bottom_navigation);
-        boolean present = destination == Page.HOME || destination == Page.SUB;
+        boolean present = !demoRoute && (destination == Page.HOME || destination == Page.SUB);
         nav.setVisibility(present ? View.VISIBLE : View.GONE);
         View content = root.findViewById(R.id.role_page_content);
         int clearance = getResources().getDimensionPixelSize(present
@@ -286,18 +336,20 @@ public final class PointsActivity extends RolePage {
     private void backPage() {
         switch (destination) {
             case EDITOR -> move(Page.SHOP);
-            case HISTORY -> move(dom && !singleSub ? Page.SUB : Page.HOME);
-            case SHOP -> move(singleSub ? Page.HOME : Page.SUB);
+            case HISTORY -> move(dom && !singleSub && !demoRoute ? Page.SUB : Page.HOME);
+            case SHOP -> move(singleSub || demoRoute ? Page.HOME : Page.SUB);
             case SUB -> showSectionHome();
-            case HOME -> { }
+            case HOME -> { if (demoRoute) finish(); }
         }
     }
 
     private void renderDomHome(List<RosterRow> roster) {
         if (roster.size() == 1) {
             RosterRow row = roster.get(0);
-            if (!row.id().equals(selected)) dismissDialog();
+            if (!row.id().equals(selected) || !selectedDemoGeneration.equals(row.demoGeneration()))
+                dismissDialog();
             selected = row.id();
+            selectedDemoGeneration = row.demoGeneration();
             displayed = row.state();
             singleSub = true;
             configureHeader();
@@ -305,6 +357,7 @@ public final class PointsActivity extends RolePage {
         } else {
             if (singleSub) dismissDialog();
             selected = null;
+            selectedDemoGeneration = "";
             displayed = null;
             singleSub = false;
             configureHeader();
@@ -331,7 +384,7 @@ public final class PointsActivity extends RolePage {
         }
         PointsViews.section(body, R.string.role_your_subs);
         if (roster.isEmpty()) {
-            PersonUi.text(body, getString(R.string.points_no_subs), false);
+            PersonUi.text(body, getString(R.string.points_no_subs), false).setTag("points_empty_roster");
             if (People.connectionUi() != null)
                 PointsViews.action(body, R.string.role_add_sub, () -> {
                     com.subhub.app.people.ConnectionUi connection = People.connectionUi();
@@ -350,6 +403,7 @@ public final class PointsActivity extends RolePage {
     private void open(RosterRow row) {
         if (!domAllowed(this)) return;
         selected = row.id();
+        selectedDemoGeneration = row.demoGeneration();
         // Revalidate the generation before showing this Sub's balance or allowing a decision.
         displayed = null;
         move(Page.SUB);
@@ -382,7 +436,7 @@ public final class PointsActivity extends RolePage {
             for (Request request : pending) requestCard(request, state, false);
         }
         PointsViews.section(body, R.string.points_shop);
-        if (state.items().isEmpty()) PersonUi.text(body, getString(R.string.points_no_items), false);
+        if (state.items().isEmpty()) PersonUi.text(body, getString(R.string.points_no_items), false).setTag("points_empty_shop");
         for (Item item : state.items()) itemRow(item, state, () -> requestSheet(item, state));
     }
 
@@ -394,6 +448,12 @@ public final class PointsActivity extends RolePage {
                 enabled && state.available() > 0 ? () -> adjustment(true) : null, false);
         adjustments.setTag("points_add_adjustment");
         PointsViews.action(body, R.string.points_manage_shop, () -> move(Page.SHOP), false);
+        if (PersonId.INTERNAL.equals(selected)) {
+            long revision = ControllerPinManager.domWorkspaceRevision();
+            String generation = selectedDemoGeneration;
+            PointsViews.action(body, R.string.points_view_as_sub,
+                    () -> DummySubPreview.openPointsSub(this, generation, revision), false);
+        }
 
         PointsViews.section(body, R.string.points_pending);
         List<Request> pending = requests(state, true);
@@ -436,7 +496,7 @@ public final class PointsActivity extends RolePage {
 
     private void renderShop(ViewState state) {
         PointsViews.action(body, R.string.points_add_item, () -> edit(null), true);
-        if (state.items().isEmpty()) PersonUi.text(body, getString(R.string.points_no_items), false);
+        if (state.items().isEmpty()) PersonUi.text(body, getString(R.string.points_no_items), false).setTag("points_empty_shop");
         shopGroup(state, true, R.string.points_custom_items);
         shopGroup(state, false, R.string.points_app_rewards);
     }
@@ -506,7 +566,8 @@ public final class PointsActivity extends RolePage {
     }
 
     private void requestSheet(Item item, ViewState state) {
-        if (domAllowed(this) || data.isPending("points-write") || activeDialog != null) return;
+        if (actingAsDom() || data.isPending("points-write") || activeDialog != null) return;
+        PersonId target = targetPerson();
         LinearLayout content = PersonUi.column(this);
         content.setBackgroundResource(R.drawable.bg_arrangement_sheet);
         int padding = PersonUi.dp(this, 20);
@@ -530,7 +591,7 @@ public final class PointsActivity extends RolePage {
                 refresh();
                 return;
             }
-            write(() -> source.request(PersonId.LOCAL, item, quotedDay), null);
+            write(() -> source.request(target, item, quotedDay), null);
         }, true);
         purchase.setEnabled(after >= 0);
         purchase.setAlpha(after < 0 ? .55f : 1f);
@@ -552,7 +613,7 @@ public final class PointsActivity extends RolePage {
     }
 
     private void adjustment(boolean remove) {
-        if (!domAllowed(this) || data.isPending("points-write") || activeDialog != null) return;
+        if (!actingAsDom() || data.isPending("points-write") || activeDialog != null) return;
         PersonId target = selected;
         LinearLayout form = PersonUi.column(this);
         form.setFocusableInTouchMode(true);
@@ -596,7 +657,7 @@ public final class PointsActivity extends RolePage {
     }
 
     private void edit(Item item) {
-        if (!domAllowed(this)) return;
+        if (!actingAsDom()) return;
         itemId = item == null ? null : item.id();
         move(Page.EDITOR);
     }
@@ -636,24 +697,26 @@ public final class PointsActivity extends RolePage {
         long revision = ControllerPinManager.domWorkspaceRevision();
         PersonId target = selected;
         Page from = destination;
-        if (!current(expectedDom, revision)) return;
+        String demoGeneration = selectedDemoGeneration;
+        if (!current(expectedDom, revision, demoGeneration)) return;
         if (editor != null) editor.busy(true);
         data.loadSerial("points-write", () -> {
-            requireRole(app, expectedDom, revision);
+            requireRole(app, expectedDom, revision, demoGeneration);
             work.run();
             return null;
         }, result -> {
-            if (!current(expectedDom, revision)) return;
+            if (!current(expectedDom, revision, demoGeneration)) return;
             if (editor != null) editor.busy(false);
             if (after != null && destination == from && Objects.equals(target, selected)) move(after);
             else refresh();
         }, failure -> {
-            if (!current(expectedDom, revision)) return;
+            if (!current(expectedDom, revision, demoGeneration)) return;
             if (editor != null) editor.busy(false);
             Toast.makeText(this, R.string.points_action_failed, Toast.LENGTH_LONG).show();
             refresh();
         });
-        if ((destination == Page.SUB || destination == Page.HOME && singleSub) && displayed != null) renderPage(() -> renderPerson(displayed));
+        if (dom && (destination == Page.SUB || destination == Page.HOME && (singleSub || demoRoute))
+                && displayed != null) renderPage(() -> renderPerson(displayed));
     }
 
     private void monitorDialog(Dialog dialog) {
@@ -672,16 +735,28 @@ public final class PointsActivity extends RolePage {
                 && ControllerPinManager.isDomWorkspaceUnlocked();
     }
 
-    private static void requireRole(Context app, boolean expectedDom, long revision) {
-        if (expectedDom != domAllowed(app)
-                || expectedDom && revision != ControllerPinManager.domWorkspaceRevision()
-                || !expectedDom && !DeviceRolePreferences.supportsSub(app))
-            throw new IllegalStateException("Points workspace changed");
+    private PersonId targetPerson() {
+        return demoRoute || dom ? selected : PersonId.LOCAL;
     }
 
-    private boolean current(boolean expectedDom, long revision) {
-        return foreground && !isFinishing() && dom == expectedDom && domAllowed(this) == expectedDom
-                && (!expectedDom || revision == ControllerPinManager.domWorkspaceRevision());
+    private boolean actingAsDom() {
+        return !demoSubView && domAllowed(this);
+    }
+
+    private static void requireRole(Context app, boolean expectedDom, long revision, String demoGeneration) {
+        boolean allowed = !demoGeneration.isEmpty()
+                ? DummySubPreview.current(app, demoGeneration, revision)
+                : expectedDom ? domAllowed(app) && revision == ControllerPinManager.domWorkspaceRevision()
+                : !domAllowed(app) && DeviceRolePreferences.supportsSub(app);
+        if (!allowed) throw new IllegalStateException("Points workspace changed");
+    }
+
+    private boolean current(boolean expectedDom, long revision, String demoGeneration) {
+        return foreground && !isFinishing() && dom == expectedDom && actingAsDom() == expectedDom
+                && (!demoRoute || DummySubPreview.isAllowed(this))
+                && (expectedDom || demoSubView || DeviceRolePreferences.supportsSub(this))
+                && (!expectedDom || revision == ControllerPinManager.domWorkspaceRevision())
+                && (demoGeneration.isEmpty() || DummySubPreview.current(this, demoGeneration, revision));
     }
 
     private String balanceCaption(ViewState state) {

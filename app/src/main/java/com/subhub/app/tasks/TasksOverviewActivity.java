@@ -58,7 +58,7 @@ public final class TasksOverviewActivity extends RolePage {
             RelationshipPresentation.Access access = RelationshipPanel.readAccess(app);
             InternalRoster.Rows targets = InternalRoster.append(app, RelationshipPanel.roster(app, people, access, locale), true);
             List<Summary> result = new ArrayList<>();
-            boolean selectDirectly = targets.size() == 1 && targets.generation.isEmpty();
+            boolean selectDirectly = targets.size() == 1;
             for (PersonSnapshot person : targets) {
                 if (!ControllerPinManager.isDomWorkspaceUnlocked() || !DeviceRolePreferences.supportsDom(app)
                         || domRevision != ControllerPinManager.domWorkspaceRevision()
@@ -102,9 +102,13 @@ public final class TasksOverviewActivity extends RolePage {
         }, loaded -> {
             if (!current(loaded)) return;
             displayedRoster = loaded;
-            if (loaded.summaries.size() == 1 && loaded.internalGeneration.isEmpty()) {
+            if (loaded.summaries.size() == 1) {
                 Summary only = loaded.summaries.get(0);
-                startActivity(TasksMainTarget.intent(this, only.person.id, loaded.domRevision, only.edge));
+                Intent direct = DummySubPreview.ID.equals(only.person.id)
+                        ? TasksMainTarget.demoIntent(this, loaded.internalGeneration, loaded.domRevision)
+                        : TasksMainTarget.intent(this, only.person.id, loaded.domRevision, only.edge);
+                if (direct == null) { refresh(); return; }
+                startActivity(direct);
                 finish();
                 overridePendingTransition(0, 0);
                 return;

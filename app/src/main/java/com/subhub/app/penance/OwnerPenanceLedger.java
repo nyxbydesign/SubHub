@@ -32,6 +32,7 @@ public final class OwnerPenanceLedger {
     private static final String EVENTS = "assessed_events_v1", REMAINDER = "detection_remainder_v1";
     private static final int MAX_EVENTS = 200;
     private static final String ARCHIVE = "archived_event:", EVENT_ZONE = "event_zone:";
+    private static final String TASK_FAILURE = "task_failure:", WAIVED_TASK = "waived_task_failure:";
     private final Store store;
     private final StatsRepository stats;
     private final Supplier<PenanceRuleSettings> configuration;
@@ -77,8 +78,8 @@ public final class OwnerPenanceLedger {
         if (occurrence == null || occurrence.isEmpty() || occurrence.length() > 512 || now <= 0)
             throw new IllegalArgumentException("Invalid owned task failure");
         Objects.requireNonNull(tasksEnabled);
-        String id = UUID.nameUUIDFromBytes(occurrence.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
-        String receipt = "task_failure:" + id;
+        String id = taskId(occurrence);
+        String receipt = TASK_FAILURE + id;
         return store.transaction(() -> {
             SharedPreferences ledger = store.ledger();
             if (ledger.contains(receipt)) return new Result(Status.ACKNOWLEDGED, 0, ledger.getInt(REMAINDER, 0));
@@ -102,6 +103,27 @@ public final class OwnerPenanceLedger {
             if (amount > 0) stats.recordRequestTributeReceipt("internal_task:" + id, amount, currency, null, observed);
             return new Result(Status.ACKNOWLEDGED, amount, ledger.getInt(REMAINDER, 0));
         });
+    }
+
+    /** Keep the exact assessed row and retirement receipt. A late task worker cannot bill it again. */
+    public static void waiveTaskFailure(Store store, String occurrence) {
+        if (Looper.getMainLooper() != null && Looper.myLooper() == Looper.getMainLooper())
+            throw new IllegalStateException("Owner task forgiveness must be off main");
+        if (occurrence == null || !occurrence.startsWith("internal_sub:") || occurrence.length() > 512
+                || occurrence.length() == "internal_sub:".length())
+            throw new IllegalArgumentException("Invalid owned task forgiveness");
+        String id = taskId(occurrence);
+        store.transaction(() -> {
+            SharedPreferences ledger = store.ledger();
+            if (!ledger.getBoolean(WAIVED_TASK + id, false)
+                    && !ledger.edit().putBoolean(WAIVED_TASK + id, true).putBoolean(TASK_FAILURE + id, true).commit())
+                throw new IllegalStateException("Owned task forgiveness was not acknowledged");
+            return null;
+        });
+    }
+
+    private static String taskId(String occurrence) {
+        return UUID.nameUUIDFromBytes(occurrence.getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
     }
 
     private Result record(PenanceInfraction infraction, int count, OwnerObservation observed, StatsRepository.SessionStamp expected) {
@@ -153,7 +175,8 @@ public final class OwnerPenanceLedger {
                 && expected == stats.observedSessionStamp() && expected.isCurrent();
     }
     public List<PenanceEvent> events() {
-        return Collections.unmodifiableList(decode(store.ledger().getString(EVENTS, "")));
+        SharedPreferences ledger = store.ledger();
+        return Collections.unmodifiableList(withWaivers(ledger, decode(ledger.getString(EVENTS, ""))));
     }
 
     /** Full retained facts, including archived presentation rows. Still bounded by the typed record. */
@@ -170,7 +193,16 @@ public final class OwnerPenanceLedger {
             result.add(one.get(0));
         }
         result.sort(java.util.Comparator.comparingLong(PenanceEvent::getCreatedAtMillis).thenComparing(PenanceEvent::getId));
-        return result;
+        return withWaivers(ledger, result);
+    }
+    private static List<PenanceEvent> withWaivers(SharedPreferences ledger, List<PenanceEvent> events) {
+        for (int i = 0; i < events.size(); i++) {
+            PenanceEvent event = events.get(i);
+            if (event.getInfraction() == PenanceInfraction.TASK_FAILURE
+                    && ledger.getBoolean(WAIVED_TASK + event.getId(), false))
+                events.set(i, event.withStatus(PenanceEvent.Status.FORGIVEN, ""));
+        }
+        return events;
     }
     private static void retainRecent(SharedPreferences ledger, SharedPreferences.Editor edit, List<PenanceEvent> events) {
         while (events.size() > MAX_EVENTS) {

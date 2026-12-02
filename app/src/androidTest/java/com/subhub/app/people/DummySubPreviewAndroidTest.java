@@ -41,6 +41,7 @@ import com.subhub.app.R;
 import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.UiAutomationStateRule;
 import com.subhub.app.onboarding.OnboardingState;
+import com.subhub.app.points.PointsActivity;
 import com.subhub.app.remote.DummyPreviewEndpointFixture;
 import com.subhub.app.remote.GagContractFields;
 import com.subhub.app.remote.PairingActivity;
@@ -527,6 +528,42 @@ public final class DummySubPreviewAndroidTest {
         assertRealState(before, rows);
     }
 
+    @Test public void soleDemoUsesPrimaryPointsAndOpensAnIsolatedSubShop() throws Exception {
+        assertTrue(DummySubPreview.toggle(context));
+        assertRejected(new Intent(context, PointsActivity.class)
+                .putExtra(PersonRoutes.EXTRA_PERSON_ID, DummySubPreview.ID.value()));
+        try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
+            AtomicReference<PointsActivity> author = new AtomicReference<>();
+            scenario.onActivity(author::set);
+            await(() -> tagged(author.get(), "points_add_adjustment") != null);
+            scenario.onActivity(activity -> {
+                assertTrue(activity.findViewById(R.id.nav_points).isSelected());
+                assertEquals(View.GONE, activity.findViewById(R.id.button_back).getVisibility());
+                assertNull(tagged(activity, "points_sub:" + DummySubPreview.ID.value()));
+            });
+            Instrumentation.ActivityMonitor monitor = instrumentation.addMonitor(PointsActivity.class.getName(), null, false);
+            try {
+                onView(withText(R.string.points_view_as_sub)).perform(revealAboveNavigation(), click());
+                Activity buyer = instrumentation.waitForMonitorWithTimeout(monitor, 5000);
+                assertNotNull(buyer);
+                await(() -> resumed(buyer) && tagged(buyer, "points_empty_shop") != null);
+                onView(withText(R.string.points_no_items)).check(matches(isCompletelyDisplayed()));
+                instrumentation.runOnMainSync(() -> {
+                    assertTrue(DummySubPreview.isPointsSubView(buyer));
+                    assertEquals(View.GONE, buyer.findViewById(R.id.bottom_navigation).getVisibility());
+                    assertEquals(View.GONE, buyer.findViewById(R.id.primary_header_settings).getVisibility());
+                    assertNull(tagged(buyer, "points_add_adjustment"));
+                });
+                Intent stale = new Intent(buyer.getIntent());
+                assertFalse(DummySubPreview.toggle(context));
+                await(() -> buyer.isFinishing() || buyer.isDestroyed());
+                await(() -> resumed(author.get()) && tagged(author.get(), "points_empty_roster") != null);
+                onView(withText(R.string.points_no_subs)).check(matches(isCompletelyDisplayed()));
+                assertRejected(stale);
+            } finally { instrumentation.removeMonitor(monitor); }
+        }
+    }
+
     @Test public void profileAuthorityRejectsForgeryAndLiveEditorRevocation() throws Exception {
         assertTrue(DummySubPreview.toggle(context));
         Intent profile = authorizedProfileIntent();
@@ -585,10 +622,11 @@ public final class DummySubPreviewAndroidTest {
         Intent profile = authorizedProfileIntent();
         java.time.LocalDateTime start = java.time.LocalDateTime.now().withSecond(0).withNano(0);
         com.subhub.app.tasks.TaskDefinition task = new com.subhub.app.tasks.TaskDefinition("owned_internal_task", "Internal completion",
-                "Synthetic fixture only", start, java.time.ZoneId.systemDefault(), 300_000, Set.of(), true, false, null);
+                "Synthetic fixture only", start, java.time.ZoneId.systemDefault(), 300_000, Set.of(), true, false, null, 35);
         Map<String, Map<String, ?>> before = realPreferences();
         Map<String, List<String>> rows = endpoint.snapshot(); history.capture(true);
         com.subhub.app.tasks.TaskRepository author = new com.subhub.app.tasks.TaskRepository(context, DummySubPreview.ID);
+        assertTrue(author.pointsRewardsSupported());
         author.create(task);
         assertRealState(before, rows);
         AtomicReference<Intent> route = new AtomicReference<>();
@@ -601,7 +639,12 @@ public final class DummySubPreviewAndroidTest {
             await(() -> tagged(page.get(), "internal_tasks_switch_view") != null);
             tapTag("internal_tasks_switch_view");
             await(() -> tagged(page.get(), "task_open:" + occurrence) != null);
-            tapTag("task_open:" + occurrence); tapTag("request:" + occurrence);
+            tapTag("task_open:" + occurrence);
+            await(() -> tagged(page.get(), "task_points_reward:" + occurrence) != null);
+            onView(tag("task_points_reward:" + occurrence)).check(androidx.test.espresso.assertion.ViewAssertions.matches(
+                    androidx.test.espresso.matcher.ViewMatchers.withText(context.getResources().getQuantityString(
+                            R.plurals.tasks_points_reward_amount, 35, 35))));
+            tapTag("request:" + occurrence);
             onView(tag("tasks_text")).perform(androidx.test.espresso.action.ViewActions.replaceText("Owned proof"));
             tapTag("tasks_send");
             await(() -> tagged(page.get(), "task_detail:" + occurrence) != null || tagged(page.get(), "internal_tasks_switch_view") != null);
@@ -612,11 +655,36 @@ public final class DummySubPreviewAndroidTest {
         author.act(task.id, start.toLocalDate(), com.subhub.app.tasks.TaskAction.Kind.ACCEPT, "", List.of(), pending.submission.id);
         assertEquals(com.subhub.app.tasks.TaskEngine.Status.ACCEPTED,
                 author.engine().occurrence(task.id, start.toLocalDate(), System.currentTimeMillis()).status);
+        var credits = author.approvedPoints();
+        assertEquals(1, credits.size());
+        assertEquals(35, credits.get(0).amount());
+        assertEquals(occurrence, credits.get(0).occurrenceId());
+
+        java.time.LocalDateTime nextStart = java.time.LocalDateTime.now().withSecond(0).withNano(0);
+        var failed = new com.subhub.app.tasks.TaskDefinition("owned_internal_failure", "Forgiven demo task", "",
+                nextStart, java.time.ZoneId.systemDefault(), 300_000, Set.of(), true, false, null, 80);
+        author.create(failed);
+        var demoSub = new com.subhub.app.tasks.TaskRepository(context, DummySubPreview.ID, true);
+        demoSub.act(failed.id, nextStart.toLocalDate(), com.subhub.app.tasks.TaskAction.Kind.OUTSIDE, "", List.of(), "");
+        var failure = author.engine().occurrence(failed.id, nextStart.toLocalDate(), System.currentTimeMillis());
+        author.act(failed.id, nextStart.toLocalDate(), com.subhub.app.tasks.TaskAction.Kind.DENY,
+                "", List.of(), failure.submission.id);
+        assertEquals(failure.id, demoSub.latestFailedPointsTask());
+        assertThrows(SecurityException.class, () -> demoSub.forgivePointsTask(failure.id, "owned-forgiveness"));
+        assertTrue(author.forgivePointsTask(failure.id, "owned-forgiveness"));
+        assertTrue(author.forgivePointsTask(failure.id, "owned-forgiveness"));
+        assertFalse(author.forgivePointsTask(failure.id, "another-forgiveness"));
+        var forgiven = author.engine().occurrence(failed.id, nextStart.toLocalDate(), System.currentTimeMillis());
+        assertEquals(com.subhub.app.tasks.TaskEngine.Status.FORGIVEN, forgiven.status);
+        assertEquals(com.subhub.app.tasks.TaskAction.Kind.DENY, forgiven.review.kind);
+        assertEquals(credits, author.approvedPoints());
+
         assertFalse(DummySubPreview.toggle(context)); assertTrue(DummySubPreview.toggle(context));
         assertThrows(SecurityException.class, author::engine);
+        var restored = new com.subhub.app.tasks.TaskRepository(context, DummySubPreview.ID);
         assertEquals(com.subhub.app.tasks.TaskEngine.Status.ACCEPTED,
-                new com.subhub.app.tasks.TaskRepository(context, DummySubPreview.ID).engine()
-                        .occurrence(task.id, start.toLocalDate(), System.currentTimeMillis()).status);
+                restored.engine().occurrence(task.id, start.toLocalDate(), System.currentTimeMillis()).status);
+        assertEquals(credits, restored.approvedPoints());
         assertRealState(before, rows);
     }
 
@@ -699,28 +767,52 @@ public final class DummySubPreviewAndroidTest {
                 await(() -> FavoriteSubStore.identity(DummySubPreview.ID).equals(new FavoriteSubStore(context).identity()));
             }
             try (ActivityScenario<com.subhub.app.MainActivity> scenario = ActivityScenario.launch(com.subhub.app.MainActivity.class)) {
-                AtomicReference<com.subhub.app.MainActivity> page = new AtomicReference<>(); scenario.onActivity(page::set);
-                await(() -> tagged(page.get(), "home_favorite:dummy_sub_preview") != null);
-            }
-            try (ActivityScenario<com.subhub.app.tasks.TasksOverviewActivity> scenario = ActivityScenario.launch(com.subhub.app.tasks.TasksOverviewActivity.class)) {
-                AtomicReference<com.subhub.app.tasks.TasksOverviewActivity> page = new AtomicReference<>(); scenario.onActivity(page::set);
-                await(() -> tagged(page.get(), "tasks_profile:dummy_sub_preview") != null);
-                scenario.recreate(); scenario.onActivity(page::set); await(() -> resumed(page.get()));
-                await(() -> tagged(page.get(), "tasks_profile:dummy_sub_preview") != null);
+                AtomicReference<com.subhub.app.MainActivity> home = new AtomicReference<>(); scenario.onActivity(home::set);
+                await(() -> tagged(home.get(), "home_favorite:dummy_sub_preview") != null);
                 Instrumentation.ActivityMonitor monitor = instrumentation.addMonitor(com.subhub.app.tasks.TasksActivity.class.getName(), null, false);
                 try {
-                    tapTag("tasks_profile:dummy_sub_preview");
+                    onView(androidx.test.espresso.matcher.ViewMatchers.withId(R.id.nav_tasks)).perform(click());
                     Activity tasks = instrumentation.waitForMonitorWithTimeout(monitor, 5000);
-                    assertNotNull(tasks); await(() -> resumed(tasks)); assertTrue(DummySubPreview.isAllowed(tasks));
-                    await(() -> tagged(tasks, "internal_tasks_switch_view") != null);
+                    assertNotNull(tasks);
+                    await(() -> resumed(tasks) && tagged(tasks, "internal_tasks_switch_view") != null);
+                    instrumentation.runOnMainSync(() -> assertPrimaryDemoTasks(tasks));
+                    tapTag("internal_tasks_switch_view");
+                    await(() -> tasks.findViewById(R.id.bottom_navigation).getVisibility() == View.GONE
+                            && tagged(tasks, "internal_tasks_switch_view") != null);
+                    tapTag("internal_tasks_switch_view");
+                    await(() -> tasks.findViewById(R.id.bottom_navigation).getVisibility() == View.VISIBLE
+                            && tagged(tasks, "internal_tasks_switch_view") != null);
+                    instrumentation.runOnMainSync(() -> assertPrimaryDemoTasks(tasks));
+                    instrumentation.runOnMainSync(tasks::recreate);
+                    AtomicReference<Activity> recreated = new AtomicReference<>();
+                    await(() -> {
+                        for (Activity candidate : ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)) {
+                            if (candidate instanceof com.subhub.app.tasks.TasksActivity && candidate != tasks
+                                    && resumed(candidate) && tagged(candidate, "internal_tasks_switch_view") != null) {
+                                recreated.set(candidate);
+                                return true;
+                            }
+                        }
+                        return false;
+                    });
+                    instrumentation.runOnMainSync(() -> assertPrimaryDemoTasks(recreated.get()));
                     assertFalse(DummySubPreview.toggle(context));
-                    await(() -> tasks.isFinishing() || tasks.isDestroyed()); await(() -> resumed(page.get()));
-                    await(() -> tagged(page.get(), "tasks_profile:dummy_sub_preview") == null);
+                    await(() -> recreated.get().isFinishing() || recreated.get().isDestroyed());
+                    await(() -> resumed(home.get()) && tagged(home.get(), "home_favorite:dummy_sub_preview") == null);
                     assertTrue(DummySubPreview.toggle(context));
                     assertTrue(new FavoriteSubStore(context).isFavorite(DummySubPreview.snapshot(context)));
                 } finally { instrumentation.removeMonitor(monitor); }
             }
         } finally { SharedPreferenceTestRestore.restore(context.getSharedPreferences(FavoriteSubStore.PREFERENCES_NAME, 0), favoriteBefore); }
+    }
+
+    private static void assertPrimaryDemoTasks(Activity tasks) {
+        assertTrue(DummySubPreview.isPrimaryTasksRoute(tasks));
+        assertEquals(View.VISIBLE, tasks.findViewById(R.id.bottom_navigation).getVisibility());
+        assertTrue(tasks.findViewById(R.id.nav_tasks).isSelected());
+        assertEquals(View.VISIBLE, tasks.findViewById(R.id.primary_header_settings).getVisibility());
+        assertEquals(View.GONE, com.subhub.app.util.PrimaryHeader.backButton(
+                tasks.findViewById(android.R.id.content)).getVisibility());
     }
 
     @Test public void queuedInternalEditorSaveCannotPersistAfterControllerRevocation() throws Exception {
