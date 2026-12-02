@@ -53,15 +53,27 @@ public final class PointsRepository {
     public enum Effect { CUSTOM, APP_TIME, FEATURE_PAUSE, SESSION_PAUSE, TASK_FORGIVENESS }
     public enum Status { QUEUED, PENDING, CANCELLING, APPLYING, APPROVED, DENIED, CANCELLED, FAILED }
     public record Item(String id, String title, String description, int price, String icon,
-                       Effect effect, List<String> targets, int minutes) {
+                       Effect effect, List<String> targets, int minutes, boolean approvalRequired) {
         public Item { targets = List.copyOf(targets); }
+        public Item(String id, String title, String description, int price, String icon,
+                    Effect effect, List<String> targets, int minutes) {
+            this(id, title, description, price, icon, effect, targets, minutes, true);
+        }
     }
-    public record Request(String id, Item item, Status status, long at, String detail, boolean cancelable) {}
-    public record Entry(long at, String label, long points, String detail) {}
-    public record ViewState(String name, boolean supported, long available, long held,
+    public record Request(String id, Item item, Status status, long at, String detail, boolean cancelable,
+                          boolean itemUse, boolean waitingPurchase) {}
+    enum ActivityKind { PURCHASED, PURCHASE_FAILED, USED, USE_DENIED, USE_CANCELLED, USE_FAILED, RETURNED }
+    record InventoryEvent(ActivityKind kind, String copyId, String useId, Item item) {}
+    public record Entry(long at, String label, long points, String detail, InventoryEvent inventory) {
+        public Entry(long at, String label, long points, String detail) {
+            this(at, label, points, detail, null);
+        }
+    }
+    public record InventoryRow(String copyId, Item item, int count) {}
+    public record ViewState(String name, boolean supported, long available, long held, long spent,
                             List<Item> items, List<Request> requests, List<Entry> history,
                             Map<String, String> apps, Map<String, String> features, boolean sessionPauseSupported,
-                            boolean internalSub) {}
+                            boolean internalSub, List<InventoryRow> inventory, Set<String> returnedUses) {}
     record Roster(List<PersonId> people, String demoGeneration) {}
 
     private static final String VERSION = PointsPeer.CAPABILITY;
@@ -145,9 +157,9 @@ public final class PointsRepository {
     ViewState state(PersonId person, String demoGeneration) {
         if (PersonId.INTERNAL.equals(person)) return demoState(demoGeneration);
         Peer peer = select(person);
-        if (peer == null) return new ViewState("", false, 0, 0, List.of(), List.of(), List.of(), Map.of(), Map.of(), false, false);
+        if (peer == null) return unavailable("");
         if (!supported(peer))
-            return new ViewState(peer.name, false, 0, 0, List.of(), List.of(), List.of(), Map.of(), Map.of(), false, false);
+            return unavailable(peer.name);
         try {
             var credits = peer.localRole == Role.DOM ? TaskRuntime.get(context).approvedPoints(peer) : List.<TaskRuntime.PointsCredit>of();
             State state;
@@ -164,6 +176,11 @@ public final class PointsRepository {
         }
     }
 
+    private static ViewState unavailable(String name) {
+        return new ViewState(name, false, 0, 0, 0, List.of(), List.of(), List.of(),
+                Map.of(), Map.of(), false, false, List.of(), Set.of());
+    }
+
     public void grant(PersonId person, int points, String reason) { adjust(person, points, reason, false); }
 
     public void remove(PersonId person, int points, String reason) { adjust(person, points, reason, true); }
@@ -178,7 +195,8 @@ public final class PointsRepository {
     public void saveItem(PersonId person, Item selected) {
         String id = selected.id().isEmpty() ? newId() : PointsLedger.id(selected.id());
         Item item = PointsLedger.validate(new Item(id, selected.title().trim(), selected.description().trim(),
-                selected.price(), selected.icon(), selected.effect(), selected.targets(), selected.minutes()));
+                selected.price(), selected.icon(), selected.effect(), selected.targets(), selected.minutes(),
+                selected.approvalRequired()));
         change(person, Role.DOM, state -> {
             if (PersonId.INTERNAL.equals(person)) requireDemoEffect(item.effect());
             PointsLedger ledger = state.ledger;
@@ -197,6 +215,61 @@ public final class PointsRepository {
 
     public void archiveItem(PersonId person, String itemId) {
         change(person, Role.DOM, state -> state.ledger.items.remove(PointsLedger.id(itemId)));
+    }
+
+    public void buy(PersonId person, Item quotedItem) {
+        String id = newId();
+        change(person, Role.SUB, state -> {
+            if (!quotedItem.equals(state.ledger.items.get(quotedItem.id())))
+                throw new IllegalStateException("This item changed. Open the shop to try again.");
+            if (state.ledger.available() - provisionalHold(state) < quotedItem.price())
+                throw new IllegalStateException("There are not enough available points.");
+            if (PersonId.INTERNAL.equals(person)) {
+                state.ledger.buy(id, quotedItem, now());
+                return;
+            }
+            enqueue(state, id, new JSONObject().put("kind", "buy")
+                    .put("item", PointsLedger.itemJson(quotedItem)).put("at", now()));
+        });
+    }
+
+    public void use(PersonId person, InventoryRow row) {
+        String id = newId();
+        String copy = PointsLedger.id(row.copyId());
+        try {
+            if (PersonId.INTERNAL.equals(person)) {
+                useDemo(id, copy, row.item());
+                return;
+            }
+            Peer peer = requirePerson(person, Role.SUB);
+            Quote quote = quote(peer, row.item());
+            change(person, Role.SUB, state -> {
+                requireActive(peer, Role.SUB);
+                requireAvailableCopy(state, copy, row.item());
+                enqueue(state, id, new JSONObject().put("kind", "use").put("copy", copy)
+                        .put("quote", quote.json()).put("at", now()));
+            });
+        } catch (Exception problem) {
+            throw failure(problem);
+        }
+    }
+
+    public void returnUse(PersonId person, String useId) {
+        String id = PointsLedger.id(useId);
+        change(person, Role.DOM, state -> state.ledger.returnUse(id, now()));
+    }
+
+    private static void enqueue(State state, String id, JSONObject operation) throws JSONException {
+        if (state.outbox.size() >= MAX_OUTBOX) throw new IllegalStateException("Sync Points before trying again.");
+        state.outbox.put(id, operation.put("id", id));
+    }
+
+    private static void requireAvailableCopy(State state, String copy, Item item) {
+        if (!item.equals(state.ledger.boughtItem(copy))
+                || state.ledger.unavailableCopies(state.ledger.returnedUses()).contains(copy)
+                || state.outbox.values().stream().anyMatch(row -> "use".equals(row.optString("kind"))
+                        && copy.equals(row.optString("copy"))))
+            throw new IllegalStateException("This copy is no longer available.");
     }
 
     public void request(PersonId person, Item quotedItem, String quotedDay) {
@@ -247,7 +320,9 @@ public final class PointsRepository {
             if (!cancellationSupported(peer)) throw new IllegalStateException("Update both devices to cancel requests.");
             Purchase saved = state.ledger.purchases.get(id);
             JSONObject pending = state.outbox.get(id);
-            boolean queued = pending != null && "request".equals(pending.optString("kind"));
+            Item bought = pending == null ? null : state.ledger.boughtItem(pending.optString("copy"));
+            boolean queued = pending != null && ("request".equals(pending.optString("kind"))
+                    || "use".equals(pending.optString("kind")) && bought != null && bought.approvalRequired());
             if (saved == null ? !queued : saved.status() != Status.PENDING)
                 throw new IllegalStateException("This request is no longer pending.");
             if (state.outbox.values().stream().anyMatch(row -> isCancel(row) && id.equals(row.optString("request")))) return;
@@ -333,6 +408,27 @@ public final class PointsRepository {
         } catch (Exception problem) {
             throw failure(problem);
         }
+    }
+
+    private void useDemo(String id, String copy, Item item) throws Exception {
+        DemoTarget demo = requireDemo(Role.SUB);
+        requireDemoEffect(item.effect());
+        TaskRepository tasks = demoTasks(demo);
+        Quote quote;
+        if (item.effect() == Effect.TASK_FORGIVENESS) {
+            String occurrence = tasks.latestFailedPointsTask();
+            if (occurrence.isEmpty()) throw new IllegalStateException("There is no failed task to forgive.");
+            quote = new Quote("", "", occurrence);
+        } else {
+            quote = Quote.EMPTY;
+        }
+        Purchase use = withDemo(demo, (state, access) -> {
+            requireAvailableCopy(state, copy, item);
+            state.ledger.use(id, copy, quote, now());
+            return state.ledger.purchases.get(id);
+        });
+        notifyChanged();
+        if (use.status() == Status.APPLYING) settleDemo(demo, tasks, use);
     }
 
     private void decideDemo(String id, boolean approve) {
@@ -579,7 +675,19 @@ public final class PointsRepository {
                 for (int i = 0; i < operations.length(); i++) {
                     JSONObject op = operations.getJSONObject(i);
                     String id = PointsLedger.id(op.getString("id"));
-                    if ("request".equals(op.getString("kind"))) {
+                    String kind = op.getString("kind");
+                    if ("buy".equals(kind)) {
+                        changed |= state.ledger.buy(id, PointsLedger.item(op.getJSONObject("item")), now());
+                    } else if ("use".equals(kind)) {
+                        String copy = PointsLedger.id(op.getString("copy"));
+                        Item item = state.ledger.boughtItem(copy);
+                        if (item != null && !state.ledger.purchases.containsKey(id)) {
+                            Quote quote = Quote.from(op.getJSONObject("quote"));
+                            validateQuote(item, quote);
+                            changed |= state.ledger.use(id, copy, quote, now());
+                            if (state.ledger.purchases.get(id).status() == Status.PENDING) newRequests.add(id);
+                        }
+                    } else if ("request".equals(kind)) {
                         Item item = PointsLedger.item(op.getJSONObject("item"));
                         Quote quote = Quote.from(op.getJSONObject("quote"));
                         validateQuote(item, quote);
@@ -591,7 +699,7 @@ public final class PointsRepository {
                         String requestId = PointsLedger.id(op.getString("request"));
                         changed |= state.ledger.cancel(requestId, now());
                         newRequests.remove(requestId);
-                    } else if ("effect".equals(op.getString("kind"))) {
+                    } else if ("effect".equals(kind)) {
                         String requestId = PointsLedger.id(op.getString("request"));
                         boolean applied = op.getBoolean("applied");
                         Purchase purchase = state.ledger.purchases.get(requestId);
@@ -620,6 +728,7 @@ public final class PointsRepository {
                     result.remove("taskRewards");
                     result.put(CATALOG_HEAD, catalog);
                 }
+                fitHistoryToFrame(result, state.ledger, through, history, historyMore);
                 if (changed) write(peer, state);
             }
         }
@@ -627,6 +736,19 @@ public final class PointsRepository {
             if (activeForNotice(peer)) PointsNotifications.request(context, peer, id);
         if (changed) notifyChanged();
         return result;
+    }
+
+    static void fitHistoryToFrame(JSONObject result, PointsLedger ledger, int through, JSONArray page,
+            boolean historyMore) throws JSONException {
+        if (page.length() == 0) return;
+        int limit = PointsPeer.MAX_FRAME_BYTES - 1024;
+        if (RemoteProtocol.canonical(result).getBytes(StandardCharsets.UTF_8).length <= limit) return;
+        if (historyMore) result.getJSONObject("ledger").put("history", new JSONArray());
+        int count = page.length();
+        while (count > 1 && RemoteProtocol.canonical(result).getBytes(StandardCharsets.UTF_8).length > limit) {
+            count /= 2;
+            result.put("historyPage", ledger.history(through, count)).put("historyMore", true);
+        }
     }
 
     private static void validateQuote(Item item, Quote quote) throws JSONException {
@@ -705,7 +827,8 @@ public final class PointsRepository {
             pending = state.outbox.values().stream().anyMatch(op -> cancel || !isCancel(op));
         }
         for (var entry : newEntries.entrySet())
-            if (activeForNotice(peer)) PointsNotifications.balance(context, peer, entry.getKey(), entry.getValue().points());
+            if (entry.getValue().inventory() == null && activeForNotice(peer))
+                PointsNotifications.balance(context, peer, entry.getKey(), entry.getValue().points());
         if (changed) notifyChanged();
         if (taskRewardsChanged) TaskRuntime.get(context).pointsRewardsChanged();
         for (Purchase purchase : ledger.purchases.values()) {
@@ -787,8 +910,10 @@ public final class PointsRepository {
     private static long provisionalHold(State state) throws JSONException {
         long amount = 0;
         for (JSONObject operation : state.outbox.values()) {
-            if ("request".equals(operation.optString("kind"))
-                    && !state.ledger.purchases.containsKey(operation.getString("id")))
+            String kind = operation.optString("kind");
+            String id = operation.getString("id");
+            if ("request".equals(kind) && !state.ledger.purchases.containsKey(id)
+                    || "buy".equals(kind) && !state.ledger.entries.containsKey("buy:" + id))
                 amount += PointsLedger.integer(operation.getJSONObject("item"), "price");
         }
         return amount;
@@ -796,27 +921,62 @@ public final class PointsRepository {
 
     private ViewState view(String name, State state, boolean internal, boolean canCancel) throws JSONException {
         List<Request> requests = new ArrayList<>();
-        long provisional = 0;
+        long provisional = provisionalHold(state);
         Set<String> authoritative = new HashSet<>(state.ledger.purchases.keySet());
+        Set<String> returned = state.ledger.returnedUses();
+        Set<String> reserved = state.ledger.unavailableCopies(returned);
         Set<String> cancelling = new HashSet<>();
         if (canCancel) for (JSONObject row : state.outbox.values())
             if (isCancel(row)) cancelling.add(row.optString("request"));
         for (Purchase row : state.ledger.purchases.values()) requests.add(viewRequest(row, canCancel, cancelling));
         for (JSONObject operation : state.outbox.values()) {
             String id = operation.getString("id");
-            if (!"request".equals(operation.getString("kind")) || authoritative.contains(id)) continue;
-            Item item = PointsLedger.item(operation.getJSONObject("item"));
-            Quote quote = Quote.from(operation.getJSONObject("quote"));
-            requests.add(viewRequest(new Purchase(id, item, quote, Status.QUEUED, operation.getLong("at"), ""),
-                    canCancel, cancelling));
-            provisional += item.price();
+            String kind = operation.getString("kind");
+            if (authoritative.contains(id)) continue;
+            if ("buy".equals(kind)) {
+                if (!state.ledger.entries.containsKey("buy:" + id))
+                    requests.add(new Request(id, PointsLedger.item(operation.getJSONObject("item")),
+                            Status.QUEUED, operation.getLong("at"), "", false, false, true));
+            } else if ("request".equals(kind) || "use".equals(kind)) {
+                String copy = operation.optString("copy");
+                Item item = copy.isEmpty() ? PointsLedger.item(operation.getJSONObject("item"))
+                        : state.ledger.boughtItem(copy);
+                if (item == null) continue;
+                if (!copy.isEmpty()) reserved.add(copy);
+                Quote quote = Quote.from(operation.getJSONObject("quote"));
+                requests.add(viewRequest(new Purchase(id, item, quote, Status.QUEUED, operation.getLong("at"), "", copy),
+                        canCancel && (copy.isEmpty() || item.approvalRequired()), cancelling));
+            }
         }
         requests.sort(Comparator.comparingLong(Request::at).reversed());
         List<Entry> entries = new ArrayList<>(state.ledger.entries.values());
         entries.sort(Comparator.comparingLong(Entry::at).reversed());
+        List<InventoryRow> inventory = inventory(entries, reserved);
+        entries.replaceAll(entry -> decorateHistory(state.ledger, entry));
         return new ViewState(name, true, Math.max(0, state.ledger.available() - provisional),
-                state.ledger.held + provisional, List.copyOf(state.ledger.items.values()), List.copyOf(requests),
-                List.copyOf(entries), Map.copyOf(state.ledger.apps), Map.copyOf(state.ledger.features), state.sessionPauses, internal);
+                state.ledger.held + provisional, state.ledger.spent, List.copyOf(state.ledger.items.values()),
+                List.copyOf(requests), List.copyOf(entries), Map.copyOf(state.ledger.apps),
+                Map.copyOf(state.ledger.features), state.sessionPauses, internal, inventory, Set.copyOf(returned));
+    }
+
+    private static Entry decorateHistory(PointsLedger ledger, Entry entry) {
+        InventoryEvent event = entry.inventory();
+        if (event == null || event.item() != null || event.useId().isEmpty()) return entry;
+        Item item = ledger.boughtItem(event.copyId());
+        return new Entry(entry.at(), entry.label(), entry.points(), entry.detail(),
+                new InventoryEvent(event.kind(), event.copyId(), event.useId(), item));
+    }
+
+    private static List<InventoryRow> inventory(List<Entry> history, Set<String> reserved) {
+        Map<Item, InventoryRow> available = new LinkedHashMap<>();
+        for (Entry entry : history) {
+            InventoryEvent event = entry.inventory();
+            if (event == null || event.kind() != ActivityKind.PURCHASED || reserved.contains(event.copyId())) continue;
+            available.compute(event.item(), (item, group) -> group == null
+                    ? new InventoryRow(event.copyId(), item, 1)
+                    : new InventoryRow(group.copyId(), item, group.count() + 1));
+        }
+        return List.copyOf(available.values());
     }
 
     private static Request viewRequest(Purchase row, boolean canCancel, Set<String> cancelling) {
@@ -824,7 +984,8 @@ public final class PointsRepository {
         if (detail.isEmpty() && row.item().effect() == Effect.APP_TIME) detail = row.quote().day();
         boolean pending = row.status() == Status.PENDING || row.status() == Status.QUEUED;
         Status status = pending && cancelling.contains(row.id()) ? Status.CANCELLING : row.status();
-        return new Request(row.id(), row.item(), status, row.at(), detail, pending && canCancel && status != Status.CANCELLING);
+        return new Request(row.id(), row.item(), status, row.at(), detail, pending && canCancel
+                && status != Status.CANCELLING, row.itemUse(), false);
     }
 
     private static Map<String, Integer> decodeTaskRewards(JSONObject body) throws JSONException {

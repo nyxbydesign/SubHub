@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="points_title">Points</string>
-    <string name="points_notice_request_choice">Points purchase requests</string>
+    <string name="points_notice_request_choice">Points use requests</string>
     <string name="points_notice_balance_choice">Points balance changes</string>
-    <string name="points_notice_request">New Points purchase request</string>
+    <string name="points_notice_request">New Points request</string>
     <string name="points_notice_review">Open Points to review it.</string>
     <plurals name="points_notice_received">
         <item quantity="one">Received %1$,d point.</item>
@@ -19,9 +19,10 @@
     <string name="points_edit_item">Edit item</string>
     <string name="points_save_item">Save item</string>
     <string name="points_archive_item">Archive item</string>
-    <string name="points_archive_prompt">Remove this item from the shop? Existing requests keep their original price and reward.</string>
+    <string name="points_archive_prompt">Remove this item from the shop? Existing copies and requests keep their original settings.</string>
     <string name="points_add_points">Add points</string>
     <string name="points_available">Available points</string>
+    <string name="points_spent">Spent points</string>
     <string name="points_held">Held</string>
     <string name="points_amount">%1$,d points</string>
     <string name="points_price_short">%1$,d pt</string>
@@ -30,8 +31,26 @@
     <string name="points_available_summary">%1$,d available</string>
     <string name="points_held_summary">%1$,d available · %2$,d held</string>
     <string name="points_review_summary">%1$s · %2$,d points held</string>
-    <string name="points_request_balance">Available after request %1$,d points</string>
-    <string name="points_request_purchase">Request purchase</string>
+    <string name="points_purchase_balance">Available after purchase: %1$,d points</string>
+    <string name="points_buy">Buy</string>
+    <string name="points_inventory">Inventory</string>
+    <string name="points_open_inventory">Open inventory</string>
+    <string name="points_inventory_empty">Your inventory is empty.</string>
+    <string name="points_inventory_quantity">×%1$,d</string>
+    <string name="points_inventory_detail">%1$s · %2$s</string>
+    <string name="points_use">Use</string>
+    <string name="points_request_use">Request use</string>
+    <string name="points_require_approval">Require approval to use</string>
+    <string name="points_pending_uses">Pending use requests</string>
+    <string name="points_use_applying">Applying item</string>
+    <string name="points_purchase_waiting">Purchase waiting to sync</string>
+    <string name="points_purchased">Purchased</string>
+    <string name="points_purchase_failed">Purchase failed</string>
+    <string name="points_used">Used</string>
+    <string name="points_use_failed">Could not use</string>
+    <string name="points_returned">Returned to inventory</string>
+    <string name="points_return_to_inventory">Return to inventory</string>
+    <string name="points_activity_at">%1$s · %2$s</string>
     <string name="points_insufficient">You need %1$,d more points.</string>
     <string name="points_review">Needs review</string>
     <string name="points_pending">Pending requests</string>
@@ -107,6 +126,5 @@
     <string name="points_icon_star">Star</string>
     <string name="points_icon_shield">Shield</string>
     <string name="points_no_session_pause">Session pause is unavailable for this Sub.</string>
-    <string name="points_date_changed">The date changed. Review this item again before requesting it.</string>
     <string name="points_view_as_sub">View as Sub</string>
 </resources>

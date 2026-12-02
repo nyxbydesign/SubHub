@@ -64,7 +64,7 @@ public final class RemoteSessionControlNegotiationAndroidTest {
         public int sessionControlVersion() { return version; }
         public int tasksVersion() { return pointsEnabled ? 1 : 0; }
         public int journalVersion() { return pointsEnabled ? 1 : 0; }
-        public int pointsVersion() { return pointsEnabled ? 1 : 0; }
+        public int pointsVersion() { return pointsEnabled ? com.subhub.app.points.PointsPeer.VERSION : 0; }
         public int pointsPriorityVersion() { return pointsPriority; }
         public boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) {
             phases.add("tasks"); return false;

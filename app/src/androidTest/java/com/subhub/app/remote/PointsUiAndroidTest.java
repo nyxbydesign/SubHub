@@ -31,6 +31,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.NativeUiActions;
 import com.subhub.app.R;
 import com.subhub.app.UiAutomationStateRule;
+import com.subhub.app.people.PersonId;
 import com.subhub.app.points.PointsActivity;
 import com.subhub.app.points.PointsPeer;
 import com.subhub.app.points.PointsRepository;
@@ -39,6 +40,9 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 
@@ -86,6 +90,141 @@ public final class PointsUiAndroidTest {
             } finally {
                 assertTrue(points.edit().remove(key).commit());
             }
+        }
+    }
+
+    @Test
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    public void subPreviewOpensFullInventoryAndDomReturnsCustomUseFromHistory() throws Exception {
+        try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context)) {
+            RemoteStore sub = RemoteFeature.get(context).store;
+            RemoteStore.Peer subPeer = sub.peers(false).stream().findFirst().orElseThrow();
+            sub.putMetadata(subPeer.identity, subPeer.generation, PointsPeer.CAPABILITY, "1");
+            fixture.switchDom();
+            RemoteStore dom = RemoteFeature.get(context).store;
+            RemoteStore.Peer domPeer = dom.peers(false).stream().findFirst().orElseThrow();
+            dom.putMetadata(domPeer.identity, domPeer.generation, PointsPeer.CAPABILITY, "1");
+            SharedPreferences points = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
+            String domKey = domPeer.identity + ":" + domPeer.generation + ":DOM";
+            String subKey = subPeer.identity + ":" + subPeer.generation + ":SUB";
+            assertFalse(points.contains(domKey));
+            assertFalse(points.contains(subKey));
+            try {
+                var author = new PointsRepository(context);
+                author.grant(fixture.subPerson, 190, "Fixture credit");
+                author.saveItem(fixture.subPerson, new PointsRepository.Item("", "Pick dessert", "Choose dessert.", 5,
+                        "gift", PointsRepository.Effect.CUSTOM, List.of(), 0, true));
+                author.saveItem(fixture.subPerson, new PointsRepository.Item("", "Movie night", "Pick the next movie.", 40,
+                        "movie", PointsRepository.Effect.CUSTOM, List.of(), 0, true));
+                author.saveItem(fixture.subPerson, new PointsRepository.Item("", "Choose music", "Pick the next song.", 25,
+                        "star", PointsRepository.Effect.CUSTOM, List.of(), 0, false));
+                transfer(fixture, dom, domPeer, sub, subPeer);
+                PointsRepository buyer = new PointsRepository(context);
+                var items = buyer.state(PersonId.LOCAL).items();
+                for (int i = 0; i < items.size() - 1; i++) buyer.buy(PersonId.LOCAL, items.get(i));
+
+                try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
+                    awaitTag(scenario, "points_inventory_preview");
+                    onView(withTagValue(is((Object) ("points_item:" + items.get(2).id()))))
+                            .perform(NativeUiActions.revealAboveNavigation(), click());
+                    onView(withText(R.string.points_buy)).inRoot(isDialog()).perform(click());
+                    await(() -> buyer.state(PersonId.LOCAL).requests().stream()
+                            .filter(PointsRepository.Request::waitingPurchase).count() == 3);
+                }
+                transfer(fixture, dom, domPeer, sub, subPeer);
+                assertEquals(70, buyer.state(PersonId.LOCAL).spent());
+                var direct = buyer.state(PersonId.LOCAL).inventory().stream()
+                        .filter(row -> !row.item().approvalRequired()).findFirst().orElseThrow();
+                try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
+                    awaitTag(scenario, "points_open_inventory");
+                    scenario.onActivity(activity -> {
+                        ViewGroup preview = activity.findViewById(R.id.role_page_body).findViewWithTag("points_inventory_preview");
+                        assertEquals(2, stockRows(preview));
+                        ViewGroup counters = activity.findViewById(R.id.role_page_body).findViewWithTag("points_counts");
+                        ViewGroup last = (ViewGroup) counters.getChildAt(counters.getChildCount() - 1);
+                        assertEquals(context.getString(R.string.points_spent), ((TextView) last.getChildAt(1)).getText());
+                    });
+                    capture(scenario, "points-overview-native.png");
+                    onView(withTagValue(is((Object) "points_open_inventory")))
+                            .perform(NativeUiActions.revealAboveNavigation(), click());
+                    awaitTag(scenario, "points_inventory");
+                    scenario.onActivity(activity -> {
+                        ViewGroup inventory = activity.findViewById(R.id.role_page_body).findViewWithTag("points_inventory");
+                        assertEquals(3, stockRows(inventory));
+                    });
+                    capture(scenario, "points-inventory-native.png");
+                    onView(withTagValue(is((Object) ("points_use:" + direct.copyId()))))
+                            .perform(NativeUiActions.revealAboveNavigation(), click());
+                    await(() -> buyer.state(PersonId.LOCAL).inventory().size() == 2);
+                }
+
+                transfer(fixture, dom, domPeer, sub, subPeer);
+                fixture.switchDom();
+                var used = author.state(fixture.subPerson).requests().stream()
+                        .filter(row -> row.itemUse() && row.status() == PointsRepository.Status.APPROVED)
+                        .findFirst().orElseThrow();
+                try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
+                    awaitTag(scenario, "points_recent_activity");
+                    onView(withText(R.string.points_view_history)).perform(NativeUiActions.revealAboveNavigation(), click());
+                    String returnTag = "points_return_use:" + used.id();
+                    awaitTag(scenario, returnTag);
+                    onView(withTagValue(is((Object) returnTag))).perform(NativeUiActions.revealAboveNavigation());
+                    capture(scenario, "points-history-native.png");
+                    onView(withTagValue(is((Object) returnTag))).perform(click());
+                    await(() -> author.state(fixture.subPerson).returnedUses().contains(used.id()));
+                }
+                transfer(fixture, dom, domPeer, sub, subPeer);
+                assertEquals(3, buyer.state(PersonId.LOCAL).inventory().size());
+                assertEquals(70, buyer.state(PersonId.LOCAL).spent());
+                assertEquals(120, buyer.state(PersonId.LOCAL).available());
+            } finally {
+                assertTrue(points.edit().remove(domKey).remove(subKey).commit());
+            }
+        }
+    }
+
+    private void transfer(RemoteExtraTimeUiFixture fixture, RemoteStore dom, RemoteStore.Peer domPeer,
+            RemoteStore sub, RemoteStore.Peer subPeer) throws Exception {
+        fixture.switchSub();
+        var page = PointsRepository.outgoingPage(context, sub, subPeer);
+        fixture.switchDom();
+        var projection = PointsRepository.acceptPage(context, dom, domPeer, page);
+        fixture.switchSub();
+        assertFalse(PointsRepository.acceptProjection(context, sub, subPeer, projection));
+    }
+
+    private static int stockRows(ViewGroup inventory) {
+        int rows = 0;
+        for (int i = 0; i < inventory.getChildCount(); i++) {
+            Object tag = inventory.getChildAt(i).getTag();
+            if (tag instanceof String key && key.startsWith("points_inventory_item:")) rows++;
+        }
+        return rows;
+    }
+
+    private static void awaitTag(ActivityScenario<PointsActivity> scenario, String tag) {
+        await(() -> {
+            AtomicBoolean drawn = new AtomicBoolean();
+            scenario.onActivity(activity -> drawn.set(activity.findViewById(R.id.role_page_body).findViewWithTag(tag) != null));
+            return drawn.get();
+        });
+    }
+
+    private void capture(ActivityScenario<PointsActivity> scenario, String filename) throws Exception {
+        if (!"true".equals(InstrumentationRegistry.getArguments().getString("points_inventory_capture"))) return;
+        CountDownLatch committed = new CountDownLatch(1);
+        scenario.onActivity(activity -> {
+            View body = activity.findViewById(R.id.role_page_body);
+            body.getViewTreeObserver().registerFrameCommitCallback(committed::countDown);
+            body.invalidate();
+        });
+        assertTrue("Points frame did not commit", committed.await(3, TimeUnit.SECONDS));
+        var pixels = InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot();
+        assertNotNull(pixels);
+        try (var output = new java.io.FileOutputStream(new java.io.File(context.getExternalFilesDir(null), filename))) {
+            assertTrue(pixels.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, output));
+        } finally {
+            pixels.recycle();
         }
     }
 

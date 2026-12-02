@@ -34,6 +34,9 @@ import com.subhub.app.people.RolePage;
 import com.subhub.app.people.SummaryCounterCard;
 import com.subhub.app.points.PointsRepository.Effect;
 import com.subhub.app.points.PointsRepository.Entry;
+import com.subhub.app.points.PointsRepository.ActivityKind;
+import com.subhub.app.points.PointsRepository.InventoryEvent;
+import com.subhub.app.points.PointsRepository.InventoryRow;
 import com.subhub.app.points.PointsRepository.Item;
 import com.subhub.app.points.PointsRepository.Request;
 import com.subhub.app.points.PointsRepository.Status;
@@ -49,11 +52,13 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Objects;
+import java.util.stream.Collectors;
 
 /** Role-scoped shop, review queue, and point history. */
 public final class PointsActivity extends RolePage {
     private static final int HISTORY_ROWS = 24;
-    private enum Page { HOME, SUB, SHOP, EDITOR, HISTORY }
+    private static final int INVENTORY_PREVIEW_ROWS = 2;
+    private enum Page { HOME, SUB, SHOP, EDITOR, HISTORY, INVENTORY }
     private record RosterRow(PersonId id, ViewState state, String demoGeneration) {}
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -76,7 +81,7 @@ public final class PointsActivity extends RolePage {
     private Dialog activeDialog;
     private boolean foreground;
     private boolean refreshAfterRead;
-    private int purchaseHistoryPage, balanceHistoryPage;
+    private int purchaseHistoryPage, balanceHistoryPage, inventoryPage;
     private boolean dom, singleSub, demoRoute, demoSubView;
     private String demoRouteGeneration = "", selectedDemoGeneration = "";
 
@@ -310,6 +315,7 @@ public final class PointsActivity extends RolePage {
         int heading = switch (destination) {
             case SHOP -> R.string.points_manage_shop;
             case HISTORY -> R.string.points_history;
+            case INVENTORY -> R.string.points_inventory;
             case EDITOR -> itemId == null ? R.string.points_add_item : R.string.points_edit_item;
             default -> R.string.points_title;
         };
@@ -349,6 +355,7 @@ public final class PointsActivity extends RolePage {
         destination = page;
         purchaseHistoryPage = 0;
         balanceHistoryPage = 0;
+        inventoryPage = 0;
         editor = null;
         restoredDraft = null;
         if (page != Page.EDITOR) itemId = null;
@@ -365,6 +372,7 @@ public final class PointsActivity extends RolePage {
         switch (destination) {
             case EDITOR -> move(Page.SHOP);
             case HISTORY -> move(dom && !singleSub && !demoRoute ? Page.SUB : Page.HOME);
+            case INVENTORY -> move(Page.HOME);
             case SHOP -> move(singleSub || demoRoute ? Page.HOME : Page.SUB);
             case SUB -> showSectionHome();
             case HOME -> { if (demoRoute) finish(); }
@@ -405,8 +413,10 @@ public final class PointsActivity extends RolePage {
                     queue.setBackgroundResource(R.drawable.bg_points_attention);
                     PersonUi.text(queue, getString(R.string.points_review), true);
                 }
+                String caption = request.itemUse() ? row.state().name()
+                        : getString(R.string.points_review_summary, row.state().name(), request.item().price());
                 PointsViews.row(queue, PointsViews.avatar(this, row.state().name()), request.item().title(),
-                        getString(R.string.points_review_summary, row.state().name(), request.item().price()), "",
+                        caption, "",
                         () -> open(row));
             }
         }
@@ -451,6 +461,7 @@ public final class PointsActivity extends RolePage {
             }
             case SUB -> renderDomSub(state);
             case HISTORY -> renderHistory(state);
+            case INVENTORY -> renderInventory(state);
             case SHOP -> renderShop(state);
             case EDITOR -> renderEditor(state);
         }
@@ -458,11 +469,54 @@ public final class PointsActivity extends RolePage {
 
     private void renderSub(ViewState state) {
         balance(state);
-        pendingRequests(state, false);
+        inventoryCard(state, true);
         PointsViews.section(body, R.string.points_shop);
         if (state.items().isEmpty()) PersonUi.text(body, getString(R.string.points_no_items), false).setTag("points_empty_shop");
-        for (Item item : state.items()) itemRow(item, state, () -> requestSheet(item, state));
+        for (Item item : state.items()) itemRow(item, state, () -> buySheet(item, state));
         recentActivity(state);
+    }
+
+    private void renderInventory(ViewState state) {
+        if (dom) return;
+        if (!state.inventory().isEmpty()) {
+            inventoryPage = Math.min(inventoryPage, (state.inventory().size() - 1) / HISTORY_ROWS);
+            pageControls(Page.INVENTORY, inventoryPage, state.inventory().size(), page -> inventoryPage = page);
+        }
+        inventoryCard(state, false);
+        pendingRequests(state, false);
+    }
+
+    private void inventoryCard(ViewState state, boolean preview) {
+        LinearLayout card = PersonUi.card(body);
+        card.setTag(preview ? "points_inventory_preview" : "points_inventory");
+        if (preview) PersonUi.text(card, getString(R.string.points_inventory), true);
+        List<InventoryRow> inventory = preview || state.inventory().isEmpty() ? state.inventory()
+                : historyPage(state.inventory(), inventoryPage);
+        int visible = preview ? Math.min(INVENTORY_PREVIEW_ROWS, inventory.size()) : inventory.size();
+        if (visible == 0) PersonUi.text(card, getString(R.string.points_inventory_empty), false);
+        for (int i = 0; i < visible; i++) {
+            if (i > 0) OverviewUi.divider(card);
+            InventoryRow owned = inventory.get(i);
+            Item item = owned.item();
+            String effect = PointsViews.effectSummary(this, item, state);
+            String detail = effect.isEmpty() ? item.description() : effect;
+            String count = getString(R.string.points_inventory_quantity, owned.count());
+            LinearLayout row = PointsViews.row(card, PointsViews.tile(this, PointsViews.icon(item.icon()).drawable()),
+                    item.title(), getString(R.string.points_inventory_detail, detail, count), "", null);
+            row.setTag("points_inventory_item:" + owned.copyId());
+            PersonId target = targetPerson();
+            PointsRepository source = repository;
+            PointsViews.rowAction(card, row,
+                    item.approvalRequired() ? R.string.points_request_use : R.string.points_use,
+                    data.isPending("points-write") ? null : () -> write(() -> source.use(target, owned), null),
+                    !item.approvalRequired()).setTag("points_use:" + owned.copyId());
+        }
+        if (preview) {
+            if (visible > 0) OverviewUi.divider(card);
+            PointsViews.row(card, PointsViews.tile(this, R.drawable.ic_points_gift),
+                    getString(R.string.points_open_inventory), "", "", () -> move(Page.INVENTORY))
+                    .setTag("points_open_inventory");
+        }
     }
 
     private void renderDomSub(ViewState state) {
@@ -485,11 +539,13 @@ public final class PointsActivity extends RolePage {
     }
 
     private void pendingRequests(ViewState state, boolean review) {
-        List<Request> pending = requests(state, true);
+        List<Request> pending = requests(state, true).stream().filter(request -> !request.waitingPurchase())
+                .collect(Collectors.toList());
         if (pending.isEmpty() && !review) return;
         LinearLayout card = PersonUi.card(body);
         card.setTag("points_pending_requests");
-        PersonUi.text(card, getString(R.string.points_pending), true);
+        boolean legacy = pending.stream().anyMatch(request -> !request.itemUse());
+        PersonUi.text(card, getString(legacy ? R.string.points_pending : R.string.points_pending_uses), true);
         if (pending.isEmpty()) PersonUi.text(card, getString(R.string.points_no_pending), false);
         for (int i = 0; i < pending.size(); i++) {
             if (i > 0) OverviewUi.divider(card);
@@ -503,9 +559,14 @@ public final class PointsActivity extends RolePage {
         LinearLayout card = PersonUi.card(body);
         card.setTag("points_recent_activity");
         PersonUi.text(card, getString(R.string.points_recent_activity), true);
-        List<Entry> history = state.history();
-        for (int i = 0; i < Math.min(3, history.size()); i++) entry(card, history.get(i));
-        if (history.isEmpty() && state.requests().stream().allMatch(PointsActivity::openRequest)) {
+        for (Request request : state.requests()) {
+            if (request.waitingPurchase()) PointsViews.row(card, null, request.item().title(),
+                    getString(R.string.points_purchase_waiting), "", null);
+        }
+        List<Entry> history = visibleHistory(state);
+        for (int i = 0; i < Math.min(3, history.size()); i++) entry(card, history.get(i), state, false);
+        if (history.isEmpty() && state.requests().stream().noneMatch(Request::waitingPurchase)
+                && state.requests().stream().allMatch(PointsActivity::openRequest)) {
             PersonUi.text(card, getString(R.string.points_no_history), false);
         } else {
             PointsViews.row(card, PointsViews.tile(this, R.drawable.ic_overview_clock),
@@ -516,11 +577,14 @@ public final class PointsActivity extends RolePage {
     private void balance(ViewState state) {
         SummaryCounterCard.Counter available = new SummaryCounterCard.Counter(
                 getString(R.string.points_balance_number, state.available()), R.string.points_available);
-        SummaryCounterCard.Counter[] counters = dom || state.held() > 0
-                ? new SummaryCounterCard.Counter[]{available, new SummaryCounterCard.Counter(
-                        getString(R.string.points_balance_number, state.held()), R.string.points_held)}
-                : new SummaryCounterCard.Counter[]{available};
-        SummaryCounterCard.add(body, "points_counts", counters).setTag("points_balance");
+        List<SummaryCounterCard.Counter> counters = new ArrayList<>();
+        counters.add(available);
+        if (dom || state.held() > 0) counters.add(new SummaryCounterCard.Counter(
+                getString(R.string.points_balance_number, state.held()), R.string.points_held));
+        if (!dom) counters.add(new SummaryCounterCard.Counter(
+                getString(R.string.points_balance_number, state.spent()), R.string.points_spent));
+        SummaryCounterCard.add(body, "points_counts", counters.toArray(new SummaryCounterCard.Counter[0]))
+                .setTag("points_balance");
     }
 
     private void renderShop(ViewState state) {
@@ -546,23 +610,30 @@ public final class PointsActivity extends RolePage {
     }
 
     private void renderHistory(ViewState state) {
-        List<Request> closed = requests(state, false);
+        List<Request> closed = requests(state, false).stream().filter(request -> !request.itemUse())
+                .collect(Collectors.toList());
         if (!closed.isEmpty()) {
             PointsViews.section(body, R.string.points_purchase_history);
             purchaseHistoryPage = Math.min(purchaseHistoryPage, (closed.size() - 1) / HISTORY_ROWS);
-            historyControls(purchaseHistoryPage, closed.size(), page -> purchaseHistoryPage = page);
+            pageControls(Page.HISTORY, purchaseHistoryPage, closed.size(), page -> purchaseHistoryPage = page);
             for (Request request : historyPage(closed, purchaseHistoryPage))
                 requestDetails(PersonUi.card(body), request, state, false);
         }
-        if (!state.history().isEmpty()) {
+        List<Entry> history = visibleHistory(state);
+        if (!history.isEmpty()) {
             PointsViews.section(body, R.string.points_recent_activity);
-            balanceHistoryPage = Math.min(balanceHistoryPage, (state.history().size() - 1) / HISTORY_ROWS);
-            historyControls(balanceHistoryPage, state.history().size(), page -> balanceHistoryPage = page);
+            balanceHistoryPage = Math.min(balanceHistoryPage, (history.size() - 1) / HISTORY_ROWS);
+            pageControls(Page.HISTORY, balanceHistoryPage, history.size(), page -> balanceHistoryPage = page);
             LinearLayout activity = PersonUi.card(body);
             activity.setTag("points_balance_history");
-            for (Entry entry : historyPage(state.history(), balanceHistoryPage)) entry(activity, entry);
+            for (Entry entry : historyPage(history, balanceHistoryPage)) entry(activity, entry, state, true);
         }
-        if (closed.isEmpty() && state.history().isEmpty()) PersonUi.text(body, getString(R.string.points_no_history), false);
+        if (closed.isEmpty() && history.isEmpty()) PersonUi.text(body, getString(R.string.points_no_history), false);
+    }
+
+    private static List<Entry> visibleHistory(ViewState state) {
+        return state.history().stream().filter(entry -> entry.inventory() == null
+                || entry.inventory().kind() != ActivityKind.RETURNED).collect(Collectors.toList());
     }
 
     private static <T> List<T> historyPage(List<T> rows, int page) {
@@ -570,30 +641,61 @@ public final class PointsActivity extends RolePage {
         return rows.subList(first, Math.min(first + HISTORY_ROWS, rows.size()));
     }
 
-    private void historyControls(int page, int count, java.util.function.IntConsumer select) {
-        if (page > 0) PointsViews.action(body, R.string.journal_previous, () -> changeHistoryPage(select, page - 1), false);
+    private void pageControls(Page section, int page, int count, java.util.function.IntConsumer select) {
+        if (page > 0) PointsViews.action(body, R.string.journal_previous,
+                () -> changePageIndex(section, select, page - 1), false);
         if ((page + 1) * HISTORY_ROWS < count)
-            PointsViews.action(body, R.string.journal_next, () -> changeHistoryPage(select, page + 1), false);
+            PointsViews.action(body, R.string.journal_next, () -> changePageIndex(section, select, page + 1), false);
     }
 
-    private void changeHistoryPage(java.util.function.IntConsumer select, int page) {
-        if (destination != Page.HISTORY || displayed == null) return;
+    private void changePageIndex(Page section, java.util.function.IntConsumer select, int page) {
+        if (destination != section || displayed == null) return;
         select.accept(page);
         renderPage(() -> renderPerson(displayed));
     }
 
-    private void entry(LinearLayout parent, Entry entry) {
-        String amount = getString(entry.points() < 0 ? R.string.points_debit_short : R.string.points_credit_short,
+    private void entry(LinearLayout parent, Entry entry, ViewState state, boolean history) {
+        String amount = entry.points() == 0 ? "" : getString(
+                entry.points() < 0 ? R.string.points_debit_short : R.string.points_credit_short,
                 Math.abs(entry.points()));
-        String detail = TextUtils.isEmpty(entry.detail()) ? shortTime(entry.at())
-                : entry.detail() + "\n" + shortTime(entry.at());
-        PointsViews.row(parent, null, entry.label(), detail, amount, null);
+        InventoryEvent event = entry.inventory();
+        String time = shortTime(entry.at());
+        String detail = time;
+        if (event != null) {
+            int status = switch (event.kind()) {
+                case PURCHASED -> R.string.points_purchased;
+                case PURCHASE_FAILED -> R.string.points_purchase_failed;
+                case USED -> state.returnedUses().contains(event.useId())
+                        ? R.string.points_returned : R.string.points_used;
+                case USE_DENIED -> R.string.points_status_denied;
+                case USE_CANCELLED -> R.string.points_status_cancelled;
+                case USE_FAILED -> R.string.points_use_failed;
+                case RETURNED -> R.string.points_returned;
+            };
+            detail = getString(R.string.points_activity_at, getString(status), time);
+        }
+        if (!TextUtils.isEmpty(entry.detail())) detail = event == null
+                ? entry.detail() + "\n" + detail : detail + "\n" + entry.detail();
+        View tile = event == null || event.item() == null ? null
+                : PointsViews.tile(this, PointsViews.icon(event.item().icon()).drawable());
+        PointsViews.row(parent, tile, entry.label(), detail, amount, null);
+        if (history && dom && event != null && event.kind() == ActivityKind.USED
+                && event.item() != null && event.item().effect() == Effect.CUSTOM
+                && !state.returnedUses().contains(event.useId())) {
+            PersonId target = selected;
+            PointsRepository source = repository;
+            PointsViews.action(parent, R.string.points_return_to_inventory,
+                    data.isPending("points-write") ? null : () -> write(() -> source.returnUse(target, event.useId()), null),
+                    false).setTag("points_return_use:" + event.useId());
+        }
     }
 
     private void requestDetails(LinearLayout card, Request request, ViewState state, boolean review) {
         Item item = request.item();
+        String status = request.itemUse() && request.status() == Status.APPLYING && !item.approvalRequired()
+                ? getString(R.string.points_use_applying) : getString(statusLabel(request.status()));
         PointsViews.row(card, PointsViews.tile(this, PointsViews.icon(item.icon()).drawable()),
-                item.title(), getString(statusLabel(request.status())), getString(R.string.points_price_short, item.price()), null);
+                item.title(), status, request.itemUse() ? "" : getString(R.string.points_price_short, item.price()), null);
         if (openRequest(request)) {
             String description = PointsViews.effectSummary(this, item, state);
             PersonUi.text(card, description.isEmpty() ? item.description() : description, false);
@@ -623,7 +725,7 @@ public final class PointsActivity extends RolePage {
         card.setTag("points_request:" + request.id());
     }
 
-    private void requestSheet(Item item, ViewState state) {
+    private void buySheet(Item item, ViewState state) {
         if (actingAsDom() || data.isPending("points-write") || activeDialog != null) return;
         PersonId target = targetPerson();
         LinearLayout content = PersonUi.column(this);
@@ -635,21 +737,13 @@ public final class PointsActivity extends RolePage {
         PersonUi.text(content, item.description(), false);
         String effect = PointsViews.effectSummary(this, item, state);
         if (!effect.isEmpty()) PersonUi.text(content, effect, false);
-        String quotedDay = item.effect() == Effect.APP_TIME ? repository.localDay() : "";
-        if (!quotedDay.isEmpty()) PersonUi.text(content,
-                getString(R.string.points_effect_day, dateLabel(quotedDay)), false);
         long after = state.available() - item.price();
-        PersonUi.text(content, getString(after < 0 ? R.string.points_insufficient : R.string.points_request_balance,
+        PersonUi.text(content, getString(after < 0 ? R.string.points_insufficient : R.string.points_purchase_balance,
                 Math.abs(after)), false);
         PointsRepository source = repository;
-        TextView purchase = PointsViews.action(content, R.string.points_request_purchase, () -> {
+        TextView purchase = PointsViews.action(content, R.string.points_buy, () -> {
             dismissDialog();
-            if (!quotedDay.isEmpty() && !quotedDay.equals(source.localDay())) {
-                Toast.makeText(this, R.string.points_date_changed, Toast.LENGTH_LONG).show();
-                refresh();
-                return;
-            }
-            write(() -> source.request(target, item, quotedDay), null);
+            write(() -> source.buy(target, item), null);
         }, true);
         purchase.setEnabled(after >= 0);
         purchase.setAlpha(after < 0 ? .55f : 1f);

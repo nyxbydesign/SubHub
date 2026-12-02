@@ -113,6 +113,93 @@ public final class PointsLedgerTest {
     }
 
     @Test
+    public void savedCopiesRetainTermsAndReturnExactlyOnceWithoutRefundingPoints() throws Exception {
+        PointsLedger ledger = new PointsLedger();
+        ledger.adjust(120, "Welcome", 1);
+        Item item = reward(40, Effect.CUSTOM);
+        ledger.items.put(item.id(), item);
+        String copy = id(), denied = id(), used = id(), reused = id();
+        assertTrue(ledger.buy(copy, item, 2));
+        assertFalse(ledger.buy(copy, item, 3));
+        assertEquals(80, ledger.available());
+        assertEquals(40, ledger.spent);
+        ledger.items.clear();
+
+        assertTrue(ledger.use(denied, copy, Quote.EMPTY, 4));
+        assertEquals(Status.PENDING, ledger.purchases.get(denied).status());
+        assertEquals(0, ledger.held);
+        assertTrue(ledger.unavailableCopies(ledger.returnedUses()).contains(copy));
+        ledger.decide(denied, false, 5);
+        assertFalse(ledger.unavailableCopies(ledger.returnedUses()).contains(copy));
+        assertFalse(ledger.use(denied, copy, Quote.EMPTY, 6));
+        ledger.use(used, copy, Quote.EMPTY, 7);
+        ledger.decide(used, true, 8);
+
+        PointsLedger restored = PointsLedger.decode(ledger.encode(false), false, false);
+        assertEquals(item, restored.boughtItem(copy));
+        assertTrue(restored.unavailableCopies(restored.returnedUses()).contains(copy));
+        assertTrue(restored.returnUse(used, 9));
+        assertFalse(restored.returnUse(used, 10));
+        assertFalse(restored.unavailableCopies(restored.returnedUses()).contains(copy));
+        restored.use(reused, copy, Quote.EMPTY, 11);
+        restored.decide(reused, true, 12);
+        assertFalse(restored.returnUse(used, 13));
+        assertTrue(restored.unavailableCopies(restored.returnedUses()).contains(copy));
+        assertEquals(80, restored.available());
+        assertEquals(40, restored.spent);
+    }
+
+    @Test
+    public void directAppUseKeepsTheCopyReservedUntilItsExactReceiptSettles() throws Exception {
+        PointsLedger ledger = new PointsLedger();
+        ledger.adjust(90, "Welcome", 1);
+        Item app = reward(40, Effect.APP_TIME);
+        app = new Item(app.id(), app.title(), app.description(), app.price(), app.icon(), app.effect(),
+                app.targets(), app.minutes(), false);
+        ledger.items.put(app.id(), app);
+        String copy = id(), failed = id(), success = id(), duplicate = id();
+        Quote quote = new Quote("2026-12-02", "Europe/Berlin", "");
+        assertTrue(ledger.buy(copy, app, 2));
+        assertTrue(ledger.use(failed, copy, quote, 3));
+        assertFalse(ledger.cancel(failed, 4));
+        assertEquals(Status.APPLYING, ledger.purchases.get(failed).status());
+        PointsLedger restored = PointsLedger.decode(ledger.encode(false), false, false);
+        assertTrue(restored.use(duplicate, copy, quote, 5));
+        assertEquals(Status.FAILED, restored.purchases.get(duplicate).status());
+        assertEquals(quote, restored.purchases.get(failed).quote());
+        restored.receipt(failed, false, "Target became unavailable", 6);
+        assertFalse(restored.unavailableCopies(restored.returnedUses()).contains(copy));
+        assertTrue(restored.use(success, copy, quote, 7));
+        restored.receipt(success, true, "", 8);
+        restored.receipt(success, true, "", 9);
+        assertThrows(IllegalStateException.class, () -> restored.returnUse(success, 10));
+        assertEquals(50, restored.available());
+        assertEquals(40, restored.spent);
+        assertEquals(1L, restored.entries.values().stream().filter(entry -> entry.inventory() != null
+                && entry.inventory().kind() == PointsRepository.ActivityKind.USED).count());
+    }
+
+    @Test
+    public void oldBalancesAndCompletedPurchasesMigrateWithoutInventingStock() throws Exception {
+        PointsLedger ledger = new PointsLedger();
+        ledger.adjust(100, "Welcome", 1);
+        ledger.adjust(-5, "Correction", 2);
+        Item item = reward(40, Effect.CUSTOM);
+        ledger.items.put(item.id(), item);
+        String legacy = id();
+        ledger.request(legacy, item, Quote.EMPTY, 3);
+        ledger.decide(legacy, true, 4);
+        var stored = ledger.encode(false);
+        stored.remove("spent");
+        stored.getJSONArray("items").getJSONObject(0).remove("approvalRequired");
+        PointsLedger migrated = PointsLedger.decode(stored, false, false);
+        assertEquals(55, migrated.available());
+        assertEquals(40, migrated.spent);
+        assertTrue(migrated.items.get(item.id()).approvalRequired());
+        assertEquals(null, migrated.boughtItem(legacy));
+    }
+
+    @Test
     public void worstCaseProjectionStaysBelowWireBudget() throws Exception {
         PointsLedger ledger = new PointsLedger();
         List<String> targets = new ArrayList<>();
@@ -131,6 +218,17 @@ public final class PointsLedgerTest {
             else ledger.purchases.put(purchase, new Purchase(purchase, item, quote, Status.DENIED, i, ""));
         }
         assertTrue(ledger.encode(true).toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length < 240 * 1024);
+        ledger.adjust(500, "More", 100);
+        for (int i = 0; i < 80; i++) assertTrue(ledger.buy(id(), item, 101 + i));
+        int from = 12;
+        var page = ledger.history(from, PointsLedger.MAX_HISTORY);
+        var result = new org.json.JSONObject().put("ledger", ledger.encode(true))
+                .put("historyFrom", from).put("historyPage", page).put("historyMore", true);
+        PointsRepository.fitHistoryToFrame(result, ledger, from, page, true);
+        assertTrue(result.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+                <= PointsPeer.MAX_FRAME_BYTES - 1024);
+        assertEquals(from, result.getInt("historyFrom"));
+        assertTrue(result.getJSONArray("historyPage").length() > 0);
     }
 
     private static String id() { return UUID.randomUUID().toString(); }

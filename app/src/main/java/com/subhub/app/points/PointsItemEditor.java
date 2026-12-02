@@ -12,6 +12,7 @@ import android.widget.TextView;
 
 import androidx.annotation.StringRes;
 import androidx.appcompat.app.AlertDialog;
+import androidx.appcompat.widget.AppCompatCheckBox;
 import androidx.appcompat.widget.AppCompatEditText;
 
 import com.subhub.app.R;
@@ -37,6 +38,7 @@ final class PointsItemEditor {
     private final Context context;
     private final String itemId;
     private final EditText title, description, price;
+    private final AppCompatCheckBox approval;
     private final LinearLayout iconRow, effectRow, effectFields;
     private final TextView message, save, archive;
     private final List<String> apps = new ArrayList<>(), features = new ArrayList<>();
@@ -88,6 +90,14 @@ final class PointsItemEditor {
         renderEffect();
         effectFields = addSlot(form);
         renderEffectFields();
+        approval = new AppCompatCheckBox(context);
+        approval.setText(R.string.points_require_approval);
+        approval.setTextColor(context.getColor(R.color.text_primary));
+        UiIdentity.textSize(approval, R.dimen.ui_text_body);
+        approval.setMinHeight(PointsViews.dp(parent, 48));
+        approval.setChecked(draft != null ? draft.getBoolean("approval", item != null && item.approvalRequired())
+                : item != null && item.approvalRequired());
+        form.addView(approval, new LinearLayout.LayoutParams(-1, -2));
         message = PersonUi.text(form, "", false);
         message.setVisibility(View.GONE);
         androidx.core.view.ViewCompat.setAccessibilityLiveRegion(message,
@@ -157,6 +167,7 @@ final class PointsItemEditor {
         draft.putString("icon", icon);
         draft.putString("effect", effect.name());
         draft.putString("duration", minutes == null ? duration : minutes.getText().toString());
+        draft.putBoolean("approval", approval.isChecked());
         draft.putStringArrayList("apps", new ArrayList<>(apps));
         draft.putStringArrayList("features", new ArrayList<>(features));
         return draft;
@@ -313,7 +324,8 @@ final class PointsItemEditor {
             }
         }
         message.setVisibility(View.GONE);
-        saveItem.accept(new Item(itemId, itemTitle, itemDescription, itemPrice, icon, effect, targets, itemMinutes));
+        saveItem.accept(new Item(itemId, itemTitle, itemDescription, itemPrice, icon, effect, targets, itemMinutes,
+                approval.isChecked()));
     }
 
     private void showError(@StringRes int resource, Object... args) {

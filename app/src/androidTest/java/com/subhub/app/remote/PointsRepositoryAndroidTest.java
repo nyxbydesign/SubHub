@@ -58,6 +58,119 @@ public final class PointsRepositoryAndroidTest {
         }
     }
 
+    @Test public void inventoryBuysUsesAndReturnsSurvivePairedReplayAndStayScoped() throws Exception {
+        SharedPreferences points = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
+        List<String> ownedKeys = new ArrayList<>();
+        try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context)) {
+            RemoteStore sub = RemoteFeature.get(context).store;
+            RemoteStore.Peer subPeer = sub.peers(false).stream().findFirst().orElseThrow();
+            enable(sub, subPeer, points, ownedKeys);
+            fixture.switchDom();
+            RemoteStore dom = RemoteFeature.get(context).store;
+            RemoteStore.Peer domPeer = dom.peers(false).stream().findFirst().orElseThrow();
+            enable(dom, domPeer, points, ownedKeys);
+            PersonId first = fixture.subPerson;
+            PersonId second = addSecondSub(dom, subPeer.identity, points, ownedKeys);
+            PointsRepository author = new PointsRepository(context);
+            author.grant(first, 120, "Inventory credit");
+            author.grant(second, 20, "Separate Sub");
+            author.saveItem(first, new Item("", "Movie night", "Choose the film.", 40,
+                    "movie", Effect.CUSTOM, List.of(), 0, true));
+            author.saveItem(first, new Item("", "Pick dessert", "Choose dessert.", 15,
+                    "gift", Effect.CUSTOM, List.of(), 0, false));
+
+            PointsRepository buyer = transfer(fixture, dom, domPeer, sub, subPeer, false);
+            ViewState initial = buyer.state(PersonId.LOCAL);
+            for (Item item : initial.items()) buyer.buy(PersonId.LOCAL, item);
+            assertTrue(buyer.state(PersonId.LOCAL).inventory().isEmpty());
+            assertEquals(2L, buyer.state(PersonId.LOCAL).requests().stream().filter(Request::waitingPurchase).count());
+            buyer = transfer(fixture, dom, domPeer, sub, subPeer, true);
+            ViewState bought = buyer.state(PersonId.LOCAL);
+            assertBalances(bought, 65, 0);
+            assertEquals(55, bought.spent());
+            assertEquals(2, bought.inventory().size());
+
+            var movie = bought.inventory().stream().filter(row -> row.item().approvalRequired()).findFirst().orElseThrow();
+            var dessert = bought.inventory().stream().filter(row -> !row.item().approvalRequired()).findFirst().orElseThrow();
+            buyer.use(PersonId.LOCAL, movie);
+            buyer.use(PersonId.LOCAL, dessert);
+            assertTrue(buyer.state(PersonId.LOCAL).inventory().isEmpty());
+            PointsRepository busyBuyer = buyer;
+            assertThrows(IllegalStateException.class, () -> busyBuyer.use(PersonId.LOCAL, dessert));
+            transfer(fixture, dom, domPeer, sub, subPeer, true);
+            fixture.switchDom();
+            ViewState reviewing = author.state(first);
+            Request pending = reviewing.requests().stream().filter(row -> row.status() == Status.PENDING).findFirst().orElseThrow();
+            Request consumed = reviewing.requests().stream().filter(row -> row.status() == Status.APPROVED).findFirst().orElseThrow();
+            assertTrue(pending.itemUse());
+            assertTrue(consumed.itemUse());
+            assertBalances(reviewing, 65, 0);
+            assertThrows(IllegalStateException.class, () -> author.returnUse(second, consumed.id()));
+            author.returnUse(first, consumed.id());
+            author.returnUse(first, consumed.id());
+            author.decide(first, pending.id(), false);
+            assertTrue(author.state(second).inventory().isEmpty());
+
+            buyer = transfer(fixture, dom, domPeer, sub, subPeer, true);
+            ViewState restored = buyer.state(PersonId.LOCAL);
+            assertEquals(2, restored.inventory().size());
+            assertTrue(restored.returnedUses().contains(consumed.id()));
+            assertEquals(Status.DENIED, status(restored, pending.id()));
+            assertEquals(55, restored.spent());
+            assertBalances(restored, 65, 0);
+        } finally {
+            SharedPreferences.Editor cleanup = points.edit();
+            for (String key : ownedKeys) cleanup.remove(key);
+            assertTrue(cleanup.commit());
+        }
+    }
+
+    @Test public void appTimeCanBeBoughtForLaterAndAppliesOnceWithoutApproval() throws Exception {
+        SharedPreferences points = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
+        List<String> ownedKeys = new ArrayList<>();
+        try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context)) {
+            RemoteStore sub = RemoteFeature.get(context).store;
+            RemoteStore.Peer subPeer = sub.peers(false).stream().findFirst().orElseThrow();
+            enable(sub, subPeer, points, ownedKeys);
+            fixture.switchDom();
+            RemoteStore dom = RemoteFeature.get(context).store;
+            RemoteStore.Peer domPeer = dom.peers(false).stream().findFirst().orElseThrow();
+            enable(dom, domPeer, points, ownedKeys);
+            transfer(fixture, dom, domPeer, sub, subPeer, false);
+            fixture.switchDom();
+            PointsRepository author = new PointsRepository(context);
+            author.grant(fixture.subPerson, 25, "App time fixture");
+            author.saveItem(fixture.subPerson, new Item("", "Extra app time", "Add five minutes.", 10,
+                    "clock", Effect.APP_TIME, List.of(fixture.firstPackage, fixture.secondPackage), 5, false));
+            PointsRepository buyer = transfer(fixture, dom, domPeer, sub, subPeer, false);
+            buyer.buy(PersonId.LOCAL, buyer.state(PersonId.LOCAL).items().get(0));
+            transfer(fixture, dom, domPeer, sub, subPeer, true);
+            var owned = buyer.state(PersonId.LOCAL).inventory().get(0);
+            assertTrue(buyer.state(PersonId.LOCAL).requests().isEmpty());
+            buyer.use(PersonId.LOCAL, owned);
+            JSONObject page = PointsRepository.outgoingPage(context, sub, subPeer);
+            fixture.switchDom();
+            JSONObject applying = PointsRepository.acceptPage(context, dom, domPeer, page);
+            Request use = author.state(fixture.subPerson).requests().get(0);
+            assertEquals(Status.APPLYING, use.status());
+            assertBalances(author.state(fixture.subPerson), 15, 0);
+            fixture.switchSub();
+            assertTrue(PointsRepository.acceptProjection(context, sub, subPeer, applying));
+
+            var finished = transfer(fixture, dom, domPeer, sub, subPeer, true).state(PersonId.LOCAL);
+            assertEquals(Status.APPROVED, status(finished, use.id()));
+            assertTrue(finished.inventory().isEmpty());
+            assertEquals(10, finished.spent());
+            assertBalances(finished, 15, 0);
+            fixture.switchDom();
+            assertThrows(IllegalStateException.class, () -> author.returnUse(fixture.subPerson, use.id()));
+        } finally {
+            SharedPreferences.Editor cleanup = points.edit();
+            for (String key : ownedKeys) cleanup.remove(key);
+            assertTrue(cleanup.commit());
+        }
+    }
+
     @Test public void reasonsAndPurchaseDecisionsSyncWithoutSpendingHeldPointsOrCrossingPairings() throws Exception {
         try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context)) {
             SharedPreferences points = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);

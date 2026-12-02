@@ -115,6 +115,25 @@ final class PointsViews {
     static TextView action(LinearLayout parent, @StringRes int label, Runnable action, boolean primary) {
         TextView button = PersonUi.action(parent, label, action, primary);
         button.setPadding(dp(parent, 12), dp(parent, 10), dp(parent, 12), dp(parent, 10));
+        if (action == null) {
+            button.setEnabled(false);
+            button.setAlpha(.55f);
+        }
+        return button;
+    }
+
+    static TextView rowAction(LinearLayout card, LinearLayout row, @StringRes int label,
+            Runnable action, boolean primary) {
+        if (row.getContext().getResources().getConfiguration().fontScale > 1.25f)
+            return action(card, label, action, primary);
+        TextView button = action(row, label, action, primary);
+        button.setMinimumWidth(dp(row, 48));
+        LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) button.getLayoutParams();
+        params.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+        params.topMargin = 0;
+        params.bottomMargin = 0;
+        params.setMarginStart(dp(row, 8));
+        button.setLayoutParams(params);
         return button;
     }
 
@@ -130,14 +149,6 @@ final class PointsViews {
         if (!stacked) {
             equalWidth(row, firstButton, false);
             equalWidth(row, secondButton, true);
-        }
-        if (first == null) {
-            firstButton.setEnabled(false);
-            firstButton.setAlpha(.55f);
-        }
-        if (second == null) {
-            secondButton.setEnabled(false);
-            secondButton.setAlpha(.55f);
         }
         return row;
     }

@@ -79,7 +79,7 @@ public final class ExtraTimeWireAndroidTest {
     }
 
     @Test public void pointsFollowsExtraTimeAndLegacyPeerSkipsThePhase() throws Exception {
-        dh.pointsVersion = sh.pointsVersion = 1;
+        dh.pointsVersion = sh.pointsVersion = com.subhub.app.points.PointsPeer.VERSION;
         for (boolean domInitiates : new boolean[]{true, false}) {
             frames.clear();
             exchange(domInitiates).success();
