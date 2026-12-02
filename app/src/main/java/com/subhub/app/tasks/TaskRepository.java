@@ -193,8 +193,20 @@ public final class TaskRepository {
         if (definition.start(definition.nextDate(definition.firstStart.toLocalDate())).toEpochMilli() < now - 60_000)
             throw new IllegalArgumentException("Choose a future start time");
         requireMedia(target, definition.attachment == null ? List.of() : List.of(definition.attachment));
-        append(target, new TaskAction(UUID.randomUUID().toString(), definition.id, TaskAction.Kind.CREATE, null,
-                now, "", "", List.of(), definition), true);
+        TaskAction action = new TaskAction(UUID.randomUUID().toString(), definition.id, TaskAction.Kind.CREATE, null,
+                now, "", "", List.of(), definition);
+        try {
+            append(target, action, true);
+        } catch (Exception failure) {
+            // The ledger commit can succeed before notification delivery or a sync wake fails.
+            boolean committed = false;
+            try {
+                committed = reconcileCreate(target, definition);
+            } catch (Exception unavailable) {
+                if (failure != unavailable) failure.addSuppressed(unavailable);
+            }
+            if (!committed) throw failure;
+        }
     }
     public void act(String taskId, LocalDate date, TaskAction.Kind kind, String text,
             List<TaskAttachment> media, String submissionId) throws Exception {
@@ -258,12 +270,7 @@ public final class TaskRepository {
                 if (action.kind == TaskAction.Kind.CREATE) {
                     if (action.definition.pointsReward > 0 && !pointsRewardsSupported())
                         throw new SecurityException("Update both paired devices to use Points");
-                    for (TaskDefinition existing : runtime.store.load(target.scope).definitions()) {
-                        if (!existing.id.equals(action.taskId)) continue;
-                        if (!RemoteProtocol.canonical(existing.json()).equals(RemoteProtocol.canonical(action.definition.json())))
-                            throw new SecurityException("Conflicting task retry");
-                        return;
-                    }
+                    if (containsExactCreate(runtime.store.load(target.scope), action.definition)) return;
                     if (!schedulingZone().equals(action.definition.zone))
                         throw new IllegalStateException("Sub timezone changed; reload the schedule");
                 }
@@ -272,6 +279,47 @@ public final class TaskRepository {
             }
         }
     }
+
+    private boolean reconcileCreate(Target expected, TaskDefinition definition) throws Exception {
+        if (internal != null) {
+            requireCreateScope(expected, definition);
+            return containsExactCreate(engine(), definition);
+        }
+        synchronized (SubFeaturePolicy.LOCK) {
+            synchronized (authority) {
+                Target current = requireCreateScope(expected, definition);
+                TaskRuntime runtime = runtime();
+                if (!containsExactCreate(runtime.store.load(current.scope), definition)) return false;
+                try {
+                    // Pending effects are already durable. Wake them without resubmitting CREATE.
+                    runtime.changed(current.peer);
+                } catch (RuntimeException unavailable) {
+                    android.util.Log.w("Tasks", "Created task saved; post-commit work deferred");
+                }
+                return true;
+            }
+        }
+    }
+
+    private Target requireCreateScope(Target expected, TaskDefinition definition) {
+        Target current = target();
+        if (!expected.scope.equals(current.scope) || !allowed()) throw new SecurityException("Tasks are unavailable");
+        requireDom(current);
+        if (definition.pointsReward > 0 && !pointsRewardsSupported())
+            throw new SecurityException("Update both paired devices to use Points");
+        return current;
+    }
+
+    private static boolean containsExactCreate(TaskEngine engine, TaskDefinition expected) throws org.json.JSONException {
+        for (TaskDefinition existing : engine.definitions()) {
+            if (!existing.id.equals(expected.id)) continue;
+            if (!RemoteProtocol.canonical(existing.json()).equals(RemoteProtocol.canonical(expected.json())))
+                throw new SecurityException("Conflicting task retry");
+            return true;
+        }
+        return false;
+    }
+
     private void requireDom(Target target) {
         if (internal != null && internalSubView) throw new SecurityException("Internal author view required");
         if (!supported()) throw new SecurityException("Update both paired devices to use Tasks");

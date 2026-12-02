@@ -261,7 +261,15 @@ public final class TasksAndroidTest {
                         + diagnostic.get(), timeout);
             }
             onView(withTagValue(is("tasks_allowed"))).check(doesNotExist());
-            assertEquals(1, store.load(scope).definitions().size());
+            TaskEngine durable = store.load(scope);
+            assertEquals(1, durable.definitions().size());
+            JSONArray actions = durable.json().getJSONArray("actions");
+            int creates = 0;
+            for (int i = 0; i < actions.length(); i++) {
+                org.json.JSONObject action = actions.getJSONObject(i);
+                if (created.id.equals(action.getString("task")) && "CREATE".equals(action.getString("kind"))) creates++;
+            }
+            assertEquals("Returning to the list must not submit another CREATE", 1, creates);
         }
     }
 
