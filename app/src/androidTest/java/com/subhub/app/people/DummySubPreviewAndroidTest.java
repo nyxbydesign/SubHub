@@ -43,6 +43,7 @@ import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.UiAutomationStateRule;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.points.PointsActivity;
+import com.subhub.app.points.PointsRepository;
 import com.subhub.app.remote.DummyPreviewEndpointFixture;
 import com.subhub.app.remote.GagContractFields;
 import com.subhub.app.remote.PairingActivity;
@@ -542,6 +543,10 @@ public final class DummySubPreviewAndroidTest {
                 assertEquals(View.GONE, activity.findViewById(R.id.button_back).getVisibility());
                 assertEquals(View.GONE, activity.findViewById(R.id.primary_header_subtitle).getVisibility());
                 assertNull(tagged(activity, "points_sub:" + DummySubPreview.ID.value()));
+                View pending = pointsSectionCard(activity, "points_pending_requests", R.string.points_pending);
+                assertTrue(hasText(pending, context.getString(R.string.points_no_pending)));
+                View recent = pointsSectionCard(activity, "points_recent_activity", R.string.points_recent_activity);
+                assertTrue(hasText(recent, context.getString(R.string.points_no_history)));
             });
             Instrumentation.ActivityMonitor monitor = instrumentation.addMonitor(PointsActivity.class.getName(), null, false);
             try {
@@ -555,6 +560,9 @@ public final class DummySubPreviewAndroidTest {
                     assertEquals(View.GONE, buyer.findViewById(R.id.bottom_navigation).getVisibility());
                     assertEquals(View.GONE, buyer.findViewById(R.id.primary_header_settings).getVisibility());
                     assertNull(tagged(buyer, "points_add_adjustment"));
+                    assertNull(tagged(buyer, "points_pending_requests"));
+                    View recent = pointsSectionCard(buyer, "points_recent_activity", R.string.points_recent_activity);
+                    assertTrue(hasText(recent, context.getString(R.string.points_no_history)));
                 });
                 Intent stale = new Intent(buyer.getIntent());
                 assertFalse(DummySubPreview.toggle(context));
@@ -587,7 +595,15 @@ public final class DummySubPreviewAndroidTest {
 
     @Test public void soleDemoPrimaryPointsRefreshesAfterReauthAndMatchesProfile() throws Exception {
         assertTrue(DummySubPreview.toggle(context));
-        new com.subhub.app.points.PointsRepository(context).grant(PersonId.INTERNAL, 25, "Retained Demo credit");
+        PointsRepository domPoints = new PointsRepository(context);
+        domPoints.grant(PersonId.INTERNAL, 25, "Retained Demo credit");
+        domPoints.saveItem(PersonId.INTERNAL, new PointsRepository.Item("", "Pick a film", "", 4,
+                "movie", PointsRepository.Effect.CUSTOM, List.of(), 0));
+        domPoints.saveItem(PersonId.INTERNAL, new PointsRepository.Item("", "Pick a dessert", "", 5,
+                "star", PointsRepository.Effect.CUSTOM, List.of(), 0));
+        PointsRepository subPoints = new PointsRepository(context, true);
+        for (PointsRepository.Item item : subPoints.state(PersonId.INTERNAL).items())
+            subPoints.request(PersonId.INTERNAL, item, "");
         try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
             AtomicReference<PointsActivity> author = new AtomicReference<>();
             scenario.onActivity(author::set);
@@ -599,6 +615,16 @@ public final class DummySubPreviewAndroidTest {
             assertTrue(ControllerPinManager.verify(context, "2468"));
             assertNotEquals(originalRevision, ControllerPinManager.domWorkspaceRevision());
             await(() -> resumed(author.get()) && tagged(author.get(), "points_add_adjustment") != null);
+            scenario.onActivity(activity -> {
+                ViewGroup pending = pointsSectionCard(activity, "points_pending_requests", R.string.points_pending);
+                assertTrue(hasText(pending, "Pick a film"));
+                assertTrue(hasText(pending, "Pick a dessert"));
+                assertTrue(hasText(pending, context.getString(R.string.points_approve)));
+                for (int i = 0; i < pending.getChildCount(); i++)
+                    if (pending.getChildAt(i) instanceof ViewGroup request) assertNull(request.getBackground());
+                View recent = pointsSectionCard(activity, "points_recent_activity", R.string.points_recent_activity);
+                assertTrue(hasText(recent, context.getString(R.string.points_view_history)));
+            });
             onView(withText(startsWith("Retained Demo credit\n"))).perform(revealAboveNavigation())
                     .check(matches(isCompletelyDisplayed()));
         }
@@ -619,6 +645,14 @@ public final class DummySubPreviewAndroidTest {
                 await(() -> resumed(profile.get()));
             } finally { instrumentation.removeMonitor(monitor); }
         }
+    }
+
+    private static ViewGroup pointsSectionCard(Activity activity, String tag, int heading) {
+        ViewGroup card = (ViewGroup) tagged(activity, tag);
+        assertNotNull(card);
+        assertNotNull(card.getBackground());
+        assertTrue(hasText(card.getChildAt(0), activity.getString(heading)));
+        return card;
     }
 
     @Test public void profileAuthorityRejectsForgeryAndLiveEditorRevocation() throws Exception {

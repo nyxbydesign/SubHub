@@ -27,6 +27,7 @@ import androidx.appcompat.app.AlertDialog;
 
 import com.subhub.app.R;
 import com.subhub.app.people.DummySubPreview;
+import com.subhub.app.people.OverviewUi;
 import com.subhub.app.people.People;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonUi;
@@ -458,11 +459,7 @@ public final class PointsActivity extends RolePage {
 
     private void renderSub(ViewState state) {
         balance(state);
-        List<Request> pending = requests(state, true);
-        if (!pending.isEmpty()) {
-            PointsViews.section(body, R.string.points_pending);
-            for (Request request : pending) requestCard(request, state, false);
-        }
+        pendingRequests(state, false);
         PointsViews.section(body, R.string.points_shop);
         if (state.items().isEmpty()) PersonUi.text(body, getString(R.string.points_no_items), false).setTag("points_empty_shop");
         for (Item item : state.items()) itemRow(item, state, () -> requestSheet(item, state));
@@ -484,17 +481,27 @@ public final class PointsActivity extends RolePage {
                     () -> DummySubPreview.openPointsSub(this, generation, revision), false);
         }
 
-        PointsViews.section(body, R.string.points_pending);
-        List<Request> pending = requests(state, true);
-        if (pending.isEmpty()) PersonUi.text(body, getString(R.string.points_no_pending), false);
-        for (Request request : pending) requestCard(request, state, true);
+        pendingRequests(state, true);
         recentActivity(state);
     }
 
+    private void pendingRequests(ViewState state, boolean review) {
+        List<Request> pending = requests(state, true);
+        if (pending.isEmpty() && !review) return;
+        LinearLayout card = PersonUi.card(body);
+        card.setTag("points_pending_requests");
+        PersonUi.text(card, getString(R.string.points_pending), true);
+        if (pending.isEmpty()) PersonUi.text(card, getString(R.string.points_no_pending), false);
+        for (int i = 0; i < pending.size(); i++) {
+            if (i > 0) OverviewUi.divider(card);
+            requestDetails(card, pending.get(i), state, review);
+        }
+    }
+
     private void recentActivity(ViewState state) {
-        PointsViews.section(body, R.string.points_recent_activity);
         LinearLayout card = PersonUi.card(body);
         card.setTag("points_recent_activity");
+        PersonUi.text(card, getString(R.string.points_recent_activity), true);
         List<Entry> history = state.history();
         for (int i = 0; i < Math.min(3, history.size()); i++) entry(card, history.get(i));
         if (history.isEmpty() && state.requests().stream().allMatch(PointsActivity::openRequest)) {
@@ -555,7 +562,8 @@ public final class PointsActivity extends RolePage {
             PointsViews.section(body, R.string.points_purchase_history);
             purchaseHistoryPage = Math.min(purchaseHistoryPage, (closed.size() - 1) / HISTORY_ROWS);
             historyControls(purchaseHistoryPage, closed.size(), page -> purchaseHistoryPage = page);
-            for (Request request : historyPage(closed, purchaseHistoryPage)) requestCard(request, state, false);
+            for (Request request : historyPage(closed, purchaseHistoryPage))
+                requestDetails(PersonUi.card(body), request, state, false);
         }
         if (!state.history().isEmpty()) {
             PointsViews.section(body, R.string.points_recent_activity);
@@ -593,8 +601,7 @@ public final class PointsActivity extends RolePage {
         PointsViews.row(parent, null, entry.label(), detail, amount, null);
     }
 
-    private void requestCard(Request request, ViewState state, boolean review) {
-        LinearLayout card = PersonUi.card(body);
+    private void requestDetails(LinearLayout card, Request request, ViewState state, boolean review) {
         Item item = request.item();
         PointsViews.row(card, PointsViews.tile(this, PointsViews.icon(item.icon()).drawable()),
                 item.title(), getString(statusLabel(request.status())), getString(R.string.points_price_short, item.price()), null);
