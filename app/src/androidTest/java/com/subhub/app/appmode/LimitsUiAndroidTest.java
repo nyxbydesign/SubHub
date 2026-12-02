@@ -116,8 +116,11 @@ public final class LimitsUiAndroidTest {
         assertTrue(progress instanceof android.widget.ProgressBar);
         assertEquals(View.VISIBLE, progress.getVisibility());
         assertEquals(icon.getHeight(), icon.getWidth());
-        assertEquals(labels.getTop() + title.getTop(), icon.getTop());
-        assertEquals(labels.getTop() + progress.getBottom(), icon.getBottom());
+        assertEquals(progress.getBottom() - title.getTop(), icon.getHeight());
+        assertTrue("App icon is vertically centered in the usage row",
+                Math.abs(icon.getTop() + icon.getBottom() - row.getHeight()) <= 1);
+        assertEquals(android.widget.ImageView.ScaleType.FIT_CENTER,
+                ((android.widget.ImageView) icon).getScaleType());
     }
 
     @Test

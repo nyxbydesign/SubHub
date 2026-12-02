@@ -36,7 +36,7 @@ public final class AllowanceProgress {
         return progress;
     }
 
-    /** Aligns the icon with its labels and meter, leaving the meter's trailing space below it. */
+    /** Centers the app icon in the usage row and sizes it to the labels and meter. */
     public static final class IconRow extends LinearLayout {
         private final LinearLayout details;
         private final ProgressBar meter;
@@ -54,6 +54,7 @@ public final class AllowanceProgress {
             setGravity(Gravity.CENTER_VERTICAL);
             iconParams = new LayoutParams(standaloneSize, standaloneSize);
             iconParams.setMarginEnd(iconGap);
+            icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
             addView(icon, iconParams);
             addView(details, new LayoutParams(0, -2, 1));
         }
@@ -77,7 +78,6 @@ public final class AllowanceProgress {
                 }
             }
             iconParams.width = iconParams.height = size;
-            iconParams.gravity = showMeter ? Gravity.TOP : Gravity.CENTER_VERTICAL;
             super.onMeasure(widthSpec, heightSpec);
         }
     }

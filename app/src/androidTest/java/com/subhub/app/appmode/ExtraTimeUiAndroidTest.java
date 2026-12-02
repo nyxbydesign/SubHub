@@ -531,8 +531,11 @@ public final class ExtraTimeUiAndroidTest {
                     assertEquals(nameAndTime.getLeft(), progress.getLeft());
                     assertEquals(nameAndTime.getRight(), progress.getRight());
                     assertEquals(icon.getHeight(), icon.getWidth());
-                    assertEquals(details.getTop() + nameAndTime.getTop(), icon.getTop());
-                    assertEquals(details.getTop() + progress.getBottom(), icon.getBottom());
+                    assertEquals(progress.getBottom() - nameAndTime.getTop(), icon.getHeight());
+                    assertTrue("App icon is vertically centered in the usage row",
+                            Math.abs(icon.getTop() + icon.getBottom() - ((View) icon.getParent()).getHeight()) <= 1);
+                    assertEquals(android.widget.ImageView.ScaleType.FIT_CENTER,
+                            ((android.widget.ImageView) icon).getScaleType());
                     assertTrue(hasText(block, a.getString(R.string.role_allowance_usage, 5L, 5L)));
                     readable(block);
                 });

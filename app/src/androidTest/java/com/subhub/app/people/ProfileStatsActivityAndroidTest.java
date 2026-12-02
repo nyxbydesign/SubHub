@@ -348,7 +348,7 @@ public final class ProfileStatsActivityAndroidTest {
         assertSame(appTime, row.getParent());
         assertSame(row, details.getParent());
         LinearLayout nameAndTime = (LinearLayout) details.getChildAt(0);
-        assertMeterSpan(icon, details, nameAndTime, progress);
+        assertMeterSpan(icon, nameAndTime, progress);
         assertInlineAppTime(nameAndTime, appTime.getContext().getString(R.string.role_allowance_usage, used, budget));
     }
 
@@ -368,7 +368,7 @@ public final class ProfileStatsActivityAndroidTest {
         View progress = section.findViewWithTag("allowance_progress:fixture.compact");
         LinearLayout details = (LinearLayout) progress.getParent();
         LinearLayout nameAndTime = (LinearLayout) details.getChildAt(0);
-        assertMeterSpan(icon, details, nameAndTime, progress);
+        assertMeterSpan(icon, nameAndTime, progress);
         assertInlineAppTime(nameAndTime, usage);
         LinearLayout copy = (LinearLayout) nameAndTime.getChildAt(0);
         TextView label = (TextView) copy.getChildAt(0);
@@ -377,13 +377,16 @@ public final class ProfileStatsActivityAndroidTest {
                 label.getLayout().getEllipsisCount(0) > 0);
     }
 
-    private static void assertMeterSpan(View icon, View details, View nameAndTime, View progress) {
+    private static void assertMeterSpan(View icon, View nameAndTime, View progress) {
         assertTrue("The usage meter follows the name and time", progress.getTop() >= nameAndTime.getBottom());
         assertEquals(nameAndTime.getLeft(), progress.getLeft());
         assertEquals(nameAndTime.getRight(), progress.getRight());
         assertEquals(icon.getHeight(), icon.getWidth());
-        assertEquals(details.getTop() + nameAndTime.getTop(), icon.getTop());
-        assertEquals(details.getTop() + progress.getBottom(), icon.getBottom());
+        assertEquals(progress.getBottom() - nameAndTime.getTop(), icon.getHeight());
+        assertTrue("App icon is vertically centered in the usage row",
+                Math.abs(icon.getTop() + icon.getBottom() - ((View) icon.getParent()).getHeight()) <= 1);
+        assertEquals(android.widget.ImageView.ScaleType.FIT_CENTER,
+                ((android.widget.ImageView) icon).getScaleType());
     }
 
     private static void assertInlineAppTime(LinearLayout row, String expectedUsage) {
