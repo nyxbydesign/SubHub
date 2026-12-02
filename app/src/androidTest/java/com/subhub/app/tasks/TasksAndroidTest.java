@@ -248,7 +248,18 @@ public final class TasksAndroidTest {
             assertTrue(created.allowRefusal);
             assertFalse(created.failureTribute);
             assertEquals(ZoneId.systemDefault(), created.zone);
-            awaitTag(page, "tasks_create");
+            try {
+                awaitTag(page, "tasks_create");
+            } catch (AssertionError timeout) {
+                AtomicReference<String> diagnostic = new AtomicReference<>();
+                try {
+                    page.onActivity(activity -> diagnostic.set(taskAuthorSaveState(activity)));
+                } catch (IllegalStateException unavailable) {
+                    diagnostic.set("scenarioState=" + page.getState());
+                }
+                throw new AssertionError("Task was stored but the author did not return to the Tasks list: "
+                        + diagnostic.get(), timeout);
+            }
             onView(withTagValue(is("tasks_allowed"))).check(doesNotExist());
             assertEquals(1, store.load(scope).definitions().size());
         }
@@ -377,12 +388,13 @@ public final class TasksAndroidTest {
             View settings = root.findViewById(R.id.primary_header_settings);
             android.widget.TextView control = root.findViewById(R.id.button_edit_lock);
             android.widget.TextView badge = root.findViewById(R.id.header_role_badge);
+            boolean canSwitchWorkspace = !detail && mode == DeviceRolePreferences.Mode.BOTH;
             assertEquals(detail ? View.VISIBLE : View.GONE, back.getVisibility());
             assertEquals(detail ? View.GONE : View.VISIBLE,
                     root.findViewById(R.id.primary_header_icon).getVisibility());
             assertEquals(detail ? View.GONE : View.VISIBLE, settings.getVisibility());
-            assertEquals(detail ? View.GONE : View.VISIBLE, control.getVisibility());
-            assertEquals(detail ? View.VISIBLE : View.GONE, badge.getVisibility());
+            assertEquals(canSwitchWorkspace ? View.VISIBLE : View.GONE, control.getVisibility());
+            assertEquals(canSwitchWorkspace ? View.GONE : View.VISIBLE, badge.getVisibility());
             assertEquals("Exactly one role indicator", 1,
                     (badge.isShown() ? 1 : 0) + (control.isShown() ? 1 : 0));
             View body = activity.findViewById(R.id.role_page_body);
@@ -398,14 +410,12 @@ public final class TasksAndroidTest {
                     ((android.widget.TextView) root.findViewById(R.id.primary_header_title)).getText().toString());
             assertEquals(activity.getString(dom ? R.string.role_dom : R.string.role_sub),
                     badge.getText().toString());
-            assertFalse("Detail role badge is read-only", badge.isClickable());
-            assertFalse("Detail role badge is not a focus target", badge.isFocusable());
-            if (!detail) {
+            assertFalse("Role badge is read-only", badge.isClickable());
+            assertFalse("Role badge is not a focus target", badge.isFocusable());
+            if (canSwitchWorkspace) {
                 assertTrue(control.isClickable());
                 assertTrue(control.isFocusable());
-                int label = mode == DeviceRolePreferences.Mode.BOTH
-                        ? dom ? R.string.role_dom : R.string.role_sub
-                        : dom ? R.string.device_role_lock : R.string.device_role_unlock;
+                int label = dom ? R.string.role_dom : R.string.role_sub;
                 assertEquals(activity.getString(label), control.getText().toString());
             }
             assertEquals(dom, DeviceRolePreferences.isDomWorkspace(activity));
@@ -524,6 +534,40 @@ public final class TasksAndroidTest {
             result.set(out.toString());
         });
         return result.get();
+    }
+
+    private static String taskAuthorSaveState(TasksActivity activity) {
+        StringBuilder out = new StringBuilder(taskNavigationState(activity));
+        View body = activity.findViewById(R.id.role_page_body);
+        View create = body.findViewWithTag("tasks_create");
+        out.append("; createPresent=").append(create != null)
+                .append("; createEnabled=").append(create != null && create.isEnabled())
+                .append("; scheduledPresent=").append(body.findViewWithTag("tasks_group:scheduled") != null)
+                .append("; formPresent=").append(body.findViewWithTag("tasks_save") != null)
+                .append("; errorPresent=").append(body.findViewWithTag("tasks_error") != null);
+        try {
+            java.lang.reflect.Field modelField = TasksActivity.class.getDeclaredField("model");
+            modelField.setAccessible(true);
+            Object model = modelField.get(activity);
+            java.lang.reflect.Field failureField = model.getClass().getDeclaredField("failure");
+            failureField.setAccessible(true);
+            Object failure = failureField.get(model);
+            out.append("; failureType=").append(failure == null ? "none" : failure.getClass().getName());
+            java.lang.reflect.Field snapshotField = model.getClass().getDeclaredField("snapshot");
+            snapshotField.setAccessible(true);
+            Object snapshot = snapshotField.get(model);
+            out.append("; snapshotPresent=").append(snapshot != null);
+            if (snapshot != null) {
+                for (String name : List.of("valid", "dom", "allowed", "canCreate")) {
+                    java.lang.reflect.Field field = snapshot.getClass().getDeclaredField(name);
+                    field.setAccessible(true);
+                    out.append("; ").append(name).append('=').append(field.getBoolean(snapshot));
+                }
+            }
+        } catch (ReflectiveOperationException unavailable) {
+            out.append("; save observer unavailable");
+        }
+        return out.toString();
     }
 
     private static String taskNavigationState(TasksActivity activity) {
