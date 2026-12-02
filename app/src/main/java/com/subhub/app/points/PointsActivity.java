@@ -649,7 +649,7 @@ public final class PointsActivity extends RolePage {
                 && state.requests().stream().allMatch(PointsActivity::openRequest)) {
             PersonUi.text(card, getString(R.string.points_no_history), false);
         } else {
-            PointsViews.row(card, PointsViews.tile(this, R.drawable.ic_overview_clock),
+            PointsViews.row(card, PointsViews.tile(this, R.drawable.ic_shell_activity),
                     getString(R.string.points_view_history), "", "", () -> move(Page.HISTORY));
         }
     }
