@@ -156,7 +156,8 @@ public final class AppIconExchange {
                         bytes = next;
                         cache.partial(token, identity, bytes);
                     }
-                    s.send(described(s, "icon_ack", identity).put("offset", bytes.length));
+                    if (!s.binary || PeerMediaFrame.checkpoint(s.chunks, bytes.length, identity.descriptor.byteLength))
+                        s.send(described(s, "icon_ack", identity).put("offset", bytes.length));
                 }
             } catch (ProtocolException | JSONException | IllegalArgumentException | SecurityException invalid) {
                 cache.discard(identity);
@@ -213,7 +214,7 @@ public final class AppIconExchange {
                 s.timeout();
                 PeerMediaFrame.write(s.connection, frame, chunk, s.binary);
                 offset += chunk.length;
-                ack(s, identity, offset);
+                if (!s.binary || PeerMediaFrame.checkpoint(s.chunks, offset, png.length)) ack(s, identity, offset);
             }
             s.published(name);
             s.send(described(s, "icon_end", identity).put("offset", offset));

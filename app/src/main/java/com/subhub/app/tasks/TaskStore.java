@@ -207,10 +207,9 @@ public final class TaskStore extends SQLiteOpenHelper {
             try (Cursor c = db.rawQuery("SELECT MAX(seq) FROM journal WHERE scope=?", new String[]{scope})) {
                 if (c.moveToFirst() && !c.isNull(0)) max = c.getLong(0);
             }
-            if (remoteThrough < cursor(db, scope, "acked") || remoteThrough > cursor(db, scope, "offered") || remoteThrough > max)
+            long acknowledged = cursor(db, scope, "acked");
+            if (remoteThrough < acknowledged || remoteThrough > cursor(db, scope, "offered") || remoteThrough > max)
                 throw new SecurityException("Invalid task receipt");
-            ensureCursor(db, scope);
-            db.execSQL("UPDATE cursors SET acked=? WHERE scope=?", new Object[]{remoteThrough, scope});
             JSONArray rows = new JSONArray(); long offered = remoteThrough;
             int bytes = 0;
             try (Cursor c = db.rawQuery("SELECT seq,body FROM journal WHERE scope=? AND seq>? ORDER BY seq LIMIT " + PAGE_SIZE,
@@ -227,7 +226,11 @@ public final class TaskStore extends SQLiteOpenHelper {
                     bytes += size;
                 }
             }
-            db.execSQL("UPDATE cursors SET offered=MAX(offered,?) WHERE scope=?", new Object[]{offered, scope});
+            if (remoteThrough != acknowledged || offered > remoteThrough) {
+                ensureCursor(db, scope);
+                db.execSQL("UPDATE cursors SET acked=?,offered=MAX(offered,?) WHERE scope=?",
+                        new Object[]{remoteThrough, offered, scope});
+            }
             return rows;
         }
     }

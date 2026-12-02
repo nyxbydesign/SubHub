@@ -440,6 +440,16 @@ public class RemoteSessionAndroidTest {
         assertTrue(sub.nextBatch(dt.localIdentity(),generation,RemoteProtocol.Stream.STATS).changes.isEmpty());
     }
 
+    @Test public void idleInteractiveUsesBoundedCheckpoints() throws Exception {
+        dh.splitLanes = sh.splitLanes = true;
+        wireTrace = new WireTrace();
+        exchange(true, false);
+        assertEquals(0, wireTrace.dataBatches);
+        assertEquals(7, wireTrace.frames);
+        assertTrue("Idle sync control frames should fit in 1400 application bytes", wireTrace.bytes < 1400);
+        System.out.println("PAIR_SYNC_IDLE frames=" + wireTrace.frames + " bytes=" + wireTrace.bytes);
+    }
+
     @Test public void stalledBulkDoesNotDelayEitherSubAndResumesFromCheckpoint() throws Exception {
         dh.splitLanes = sh.splitLanes = true;
         dh.controls = sh.controls = true;
@@ -480,7 +490,8 @@ public class RemoteSessionAndroidTest {
                 try { assertTrue(release.await(15, TimeUnit.SECONDS)); }
                 catch (InterruptedException stopped) { Thread.currentThread().interrupt(); throw new AssertionError(stopped); }
             };
-            Future<Boolean> first = beginBulk(bulk, heldBulkHooks, dt, st);
+            WireTrace transfer = new WireTrace();
+            Future<Boolean> first = beginBulk(bulk, heldBulkHooks, dt, st, transfer);
             assertTrue(stalled.await(5, TimeUnit.SECONDS));
             try {
                 dom.publish(st.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION, "fresh",
@@ -509,7 +520,10 @@ public class RemoteSessionAndroidTest {
             assertTrue(first.get(15, TimeUnit.SECONDS));
             assertEquals(8L * chunk.length, sh.assets.offset(hash));
             assertEquals(42, dom.mirrored(st.localIdentity(), generation, RemoteProtocol.Stream.STATS, "history").getInt("count"));
-            assertFalse(beginBulk(bulk, sh, dt, st).get(15, TimeUnit.SECONDS));
+            assertFalse(beginBulk(bulk, sh, dt, st, transfer).get(15, TimeUnit.SECONDS));
+            assertEquals(3, transfer.assetAcks);
+            System.out.println("PAIR_SYNC_MEDIA frames=" + transfer.frames + " bytes=" + transfer.bytes
+                    + " contractChunkReceipts=" + transfer.assetAcks);
             assertTrue(sh.assets.isComplete(hash));
             assertEquals(hash, RemoteAssets.digest(sh.assets.finish(hash)));
             exchange(true, false);
@@ -519,6 +533,29 @@ public class RemoteSessionAndroidTest {
             bulk.shutdownNow();
             bulk.awaitTermination(5, TimeUnit.SECONDS);
             context.deleteDatabase(otherDb);
+        }
+    }
+
+    @Test public void busyHistoryStreamsYieldToOtherBulkStreamsInTheFirstRound() throws Exception {
+        dh.splitLanes = sh.splitLanes = true;
+        JSONObject page = new JSONObject().put("payload", String.join("", Collections.nCopies(RemoteProtocol.UPDATE_PAGE_BYTES, "x")));
+        RemoteProtocol.Stream[] queued = {RemoteProtocol.Stream.STATS, RemoteProtocol.Stream.APP_CATALOG, RemoteProtocol.Stream.DAILY};
+        for (RemoteProtocol.Stream stream : queued)
+            for (int i = 0; i < 4; i++) sub.publish(dt.localIdentity(), generation, stream, "history-" + i, page, false, i + 1);
+        sub.publish(dt.localIdentity(), generation, RemoteProtocol.Stream.APP_USAGE, "live", new JSONObject().put("minutes", 31), false, 1);
+        ExecutorService bulk = Executors.newFixedThreadPool(2);
+        try {
+            WireTrace trace = new WireTrace();
+            assertTrue(beginBulk(bulk, sh, dt, st, trace).get(25, TimeUnit.SECONDS));
+            assertEquals(List.of("STATS", "APP_CATALOG", "DAILY", "APP_USAGE"), trace.streams.subList(0, 4));
+            assertEquals(8, trace.streams.size());
+            assertEquals(31, dom.mirrored(st.localIdentity(), generation, RemoteProtocol.Stream.APP_USAGE, "live").getInt("minutes"));
+            assertFalse(beginBulk(bulk, sh, dt, st, new WireTrace()).get(25, TimeUnit.SECONDS));
+            for (RemoteProtocol.Stream stream : queued)
+                assertFalse(sub.hasPendingBatch(dt.localIdentity(), generation, stream));
+        } finally {
+            bulk.shutdownNow();
+            bulk.awaitTermination(5, TimeUnit.SECONDS);
         }
     }
 
@@ -536,7 +573,7 @@ public class RemoteSessionAndroidTest {
         });
         try (PeerTransport.Connection connection = dt.connect(st.localIdentity(), st.inviteRoute(), 5_000)) {
             JSONObject hello = new JSONObject().put("type", "hello").put("version", 1)
-                    .put("route", dt.syncRoute()).put("generation", generation);
+                    .put("route", dt.syncRoute()).put("generation", generation).put("syncLanesVersion", 1);
             RemoteProtocol.write(connection.output(), hello);
             assertEquals("wire_update_required", RemoteProtocol.read(connection.input()).getString("type"));
             served.get(10, TimeUnit.SECONDS);
@@ -549,19 +586,21 @@ public class RemoteSessionAndroidTest {
     }
 
     private Future<Boolean> beginBulk(ExecutorService executor, FixtureHooks receiver,
-            PeerTransport source, PeerTransport destination) {
+            PeerTransport source, PeerTransport destination, WireTrace trace) {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(35);
         Future<?> served = executor.submit(() -> {
             try (PeerTransport.Connection connection = destination.accept(5_000)) {
-                JSONObject hello = RemoteProtocol.read(connection.input());
-                new RemoteSession(sub, destination, receiver).incomingBulk(connection,
+                PeerTransport.Connection observed = new WireFrames(connection, trace);
+                JSONObject hello = RemoteProtocol.read(observed.input());
+                new RemoteSession(sub, destination, receiver).incomingBulk(observed,
                         sub.peer(source.localIdentity(), generation), hello, deadline);
             }
             return null;
         });
         return executor.submit(() -> {
             try (PeerTransport.Connection connection = source.connect(destination.localIdentity(), destination.inviteRoute(), 5_000)) {
-                boolean more = new RemoteSession(dom, source, dh).outgoingBulk(connection,
+                PeerTransport.Connection observed = new WireFrames(connection, trace);
+                boolean more = new RemoteSession(dom, source, dh).outgoingBulk(observed,
                         dom.peer(destination.localIdentity(), generation), deadline);
                 served.get(25, TimeUnit.SECONDS);
                 return more;
@@ -963,6 +1002,8 @@ public class RemoteSessionAndroidTest {
     /** Counts actual serialized session frames; virtual delay excludes CPU, bandwidth and route behavior. */
     private static final class WireTrace {
         long bytes,frames,acks,controlsAt,sectionBatches,sectionFallbacks,dataBatches,presenceFrames,fullProfiles,profileReferences;
+        long assetAcks;
+        final java.util.List<String> streams = new java.util.ArrayList<>();
         boolean legacyProfileOffers;
         synchronized byte[] sent(byte[] encoded)throws IOException {
             JSONObject frame=RemoteProtocol.read(new ByteArrayInputStream(encoded));
@@ -980,9 +1021,13 @@ public class RemoteSessionAndroidTest {
             bytes+=encoded.length;frames++;
             if (frame.has("presence")) presenceFrames++;
             String type=frame.optString("type");if(type.equals("ack")||type.endsWith("_ack"))acks++;
+            if(type.equals("asset_ack"))assetAcks++;
             if(type.equals("section_batch"))sectionBatches++;
             if(type.equals("section_full"))sectionFallbacks++;
-            if(type.equals("batch")||type.equals("section_batch"))dataBatches++;
+            if(type.equals("batch")||type.equals("section_batch")) {
+                dataBatches++;
+                streams.add(frame.optString("stream"));
+            }
             return encoded;
         }
         synchronized void controlsComplete(){if(controlsAt==0)controlsAt=frames;}

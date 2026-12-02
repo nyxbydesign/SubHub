@@ -160,10 +160,18 @@ public class TaskPeerAndroidTest {
         constructor.setAccessible(true); return constructor.newInstance(context, RemotePersonRepository.id(domPeer), store, runtime);
     }
     private boolean exchangeTasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception {
+        return exchangeTasks(connection, peer, deadline, PeerSyncLane.COMBINED);
+    }
+
+    private boolean exchangeTasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
+            PeerSyncLane lane) throws Exception {
         java.lang.reflect.Constructor<TaskPeer> constructor = TaskPeer.class.getDeclaredConstructor(
                 TaskRuntime.class, PeerTransport.Connection.class, RemoteStore.Peer.class, long.class);
         constructor.setAccessible(true);
         TaskPeer selected = constructor.newInstance(runtime, connection, peer, deadline);
+        java.lang.reflect.Field selectedLane = TaskPeer.class.getDeclaredField("lane");
+        selectedLane.setAccessible(true);
+        selectedLane.set(selected, lane);
         java.lang.reflect.Method exchange = TaskPeer.class.getDeclaredMethod("exchange"); exchange.setAccessible(true);
         return (boolean) invoke(selected, exchange);
     }
@@ -414,6 +422,50 @@ public class TaskPeerAndroidTest {
         assertThrows(SecurityException.class, () -> runtime.sweep(new TaskRepository.Target(domScope, domPeer)));
         assertEquals(0, runtime.store.received(subScope));
     }
+    @Test public void splitTaskProofResumesAfterMetadataAndLeavesAnIdleLaneClean() throws Exception {
+        create();
+        taskLane(PeerSyncLane.INTERACTIVE);
+        // Keep the accepted file header and make the payload longer than one bulk burst.
+        byte[] image = new byte[9 * RemoteAssets.CHUNK_BYTES];
+        new Random(9).nextBytes(image);
+        byte[] gif = android.util.Base64.decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", 0);
+        System.arraycopy(gif, 0, image, 0, gif.length);
+        TaskAttachment proof = new TaskAttachment(RemoteProtocol.sha256(image), "image/gif", image.length);
+        RemoteAssets source = runtime.assets(subScope), retained = runtime.assets(domScope);
+        source.reserve(proof.hash, proof.length);
+        for (int offset = 0; offset < image.length; offset += RemoteAssets.CHUNK_BYTES)
+            source.append(proof.hash, offset, Arrays.copyOfRange(image, offset, offset + RemoteAssets.CHUNK_BYTES));
+        source.finish(proof.hash);
+        TaskAction submit = new TaskAction("split-proof", task.id, TaskAction.Kind.SUBMIT,
+                task.firstStart.toLocalDate(), System.currentTimeMillis(), "Done", "", List.of(proof), null);
+        assertTrue(runtime.store.append(subScope, submit, false, false));
+        taskLane(PeerSyncLane.INTERACTIVE);
+        assertEquals(submit.id, runtime.store.load(domScope).occurrence(task.id, submit.date, submit.at).submission.id);
+        assertFalse(retained.isComplete(proof.hash));
+        assertArrayEquals(new boolean[]{true, true}, taskLane(PeerSyncLane.BULK));
+        assertEquals(8L * RemoteAssets.CHUNK_BYTES, retained.offset(proof.hash));
+        taskLane(PeerSyncLane.BULK);
+        assertTrue(retained.isComplete(proof.hash));
+        assertEquals(proof.hash, RemoteAssets.digest(retained.finish(proof.hash)));
+        assertArrayEquals(new boolean[]{false, false}, taskLane(PeerSyncLane.BULK));
+        assertArrayEquals(new boolean[]{false, false}, taskLane(PeerSyncLane.INTERACTIVE));
+    }
+
+    private boolean[] taskLane(PeerSyncLane lane) throws Exception {
+        var worker = Executors.newSingleThreadExecutor();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+                Socket domSocket = new Socket(InetAddress.getLoopbackAddress(), server.getLocalPort());
+                Socket subSocket = server.accept()) {
+            Future<Boolean> sub = worker.submit(() -> exchangeTasks(connection(subSocket, domId), subPeer, deadline, lane));
+            boolean dom = exchangeTasks(connection(domSocket, subId), domPeer, deadline, lane);
+            return new boolean[]{dom, sub.get(18, TimeUnit.SECONDS)};
+        } finally {
+            worker.shutdownNow();
+            worker.awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
     @Test public void irohTasksProofMediaAndReviewNegotiateAlongsideActivity() throws Exception {
         byte[] domSeed = new byte[32], subSeed = new byte[32];
         new java.security.SecureRandom().nextBytes(domSeed); new java.security.SecureRandom().nextBytes(subSeed);

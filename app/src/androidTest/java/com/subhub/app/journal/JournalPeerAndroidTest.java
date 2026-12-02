@@ -8,6 +8,7 @@ import com.subhub.app.people.PersonId;
 import com.subhub.app.remote.IrohPeerTransport;
 import com.subhub.app.remote.PairingInvite;
 import com.subhub.app.remote.PeerTransport;
+import com.subhub.app.remote.PeerSyncLane;
 import com.subhub.app.remote.RemoteAssets;
 import com.subhub.app.remote.RemotePersonRepository;
 import com.subhub.app.remote.RemoteProtocol;
@@ -316,6 +317,37 @@ public class JournalPeerAndroidTest {
         for (JournalAttachment file : files) assertTrue(received.isComplete(file.hash));
         assertEquals(head, sr.entries.received(destinationScope));
         assertFalse(sendingWithLegacyReceiver(true));
+    }
+
+    @Test public void splitJournalResumesMediaAndPrunesWithdrawnAttachmentOnAnEmptyPass() throws Exception {
+        JournalAttachment file = media(8L * RemoteAssets.CHUNK_BYTES + 123);
+        JournalEntry entry = entry("Shared file", file);
+        dr.entries.save(true, entry, Set.of(JournalRuntime.scope(dp)));
+        journalLane(PeerSyncLane.INTERACTIVE);
+        assertEquals(entry.id, sr.entries.shared(JournalRuntime.scope(sp), 0).get(0).id);
+        assertFalse(sr.assets(sp).isComplete(file.hash));
+        assertArrayEquals(new boolean[]{true, true}, journalLane(PeerSyncLane.BULK));
+        assertEquals(8L * RemoteAssets.CHUNK_BYTES, sr.assets(sp).offset(file.hash));
+        assertArrayEquals(new boolean[]{false, false}, journalLane(PeerSyncLane.BULK));
+        assertEquals(file.hash, RemoteAssets.digest(sr.assets(sp).finish(file.hash)));
+        dr.entries.save(true, entry, Set.of());
+        journalLane(PeerSyncLane.INTERACTIVE);
+        assertTrue(sr.entries.shared(JournalRuntime.scope(sp), 0).isEmpty());
+        assertArrayEquals(new boolean[]{false, false}, journalLane(PeerSyncLane.BULK));
+        assertFalse(sr.assets(sp).isComplete(file.hash));
+        assertArrayEquals(new boolean[]{false, false}, journalLane(PeerSyncLane.INTERACTIVE));
+    }
+
+    private boolean[] journalLane(PeerSyncLane lane) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+                Socket domSocket = new Socket(InetAddress.getLoopbackAddress(), server.getLocalPort());
+                Socket subSocket = server.accept()) {
+            Future<Boolean> remote = serving.submit(() -> JournalPeer.exchange(sr, socket(subSocket, dt.localIdentity()),
+                    sp, deadline, lane, () -> {}));
+            boolean outbound = JournalPeer.exchange(dr, socket(domSocket, st.localIdentity()), dp, deadline, lane, () -> {});
+            return new boolean[]{outbound, remote.get(18, TimeUnit.SECONDS)};
+        }
     }
 
     @Test public void mediaResumesAcrossBoundedSessionsAndWithdrawalRemovesRemoteReferenceAndBytes() throws Exception {

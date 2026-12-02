@@ -134,7 +134,7 @@ final class PointsLedger {
     }
 
     JSONObject encode(boolean projection) throws JSONException {
-        return encode(projection, true);
+        return encode(projection, true, true);
     }
 
     JSONArray catalog() throws JSONException {
@@ -143,7 +143,7 @@ final class PointsLedger {
         return catalog;
     }
 
-    JSONObject encode(boolean projection, boolean canCancel) throws JSONException {
+    JSONObject encode(boolean projection, boolean canCancel, boolean previewHistory) throws JSONException {
         JSONArray requests = new JSONArray();
 
         List<Purchase> sortedPurchases = new ArrayList<>(purchases.values());
@@ -155,8 +155,9 @@ final class PointsLedger {
             }
         }
         int offset = projection ? Math.max(0, entries.size() - MAX_HISTORY) : 0;
+        JSONArray history = !projection || previewHistory ? history(offset, projection ? MAX_HISTORY : MAX_ENTRIES) : new JSONArray();
         return new JSONObject().put("total", total).put("held", held).put("items", catalog())
-                .put("requests", requests).put("history", history(offset, projection ? MAX_HISTORY : MAX_ENTRIES))
+                .put("requests", requests).put("history", history)
                 .put("apps", projection ? new JSONObject() : new JSONObject(apps))
                 .put("features", projection ? new JSONObject() : new JSONObject(features));
     }
@@ -164,6 +165,7 @@ final class PointsLedger {
     JSONArray history(int offset, int count) throws JSONException {
         if (offset < 0 || offset > entries.size()) throw new JSONException("Invalid Points history position");
         JSONArray history = new JSONArray();
+        if (offset == entries.size()) return history;
         List<Map.Entry<String, Entry>> sorted = new ArrayList<>(entries.entrySet());
         for (int i = offset; i < Math.min(offset + count, sorted.size()); i++) {
             var row = sorted.get(i);

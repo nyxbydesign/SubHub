@@ -85,7 +85,8 @@ public final class TaskPeer {
             check();
             actions = lane.updates ? runtime.store.outgoing(target.scope, through) : new JSONArray();
         }
-        send(frame("tasks_actions").put("actions", actions));
+        if (lane.updates) send(frame("tasks_actions").put("actions", actions));
+        if (lane == PeerSyncLane.INTERACTIVE && actions.length() == 0) return false;
         JSONObject receipt = read("tasks_receipt");
         long expected = actions.length() == 0 ? through : RemoteProtocol.integer(actions.getJSONObject(actions.length() - 1), "seq");
         if (RemoteProtocol.integer(receipt, "received") != expected) throw new SecurityException("Unmatched task receipt");
@@ -93,6 +94,7 @@ public final class TaskPeer {
         JSONArray wants = receipt.getJSONArray("assets");
         if (wants.length() > (lane.media ? MAX_WANTS : 0)) throw new IOException("Unexpected task attachments requested");
         if (!lane.media) return expected > through && runtime.store.hasOutgoingAfter(target.scope, expected);
+        if (lane == PeerSyncLane.BULK && wants.length() == 0) return false;
         Map<String, TaskAttachment> references = wants.length() == 0 ? Map.of()
                 : TaskMedia.published(runtime.store.load(target.scope), target.peer.localRole == RemoteProtocol.Role.DOM);
         Set<String> selected = new HashSet<>(); int chunks = 0;
@@ -113,10 +115,13 @@ public final class TaskPeer {
                 connection.setReadTimeoutMillis(Math.min(10_000, remaining()));
                 PeerMediaFrame.write(connection, frame("tasks_chunk").put("hash", hash).put("offset", offset),
                         bytes, lane == PeerSyncLane.BULK);
-                JSONObject ack = read("tasks_chunk_receipt");
-                if (!hash.equals(TaskJson.text(ack, "hash", 64)) || RemoteProtocol.integer(ack, "offset") != offset + bytes.length)
-                    throw new SecurityException("Unmatched task attachment receipt");
-                offset += bytes.length; chunks++;
+                offset += bytes.length;
+                chunks++;
+                if (lane != PeerSyncLane.BULK || PeerMediaFrame.checkpoint(chunks, offset, reference.length)) {
+                    JSONObject ack = read("tasks_chunk_receipt");
+                    if (!hash.equals(TaskJson.text(ack, "hash", 64)) || RemoteProtocol.integer(ack, "offset") != offset)
+                        throw new SecurityException("Unmatched task attachment receipt");
+                }
             }
             assetsRemaining |= offset < reference.length;
         }
@@ -129,8 +134,8 @@ public final class TaskPeer {
         }
     }
     private boolean pull() throws Exception {
-        JSONArray actions = read("tasks_actions").getJSONArray("actions");
-        if (!lane.updates && actions.length() != 0) throw new IOException("Task updates on the media connection");
+        JSONArray actions = lane.updates ? read("tasks_actions").getJSONArray("actions") : new JSONArray();
+        if (lane == PeerSyncLane.INTERACTIVE && actions.length() == 0) return false;
         long before, through;
         Map<String, TaskAttachment> needs = new LinkedHashMap<>(); JSONArray wants = new JSONArray();
         synchronized (SubFeaturePolicy.LOCK) {
@@ -160,6 +165,7 @@ public final class TaskPeer {
         }
         send(frame("tasks_receipt").put("received", through).put("assets", wants));
         if (!lane.media) return through > before && actions.length() == TaskStore.PAGE_SIZE;
+        if (lane == PeerSyncLane.BULK && needs.isEmpty()) return false;
         int chunks = 0, completed = 0;
         while (true) {
             JSONObject message = read(null);
@@ -183,7 +189,8 @@ public final class TaskPeer {
                     }
                 }
             }
-            send(frame("tasks_chunk_receipt").put("hash", hash).put("offset", offset));
+            if (lane != PeerSyncLane.BULK || PeerMediaFrame.checkpoint(chunks, offset, attachment.length))
+                send(frame("tasks_chunk_receipt").put("hash", hash).put("offset", offset));
         }
         send(frame("tasks_phase_complete"));
         // A full legacy page warrants one probe. An empty or replayed page cannot extend the burst.

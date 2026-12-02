@@ -43,6 +43,28 @@ public class AppIconExchangeTest {
         assertNull(subCache.snapshot().identity(SUB, GENERATION, PACKAGE));
     }
 
+    @Test public void binaryPngUsesCumulativeReceiptsAndReusesVerifiedBytes() throws Exception {
+        AppIconCache cache = domCache();
+        byte[] image = png(128, 128, 1);
+        AppIconExchange receiver = exchange(new Authority(), (peer, name) -> null, cache);
+        AppIconExchange sender = exchange(new Authority(), (peer, name) -> image, cache(temporary.newFolder()));
+        RemoteStore.Peer dom = peer(RemoteProtocol.Role.DOM), sub = peer(RemoteProtocol.Role.SUB);
+        Outcome first = duplex((connection, deadline) -> receiver.exchange(connection, dom, deadline, true),
+                (connection, deadline) -> sender.exchange(connection, sub, deadline, true));
+        assertNull(String.valueOf(first.dom), first.dom);
+        assertNull(String.valueOf(first.sub), first.sub);
+        long chunks = first.fromSub.stream().filter(row -> "icon_chunk".equals(row.optString("type"))).count();
+        long receipts = first.fromDom.stream().filter(row -> "icon_ack".equals(row.optString("type"))).count();
+        assertTrue(chunks >= 4);
+        assertEquals((chunks + 3) / 4 + 1, receipts);
+        assertArrayEquals(image, cache.load(cache.snapshot().identity(SUB, GENERATION, PACKAGE)));
+        Outcome cached = duplex((connection, deadline) -> receiver.exchange(connection, dom, deadline, true),
+                (connection, deadline) -> sender.exchange(connection, sub, deadline, true));
+        assertNull(String.valueOf(cached.dom), cached.dom);
+        assertNull(String.valueOf(cached.sub), cached.sub);
+        assertEquals(0, cached.fromSub.stream().filter(row -> "icon_chunk".equals(row.optString("type"))).count());
+    }
+
     @Test public void unknownPublicationReturnsUnavailableWithoutSourceDiscoveryOrLocalFallback() throws Exception {
         AppIconCache domCache = domCache(); Authority dom = new Authority(), sub = new Authority(); sub.published = false;
         AtomicInteger calls = new AtomicInteger();

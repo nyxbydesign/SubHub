@@ -273,6 +273,9 @@ public final class PointsRepositoryAndroidTest {
         fixture.switchDom();
         JSONObject projection = PointsRepository.acceptPage(context, dom, domPeer, page);
         if (replay) projection = PointsRepository.acceptPage(context, dom, domPeer, page);
+        if (!projection.getBoolean("historyMore"))
+            assertEquals("The complete history tail needs no duplicate preview", 0,
+                    projection.getJSONObject("ledger").getJSONArray("history").length());
         fixture.switchSub();
         assertFalse(PointsRepository.acceptProjection(context, sub, subPeer, projection));
         return new PointsRepository(context);

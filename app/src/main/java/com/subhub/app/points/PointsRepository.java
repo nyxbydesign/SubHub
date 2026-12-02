@@ -582,9 +582,10 @@ public final class PointsRepository {
                 int through = Math.toIntExact(PointsLedger.integer(page, "historyThrough"));
                 JSONArray history = state.ledger.history(through, PointsLedger.MAX_HISTORY);
                 int next = through + history.length();
-                result = state.encode(true, cancellationSupported(peer)).put("acknowledged", acknowledged)
-                        .put("historyFrom", through).put("historyPage", history)
-                        .put("historyMore", next < state.ledger.entries.size());
+                boolean historyMore = next < state.ledger.entries.size();
+                // Only a backlog needs a separate preview of entries later than this page.
+                result = state.encode(true, cancellationSupported(peer), historyMore).put("acknowledged", acknowledged)
+                        .put("historyFrom", through).put("historyPage", history).put("historyMore", historyMore);
                 JSONObject ledger = result.getJSONObject("ledger");
                 String catalog = catalogDigest(ledger.getJSONArray("items"), result.getJSONObject("taskRewards"));
                 if (catalog.equals(page.opt(CATALOG_HEAD))) {
@@ -822,11 +823,11 @@ public final class PointsRepository {
         int historyThrough;
 
         JSONObject encode(boolean projection) throws JSONException {
-            return encode(projection, true);
+            return encode(projection, true, true);
         }
 
-        JSONObject encode(boolean projection, boolean canCancel) throws JSONException {
-            JSONObject data = new JSONObject().put("ledger", ledger.encode(projection, canCancel)).put("sessionPauses", sessionPauses)
+        JSONObject encode(boolean projection, boolean canCancel, boolean previewHistory) throws JSONException {
+            JSONObject data = new JSONObject().put("ledger", ledger.encode(projection, canCancel, previewHistory)).put("sessionPauses", sessionPauses)
                     .put("taskRewards", new JSONObject(taskRewards));
             if (!projection) data.put("outbox", new JSONArray(outbox.values())).put("historyThrough", historyThrough);
             return data;

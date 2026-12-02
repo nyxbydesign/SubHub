@@ -11,6 +11,11 @@ import org.json.JSONObject;
 public final class PeerMediaFrame {
     private PeerMediaFrame() { }
 
+    /** Bound the number of unacknowledged chunks independently of the size of the file. */
+    public static boolean checkpoint(int chunks, long offset, long total) {
+        return chunks % 4 == 0 || offset == total;
+    }
+
     public static void write(PeerTransport.Connection connection, JSONObject header, byte[] bytes, boolean binary)
             throws IOException, JSONException {
         if (bytes.length == 0 || bytes.length > RemoteAssets.CHUNK_BYTES) throw new ProtocolException("Invalid media length");

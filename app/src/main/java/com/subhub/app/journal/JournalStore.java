@@ -221,8 +221,11 @@ public final class JournalStore extends SQLiteOpenHelper {
                 bytes += size;
             }
         }
-        getWritableDatabase().execSQL("INSERT OR IGNORE INTO cursors(scope) VALUES(?)", new Object[]{relationship});
-        getWritableDatabase().execSQL("UPDATE cursors SET offered=MAX(offered,?) WHERE scope=?", new Object[]{through, relationship});
+        if (through > after) {
+            SQLiteDatabase db = getWritableDatabase();
+            db.execSQL("INSERT OR IGNORE INTO cursors(scope) VALUES(?)", new Object[]{relationship});
+            db.execSQL("UPDATE cursors SET offered=MAX(offered,?) WHERE scope=?", new Object[]{through, relationship});
+        }
         return result;
     }
 

@@ -69,13 +69,15 @@ public final class JournalPeer {
             check();
             changes = lane.updates ? projectedChanges(runtime.entries.outgoing(scope, after), titles) : new JSONArray();
         }
-        send(frame("journal_changes").put("changes", changes));
+        if (lane.updates) send(frame("journal_changes").put("changes", changes));
+        if (lane == PeerSyncLane.INTERACTIVE && changes.length() == 0) return false;
         JSONObject receipt = read("journal_receipt");
         long through = changes.length() == 0 ? after : RemoteProtocol.integer(changes.getJSONObject(changes.length() - 1), "seq");
         if (RemoteProtocol.integer(receipt, "received") != through) throw new SecurityException("Unmatched journal receipt");
         JSONArray wants = receipt.getJSONArray("assets");
         if (wants.length() > (lane.media ? MAX_WANTS : 0)) throw new IOException("Unexpected journal asset requests");
         if (!lane.media) return through > after && runtime.entries.hasOutgoingAfter(scope, through);
+        if (lane == PeerSyncLane.BULK && wants.length() == 0) return false;
         Set<String> selected = new HashSet<>(); int chunks = 0;
         boolean assetsRemaining = false;
         for (int i = 0; i < wants.length(); i++) {
@@ -127,8 +129,8 @@ public final class JournalPeer {
     }
 
     private boolean pull() throws Exception {
-        JSONArray changes = read("journal_changes").getJSONArray("changes");
-        if (!lane.updates && changes.length() != 0) throw new IOException("Journal updates on the media connection");
+        JSONArray changes = lane.updates ? read("journal_changes").getJSONArray("changes") : new JSONArray();
+        if (lane == PeerSyncLane.INTERACTIVE && changes.length() == 0) return false;
         JSONArray wants = new JSONArray(); Map<String, JournalAttachment> needed = new LinkedHashMap<>();
         long before, through;
         synchronized (runtime.authority) {
@@ -140,6 +142,10 @@ public final class JournalPeer {
         if (lane.media) collectMedia(needed, wants);
         send(frame("journal_receipt").put("received", through).put("assets", wants));
         if (!lane.media) return through > before && changes.length() == JournalStore.SYNC_PAGE;
+        if (lane == PeerSyncLane.BULK && needed.isEmpty()) {
+            pruneUnshared();
+            return false;
+        }
         int chunks = 0, completed = 0;
         while (true) {
             JSONObject message = read(null);
@@ -164,9 +170,16 @@ public final class JournalPeer {
                 }
             }
         }
-        if (lane.media) synchronized (runtime.authority) { check(); runtime.pruneRemote(peer); }
+        pruneUnshared();
         return (through > before && changes.length() == JournalStore.SYNC_PAGE)
                 || (chunks > 0 && (completed < needed.size() || needed.size() == MAX_WANTS));
+    }
+
+    private void pruneUnshared() throws Exception {
+        synchronized (runtime.authority) {
+            check();
+            runtime.pruneRemote(peer);
+        }
     }
 
     private void collectMedia(Map<String, JournalAttachment> needed, JSONArray wants) throws Exception {
