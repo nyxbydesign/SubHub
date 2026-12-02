@@ -170,7 +170,10 @@ public final class InternalSubData {
             if (opener) { pending = new java.util.concurrent.CompletableFuture<>(); OPENING.put(app, pending); }
         }
         // A canceled page may stop waiting. It does not own the sole data opener.
-        if (opener) OPENERS.execute(() -> openExisting(app, pending));
+        if (opener) {
+            java.util.concurrent.CompletableFuture<InternalSubData> opening = pending;
+            OPENERS.execute(() -> openExisting(app, opening));
+        }
         try { return pending.get(); }
         catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new IllegalStateException("Internal data open interrupted", interrupted); }
         catch (java.util.concurrent.ExecutionException unavailable) { throw new IllegalStateException("Internal Sub data unavailable", unavailable.getCause()); }
