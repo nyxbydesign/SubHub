@@ -107,10 +107,13 @@ public final class PersonUi {
         UiIdentity.sectionIcon(text(card, parent.getContext().getString(R.string.role_app_time_daily), true),
                 R.drawable.ic_nav_limits);
         for (PersonSnapshot.Allowance value : PersonSnapshot.Allowance.ordered(values)) {
-            LinearLayout app = row(card, R.drawable.ic_nav_limits, value.label,
-                    value.usedMillis < 0 ? parent.getContext().getString(R.string.role_allowance_unknown, value.dailyMinutes)
-                            : parent.getContext().getString(R.string.role_allowance_usage,
-                                    value.usedMillis / 60_000L, value.displayMinutes()), null);
+            Context context = card.getContext();
+            LinearLayout app = value.usedMillis < 0
+                    ? row(card, R.drawable.ic_nav_limits, value.label,
+                            context.getString(R.string.role_allowance_unknown, value.dailyMinutes), null)
+                    : OverviewUi.appTimeRow(card, value.label,
+                            context.getString(R.string.role_allowance_usage, value.usedMillis / 60_000L,
+                                    value.displayMinutes()));
             int fallback = value.packageName.isEmpty() ? R.drawable.ic_nav_limits : R.drawable.ic_settings_apps;
             app.getChildAt(0).setTag("allowance_app_icon:" + value.packageName);
             if (value.appIcon != null || !id.isLocal() && !DummySubPreview.ID.equals(id))

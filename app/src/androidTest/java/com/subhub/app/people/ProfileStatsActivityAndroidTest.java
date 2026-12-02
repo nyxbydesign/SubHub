@@ -166,6 +166,7 @@ public final class ProfileStatsActivityAndroidTest {
             await(() -> onMainValue(() -> nestedAppTimeReady(activity, true)));
             captureLocal(activity, "session-app-time-active", activity.findViewById(R.id.profile_stats_allowances),
                     () -> assertNestedAppTime(activity, true));
+            onMain(() -> assertCompactAppTimeRow(activity));
             scenario.recreate();
             ProfileActivity recreated = resumed(ProfileActivity.class);
             await(() -> onMainValue(() -> nestedAppTimeReady(recreated, true)));
@@ -329,12 +330,60 @@ public final class ProfileStatsActivityAndroidTest {
         assertEquals(active ? View.VISIBLE : View.GONE, details.getVisibility());
         assertEquals(active ? View.VISIBLE : View.GONE, card.getChildAt(1).getVisibility());
         assertTrue(text(appTime).contains(activity.getString(R.string.role_app_time_daily)));
-        assertNotNull(appTime.findViewWithTag("allowance_progress:com.android.chrome"));
-        assertNotNull(appTime.findViewWithTag("allowance_progress:com.android.settings"));
+        assertAllowanceRow(appTime, "com.android.chrome", 10, 20);
+        assertAllowanceRow(appTime, "com.android.settings", 9, 45);
         assertLocalTextFits(appTime);
         ViewGroup parent = (ViewGroup) card.getParent();
         assertTrue("Session and app time precede lifetime totals", parent.indexOfChild(card)
                 < parent.indexOfChild(activity.findViewById(R.id.stats_lifetime_summary)));
+    }
+
+    private static void assertAllowanceRow(LinearLayout appTime, String packageName, int used, int budget) {
+        View icon = appTime.findViewWithTag("allowance_app_icon:" + packageName);
+        View progress = appTime.findViewWithTag("allowance_progress:" + packageName);
+        assertNotNull(icon);
+        assertNotNull(progress);
+        LinearLayout row = (LinearLayout) icon.getParent();
+        assertSame(appTime, row.getParent());
+        assertSame(appTime, progress.getParent());
+        assertTrue("The usage meter follows the app's row", progress.getTop() >= row.getBottom());
+        assertInlineAppTime(row, appTime.getContext().getString(R.string.role_allowance_usage, used, budget));
+    }
+
+    private static void assertCompactAppTimeRow(Activity activity) {
+        android.content.res.Configuration config = new android.content.res.Configuration(
+                activity.getResources().getConfiguration());
+        config.fontScale = 1.5f;
+        Context compact = activity.createConfigurationContext(config);
+        LinearLayout section = PersonUi.column(compact);
+        String longName = "A deliberately long installed application label";
+        String usage = compact.getString(R.string.role_allowance_usage, 10, 120);
+        LinearLayout row = OverviewUi.appTimeRow(section, longName, usage);
+        section.measure(View.MeasureSpec.makeMeasureSpec(PersonUi.dp(compact, 256), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        section.layout(0, 0, section.getMeasuredWidth(), section.getMeasuredHeight());
+        assertInlineAppTime(row, usage);
+        LinearLayout copy = (LinearLayout) row.getChildAt(1);
+        TextView label = (TextView) copy.getChildAt(0);
+        assertEquals(longName, label.getText().toString());
+        assertTrue("Compact app names can ellipsize without clipping the usage",
+                label.getLayout().getEllipsisCount(0) > 0);
+    }
+
+    private static void assertInlineAppTime(LinearLayout row, String expectedUsage) {
+        TextView usage = row.findViewWithTag("overview_row_value");
+        assertNotNull(usage);
+        LinearLayout copy = (LinearLayout) usage.getParent();
+        TextView label = (TextView) copy.getChildAt(0);
+        assertEquals(LinearLayout.HORIZONTAL, copy.getOrientation());
+        assertEquals(expectedUsage, usage.getText().toString());
+        assertEquals(1, label.getLineCount());
+        assertEquals(1, usage.getLineCount());
+        assertTrue("Name and time share one line", label.getTop() < usage.getBottom()
+                && usage.getTop() < label.getBottom());
+        assertTrue("Time occupies the trailing edge of the row", copy.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
+                ? usage.getLeft() == 0 && usage.getRight() <= label.getLeft()
+                : usage.getRight() == copy.getWidth() && label.getRight() <= usage.getLeft());
     }
 
     @Test public void oldStatsSectionRedirectsOnceAndRecreationReturnsToProfile() throws Exception {

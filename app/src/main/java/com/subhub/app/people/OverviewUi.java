@@ -3,6 +3,7 @@ package com.subhub.app.people;
 import android.content.Context;
 import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.TouchDelegate;
 import android.view.View;
@@ -19,6 +20,8 @@ import java.util.List;
 /** Compact native composition used by the two overviews and the Sub's Contract. */
 public final class OverviewUi {
     private OverviewUi() { }
+
+    private enum ValueLayout { RESPONSIVE, WEIGHTED, INLINE_END }
 
     public static LinearLayout card(LinearLayout parent) {
         return UiIdentity.addCard(parent, parent.getContext(), R.drawable.bg_overview_card);
@@ -184,6 +187,15 @@ public final class OverviewUi {
 
     public static LinearLayout row(LinearLayout parent, int icon, CharSequence title, CharSequence value,
             Runnable action, boolean inlineValue) {
+        return row(parent, icon, title, value, action, inlineValue ? ValueLayout.WEIGHTED : ValueLayout.RESPONSIVE);
+    }
+
+    static LinearLayout appTimeRow(LinearLayout parent, CharSequence title, CharSequence value) {
+        return row(parent, R.drawable.ic_nav_limits, title, value, null, ValueLayout.INLINE_END);
+    }
+
+    private static LinearLayout row(LinearLayout parent, int icon, CharSequence title, CharSequence value,
+            Runnable action, ValueLayout valueLayout) {
         Context context = parent.getContext();
         LinearLayout row = new LinearLayout(context); row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(dp(context, 48)); row.setPadding(0, dp(context, 6), 0, dp(context, 6));
@@ -194,17 +206,25 @@ public final class OverviewUi {
             LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(context, 24), dp(context, 24));
             size.setMarginEnd(dp(context, 12)); row.addView(image, size);
         }
-        boolean stacked = !inlineValue && context.getResources().getConfiguration().fontScale >= 1.3f;
+        boolean stacked = valueLayout == ValueLayout.RESPONSIVE
+                && context.getResources().getConfiguration().fontScale >= 1.3f;
         LinearLayout copy = new LinearLayout(context);
         copy.setGravity(Gravity.CENTER_VERTICAL); copy.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
         TextView label = text(context, title, 14, true);
+        if (valueLayout == ValueLayout.INLINE_END) {
+            label.setMaxLines(1);
+            label.setEllipsize(TextUtils.TruncateAt.END);
+        }
         copy.addView(label, stacked ? new LinearLayout.LayoutParams(-1, -2) : new LinearLayout.LayoutParams(0, -2, 1));
         TextView detail = text(context, value, 13, false); detail.setTag("overview_row_value");
         if (stacked) detail.setPadding(0, dp(context, 4), 0, 0);
-        else { if (!inlineValue) detail.setMaxWidth(dp(context, 150)); detail.setGravity(Gravity.END); }
+        else {
+            if (valueLayout != ValueLayout.WEIGHTED) detail.setMaxWidth(dp(context, 150));
+            detail.setGravity(Gravity.END);
+        }
         detail.setVisibility(value == null || value.length() == 0 ? View.GONE : View.VISIBLE);
-        LinearLayout.LayoutParams detailSize = inlineValue
+        LinearLayout.LayoutParams detailSize = valueLayout == ValueLayout.WEIGHTED
                 ? new LinearLayout.LayoutParams(0, -2, 1.7f)
                 : new LinearLayout.LayoutParams(stacked ? -1 : -2, -2);
         if (!stacked) detailSize.setMarginStart(dp(context, 10));
