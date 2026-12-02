@@ -271,7 +271,7 @@ public final class ProfileAndroidTest {
         try (ActivityScenario<ProfileActivity> scenario = ActivityScenario.launch(ProfileActivity.class)) {
             awaitOwnSubProfile(scenario);
             scenario.onActivity(a -> {
-                assertReadOnly(a.findViewById(android.R.id.content).findViewWithTag("self_profile_features"));
+                assertOwnSubFeaturePreview(a.findViewById(android.R.id.content).findViewWithTag("self_profile_features"));
                 assertNull(a.findViewById(android.R.id.content).findViewWithTag("sub_feature:censor"));
             });
             for (boolean back : new boolean[]{false, true}) {
@@ -300,7 +300,8 @@ public final class ProfileAndroidTest {
             assertFalse(ControllerPinManager.isDomModeActive());
             scenario.recreate();
             awaitOwnSubProfile(scenario);
-            scenario.onActivity(a -> assertReadOnly(a.findViewById(android.R.id.content).findViewWithTag("self_profile_features")));
+            scenario.onActivity(a -> assertOwnSubFeaturePreview(
+                    a.findViewById(android.R.id.content).findViewWithTag("self_profile_features")));
         }
     }
 
@@ -308,6 +309,8 @@ public final class ProfileAndroidTest {
     public void subProfilePlacesFeatureChoicesBeforeJournalAndKeepsTasksConsentLocal() throws Exception {
         assertTrue(ProfileStore.save(context, false, "Milo", "A steady routine and clear communication.", ""));
         assertTrue(context.getSharedPreferences(SubFeaturePolicy.STORE, 0).edit().putBoolean("tasks", true).commit());
+        Map<String, ?> beforeChoices = new LinkedHashMap<>(context.getSharedPreferences(SubFeaturePolicy.STORE, 0).getAll());
+        boolean deviceAccessEnabled = com.subhub.app.fullaccess.FullAccessGrant.isLocallyEnabled(context);
         try (ActivityScenario<ProfileActivity> scenario = ActivityScenario.launch(ProfileActivity.class)) {
             awaitOwnSubProfile(scenario);
             scenario.onActivity(a -> {
@@ -317,11 +320,14 @@ public final class ProfileAndroidTest {
                 while (journal.getParent() != hero) journal = (View) journal.getParent();
                 assertTrue(hero.indexOfChild(preview) < hero.indexOfChild(features));
                 assertTrue(hero.indexOfChild(features) < hero.indexOfChild(journal));
-                assertReadOnly(features);
-                assertEquals(7, ((ViewGroup) root.findViewWithTag("feature_consent_grid")).getChildCount());
+                assertOwnSubFeaturePreview(features);
+                assertEquals(8, ((ViewGroup) root.findViewWithTag("feature_consent_grid")).getChildCount());
                 assertNotNull(root.findViewWithTag("person_allowance:gag"));
                 assertNull(root.findViewWithTag("profile_gag_setup"));
             });
+            onView(tag("person_allowance:blackmail")).perform(revealAboveNavigation(), click());
+            assertEquals(beforeChoices, context.getSharedPreferences(SubFeaturePolicy.STORE, 0).getAll());
+            assertEquals(deviceAccessEnabled, com.subhub.app.fullaccess.FullAccessGrant.isLocallyEnabled(context));
             onView(tag("person_allowance:censor")).perform(revealAboveNavigation()); capture(scenario,"profile-readonly-choices").recycle();
             onView(tag("profile_edit")).perform(revealAboveNavigation(), click()); resumed(ProfileEditorActivity.class);
             onView(tag("sub_feature:tasks")).perform(revealAboveNavigation(), click());
@@ -831,7 +837,8 @@ public final class ProfileAndroidTest {
                 card.getLocationOnScreen(cardPoint); grid.getLocationOnScreen(gridPoint);
                 assertTrue(gridPoint[0] >= cardPoint[0] + card.getPaddingLeft());
                 assertTrue(gridPoint[0] + grid.getWidth() <= cardPoint[0] + card.getWidth() - card.getPaddingRight());
-                assertEquals(7, grid.getChildCount());
+                assertEquals(8, grid.getChildCount());
+                assertNotNull(root.findViewWithTag("sub_feature:blackmail"));
                 assertEquals(GagParticipation.allowed(context),
                         ((CompoundButton) root.findViewWithTag("sub_feature:gag")).isChecked());
                 for (String key : SubFeaturePolicy.FEATURES) {
@@ -1129,9 +1136,24 @@ public final class ProfileAndroidTest {
         });
     }
     private static void assertReadOnly(View view) {
-        assertFalse(view instanceof CompoundButton); assertFalse(view.hasOnClickListeners());
+        assertReadOnly(view, null);
+    }
+
+    private static void assertOwnSubFeaturePreview(View preview) {
+        View deviceAccess = preview.findViewWithTag("person_allowance:blackmail");
+        assertNotNull(deviceAccess);
+        assertTrue(deviceAccess.hasOnClickListeners());
+        assertTrue(deviceAccess.getAlpha() < 1f);
+        assertEquals(preview.getContext().getString(R.string.full_access_requires_hardcore),
+                androidx.core.view.ViewCompat.getStateDescription(deviceAccess).toString());
+        assertReadOnly(preview, deviceAccess);
+    }
+
+    private static void assertReadOnly(View view, View informationalAction) {
+        assertFalse(view instanceof CompoundButton);
+        if (view != informationalAction) assertFalse(view.hasOnClickListeners());
         if (view instanceof ViewGroup) for (int index = 0; index < ((ViewGroup) view).getChildCount(); index++)
-            assertReadOnly(((ViewGroup) view).getChildAt(index));
+            assertReadOnly(((ViewGroup) view).getChildAt(index), informationalAction);
     }
     private static <A extends Activity> void await(ActivityScenario<A> scenario, java.util.function.Predicate<A> predicate) {
         long deadline = SystemClock.uptimeMillis() + 10_000;
