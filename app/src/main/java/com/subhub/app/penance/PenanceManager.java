@@ -767,7 +767,7 @@ public final class PenanceManager implements PenanceRuleSettings {
                 com.subhub.app.remote.RemoteActivityRecorder.paymentAudience(context);
         synchronized (LOCK) {
             synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
-                if (com.subhub.app.appmode.SessionPauses.paused(context)) return null;
+                if (com.subhub.app.appmode.SessionPauses.blocksAutomaticPayment(context)) return null;
                 return claimPermanentAutomaticSettlement(now, manualCashout, authorization, audience);
             }
         }

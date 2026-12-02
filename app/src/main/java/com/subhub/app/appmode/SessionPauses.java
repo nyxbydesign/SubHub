@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
+import android.database.sqlite.SQLiteException;
 import android.database.sqlite.SQLiteOpenHelper;
 import android.os.Handler;
 import android.os.Looper;
@@ -32,6 +33,7 @@ import com.subhub.app.stats.StatsRepository;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Session pauses suspend effects for an existing permanent session without changing its lifetime. */
 public final class SessionPauses {
@@ -40,13 +42,43 @@ public final class SessionPauses {
     private static final String DATABASE = "session_pauses.db";
     private static final String TABLE = "session_pauses";
     private static final long MAX_DURATION = 24 * 60 * 60_000L;
+    private static final long RECOVERY_RETRY_MILLIS = 15_000L;
     private static volatile SessionPauses physical;
     private final Context context;
     private final Database database;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable expiry = this::refresh;
     private volatile List<Grant> active = List.of();
-    private boolean restored;
+    private final Recovery recovery = new Recovery();
+    private final AtomicBoolean recoveryScheduled = new AtomicBoolean();
+    private final Runnable retryRecovery = () -> {
+        recoveryScheduled.set(false);
+        restoreFromDisk();
+    };
+
+    /** A never-used store admits payment. A failed read can never prove that a pause has ended. */
+    static final class Recovery {
+        private enum State { UNUSED, UNCERTAIN, LOADED }
+        private volatile State state = State.UNUSED;
+
+        void load(Runnable reader) {
+            if (state == State.LOADED) return;
+            state = State.UNCERTAIN;
+            reader.run();
+            confirmed();
+        }
+
+        void expect() { if (state == State.UNUSED) state = State.UNCERTAIN; }
+
+        void confirmed() { state = State.LOADED; }
+
+        boolean uncertain() { return state == State.UNCERTAIN; }
+
+        boolean blocksPayment(boolean storePresent, boolean paused) {
+            State observed = state;
+            return paused || observed == State.UNCERTAIN || observed == State.UNUSED && storePresent;
+        }
+    }
 
     private record Scope(String peer, String generation) {
         Scope(Peer peer) { this(peer.identity, peer.generation); }
@@ -133,8 +165,24 @@ public final class SessionPauses {
                 if (!active(authority, peer)) return false;
                 synchronized (RuntimeSessionIdentity.LOCK) {
                     long now = SystemClock.elapsedRealtime();
-                    if (context.getDatabasePath(DATABASE).exists()) state.restoreLocked(authority);
-                    SQLiteDatabase db = state.database.getWritableDatabase();
+                    if (state.recovery.uncertain() || context.getDatabasePath(DATABASE).exists()) {
+                        try {
+                            state.restoreLocked(authority);
+                        } catch (RuntimeException unavailable) {
+                            state.scheduleRecovery();
+                            throw unavailable;
+                        }
+                    }
+                    SQLiteDatabase db;
+                    try {
+                        db = state.database.getWritableDatabase();
+                    } catch (RuntimeException unavailable) {
+                        if (context.getDatabasePath(DATABASE).exists()) {
+                            state.recovery.expect();
+                            if (state.recovery.uncertain()) state.scheduleRecovery();
+                        }
+                        throw unavailable;
+                    }
                     Scope scope = new Scope(peer);
                     try (Cursor row = receipt(db, scope, requestId)) {
                         if (row.moveToFirst()) {
@@ -166,7 +214,7 @@ public final class SessionPauses {
                     row.put("boot", clock.boot);
                     db.insertOrThrow(TABLE, null, row);
                     state.addLocked(new Grant(scope, requestId, exactTarget, deadline), now);
-                    state.restored = true;
+                    state.recovery.confirmed();
                     RuntimeSessionIdentity.changed();
                 }
             }
@@ -223,26 +271,55 @@ public final class SessionPauses {
         return current != null && current.state == RemoteStore.State.ACTIVE && current.localRole == Role.SUB;
     }
 
+    /** An unreadable existing store blocks new automatic payments without changing manual recovery. */
+    public static boolean blocksAutomaticPayment(Context context) {
+        synchronized (RuntimeSessionIdentity.LOCK) {
+            if (paused(context)) return true;
+            Context application = context.getApplicationContext();
+            if (!(application instanceof android.app.Application)) return false;
+            SessionPauses state = physical;
+            boolean present = context.getDatabasePath(DATABASE).exists();
+            if (state == null || state.context != application) return present;
+            return state.recovery.blocksPayment(present, false);
+        }
+    }
+
     /** Restore before attaching capture. A retired pairing or changed session never resumes a pause. */
     public static void restore(Context context) {
         if (!context.getDatabasePath(DATABASE).exists()) {
             if (PaidPauseManager.hasPermanentPause(context)) runtimeChanged(context);
             return;
         }
-        RemoteStore authority = RemoteFeature.get(context).store;
-        SessionPauses state = get(context);
+        get(context).restoreFromDisk();
+    }
+
+    private void restoreFromDisk() {
+        synchronized (RuntimeSessionIdentity.LOCK) { recovery.expect(); }
         try {
+            RemoteStore authority = RemoteFeature.get(context).store;
             synchronized (authority) {
-                synchronized (RuntimeSessionIdentity.LOCK) { state.restoreLocked(authority); }
+                synchronized (RuntimeSessionIdentity.LOCK) { restoreLocked(authority); }
             }
-            state.signal();
+            signal();
         } catch (RuntimeException unavailable) {
-            android.util.Log.w("SessionPauses", "Session pause recovery is unavailable");
+            if (scheduleRecovery())
+                android.util.Log.w("SessionPauses", "Session pause recovery is unavailable");
         }
     }
 
+    private boolean scheduleRecovery() {
+        if (!recoveryScheduled.compareAndSet(false, true)) return false;
+        main.postDelayed(retryRecovery, RECOVERY_RETRY_MILLIS);
+        return true;
+    }
+
     private void restoreLocked(RemoteStore authority) {
-        if (restored) return;
+        recovery.load(() -> readActiveGrants(authority));
+    }
+
+    private void readActiveGrants(RemoteStore authority) {
+        if (!context.getDatabasePath(DATABASE).isFile())
+            throw new IllegalStateException("Session pause storage is missing");
         List<Grant> grants = new ArrayList<>();
         RemoteSessionClock.Sample clock = RemoteSessionClock.local();
         SQLiteDatabase db = database.getReadableDatabase();
@@ -263,7 +340,6 @@ public final class SessionPauses {
             }
         }
         active = Collections.unmodifiableList(grants);
-        restored = true;
     }
 
     static long restoreDeadline(RemoteSessionClock.Sample now, long wallStart, long wallEnd,
@@ -370,7 +446,11 @@ public final class SessionPauses {
     }
 
     private static final class Database extends SQLiteOpenHelper {
-        Database(Context context) { super(context, DATABASE, null, 1); }
+        Database(Context context) {
+            super(context, DATABASE, null, 1, ignored -> {
+                throw new SQLiteException("Session pause storage is corrupt");
+            });
+        }
         @Override public void onCreate(SQLiteDatabase db) {
             db.execSQL("CREATE TABLE " + TABLE + "(peer TEXT NOT NULL,generation TEXT NOT NULL,id TEXT NOT NULL,"
                     + "session TEXT NOT NULL,wall_start INTEGER NOT NULL,wall_end INTEGER NOT NULL,"

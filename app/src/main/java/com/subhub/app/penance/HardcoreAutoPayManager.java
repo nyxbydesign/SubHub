@@ -165,7 +165,7 @@ public final class HardcoreAutoPayManager {
     private String permanentDeviceIdentity() {
         synchronized (RuntimeSessionIdentity.LOCK) {
             if (CommitmentManager.hasRetiringTimedSession(context)
-                    || com.subhub.app.appmode.SessionPauses.paused(context)) return "";
+                    || com.subhub.app.appmode.SessionPauses.blocksAutomaticPayment(context)) return "";
             SharedPreferences main = context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0);
             RemoteSessionClock.Sample now = RemoteSessionClock.local();
             RuntimeSessionIdentity.Observed observed = RuntimeSessionIdentity.observe(context, now);
