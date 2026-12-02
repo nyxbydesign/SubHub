@@ -258,11 +258,13 @@ public final class PointsActivity extends RolePage {
             return source.state(person);
         }, state -> {
             if (current(expectedDom, revision, demoGeneration)) {
-                displayed = state;
-                configureHeader();
-                boolean sameEditor = destination == Page.EDITOR && editor != null && state.supported();
-                if (sameEditor) editor.update(state);
-                else renderPage(() -> renderPerson(state));
+                if (destination != Page.HISTORY || !state.equals(displayed)) {
+                    displayed = state;
+                    configureHeader();
+                    boolean sameEditor = destination == Page.EDITOR && editor != null && state.supported();
+                    if (sameEditor) editor.update(state);
+                    else renderPage(() -> renderPerson(state));
+                }
             }
             refreshAfterRead();
         }, failure -> {

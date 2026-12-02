@@ -578,11 +578,9 @@ public final class DummySubPreviewAndroidTest {
             scenario.onActivity(page -> assertEquals(24,
                     ((ViewGroup) tagged(page, "points_balance_history")).getChildCount()));
             onView(withText(R.string.journal_next)).perform(revealAboveNavigation(), click());
-            scenario.onActivity(page -> assertEquals(6,
-                    ((ViewGroup) tagged(page, "points_balance_history")).getChildCount()));
+            await(() -> ((ViewGroup) tagged(activity.get(), "points_balance_history")).getChildCount() == 6);
             onView(withText(R.string.journal_previous)).perform(revealAboveNavigation(), click());
-            scenario.onActivity(page -> assertEquals(24,
-                    ((ViewGroup) tagged(page, "points_balance_history")).getChildCount()));
+            await(() -> ((ViewGroup) tagged(activity.get(), "points_balance_history")).getChildCount() == 24);
         }
     }
 
