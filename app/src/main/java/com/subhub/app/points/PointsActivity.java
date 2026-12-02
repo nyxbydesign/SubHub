@@ -489,7 +489,9 @@ public final class PointsActivity extends RolePage {
     private void inventoryCard(ViewState state, boolean preview) {
         LinearLayout card = PersonUi.card(body);
         card.setTag(preview ? "points_inventory_preview" : "points_inventory");
-        if (preview) PersonUi.text(card, getString(R.string.points_inventory), true);
+        if (preview) OverviewUi.homeHeader(card, R.string.points_inventory)
+                .action(R.string.points_open_inventory, () -> move(Page.INVENTORY))
+                .setTag("points_open_inventory");
         List<InventoryRow> inventory = preview || state.inventory().isEmpty() ? state.inventory()
                 : historyPage(state.inventory(), inventoryPage);
         int visible = preview ? Math.min(INVENTORY_PREVIEW_ROWS, inventory.size()) : inventory.size();
@@ -510,12 +512,6 @@ public final class PointsActivity extends RolePage {
                     item.approvalRequired() ? R.string.points_request_use : R.string.points_use,
                     data.isPending("points-write") ? null : () -> write(() -> source.use(target, owned), null),
                     !item.approvalRequired()).setTag("points_use:" + owned.copyId());
-        }
-        if (preview) {
-            if (visible > 0) OverviewUi.divider(card);
-            PointsViews.row(card, PointsViews.tile(this, R.drawable.ic_points_gift),
-                    getString(R.string.points_open_inventory), "", "", () -> move(Page.INVENTORY))
-                    .setTag("points_open_inventory");
         }
     }
 

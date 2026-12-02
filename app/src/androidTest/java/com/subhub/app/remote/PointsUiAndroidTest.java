@@ -140,6 +140,10 @@ public final class PointsUiAndroidTest {
                     scenario.onActivity(activity -> {
                         ViewGroup preview = activity.findViewById(R.id.role_page_body).findViewWithTag("points_inventory_preview");
                         assertEquals(2, stockRows(preview));
+                        ViewGroup header = preview.findViewWithTag("home_card_header");
+                        assertNotNull(header.findViewWithTag("home_card_underline"));
+                        assertNotNull(header.findViewWithTag("points_open_inventory"));
+                        assertEquals(4, preview.getChildCount());
                         ViewGroup counters = activity.findViewById(R.id.role_page_body).findViewWithTag("points_counts");
                         ViewGroup last = (ViewGroup) counters.getChildAt(counters.getChildCount() - 1);
                         assertEquals(context.getString(R.string.points_spent), ((TextView) last.getChildAt(1)).getText());
