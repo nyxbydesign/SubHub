@@ -39,6 +39,7 @@ import com.subhub.app.points.PointsRepository.InventoryEvent;
 import com.subhub.app.points.PointsRepository.InventoryRow;
 import com.subhub.app.points.PointsRepository.Item;
 import com.subhub.app.points.PointsRepository.Request;
+import com.subhub.app.points.PointsRepository.RosterSummary;
 import com.subhub.app.points.PointsRepository.Status;
 import com.subhub.app.points.PointsRepository.ViewState;
 import com.subhub.app.remote.RemoteUi;
@@ -59,7 +60,8 @@ public final class PointsActivity extends RolePage {
     private static final int HISTORY_ROWS = 24;
     private static final int INVENTORY_PREVIEW_ROWS = 2;
     private enum Page { HOME, SUB, SHOP, EDITOR, HISTORY, INVENTORY }
-    private record RosterRow(PersonId id, ViewState state, String demoGeneration) {}
+    private record RosterRow(PersonId id, RosterSummary state, String demoGeneration) {}
+    private record DomHome(PersonId sole, String demoGeneration, ViewState state, List<RosterRow> rows) {}
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable observeRefresh = () -> {
@@ -75,6 +77,9 @@ public final class PointsActivity extends RolePage {
     private PersonId selected;
     private Page destination = Page.HOME;
     private ViewState displayed;
+    private DomHome displayedHome;
+    private boolean displayedWritePending;
+    private long displayedPeerRevision = -1;
     private String itemId;
     private Bundle restoredDraft;
     private PointsItemEditor editor;
@@ -97,7 +102,6 @@ public final class PointsActivity extends RolePage {
         }
         page(R.string.points_title, SubHubNavigation.Screen.POINTS, false);
         repositoryRevision = ControllerPinManager.domWorkspaceRevision();
-        repository = new PointsRepository(getApplicationContext(), demoSubView);
         dom = actingAsDom();
         if (state != null && state.getBoolean("points_dom") == dom) {
             destination = Page.valueOf(state.getString("points_page", Page.HOME.name()));
@@ -132,7 +136,7 @@ public final class PointsActivity extends RolePage {
         foreground = true;
         super.onResume();
         if (isFinishing()) return;
-        observations.add(repository.observe(this::scheduleRefresh));
+        observations.add(PointsRepository.observe(this::scheduleRefresh));
         observations.add(RemoteUi.observePresence(this::scheduleRefresh));
         observations.add(ControllerPinManager.observeSession(this::scheduleRefresh));
         observations.add(DummySubPreview.observeVisibility(this::scheduleRefresh));
@@ -155,6 +159,8 @@ public final class PointsActivity extends RolePage {
             body.removeAllViews();
         }
         displayed = null;
+        displayedHome = null;
+        displayedPeerRevision = -1;
         super.onPause();
     }
 
@@ -174,6 +180,28 @@ public final class PointsActivity extends RolePage {
     }
 
     @Override public void showSectionHome() {
+        if (destination == Page.HOME) {
+            super.showSectionHome();
+            if (canRedrawHome()) {
+                displayedWritePending = data.isPending("points-write");
+                if (displayedHome != null) renderPage(() -> renderDomHome(displayedHome));
+                else renderPage(() -> renderPerson(displayed));
+            }
+            observeRefresh.run();
+            return;
+        }
+        openSectionHome();
+    }
+
+    private boolean canRedrawHome() {
+        String generation = displayedHome == null ? selectedDemoGeneration : displayedHome.demoGeneration();
+        return (displayedHome != null || displayed != null) && repository != null
+                && displayedPeerRevision == repository.peerRevision()
+                && repositoryRevision == ControllerPinManager.domWorkspaceRevision()
+                && current(dom, repositoryRevision, generation);
+    }
+
+    private void openSectionHome() {
         clearSelection();
         move(Page.HOME);
     }
@@ -184,6 +212,8 @@ public final class PointsActivity extends RolePage {
         editor = null;
         restoredDraft = null;
         displayed = null;
+        displayedHome = null;
+        displayedPeerRevision = -1;
         selected = demoRoute ? PersonId.INTERNAL : null;
         selectedDemoGeneration = demoRouteGeneration;
         singleSub = false;
@@ -221,29 +251,49 @@ public final class PointsActivity extends RolePage {
             clearSelection();
             body.removeAllViews();
             repositoryRevision = revision;
-            repository = new PointsRepository(app);
+            repository = null;
         }
+        if (repository != null && displayedPeerRevision >= 0 && displayedPeerRevision != repository.peerRevision())
+            clearInvalidatedData();
         configureHeader();
         boolean expectedDom = dom;
-        PointsRepository source = repository;
+        PointsRepository retained = repository;
+        boolean internalSub = demoSubView;
         if (dom && destination == Page.HOME && !demoRoute) {
             data.load("points-read", () -> {
                 requireRole(app, true, revision, "");
+                PointsRepository source = retained == null ? new PointsRepository(app, internalSub) : retained;
+                long peerRevision = source.peerRevision();
                 PointsRepository.Roster roster = source.loadRoster();
-                List<RosterRow> rows = new ArrayList<>();
-                for (PersonId id : roster.people()) {
-                    String generation = PersonId.INTERNAL.equals(id) ? roster.demoGeneration() : "";
-                    rows.add(new RosterRow(id, source.state(id, generation), generation));
+                DomHome home;
+                if (roster.people().size() == 1) {
+                    PersonId id = roster.people().get(0);
+                    String generation = roster.demoGeneration(id);
+                    home = new DomHome(id, generation, source.homeState(roster, id), List.of());
+                } else {
+                    List<RosterRow> rows = new ArrayList<>();
+                    for (PersonId id : roster.people())
+                        rows.add(new RosterRow(id, source.rosterSummary(roster, id), roster.demoGeneration(id)));
+                    home = new DomHome(null, roster.demoGeneration(), null, List.copyOf(rows));
                 }
                 requireRole(app, true, revision, "");
-                if (!roster.equals(source.currentRoster()))
+                if (!roster.matches(source.currentRoster()))
                     throw new IllegalStateException("Points roster changed");
-                return rows;
-            }, rows -> {
+                return new DomHomeRead(source, peerRevision, home);
+            }, read -> {
                 if (current(true, revision, "")) {
-                    boolean staleDemo = rows.stream().anyMatch(row -> PersonId.INTERNAL.equals(row.id())
-                            && !DummySubPreview.current(this, row.demoGeneration(), revision));
-                    if (staleDemo) refresh(); else renderPage(() -> renderDomHome(rows));
+                    DomHome home = read.home();
+                    if (acceptPeerRevision(read.source(), read.peerRevision())
+                            && (home.demoGeneration().isEmpty()
+                            || DummySubPreview.current(this, home.demoGeneration(), revision))) {
+                        boolean pending = data.isPending("points-write");
+                        repository = read.source();
+                        if (!home.equals(displayedHome) || displayedWritePending != pending) {
+                            displayedHome = home;
+                            displayedWritePending = pending;
+                            renderPage(() -> renderDomHome(home));
+                        }
+                    } else scheduleRefresh();
                 }
                 refreshAfterRead();
             }, failure -> {
@@ -260,16 +310,25 @@ public final class PointsActivity extends RolePage {
         PersonId person = targetPerson();
         String demoGeneration = selectedDemoGeneration;
         if (person == null) {
-            showSectionHome();
+            openSectionHome();
             return;
         }
+        boolean home = destination == Page.HOME;
         data.load("points-read", () -> {
             requireRole(app, expectedDom, revision, demoGeneration);
-            return source.state(person, demoGeneration);
-        }, state -> {
-            if (current(expectedDom, revision, demoGeneration)) {
-                if (destination != Page.HISTORY || !state.equals(displayed)) {
+            PointsRepository source = retained == null ? new PointsRepository(app, internalSub) : retained;
+            long peerRevision = source.peerRevision();
+            return new PersonRead(source, peerRevision, home ? source.homeState(person, demoGeneration)
+                    : source.state(person, demoGeneration));
+        }, read -> {
+            if (current(expectedDom, revision, demoGeneration)
+                    && acceptPeerRevision(read.source(), read.peerRevision())) {
+                ViewState state = read.state();
+                boolean pending = data.isPending("points-write");
+                repository = read.source();
+                if (body.getChildCount() == 0 || !state.equals(displayed) || displayedWritePending != pending) {
                     displayed = state;
+                    displayedWritePending = pending;
                     configureHeader();
                     boolean sameEditor = destination == Page.EDITOR && editor != null && state.supported();
                     if (sameEditor) editor.update(state);
@@ -283,6 +342,27 @@ public final class PointsActivity extends RolePage {
         });
     }
 
+    private boolean acceptPeerRevision(PointsRepository source, long revision) {
+        if (revision != source.peerRevision()) {
+            scheduleRefresh();
+            return false;
+        }
+        displayedPeerRevision = revision;
+        return true;
+    }
+
+    private void clearInvalidatedData() {
+        dismissDialog();
+        preserveDraft();
+        displayed = null;
+        displayedHome = null;
+        displayedPeerRevision = -1;
+        body.removeAllViews();
+    }
+
+    private record DomHomeRead(PointsRepository source, long peerRevision, DomHome home) {}
+    private record PersonRead(PointsRepository source, long peerRevision, ViewState state) {}
+
     private void refreshAfterRead() {
         if (refreshAfterRead) scheduleRefresh();
     }
@@ -290,10 +370,12 @@ public final class PointsActivity extends RolePage {
     private void showLoadFailure(boolean expectedDom, long revision, String demoGeneration) {
         if (!current(expectedDom, revision, "")) return;
         if (!demoGeneration.isEmpty() && !DummySubPreview.current(this, demoGeneration, revision)) {
-            if (demoRoute) finish(); else showSectionHome();
+            if (demoRoute) finish(); else openSectionHome();
             return;
         }
         displayed = null;
+        displayedHome = null;
+        displayedPeerRevision = -1;
         preserveDraft();
         configureHeader();
         body.removeAllViews();
@@ -350,9 +432,11 @@ public final class PointsActivity extends RolePage {
     }
 
     private void move(Page page) {
+        Page previous = destination;
         if (editor != null) editor.dismissChoice();
         dismissDialog();
         destination = page;
+        displayedHome = null;
         purchaseHistoryPage = 0;
         balanceHistoryPage = 0;
         inventoryPage = 0;
@@ -361,7 +445,7 @@ public final class PointsActivity extends RolePage {
         if (page != Page.EDITOR) itemId = null;
         resetPagePosition();
         body.removeAllViews();
-        if (displayed != null && page != Page.HOME) {
+        if (displayed != null && page != Page.HOME && (page != Page.HISTORY || previous != Page.HOME)) {
             configureHeader();
             renderPerson(displayed);
         }
@@ -379,14 +463,13 @@ public final class PointsActivity extends RolePage {
         }
     }
 
-    private void renderDomHome(List<RosterRow> roster) {
-        if (roster.size() == 1) {
-            RosterRow row = roster.get(0);
-            if (!row.id().equals(selected) || !selectedDemoGeneration.equals(row.demoGeneration()))
+    private void renderDomHome(DomHome home) {
+        if (home.sole() != null) {
+            if (!home.sole().equals(selected) || !selectedDemoGeneration.equals(home.demoGeneration()))
                 dismissDialog();
-            selected = row.id();
-            selectedDemoGeneration = row.demoGeneration();
-            displayed = row.state();
+            selected = home.sole();
+            selectedDemoGeneration = home.demoGeneration();
+            displayed = home.state();
             singleSub = true;
             configureHeader();
             renderPerson(displayed);
@@ -397,7 +480,7 @@ public final class PointsActivity extends RolePage {
             displayed = null;
             singleSub = false;
             configureHeader();
-            renderRoster(roster);
+            renderRoster(home.rows());
         }
     }
 
@@ -431,9 +514,9 @@ public final class PointsActivity extends RolePage {
             return;
         }
         for (RosterRow row : roster) {
-            ViewState state = row.state();
+            RosterSummary state = row.state();
             PointsViews.row(PersonUi.card(body), PointsViews.avatar(this, state.name()), state.name(),
-                    state.supported() ? balanceCaption(state) : getString(R.string.points_update_peer), "",
+                    state.supported() ? balanceCaption(state.available(), state.held()) : getString(R.string.points_update_peer), "",
                     () -> open(row)).setTag("points_sub:" + row.id().value());
         }
     }
@@ -559,8 +642,9 @@ public final class PointsActivity extends RolePage {
             if (request.waitingPurchase()) PointsViews.row(card, null, request.item().title(),
                     getString(R.string.points_purchase_waiting), "", null);
         }
-        List<Entry> history = visibleHistory(state);
-        for (int i = 0; i < Math.min(3, history.size()); i++) entry(card, history.get(i), state, false);
+        List<Entry> history = state.history().stream().filter(PointsRepository::visibleHistoryEntry).limit(3)
+                .collect(Collectors.toList());
+        for (Entry row : history) entry(card, row, state, false);
         if (history.isEmpty() && state.requests().stream().noneMatch(Request::waitingPurchase)
                 && state.requests().stream().allMatch(PointsActivity::openRequest)) {
             PersonUi.text(card, getString(R.string.points_no_history), false);
@@ -628,8 +712,7 @@ public final class PointsActivity extends RolePage {
     }
 
     private static List<Entry> visibleHistory(ViewState state) {
-        return state.history().stream().filter(entry -> entry.inventory() == null
-                || entry.inventory().kind() != ActivityKind.RETURNED).collect(Collectors.toList());
+        return state.history().stream().filter(PointsRepository::visibleHistoryEntry).collect(Collectors.toList());
     }
 
     private static <T> List<T> historyPage(List<T> rows, int page) {
@@ -864,7 +947,10 @@ public final class PointsActivity extends RolePage {
             refresh();
         });
         if (dom && (destination == Page.SUB || destination == Page.HOME && (singleSub || demoRoute))
-                && displayed != null) renderPage(() -> renderPerson(displayed));
+                && displayed != null) {
+            displayedWritePending = true;
+            renderPage(() -> renderPerson(displayed));
+        }
     }
 
     private void monitorDialog(Dialog dialog) {
@@ -907,9 +993,9 @@ public final class PointsActivity extends RolePage {
                 && (demoGeneration.isEmpty() || DummySubPreview.current(this, demoGeneration, revision));
     }
 
-    private String balanceCaption(ViewState state) {
-        return state.held() == 0 ? getString(R.string.points_available_summary, state.available())
-                : getString(R.string.points_held_summary, state.available(), state.held());
+    private String balanceCaption(long available, long held) {
+        return held == 0 ? getString(R.string.points_available_summary, available)
+                : getString(R.string.points_held_summary, available, held);
     }
 
     private static boolean openRequest(Request request) {

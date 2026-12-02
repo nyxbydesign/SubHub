@@ -74,7 +74,15 @@ public final class PointsRepository {
                             List<Item> items, List<Request> requests, List<Entry> history,
                             Map<String, String> apps, Map<String, String> features, boolean sessionPauseSupported,
                             boolean internalSub, List<InventoryRow> inventory, Set<String> returnedUses) {}
-    record Roster(List<PersonId> people, String demoGeneration) {}
+    record Roster(List<PersonId> people, Map<PersonId, Peer> peers, String demoGeneration) {
+        String demoGeneration(PersonId id) {
+            return PersonId.INTERNAL.equals(id) ? demoGeneration : "";
+        }
+        boolean matches(Roster current) {
+            return people.equals(current.people) && demoGeneration.equals(current.demoGeneration);
+        }
+    }
+    record RosterSummary(String name, boolean supported, long available, long held, List<Request> requests) {}
 
     private static final String VERSION = PointsPeer.CAPABILITY;
     private static final int PAGE_SIZE = 10;
@@ -84,7 +92,6 @@ public final class PointsRepository {
     private static final CopyOnWriteArrayList<Runnable> OBSERVERS = new CopyOnWriteArrayList<>();
     private final Context context;
     private final RemoteStore authority;
-    private final SharedPreferences preferences;
     private final boolean internalSubView;
     private final long controllerRevision;
     private final String previewGeneration;
@@ -109,17 +116,19 @@ public final class PointsRepository {
         if (internalSubView && !DummySubPreview.isEnabled(this.context))
             throw new SecurityException("Demo Points is unavailable.");
         previewGeneration = internalSubView ? InternalSubData.get(this.context).acknowledged().generation : "";
-        preferences = authority == null ? null
-                : this.context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
     }
 
-    public AutoCloseable observe(Runnable listener) {
+    public static AutoCloseable observe(Runnable listener) {
         OBSERVERS.add(listener);
         AutoCloseable pairing = RemoteUi.observeConfiguration(listener);
         return () -> {
             OBSERVERS.remove(listener);
             pairing.close();
         };
+    }
+
+    long peerRevision() {
+        return authority == null ? 0 : authority.pointsPresentationRevision();
     }
 
     public List<PersonId> people() {
@@ -134,13 +143,13 @@ public final class PointsRepository {
 
     Roster currentRoster() {
         requireRosterAccess();
-        List<PersonId> people = new ArrayList<>();
-        for (Peer peer : authority.peers(false))
-            if (peer.localRole == Role.DOM && peer.state == RemoteStore.State.ACTIVE)
-                people.add(RemotePersonRepository.id(peer));
+        Map<PersonId, Peer> peers = new LinkedHashMap<>();
+        for (Peer peer : authority.activePeers(Role.DOM))
+            peers.put(RemotePersonRepository.id(peer), peer);
+        List<PersonId> people = new ArrayList<>(peers.keySet());
         String generation = InternalRoster.generation(context);
         if (!generation.isEmpty()) people.add(PersonId.INTERNAL);
-        return new Roster(List.copyOf(people), generation);
+        return new Roster(List.copyOf(people), Map.copyOf(peers), generation);
     }
 
     private void requireRosterAccess() {
@@ -155,24 +164,70 @@ public final class PointsRepository {
     }
 
     ViewState state(PersonId person, String demoGeneration) {
-        if (PersonId.INTERNAL.equals(person)) return demoState(demoGeneration);
-        Peer peer = select(person);
+        return state(person, demoGeneration, null, false);
+    }
+
+    ViewState homeState(PersonId person, String demoGeneration) {
+        return state(person, demoGeneration, null, true);
+    }
+
+    ViewState homeState(Roster roster, PersonId person) {
+        requireRosterAccess();
+        return state(person, roster.demoGeneration(person), roster, true);
+    }
+
+    private ViewState state(PersonId person, String demoGeneration, Roster roster, boolean home) {
+        if (PersonId.INTERNAL.equals(person))
+            return demoState(demoGeneration, (state, access) ->
+                    view(access.record().profile.name, state, true, internalSubView, home, !internalSubView));
+        Peer peer = roster == null ? select(person) : roster.peers().get(person);
         if (peer == null) return unavailable("");
         if (!supported(peer))
             return unavailable(peer.name);
         try {
-            var credits = peer.localRole == Role.DOM ? TaskRuntime.get(context).approvedPoints(peer) : List.<TaskRuntime.PointsCredit>of();
-            State state;
-            boolean canCancel;
-            synchronized (authority) {
-                requireActive(peer, peer.localRole);
-                state = read(peer);
-                if (mergeCredits(state.ledger, credits)) write(peer, state);
-                canCancel = peer.localRole == Role.SUB && cancellationSupported(peer);
-            }
-            return view(peer.name, state, false, canCancel);
+            PeerState read = readActive(peer);
+            return view(read.peer().name, read.state(), false, read.canCancel(), home, peer.localRole == Role.DOM);
         } catch (Exception failure) {
             throw failure(failure);
+        }
+    }
+
+    RosterSummary rosterSummary(Roster roster, PersonId person) {
+        requireRosterAccess();
+        if (PersonId.INTERNAL.equals(person))
+            return demoState(roster.demoGeneration(person), (state, access) ->
+                    rosterSummary(access.record().profile.name, state));
+        Peer peer = roster.peers().get(person);
+        if (peer == null) return new RosterSummary("", false, 0, 0, List.of());
+        if (!supported(peer)) return new RosterSummary(peer.name, false, 0, 0, List.of());
+        try {
+            PeerState read = readActive(peer);
+            return rosterSummary(read.peer().name, read.state());
+        } catch (Exception failure) {
+            throw failure(failure);
+        }
+    }
+
+    private static RosterSummary rosterSummary(String name, State state) throws JSONException {
+        List<Request> pending = new ArrayList<>();
+        for (Purchase purchase : state.ledger.purchases.values())
+            if (purchase.status() == Status.PENDING) pending.add(viewRequest(purchase, false, Set.of()));
+        pending.sort(Comparator.comparingLong(Request::at).reversed());
+        long provisional = provisionalHold(state);
+        return new RosterSummary(name, true, Math.max(0, state.ledger.available() - provisional),
+                state.ledger.held + provisional, List.copyOf(pending));
+    }
+
+    private record PeerState(Peer peer, State state, boolean canCancel) {}
+
+    private PeerState readActive(Peer peer) throws Exception {
+        List<TaskRuntime.PointsCredit> credits = peer.localRole == Role.DOM
+                ? TaskRuntime.get(context).approvedPoints(peer) : List.of();
+        synchronized (authority) {
+            Peer current = requireActive(peer, peer.localRole);
+            State state = read(current);
+            if (mergeCredits(state.ledger, credits)) write(current, state);
+            return new PeerState(current, state, peer.localRole == Role.SUB && cancellationSupported(current));
         }
     }
 
@@ -360,26 +415,29 @@ public final class PointsRepository {
             throw new IllegalStateException("This reward is unavailable for Demo Sub.");
     }
 
-    private ViewState demoState(String generation) {
+    private record DemoRead<T>(T projection, List<Purchase> applying) {}
+
+    private <T> T demoState(String generation, DemoWork<T> project) {
         DemoTarget demo = requireDemo(internalSubView ? Role.SUB : Role.DOM, generation);
         try {
             TaskRepository tasks = demoTasks(demo);
             List<TaskRuntime.PointsCredit> credits = tasks.approvedPoints();
-            List<Purchase> applying = withDemo(demo, (state, access) -> {
+            DemoRead<T> read = withDemo(demo, (state, access) -> {
                 mergeCredits(state.ledger, credits);
                 List<Purchase> pending = new ArrayList<>();
                 for (Purchase purchase : state.ledger.purchases.values()) {
                     if (purchase.status() == Status.APPLYING) pending.add(purchase);
                 }
-                return pending;
+                return new DemoRead<>(pending.isEmpty() ? project.apply(state, access) : null, pending);
             });
-            for (Purchase purchase : applying) {
+            if (read.applying().isEmpty()) return read.projection();
+            for (Purchase purchase : read.applying()) {
                 try { settleDemo(demo, tasks, purchase); }
                 catch (Exception uncertain) {
                     android.util.Log.w("Points", "Demo reward completion is pending");
                 }
             }
-            return withDemo(demo, (state, access) -> view(access.record().profile.name, state, true, internalSubView));
+            return withDemo(demo, project);
         } catch (Exception problem) {
             throw failure(problem);
         }
@@ -559,10 +617,8 @@ public final class PointsRepository {
         if (internalSubView) throw new SecurityException("Demo preview cannot open other Points accounts.");
         Role role = person.isLocal() ? Role.SUB : Role.DOM;
         requireWorkspace(role);
-        for (Peer peer : authority.peers(false)) {
-            if (peer.localRole == role && peer.state == RemoteStore.State.ACTIVE
-                    && (person.isLocal() || person.equals(RemotePersonRepository.id(peer)))) return peer;
-        }
+        for (Peer peer : authority.activePeers(role))
+            if (person.isLocal() || person.equals(RemotePersonRepository.id(peer))) return peer;
         return null;
     }
 
@@ -593,10 +649,11 @@ public final class PointsRepository {
 
     private static boolean isCancel(JSONObject operation) { return "cancel".equals(operation.optString("kind")); }
 
-    private void requireActive(Peer peer, Role role) {
+    private Peer requireActive(Peer peer, Role role) {
         Peer current = authority.peer(peer.identity, peer.generation);
         if (current == null || current.localRole != role || current.state != RemoteStore.State.ACTIVE || !supported(current))
             throw new SecurityException("Points pairing changed.");
+        return current;
     }
 
     /** Read-only reward labels for existing local Tasks after the current pairing is verified. */
@@ -919,12 +976,15 @@ public final class PointsRepository {
         return amount;
     }
 
-    private ViewState view(String name, State state, boolean internal, boolean canCancel) throws JSONException {
+    private static final Comparator<Entry> NEWEST_ENTRY = Comparator.comparingLong(Entry::at).reversed();
+
+    private ViewState view(String name, State state, boolean internal, boolean canCancel,
+                           boolean home, boolean dom) throws JSONException {
         List<Request> requests = new ArrayList<>();
         long provisional = provisionalHold(state);
         Set<String> authoritative = new HashSet<>(state.ledger.purchases.keySet());
-        Set<String> returned = state.ledger.returnedUses();
-        Set<String> reserved = state.ledger.unavailableCopies(returned);
+        Set<String> returned = home && dom ? Set.of() : state.ledger.returnedUses();
+        Set<String> reserved = home && dom ? new HashSet<>() : state.ledger.unavailableCopies(returned);
         Set<String> cancelling = new HashSet<>();
         if (canCancel) for (JSONObject row : state.outbox.values())
             if (isCancel(row)) cancelling.add(row.optString("request"));
@@ -949,14 +1009,46 @@ public final class PointsRepository {
             }
         }
         requests.sort(Comparator.comparingLong(Request::at).reversed());
-        List<Entry> entries = new ArrayList<>(state.ledger.entries.values());
-        entries.sort(Comparator.comparingLong(Entry::at).reversed());
-        List<InventoryRow> inventory = inventory(entries, reserved);
+        List<Entry> entries;
+        List<InventoryRow> inventory;
+        if (home) {
+            entries = recentHistory(state.ledger);
+            if (dom) inventory = List.of();
+            else {
+                List<Entry> purchases = new ArrayList<>();
+                for (Entry entry : state.ledger.entries.values())
+                    if (entry.inventory() != null && entry.inventory().kind() == ActivityKind.PURCHASED)
+                        purchases.add(entry);
+                purchases.sort(NEWEST_ENTRY);
+                inventory = inventory(purchases, reserved);
+            }
+        } else {
+            entries = new ArrayList<>(state.ledger.entries.values());
+            entries.sort(NEWEST_ENTRY);
+            inventory = inventory(entries, reserved);
+        }
         entries.replaceAll(entry -> decorateHistory(state.ledger, entry));
         return new ViewState(name, true, Math.max(0, state.ledger.available() - provisional),
                 state.ledger.held + provisional, state.ledger.spent, List.copyOf(state.ledger.items.values()),
                 List.copyOf(requests), List.copyOf(entries), Map.copyOf(state.ledger.apps),
                 Map.copyOf(state.ledger.features), state.sessionPauses, internal, inventory, Set.copyOf(returned));
+    }
+
+    static boolean visibleHistoryEntry(Entry entry) {
+        return entry.inventory() == null || entry.inventory().kind() != ActivityKind.RETURNED;
+    }
+
+    private static List<Entry> recentHistory(PointsLedger ledger) {
+        List<Entry> recent = new ArrayList<>(4);
+        for (Entry entry : ledger.entries.values()) {
+            if (!visibleHistoryEntry(entry)) continue;
+            int position = 0;
+            while (position < recent.size() && NEWEST_ENTRY.compare(recent.get(position), entry) <= 0) position++;
+            if (position == 3) continue;
+            recent.add(position, entry);
+            if (recent.size() > 3) recent.remove(3);
+        }
+        return recent;
     }
 
     private static Entry decorateHistory(PointsLedger ledger, Entry entry) {
@@ -1023,7 +1115,11 @@ public final class PointsRepository {
     }
 
     private State read(Peer peer) throws JSONException {
-        return decode(preferences.getString(key(peer), ""), peer.localRole == Role.SUB);
+        return decode(preferences().getString(key(peer), ""), peer.localRole == Role.SUB);
+    }
+
+    private SharedPreferences preferences() {
+        return context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
     }
 
     private static State decode(String stored, boolean projection) throws JSONException {
@@ -1043,7 +1139,7 @@ public final class PointsRepository {
     }
 
     private void write(Peer peer, State state) throws JSONException {
-        if (!preferences.edit().putString(key(peer), state.encode(false).toString()).commit())
+        if (!preferences().edit().putString(key(peer), state.encode(false).toString()).commit())
             throw new IllegalStateException("Could not save Points.");
     }
 

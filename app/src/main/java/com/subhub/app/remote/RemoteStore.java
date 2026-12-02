@@ -23,6 +23,7 @@ public final class RemoteStore extends SQLiteOpenHelper {
     private static final String SESSION_NATIVE_PREFIX = "session_native_prepared:";
     private final Context context;
     private volatile SQLiteDatabase openedDatabase;
+    private volatile long pointsPresentationRevision;
     volatile LinkingWitness attachedWitness;
     public enum State { PENDING, ACTIVE, REVOKED }
     public static final class Peer {
@@ -691,6 +692,16 @@ public final class RemoteStore extends SQLiteOpenHelper {
         return peers;
     }
 
+    public synchronized List<Peer> activePeers(RemoteProtocol.Role role) {
+        List<Peer> peers = new ArrayList<>();
+        try (Cursor rows = getReadableDatabase().rawQuery(
+                "SELECT peer,generation,name,local_role,state,last_sync,route FROM peers"
+                        + " WHERE local_role=? AND state='ACTIVE' ORDER BY name,peer", new String[]{role.name()})) {
+            while (rows.moveToNext()) peers.add(readPeer(rows));
+        }
+        return peers;
+    }
+
     synchronized void updateDisplayName(String identity, String generation, String name) {
         name = com.subhub.app.people.ProfileNames.clean(name);
         if (name.isEmpty()) return;
@@ -933,7 +944,8 @@ public final class RemoteStore extends SQLiteOpenHelper {
         Peer current=peer(db,identity,generation);
         if(current==null||current.localRole!=role||current.state!=State.PENDING)throw new SecurityException("Original pending pairing unavailable");return current;
     }
-    private static Peer activatePairingRows(SQLiteDatabase db,Peer peer){
+    private Peer activatePairingRows(SQLiteDatabase db,Peer peer){
+        pointsPresentationRevision++;
         db.execSQL("UPDATE peers SET state='ACTIVE' WHERE peer=? AND generation=? AND state='PENDING'",new Object[]{peer.identity,peer.generation});
         FormalRelationshipStore.mapPeer(db,peer.identity,peer.generation,false);return peer(db,peer.identity,peer.generation);
     }
@@ -1161,14 +1173,18 @@ public final class RemoteStore extends SQLiteOpenHelper {
     }
 
     synchronized void putMetadata(String identity,String generation,String name,String value) {
+        if (com.subhub.app.points.PointsPeer.CAPABILITY.equals(name)) pointsPresentationRevision++;
         getWritableDatabase().execSQL("INSERT OR REPLACE INTO remote_metadata(peer,generation,name,value) VALUES(?,?,?,?)",new Object[]{identity,generation,name,value});
     }
+
+    /** A fast fence for a Points page reusing its already authorized visible data. */
+    public long pointsPresentationRevision() { return pointsPresentationRevision; }
 
     void revoke(String identity, String generation) {
         requireCallbackBoundary();RemoteProtocol.peerId(identity);RemoteProtocol.identifier(generation);
         Peer current=authorityRead(()->peer(identity,generation));
         if(current==null)throw new SecurityException("Relationship unavailable");
-        if(current.state!=State.REVOKED)newCommandTransition("peer-unlink",identity+":"+generation,current.localRole,LocalRelationshipAuthority.NewCommand.KEYHOLDER,db->{revokeRows(db,identity,generation);return null;});
+        if(current.state!=State.REVOKED)newCommandTransition("peer-unlink",identity+":"+generation,current.localRole,LocalRelationshipAuthority.NewCommand.KEYHOLDER,db->{revokePointsAuthorityRows(db,identity,generation);return null;});
         java.util.function.BiConsumer<String,String> listener;synchronized(this){listener=revoked;}listener.accept(identity,generation);
     }
     /** The authenticated transport endpoint may withdraw its exact retained generation without a local unlock. */
@@ -1182,7 +1198,7 @@ public final class RemoteStore extends SQLiteOpenHelper {
             if(current.state!=State.REVOKED)authorityTransition("authenticated-peer-revocation",identity+":"+generation,db->{
                 Peer exact=peer(db,identity,generation);
                 if(exact==null||exact.localRole!=retained.localRole)throw new SecurityException("Retained relationship changed");
-                revokeRows(db,identity,generation);return null;
+                revokePointsAuthorityRows(db,identity,generation);return null;
             });
             java.util.function.BiConsumer<String,String> listener;synchronized(this){listener=revoked;}listener.accept(identity,generation);return null;
         });
@@ -1192,6 +1208,10 @@ public final class RemoteStore extends SQLiteOpenHelper {
     }
     private static void requireNoOuterTransaction(SQLiteDatabase db) {
         if (db.inTransaction()) throw new IllegalStateException("Callback mutation requires its own transaction");
+    }
+    private void revokePointsAuthorityRows(SQLiteDatabase db,String identity,String generation){
+        pointsPresentationRevision++;
+        revokeRows(db,identity,generation);
     }
     private static void revokeRows(SQLiteDatabase db,String identity,String generation){
         db.execSQL("UPDATE peers SET state='REVOKED' WHERE peer=? AND generation=?",new Object[]{identity,generation});

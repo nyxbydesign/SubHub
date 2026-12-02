@@ -15,6 +15,7 @@ import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
@@ -44,6 +45,7 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 /** The primary Dom tab opens its sole Sub directly and carries adjustment reasons into history. */
@@ -79,6 +81,7 @@ public final class PointsUiAndroidTest {
                     assertTrue(activity.findViewById(R.id.nav_points).isSelected());
                     assertNotNull(activity.findViewById(R.id.role_page_body).findViewWithTag("points_add_adjustment"));
                 });
+                assertPointsReselectionRedrawsBalance(scenario);
 
                 adjust(R.string.points_add_points, "25", "Helped prepare dinner");
                 await(() -> repository.state(fixture.subPerson).available() == 25);
@@ -87,6 +90,48 @@ public final class PointsUiAndroidTest {
                 adjust(R.string.points_remove_points, "5", "Corrected a prior grant");
                 await(() -> repository.state(fixture.subPerson).available() == 20);
                 expectReason(scenario, "Corrected a prior grant");
+
+                for (String reason : List.of("Newer reward one", "Newer reward two", "Newer reward three"))
+                    repository.grant(fixture.subPerson, 1, reason);
+                expectReason(scenario, "Newer reward three");
+                scenario.onActivity(activity -> assertFalse(hasReason(
+                        activity.findViewById(R.id.role_page_body), "Helped prepare dinner")));
+                onView(withText(R.string.points_view_history)).perform(NativeUiActions.revealAboveNavigation(), click());
+                awaitTag(scenario, "points_balance_history");
+                expectReason(scenario, "Helped prepare dinner");
+            } finally {
+                assertTrue(points.edit().remove(key).commit());
+            }
+        }
+    }
+
+    @Test public void incompatiblePeerNoticeRedrawsWithoutWaitingForLedger() throws Exception {
+        try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context)) {
+            RemoteStore store = RemoteFeature.get(context).store;
+            RemoteStore.Peer peer = store.peers(false).stream().findFirst().orElseThrow();
+            store.putMetadata(peer.identity, peer.generation, PointsPeer.CAPABILITY, "0");
+            String key = peer.identity + ":" + peer.generation + ":" + peer.localRole;
+            SharedPreferences points = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
+            assertFalse("Fixture must start with a fresh ledger", points.contains(key));
+            assertTrue(points.edit().putString(key, "not a Points ledger").commit());
+            try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
+                String notice = context.getString(R.string.points_update_peer);
+                await(() -> {
+                    AtomicBoolean drawn = new AtomicBoolean();
+                    scenario.onActivity(activity -> drawn.set(hasReason(activity.findViewById(R.id.role_page_body), notice)));
+                    return drawn.get();
+                });
+                scenario.onActivity(activity -> {
+                    ViewGroup body = activity.findViewById(R.id.role_page_body);
+                    View tab = activity.findViewById(R.id.nav_points);
+                    for (int tap = 0; tap < 3; tap++) {
+                        View previousNotice = body.getChildAt(0);
+                        assertTrue(tab.performClick());
+                        assertTrue("The incompatible notice is present in the same click", hasReason(body, notice));
+                        assertNotSame(previousNotice, body.getChildAt(0));
+                    }
+                });
+                onView(withText(R.string.points_update_peer)).check(matches(isDisplayed()));
             } finally {
                 assertTrue(points.edit().remove(key).commit());
             }
@@ -125,6 +170,7 @@ public final class PointsUiAndroidTest {
 
                 try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
                     awaitTag(scenario, "points_inventory_preview");
+                    assertPointsReselectionRedrawsBalance(scenario);
                     onView(withTagValue(is((Object) ("points_item:" + items.get(2).id()))))
                             .perform(NativeUiActions.revealAboveNavigation(), click());
                     onView(withText(R.string.points_buy)).inRoot(isDialog()).perform(click());
@@ -241,6 +287,20 @@ public final class PointsUiAndroidTest {
                 .check(matches(hasErrorText(context.getString(R.string.points_reason_required))))
                 .perform(replaceText(reason), closeSoftKeyboard());
         onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click());
+    }
+
+    private static void assertPointsReselectionRedrawsBalance(ActivityScenario<PointsActivity> scenario) {
+        AtomicReference<View> originalBalance = new AtomicReference<>();
+        scenario.onActivity(activity -> originalBalance.set(activity.findViewById(R.id.role_page_body)
+                .findViewWithTag("points_balance")));
+        assertNotNull(originalBalance.get());
+        for (int tap = 0; tap < 3; tap++)
+            onView(withId(R.id.nav_points)).perform(click());
+        scenario.onActivity(activity -> {
+            View updated = activity.findViewById(R.id.role_page_body).findViewWithTag("points_balance");
+            assertNotNull(updated);
+            assertNotSame("Reselecting Points redraws the loaded page", originalBalance.get(), updated);
+        });
     }
 
     private void expectReason(ActivityScenario<PointsActivity> scenario, String reason) {
