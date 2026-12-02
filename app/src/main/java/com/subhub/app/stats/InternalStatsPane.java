@@ -6,6 +6,7 @@ import android.widget.*;
 import com.subhub.app.R;
 import com.subhub.app.people.InternalRuntimePresentationSnapshot;
 import com.subhub.app.people.PersonUi;
+import com.subhub.app.people.SummaryCounterCard;
 import com.subhub.app.penance.WalletCurrency;
 import com.subhub.app.util.AsyncUiScope;
 import java.util.*;
@@ -76,9 +77,10 @@ final class InternalStatsPane extends LinearLayout {
         daily.setVisibility(VISIBLE);
         totals.removeAllViews();
         activity.heading(totals, R.string.stats_all_time);
-        activity.row(totals,R.string.stats_time,activity.duration(stats.getTotalProtectedSeconds()));
-        activity.row(totals,R.string.stats_censors,activity.number(stats.getTotalBlocks()));
-        activity.row(totals,R.string.stats_sessions,activity.number(stats.getSessions()));
+        SummaryCounterCard.CounterRow numbers = SummaryCounterCard.addRow(totals, "stats_lifetime_counters");
+        activity.metric(numbers, R.string.stats_time, activity.duration(stats.getTotalProtectedSeconds()));
+        activity.metric(numbers, R.string.stats_censors, activity.number(stats.getTotalBlocks()));
+        activity.metric(numbers, R.string.stats_sessions, activity.number(stats.getSessions()));
         PersonUi.text(totals,activity.getString(R.string.stats_session_as_of,
                 java.time.format.DateTimeFormatter.ofLocalizedDateTime(java.time.format.FormatStyle.MEDIUM)
                         .withLocale(activity.getResources().getConfiguration().getLocales().get(0))

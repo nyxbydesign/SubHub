@@ -9,9 +9,15 @@ import android.view.ViewGroup;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-/** Checks the rendered digit/caption alignment shared by Tasks and Points. */
+/** Checks the rendered digit/caption alignment shared by summary counters. */
 public final class SummaryCounterLayoutWitness {
     private SummaryCounterLayoutWitness() {}
+
+    public static void assertResponsive(LinearLayout row, int fields) {
+        assertNotNull(row);
+        if (row.getOrientation() == LinearLayout.VERTICAL) assertStack(row, fields);
+        else assertRow(row, fields);
+    }
 
     public static void assertRow(LinearLayout row, int columns) {
         assertEquals(LinearLayout.HORIZONTAL, row.getOrientation());

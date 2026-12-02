@@ -12,6 +12,7 @@ import com.subhub.app.people.LocalPersonRepository;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonSnapshot;
 import com.subhub.app.people.PersonUi;
+import com.subhub.app.people.SummaryCounterCard;
 import com.subhub.app.util.PageScrollView;
 import com.subhub.app.util.PreferencePage;
 
@@ -128,14 +129,10 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
         LinearLayout summary = card(page);
         summary.setId(R.id.stats_lifetime_summary);
         heading(summary, R.string.stats_all_time);
-        LinearLayout numbers = new LinearLayout(this);
-        numbers.setOrientation(getResources().getConfiguration().screenWidthDp < 360
-                || getResources().getConfiguration().fontScale >= 1.3f
-                ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-        summary.addView(numbers, new LinearLayout.LayoutParams(-1, -2));
-        lifetimeTime = metric(numbers, domOverview ? R.string.dom_stats_time : R.string.stats_time);
-        lifetimeCensors = metric(numbers, domOverview ? R.string.home_subs_total : R.string.stats_censors);
-        lifetimeSessions = metric(numbers, domOverview ? R.string.dom_stats_sessions : R.string.stats_sessions);
+        SummaryCounterCard.CounterRow numbers = SummaryCounterCard.addRow(summary, "stats_lifetime_counters");
+        lifetimeTime = metric(numbers, domOverview ? R.string.dom_stats_time : R.string.stats_time, "");
+        lifetimeCensors = metric(numbers, domOverview ? R.string.home_subs_total : R.string.stats_censors, "");
+        lifetimeSessions = metric(numbers, domOverview ? R.string.dom_stats_sessions : R.string.stats_sessions, "");
         if (domOverview) {
             lifetimeTime.setTag("dom_stats_time");
             lifetimeCensors.setTag("dom_stats_paired");
@@ -414,15 +411,16 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
         super.onSaveInstanceState(state);
     }
 
-    private TextView metric(LinearLayout parent, int name) {
-        LinearLayout cell = new LinearLayout(this);
-        cell.setOrientation(LinearLayout.VERTICAL);
-        boolean horizontal = parent.getOrientation() == LinearLayout.HORIZONTAL;
-        parent.addView(cell, new LinearLayout.LayoutParams(horizontal ? 0 : -1, -2, horizontal ? 1 : 0));
-        TextView value = text(cell, "", 22, false);
+    TextView metric(SummaryCounterCard.CounterRow parent, int name, CharSequence amount) {
+        LinearLayout cell = parent.addCell();
+        boolean internal = internalSource != null;
+        TextView value = text(cell, amount, internal ? 15 : 22, false);
         value.setTag("stats:metric-value");
-        value.setTypeface(null, Typeface.BOLD);
-        text(cell, getString(name), 12, true).setTag("stats:metric-label");
+        value.setGravity(Gravity.CENTER_HORIZONTAL);
+        if (!internal) value.setTypeface(null, Typeface.BOLD);
+        TextView label = text(cell, getString(name), internal ? 13 : 12, true);
+        label.setTag("stats:metric-label");
+        label.setGravity(Gravity.CENTER_HORIZONTAL);
         return value;
     }
 

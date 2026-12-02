@@ -99,6 +99,8 @@ public final class ProfileAndroidTest {
                 }
                 scenario.onActivity(a -> {
                     assertSame(host.get(), a); assertTrue(a.findViewById(R.id.stats_lifetime_summary).isShown());
+                    com.subhub.app.SummaryCounterLayoutWitness.assertResponsive(
+                            a.findViewById(R.id.stats_lifetime_summary).findViewWithTag("stats_lifetime_counters"), 3);
                     assertSame(daily.get(), a.findViewById(R.id.daily_statistics_panel));
                     assertTrue(a.findViewById(R.id.daily_range_7).isSelected());
                     assertEquals(a.getString(R.string.role_profile), ((TextView) a.findViewById(R.id.primary_header_title)).getText());

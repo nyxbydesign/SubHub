@@ -384,6 +384,8 @@ public final class RoleAchievementsAndroidTest {
             capture(scenario, "dom-statistics");
             scenario.onActivity(activity -> {
                 assertNotNull(activity.findViewById(android.R.id.content).findViewWithTag("dom_statistics"));
+                com.subhub.app.SummaryCounterLayoutWitness.assertResponsive(
+                        activity.findViewById(android.R.id.content).findViewWithTag("stats_lifetime_counters"), 3);
                 assertEquals("4", textAt(activity, "dom_stats_paired").trim());
                 assertTrue(textAt(activity, "dom_stats_hardcore").contains("2"));
                 assertTrue(textAt(activity, "dom_paid_EUR").contains(com.subhub.app.penance.WalletCurrency.format("EUR", 1250)));

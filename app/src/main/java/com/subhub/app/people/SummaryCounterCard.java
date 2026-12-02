@@ -11,7 +11,7 @@ import androidx.core.view.ViewCompat;
 
 import com.subhub.app.R;
 
-/** The Tasks and Points summary fields use the same card and counter typography. */
+/** Summary cards share centered counter columns that stack when their values need room. */
 public final class SummaryCounterCard {
     public record Counter(CharSequence number, @StringRes int label) {}
 
@@ -19,14 +19,19 @@ public final class SummaryCounterCard {
 
     public static LinearLayout add(LinearLayout parent, String rowTag, Counter... counters) {
         LinearLayout card = PersonUi.card(parent);
-        CounterRow row = new CounterRow(parent.getContext());
-        row.setTag(rowTag);
-        card.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        CounterRow row = addRow(card, rowTag);
         for (Counter counter : counters) row.add(counter);
         return card;
     }
 
-    private static final class CounterRow extends LinearLayout {
+    public static CounterRow addRow(LinearLayout card, String rowTag) {
+        CounterRow row = new CounterRow(card.getContext());
+        row.setTag(rowTag);
+        card.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        return row;
+    }
+
+    public static final class CounterRow extends LinearLayout {
         private final int inset;
         private final int stackedGap;
 
@@ -38,12 +43,16 @@ public final class SummaryCounterCard {
             setBaselineAligned(false);
         }
 
-        void add(Counter counter) {
-            Context context = getContext();
-            LinearLayout column = PersonUi.column(context);
+        public LinearLayout addCell() {
+            LinearLayout column = PersonUi.column(getContext());
             column.setPadding(inset, 0, inset, 0);
             addView(column, new LayoutParams(0, -2, 1));
+            return column;
+        }
 
+        void add(Counter counter) {
+            Context context = getContext();
+            LinearLayout column = addCell();
             TextView value = PersonUi.text(column, counter.number(), true);
             value.setTextSize(26);
             value.setIncludeFontPadding(false);

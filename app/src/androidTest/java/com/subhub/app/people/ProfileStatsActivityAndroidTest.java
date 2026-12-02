@@ -638,6 +638,8 @@ public final class ProfileStatsActivityAndroidTest {
                     assertNull(stats.findViewById(R.id.stats_totals_toggle));
                     assertEquals(View.VISIBLE, stats.findViewById(R.id.stats_totals_details).getVisibility());
                     assertLocalTextFits(stats.findViewById(R.id.stats_lifetime_summary));
+                    com.subhub.app.SummaryCounterLayoutWitness.assertResponsive(
+                            (LinearLayout) tag(stats, "stats_lifetime_counters"), 3);
                 });
                 captureLocal(stats, "stats-daily", stats.findViewById(R.id.daily_statistics_panel),
                         () -> assertLocalTextFits(stats.findViewById(R.id.daily_statistics_panel)));

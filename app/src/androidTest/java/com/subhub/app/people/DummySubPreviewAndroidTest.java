@@ -1156,6 +1156,8 @@ public final class DummySubPreviewAndroidTest {
             scenario.onActivity(a -> assertHistoryAction(a, 3, R.string.stats_more_sessions));
             onView(androidx.test.espresso.matcher.ViewMatchers.withId(com.subhub.app.R.id.stats_lifetime_summary))
                     .perform(com.subhub.app.NativeUiActions.revealAboveNavigation());
+            scenario.onActivity(a -> com.subhub.app.SummaryCounterLayoutWitness.assertResponsive(
+                    (android.widget.LinearLayout) tagged(a, "stats_lifetime_counters"), 3));
             capture(stats.get(), "internal-stats-summary");
             for(String field:new String[]{"remote","localFacts"}){
                 java.lang.reflect.Field value=com.subhub.app.stats.StatsActivity.class.getDeclaredField(field);value.setAccessible(true);
@@ -1172,10 +1174,19 @@ public final class DummySubPreviewAndroidTest {
         String sessions = java.text.NumberFormat.getIntegerInstance().format(snapshot.getSessions());
         int days = snapshot.getCurrentStreak();
         String streak = stats.getResources().getQuantityString(com.subhub.app.R.plurals.stats_days_value, days, days);
-        await(() -> hasStatisticsRow(stats.findViewById(com.subhub.app.R.id.stats_lifetime_summary),
+        await(() -> hasLifetimeCounter(tagged(stats, "stats_lifetime_counters"),
                         stats.getString(com.subhub.app.R.string.stats_sessions), sessions)
                 && hasStatisticsRow(stats.findViewById(com.subhub.app.R.id.stats_totals_details),
                         stats.getString(com.subhub.app.R.string.statistics_current_streak), streak));
+    }
+
+    private static boolean hasLifetimeCounter(View container, String label, String value) {
+        if (!(container instanceof ViewGroup row)) return false;
+        for (int index = 0; index < row.getChildCount(); index++) {
+            if (row.getChildAt(index) instanceof ViewGroup cell && cell.getChildCount() == 2
+                    && hasText(cell.getChildAt(0), value) && hasText(cell.getChildAt(1), label)) return true;
+        }
+        return false;
     }
 
     private static void assertHistoryAction(Activity stats, int expectedRows, int label) {
