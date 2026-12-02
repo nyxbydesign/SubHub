@@ -522,8 +522,17 @@ public final class ExtraTimeUiAndroidTest {
                 home.onActivity(a -> {
                     View block = tagged(a, "home_app_time:" + fixture.firstPackage);
                     View progress = tagged(a, progressTag);
-                    assertSame(block, progress.getParent());
-                    assertTrue(((ViewGroup) block).getChildAt(0).getBottom() <= progress.getTop());
+                    View icon = tagged(a, "home_app_icon:" + fixture.firstPackage);
+                    ViewGroup details = (ViewGroup) progress.getParent();
+                    View nameAndTime = details.getChildAt(0);
+                    assertSame(icon.getParent(), details.getParent());
+                    assertSame(block, ((View) icon.getParent()).getParent());
+                    assertTrue(nameAndTime.getBottom() <= progress.getTop());
+                    assertEquals(nameAndTime.getLeft(), progress.getLeft());
+                    assertEquals(nameAndTime.getRight(), progress.getRight());
+                    assertEquals(icon.getHeight(), icon.getWidth());
+                    assertEquals(details.getTop() + nameAndTime.getTop(), icon.getTop());
+                    assertEquals(details.getTop() + progress.getBottom(), icon.getBottom());
                     assertTrue(hasText(block, a.getString(R.string.role_allowance_usage, 5L, 5L)));
                     readable(block);
                 });
@@ -545,6 +554,9 @@ public final class ExtraTimeUiAndroidTest {
                     assertNotNull(block);
                     TextView button = block.findViewWithTag("extra_time_inline_submit:" + fixture.firstPackage);
                     assertRequestLabel(button, R.string.extra_time_request, oneUnitTribute(a));
+                    View icon = tagged(a, "home_app_icon:" + fixture.firstPackage);
+                    assertEquals(com.subhub.app.people.PersonUi.dp(a, 24), icon.getWidth());
+                    assertEquals(icon.getWidth(), icon.getHeight());
                     assertFalse(hasText(block, a.getString(R.string.role_allowance_usage, 5L, 5)));
                     assertFalse("No inactive individual-budget progress", hasProgress(block));
                 });

@@ -344,10 +344,12 @@ public final class ProfileStatsActivityAndroidTest {
         assertNotNull(icon);
         assertNotNull(progress);
         LinearLayout row = (LinearLayout) icon.getParent();
+        LinearLayout details = (LinearLayout) progress.getParent();
         assertSame(appTime, row.getParent());
-        assertSame(appTime, progress.getParent());
-        assertTrue("The usage meter follows the app's row", progress.getTop() >= row.getBottom());
-        assertInlineAppTime(row, appTime.getContext().getString(R.string.role_allowance_usage, used, budget));
+        assertSame(row, details.getParent());
+        LinearLayout nameAndTime = (LinearLayout) details.getChildAt(0);
+        assertMeterSpan(icon, details, nameAndTime, progress);
+        assertInlineAppTime(nameAndTime, appTime.getContext().getString(R.string.role_allowance_usage, used, budget));
     }
 
     private static void assertCompactAppTimeRow(Activity activity) {
@@ -358,16 +360,30 @@ public final class ProfileStatsActivityAndroidTest {
         LinearLayout section = PersonUi.column(compact);
         String longName = "A deliberately long installed application label";
         String usage = compact.getString(R.string.role_allowance_usage, 10, 120);
-        LinearLayout row = OverviewUi.appTimeRow(section, longName, usage);
+        View icon = OverviewUi.appTimeRow(section,
+                new PersonSnapshot.Allowance("fixture.compact", longName, 600_000L, 120), usage, false);
         section.measure(View.MeasureSpec.makeMeasureSpec(PersonUi.dp(compact, 256), View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
         section.layout(0, 0, section.getMeasuredWidth(), section.getMeasuredHeight());
-        assertInlineAppTime(row, usage);
-        LinearLayout copy = (LinearLayout) row.getChildAt(1);
+        View progress = section.findViewWithTag("allowance_progress:fixture.compact");
+        LinearLayout details = (LinearLayout) progress.getParent();
+        LinearLayout nameAndTime = (LinearLayout) details.getChildAt(0);
+        assertMeterSpan(icon, details, nameAndTime, progress);
+        assertInlineAppTime(nameAndTime, usage);
+        LinearLayout copy = (LinearLayout) nameAndTime.getChildAt(0);
         TextView label = (TextView) copy.getChildAt(0);
         assertEquals(longName, label.getText().toString());
         assertTrue("Compact app names can ellipsize without clipping the usage",
                 label.getLayout().getEllipsisCount(0) > 0);
+    }
+
+    private static void assertMeterSpan(View icon, View details, View nameAndTime, View progress) {
+        assertTrue("The usage meter follows the name and time", progress.getTop() >= nameAndTime.getBottom());
+        assertEquals(nameAndTime.getLeft(), progress.getLeft());
+        assertEquals(nameAndTime.getRight(), progress.getRight());
+        assertEquals(icon.getHeight(), icon.getWidth());
+        assertEquals(details.getTop() + nameAndTime.getTop(), icon.getTop());
+        assertEquals(details.getTop() + progress.getBottom(), icon.getBottom());
     }
 
     private static void assertInlineAppTime(LinearLayout row, String expectedUsage) {

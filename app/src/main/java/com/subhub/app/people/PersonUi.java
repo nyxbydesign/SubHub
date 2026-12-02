@@ -108,19 +108,17 @@ public final class PersonUi {
                 R.drawable.ic_nav_limits);
         for (PersonSnapshot.Allowance value : PersonSnapshot.Allowance.ordered(values)) {
             Context context = card.getContext();
-            LinearLayout app = value.usedMillis < 0
-                    ? row(card, R.drawable.ic_nav_limits, value.label,
-                            context.getString(R.string.role_allowance_unknown, value.dailyMinutes), null)
-                    : OverviewUi.appTimeRow(card, value.label,
+            ImageView icon = value.usedMillis < 0
+                    ? (ImageView) row(card, R.drawable.ic_nav_limits, value.label,
+                            context.getString(R.string.role_allowance_unknown, value.dailyMinutes), null).getChildAt(0)
+                    : OverviewUi.appTimeRow(card, value,
                             context.getString(R.string.role_allowance_usage, value.usedMillis / 60_000L,
-                                    value.displayMinutes()));
+                                    value.displayMinutes()), false);
             int fallback = value.packageName.isEmpty() ? R.drawable.ic_nav_limits : R.drawable.ic_settings_apps;
-            app.getChildAt(0).setTag("allowance_app_icon:" + value.packageName);
+            icon.setTag("allowance_app_icon:" + value.packageName);
             if (value.appIcon != null || !id.isLocal() && !DummySubPreview.ID.equals(id))
-                com.subhub.app.remote.RemoteUi.bindAppIcon((ImageView) app.getChildAt(0), value.appIcon, fallback);
-            else com.subhub.app.util.AppIcons.bind((ImageView) app.getChildAt(0), value.packageName, fallback);
-            if (value.usedMillis < 0) continue;
-            com.subhub.app.appmode.AllowanceProgress.add(card, value);
+                com.subhub.app.remote.RemoteUi.bindAppIcon(icon, value.appIcon, fallback);
+            else com.subhub.app.util.AppIcons.bind(icon, value.packageName, fallback);
         }
         com.subhub.app.appmode.ExtraTimeEntry.review(card, id);
     }

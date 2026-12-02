@@ -190,8 +190,22 @@ public final class OverviewUi {
         return row(parent, icon, title, value, action, inlineValue ? ValueLayout.WEIGHTED : ValueLayout.RESPONSIVE);
     }
 
-    static LinearLayout appTimeRow(LinearLayout parent, CharSequence title, CharSequence value) {
-        return row(parent, R.drawable.ic_nav_limits, title, value, null, ValueLayout.INLINE_END);
+    static ImageView appTimeRow(LinearLayout parent, PersonSnapshot.Allowance allowance,
+            CharSequence value, boolean compact) {
+        Context context = parent.getContext();
+        LinearLayout details = PersonUi.column(context);
+        LinearLayout nameAndTime = row(details, 0, allowance.label, value, null,
+                compact ? ValueLayout.RESPONSIVE : ValueLayout.INLINE_END);
+        if (compact) {
+            nameAndTime.setMinimumHeight(dp(context, 32));
+            nameAndTime.setPadding(0, dp(context, 4), 0, dp(context, 4));
+        }
+        android.widget.ProgressBar meter = com.subhub.app.appmode.AllowanceProgress.add(details, allowance, 0);
+        ImageView icon = new ImageView(context);
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout meterRow = new com.subhub.app.appmode.AllowanceProgress.IconRow(icon, details, meter, 24, 12);
+        parent.addView(meterRow, new LinearLayout.LayoutParams(-1, -2));
+        return icon;
     }
 
     private static LinearLayout row(LinearLayout parent, int icon, CharSequence title, CharSequence value,

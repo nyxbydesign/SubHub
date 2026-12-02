@@ -698,14 +698,19 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
                     : usedMillis < 0
                     ? activity.getString(R.string.role_allowance_unknown, value.displayMinutes())
                     : activity.getString(R.string.role_allowance_usage, usedMillis / 60_000L, value.displayMinutes());
-            LinearLayout row = OverviewUi.row(block, R.drawable.ic_nav_limits, value.label, copy, null);
-            row.setMinimumHeight(dp(32)); row.setPadding(0, dp(4), 0, dp(4));
+            android.widget.ImageView icon;
+            if (hasIndividualBudget && usedMillis >= 0) {
+                icon = OverviewUi.appTimeRow(block, value, copy, true);
+            } else {
+                LinearLayout row = OverviewUi.row(block, R.drawable.ic_nav_limits, value.label, copy, null);
+                row.setMinimumHeight(dp(32)); row.setPadding(0, dp(4), 0, dp(4));
+                icon = (android.widget.ImageView) row.getChildAt(0);
+            }
             int fallback = value.packageName.isEmpty() ? R.drawable.ic_nav_limits : R.drawable.ic_settings_apps;
-            row.getChildAt(0).setTag("home_app_icon:" + value.packageName);
+            icon.setTag("home_app_icon:" + value.packageName);
             if (value.appIcon != null || !person.id.isLocal())
-                com.subhub.app.remote.RemoteUi.bindAppIcon((android.widget.ImageView) row.getChildAt(0), value.appIcon, fallback);
-            else com.subhub.app.util.AppIcons.bind((android.widget.ImageView) row.getChildAt(0), value.packageName, fallback);
-            if (hasIndividualBudget) com.subhub.app.appmode.AllowanceProgress.add(block, value);
+                com.subhub.app.remote.RemoteUi.bindAppIcon(icon, value.appIcon, fallback);
+            else com.subhub.app.util.AppIcons.bind(icon, value.packageName, fallback);
             if (!selection.allUsage || value.packageName.isEmpty()) continue;
             if (app != null && requests != null) {
                 com.subhub.app.appmode.ExtraTimeEntry.inline(block, requests, app, extraTime.operation(app.packageName),

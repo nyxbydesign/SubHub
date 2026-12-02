@@ -96,10 +96,27 @@ public final class LimitsUiAndroidTest {
                                         .getText()
                                         .toString());
                         assertTrue(a.findViewById(R.id.limits_manage_apps).isClickable());
+                        assertAppIconSpan(a, FIRST);
+                        assertAppIconSpan(a, SECOND);
                         readable(a.findViewById(android.R.id.content));
                         capture(a, "limits-validation.png");
                     });
         }
+    }
+
+    private static void assertAppIconSpan(AppModeActivity activity, String packageName) {
+        View icon = activity.findViewById(R.id.per_app_allowances_list)
+                .findViewWithTag("app_icon:" + packageName);
+        assertNotNull(icon);
+        ViewGroup row = (ViewGroup) icon.getParent();
+        ViewGroup labels = (ViewGroup) row.getChildAt(1);
+        View title = labels.getChildAt(0);
+        View progress = labels.getChildAt(labels.getChildCount() - 1);
+        assertTrue(progress instanceof android.widget.ProgressBar);
+        assertEquals(View.VISIBLE, progress.getVisibility());
+        assertEquals(icon.getHeight(), icon.getWidth());
+        assertEquals(labels.getTop() + title.getTop(), icon.getTop());
+        assertEquals(labels.getTop() + progress.getBottom(), icon.getBottom());
     }
 
     @Test
