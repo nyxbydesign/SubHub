@@ -104,8 +104,7 @@ public final class PersonUi {
         if (values.isEmpty()
                 && !com.subhub.app.security.DeviceRolePreferences.isDomWorkspace(parent.getContext())) return;
         LinearLayout card = parent;
-        UiIdentity.sectionIcon(text(card, parent.getContext().getString(R.string.role_app_time_daily), true),
-                R.drawable.ic_nav_limits);
+        OverviewUi.homeHeader(card, R.string.role_app_time_daily, R.drawable.ic_nav_limits);
         for (PersonSnapshot.Allowance value : PersonSnapshot.Allowance.ordered(values)) {
             Context context = card.getContext();
             ImageView icon = value.usedMillis < 0

@@ -131,7 +131,7 @@ public final class ContractActivity extends RolePage {
         PersonSnapshot person = contract.person;
         body.removeAllViews();
         LinearLayout identity = OverviewUi.card(body);
-        OverviewUi.heading(identity, R.string.overview_your_dom, 0, null);
+        OverviewUi.homeHeader(identity, R.string.overview_your_dom);
         identity.setTag("person_contract_identity");
         ContractHeader.add(identity, person, expandedAbout, value -> expandedAbout = value, contract.portrait.bitmap());
         sections = new ContractSections(body, person, contract.featureSections,
@@ -157,7 +157,7 @@ public final class ContractActivity extends RolePage {
             appScope = appScopeValue(find(person, "apps"));
             LinearLayout features = OverviewUi.card(body);
             features.setTag("person_contract_features");
-            OverviewUi.heading(features, R.string.overview_features, 0, null);
+            OverviewUi.homeHeader(features, R.string.overview_features);
             if (person.sync.hasPendingConfiguration()) PersonUi.text(features, getString(R.string.role_changes_pending), false);
             if (person.sync.contract != PersonSnapshot.Freshness.CURRENT) PersonUi.text(features,
                     getString(person.sync.contract == PersonSnapshot.Freshness.STALE

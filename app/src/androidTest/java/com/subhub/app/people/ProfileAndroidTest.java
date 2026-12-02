@@ -102,6 +102,8 @@ public final class ProfileAndroidTest {
                     com.subhub.app.SummaryCounterLayoutWitness.assertResponsive(
                             a.findViewById(R.id.stats_lifetime_summary).findViewWithTag("stats_lifetime_counters"), 3);
                     assertSame(daily.get(), a.findViewById(R.id.daily_statistics_panel));
+                    assertSharedHeaderWithIcon(a.findViewById(R.id.stats_lifetime_summary), R.string.stats_all_time);
+                    assertSharedHeaderWithIcon(a.findViewById(R.id.daily_statistics_panel), R.string.daily_activity);
                     assertTrue(a.findViewById(R.id.daily_range_7).isSelected());
                     assertEquals(a.getString(R.string.role_profile), ((TextView) a.findViewById(R.id.primary_header_title)).getText());
                 });
@@ -782,8 +784,10 @@ public final class ProfileAndroidTest {
                 View root = activity.findViewById(android.R.id.content);
                 TextView time = root.findViewWithTag("dom_stats_time");
                 View preview = activity.findViewById(R.id.stats_achievements);
+                View daily = activity.findViewById(R.id.daily_statistics_panel);
                 return time != null && time.length() > 0 && preview != null
-                        && preview.findViewWithTag("achievement_next") != null;
+                        && preview.findViewWithTag("achievement_next") != null
+                        && daily != null && daily.findViewWithTag("home_card_header") != null;
             });
             alignCardTop(scenario, activity -> activity.findViewById(R.id.stats_lifetime_summary));
             scenario.onActivity(activity -> {
@@ -792,6 +796,8 @@ public final class ProfileAndroidTest {
                 if (activity.getResources().getConfiguration().fontScale < 1.3f)
                     com.subhub.app.SummaryCounterLayoutWitness.assertRow(counters, 3);
                 else com.subhub.app.SummaryCounterLayoutWitness.assertResponsive(counters, 3);
+                assertSharedHeaderWithIcon(activity.findViewById(R.id.stats_lifetime_summary), R.string.stats_all_time);
+                assertSharedHeaderWithIcon(activity.findViewById(R.id.daily_statistics_panel), R.string.daily_activity);
             });
             capture(scenario, "dom-profile-inline-all-time").recycle();
             alignCardTop(scenario, activity -> activity.findViewById(R.id.stats_achievements));
@@ -803,6 +809,15 @@ public final class ProfileAndroidTest {
             });
             capture(scenario, "dom-profile-shared-achievements").recycle();
         }
+    }
+
+    private static void assertSharedHeaderWithIcon(View card, int titleRes) {
+        View header = card.findViewWithTag("home_card_header");
+        assertTrue(header instanceof OverviewUi.HomeHeader);
+        assertNotNull(header.findViewWithTag("home_card_underline"));
+        TextView title = header.findViewWithTag("home_card_title");
+        assertEquals(card.getContext().getString(titleRes), title.getText().toString());
+        assertNotNull(title.getCompoundDrawablesRelative()[0]);
     }
 
     @Test @SdkSuppress(minSdkVersion = 29) public void contractDomPreviewKeepsItsOwnIdentityBioAndRoundedAvatar() throws Exception {

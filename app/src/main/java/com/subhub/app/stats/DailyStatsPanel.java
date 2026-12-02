@@ -8,6 +8,7 @@ import android.widget.*;
 
 import com.subhub.app.R;
 import com.subhub.app.penance.WalletCurrency;
+import com.subhub.app.people.OverviewUi;
 
 import java.time.*;
 import java.time.format.DateTimeFormatter;
@@ -272,10 +273,7 @@ public final class DailyStatsPanel extends LinearLayout {
                     .setId(R.id.daily_open_statistics);
             return;
         }
-        TextView heading = label(this, getContext().getString(R.string.daily_activity), 16, false);
-        heading.setTypeface(null, Typeface.BOLD);
-        com.subhub.app.util.UiIdentity.sectionIcon(heading, R.drawable.ic_nav_stats);
-        androidx.core.view.ViewCompat.setAccessibilityHeading(heading, true);
+        OverviewUi.homeHeader(this, R.string.daily_activity, R.drawable.ic_nav_stats);
         LinearLayout ranges = new LinearLayout(getContext());
         addView(ranges, new LayoutParams(-1, -2));
         int[] counts = {7, 30, 365},

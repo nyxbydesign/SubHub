@@ -475,6 +475,14 @@ public final class OverviewReferenceAndroidTest {
             await(() -> tagged(activity, "contract_section:censor") != null);
             capture(activity, "contract-sub-top", null);
             onMain(() -> {
+                for (String tag : List.of("person_contract_identity", "person_contract_features")) {
+                    ViewGroup card = (ViewGroup) tagged(activity, tag);
+                    assertTrue(tag, card.getChildAt(0) instanceof OverviewUi.HomeHeader);
+                }
+                for (String key : List.of("censor", "limits", "atmosphere")) {
+                    ViewGroup feature = (ViewGroup) tagged(activity, "contract_section:" + key);
+                    assertTrue(key, feature.getChildAt(0) instanceof android.widget.ImageView);
+                }
                 assertNull(tagged(activity, "person_contract_scope"));
                 assertFalse(tagged(activity, "contract_censor_app_scope").isShown());
             });

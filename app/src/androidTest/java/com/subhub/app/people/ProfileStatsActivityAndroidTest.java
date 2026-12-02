@@ -465,9 +465,15 @@ public final class ProfileStatsActivityAndroidTest {
             await(() -> tag(profile, "activity_preview_entry:local:first") != null);
             onMain(() -> {
                 LinearLayout body = profile.findViewById(R.id.role_page_body);
+                View preview = tag(profile, "activity_preview:local");
                 assertTrue(body.indexOfChild(tag(profile, "person_destinations"))
-                        < body.indexOfChild(tag(profile, "activity_preview:local")));
-                assertNotNull(tag(profile, "activity_preview_view_all:local"));
+                        < body.indexOfChild(preview));
+                View header = preview.findViewWithTag("home_card_header");
+                assertTrue(header instanceof OverviewUi.HomeHeader);
+                assertNotNull(header.findViewWithTag("home_card_underline"));
+                assertSame(tag(profile, "activity_preview_view_all:local"),
+                        header.findViewWithTag("activity_preview_view_all:local"));
+                assertNotNull(header.findViewWithTag("activity_preview_view_all:local"));
             });
             ActivityEntry second = event(PersonId.LOCAL, "second", 2);
             source.entries = List.of(first, second);

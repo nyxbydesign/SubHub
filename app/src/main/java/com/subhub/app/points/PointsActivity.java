@@ -494,7 +494,7 @@ public final class PointsActivity extends RolePage {
                 if (queue == null) {
                     queue = PersonUi.card(body);
                     queue.setBackgroundResource(R.drawable.bg_points_attention);
-                    PersonUi.text(queue, getString(R.string.points_review), true);
+                    OverviewUi.homeHeader(queue, R.string.points_review);
                 }
                 String caption = request.itemUse() ? row.state().name()
                         : getString(R.string.points_review_summary, row.state().name(), request.item().price());
@@ -624,7 +624,7 @@ public final class PointsActivity extends RolePage {
         LinearLayout card = PersonUi.card(body);
         card.setTag("points_pending_requests");
         boolean legacy = pending.stream().anyMatch(request -> !request.itemUse());
-        PersonUi.text(card, getString(legacy ? R.string.points_pending : R.string.points_pending_uses), true);
+        OverviewUi.homeHeader(card, legacy ? R.string.points_pending : R.string.points_pending_uses);
         if (pending.isEmpty()) PersonUi.text(card, getString(R.string.points_no_pending), false);
         for (int i = 0; i < pending.size(); i++) {
             if (i > 0) OverviewUi.divider(card);
@@ -637,7 +637,7 @@ public final class PointsActivity extends RolePage {
     private void recentActivity(ViewState state) {
         LinearLayout card = PersonUi.card(body);
         card.setTag("points_recent_activity");
-        PersonUi.text(card, getString(R.string.points_recent_activity), true);
+        OverviewUi.homeHeader(card, R.string.points_recent_activity);
         for (Request request : state.requests()) {
             if (request.waitingPurchase()) PointsViews.row(card, null, request.item().title(),
                     getString(R.string.points_purchase_waiting), "", null);
@@ -701,11 +701,11 @@ public final class PointsActivity extends RolePage {
         }
         List<Entry> history = visibleHistory(state);
         if (!history.isEmpty()) {
-            PointsViews.section(body, R.string.points_recent_activity);
             balanceHistoryPage = Math.min(balanceHistoryPage, (history.size() - 1) / HISTORY_ROWS);
             pageControls(Page.HISTORY, balanceHistoryPage, history.size(), page -> balanceHistoryPage = page);
             LinearLayout activity = PersonUi.card(body);
             activity.setTag("points_balance_history");
+            OverviewUi.homeHeader(activity, R.string.points_recent_activity);
             for (Entry entry : historyPage(history, balanceHistoryPage)) entry(activity, entry, state, true);
         }
         if (closed.isEmpty() && history.isEmpty()) PersonUi.text(body, getString(R.string.points_no_history), false);

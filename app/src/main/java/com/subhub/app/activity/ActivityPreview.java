@@ -12,6 +12,7 @@ import androidx.lifecycle.DefaultLifecycleObserver;
 import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleOwner;
 import com.subhub.app.R;
+import com.subhub.app.people.OverviewUi;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonRoutes;
 import com.subhub.app.people.PersonUi;
@@ -115,20 +116,20 @@ public final class ActivityPreview {
             setTag("activity_preview:" + (person == null ? "all" : person.value()));
             setBackgroundResource(overview || subs ? R.drawable.bg_overview_card : R.drawable.bg_card);
             com.subhub.app.util.UiIdentity.cardPadding(this);
-            if (subs) com.subhub.app.people.OverviewUi.heading(this, R.string.overview_activity, 0, null);
-            else if (overview) {
-                com.subhub.app.people.OverviewUi.homeHeader(this, R.string.overview_activity)
+            if (subs) OverviewUi.heading(this, R.string.overview_activity, 0, null);
+            else {
+                int title = R.string.overview_activity;
+                if (!overview) title = ActivitySources.repository().localOnly()
+                        ? R.string.dom_activity_recent_local : R.string.dom_activity_recent;
+                OverviewUi.homeHeader(this, title)
                         .action(R.string.dom_activity_view_all, this::openAll)
                         .setTag("activity_preview_view_all:" + (person == null ? "all" : person.value()));
-            } else PersonUi.text(this, context.getString(ActivitySources.repository().localOnly()
-                    ? R.string.dom_activity_recent_local : R.string.dom_activity_recent), true);
+            }
             rows = PersonUi.column(context);
             addView(rows, new LayoutParams(-1, -2));
             PersonUi.text(rows, context.getString(R.string.role_loading), false);
-            if (subs) com.subhub.app.people.OverviewUi.row(this, R.drawable.ic_shell_activity,
+            if (subs) OverviewUi.row(this, R.drawable.ic_shell_activity,
                     context.getString(R.string.people_show_all_activity), "", this::openAll).setTag("people_activity_open");
-            else if (!overview) PersonUi.action(this, R.string.dom_activity_view_all, this::openAll, false)
-                    .setTag("activity_preview_view_all:" + (person == null ? "all" : person.value()));
         }
 
         private void openAll() {

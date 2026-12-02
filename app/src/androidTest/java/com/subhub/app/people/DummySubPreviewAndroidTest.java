@@ -600,11 +600,13 @@ public final class DummySubPreviewAndroidTest {
             onView(withText(R.string.points_view_history)).perform(revealAboveNavigation(), click());
             await(() -> tagged(activity.get(), "points_balance_history") != null);
             scenario.onActivity(page -> assertEquals(24,
-                    ((ViewGroup) tagged(page, "points_balance_history")).getChildCount()));
+                    pointsSectionCard(page, "points_balance_history", R.string.points_recent_activity).getChildCount() - 1));
             onView(withText(R.string.journal_next)).perform(revealAboveNavigation(), click());
-            await(() -> ((ViewGroup) tagged(activity.get(), "points_balance_history")).getChildCount() == 6);
+            await(() -> pointsSectionCard(activity.get(), "points_balance_history", R.string.points_recent_activity)
+                    .getChildCount() - 1 == 6);
             onView(withText(R.string.journal_previous)).perform(revealAboveNavigation(), click());
-            await(() -> ((ViewGroup) tagged(activity.get(), "points_balance_history")).getChildCount() == 24);
+            await(() -> pointsSectionCard(activity.get(), "points_balance_history", R.string.points_recent_activity)
+                    .getChildCount() - 1 == 24);
         }
     }
 
@@ -680,7 +682,10 @@ public final class DummySubPreviewAndroidTest {
         ViewGroup card = (ViewGroup) tagged(activity, tag);
         assertNotNull("Missing Points section card " + tag, card);
         assertNotNull(card.getBackground());
-        assertTrue(hasText(card.getChildAt(0), activity.getString(heading)));
+        assertTrue(card.getChildAt(0) instanceof OverviewUi.HomeHeader);
+        View header = card.getChildAt(0);
+        assertTrue(hasText(header.findViewWithTag("home_card_title"), activity.getString(heading)));
+        assertNotNull(header.findViewWithTag("home_card_underline"));
         return card;
     }
 

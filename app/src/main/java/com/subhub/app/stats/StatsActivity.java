@@ -9,6 +9,7 @@ import android.widget.*;
 import com.subhub.app.R;
 import com.subhub.app.penance.*;
 import com.subhub.app.people.LocalPersonRepository;
+import com.subhub.app.people.OverviewUi;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonSnapshot;
 import com.subhub.app.people.PersonUi;
@@ -811,13 +812,10 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
     }
 
     void heading(LinearLayout parent, int title) {
-        TextView label = text(parent, getString(title), 16, false);
         int icon = title == R.string.stats_recent_sessions || title == R.string.profile_stats_current_session
                 || title == R.string.dom_stats_current ? R.drawable.ic_overview_clock
                 : R.drawable.ic_nav_stats;
-        com.subhub.app.util.UiIdentity.sectionIcon(label, icon);
-        label.setTypeface(null, Typeface.BOLD);
-        androidx.core.view.ViewCompat.setAccessibilityHeading(label, true);
+        OverviewUi.homeHeader(parent, title, icon);
     }
 
     LinearLayout row(LinearLayout parent, int label, String value) {
