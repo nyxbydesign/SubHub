@@ -214,6 +214,7 @@ public class RemoteActivityAndroidTest {
         RemoteStore local = database(); String name = databases.get(databases.size() - 1);
         RemoteActivityRepository repository = new RemoteActivityRepository(context, local, () -> {}, notifications);
         ActivityRepository priorUi = ActivitySources.repository();
+        String priorForeground = com.subhub.app.appmode.ForegroundAppState.snapshot().packageName;
         java.lang.reflect.Field installed = RemoteActivityRecorder.class.getDeclaredField("installed"); installed.setAccessible(true);
         RemoteActivityRecorder.Sink priorRecorder = (RemoteActivityRecorder.Sink) installed.get(null);
         com.subhub.app.appmode.AppModeManager mode = new com.subhub.app.appmode.AppModeManager(context);
@@ -231,13 +232,15 @@ public class RemoteActivityAndroidTest {
                     com.subhub.app.service.ScreenshotAccessibilityService instance = new com.subhub.app.service.ScreenshotAccessibilityService();
                     java.lang.reflect.Method attach = android.content.ContextWrapper.class.getDeclaredMethod("attachBaseContext", Context.class);
                     attach.setAccessible(true); attach.invoke(instance, context);
-                    java.lang.reflect.Field penanceField = instance.getClass().getDeclaredField("penance"); penanceField.setAccessible(true);
-                    penanceField.set(instance, new PenanceManager(context)); service.set(instance);
+                    Object pipeline = com.subhub.app.service.AccessibilityPipelineFixture.installDetachedEvents(instance);
+                    com.subhub.app.service.AccessibilityPipelineFixture.set(pipeline, "recognitionActive", false);
+                    service.set(instance);
                 } catch (Exception failure) { throw new AssertionError(failure); }
             });
             // Invoke the actual callback without granting/binding Accessibility or starting capture.
             // This proves the service-to-recorder edge, not Android's live event delivery.
-            for (String app : Arrays.asList("com.example.seed", "com.example.outside", "com.example.outside", "com.android.systemui")) {
+            for (String app : List.of("com.example.seed", "com.example.outside", "com.example.outside",
+                    "com.android.systemui", "com.android.settings", "com.android.settings")) {
                 androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
                     android.view.accessibility.AccessibilityEvent event = android.view.accessibility.AccessibilityEvent.obtain(
                             android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED);
@@ -245,15 +248,21 @@ public class RemoteActivityAndroidTest {
                     finally { event.recycle(); }
                 });
             }
-            drain(repository); assertEquals(1, repository.recent(PersonId.LOCAL, 20).size());
-            ActivityEntry entry = repository.recent(PersonId.LOCAL, 1).get(0);
-            assertEquals("com.example.outside", entry.event.packageName); assertFalse(entry.unread);
+            drain(repository);
+            List<ActivityEntry> rows = repository.recent(PersonId.LOCAL, 20);
+            assertEquals(2, rows.size());
+            assertEquals(Set.of("com.example.outside", "com.android.settings"), rows.stream()
+                    .map(row -> row.event.packageName).collect(java.util.stream.Collectors.toSet()));
+            assertTrue(rows.stream().allMatch(row -> row.event.kind == ActivityEvent.Kind.APP_OPENED && !row.unread));
+            ActivityEntry entry = rows.stream().filter(row -> row.event.packageName.equals("com.example.outside"))
+                    .findFirst().orElse(null);
+            assertNotNull(entry);
             assertTrue(repository.load(null, 20).entries.isEmpty());
             assertTrue(repository.recent(null, 20).isEmpty()); assertEquals(0, repository.unreadCount());
-            assertEquals(entry.key, repository.load("local:MAX", 20).entries.get(0).key);
+            assertTrue(repository.load("local:MAX", 20).entries.stream().anyMatch(row -> row.key.equals(entry.key)));
             repository.close(); local.close(); local = new RemoteStore(context, name);
             repository = new RemoteActivityRepository(context, local, () -> {}, notifications); drain(repository);
-            assertEquals(entry.key, repository.recent(PersonId.LOCAL, 1).get(0).key);
+            assertTrue(repository.recent(PersonId.LOCAL, 20).stream().anyMatch(row -> row.key.equals(entry.key)));
             assertTrue(repository.load(null, 20).entries.isEmpty());
             ActivitySources.install(repository); authenticateDom();
             Intent localHistory = new Intent(context, DomActivityActivity.class)
@@ -273,6 +282,7 @@ public class RemoteActivityAndroidTest {
             }
         } finally {
             ActivitySources.install(priorUi); RemoteActivityRecorder.install(priorRecorder);
+            com.subhub.app.appmode.ForegroundAppState.update(priorForeground);
             repository.close(); local.close();
         }
     }
