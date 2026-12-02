@@ -1,6 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="points_title">Points</string>
+    <string name="points_notice_request_choice">Points purchase requests</string>
+    <string name="points_notice_balance_choice">Points balance changes</string>
+    <string name="points_notice_request">New Points purchase request</string>
+    <string name="points_notice_review">Open Points to review it.</string>
+    <plurals name="points_notice_received">
+        <item quantity="one">Received %1$,d point.</item>
+        <item quantity="other">Received %1$,d points.</item>
+    </plurals>
+    <plurals name="points_notice_deducted">
+        <item quantity="one">Deducted %1$,d point.</item>
+        <item quantity="other">Deducted %1$,d points.</item>
+    </plurals>
     <string name="points_shop">Shop</string>
     <string name="points_manage_shop">Manage shop</string>
     <string name="points_add_item">Add item</string>

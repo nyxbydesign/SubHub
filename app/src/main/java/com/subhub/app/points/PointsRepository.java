@@ -490,6 +490,7 @@ public final class PointsRepository {
         Map<String, Integer> taskRewards = tasks.pointsRewards(peer);
         JSONObject result;
         boolean changed;
+        List<String> newRequests = new ArrayList<>();
         synchronized (SubFeaturePolicy.LOCK) {
             synchronized (authority) {
                 requireActive(peer, Role.DOM);
@@ -512,7 +513,9 @@ public final class PointsRepository {
                         Item item = PointsLedger.item(op.getJSONObject("item"));
                         Quote quote = Quote.from(op.getJSONObject("quote"));
                         validateQuote(item, quote);
+                        boolean fresh = !state.ledger.purchases.containsKey(id);
                         state.ledger.request(id, item, quote, now());
+                        if (fresh && state.ledger.purchases.get(id).status() == Status.PENDING) newRequests.add(id);
                     } else if ("effect".equals(op.getString("kind"))) {
                         String requestId = PointsLedger.id(op.getString("request"));
                         boolean applied = op.getBoolean("applied");
@@ -536,6 +539,9 @@ public final class PointsRepository {
                         .put("historyMore", next < state.ledger.entries.size());
                 if (changed) write(peer, state);
             }
+        }
+        if (!newRequests.isEmpty()) synchronized (authority) {
+            if (activeForNotice(peer)) for (String id : newRequests) PointsNotifications.request(context, peer, id);
         }
         if (changed) notifyChanged();
         return result;
@@ -569,6 +575,7 @@ public final class PointsRepository {
         Map<String, Integer> rewards = decodeTaskRewards(projection.optJSONObject("taskRewards"));
         boolean taskRewardsChanged;
         boolean changed;
+        Map<String, Entry> newEntries = new LinkedHashMap<>();
         synchronized (authority) {
             requireActive(peer, Role.SUB);
             State state = read(peer);
@@ -581,6 +588,11 @@ public final class PointsRepository {
             ledger.entries.putAll(state.ledger.entries);
             ledger.readHistory(historyPage, PointsLedger.MAX_HISTORY);
             ledger.entries.putAll(newest);
+            if (state.ledger.entries.size() != ledger.entries.size()) {
+                ledger.entries.forEach((id, entry) -> {
+                    if (!state.ledger.entries.containsKey(id)) newEntries.put(id, entry);
+                });
+            }
             state.historyThrough += historyPage.length();
             ledger.apps.putAll(appOptions);
             ledger.features.putAll(featureOptions);
@@ -594,6 +606,10 @@ public final class PointsRepository {
             changed = !before.equals(state.encode(false).toString());
             if (changed) write(peer, state);
         }
+        if (!newEntries.isEmpty()) synchronized (authority) {
+            if (activeForNotice(peer)) newEntries.forEach(
+                    (id, entry) -> PointsNotifications.balance(context, peer, id, entry.points()));
+        }
         if (changed) notifyChanged();
         if (taskRewardsChanged) TaskRuntime.get(context).pointsRewardsChanged();
         for (Purchase purchase : ledger.purchases.values()) {
@@ -603,6 +619,11 @@ public final class PointsRepository {
             requireActive(peer, Role.SUB);
             return projection.getBoolean("historyMore") || !read(peer).outbox.isEmpty();
         }
+    }
+
+    private boolean activeForNotice(Peer peer) {
+        Peer current = authority.peer(peer.identity, peer.generation);
+        return current != null && current.state == RemoteStore.State.ACTIVE && current.localRole == peer.localRole;
     }
 
     private void applyAndAcknowledge(Peer peer, Purchase purchase) throws Exception {

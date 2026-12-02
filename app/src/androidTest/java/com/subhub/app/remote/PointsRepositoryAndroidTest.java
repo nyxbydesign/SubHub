@@ -5,8 +5,12 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import android.app.Notification;
+import android.app.NotificationManager;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.SystemClock;
+import android.service.notification.StatusBarNotification;
 
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -122,6 +126,83 @@ public final class PointsRepositoryAndroidTest {
         RemoteStore.Peer peer = dom.peer(identity, invite.id);
         enable(dom, peer, points, ownedKeys);
         return RemotePersonRepository.id(peer);
+    }
+
+    @Test public void pointsNoticesFollowNewBalanceEntriesAndPurchaseRequests() throws Exception {
+        org.junit.Assume.assumeTrue("Use the disposable Android notification fixture",
+                "true".equals(InstrumentationRegistry.getArguments().getString("points_notification_fixture")));
+        NotificationManager notices = context.getSystemService(NotificationManager.class);
+        assertTrue("Android notification permission is required", notices.areNotificationsEnabled());
+        SharedPreferences points = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
+        List<String> ownedKeys = new ArrayList<>();
+        try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context)) {
+            RemoteStore sub = RemoteFeature.get(context).store;
+            RemoteStore.Peer subPeer = sub.peers(false).stream().findFirst().orElseThrow();
+            enable(sub, subPeer, points, ownedKeys);
+            fixture.switchDom();
+            RemoteStore dom = RemoteFeature.get(context).store;
+            RemoteStore.Peer domPeer = dom.peers(false).stream().findFirst().orElseThrow();
+            enable(dom, domPeer, points, ownedKeys);
+            String subTag = "subhub.optional:SUB:POINTS:" + subPeer.identity + ":" + subPeer.generation + ":";
+            String domTag = "subhub.optional:DOM:POINTS:" + domPeer.identity + ":" + domPeer.generation + ":";
+            try {
+                var author = new PointsRepository(context);
+                author.grant(fixture.subPerson, 12, "Synthetic grant");
+                author.remove(fixture.subPerson, 1, "Synthetic deduction");
+                author.saveItem(fixture.subPerson, new Item("", "Choose a movie", "", 4,
+                        "movie", Effect.CUSTOM, List.of(), 0));
+                PointsRepository buyer = transfer(fixture, dom, domPeer, sub, subPeer, false);
+                List<StatusBarNotification> balance = awaitNotices(notices, subTag, 2);
+                assertTrue(balance.stream().anyMatch(row -> body(row).equals(context.getResources()
+                        .getQuantityString(com.subhub.app.R.plurals.points_notice_received, 12, 12))));
+                assertTrue(balance.stream().anyMatch(row -> body(row).equals(context.getResources()
+                        .getQuantityString(com.subhub.app.R.plurals.points_notice_deducted, 1, 1))));
+                balance.forEach(row -> notices.cancel(row.getTag(), row.getId()));
+
+                buyer.request(PersonId.LOCAL, buyer.state(PersonId.LOCAL).items().get(0), "");
+                JSONObject page = PointsRepository.outgoingPage(context, sub, subPeer);
+                fixture.switchDom();
+                JSONObject projection = PointsRepository.acceptPage(context, dom, domPeer, page);
+                StatusBarNotification request = awaitNotices(notices, domTag, 1).get(0);
+                assertEquals(context.getString(com.subhub.app.R.string.points_notice_request),
+                        request.getNotification().extras.getString(Notification.EXTRA_TITLE));
+                notices.cancel(request.getTag(), request.getId());
+                PointsRepository.acceptPage(context, dom, domPeer, page);
+                fixture.switchSub();
+                assertFalse(PointsRepository.acceptProjection(context, sub, subPeer, projection));
+                assertTrue(awaitNotices(notices, subTag, 0).isEmpty());
+                assertTrue(awaitNotices(notices, domTag, 0).isEmpty());
+            } finally {
+                activeNotices(notices, subTag).forEach(row -> notices.cancel(row.getTag(), row.getId()));
+                activeNotices(notices, domTag).forEach(row -> notices.cancel(row.getTag(), row.getId()));
+            }
+        } finally {
+            SharedPreferences.Editor cleanup = points.edit();
+            for (String key : ownedKeys) cleanup.remove(key);
+            assertTrue(cleanup.commit());
+        }
+    }
+
+    private static String body(StatusBarNotification row) {
+        return row.getNotification().extras.getString(Notification.EXTRA_TEXT);
+    }
+
+    private static List<StatusBarNotification> awaitNotices(NotificationManager manager, String prefix, int count) {
+        long end = SystemClock.elapsedRealtime() + 3000;
+        List<StatusBarNotification> result;
+        do {
+            result = activeNotices(manager, prefix);
+            if (result.size() == count) return result;
+            SystemClock.sleep(30);
+        } while (SystemClock.elapsedRealtime() < end);
+        throw new AssertionError("Expected " + count + " Points notifications, found " + result.size());
+    }
+
+    private static List<StatusBarNotification> activeNotices(NotificationManager manager, String prefix) {
+        List<StatusBarNotification> result = new ArrayList<>();
+        for (StatusBarNotification row : manager.getActiveNotifications())
+            if (row.getTag() != null && row.getTag().startsWith(prefix)) result.add(row);
+        return result;
     }
 
     private void enable(RemoteStore store, RemoteStore.Peer peer, SharedPreferences points, List<String> ownedKeys) {

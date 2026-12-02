@@ -117,6 +117,7 @@ JAVAC_MAIN_SOURCES = {
     b"app/src/main/java/com/subhub/app/points/PointsFeaturePauses.java": "main_points_feature_pauses",
     b"app/src/main/java/com/subhub/app/points/PointsItemEditor.java": "main_points_item_editor",
     b"app/src/main/java/com/subhub/app/points/PointsLedger.java": "main_points_ledger",
+    b"app/src/main/java/com/subhub/app/points/PointsNotifications.java": "main_points_notifications",
     b"app/src/main/java/com/subhub/app/points/PointsPeer.java": "main_points_peer",
     b"app/src/main/java/com/subhub/app/points/PointsRepository.java": "main_points_repository",
     b"app/src/main/java/com/subhub/app/points/PointsViews.java": "main_points_views",
