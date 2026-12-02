@@ -39,6 +39,7 @@ public final class JournalRuntime {
     private final File root;
     private final Map<String, Set<String>> drafts = new HashMap<>();
     private final Map<String, JournalAttachment> draftReferences = new HashMap<>();
+    private volatile long ownPreviewRevision;
     private Runnable changed = () -> { };
 
     public static synchronized JournalRuntime get(Context context) {
@@ -118,6 +119,21 @@ public final class JournalRuntime {
         }
     }
 
+    record OwnPreview(JournalEntry entry, boolean shared, long revision) {}
+
+    OwnPreview ownPreview(boolean dom) throws Exception {
+        synchronized (authority) {
+            requireScreen(dom);
+            JournalEntry entry = entries.latest(dom, null, false);
+            return new OwnPreview(entry, entry != null && !entries.audience(dom, entry.id).isEmpty(), ownPreviewRevision);
+        }
+    }
+
+    boolean current(OwnPreview preview, boolean dom) {
+        requireScreen(dom);
+        return preview.revision() == ownPreviewRevision;
+    }
+
     public JournalEntry entry(boolean dom, PersonId target, String id) throws Exception {
         synchronized (authority) {
             requireScreen(dom);
@@ -165,6 +181,7 @@ public final class JournalRuntime {
                 if (!assets.isComplete(item.hash) || assets.length(item.hash) != item.length)
                     throw new IOException("Journal attachment unavailable");
             entries.save(dom, entry, selected);
+            ownPreviewRevision++;
             networkChanged = previous.stream().anyMatch(value -> !value.startsWith("local-"))
                     || selected.stream().anyMatch(value -> !value.startsWith("local-"));
         }
@@ -175,7 +192,9 @@ public final class JournalRuntime {
         boolean networkChanged;
         synchronized (authority) {
             requireScreen(dom); networkChanged = entries.audience(dom, id).stream().anyMatch(value -> !value.startsWith("local-"));
-            entries.delete(dom, id); prune(own(dom), entries.media(dom, null));
+            entries.delete(dom, id);
+            ownPreviewRevision++;
+            prune(own(dom), entries.media(dom, null));
         }
         if (networkChanged) changed.run();
     }

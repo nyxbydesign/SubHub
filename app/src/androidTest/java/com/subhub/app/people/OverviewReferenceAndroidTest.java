@@ -140,7 +140,7 @@ public final class OverviewReferenceAndroidTest {
             public void markRead(List<String> keys) { }
         });
         domShared = entry(true, "A shared plan for the day.", true, 3000);
-        domPrivate = entry(true, "A good day to slow down.", false, 1000);
+        domPrivate = entry(true, "A good day to slow down.", "An owned private entry.", false, 1000);
         subPrivate = entry(false, "Today's progress", "A little progress today.", false, 1000);
         ControllerPinManager.enterDomMode();
         assertTrue(new FavoriteSubStore(context).toggle(people.get().get(0)));
@@ -218,9 +218,31 @@ public final class OverviewReferenceAndroidTest {
 
     @Test @SdkSuppress(minSdkVersion = 29)
     public void domOverviewUsesItsOwnJournalAndRecordedFactsAndOpensTheFavoriteIdentity() throws Exception {
+        AtomicReference<List<String>> firstFrameMissing = new AtomicReference<>();
+        ActivityLifecycleCallback observeFirstDraw = (candidate, stage) -> {
+            if (!(candidate instanceof MainActivity) || stage != Stage.STARTED || firstFrameMissing.get() != null) return;
+            View root = candidate.findViewById(R.id.home_dom_overview);
+            root.getViewTreeObserver().addOnDrawListener(new ViewTreeObserver.OnDrawListener() {
+                @Override public void onDraw() {
+                    if (firstFrameMissing.get() != null || !root.isShown()
+                            || tagged(candidate, "home_journal:dom") == null) return;
+                    List<String> missing = new ArrayList<>();
+                    for (String tag : List.of("activity_preview_entry:overview-fact-0", "achievement_recent_badges"))
+                        if (tagged(candidate, tag) == null) missing.add(tag);
+                    if (!hasText(root, "A good day to slow down.")) missing.add("saved Journal entry");
+                    firstFrameMissing.set(missing);
+                    root.post(() -> {
+                        if (root.getViewTreeObserver().isAlive()) root.getViewTreeObserver().removeOnDrawListener(this);
+                    });
+                }
+            });
+        };
+        onMain(() -> ActivityLifecycleMonitorRegistry.getInstance().addLifecycleCallback(observeFirstDraw));
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
             MainActivity activity = resumed(MainActivity.class);
             await(() -> hasText(activity.findViewById(R.id.home_dom_overview), "A good day to slow down."));
+            await(() -> firstFrameMissing.get() != null);
+            assertEquals("First populated Dom Overview frame", List.of(), firstFrameMissing.get());
             capture(activity, "overview-dom-top", null);
             capture(activity, "overview-dom-journal", "home_journal:dom");
             capture(activity, "overview-dom-recent", "home_recent_person:" + people.get().get(1).id.value());
@@ -252,6 +274,8 @@ public final class OverviewReferenceAndroidTest {
             onMain(selected::finish); resumed(MainActivity.class); scenario.recreate();
             MainActivity recreated = resumed(MainActivity.class);
             await(() -> tagged(recreated, "home_favorite:" + people.get().get(0).id.value()) != null);
+        } finally {
+            onMain(() -> ActivityLifecycleMonitorRegistry.getInstance().removeLifecycleCallback(observeFirstDraw));
         }
     }
 
@@ -395,13 +419,7 @@ public final class OverviewReferenceAndroidTest {
                 assertNull(tagged(a, "home_tasks").findViewWithTag("home_card_header"));
                 assertNull(tagged(a, "home_help").findViewWithTag("home_card_header"));
                 assertTimeServedCanvasFits(a.findViewById(R.id.service_elapsed));
-                try {
-                    TextView state = (TextView) tagged(a, "overview_session_state");
-                    android.text.Layout layout = state.getLayout(); assertNotNull(layout);
-                    java.lang.reflect.Field field = MainActivity.class.getDeclaredField("roleHome"); field.setAccessible(true);
-                    ((RoleHomePresenter) field.get(a)).renderOverviewSession(true, false);
-                    assertSame("Unchanged session status retains the laid-out session label", layout, state.getLayout());
-                } catch (ReflectiveOperationException failure) { throw new AssertionError(failure); }
+                assertFalse(tagged(a, "overview_session_state").isShown());
             });
             tap("home_journal:sub"); JournalActivity own = resumed(JournalActivity.class);
             assertFalse(own.getIntent().getBooleanExtra("journal_dom", true));
@@ -891,12 +909,18 @@ public final class OverviewReferenceAndroidTest {
         try {
             java.lang.reflect.Field paint = ServiceElapsedView.class.getDeclaredField("text");
             java.lang.reflect.Field label = ServiceElapsedView.class.getDeclaredField("overviewLabel");
-            java.lang.reflect.Field center = ServiceElapsedView.class.getDeclaredField("center");
-            paint.setAccessible(true); label.setAccessible(true); center.setAccessible(true);
+            java.lang.reflect.Field captionPaint = ServiceElapsedView.class.getDeclaredField("caption");
+            paint.setAccessible(true); label.setAccessible(true); captionPaint.setAccessible(true);
             Paint text = (Paint) paint.get(elapsed);
-            android.graphics.RectF region = (android.graphics.RectF) center.get(elapsed);
-            assertTrue(text.measureText((String) label.get(elapsed)) <= region.width() + 1f);
-            assertTrue(text.descent() - text.ascent() <= region.height() + 1f);
+            Paint caption = (Paint) captionPaint.get(elapsed);
+            String captionText = elapsed.getContext().getString(R.string.overview_time_served);
+            float scale = text.getTextSize() / android.util.TypedValue.applyDimension(
+                    android.util.TypedValue.COMPLEX_UNIT_SP, 32, elapsed.getResources().getDisplayMetrics());
+            float gap = 8 * elapsed.getResources().getDisplayMetrics().density * scale;
+            assertTrue(text.measureText((String) label.get(elapsed)) + gap + caption.measureText(captionText)
+                    <= elapsed.getWidth() + 1f);
+            assertTrue(Math.max(text.descent(), caption.descent()) - Math.min(text.ascent(), caption.ascent())
+                    <= elapsed.getHeight() + 1f);
         } catch (ReflectiveOperationException failure) { throw new AssertionError(failure); }
     }
 

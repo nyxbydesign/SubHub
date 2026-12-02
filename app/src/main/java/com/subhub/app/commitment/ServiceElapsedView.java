@@ -17,6 +17,7 @@ public final class ServiceElapsedView extends View {
     private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint arc = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
+    private final Paint caption = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
     private final RectF circle = new RectF(), center = new RectF();
     private String label = "", overviewLabel = "";
     private float fraction;
@@ -34,6 +35,7 @@ public final class ServiceElapsedView extends View {
         text.setColor(context.getColor(R.color.text_primary));
         text.setTypeface(Typeface.DEFAULT_BOLD);
         text.setTextAlign(Paint.Align.CENTER);
+        caption.setColor(context.getColor(R.color.text_secondary));
         ViewCompat.setScreenReaderFocusable(this, true);
     }
 
@@ -85,12 +87,7 @@ public final class ServiceElapsedView extends View {
         super.onDraw(canvas);
         if (getWidth() <= 0 || getHeight() <= 0) return;
         if (overview) {
-            float width = Math.max(0, getWidth());
-            float height = Math.min(getHeight(), width * 76 / 240f);
-            center.set(0, (getHeight() - height) / 2f, width, (getHeight() + height) / 2f);
-            text.setTextAlign(Paint.Align.LEFT);
-            fitText(overviewLabel, 32);
-            canvas.drawText(overviewLabel, 0, (getHeight() - text.ascent() - text.descent()) / 2f, text);
+            drawOverview(canvas);
             return;
         }
         text.setTextAlign(Paint.Align.CENTER);
@@ -109,9 +106,25 @@ public final class ServiceElapsedView extends View {
         canvas.drawText(label, x, y - (text.ascent() + text.descent()) / 2, text);
     }
 
+    private void drawOverview(Canvas canvas) {
+        String title = getContext().getString(R.string.overview_time_served);
+        float timeSize = sp(32), captionSize = sp(13), gap = dp(8);
+        text.setTextAlign(Paint.Align.LEFT);
+        text.setTextSize(timeSize);
+        caption.setTextSize(captionSize);
+        float lineWidth = text.measureText(overviewLabel) + gap + caption.measureText(title);
+        float lineHeight = Math.max(text.descent(), caption.descent()) - Math.min(text.ascent(), caption.ascent());
+        float scale = Math.min(1f, Math.min(getWidth() / Math.max(1f, lineWidth), getHeight() / Math.max(1f, lineHeight)));
+        text.setTextSize(timeSize * scale);
+        caption.setTextSize(captionSize * scale);
+        float baseline = (getHeight() - Math.min(text.ascent(), caption.ascent())
+                - Math.max(text.descent(), caption.descent())) / 2f;
+        canvas.drawText(overviewLabel, 0, baseline, text);
+        canvas.drawText(title, text.measureText(overviewLabel) + gap * scale, baseline, caption);
+    }
+
     private void fitText(String value, int sp) {
-        float preferred = android.util.TypedValue.applyDimension(
-                android.util.TypedValue.COMPLEX_UNIT_SP, sp, getResources().getDisplayMetrics());
+        float preferred = sp(sp);
         text.setTextSize(preferred);
         float widthScale = center.width() / Math.max(1f, text.measureText(value));
         float heightScale = center.height() / Math.max(1f, text.descent() - text.ascent());
@@ -124,4 +137,8 @@ public final class ServiceElapsedView extends View {
     }
 
     private float dp(float value) { return value * getResources().getDisplayMetrics().density; }
+    private float sp(float value) {
+        return android.util.TypedValue.applyDimension(
+                android.util.TypedValue.COMPLEX_UNIT_SP, value, getResources().getDisplayMetrics());
+    }
 }

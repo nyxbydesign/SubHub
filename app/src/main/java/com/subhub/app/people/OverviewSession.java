@@ -24,7 +24,7 @@ final class OverviewSession {
     private final OverviewUi.HomeHeader header, pairedHeader;
     private final LinearLayout pairedMetrics, statusLine, time, timeCopy;
     private final ImageView clockIcon;
-    private final TextView state, caption, pay, pause, end;
+    private final TextView state, pay, pause, end;
     private final View stateDot;
     private final ActionFooter footer;
     private final Drawable normalPauseBackground;
@@ -84,8 +84,6 @@ final class OverviewSession {
         time.addView(clockIcon, new LinearLayout.LayoutParams(dp(56), dp(56)));
         timeCopy = PersonUi.column(activity);
         time.addView(timeCopy, new LinearLayout.LayoutParams(0, -2, 1));
-        caption = OverviewUi.text(activity, activity.getString(R.string.overview_time_served), 13, false);
-        caption.setTag("overview_time_served");
         footer = new ActionFooter(activity);
         footer.setTag("overview_session_actions");
     }
@@ -110,9 +108,10 @@ final class OverviewSession {
         service.setLayoutParams(serviceSize);
         service.setTouchDelegate(null);
         for (View view : new View[]{header, pairedHeader, active, pairedMetrics, time, clock, statusLine,
-                caption, footer, relationship, pay, pause, end}) detach(view);
+                footer, relationship, pay, pause, end}) detach(view);
         status.setVisibility(compact ? View.GONE : View.VISIBLE);
         clock.setOverview(compact);
+        clock.setTag(compact ? "overview_time_served" : null);
         originalCaption.setVisibility(compact ? View.GONE : View.VISIBLE);
         if (!compact) {
             active.addView(clock, originalClockSize);
@@ -129,7 +128,6 @@ final class OverviewSession {
             copySize.setMarginStart(merged ? 0 : dp(14));
             timeCopy.setLayoutParams(copySize);
             timeCopy.addView(clock, new LinearLayout.LayoutParams(-1, clockHeight()));
-            timeCopy.addView(caption, new LinearLayout.LayoutParams(-1, -2));
             active.addView(time, new LinearLayout.LayoutParams(-1, -2));
             if (merged) addPairedMetrics();
             else {
@@ -180,9 +178,9 @@ final class OverviewSession {
                 ? R.string.overview_session_active : R.string.overview_session_inactive;
         if (renderedState == next) return;
         renderedState = next;
+        statusLine.setVisibility(active && !paused ? View.GONE : View.VISIBLE);
         state.setText(next);
-        stateDot.setBackgroundTintList(ColorStateList.valueOf(activity.getColor(
-                active && !paused ? R.color.home_composition_current : R.color.text_muted)));
+        stateDot.setBackgroundTintList(ColorStateList.valueOf(activity.getColor(R.color.text_muted)));
     }
 
     private int clockHeight() { return dp(Math.round(44 * Math.max(1f, activity.getResources().getConfiguration().fontScale))); }

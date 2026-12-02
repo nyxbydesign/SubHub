@@ -11,6 +11,7 @@ import androidx.core.view.ViewCompat;
 import androidx.lifecycle.ViewModel;
 import androidx.lifecycle.ViewModelProvider;
 import com.subhub.app.R;
+import com.subhub.app.activity.ActivityPreview;
 import com.subhub.app.help.HelpActivity;
 import com.subhub.app.journal.JournalPreview;
 import com.subhub.app.security.ControllerPinManager;
@@ -182,7 +183,6 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
             renderedUsage = null;
             force = true;
         }
-        if (dom) ensureDomSections();
         if (data.isPending("role-home")) {
             if (force || dom != displayedDom) refreshQueued = true;
             return;
@@ -198,6 +198,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
         java.util.Locale locale = activity.getResources().getConfiguration().getLocales().get(0);
         long controllerRevision = ControllerPinManager.domWorkspaceRevision();
         long requestRevision = extraTime.revision();
+        boolean firstDomComposition = dom && (domPeople == null || domPeople.getParent() != domBody);
         boolean firstSubComposition = !dom && (subAchievements == null || subAchievements.getParent() != subBody);
         data.load("role-home", () -> {
             List<PersonSnapshot> values = new ArrayList<>();
@@ -224,13 +225,14 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
                 requests = new com.subhub.app.remote.ExtraTimeRequests(application, PersonId.LOCAL)
                         .snapshot(System.currentTimeMillis());
             } catch (Exception unavailable) { /* The Overview remains readable when request availability cannot be read. */ }
-            JournalPreview.Initial journal = firstSubComposition
-                    ? JournalPreview.loadInitial(application, false, PersonId.LOCAL) : null;
+            JournalPreview.Initial journal = firstDomComposition || firstSubComposition
+                    ? JournalPreview.loadInitial(application, dom, PersonId.LOCAL) : null;
+            ActivityPreview.Initial activityPreview = firstDomComposition ? ActivityPreview.loadOverview(application) : null;
             HomeAchievementPreview achievements = null;
-            if (firstSubComposition) try { achievements = HomeAchievementPreview.load(application, null); }
+            if (firstDomComposition || firstSubComposition) try { achievements = HomeAchievementPreview.load(application, null); }
             catch (RuntimeException unavailable) { /* The rest of Overview does not depend on achievement history. */ }
             return new HomeData(values, assigned, dom ? null : TaskSummary.read(application),
-                    access, relationshipUnavailable, generation, requests, requestRevision, journal, achievements);
+                    access, relationshipUnavailable, generation, requests, requestRevision, journal, activityPreview, achievements);
         }, loaded -> {
             try {
                 if (iconSource != com.subhub.app.relationships.RelationshipUi.provider() || authoritySource != People.keyholder()
@@ -249,7 +251,11 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
                         return;
                     }
                     soleTasksTarget = loaded.people.size() == 1 ? loaded.people.get(0).id : null;
+                    ensureDomSections(loaded.journal, loaded.activityPreview);
                     renderDom(loaded.people);
+                    if (loaded.achievements != null) domAchievements.render(loaded.achievements);
+                    else if (firstDomComposition) domAchievements.unavailable();
+                    else domAchievements.load(data, "home-achievement-preview");
                 }
                 else if (!loaded.people.isEmpty()) {
                     extraTime.accept(loaded.requests, loaded.requestRevision);
@@ -299,6 +305,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
     }
 
     private void renderDomUnavailable(int message) {
+        ensureDomSections(null, null);
         homeAccess = null;
         soleTasksTarget = null;
         resetDomSignatures();
@@ -324,8 +331,6 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
     }
 
     private void renderDom(List<PersonSnapshot> people) {
-        ensureDomSections();
-        domAchievements.load(data, "home-achievement-preview");
         PersonSnapshot favorite = favorites.resolve(people);
         List<Object> signature = favorite == null ? java.util.Collections.singletonList(favorites.identity())
                 : personSignature(favorite, true);
@@ -458,7 +463,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
         return tile;
     }
 
-    private void ensureDomSections() {
+    private void ensureDomSections(JournalPreview.Initial journal, ActivityPreview.Initial recentActivity) {
         if (domPeople != null && domPeople.getParent() == domBody
                 && domFavorite != null && domFavorite.getParent() == domPeople) return;
         domBody.removeAllViews();
@@ -469,10 +474,10 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
         domFavorite = PersonUi.column(activity); domSummary = PersonUi.column(activity); domRecent = PersonUi.column(activity);
         for (LinearLayout slot : new LinearLayout[]{domFavorite, domSummary})
             domPeople.addView(slot, new LinearLayout.LayoutParams(-1, -2));
-        com.subhub.app.journal.JournalPreview.addOverview(OverviewUi.card(domPeople), true,
-                () -> com.subhub.app.journal.JournalRoutes.own(activity, true));
+        JournalPreview.addOverview(OverviewUi.card(domPeople), true,
+                () -> com.subhub.app.journal.JournalRoutes.own(activity, true), journal);
         domPeople.addView(domRecent, new LinearLayout.LayoutParams(-1, -2));
-        com.subhub.app.activity.ActivityPreview.addOverview(domBody, data, "home-activity-preview");
+        ActivityPreview.addOverview(domBody, data, "home-activity-preview", recentActivity);
         domAchievements = achievementPreview(domBody);
         helpSafety(domBody, "home_help:dom");
     }
@@ -806,16 +811,17 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
         final com.subhub.app.remote.ExtraTimeRequests.Snapshot requests;
         final long requestRevision;
         final JournalPreview.Initial journal;
+        final ActivityPreview.Initial activityPreview;
         final HomeAchievementPreview achievements;
         HomeData(List<PersonSnapshot> people, AssignedDom dom, TaskSummary tasks,
                 com.subhub.app.relationships.RelationshipPresentation.Access access, boolean relationshipUnavailable,
                 String internalGeneration, com.subhub.app.remote.ExtraTimeRequests.Snapshot requests, long requestRevision,
-                JournalPreview.Initial journal, HomeAchievementPreview achievements) {
+                JournalPreview.Initial journal, ActivityPreview.Initial activityPreview, HomeAchievementPreview achievements) {
             this.people = people; this.dom = dom; this.tasks = tasks;
             this.access = access; this.relationshipUnavailable = relationshipUnavailable;
             this.internalGeneration = internalGeneration;
             this.requests = requests; this.requestRevision = requestRevision;
-            this.journal = journal; this.achievements = achievements;
+            this.journal = journal; this.activityPreview = activityPreview; this.achievements = achievements;
         }
     }
 }
