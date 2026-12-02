@@ -196,8 +196,9 @@ public final class OverviewUi {
         LinearLayout details = PersonUi.column(context);
         LinearLayout nameAndTime = row(details, 0, allowance.label, value, null,
                 compact ? ValueLayout.RESPONSIVE : ValueLayout.INLINE_END);
+        int compactLabelHeight = dp(context, 32);
         if (compact) {
-            nameAndTime.setMinimumHeight(dp(context, 32));
+            nameAndTime.setMinimumHeight(compactLabelHeight);
             nameAndTime.setPadding(0, dp(context, 4), 0, dp(context, 4));
         }
         android.widget.ProgressBar meter = com.subhub.app.appmode.AllowanceProgress.add(details, allowance, 0);
@@ -205,7 +206,10 @@ public final class OverviewUi {
         int iconInset = dp(context, 2);
         icon.setPadding(iconInset, iconInset, iconInset, iconInset);
         icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        LinearLayout meterRow = new com.subhub.app.appmode.AllowanceProgress.IconRow(icon, details, meter, 24, 12);
+        LinearLayout.LayoutParams meterSize = (LinearLayout.LayoutParams) meter.getLayoutParams();
+        int homeIconContentSize = compactLabelHeight + meterSize.topMargin + meterSize.height - iconInset * 2;
+        LinearLayout meterRow = new com.subhub.app.appmode.AllowanceProgress.IconRow(icon, details, meter, 24, 12,
+                homeIconContentSize);
         parent.addView(meterRow, new LinearLayout.LayoutParams(-1, -2));
         return icon;
     }

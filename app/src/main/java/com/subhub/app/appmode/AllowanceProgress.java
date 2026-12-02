@@ -38,15 +38,25 @@ public final class AllowanceProgress {
 
     /** Centers the app icon in the usage row and sizes it to the labels and meter. */
     public static final class IconRow extends LinearLayout {
+        private final ImageView icon;
         private final LinearLayout details;
         private final ProgressBar meter;
         private final LayoutParams iconParams;
         private final int standaloneSize, iconGap;
+        private final int iconContentLimit, minimumIconInset;
 
         public IconRow(ImageView icon, LinearLayout details, ProgressBar meter, int sizeDp, int gapDp) {
+            this(icon, details, meter, sizeDp, gapDp, 0);
+        }
+
+        public IconRow(ImageView icon, LinearLayout details, ProgressBar meter, int sizeDp, int gapDp,
+                int iconContentLimit) {
             super(icon.getContext());
+            this.icon = icon;
             this.details = details;
             this.meter = meter;
+            this.iconContentLimit = iconContentLimit;
+            minimumIconInset = icon.getPaddingLeft();
             standaloneSize = PersonUi.dp(getContext(), sizeDp);
             iconGap = PersonUi.dp(getContext(), gapDp);
             setOrientation(HORIZONTAL);
@@ -78,6 +88,13 @@ public final class AllowanceProgress {
                 }
             }
             iconParams.width = iconParams.height = size;
+            if (iconContentLimit > 0) {
+                // Inset the drawable without shrinking the measured icon slot or changing text width.
+                int contentSize = Math.max(0, Math.min(iconContentLimit, size - minimumIconInset * 2));
+                int firstInset = (size - contentSize) / 2;
+                int lastInset = size - contentSize - firstInset;
+                icon.setPadding(firstInset, firstInset, lastInset, lastInset);
+            }
             super.onMeasure(widthSpec, heightSpec);
         }
     }

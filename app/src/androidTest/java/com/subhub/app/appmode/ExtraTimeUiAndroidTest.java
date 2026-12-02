@@ -536,11 +536,9 @@ public final class ExtraTimeUiAndroidTest {
                             Math.abs(icon.getTop() + icon.getBottom() - ((View) icon.getParent()).getHeight()) <= 1);
                     assertEquals(android.widget.ImageView.ScaleType.FIT_CENTER,
                             ((android.widget.ImageView) icon).getScaleType());
-                    int inset = com.subhub.app.people.PersonUi.dp(a, 2);
-                    assertEquals(inset, icon.getPaddingLeft());
-                    assertEquals(inset, icon.getPaddingRight());
-                    assertEquals(inset, icon.getPaddingTop());
-                    assertEquals(inset, icon.getPaddingBottom());
+                    com.subhub.app.NativeUiActions.assertCenteredDrawableAtSize((android.widget.ImageView) icon,
+                            com.subhub.app.people.PersonUi.dp(a, 32) + progress.getHeight()
+                                    - com.subhub.app.people.PersonUi.dp(a, 2));
                     assertTrue(hasText(block, a.getString(R.string.role_allowance_usage, 5L, 5L)));
                     readable(block);
                 });

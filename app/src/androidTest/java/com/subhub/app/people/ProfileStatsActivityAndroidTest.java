@@ -360,8 +360,11 @@ public final class ProfileStatsActivityAndroidTest {
         LinearLayout section = PersonUi.column(compact);
         String longName = "A deliberately long installed application label";
         String usage = compact.getString(R.string.role_allowance_usage, 10, 120);
-        View icon = OverviewUi.appTimeRow(section,
-                new PersonSnapshot.Allowance("fixture.compact", longName, 600_000L, 120), usage, false);
+        PersonSnapshot.Allowance allowance = new PersonSnapshot.Allowance("fixture.compact", longName, 600_000L, 120);
+        android.widget.ImageView icon = OverviewUi.appTimeRow(section, allowance, usage, false);
+        android.widget.ImageView homeIcon = OverviewUi.appTimeRow(section, allowance, usage, true);
+        icon.setImageResource(R.drawable.ic_settings_apps);
+        homeIcon.setImageResource(R.drawable.ic_settings_apps);
         section.measure(View.MeasureSpec.makeMeasureSpec(PersonUi.dp(compact, 256), View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
         section.layout(0, 0, section.getMeasuredWidth(), section.getMeasuredHeight());
@@ -369,6 +372,8 @@ public final class ProfileStatsActivityAndroidTest {
         LinearLayout details = (LinearLayout) progress.getParent();
         LinearLayout nameAndTime = (LinearLayout) details.getChildAt(0);
         assertMeterSpan(icon, nameAndTime, progress);
+        com.subhub.app.NativeUiActions.assertCenteredDrawableAtSize(homeIcon,
+                PersonUi.dp(compact, 32) + progress.getHeight() - PersonUi.dp(compact, 2));
         assertInlineAppTime(nameAndTime, usage);
         LinearLayout copy = (LinearLayout) nameAndTime.getChildAt(0);
         TextView label = (TextView) copy.getChildAt(0);
@@ -387,11 +392,8 @@ public final class ProfileStatsActivityAndroidTest {
                 Math.abs(icon.getTop() + icon.getBottom() - ((View) icon.getParent()).getHeight()) <= 1);
         assertEquals(android.widget.ImageView.ScaleType.FIT_CENTER,
                 ((android.widget.ImageView) icon).getScaleType());
-        int inset = PersonUi.dp(icon.getContext(), 2);
-        assertEquals(inset, icon.getPaddingLeft());
-        assertEquals(inset, icon.getPaddingRight());
-        assertEquals(inset, icon.getPaddingTop());
-        assertEquals(inset, icon.getPaddingBottom());
+        com.subhub.app.NativeUiActions.assertCenteredDrawableAtSize((android.widget.ImageView) icon,
+                PersonUi.dp(icon.getContext(), 32) + progress.getHeight() - PersonUi.dp(icon.getContext(), 2));
     }
 
     private static void assertInlineAppTime(LinearLayout row, String expectedUsage) {
