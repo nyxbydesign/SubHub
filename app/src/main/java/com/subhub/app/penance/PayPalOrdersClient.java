@@ -300,10 +300,11 @@ public final class PayPalOrdersClient {
         });
     }
 
-    /** Captures a saved PayPal wallet for explicitly authorized timed protection. */
+    /** Submits an authorized saved-wallet payment after the settlement marks its dispatch boundary. */
     void createStoredWalletPayment(PayPalCredentialStore.Credentials credentials,
             String settlementId, int amountCents, String currency, String vaultId,
-            List<OrderItem> orderItems, java.util.function.BooleanSupplier authorized, Callback<Capture> callback) {
+            List<OrderItem> orderItems, java.util.function.BooleanSupplier authorized,
+            java.util.function.BooleanSupplier markSubmission, Callback<Capture> callback) {
         WalletCurrency.requireSupported(currency);
         List<OrderItem> items = orderItems == null
                 ? Collections.emptyList() : new ArrayList<>(orderItems);
@@ -329,7 +330,7 @@ public final class PayPalOrdersClient {
                 }
                 String token = accessToken(credentials);
                 JSONObject body = createStoredWalletBody(unit, stored);
-                if (!authorized.getAsBoolean()) {
+                if (!authorized.getAsBoolean() || !markSubmission.getAsBoolean()) {
                     deliver(callback, Result.failure("Wallet authorization changed", ErrorKind.AUTHORIZATION_CHANGED));
                     return;
                 }

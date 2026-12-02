@@ -67,10 +67,21 @@ public final class HardcoreAutoPayManager {
     }
 
     public void disable() {
+        String grant;
         synchronized (RuntimeSessionIdentity.LOCK) {
+            grant = preferences.getString(GRANT, "");
             preferences.edit().remove(GRANT).remove(BOUNDARY).putString(STATUS, "OFF").remove(ERROR).commit();
         }
-        cancel(context);
+        try {
+            cancel(context);
+        } finally {
+            if (physical() && !grant.isEmpty()) {
+                Runnable release = () -> new PenanceManager(context).releaseUnsubmittedAutomaticCheckoutForGrant(grant);
+                if (Thread.holdsLock(RuntimeSessionIdentity.LOCK))
+                    new android.os.Handler(android.os.Looper.getMainLooper()).post(release);
+                else release.run();
+            }
+        }
     }
 
     private boolean physical() {
@@ -141,6 +152,16 @@ public final class HardcoreAutoPayManager {
         }
     }
 
+    /** Pure grant/session recheck inside the checkout's durable dispatch transition. */
+    boolean ownsAuthorizationLocked(Authorization expected) {
+        if (!Thread.holdsLock(RuntimeSessionIdentity.LOCK)) throw new IllegalStateException("Runtime transaction required");
+        return expected.grant.equals(preferences.getString(GRANT, ""))
+                && expected.boundary.equals(preferences.getString(BOUNDARY, ""))
+                && context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0)
+                        .getBoolean(HardcoreModeManager.KEY_REQUESTED, false)
+                && expected.session.equals(permanentDeviceIdentity());
+    }
+
     private String permanentDeviceIdentity() {
         synchronized (RuntimeSessionIdentity.LOCK) {
             if (CommitmentManager.hasRetiringTimedSession(context)) return "";
@@ -186,6 +207,8 @@ public final class HardcoreAutoPayManager {
         try {
             HardcoreAutoPayManager policy = new HardcoreAutoPayManager(app);
             cancel(app);
+            if (!policy.physical()) return;
+            PenanceManager.recoverUnsubmittedAutomaticCheckout(app);
             Authorization authorization = policy.authorization();
             if (authorization == null) return;
             PenanceManager penance = new PenanceManager(app);

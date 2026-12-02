@@ -100,6 +100,49 @@ public final class PenanceContractTest {
         assertEquals(first.getId(), manager.getActiveSettlementId());
     }
 
+    @Test public void automaticClaimAbandonedBeforeDispatchReturnsRowsToManualCheckout() {
+        long now = System.currentTimeMillis();
+        manager.configure(true, 1500, 10000, 20000, 0);
+        assertEquals(1500, manager.recordStrikes(1, now));
+        HardcoreAutoPayManager.Authorization authority = paymentAuthority("grant-a", "session-a");
+        PenanceManager.Settlement first = manager.beginPermanentAutomaticSettlement(now, false, authority);
+        assertNotNull(first);
+        assertFalse(manager.markPermanentAutomaticSubmission(first.getId(), authority, () -> false));
+        manager.releaseUnsubmittedAutomaticCheckoutForGrant("a-replacement");
+        assertEquals(first.getId(), manager.getActiveSettlementId());
+        assertTrue(manager.releaseUnsubmittedAutomaticCheckout(first.getId(), authority));
+        PenanceManager.Settlement manual = manager.beginSettlement(now);
+        assertNotNull(manual);
+        assertEquals(1500, manual.getAmountCents());
+        assertFalse(first.getId().equals(manual.getId()));
+        assertEquals(PenanceManager.CheckoutMode.NONE, manager.getActiveCheckoutMode());
+        assertFalse(manager.markPermanentAutomaticSubmission(first.getId(), authority, () -> true));
+        assertEquals(manual.getId(), manager.getActiveSettlementId());
+    }
+
+    @Test public void recoveredUnsubmittedClaimReopensButPossibleSubmissionsKeepTheirOriginalId() {
+        long now = System.currentTimeMillis();
+        manager.configure(true, 1500, 10000, 20000, 0);
+        assertEquals(1500, manager.recordStrikes(1, now));
+        HardcoreAutoPayManager.Authorization authority = paymentAuthority("grant-a", "session-a");
+        PenanceManager.Settlement first = manager.beginPermanentAutomaticSettlement(now, false, authority);
+        assertNotNull(first);
+        PenanceManager reopened = new PenanceManager(context);
+        reopened.recoverUnsubmittedAutomaticCheckout();
+        assertEquals("", reopened.getActiveSettlementId());
+        PenanceManager.Settlement attempted = reopened.beginPermanentAutomaticSettlement(now, false, authority);
+        assertNotNull(attempted);
+        assertFalse(first.getId().equals(attempted.getId()));
+        assertTrue(reopened.markPermanentAutomaticSubmission(attempted.getId(), authority, () -> true));
+        // The store now has the same conservative shape as an earlier app's claim: no unsent marker.
+        reopened.recoverUnsubmittedAutomaticCheckout();
+        reopened.releaseUnsubmittedAutomaticCheckoutForGrant(authority.grant);
+        assertFalse(reopened.releaseUnsubmittedAutomaticCheckout(attempted.getId(), authority));
+        assertEquals(attempted.getId(), reopened.getActiveSettlementId());
+        assertEquals(attempted.getId(),
+                reopened.beginPermanentAutomaticSettlement(now, false, authority).getId());
+    }
+
     @Test public void paidPauseUsesItsExactConfiguredCheckoutAndStartsAfterPayment() {
         long now = System.currentTimeMillis();
         manager.configure(true, 100, 500, 2_000, 0);

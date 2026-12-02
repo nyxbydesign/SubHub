@@ -185,6 +185,7 @@ public final class PenanceActivity extends AppCompatActivity {
         super.onResume();
         if (binding == null || isFinishing()) return;
         if (FeatureEditorSession.remote(this)) { if (!FeatureEditorSession.canView(this, "wallet")) finish(); return; }
+        if (manager != null) manager.recoverUnsubmittedAutomaticCheckout();
         applyEditState();
         connection.onResume();
         showConnectionIfRequested();

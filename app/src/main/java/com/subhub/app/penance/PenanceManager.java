@@ -100,6 +100,7 @@ public final class PenanceManager implements PenanceRuleSettings {
     private static final String KEY_CHECKOUT_MODE = "active_checkout_mode";
     private static final String KEY_AUTO_GRANT = "active_permanent_auto_grant_v1";
     private static final String KEY_AUTO_SESSION = "active_permanent_auto_session_v1";
+    private static final String KEY_AUTO_UNSUBMITTED = "active_permanent_auto_unsubmitted_v1";
     private static final int MAX_EVENTS = 200;
     private static final Object LOCK = new Object();
 
@@ -751,9 +752,12 @@ public final class PenanceManager implements PenanceRuleSettings {
             SharedPreferences.Editor edit = preferences.edit().putString(KEY_EVENTS, encodeEvents(events))
                     .remove(KEY_ORDER_ID).remove(KEY_APPROVAL_URL).putString(KEY_PAYPAL_BOUNDARY, authorization.boundary)
                     .putString(KEY_CHECKOUT_MODE, CheckoutMode.HARDCORE_AUTO.name())
-                    .putString(KEY_AUTO_GRANT, authorization.grant).putString(KEY_AUTO_SESSION, authorization.session);
+                    .putString(KEY_AUTO_GRANT, authorization.grant).putString(KEY_AUTO_SESSION, authorization.session)
+                    .putString(KEY_AUTO_UNSUBMITTED, id);
             PaymentActivityStore.bind(edit, id, audience);
-            return edit.commit() ? settlement(events, id) : null;
+            if (edit.commit()) return settlement(events, id);
+            releaseUnsubmittedAutomaticCheckoutLocked(id);
+            return null;
         }
     }
 
@@ -772,6 +776,66 @@ public final class PenanceManager implements PenanceRuleSettings {
         synchronized (LOCK) {
             return samePermanentAutomaticCheckout(authorization) && id.equals(getActiveSettlementId());
         }
+    }
+
+    /** Cross the dispatch boundary before the order POST. No marker means a prior attempt is possible. */
+    boolean markPermanentAutomaticSubmission(String id, HardcoreAutoPayManager.Authorization authorization,
+            java.util.function.BooleanSupplier currentGrantAndSession) {
+        synchronized (LOCK) {
+            synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+                if (!ownsPermanentAutomaticCheckout(id, authorization) || !currentGrantAndSession.getAsBoolean())
+                    return false;
+                String unsubmitted = preferences.getString(KEY_AUTO_UNSUBMITTED, "");
+                if (unsubmitted.isEmpty()) return true; // Retry, including claims written by older versions.
+                if (!id.equals(unsubmitted)) return false;
+                if (preferences.edit().remove(KEY_AUTO_UNSUBMITTED).commit()) return true;
+                // This process did not send. Restore the proof if the failed commit changed preference memory.
+                preferences.edit().putString(KEY_AUTO_UNSUBMITTED, id).commit();
+                return false;
+            }
+        }
+    }
+
+    boolean releaseUnsubmittedAutomaticCheckout(String id, HardcoreAutoPayManager.Authorization authorization) {
+        synchronized (LOCK) {
+            return ownsPermanentAutomaticCheckout(id, authorization) && releaseUnsubmittedAutomaticCheckoutLocked(id);
+        }
+    }
+
+    static void recoverUnsubmittedAutomaticCheckout(Context context) {
+        if (HardcoreAutoPayEngine.isRunning()
+                || context.getSharedPreferences(PREFS_NAME, 0).getString(KEY_AUTO_UNSUBMITTED, "").isEmpty()) return;
+        new PenanceManager(context).recoverUnsubmittedAutomaticCheckout();
+    }
+
+    void recoverUnsubmittedAutomaticCheckout() {
+        synchronized (LOCK) {
+            if (!HardcoreAutoPayEngine.isRunning())
+                releaseUnsubmittedAutomaticCheckoutLocked(preferences.getString(KEY_AUTO_UNSUBMITTED, ""));
+        }
+    }
+
+    void releaseUnsubmittedAutomaticCheckoutForGrant(String grant) {
+        synchronized (LOCK) {
+            if (!grant.isEmpty() && grant.equals(preferences.getString(KEY_AUTO_GRANT, "")))
+                releaseUnsubmittedAutomaticCheckoutLocked(preferences.getString(KEY_AUTO_UNSUBMITTED, ""));
+        }
+    }
+
+    private boolean releaseUnsubmittedAutomaticCheckoutLocked(String id) {
+        if (id.isEmpty() || getActiveCheckoutMode() != CheckoutMode.HARDCORE_AUTO
+                || !id.equals(preferences.getString(KEY_AUTO_UNSUBMITTED, ""))
+                || !id.equals(getActiveSettlementId())) return false;
+        List<PenanceEvent> events = loadEvents();
+        for (int i = 0; i < events.size(); ++i) {
+            PenanceEvent event = events.get(i);
+            if (event.getStatus() != PenanceEvent.Status.CHECKOUT) continue;
+            if (!id.equals(event.getSettlementId())) return false;
+            events.set(i, event.withStatus(PenanceEvent.Status.OPEN, ""));
+        }
+        SharedPreferences.Editor edit = preferences.edit().putString(KEY_EVENTS, encodeEvents(events))
+                .remove(PaymentActivityStore.AUDIENCE);
+        return clearOrderState(edit).commit();
     }
 
     long nextPermanentAutomaticDueAt(long now, HardcoreAutoPayManager.Authorization authorization) {
@@ -1223,8 +1287,12 @@ public final class PenanceManager implements PenanceRuleSettings {
     }
 
     private void clearOrderState() {
-        preferences.edit().remove(KEY_ORDER_ID).remove(KEY_APPROVAL_URL)
-                .remove(KEY_PAYPAL_BOUNDARY).remove(KEY_CHECKOUT_MODE).remove(KEY_AUTO_GRANT).remove(KEY_AUTO_SESSION).apply();
+        clearOrderState(preferences.edit()).apply();
+    }
+
+    private static SharedPreferences.Editor clearOrderState(SharedPreferences.Editor edit) {
+        return edit.remove(KEY_ORDER_ID).remove(KEY_APPROVAL_URL).remove(KEY_PAYPAL_BOUNDARY).remove(KEY_CHECKOUT_MODE)
+                .remove(KEY_AUTO_GRANT).remove(KEY_AUTO_SESSION).remove(KEY_AUTO_UNSUBMITTED);
     }
 
     public enum CheckoutMode { NONE, LINK, API_APPROVAL, HARDCORE_AUTO }
