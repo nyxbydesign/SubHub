@@ -235,26 +235,26 @@ public final class PeerSyncForegroundServiceAndroidTest {
             resumedDelivery.get(25,TimeUnit.SECONDS);
             assertEquals(5,remote.mirrored(localIdentity,generation,RemoteProtocol.Stream.CONFIGURATION,"service-proof").getInt("phase"));
             assertTrue(feature.hasConnectedService());
-            awaitInteractiveIdle();
+            Set<?> busy = (Set<?>) value("busy");
+            awaitPeerIdle(busy::isEmpty, "Interactive sync still owns a worker before unpair");
             local.revoke(peerIdentity,generation);
             await(()->!feature.hasConnectedService()&&runningService()==null);
-            await(()->value("endpoint")==null);
+            awaitPeerIdle(() -> value("endpoint") == null, "Endpoint is still retained after revocation");
             assertEquals(RemoteStore.State.REVOKED,local.peer(peerIdentity,generation).state);
             assertTrue("Retained revocation still requests bounded fallback work",fallbackKicks.get()>0);
             assertTrue(((Map<?,?>)value("pairingLeases")).isEmpty());
             for(StatusBarNotification notification:notifications.getActiveNotifications())assertNotEquals(PeerSyncForegroundService.NOTIFICATION,notification.getId());
         }
-        void awaitInteractiveIdle() throws Exception {
-            Set<?> busy = (Set<?>) value("busy");
+        void awaitPeerIdle(java.util.function.BooleanSupplier settled, String message) throws Exception {
             long deadline = SystemClock.elapsedRealtime() + 5_000;
-            // Keep the peer reachable if the mutation arrived after the running exchange was admitted.
-            while (!busy.isEmpty() && SystemClock.elapsedRealtime() < deadline) {
+            // An admitted follow-up or authenticated revocation can finish before the endpoint retires.
+            while (!settled.getAsBoolean() && SystemClock.elapsedRealtime() < deadline) {
                 PeerTransport.Connection admitted;
                 try { admitted = peer.accept(250); }
                 catch (SocketTimeoutException waiting) { continue; }
                 try (PeerTransport.Connection connection = admitted) { serve(connection); }
             }
-            assertTrue("Interactive sync still owns a worker before unpair", busy.isEmpty());
+            assertTrue(message, settled.getAsBoolean());
         }
         void serve() throws Exception {
             try (PeerTransport.Connection connection = peer.accept(20_000)) { serve(connection); }
@@ -263,9 +263,14 @@ public final class PeerSyncForegroundServiceAndroidTest {
             assertEquals(localIdentity, connection.authenticatedPeerIdentity());
             assertTrue(connection.isDirect());
             connection.setReadTimeoutMillis(10_000);
-            JSONObject hello = RemoteProtocol.read(connection.input());
-            assertEquals("hello", hello.getString("type"));
-            session().incoming(connection, hello, System.nanoTime() + TimeUnit.SECONDS.toNanos(20));
+            JSONObject first = RemoteProtocol.read(connection.input());
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            RemoteSession session = session();
+            if ("revoke".equals(first.getString("type"))) session.receiveRevocation(connection, first, deadline);
+            else {
+                assertEquals("hello", first.getString("type"));
+                session.incoming(connection, first, deadline);
+            }
         }
         ActivityManager.RunningServiceInfo runningService(){
             for(ActivityManager.RunningServiceInfo service:target.getSystemService(ActivityManager.class).getRunningServices(Integer.MAX_VALUE))

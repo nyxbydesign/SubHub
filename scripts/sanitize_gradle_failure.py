@@ -604,6 +604,8 @@ JAVAC_MAIN_SOURCES = {
     b"app/src/main/java/com/subhub/app/remote/PairingOperationLease.java": "main_remote_pairing_operation_lease",
     b"app/src/main/java/com/subhub/app/remote/PairingService.java": "main_remote_pairing_service",
     b"app/src/main/java/com/subhub/app/remote/PeerPresence.java": "main_remote_peer_presence",
+    b"app/src/main/java/com/subhub/app/remote/PeerMediaFrame.java": "main_remote_peer_media_frame",
+    b"app/src/main/java/com/subhub/app/remote/PeerSyncLane.java": "main_remote_peer_sync_lane",
     b"app/src/main/java/com/subhub/app/remote/PeerSyncForegroundService.java": "main_remote_peer_sync_foreground_service",
     b"app/src/main/java/com/subhub/app/remote/PeerTransport.java": "main_remote_peer_transport",
     b"app/src/main/java/com/subhub/app/remote/RemoteActivityRecorder.java": "main_remote_remote_activity_recorder",
