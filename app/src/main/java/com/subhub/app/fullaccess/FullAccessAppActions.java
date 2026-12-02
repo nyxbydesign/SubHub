@@ -3,7 +3,7 @@ package com.subhub.app.fullaccess;
 import android.content.Context;
 import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.people.PersonId;
-import com.subhub.app.remote.RemoteConfiguration;
+import com.subhub.app.remote.AppScopeContractFields;
 import com.subhub.app.remote.RemoteFeature;
 import com.subhub.app.remote.RemoteFeaturePolicy;
 import com.subhub.app.remote.RemotePersonRepository;
@@ -46,7 +46,8 @@ final class FullAccessAppActions {
     static void writeLimit(JSONObject apps, State state, String pkg, int minutes) throws org.json.JSONException {
         if (!state.limits() || minutes < 1 || minutes > 1440)
             throw new SecurityException("App limit editing is unavailable");
-        if (state.needsInclusion()) apps.getJSONArray("packages").put(pkg);
+        JSONObject scopedLimits = apps.optJSONObject(AppScopeContractFields.TIME_LIMITS);
+        if (state.needsInclusion()) (scopedLimits == null ? apps : scopedLimits).getJSONArray("packages").put(pkg);
         apps.getJSONObject("allowances").put(pkg, minutes);
     }
 
@@ -58,8 +59,11 @@ final class FullAccessAppActions {
         JSONObject apps = document.getJSONObject("apps");
         JSONObject limits = document.getJSONObject("contract").getJSONObject("sections").getJSONObject("limits");
         JSONObject allowances = apps.getJSONObject("allowances");
-        return new State(apps.getBoolean("all"), RemoteConfiguration.selected(document).contains(pkg),
-                limits.optBoolean(AppTimerManager.KEY_PER_APP_ENABLED)
+        var timeLimits = AppScopeContractFields.timeLimits(document);
+        boolean included = timeLimits.selected().contains(pkg);
+        boolean canInclude = timeLimits.all() || included || AppScopeContractFields.capability(feature.store, peer);
+        return new State(timeLimits.all(), included,
+                limits.optBoolean(AppTimerManager.KEY_PER_APP_ENABLED) && canInclude
                         && RemoteFeaturePolicy.remoteAllowed(feature.store, peer, "limits"),
                 allowances.has(pkg),
                 allowances.optInt(pkg, limits.optInt(AppTimerManager.KEY_PER_APP_MINUTES, 30)));

@@ -15,15 +15,33 @@ public final class RemoteConfigurationEdits {
 
     public JSONObject editing(RemoteStore.Peer peer)throws Exception {
         synchronized(store){
-            String draft=store.metadata(peer.identity,peer.generation,DRAFT,"");
-            if(!draft.isEmpty())return RemoteConfiguration.active(new JSONObject(draft));
-            RemoteStore.Command command=store.latestCommand(peer.identity,peer.generation);
-            if(command!=null && !reset(command,peer) && (command.pending()||command.state==RemoteStore.CommandState.APPLIED))
-                return RemoteConfiguration.active(new JSONObject(command.body).getJSONObject("configuration"));
             JSONObject baseline=store.mirrored(peer.identity,peer.generation,RemoteProtocol.Stream.BASELINE,"active");
+            String draft=store.metadata(peer.identity,peer.generation,DRAFT,"");
+            if (!draft.isEmpty()) return editorDocument(rebaseLegacyDraft(new JSONObject(draft), baseline));
+            RemoteStore.Command command=store.latestCommand(peer.identity,peer.generation);
+            if (command != null && !reset(command, peer)
+                    && (command.pending() || command.state == RemoteStore.CommandState.APPLIED)) {
+                JSONObject configured = new JSONObject(command.body).getJSONObject("configuration");
+                if (!AppScopeContractFields.scoped(configured) && baseline != null
+                        && AppScopeContractFields.scoped(baseline))
+                    configured = AppScopeContractFields.withScopes(configured, AppScopeContractFields.censor(baseline),
+                            AppScopeContractFields.timeLimits(baseline));
+                return editorDocument(configured);
+            }
             if(baseline==null)throw new IllegalStateException("Source configuration unavailable");
-            return RemoteConfiguration.active(baseline);
+            return editorDocument(baseline);
         }
+    }
+
+    private static JSONObject rebaseLegacyDraft(JSONObject draft, JSONObject baseline) throws JSONException {
+        if (baseline == null || !AppScopeContractFields.scoped(baseline) || AppScopeContractFields.scoped(draft))
+            return draft;
+        return AppScopeContractFields.retainScopesOnLegacyEdit(draft, baseline, AppScopeContractFields.censor(baseline),
+                AppScopeContractFields.timeLimits(baseline));
+    }
+
+    private static JSONObject editorDocument(JSONObject document) throws JSONException {
+        return AppScopeContractFields.normalized(RemoteConfiguration.active(document));
     }
 
     public JSONObject save(RemoteStore.Peer peer,JSONObject base,JSONObject edited)throws Exception {
@@ -32,7 +50,7 @@ public final class RemoteConfigurationEdits {
 
     public JSONObject save(RemoteStore.Peer peer,JSONObject base,JSONObject edited,long expectedWorkspaceRevision)throws Exception {
         return saveCurrent(peer, expectedWorkspaceRevision,
-                current -> merge(RemoteConfiguration.active(base), RemoteConfiguration.active(edited), current));
+                current -> merge(editorDocument(base), editorDocument(edited), current));
     }
 
     interface CurrentEdit {
@@ -49,12 +67,17 @@ public final class RemoteConfigurationEdits {
                     throw new SecurityException("Dom workspace is locked");
                 JSONObject current=editing(peer);
                 if(current==null)throw new IllegalStateException("Source configuration unavailable");
-                JSONObject merged=RemoteConfiguration.active(action.change(current));
+                JSONObject merged=editorDocument(action.change(current));
                 requireConsent(peer,current,merged);
                 if(same(current,merged))return current;
                 store.saveConfigurationEdit(peer.identity,peer.generation,RemoteProtocol.canonical(merged));
                 // A persisted edit must survive even if publication cannot complete on this attempt.
-                try{drain(peer);}catch(Exception unavailable){store.putMetadata(peer.identity,peer.generation,"configuration_edit_failure","Changes saved; automatic sync is blocked");}
+                try { drain(peer); }
+                catch (AppScopeContractFields.UpdateRequired blocked) {
+                    store.putMetadata(peer.identity, peer.generation, "configuration_edit_failure", blocked.getMessage());
+                } catch (Exception unavailable) {
+                    store.putMetadata(peer.identity,peer.generation,"configuration_edit_failure","Changes saved; automatic sync is blocked");
+                }
                 return merged;
             }}}
         });
@@ -87,7 +110,7 @@ public final class RemoteConfigurationEdits {
                     throw new SecurityException("Dom workspace is locked");
                 JSONObject baseline=store.mirrored(peer.identity,peer.generation,RemoteProtocol.Stream.BASELINE,"active");
                 if(baseline==null)throw new IllegalStateException("Source configuration unavailable");
-                baseline=RemoteConfiguration.active(baseline);
+                baseline=editorDocument(baseline);
                 store.resetConfigurationEdits(peer.identity,peer.generation);
                 return baseline;
             }}}
@@ -99,17 +122,25 @@ public final class RemoteConfigurationEdits {
             String raw=store.metadata(peer.identity,peer.generation,DRAFT,"");if(raw.isEmpty())return;
             RemoteStore.Command command=store.latestCommand(peer.identity,peer.generation);
             if(command!=null && command.state!=RemoteStore.CommandState.APPLIED && !reset(command,peer))return;
-            JSONObject desired=RemoteConfiguration.active(new JSONObject(raw));
-            JSONObject previous=command==null||reset(command,peer)?store.mirrored(peer.identity,peer.generation,RemoteProtocol.Stream.BASELINE,"active"):
-                    new JSONObject(command.body).getJSONObject("configuration");
-            if(previous==null)throw new IllegalStateException("Source configuration unavailable");
-            previous=RemoteConfiguration.active(previous);
+            JSONObject baseline = store.mirrored(peer.identity, peer.generation, RemoteProtocol.Stream.BASELINE, "active");
+            JSONObject desired = editorDocument(rebaseLegacyDraft(new JSONObject(raw), baseline));
+            JSONObject previous = command == null || reset(command, peer)
+                    ? baseline : new JSONObject(command.body).getJSONObject("configuration");
+            if (previous == null) throw new IllegalStateException("Source configuration unavailable");
+            if (!AppScopeContractFields.scoped(previous) && baseline != null && AppScopeContractFields.scoped(baseline))
+                previous = AppScopeContractFields.withScopes(previous, AppScopeContractFields.censor(baseline),
+                        AppScopeContractFields.timeLimits(baseline));
+            previous=editorDocument(previous);
             requireConsent(peer,previous,desired);
             store.publishConfigurationEdit(peer.identity,peer.generation,desired,same(previous,desired));
         }
     }
 
     private void requireConsent(RemoteStore.Peer peer,JSONObject before,JSONObject after)throws Exception {
+        boolean censorScopeChanged = !AppScopeContractFields.censor(before).equals(AppScopeContractFields.censor(after));
+        boolean limitsScopeChanged = !AppScopeContractFields.timeLimits(before).equals(AppScopeContractFields.timeLimits(after));
+        if ((censorScopeChanged || limitsScopeChanged) && !AppScopeContractFields.capability(store, peer))
+            throw new AppScopeContractFields.UpdateRequired();
         JSONObject a=before.getJSONObject("contract"),b=after.getJSONObject("contract");
         JSONObject priorRules=GagContractFields.section(before),rules=GagContractFields.section(after);
         if (!same(priorRules,rules)) {
@@ -126,7 +157,9 @@ public final class RemoteConfigurationEdits {
                 String key="module_"+feature+"_enabled";
                 changed|=!same(a.getJSONObject("sections").getJSONObject("modules").get(key),b.getJSONObject("sections").getJSONObject("modules").get(key));
             }
-            if("limits".equals(feature))changed|=!same(before.getJSONObject("apps").getJSONObject("allowances"),after.getJSONObject("apps").getJSONObject("allowances"));
+            if ("censor".equals(feature)) changed |= censorScopeChanged;
+            if ("limits".equals(feature)) changed |= limitsScopeChanged
+                    || !same(before.getJSONObject("apps").getJSONObject("allowances"),after.getJSONObject("apps").getJSONObject("allowances"));
             if("censor".equals(feature)||"popup".equals(feature))changed|=!assetRefs(a,feature).equals(assetRefs(b,feature));
             if(changed)throw new SecurityException("Feature disabled by Sub");
         }

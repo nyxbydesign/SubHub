@@ -163,6 +163,16 @@ public final class ConfigurationSettingCatalog {
         return new JSONArray(java.util.Arrays.asList(values));
     }
 
+    public static boolean isRetired(String key) {
+        return "rule_watched_app_open_enabled".equals(key) || "rule_watched_app_open_cents".equals(key);
+    }
+
+    /** Retain the old wire fields so older devices can safely receive an explicitly disabled rule. */
+    public static void retireWatchedAppRule(JSONObject wallet) throws org.json.JSONException {
+        String enabled = "rule_watched_app_open_enabled";
+        if (wallet.has(enabled)) wallet.put(enabled, false);
+    }
+
     public static List<Field> fields(String section) {
         return Collections.unmodifiableList(SECTIONS.getOrDefault(section, List.of()));
     }

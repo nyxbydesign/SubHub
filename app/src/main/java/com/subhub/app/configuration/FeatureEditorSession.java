@@ -13,7 +13,7 @@ import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleEventObserver;
 import com.subhub.app.R;
 import com.subhub.app.internal.*;
-import com.subhub.app.appmode.AppModeManager;
+import com.subhub.app.appmode.AppFeatureScopes;
 import com.subhub.app.people.*;
 import com.subhub.app.remote.*;
 import com.subhub.app.security.*;
@@ -111,9 +111,13 @@ public final class FeatureEditorSession {
         }
         SharedPreferences.Editor main=context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME,0).edit();
         JSONObject apps=document.getJSONObject("apps");
-        main.putStringSet(AppModeManager.KEY_INCLUDED_PACKAGES,RemoteConfiguration.selected(document));
-        main.putBoolean(AppModeManager.KEY_ALL_APPS,apps.getBoolean("all"));
-        main.putStringSet("app_include_all_packages_v1",catalog().keySet());
+        AppFeatureScopes.Scope censor = AppScopeContractFields.censor(document);
+        AppFeatureScopes.Scope timeLimits = AppScopeContractFields.timeLimits(document);
+        main.putStringSet(AppFeatureScopes.CENSOR_PACKAGES, censor.selected());
+        main.putBoolean(AppFeatureScopes.CENSOR_ALL_APPS, censor.all());
+        main.putStringSet(AppFeatureScopes.TIME_LIMIT_PACKAGES, timeLimits.selected());
+        main.putBoolean(AppFeatureScopes.TIME_LIMIT_ALL_APPS, timeLimits.all());
+        main.putStringSet(AppFeatureScopes.CATALOG_PACKAGES, catalog().keySet());
         JSONObject allowances=apps.getJSONObject("allowances");
         Iterator<String> keys=allowances.keys();
         while(keys.hasNext()){String key=keys.next();main.putInt("app_timer_allowance_minutes:"+key,allowances.getInt(key));}
@@ -225,6 +229,18 @@ public final class FeatureEditorSession {
         return current==null?scope.peer.name:current.name;
     }
     public static boolean internal(Context context){FeatureEditorSession scope=scope(context);return scope!=null&&scope.internal;}
+    public static boolean canEditAppScope(AppCompatActivity activity) {
+        FeatureEditorSession scope = scope(activity);
+        if (scope == null) return !DummySubPreview.isRequested(activity.getIntent())
+                && PersonRoutes.isLocalTarget(activity.getIntent());
+        try {
+            scope.requireAuthority();
+            return scope.internal || AppScopeContractFields.capability(scope.feature.store, scope.peer);
+        } catch (RuntimeException denied) {
+            return false;
+        }
+    }
+
     public static boolean canView(AppCompatActivity activity,String section){
         return canEdit(activity,section);
     }
@@ -412,9 +428,11 @@ public final class FeatureEditorSession {
         for(EditorBinding binding:bindings.values())if(binding.active){userDirty=true;binding.changed();}
     }
     static boolean configurationKey(String store,String key){
-        if(SettingsRepository.PREFERENCES_NAME.equals(store)&&(AppModeManager.KEY_ALL_APPS.equals(key)
-                ||AppModeManager.KEY_INCLUDED_PACKAGES.equals(key)||key.startsWith("app_timer_allowance_minutes:")
-                ||com.subhub.app.capture.CustomImageManager.REVISION_KEY.equals(key)))return true;
+        if (SettingsRepository.PREFERENCES_NAME.equals(store)
+                && (AppFeatureScopes.CENSOR_ALL_APPS.equals(key) || AppFeatureScopes.CENSOR_PACKAGES.equals(key)
+                || AppFeatureScopes.TIME_LIMIT_ALL_APPS.equals(key) || AppFeatureScopes.TIME_LIMIT_PACKAGES.equals(key)
+                || key.startsWith("app_timer_allowance_minutes:")
+                || com.subhub.app.capture.CustomImageManager.REVISION_KEY.equals(key))) return true;
         for(String section:ConfigurationSchema.SECTIONS)if(ConfigurationSchema.preferenceStore(section).equals(store))
             for(ConfigurationSettingCatalog.Field field:ConfigurationSettingCatalog.fields(section))if(field.key.equals(key))return true;
         return false;
@@ -454,12 +472,11 @@ public final class FeatureEditorSession {
         JSONObject result=new JSONObject(document.toString()),sections=result.getJSONObject("contract").getJSONObject("sections");
         for(String section:ConfigurationSchema.SECTIONS)sections.put(section,ConfigurationSchema.captureSection(context,section));
         SharedPreferences main=context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME,0);
-        JSONObject apps=result.getJSONObject("apps"),allowances=new JSONObject();
-        apps.put("all",main.getBoolean(AppModeManager.KEY_ALL_APPS,false));
-        apps.put("packages",new JSONArray(new TreeSet<>(main.getStringSet(AppModeManager.KEY_INCLUDED_PACKAGES,Collections.emptySet()))));
+        JSONObject allowances = new JSONObject();
         for(Map.Entry<String,?> entry:main.getAll().entrySet())if(entry.getKey().startsWith("app_timer_allowance_minutes:"))
             allowances.put(entry.getKey().substring("app_timer_allowance_minutes:".length()),entry.getValue());
-        apps.put("allowances",allowances);
+        result.put("apps", AppScopeContractFields.apps(AppFeatureScopes.censor(main),
+                AppFeatureScopes.timeLimits(main), allowances));
 
         result.put("service", RemoteConfiguration.permanentService());
         JSONArray selected=new JSONArray(),refs=document.getJSONObject("contract").getJSONArray("assets");

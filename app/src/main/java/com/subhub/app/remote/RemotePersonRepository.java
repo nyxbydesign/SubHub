@@ -147,11 +147,11 @@ public final class RemotePersonRepository implements PersonRepository {
                 RemoteProfiles.allowances(runtime), runtimeFreshness);
         result.add(new PersonSnapshot.Section("atmosphere", context.getString(R.string.atmosphere_title),
                 atmosphere.summary, atmosphere.details));
-        JSONObject appDoc=configuration.getJSONObject("apps");
-        List<String> names=new ArrayList<>();List<PersonSnapshot.App> appRows=new ArrayList<>();for(String id:RemoteConfiguration.selected(configuration)){
+        var censor = AppScopeContractFields.censor(configuration);
+        List<String> names=new ArrayList<>();List<PersonSnapshot.App> appRows=new ArrayList<>();for(String id:censor.selected()){
             JSONObject app=store.mirrored(peer.identity,peer.generation,RemoteProtocol.Stream.APP_CATALOG,id);String label=app==null?id:app.optString("label",id);names.add(label);appRows.add(new PersonSnapshot.App(id,label,feature.appIcons.identity(peer.identity,peer.generation,id)));
         }
-        String appSummary=appDoc.getBoolean("all")?context.getString(R.string.remote_all_apps):context.getString(R.string.remote_app_count,names.size());
+        String appSummary=censor.all()?context.getString(R.string.remote_all_apps):context.getString(R.string.remote_app_count,names.size());
         result.add(new PersonSnapshot.Section("apps",context.getString(R.string.remote_apps),appSummary,String.join("\n",names),appRows));
         return result;
     }
@@ -166,8 +166,13 @@ public final class RemotePersonRepository implements PersonRepository {
                 && RemoteProtocol.integer(today,"schema")==1 && today.optJSONObject("millis")!=null;}
         catch(JSONException|IllegalArgumentException|java.time.DateTimeException invalid){currentUsage=false;}
         JSONObject usage=!currentUsage?new JSONObject():today.getJSONObject("millis"),apps=configuration.getJSONObject("apps"),budgets=apps.getJSONObject("allowances");
-        List<PersonSnapshot.Allowance> result=new ArrayList<>();Set<String> packages=RemoteConfiguration.selected(configuration);
-        if(apps.getBoolean("all"))for(RemoteProtocol.Change row:store.mirror(peer.identity,peer.generation,RemoteProtocol.Stream.APP_CATALOG))if(!row.deleted)packages.add(row.key);
+        var timeLimits = AppScopeContractFields.timeLimits(configuration);
+        List<PersonSnapshot.Allowance> result = new ArrayList<>();
+        Set<String> packages = new LinkedHashSet<>();
+        if (timeLimits.all()) {
+            for (RemoteProtocol.Change row : store.mirror(peer.identity, peer.generation, RemoteProtocol.Stream.APP_CATALOG))
+                if (!row.deleted) packages.add(row.key);
+        } else packages.addAll(timeLimits.selected());
         if(limits.optBoolean("app_timer_per_app_enabled"))for(String name:packages) {
             JSONObject entry=store.mirrored(peer.identity,peer.generation,RemoteProtocol.Stream.APP_CATALOG,name);
             int daily=budgets.optInt(name,limits.optInt("app_timer_per_app_minutes",30));

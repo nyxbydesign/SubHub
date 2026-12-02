@@ -24,8 +24,9 @@ final class RemoteAppliedNotifications {
         return false;
     }
     static JSONObject normalized(JSONObject document) throws JSONException {
-        JSONObject result = RemoteConfiguration.active(document);
+        JSONObject result = AppScopeContractFields.normalized(RemoteConfiguration.active(document));
         JSONObject sections = result.getJSONObject("contract").getJSONObject("sections");
+        sections.getJSONObject("wallet").remove("rule_watched_app_open_cents");
         for (String section : com.subhub.app.configuration.ConfigurationSchema.SECTIONS)
             for (com.subhub.app.configuration.ConfigurationSettingCatalog.Field field
                     : com.subhub.app.configuration.ConfigurationSettingCatalog.fields(section)) {
@@ -35,7 +36,6 @@ final class RemoteAppliedNotifications {
                 for (int index = 0; index < values.length(); index++) sorted.add(values.getString(index));
                 sections.getJSONObject(section).put(field.key, new org.json.JSONArray(sorted));
             }
-        result.getJSONObject("apps").put("packages", new org.json.JSONArray(new java.util.TreeSet<>(RemoteConfiguration.selected(result))));
         java.util.Map<String, JSONObject> assets = new java.util.TreeMap<>();
         org.json.JSONArray refs = result.getJSONObject("contract").getJSONArray("assets");
         for (int index = 0; index < refs.length(); index++) assets.put(refs.getJSONObject(index).getString("path"), refs.getJSONObject(index));

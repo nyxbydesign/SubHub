@@ -23,6 +23,18 @@ public final class FullAccessAppActionsTest {
         assertEquals(20, apps.getJSONObject("allowances").getInt("example.existing"));
     }
 
+    @Test public void addingAnAppLimitNeverAddsItToCensor() throws Exception {
+        JSONObject censor = new JSONObject().put("all", false).put("packages", new JSONArray().put("example.reader"));
+        JSONObject limits = new JSONObject().put("all", false).put("packages", new JSONArray());
+        JSONObject apps = new JSONObject().put("censor", censor).put("timeLimits", limits)
+                .put("allowances", new JSONObject());
+        FullAccessAppActions.writeLimit(apps, new FullAccessAppActions.State(false, false, true, false, 30), APP, 45);
+        assertEquals("example.reader", censor.getJSONArray("packages").getString(0));
+        assertEquals(1, censor.getJSONArray("packages").length());
+        assertEquals(APP, limits.getJSONArray("packages").getString(0));
+        assertEquals(45, apps.getJSONObject("allowances").getInt(APP));
+    }
+
     @Test public void allAppsDoesNotChangeSelectionAndDisabledLimitDoesNotMutate() throws Exception {
         JSONObject apps = new JSONObject().put("packages", new JSONArray()).put("allowances", new JSONObject());
         FullAccessAppActions.writeLimit(apps, new FullAccessAppActions.State(true, false, true, false, 30), APP, 12);

@@ -44,6 +44,7 @@ public final class RemoteSession {
         default int tasksVersion() { return 0; }
         default int extraTimeVersion() { return 0; }
         default int extraTimePriorityVersion() { return 0; }
+        default boolean appScopesSupported() { return false; }
         default boolean gagRulesSupported() { return false; }
         default boolean gagPairsSupported() { return false; }
         default boolean gagPairOptionsSupported() { return false; }
@@ -110,6 +111,7 @@ public final class RemoteSession {
     private String presenceLocalIdentity;
     private boolean continuation;
     private boolean bulkExchange;
+    private boolean appScopesNegotiated;
 
     public RemoteSession(RemoteStore store,PeerTransport transport,Hooks hooks) {
         this.store=store;this.transport=transport;this.hooks=hooks;
@@ -134,6 +136,7 @@ public final class RemoteSession {
         JSONObject hello = message("hello",peer).put("route",transport.syncRoute()).put("authVersion",1).put("activityVersion",2).put("phasePlanVersion",1).put("displayName",hooks.displayName(peer));
         if (hooks.splitLanes()) hello.put(LANES_VERSION, SPLIT_WIRE_VERSION);
         hello.put("fullAccessVersion", FullAccessChannel.VERSION);
+        if (hooks.appScopesSupported()) hello.put(AppScopeContractFields.WIRE_VERSION, 1);
         if (localSessionControl == 1) hello.put("sessionControlVersion", 1);
         if (localAppIcons == 1) hello.put("appIconsVersion", 1);
         if (hooks.extraTimeVersion() == 1) {
@@ -183,6 +186,7 @@ public final class RemoteSession {
         ExtraTimeOrder extraTime = extraTimeOrder(response);
         store.putMetadata(peer.identity, peer.generation, "extra_time_version", extraTime != ExtraTimeOrder.UNSUPPORTED ? "1" : "0");
         rememberGag(peer, response);
+        rememberAppScopes(peer, response);
         boolean controls = RemoteSessionCommands.negotiatedVersion(response) == 1 && localSessionControl == 1;
         boolean priority = phasePlanVersion(response) == 1 && controls;
         store.putMetadata(peer.identity, peer.generation, "session_control_version", controls ? "1" : "0");
@@ -248,6 +252,7 @@ public final class RemoteSession {
         store.putMetadata(peer.identity, peer.generation, "extra_time_version", extraTime != ExtraTimeOrder.UNSUPPORTED ? "1" : "0");
         if (extraTime != ExtraTimeOrder.UNSUPPORTED) ready.put("extraTimeVersion", 1);
         if (extraTime == ExtraTimeOrder.EARLY) ready.put(EXTRA_TIME_PRIORITY, 1);
+        if (rememberAppScopes(peer, hello)) ready.put(AppScopeContractFields.WIRE_VERSION, 1);
         if (rememberGag(peer, hello)) {
             ready.put("gagVersion", 1);
             if (GagContractFields.pairsSupported(store, peer)) ready.put("gagPairsVersion", 1);
@@ -702,6 +707,17 @@ public final class RemoteSession {
         return version == 1 ? ExtraTimeOrder.EARLY : ExtraTimeOrder.LEGACY;
     }
 
+    private boolean rememberAppScopes(RemoteStore.Peer peer, JSONObject frame) throws JSONException {
+        appScopesNegotiated = hooks.appScopesSupported() && frame.has(AppScopeContractFields.WIRE_VERSION)
+                && RemoteProtocol.integer(frame, AppScopeContractFields.WIRE_VERSION) == 1;
+        if (appScopesNegotiated != AppScopeContractFields.capability(store, peer)) {
+            store.putMetadata(peer.identity, peer.generation, AppScopeContractFields.VERSION,
+                    appScopesNegotiated ? "1" : "0");
+            RemoteUi.configurationChanged();
+        }
+        return appScopesNegotiated;
+    }
+
     private boolean rememberGag(RemoteStore.Peer peer, JSONObject frame) throws JSONException {
         boolean supported = hooks.gagRulesSupported() && frame.has("gagVersion")
                 && RemoteProtocol.integer(frame, "gagVersion") == 1;
@@ -898,7 +914,8 @@ public final class RemoteSession {
                     // A later capability handshake can resume these exact rows and their acknowledgments.
                     var required = GagContractFields.requiredByBatch(batch);
                     var capability = GagContractFields.capability(store, peer);
-                    if (required.supports(GagContractFields.Capability.PAIRS) && !capability.supports(required)) {
+                    if ((required.supports(GagContractFields.Capability.PAIRS) && !capability.supports(required))
+                            || (!appScopesNegotiated && AppScopeContractFields.requiredByBatch(batch))) {
                         withheld.add(stream);
                         break;
                     }
@@ -1079,6 +1096,8 @@ public final class RemoteSession {
             if (required.supports(GagContractFields.Capability.PAIRS)
                     && !GagContractFields.capability(store, peer).supports(required))
                 throw new SecurityException(GagContractFields.PAIRS_UPDATE_REQUIRED);
+            if (!appScopesNegotiated && AppScopeContractFields.requiredByBatch(batch))
+                throw new AppScopeContractFields.UpdateRequired();
             RemoteStore.BatchReceipt receipt = store.receiveBatch(peer.identity, batch);
             if (receipt.advanced) progressed.add(batch.stream);
             if (receipt.acceptedData && !bulkExchange) recordDataPresence(peer);

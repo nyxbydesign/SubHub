@@ -41,7 +41,12 @@ public final class ConfigurationSchema {
     private static JSONObject capture(String section, Map<String, ?> all) {
         JSONObject stored = new JSONObject();
         for (String key : keysFor(section)) if (all.containsKey(key)) putJson(stored, key, all.get(key));
-        return ConfigurationSettingCatalog.complete(section, stored);
+        JSONObject complete = ConfigurationSettingCatalog.complete(section, stored);
+        if (WALLET.equals(section)) {
+            try { ConfigurationSettingCatalog.retireWatchedAppRule(complete); }
+            catch (org.json.JSONException invalid) { throw new IllegalArgumentException(invalid); }
+        }
+        return complete;
     }
 
     public static JSONObject sanitizeSection(String section, JSONObject source) {
@@ -64,6 +69,9 @@ public final class ConfigurationSchema {
                 || lower.contains("vault") || lower.contains("wallet_id")
                 || lower.contains("selected_packages") || lower.contains("included_packages")
                 || lower.startsWith("app_include_all")
+                || lower.startsWith("censor_app_packages") || lower.startsWith("censor_all_apps")
+                || lower.startsWith("time_limit_app_packages") || lower.startsWith("time_limit_all_apps")
+                || lower.startsWith("feature_app_catalog")
                 || lower.contains("package_used")
                 || lower.contains("allowance_minutes:") || lower.contains("armed")
                 || lower.contains("commitment_") || lower.contains("hardcore_mode")

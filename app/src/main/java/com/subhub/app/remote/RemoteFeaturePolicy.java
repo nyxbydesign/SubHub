@@ -1,6 +1,8 @@
 package com.subhub.app.remote;
 
 import android.content.Context;
+import android.content.SharedPreferences;
+import com.subhub.app.appmode.AppFeatureScopes;
 import com.subhub.app.configuration.ConfigurationSchema;
 import com.subhub.app.security.SubFeaturePolicy;
 import org.json.JSONArray;
@@ -14,6 +16,8 @@ public final class RemoteFeaturePolicy {
     private RemoteFeaturePolicy() { }
     public static void requireAllowed(Context context, JSONObject proposed, JSONObject previous) throws Exception {
         JSONObject sections = proposed.getJSONObject("contract").getJSONObject("sections");
+        SharedPreferences main = context.getSharedPreferences(
+                com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME, Context.MODE_PRIVATE);
         for (String feature : SubFeaturePolicy.FEATURES) {
             if (SubFeaturePolicy.chosen(context, feature)) continue;
             JSONObject current = ConfigurationSchema.captureSection(context, feature);
@@ -25,7 +29,12 @@ public final class RemoteFeaturePolicy {
                 if (!modules.get(key).equals(sections.getJSONObject("modules").get(key)))
                     throw new SecurityException("Feature disabled by Sub");
             }
+            if ("censor".equals(feature)
+                    && !AppFeatureScopes.censor(main).equals(AppScopeContractFields.censor(proposed)))
+                throw new SecurityException("Feature disabled by Sub");
             if ("limits".equals(feature)) {
+                if (!AppFeatureScopes.timeLimits(main).equals(AppScopeContractFields.timeLimits(proposed)))
+                    throw new SecurityException("Feature disabled by Sub");
                 JSONObject currentApps = previous == null ? new JSONObject() : previous.getJSONObject("apps");
                 if (!RemoteProtocol.canonical(currentApps.optJSONObject("allowances") == null ? new JSONObject() : currentApps.getJSONObject("allowances"))
                         .equals(RemoteProtocol.canonical(proposed.getJSONObject("apps").getJSONObject("allowances"))))

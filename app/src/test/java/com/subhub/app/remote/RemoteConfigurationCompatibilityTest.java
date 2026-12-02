@@ -1,8 +1,10 @@
 package com.subhub.app.remote;
 
+import com.subhub.app.appmode.AppFeatureScopes;
 import com.subhub.app.configuration.ConfigurationSchema;
 import com.subhub.app.configuration.ConfigurationSettingCatalog;
 import java.util.List;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Test;
@@ -123,6 +125,64 @@ public final class RemoteConfigurationCompatibilityTest {
             pairs.getJSONObject("God").put("options", invalid);
             assertThrows(IllegalArgumentException.class, () -> RemoteConfiguration.active(rich));
         }
+    }
+
+    @Test public void independentAppScopesNegotiateAndLegacyProjectionCannotChangeEitherScope() throws Exception {
+        var censor = new AppFeatureScopes.Scope(false, Set.of("example.chat", "example.reader"));
+        var limits = new AppFeatureScopes.Scope(false, Set.of("example.reader", "example.video"));
+        JSONObject configuration = configuration();
+        JSONObject dual = AppScopeContractFields.withScopes(configuration, censor, limits);
+        assertEquals(censor, AppScopeContractFields.censor(RemoteConfiguration.active(dual)));
+        assertEquals(limits, AppScopeContractFields.timeLimits(RemoteConfiguration.active(dual)));
+        for (RemoteProtocol.Stream stream : List.of(RemoteProtocol.Stream.BASELINE, RemoteProtocol.Stream.CONFIGURATION)) {
+            assertFalse(AppScopeContractFields.requiredByBatch(batch(stream, configuration)));
+            assertTrue(AppScopeContractFields.requiredByBatch(batch(stream, dual)));
+        }
+
+        JSONObject legacy = AppScopeContractFields.forPeer(dual, false, false);
+        assertFalse(AppScopeContractFields.scoped(legacy));
+        assertEquals(Set.of("example.reader"), RemoteConfiguration.selected(legacy));
+        assertThrows(AppScopeContractFields.UpdateRequired.class,
+                () -> AppScopeContractFields.forPeer(dual, false, true));
+        JSONObject unrelatedEdit = new JSONObject(legacy.toString());
+        unrelatedEdit.getJSONObject("contract").put("name", "Renamed contract");
+        JSONObject preserved = AppScopeContractFields.retainScopesOnLegacyEdit(unrelatedEdit, dual, censor, limits);
+        assertEquals("Renamed contract", preserved.getJSONObject("contract").getString("name"));
+        assertTrue(AppScopeContractFields.sameScopes(dual, preserved));
+
+        legacy.getJSONObject("apps").getJSONArray("packages").put("example.unapproved");
+        assertThrows(AppScopeContractFields.UpdateRequired.class,
+                () -> AppScopeContractFields.retainScopesOnLegacyEdit(legacy, dual, censor, limits));
+    }
+
+    @Test public void scopedConfigurationIsStrictAndRetiresOnlyWatchedAppRule() throws Exception {
+        JSONObject configuration = configuration();
+        var empty = new AppFeatureScopes.Scope(false, Set.of());
+        JSONObject dual = AppScopeContractFields.withScopes(configuration, empty, empty);
+        JSONObject wallet = dual.getJSONObject("contract").getJSONObject("sections").getJSONObject("wallet");
+        wallet.put("rule_watched_app_open_enabled", true).put("rule_new_detection_enabled", true);
+        JSONObject activeWallet = RemoteConfiguration.active(dual).getJSONObject("contract")
+                .getJSONObject("sections").getJSONObject("wallet");
+        assertFalse(activeWallet.getBoolean("rule_watched_app_open_enabled"));
+        assertTrue(activeWallet.getBoolean("rule_new_detection_enabled"));
+        assertTrue(wallet.getBoolean("rule_watched_app_open_enabled"));
+
+        JSONObject apps = dual.getJSONObject("apps");
+        JSONObject censor = apps.getJSONObject(AppScopeContractFields.CENSOR);
+        for (Object invalid : List.of(1, "true", JSONObject.NULL)) {
+            censor.put("all", invalid);
+            assertThrows(IllegalArgumentException.class, () -> RemoteConfiguration.active(dual));
+        }
+        censor.put("all", false).put("packages", new JSONArray().put("example.reader").put("example.reader"));
+        assertThrows(IllegalArgumentException.class, () -> RemoteConfiguration.active(dual));
+        censor.put("packages", new JSONArray().put(7));
+        assertThrows(IllegalArgumentException.class, () -> RemoteConfiguration.active(dual));
+        censor.put("packages", new JSONArray());
+        apps.put("all", true);
+        assertThrows(IllegalArgumentException.class, () -> RemoteConfiguration.active(dual));
+        apps.remove("all");
+        apps.remove(AppScopeContractFields.TIME_LIMITS);
+        assertThrows(IllegalArgumentException.class, () -> RemoteConfiguration.active(dual));
     }
 
     private static RemoteProtocol.Batch batch(RemoteProtocol.Stream stream, JSONObject configuration) throws Exception {

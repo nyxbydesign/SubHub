@@ -3,6 +3,7 @@ package com.subhub.app.remote;
 import static org.junit.Assert.*;
 
 import android.content.Context;
+import com.subhub.app.appmode.AppFeatureScopes;
 
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -26,6 +27,7 @@ import java.security.SecureRandom;
 import java.util.Collections;
 import java.util.List;
 import java.util.Random;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -576,6 +578,68 @@ public class RemoteSessionAndroidTest {
         }
     }
 
+    @Test public void independentAppScopesNegotiateInBothSyncModes() throws Exception {
+        dh.appScopes = sh.appScopes = true;
+        var censor = new AppFeatureScopes.Scope(false, Set.of("example.chat"));
+        var limits = new AppFeatureScopes.Scope(false, Set.of("example.video"));
+        JSONObject baseline = AppScopeContractFields.withScopes(RemoteConfigurationAndroidTest.configuration(), censor, limits);
+        sub.publish(dt.localIdentity(), generation, RemoteProtocol.Stream.BASELINE, "active", baseline, false, 1);
+        exchange(true, false);
+        assertTrue(AppScopeContractFields.capability(dom, dom.peer(st.localIdentity(), generation)));
+        assertTrue(AppScopeContractFields.capability(sub, sub.peer(dt.localIdentity(), generation)));
+        assertTrue(AppScopeContractFields.sameScopes(baseline,
+                dom.mirrored(st.localIdentity(), generation, RemoteProtocol.Stream.BASELINE, "active")));
+
+        dh.splitLanes = sh.splitLanes = true;
+        JSONObject desired = AppScopeContractFields.withScopes(baseline,
+                new AppFeatureScopes.Scope(true, censor.selected()), limits);
+        dom.publish(st.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION, "desired",
+                new JSONObject().put("configuration", desired), false, 2);
+        exchange(false, false);
+        JSONObject incoming = sub.mirrored(dt.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION, "desired")
+                .getJSONObject("configuration");
+        assertTrue(AppScopeContractFields.sameScopes(desired, incoming));
+        assertFalse(dom.hasPendingBatch(st.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION));
+    }
+
+    @Test public void olderLanesV2PeerWithholdsScopedRowsButContinuesCompatibleSync() throws Exception {
+        dh.splitLanes = sh.splitLanes = true;
+        sh.appScopes = true;
+        JSONObject legacy = RemoteConfigurationAndroidTest.configuration();
+        sub.publish(dt.localIdentity(), generation, RemoteProtocol.Stream.BASELINE, "active", legacy, false, 1);
+        exchange(true, false);
+        assertTrue(AppScopeContractFields.sameScopes(legacy,
+                dom.mirrored(st.localIdentity(), generation, RemoteProtocol.Stream.BASELINE, "active")));
+        assertFalse(AppScopeContractFields.capability(sub, sub.peer(dt.localIdentity(), generation)));
+
+        JSONObject rich = AppScopeContractFields.withScopes(legacy, new AppFeatureScopes.Scope(true, Set.of()),
+                new AppFeatureScopes.Scope(false, Set.of("example.video")));
+        sub.publish(dt.localIdentity(), generation, RemoteProtocol.Stream.BASELINE, "active", rich, false, 2);
+        sub.publish(dt.localIdentity(), generation, RemoteProtocol.Stream.RUNTIME, "current",
+                new JSONObject().put("scopeFixture", 7), false, 2);
+        JSONObject legacyEdit = new JSONObject(legacy.toString());
+        legacyEdit.getJSONObject("contract").put("name", "Older Dom edit");
+        dom.publish(st.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION, "desired",
+                new JSONObject().put("configuration", legacyEdit), false, 3);
+
+        exchange(false, false);
+        JSONObject incoming = sub.mirrored(dt.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION, "desired")
+                .getJSONObject("configuration");
+        assertEquals("Older Dom edit", incoming.getJSONObject("contract").getString("name"));
+        assertEquals(7, dom.mirrored(st.localIdentity(), generation, RemoteProtocol.Stream.RUNTIME, "current")
+                .getInt("scopeFixture"));
+        assertFalse(AppScopeContractFields.scoped(dom.mirrored(
+                st.localIdentity(), generation, RemoteProtocol.Stream.BASELINE, "active")));
+        assertTrue(sub.hasPendingBatch(dt.localIdentity(), generation, RemoteProtocol.Stream.BASELINE));
+
+        dh.appScopes = true;
+        exchange(true, false);
+        assertTrue(AppScopeContractFields.capability(dom, dom.peer(st.localIdentity(), generation)));
+        assertTrue(AppScopeContractFields.sameScopes(rich,
+                dom.mirrored(st.localIdentity(), generation, RemoteProtocol.Stream.BASELINE, "active")));
+        assertFalse(sub.hasPendingBatch(dt.localIdentity(), generation, RemoteProtocol.Stream.BASELINE));
+    }
+
     @Test public void incompatiblePeerRetainsQueuedStateAndGetsAnUpdateRequiredResponse() throws Exception {
         sh.splitLanes = true;
         dom.publish(st.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION, "desired",
@@ -949,6 +1013,8 @@ public class RemoteSessionAndroidTest {
         boolean controls,probed,priority;int controlCalls;CheckedAction beforeControls=()->{};WireTrace trace;
         boolean splitLanes, bulkRequested, startsReady;
         java.util.function.BooleanSupplier moreBulk = () -> false;
+        boolean appScopes;
+        @Override public boolean appScopesSupported() { return appScopes; }
         @Override public boolean splitLanes() { return splitLanes; }
         @Override public boolean bulkNeeded(RemoteStore.Peer peer) { return moreBulk.getAsBoolean(); }
         @Override public void requestBulk(RemoteStore.Peer peer) { bulkRequested = true; }

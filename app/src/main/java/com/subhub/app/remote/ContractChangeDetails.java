@@ -28,6 +28,7 @@ final class ContractChangeDetails {
         for (String section : ConfigurationSchema.SECTIONS) {
             JSONObject av = ac.getJSONObject("sections").getJSONObject(section), bv = bc.getJSONObject("sections").getJSONObject(section);
             for (ConfigurationSettingCatalog.Field field : ConfigurationSettingCatalog.fields(section)) {
+                if (ConfigurationSettingCatalog.isRetired(field.key)) continue;
                 Object old = av.get(field.key), next = bv.get(field.key);
                 if (!same(old, next)) lines.add(context.getString(R.string.notification_change_line,
                         context.getString(field.label), value(context, field, old), value(context, field, next)));
@@ -35,9 +36,10 @@ final class ContractChangeDetails {
         }
         if (!same(ac.get("assets"), bc.get("assets"))) lines.add(context.getString(R.string.notification_contract_artwork));
         JSONObject aa = a.getJSONObject("apps"), ba = b.getJSONObject("apps");
-        change(context, lines, context.getString(R.string.notification_all_apps), aa.get("all"), ba.get("all"));
-        if (!same(aa.get("packages"), ba.get("packages"))) lines.add(context.getString(R.string.notification_change_line,
-                context.getString(R.string.notification_apps), apps(context, aa.getJSONArray("packages")), apps(context, ba.getJSONArray("packages"))));
+        scopeChange(context, lines, R.string.notification_censor_apps,
+                aa.getJSONObject(AppScopeContractFields.CENSOR), ba.getJSONObject(AppScopeContractFields.CENSOR));
+        scopeChange(context, lines, R.string.notification_time_limits_apps,
+                aa.getJSONObject(AppScopeContractFields.TIME_LIMITS), ba.getJSONObject(AppScopeContractFields.TIME_LIMITS));
         JSONObject allowancesA = aa.getJSONObject("allowances"), allowancesB = ba.getJSONObject("allowances");
         Set<String> packages = new TreeSet<>(); allowancesA.keys().forEachRemaining(packages::add); allowancesB.keys().forEachRemaining(packages::add);
         for (String name : packages) if (!same(allowancesA.opt(name), allowancesB.opt(name)))
@@ -72,6 +74,15 @@ final class ContractChangeDetails {
         return result;
     }
     private static String allowance(Context c, Object value) { return value == null ? c.getString(R.string.notification_default_allowance) : c.getString(R.string.notification_minutes, text(c, value)); }
+    private static void scopeChange(Context context, List<String> lines, int label, JSONObject old, JSONObject next)
+            throws JSONException {
+        if (!same(old, next)) lines.add(context.getString(R.string.notification_change_line, context.getString(label),
+                appScope(context, old), appScope(context, next)));
+    }
+    private static String appScope(Context context, JSONObject value) throws JSONException {
+        return value.getBoolean("all") ? context.getString(R.string.remote_all_apps)
+                : apps(context, value.getJSONArray("packages"));
+    }
     private static String apps(Context c, JSONArray values) throws JSONException {
         List<String> names = new ArrayList<>(); for (int i = 0; i < values.length(); i++) names.add(app(c, values.getString(i)));
         return names.isEmpty() ? c.getString(R.string.notification_value_empty) : clean(String.join(", ", names));
