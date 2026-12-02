@@ -354,15 +354,16 @@ public final class RoleExperienceAndroidTest {
                     .putExtra(PersonRoutes.EXTRA_PERSON_ID, PersonId.LOCAL.value()))) {
                 ServiceDurationActivity person = resumed(ServiceDurationActivity.class);
                 await(() -> hasTag(person, "person_duration:local"));
-                onMain(() -> ((android.widget.CompoundButton) person.findViewById(R.id.service_duration_hide)).setChecked(savedWidget));
+                onMain(() -> person.findViewById(savedWidget ? R.id.commitment_timer_1h : R.id.commitment_timer_24h).performClick());
                 assertTrue(context.getSharedPreferences("subhub_service_duration_ui", 0).edit()
-                        .putBoolean("hidden", !savedWidget).commit());
+                        .putLong("duration", savedWidget ? 86_400_000L : 3_600_000L).commit());
                 scenario.recreate();
                 ServiceDurationActivity recreated = resumed(ServiceDurationActivity.class);
                 await(() -> hasTag(recreated, "person_duration:local"));
-                onMain(() -> assertEquals(!savedWidget,
-                        ((android.widget.CompoundButton) recreated.findViewById(R.id.service_duration_hide)).isChecked()));
-                assertEquals(!savedWidget, context.getSharedPreferences("subhub_service_duration_ui", 0).getBoolean("hidden", savedWidget));
+                onMain(() -> assertTrue(recreated.findViewById(savedWidget
+                        ? R.id.commitment_timer_24h : R.id.commitment_timer_1h).isSelected()));
+                assertEquals(savedWidget ? 86_400_000L : 3_600_000L,
+                        context.getSharedPreferences("subhub_service_duration_ui", 0).getLong("duration", 0));
             }
         }
     }
@@ -378,7 +379,7 @@ public final class RoleExperienceAndroidTest {
                 LinearLayout body = activity.findViewById(R.id.role_page_body);
                 body.removeAllViews();
                 ServiceCountdownView view = new ServiceCountdownView(activity, null);
-                view.setCountdown(2_592_000_000L, 2_592_000_000L, false, false);
+                view.setServed(2_592_000_000L, false);
                 body.addView(view, new LinearLayout.LayoutParams(-1, PersonUi.dp(activity, 180)));
                 witness.set(view);
             });

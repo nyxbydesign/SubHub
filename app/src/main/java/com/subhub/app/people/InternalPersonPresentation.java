@@ -30,7 +30,7 @@ public final class InternalPersonPresentation {
                 all ? context.getString(R.string.remote_all_apps) : context.getString(R.string.remote_app_count, apps.size()), "", apps));
         Map<String, Object> duration = config.get("duration");
         sections.add(new PersonSnapshot.Section("duration", context.getString(R.string.role_service_duration),
-                ServiceDurationSettings.label(context, false, number(duration, "duration"), number(duration, "minimum"),
+                ServiceDurationSettings.label(context, number(duration, "duration"), number(duration, "minimum"),
                         number(duration, "maximum")), ""));
         List<PersonSnapshot.Allowance> allowances = new ArrayList<>();
         if (Boolean.TRUE.equals(config.get("limits").get("app_timer_per_app_enabled"))) for (PersonSnapshot.App app : apps)

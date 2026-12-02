@@ -309,7 +309,7 @@ public final class OverviewReferenceAndroidTest {
                     if (!session.isShown() && sub.getChildCount() == 0) return;
                     List<String> missing = new ArrayList<>();
                     if (!session.isShown() || !candidate.findViewById(R.id.service_countdown).isShown())
-                        missing.add("Session countdown");
+                        missing.add("Session time served");
                     for (String tag : List.of("home_contract_dom_name", "home_tasks", "home_app_time",
                             "achievement_next", "home_help"))
                         if (tagged(candidate, tag) == null) missing.add(tag);
@@ -572,17 +572,18 @@ public final class OverviewReferenceAndroidTest {
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
-    public void hiddenPermanentAndInactiveSessionsPreserveClockAndStartVisibility() throws Exception {
+    public void timedPermanentAndInactiveSessionsPreserveClockAndStartVisibility() throws Exception {
         assertTrue(CommitmentManager.start(context, 5_040_000L, 5_040_000L, true));
         ControllerPinManager.enterSubMode();
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
             MainActivity activity = resumed(MainActivity.class);
             await(() -> activity.findViewById(R.id.service_countdown).isShown());
             onMain(() -> activity.findViewById(R.id.home_service_widget).setTag("overview_session_card"));
-            capture(activity, "overview-sub-hidden-timer", "overview_session_card");
+            capture(activity, "overview-sub-time-served", "overview_session_card");
             onMain(() -> {
                 assertFalse(activity.findViewById(R.id.button_protection).isShown());
-                assertEquals(activity.getString(R.string.pact_time_hidden), activity.findViewById(R.id.service_countdown).getContentDescription());
+                assertTrue(activity.findViewById(R.id.service_countdown).getContentDescription().toString()
+                        .startsWith(activity.getString(R.string.commitment_time_served, "")));
             });
         }
         CommitmentManager.emergencyRelease(context); new AppModeManager(context).setArmed(true);
@@ -592,7 +593,8 @@ public final class OverviewReferenceAndroidTest {
             capture(activity, "overview-sub-permanent", null);
             onMain(() -> {
                 assertFalse(activity.findViewById(R.id.button_protection).isShown());
-                assertEquals(activity.getString(R.string.service_duration_permanent), activity.findViewById(R.id.service_countdown).getContentDescription());
+                assertTrue(activity.findViewById(R.id.service_countdown).getContentDescription().toString()
+                        .startsWith(activity.getString(R.string.commitment_time_served, "")));
             });
         }
         new AppModeManager(context).setArmed(false);

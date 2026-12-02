@@ -25,7 +25,6 @@ public final class ServiceDurationView extends LinearLayout {
         HOUR, 24 * HOUR, 7 * 24 * HOUR, 30 * 24 * HOUR, PERMANENT, RANDOM
     };
     private final EditText minimum, maximum;
-    private final com.subhub.app.util.StateToggle hidden;
     private final View range;
     private long selected = PERMANENT, savedMin = HOUR, savedMax = 24 * HOUR;
     private boolean updating, editing = true;
@@ -55,7 +54,6 @@ public final class ServiceDurationView extends LinearLayout {
         range = findViewById(R.id.service_duration_range);
         minimum = findViewById(R.id.service_duration_min_hours);
         maximum = findViewById(R.id.service_duration_max_hours);
-        hidden = findViewById(R.id.service_duration_hide);
         for (int index = 0; index < ids.length; index++) {
             choices[index] = findViewById(ids[index]);
             final long duration = durations[index];
@@ -68,14 +66,6 @@ public final class ServiceDurationView extends LinearLayout {
                         render();
                     });
         }
-        hidden.setOnCheckedChangeListener(
-                (button, checked) -> {
-                    if (!updating && canEdit()) {
-                        // A retained picker must not write stale duration/range values with this toggle.
-                        preferences.edit().putBoolean("hidden", checked).apply();
-                        reloadIfChanged();
-                    }
-                });
         TextWatcher changes =
                 new TextWatcher() {
                     @Override
@@ -99,11 +89,9 @@ public final class ServiceDurationView extends LinearLayout {
         long mode = preferences.getLong("duration", PERMANENT);
         long min = preferences.getLong("minimum", HOUR),
                 max = preferences.getLong("maximum", 24 * HOUR);
-        boolean hide = preferences.getBoolean("hidden", false);
         if (mode != selected
                 || min != savedMin
                 || max != savedMax
-                || hidden.isChecked() != hide
                 || minimum.getText().length() == 0
                 || maximum.getText().length() == 0) {
             updating = true;
@@ -113,7 +101,6 @@ public final class ServiceDurationView extends LinearLayout {
                 savedMax = max;
                 minimum.setText(hours(min));
                 maximum.setText(hours(max));
-                hidden.setChecked(hide);
             } finally {
                 updating = false;
             }
@@ -125,7 +112,6 @@ public final class ServiceDurationView extends LinearLayout {
     public void reloadIfChanged() {
         long mode = preferences.getLong("duration", PERMANENT);
         long min = preferences.getLong("minimum", HOUR), max = preferences.getLong("maximum", 24 * HOUR);
-        boolean hide = preferences.getBoolean("hidden", false);
         boolean changedBounds = min != savedMin || max != savedMax;
         boolean incomplete = false;
         try {
@@ -139,7 +125,6 @@ public final class ServiceDurationView extends LinearLayout {
             if (changedBounds && !incomplete) {
                 minimum.setText(hours(min)); maximum.setText(hours(max));
             }
-            if (hidden.isChecked() != hide) hidden.setChecked(hide);
         } finally { updating = false; }
         render();
     }
@@ -153,7 +138,7 @@ public final class ServiceDurationView extends LinearLayout {
             savedMin = min;
             savedMax = max;
             maximum.setError(null);
-            // Bounds editing never rewrites unrelated duration/visibility settings.
+            // Bounds editing never rewrites the selected duration.
             preferences.edit().putLong("minimum", min).putLong("maximum", max).apply();
         } catch (IllegalArgumentException incomplete) {
             // Keep incomplete input visible and leave every persisted setting unchanged.
@@ -175,7 +160,6 @@ public final class ServiceDurationView extends LinearLayout {
         }
     }
 
-    public boolean isCountdownHidden() { return hidden.isChecked(); }
     public boolean isPermanentSelected() { return selected == PERMANENT; }
 
     public Selection selection() {
@@ -184,7 +168,7 @@ public final class ServiceDurationView extends LinearLayout {
                         ? PactDuration.hours(minimum.getText().toString())
                         : Math.max(0, selected);
         long max = selected == RANDOM ? PactDuration.hours(maximum.getText().toString()) : min;
-        return new Selection(min, max, hidden.isChecked());
+        return new Selection(min, max);
     }
 
     public void setEditable(boolean enabled) {
@@ -219,7 +203,6 @@ public final class ServiceDurationView extends LinearLayout {
 
     private void render() {
         range.setVisibility(selected == RANDOM ? VISIBLE : GONE);
-        hidden.setVisibility(VISIBLE);
         for (int index = 0; index < choices.length; index++) {
             TextView button = choices[index];
             boolean checked = selected == durations[index];
@@ -238,7 +221,6 @@ public final class ServiceDurationView extends LinearLayout {
         }
         minimum.setEnabled(canEdit());
         maximum.setEnabled(canEdit());
-        hidden.setEnabled(canEdit());
     }
 
     private static String hours(long millis) {
@@ -250,12 +232,10 @@ public final class ServiceDurationView extends LinearLayout {
 
     public static final class Selection {
         public final long minimum, maximum;
-        public final boolean hidden;
 
-        Selection(long minimum, long maximum, boolean hidden) {
+        Selection(long minimum, long maximum) {
             this.minimum = minimum;
             this.maximum = maximum;
-            this.hidden = hidden;
         }
     }
 }

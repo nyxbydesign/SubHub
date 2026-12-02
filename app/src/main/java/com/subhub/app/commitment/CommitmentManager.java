@@ -14,6 +14,7 @@ import com.subhub.app.remote.RemoteSessionClock;
 import com.subhub.app.remote.RemoteSessionNative;
 import com.subhub.app.service.ScreenCaptureService;
 import com.subhub.app.settings.SettingsRepository;
+import com.subhub.app.stats.StatsRepository;
 
 import java.util.Locale;
 
@@ -216,13 +217,29 @@ public final class CommitmentManager {
         return values.getLong(KEY_ENDS_AT, 0L) - clock.wall;
     }
 
-    public static boolean isCountdownHidden(Context context) {
-        return isActive(context) && preferences(context).getBoolean("commitment_hide_countdown", false);
+    /** Display only the current service, never retained achievement time from an earlier one. */
+    public static long currentServiceElapsedMillis(Context context) {
+        synchronized (RuntimeSessionIdentity.LOCK) {
+            SharedPreferences values = preferences(context);
+            RemoteSessionClock.Sample now = RemoteSessionClock.local();
+            if (remaining(values, now) > 0) {
+                return Math.min(Math.max(0L, values.getLong(KEY_DURATION, 0L)), elapsedMillis(values, now));
+            }
+            RuntimeSessionIdentity.Observed running = RuntimeSessionIdentity.observe(context, now);
+            if (!running.active) return 0L;
+            long monotonic = PermanentServiceMilestone.observedLocal(context, now);
+            if (monotonic > 0) return monotonic;
+            if (running.statsIdentity.isEmpty()) return 0L;
+            long start = context.getSharedPreferences(StatsRepository.PREFS_NAME, Context.MODE_PRIVATE)
+                    .getLong("active_session_start_ms", 0L);
+            return start > 0 && now.wall >= start ? now.wall - start : 0L;
+        }
     }
 
-    public static String countdownLabel(Context context) {
-        return isCountdownHidden(context) ? context.getString(com.subhub.app.R.string.pact_time_hidden)
-                : formatDuration(remainingMillis(context));
+    public static String timeServedLabel(Context context) {
+        long elapsed = currentServiceElapsedMillis(context);
+        return context.getString(com.subhub.app.R.string.commitment_time_served,
+                formatDuration(elapsed / 1000L * 1000L));
     }
 
     public static String formatDuration(long milliseconds) {

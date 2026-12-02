@@ -608,7 +608,7 @@
     <string name="onboarding_dismiss">Continue</string>
     <string name="shortcut_start_protection">Enter Service</string>
     <string name="shortcut_start_protection_long">Enter SubHub service</string>
-    <string name="commitment_active_remaining">Service lock · %1$s remaining</string>
+    <string name="commitment_time_served">Time served · %1$s</string>
     <string name="commitment_view_pact">View Service Lock</string>
     <string name="commitment_stop_requires_dom">Service is locked — release comes when the countdown ends.</string>
     <string name="commitment_timer_title">Service Duration</string>

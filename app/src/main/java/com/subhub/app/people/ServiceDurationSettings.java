@@ -10,15 +10,16 @@ import com.subhub.app.commitment.ServiceDurationView;
 public final class ServiceDurationSettings {
     private ServiceDurationSettings() {}
 
-    public static String label(Context context, boolean conceal) {
+    public static String label(Context context, boolean subjectView) {
         SharedPreferences prefs = context.getSharedPreferences("subhub_service_duration_ui", Context.MODE_PRIVATE);
-        return label(context, conceal && prefs.getBoolean("hidden", false),
+        // Preserve the visibility of an existing configuration without restoring the clock censor.
+        if (subjectView && prefs.getBoolean("hidden", false)) return context.getString(R.string.role_unknown_data);
+        return label(context,
                 prefs.getLong("duration", ServiceDurationView.PERMANENT), prefs.getLong("minimum", 3_600_000L),
                 prefs.getLong("maximum", 86_400_000L));
     }
 
-    static String label(Context context, boolean hidden, long duration, long minimum, long maximum) {
-        if (hidden) return context.getString(R.string.pact_time_hidden);
+    static String label(Context context, long duration, long minimum, long maximum) {
         if (duration == ServiceDurationView.PERMANENT) return context.getString(R.string.role_permanent_duration);
         if (duration == ServiceDurationView.RANDOM) return context.getString(R.string.role_random_duration,
                 CommitmentManager.formatDuration(minimum), CommitmentManager.formatDuration(maximum));

@@ -580,7 +580,6 @@ public final class ProfileStatsActivityAndroidTest {
                         assertTrue("Duration choices do not overlap", first.right <= second.left);
                     }
                 }
-                assertFullyVisibleAboveNavigation(profile, profile.findViewById(R.id.service_duration_hide));
             });
             onView(withTagValue(is("person_tab:stats")))
                     .perform(com.subhub.app.NativeUiActions.revealAboveNavigation(), click());

@@ -69,11 +69,9 @@ public class ServiceDurationUiAndroidTest {
                                 .setText("2");
                         ((EditText) activity.findViewById(R.id.service_duration_max_hours))
                                 .setText("5");
-                        activity.findViewById(R.id.service_duration_hide).performClick();
                         assertTrue(picker.validateSelection());
                         assertEquals(2 * 3_600_000L, picker.selection().minimum);
                         assertEquals(5 * 3_600_000L, picker.selection().maximum);
-                        assertTrue(picker.selection().hidden);
                         capture(activity, "duration-settings-random.png");
                     });
             settings.recreate();
@@ -81,9 +79,6 @@ public class ServiceDurationUiAndroidTest {
                     activity -> {
                         assertTrue(
                                 activity.findViewById(R.id.service_duration_random).isSelected());
-                        assertTrue(
-                                ((CompoundButton) activity.findViewById(R.id.service_duration_hide))
-                                        .isChecked());
                         assertEquals(
                                 "2",
                                 ((EditText) activity.findViewById(R.id.service_duration_min_hours))
@@ -108,7 +103,6 @@ public class ServiceDurationUiAndroidTest {
                                 activity.findViewById(R.id.commitment_timer_permanent)
                                         .isSelected());
                         assertFalse(activity.findViewById(R.id.service_duration_range).isShown());
-                        assertTrue(activity.findViewById(R.id.service_duration_hide).isShown());
                         capture(activity, "duration-contract-fixed.png");
                     });
         }
@@ -116,7 +110,6 @@ public class ServiceDurationUiAndroidTest {
             home.onActivity(activity -> {
                 ServiceDurationView selection = activity.findViewById(R.id.commitment_start_panel);
                 assertEquals(0L, selection.selection().maximum);
-                assertTrue(selection.selection().hidden);
                 assertTrue(activity.findViewById(R.id.service_configured_duration).isShown());
                 assertFalse(new AppModeManager(context).isArmed());
                 assertFalse(CommitmentManager.isActive(context));
@@ -125,7 +118,7 @@ public class ServiceDurationUiAndroidTest {
     }
 
     @Test
-    public void activeHiddenCountdownKeepsSubjectReleaseBlocked() {
+    public void activeTimeServedIgnoresLegacyHiddenSettingAndKeepsSubjectReleaseBlocked() {
         assertTrue(CommitmentManager.start(context, PactDuration.MIN, PactDuration.MIN, true));
         ControllerPinManager.enterSubMode();
         try (ActivityScenario<MainActivity> active = ActivityScenario.launch(homeIntent())) {
@@ -133,9 +126,8 @@ public class ServiceDurationUiAndroidTest {
                     activity -> {
                         assertTrue(activity.findViewById(R.id.commitment_active_panel).isShown());
                         assertFalse(activity.findViewById(R.id.commitment_start_panel).isShown());
-                        assertEquals(
-                                context.getString(R.string.pact_time_hidden),
-                                activity.findViewById(R.id.service_countdown).getContentDescription());
+                        assertTrue(activity.findViewById(R.id.service_countdown).getContentDescription().toString()
+                                .startsWith(context.getString(R.string.commitment_time_served, "")));
                         assertFalse(activity.findViewById(R.id.button_protection).isShown());
                         assertEquals(ProtectionStopPolicy.Decision.TIMER_LOCKED,
                                 ProtectionStopPolicy.decision(context));

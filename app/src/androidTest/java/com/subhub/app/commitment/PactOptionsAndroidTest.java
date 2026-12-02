@@ -18,26 +18,27 @@ public class PactOptionsAndroidTest {
     private final Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
     @Before public void setup() { CommitmentManager.emergencyRelease(context); ControllerPinManager.enterSubMode(); }
     @After public void cleanup() { CommitmentManager.emergencyRelease(context); ControllerPinManager.enterSubMode(); }
-    @Test public void randomDeadlineIsChosenOnceAndRespectsHiddenChoiceInBothRoles() {
+    @Test public void randomDeadlineIsChosenOnceAndLegacyHiddenChoiceDoesNotHideTimeServed() {
         assertTrue(CommitmentManager.start(context, PactDuration.MIN, PactDuration.MIN * 2, true));
         long duration = CommitmentManager.originalDurationMillis(context);
         long deadline = new SettingsRepository(context).preferences().getLong("commitment_ends_at", 0);
         assertTrue(duration >= PactDuration.MIN && duration <= PactDuration.MIN * 2);
-        assertTrue(CommitmentManager.isCountdownHidden(context));
-        assertEquals(context.getString(R.string.pact_time_hidden), CommitmentManager.countdownLabel(context));
+        assertTrue(CommitmentManager.timeServedLabel(context).startsWith(
+                context.getString(R.string.commitment_time_served, "")));
         assertFalse(CommitmentManager.start(context, PactDuration.MIN, PactDuration.MAX, false));
         CommitmentManager.applyBootPolicy(context);
         assertEquals(duration, CommitmentManager.originalDurationMillis(context));
         assertEquals(deadline, new SettingsRepository(context).preferences().getLong("commitment_ends_at", 0));
-        ControllerPinManager.enterDomMode(); assertTrue(CommitmentManager.isCountdownHidden(context));
-        assertEquals(context.getString(R.string.pact_time_hidden), CommitmentManager.countdownLabel(context));
+        ControllerPinManager.enterDomMode();
+        assertTrue(CommitmentManager.timeServedLabel(context).startsWith(
+                context.getString(R.string.commitment_time_served, "")));
     }
-    @Test public void monotonicExpiryClearsHiddenStateAndDoesNotExtendDeadline() {
+    @Test public void monotonicExpiryDoesNotExtendDeadline() {
         assertTrue(CommitmentManager.start(context, PactDuration.MIN, PactDuration.MIN, true));
         new SettingsRepository(context).preferences().edit()
                 .putLong("commitment_ends_elapsed", SystemClock.elapsedRealtime() - 1).commit();
         assertFalse(CommitmentManager.isActive(context));
-        assertFalse(CommitmentManager.isCountdownHidden(context));
+        assertEquals(0, CommitmentManager.currentServiceElapsedMillis(context));
         assertEquals(0, CommitmentManager.remainingMillis(context));
     }
 }

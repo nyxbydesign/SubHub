@@ -281,8 +281,8 @@ public final class PersonActivity extends RolePage {
         if (internal) { observeDemoRuntime(false); refreshInternal(false); return; }
         observeRemoteChanges();
         if (currentCountdown != null && personId != null && personId.isLocal()
-                && com.subhub.app.commitment.CommitmentManager.isActive(this)) {
-            currentCountdown.setText(com.subhub.app.commitment.CommitmentManager.countdownLabel(this));
+                && LocalSessionControls.isActive(this)) {
+            currentCountdown.setText(com.subhub.app.commitment.CommitmentManager.timeServedLabel(this));
         }
         if (data.isPending("person") || data.isPending("person-observe")) return;
         runtimeRefreshPending = false;
@@ -651,9 +651,9 @@ public final class PersonActivity extends RolePage {
             PersonUi.text(session, getString(R.string.role_session), true);
             PersonUi.text(session, person.serviceLabel, false).setTag("person_service_label");
             boolean active = LocalSessionControls.isActive(this);
-            if (com.subhub.app.commitment.CommitmentManager.isActive(this)) {
+            if (active) {
                 currentCountdown = PersonUi.text(session,
-                        com.subhub.app.commitment.CommitmentManager.countdownLabel(this), true);
+                        com.subhub.app.commitment.CommitmentManager.timeServedLabel(this), true);
                 currentCountdown.setTag("person_current_countdown");
             }
             TextView manageSession = PersonUi.action(session,

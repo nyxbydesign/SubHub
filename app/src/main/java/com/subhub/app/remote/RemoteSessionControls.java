@@ -172,9 +172,8 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
         // Random duration remains a range until the peer reports a concrete session duration.
         if (snapshot.service == null || snapshot.service.duration == -2) time.setVisibility(View.GONE);
         else {
-            if (snapshot.service.duration == -1) time.setPermanent(false, false);
-            else time.setCountdown(snapshot.service.duration, snapshot.service.duration, false, false);
-            time.setContentDescription(duration.getText()); time.setVisibility(View.VISIBLE);
+            time.setConfiguredDuration(snapshot.service.duration, duration.getText());
+            time.setVisibility(View.VISIBLE);
         }
         RemoteSessionCommands.Result result = snapshot.latestResult;
         String queued = operation.saved.get("operation");

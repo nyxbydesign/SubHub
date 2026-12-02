@@ -105,8 +105,8 @@ SUBHUB_PASS_NATIVE = {
     ],
     "com.subhub.app.commitment.ServiceDurationRetentionAndroidTest": [
         "refreshedPickerAdoptsExternalSettingsAndKeepsIncompleteInput",
-        "hiddenToggleCannotRestoreStaleDurationOrBoundsEvenBeforeRefresh",
-        "durationChoiceCannotRestoreStaleVisibilityOrBounds"
+        "legacyVisibilityDoesNotChangeRetainedDurationOrBounds",
+        "durationChoiceDoesNotOverwriteLegacyVisibilityOrBounds"
     ],
     "com.subhub.app.people.PersonRefreshAndroidTest": [
         "telemetryAndDeferredRefreshKeepTheProfileDraftAndDeliveryTimeScroll",

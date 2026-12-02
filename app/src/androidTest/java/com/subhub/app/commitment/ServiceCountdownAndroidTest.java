@@ -45,12 +45,11 @@ public final class ServiceCountdownAndroidTest {
         return ActivityScenario.launch(new Intent(context, MainActivity.class).setAction(Intent.ACTION_MAIN)
                 .putExtra(MainActivity.EXTRA_SUPPRESS_PERMISSION_READINESS, true));
     }
-    @Test public void timedServiceReplacesChoicesAtTheirHeightAndAnimatesTheClock() throws Exception {
+    @Test public void timedServiceShowsTheClockAndAnimatesItsReveal() throws Exception {
         try (ActivityScenario<MainActivity> page = launch()) {
             InstrumentationRegistry.getInstrumentation().waitForIdleSync();
             SystemClock.sleep(150);
             page.onActivity(a -> {
-                assertTrue(a.findViewById(R.id.commitment_start_panel).isShown());
                 assertTrue(CommitmentManager.start(context, 3600000, 3600000, false));
                 try {
                     java.lang.reflect.Method update = MainActivity.class.getDeclaredMethod("renderCommitmentState");
@@ -67,7 +66,6 @@ public final class ServiceCountdownAndroidTest {
                 assertFalse(a.findViewById(R.id.commitment_start_panel).isShown());
                 ServiceCountdownView clock = a.findViewById(R.id.service_countdown);
                 assertTrue(clock.isShown());
-                assertEquals(((ServiceDurationView) a.findViewById(R.id.commitment_start_panel)).choiceAreaHeight(), clock.getHeight());
                 assertTrue(clock.getContentDescription().toString().contains(":"));
                 capture(a, "clock-timed");
             });
@@ -75,153 +73,42 @@ public final class ServiceCountdownAndroidTest {
             page.onActivity(a -> assertTrue(a.findViewById(R.id.service_countdown).isShown()));
         }
     }
-    @Test public void hiddenTimeUsesBlurWhenDetectionIsOffAndConfiguredStyleWhenOn() throws Exception {
-        SettingsRepository settings = new SettingsRepository(context);
-        settings.saveAppearance(CensorAppearance.Type.BOX, 50, false, false);
-        settings.preferences().edit().putString(SettingsRepository.paletteKey(CensorAppearance.Type.BOX, 1), "#D578B0").commit();
-        new FeatureModuleManager(context).setCensorEnabled(false);
-        assertTrue(CommitmentManager.start(context, 3600000, 3600000, true));
+    @Test public void timedServiceCountsUpWithLegacyConcealmentEnabled() {
+        assertTrue(CommitmentManager.start(context, 3_600_000L, 3_600_000L, true));
+        long first = CommitmentManager.currentServiceElapsedMillis(context);
         try (ActivityScenario<MainActivity> page = launch()) {
-            awaitMask(page, CensorAppearance.Type.BLUR);
-            page.onActivity(a -> {
-                ServiceCountdownView clock = a.findViewById(R.id.service_countdown);
-                assertEquals(a.getString(R.string.pact_time_hidden), clock.getContentDescription());
-                clock.setCountdown(3300000, 3600000, true, false);
-                Bitmap first = center(clock);
-                clock.setCountdown(1400000, 3600000, true, false);
-                Bitmap second = center(clock);
-                try { assertTrue("Hidden center must contain no actual time", first.sameAs(second)); }
-                finally { first.recycle(); second.recycle(); }
-                capture(a, "clock-hidden-blur");
-            });
-            new FeatureModuleManager(context).setCensorEnabled(true);
-            page.onActivity(a -> ((ServiceCountdownView) a.findViewById(R.id.service_countdown))
-                    .setCountdown(1400000, 3600000, true, false));
-            awaitMask(page, CensorAppearance.Type.BOX);
-            page.onActivity(a -> {
-                ServiceCountdownView clock = a.findViewById(R.id.service_countdown);
-                Bitmap image = center(clock);
-                try { assertEquals(Color.parseColor("#D578B0"), image.getPixel(image.getWidth()/2, image.getHeight()/2)); }
-                finally { image.recycle(); }
-                assertEquals(a.getString(R.string.pact_time_hidden), clock.getContentDescription());
-                capture(a, "clock-hidden-configured");
-            });
+            AtomicBoolean advanced = new AtomicBoolean();
+            long until = SystemClock.uptimeMillis() + 4000L;
+            do {
+                page.onActivity(a -> {
+                    View clock = a.findViewById(R.id.service_countdown);
+                    assertTrue(clock.isShown());
+                    assertTrue(clock.getContentDescription().toString()
+                            .startsWith(a.getString(R.string.commitment_time_served, "")));
+                    advanced.set(!clock.getContentDescription().toString().equals(
+                            a.getString(R.string.commitment_time_served, "00:00:00")));
+                });
+                if (!advanced.get()) SystemClock.sleep(50L);
+            } while (!advanced.get() && SystemClock.uptimeMillis() < until);
+            assertTrue("The displayed time must advance", advanced.get());
+            assertTrue(CommitmentManager.currentServiceElapsedMillis(context) > first);
+            assertTrue(CommitmentManager.isActive(context));
             page.recreate();
-            awaitMask(page, CensorAppearance.Type.BOX);
-            page.onActivity(a -> assertEquals(a.getString(R.string.pact_time_hidden),
-                    a.findViewById(R.id.service_countdown).getContentDescription()));
-        }
-    }
-    @Test public void permanentServiceKeepsClockFootprintWithInfinity() {
-        context.getSharedPreferences("subhub_service_duration_ui", 0).edit().putBoolean("hidden", false).commit();
-        new AppModeManager(context).setArmed(true);
-        try (ActivityScenario<MainActivity> page = launch()) {
-            page.onActivity(a -> {
-                assertFalse(a.findViewById(R.id.commitment_start_panel).isShown());
-                ServiceCountdownView clock = a.findViewById(R.id.service_countdown);
-                assertTrue(clock.isShown());
-                assertEquals(((ServiceDurationView) a.findViewById(R.id.commitment_start_panel)).choiceAreaHeight(), clock.getLayoutParams().height);
-                assertEquals(a.getString(R.string.service_duration_permanent), clock.getContentDescription());
-                capture(a, "clock-permanent");
-            });
+            page.onActivity(a -> assertTrue(a.findViewById(R.id.service_countdown)
+                    .getContentDescription().toString().startsWith(a.getString(R.string.commitment_time_served, ""))));
         }
     }
 
-    @Test public void permanentInfinityCanUseTheSameHiddenTimeCensor() {
+    @Test public void permanentServiceShowsElapsedInsteadOfInfinity() {
         context.getSharedPreferences("subhub_service_duration_ui", 0).edit().putBoolean("hidden", true).commit();
-        new FeatureModuleManager(context).setCensorEnabled(false);
-        new AppModeManager(context).setArmed(true);
+        new AppModeManager(context).startPermanentService();
         try (ActivityScenario<MainActivity> page = launch()) {
-            awaitMask(page, CensorAppearance.Type.BLUR);
             page.onActivity(a -> {
-                ServiceCountdownView clock = a.findViewById(R.id.service_countdown);
+                View clock = a.findViewById(R.id.service_countdown);
                 assertTrue(clock.isShown());
-                assertEquals(a.getString(R.string.pact_time_hidden), clock.getContentDescription());
-                capture(a, "clock-permanent-hidden");
-            });
-            page.recreate();
-            awaitMask(page, CensorAppearance.Type.BLUR);
-            page.onActivity(a -> assertEquals(a.getString(R.string.pact_time_hidden),
-                    a.findViewById(R.id.service_countdown).getContentDescription()));
-        }
-    }
-
-    @Test public void hiddenCensorEffectsAndAnimatedBordersKeepPlayingOnHome() throws Exception {
-        org.junit.Assume.assumeTrue(android.animation.ValueAnimator.areAnimatorsEnabled());
-        SettingsRepository settings = new SettingsRepository(context);
-        new FeatureModuleManager(context).setCensorEnabled(true);
-        assertTrue(CommitmentManager.start(context, 3600000, 3600000, true));
-        try (ActivityScenario<MainActivity> page = launch()) {
-            for (CensorAppearance.Type type : new CensorAppearance.Type[]{
-                    CensorAppearance.Type.STATIC, CensorAppearance.Type.GLITCH,
-                    CensorAppearance.Type.TAPE, CensorAppearance.Type.BOX}) {
-                settings.saveAppearance(type, 75, type == CensorAppearance.Type.BOX, false);
-                settings.preferences().edit()
-                        .putBoolean(SettingsRepository.KEY_ANIMATE_BORDER, type == CensorAppearance.Type.BOX)
-                        .putString(SettingsRepository.KEY_BORDER_EFFECT, "rainbow").commit();
-                page.onActivity(a -> ((ServiceCountdownView) a.findViewById(R.id.service_countdown))
-                        .setCountdown(1400000, 3600000, true, false));
-                awaitMask(page, type);
-                Bitmap[] samples = new Bitmap[2];
-                java.util.concurrent.atomic.AtomicInteger liveFrames = new java.util.concurrent.atomic.AtomicInteger();
-                android.view.ViewTreeObserver.OnDrawListener drawing = liveFrames::incrementAndGet;
-                try {
-                    page.onActivity(a -> {
-                        ServiceCountdownView clock = a.findViewById(R.id.service_countdown);
-                        samples[0] = maskPixels(clock);
-                        clock.getViewTreeObserver().addOnDrawListener(drawing);
-                    });
-                    SystemClock.sleep(350);
-                    page.onActivity(a -> {
-                        ServiceCountdownView clock = a.findViewById(R.id.service_countdown);
-                        clock.getViewTreeObserver().removeOnDrawListener(drawing);
-                        samples[1] = maskPixels(clock);
-                        assertEquals(a.getString(R.string.pact_time_hidden), clock.getContentDescription());
-                        capture(a, "clock-animated-" + type.getPreferenceValue());
-                    });
-                    assertFalse(type + " must animate instead of freezing its first frame",
-                            samples[0].sameAs(samples[1]));
-                    assertTrue(type + " must schedule live redraws without waiting for the countdown tick",
-                            liveFrames.get() >= 5);
-                } finally { for (Bitmap sample : samples) if (sample != null) sample.recycle(); }
-            }
-        }
-    }
-
-    private static Bitmap maskPixels(ServiceCountdownView clock) {
-        Bitmap whole = Bitmap.createBitmap(clock.getWidth(), clock.getHeight(), Bitmap.Config.ARGB_8888);
-        try {
-            clock.draw(new Canvas(whole));
-            Field field = ServiceCountdownView.class.getDeclaredField("center"); field.setAccessible(true);
-            RectF bounds = (RectF) field.get(clock);
-            int left = Math.max(0, (int) bounds.left - 2), top = Math.max(0, (int) bounds.top - 2);
-            int right = Math.min(whole.getWidth(), (int) Math.ceil(bounds.right) + 2);
-            int bottom = Math.min(whole.getHeight(), (int) Math.ceil(bounds.bottom) + 2);
-            return Bitmap.createBitmap(whole, left, top, right - left, bottom - top);
-        } catch (Exception error) { throw new AssertionError(error); }
-        finally { whole.recycle(); }
-    }
-
-    @Test public void permanentSelectionShowsHideCountdownAndKeepsItsChoice() {
-        context.getSharedPreferences("subhub_service_duration_ui", 0).edit()
-                .putLong("duration", ServiceDurationView.PERMANENT).putBoolean("hidden", false).commit();
-        ControllerPinManager.enterSubMode();
-        try (ActivityScenario<MainActivity> page = launch()) {
-            page.onActivity(a -> {
-                ServiceDurationView choices = a.findViewById(R.id.commitment_start_panel);
-                android.widget.CompoundButton hide = choices.findViewById(R.id.service_duration_hide);
-                assertTrue(hide.isShown());
-                assertTrue(hide.isEnabled());
-                hide.performClick();
-                assertTrue(choices.isCountdownHidden());
-                assertEquals(0L, choices.selection().minimum);
-            });
-            page.recreate();
-            page.onActivity(a -> {
-                ServiceDurationView choices = a.findViewById(R.id.commitment_start_panel);
-                assertTrue(choices.findViewById(R.id.service_duration_hide).isShown());
-                assertTrue(choices.isCountdownHidden());
-                assertFalse(ControllerPinManager.isDomModeActive());
+                assertTrue(clock.getContentDescription().toString()
+                        .startsWith(a.getString(R.string.commitment_time_served, "")));
+                capture(a, "clock-permanent");
             });
         }
     }
@@ -325,32 +212,6 @@ public final class ServiceCountdownAndroidTest {
                         androidx.test.espresso.intent.VerificationModes.times(0));
             }
         } finally { androidx.test.espresso.intent.Intents.release(); }
-    }
-    private static Bitmap center(View view) {
-        Bitmap whole = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
-        view.draw(new Canvas(whole));
-        int size = Math.min(view.getWidth(), view.getHeight());
-        Bitmap crop = Bitmap.createBitmap(whole, view.getWidth()/2-size/4, view.getHeight()/2-size/10, size/2, size/5);
-        whole.recycle(); return crop;
-    }
-    private static void awaitMask(ActivityScenario<MainActivity> page, CensorAppearance.Type expected) {
-        long until = SystemClock.uptimeMillis()+8000;
-        AtomicBoolean ready = new AtomicBoolean();
-        do {
-            page.onActivity(a -> {
-                try {
-                    Field field = ServiceCountdownView.class.getDeclaredField("mask"); field.setAccessible(true);
-                    Object mask = field.get(a.findViewById(R.id.service_countdown));
-                    if (mask != null && a.findViewById(R.id.service_countdown).getWidth() > 0) {
-                        Field type = mask.getClass().getDeclaredField("type"); type.setAccessible(true);
-                        ready.set(type.get(mask) == expected);
-                    }
-                } catch (Exception error) { throw new AssertionError(error); }
-            });
-            if (ready.get()) return;
-            SystemClock.sleep(50);
-        } while (SystemClock.uptimeMillis()<until);
-        fail("Countdown mask did not render");
     }
     private static void capture(android.app.Activity a, String name) {
         View root=a.getWindow().getDecorView();

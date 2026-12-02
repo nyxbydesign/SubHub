@@ -291,7 +291,7 @@ public final class RemoteSessionExpiryAndroidTest {
         String pact = main().getString("commitment_session_identity", "");
         long deadline = main().getLong("commitment_ends_at", 0), duration = CommitmentManager.originalDurationMillis(context);
         assertTrue(SessionExpiryAlarms.validIdentity(pact)); assertTrue(duration >= 1800000 && duration <= 3600000);
-        assertTrue(new AppModeManager(context).isArmed()); assertTrue(CommitmentManager.isCountdownHidden(context));
+        assertTrue(new AppModeManager(context).isArmed());
         drain(); PendingIntent pactToken = pending(SessionExpiryAlarms.Kind.PACT, pact); assertNotNull(pactToken);
         CommitmentManager.applyBootPolicy(context); drain();
         assertEquals(pact, main().getString("commitment_session_identity", ""));

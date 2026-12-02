@@ -7,7 +7,6 @@ import android.content.SharedPreferences;
 import android.widget.EditText;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.R;
-import com.subhub.app.util.StateToggle;
 import java.util.UUID;
 import org.junit.Test;
 
@@ -26,30 +25,26 @@ public final class ServiceDurationRetentionAndroidTest {
             view.reloadIfChanged();
             assertEquals("", minimum.getText().toString());
             assertTrue(view.findViewById(R.id.commitment_timer_24h).isSelected());
-            assertTrue(view.isCountdownHidden());
-            ((StateToggle) view.findViewById(R.id.service_duration_hide)).setChecked(false);
             assertEquals(24 * HOUR, prefs.getLong("duration", 0));
             assertEquals(2 * HOUR, prefs.getLong("minimum", 0));
             assertEquals(5 * HOUR, prefs.getLong("maximum", 0));
-            assertFalse(prefs.getBoolean("hidden", true));
+            assertTrue(prefs.getBoolean("hidden", false));
         });
     }
 
-    @Test public void hiddenToggleCannotRestoreStaleDurationOrBoundsEvenBeforeRefresh() {
+    @Test public void legacyVisibilityDoesNotChangeRetainedDurationOrBounds() {
         fixture((view, prefs) -> {
-            prefs.edit().putLong("duration", 7 * 24 * HOUR).putLong("minimum", 8 * HOUR)
-                    .putLong("maximum", 9 * HOUR).commit();
-            ((StateToggle) view.findViewById(R.id.service_duration_hide)).setChecked(true);
-            assertEquals(7 * 24 * HOUR, prefs.getLong("duration", 0));
-            assertEquals(8 * HOUR, prefs.getLong("minimum", 0));
-            assertEquals(9 * HOUR, prefs.getLong("maximum", 0));
-            assertTrue(prefs.getBoolean("hidden", false));
+            assertTrue(prefs.edit().putLong("duration", 7 * 24 * HOUR).putLong("minimum", 8 * HOUR)
+                    .putLong("maximum", 9 * HOUR).putBoolean("hidden", true).commit());
+            view.reloadIfChanged();
             assertTrue(view.findViewById(R.id.commitment_timer_7d).isSelected());
             assertEquals("8", ((EditText) view.findViewById(R.id.service_duration_min_hours)).getText().toString());
+            assertEquals("9", ((EditText) view.findViewById(R.id.service_duration_max_hours)).getText().toString());
+            assertEquals(7 * 24 * HOUR, prefs.getLong("duration", 0));
         });
     }
 
-    @Test public void durationChoiceCannotRestoreStaleVisibilityOrBounds() {
+    @Test public void durationChoiceDoesNotOverwriteLegacyVisibilityOrBounds() {
         fixture((view, prefs) -> {
             prefs.edit().putLong("minimum", 2 * HOUR).putLong("maximum", 5 * HOUR)
                     .putBoolean("hidden", true).commit();

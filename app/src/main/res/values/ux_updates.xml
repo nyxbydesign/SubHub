@@ -10,8 +10,6 @@
     <string name="authenticator_method_pin">Dom PIN</string>
     <item name="authenticator_confirmation" type="id" />
     <item name="authenticator_confirm_button" type="id" />
-    <string name="pact_time_hidden">Time remaining is hidden</string>
-    <string name="pact_hide_countdown">Hide countdown</string>
     <string name="pact_minimum_hours">Minimum hours</string>
     <string name="pact_maximum_hours">Maximum hours</string>
     <string name="pact_range_invalid">Use an ordered range between 0.5 and 720 hours.</string>

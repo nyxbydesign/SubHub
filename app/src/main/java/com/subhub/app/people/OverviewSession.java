@@ -73,7 +73,7 @@ final class OverviewSession {
             originalCaption.setVisibility(View.GONE);
             LinearLayout copy = (LinearLayout) time.getChildAt(1);
             copy.addView(clock, new LinearLayout.LayoutParams(-1, clockHeight()));
-            TextView caption = OverviewUi.text(activity, activity.getString(R.string.overview_time_remaining), 13, false);
+            TextView caption = OverviewUi.text(activity, activity.getString(R.string.overview_time_served), 13, false);
             caption.setTag("overview_time_caption"); copy.addView(caption, new LinearLayout.LayoutParams(-1, -2));
             active.addView(time, new LinearLayout.LayoutParams(-1, -2));
         } else {

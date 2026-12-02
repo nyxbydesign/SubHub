@@ -165,7 +165,7 @@ public final class PersonRefreshAndroidTest {
                 assertTrue(retained.get().findViewById(R.id.commitment_timer_24h).isSelected());
                 assertEquals("2", ((EditText) retained.get().findViewById(R.id.service_duration_min_hours)).getText().toString());
                 assertEquals("5", ((EditText) retained.get().findViewById(R.id.service_duration_max_hours)).getText().toString());
-                ((com.subhub.app.util.StateToggle) retained.get().findViewById(R.id.service_duration_hide)).setChecked(false);
+                assertTrue(prefs.getBoolean("hidden", false)); // Legacy value was not written by the picker.
                 assertEquals(86_400_000L, prefs.getLong("duration", 0));
                 assertEquals(7_200_000L, prefs.getLong("minimum", 0));
                 assertEquals(18_000_000L, prefs.getLong("maximum", 0));

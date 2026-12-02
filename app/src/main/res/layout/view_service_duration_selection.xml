@@ -17,7 +17,4 @@
                 android:inputType="numberDecimal" android:text="24" />
         </LinearLayout>
     </com.subhub.app.util.FormRow>
-    <com.subhub.app.util.StateToggle android:id="@+id/service_duration_hide" android:layout_width="match_parent"
-        android:layout_height="wrap_content" android:text="@string/pact_hide_countdown"
-        android:layout_marginTop="@dimen/ui_gap_control" />
 </merge>

@@ -137,7 +137,7 @@ public final class CommitmentContractTest {
         String hardcore = context.getString(R.string.hardcore_title).toLowerCase();
         int[] serviceCopy = {
                 R.string.person_duration_title,
-                R.string.commitment_active_remaining,
+                R.string.commitment_time_served,
                 R.string.role_end_session,
                 R.string.commitment_stop_requires_dom,
                 R.string.achievement_desc_pact_sealed,

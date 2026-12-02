@@ -340,8 +340,8 @@ public final class MainActivity extends AppCompatActivity {
             CaptureMethod capture = !featureModules.isCensorEnabled() ? CaptureMethod.APP_MODE
                     : new SettingsRepository(this).loadCaptureMethod();
             AppRuntimeGateway.DeviceStartSpec start = binding.commitmentStartPanel.isPermanentSelected()
-                    ? AppRuntimeGateway.DeviceStartSpec.permanentService(capture, selected.hidden)
-                    : new AppRuntimeGateway.DeviceStartSpec(capture, selected.minimum, selected.maximum, selected.hidden);
+                    ? AppRuntimeGateway.DeviceStartSpec.permanentService(capture, false)
+                    : new AppRuntimeGateway.DeviceStartSpec(capture, selected.minimum, selected.maximum, false);
             deviceStart.begin(gateway, start);
             return; // Pending, failure and rejection never fall through to the pre-install path.
         }
@@ -451,7 +451,7 @@ public final class MainActivity extends AppCompatActivity {
         if (selection.minimum > 0) {
             boolean started =
                     CommitmentManager.start(
-                            this, selection.minimum, selection.maximum, selection.hidden);
+                            this, selection.minimum, selection.maximum, false);
             if (!started) {
                 new AppModeManager(this).setArmed(false);
                 startService(ScreenCaptureService.stopIntent(this));
@@ -504,14 +504,11 @@ public final class MainActivity extends AppCompatActivity {
         TextView configured = findViewById(R.id.service_configured_duration);
         configured.setVisibility(next == 0 ? View.VISIBLE : View.GONE);
         configured.setText(getString(R.string.role_service_duration) + "\n"
-                + com.subhub.app.people.ServiceDurationSettings.label(this, true));
+                + com.subhub.app.people.ServiceDurationSettings.label(this, !ControllerPinManager.isDomModeActive()));
         binding.commitmentActivePanel.setVisibility(next != 0 ? View.VISIBLE : View.GONE);
         binding.serviceCountdown.setVisibility(next != 0 ? View.VISIBLE : View.GONE);
-        if (next == 1) binding.serviceCountdown.setCountdown(
-                CommitmentManager.remainingMillis(this), CommitmentManager.originalDurationMillis(this),
-                CommitmentManager.isCountdownHidden(this), animate);
-        else if (next == 2) binding.serviceCountdown.setPermanent(
-                binding.commitmentStartPanel.isCountdownHidden(), animate);
+        if (next != 0) binding.serviceCountdown.setServed(
+                CommitmentManager.currentServiceElapsedMillis(this), animate);
         else binding.serviceCountdown.stop();
         durationDisplay = next;
     }
