@@ -761,6 +761,13 @@
     <string name="paypal_bill_line">%1$s: %2$s</string>
     <string name="paypal_order_item_when">Recorded %1$s</string>
     <string name="paypal_auto_payment_processing">Automatic Wallet payment is processing.</string>
+    <string name="paypal_recovery_verify">Verify PayPal payment</string>
+    <string name="paypal_recovery_pending">Automatic payment needs verification.</string>
+    <string name="paypal_recovery_order_id">PayPal Order ID</string>
+    <string name="paypal_recovery_order_help">Copy the Order ID from this payment in your PayPal merchant account. Verification does not make a new charge.</string>
+    <string name="paypal_recovery_order_invalid">Enter a PayPal Order ID.</string>
+    <string name="paypal_recovery_original_connection">Use the PayPal connection that started this payment.</string>
+    <string name="paypal_recovery_unverified">PayPal did not verify a matching completed payment. The checkout is unchanged.</string>
     <string name="paypal_link_label">Manual PayPal link</string>
     <string name="paypal_link_hint">https://paypal.me/yourname</string>
     <string name="paypal_settings_save">Save PayPal Link</string>

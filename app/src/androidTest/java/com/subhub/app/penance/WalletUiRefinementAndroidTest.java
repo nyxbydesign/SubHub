@@ -149,6 +149,35 @@ public class WalletUiRefinementAndroidTest {
     }
 
     @Test
+    public void onlyLocalControllerCanVerifyAnAmbiguousAutomaticCheckout() {
+        long now = System.currentTimeMillis();
+        PenanceManager.Settlement settlement = wallet.beginSettlement(now);
+        assertNotNull(settlement);
+        assertTrue(context.getSharedPreferences(PenanceManager.PREFS_NAME, 0).edit()
+                .putString("active_checkout_mode", PenanceManager.CheckoutMode.HARDCORE_AUTO.name())
+                .putString("active_paypal_boundary", "fixture").commit());
+        assertTrue(wallet.hasAmbiguousAutomaticCheckout());
+
+        Intent staleCancel = new Intent(Intent.ACTION_VIEW,
+                android.net.Uri.parse("subhubapp://paypal/checkout/cancel"), context, PenanceActivity.class);
+        try (ActivityScenario<PenanceActivity> scenario = ActivityScenario.launch(staleCancel)) {
+            scenario.onActivity(activity -> {
+                Button verify = activity.findViewById(R.id.button_confirm_payment);
+                assertTrue(verify.isShown());
+                assertEquals(activity.getString(R.string.paypal_recovery_verify), verify.getText().toString());
+                assertFalse(activity.findViewById(R.id.button_resume_checkout).isShown());
+                assertFalse(activity.findViewById(R.id.button_cancel_checkout).isShown());
+                assertEquals(settlement.getId(), wallet.getActiveSettlementId());
+                assertEquals(settlement.getAmountCents(), wallet.snapshot(now).getCheckoutCents());
+            });
+            ControllerPinManager.enterSubMode();
+            scenario.recreate();
+            scenario.onActivity(activity ->
+                    assertFalse(activity.findViewById(R.id.button_confirm_payment).isShown()));
+        }
+    }
+
+    @Test
     public void subModeKeepsConnectionAndConfigurationGuardedWhileShowingBalanceAndHistory()
             throws Exception {
         ControllerPinManager.enterSubMode();
