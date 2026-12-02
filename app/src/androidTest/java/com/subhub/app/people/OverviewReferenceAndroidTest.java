@@ -238,7 +238,8 @@ public final class OverviewReferenceAndroidTest {
             });
         };
         onMain(() -> ActivityLifecycleMonitorRegistry.getInstance().addLifecycleCallback(observeFirstDraw));
-        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
+        try (AutoCloseable relationship = domRosterFixture();
+                ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
             MainActivity activity = resumed(MainActivity.class);
             await(() -> hasText(activity.findViewById(R.id.home_dom_overview), "A good day to slow down."));
             await(() -> firstFrameMissing.get() != null);
@@ -689,13 +690,30 @@ public final class OverviewReferenceAndroidTest {
     }
 
     private AutoCloseable localDomFixture() {
-        RelationshipUi.Provider original = RelationshipUi.provider();
         RelationshipUi.Snapshot snapshot = new RelationshipUi.Snapshot(true, "overview-local-fixture",
                 List.of(new RelationshipUi.Participant("overview-dom", RelationshipUi.Role.DOM, ProfileStore.load(context, true)),
                         new RelationshipUi.Participant("overview-sub", RelationshipUi.Role.SUB, ProfileStore.load(context, false))),
                 Collections.emptyList(), new RelationshipUi.Edge("overview-relationship", "overview-generation",
                         "overview-dom", "overview-sub", RelationshipUi.Delivery.LOCAL, "ACTIVE", 1, PersonId.LOCAL,
                         RelationshipUi.Availability.AVAILABLE, PersonSnapshot.Freshness.CURRENT), Collections.emptyList());
+        return fixedRelationshipFixture(snapshot);
+    }
+
+    private AutoCloseable domRosterFixture() {
+        List<RelationshipUi.Edge> edges = new ArrayList<>();
+        for (PersonSnapshot person : people.get()) {
+            long order = person.additionOrder;
+            edges.add(new RelationshipUi.Edge("overview-remote-" + order, "overview-generation-" + order,
+                    "overview-dom", "overview-sub-" + order, RelationshipUi.Delivery.PEER, "ACTIVE",
+                    order, person.id, RelationshipUi.Availability.AVAILABLE, PersonSnapshot.Freshness.CURRENT));
+        }
+        return fixedRelationshipFixture(new RelationshipUi.Snapshot(true, "overview-dom-fixture",
+                List.of(new RelationshipUi.Participant("overview-dom", RelationshipUi.Role.DOM,
+                        ProfileStore.load(context, true))), edges, null, List.of()));
+    }
+
+    private AutoCloseable fixedRelationshipFixture(RelationshipUi.Snapshot snapshot) {
+        RelationshipUi.Provider original = RelationshipUi.provider();
         RelationshipUi.install(new RelationshipUi.Provider() {
             public CompletableFuture<RelationshipUi.Snapshot> snapshot() { return CompletableFuture.completedFuture(snapshot); }
             public CompletableFuture<RelationshipUi.LocalReview> prepareLocal(String key, String dom, String sub, String revision) { throw new AssertionError("Overview fixture must not change relationships"); }

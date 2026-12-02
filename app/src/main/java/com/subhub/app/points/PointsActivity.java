@@ -575,7 +575,7 @@ public final class PointsActivity extends RolePage {
     private void changeHistoryPage(java.util.function.IntConsumer select, int page) {
         if (destination != Page.HISTORY || displayed == null) return;
         select.accept(page);
-        renderPage(() -> renderHistory(displayed));
+        renderPage(() -> renderPerson(displayed));
     }
 
     private void entry(LinearLayout parent, Entry entry) {
