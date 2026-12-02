@@ -921,18 +921,25 @@ public final class RemoteFeature {
             ()->ControllerPinManager.isSessionUnlocked() && ControllerPinManager.hasCredentials(context),
             ()->{requireDomWorkspace();if(revision>=0&&revision!=ControllerPinManager.domWorkspaceRevision())throw new SecurityException("Dom workspace changed");return true;},android.os.Build.MODEL,pairingClock);}
 
+    private static final class EndpointDeferred extends IOException {
+        EndpointDeferred(Throwable cause) { super("Endpoint reconnect deferred", cause); }
+    }
+
     private PeerTransport transport() throws Exception {
         if(!recoveryReady())throw new IOException("Configuration recovery is pending");
         synchronized(endpointLock) {
             if(!librariesRetired){store.retireLibraries();librariesRetired=true;}
             if(endpoint==null) {
-                if(SystemClock.elapsedRealtime()<nextEndpointAttempt)throw new IOException("Endpoint reconnect deferred");
+                if (SystemClock.elapsedRealtime() < nextEndpointAttempt) throw new EndpointDeferred(null);
                 byte[] seed=secrets.identitySeed();
                 try {
                     Set<String> relays=context.getSharedPreferences("subhub_peer_transport",0).getStringSet("relay_urls",null);
                     if(relays!=null && relays.size()>8)throw new IOException("Too many relay endpoints");
                     endpoint=IrohPeerTransport.open(context,seed,relays==null?null:relays.toArray(new String[0]),10_000);
-                } catch(Exception unavailable){deferEndpointAttempt();throw unavailable;} finally{Arrays.fill(seed,(byte)0);}
+                } catch (Exception unavailable) {
+                    deferEndpointAttempt();
+                    throw new EndpointDeferred(unavailable);
+                } finally { Arrays.fill(seed, (byte) 0); }
                 PeerTransport started=endpoint;acceptor.execute(()->accept(started));
             }
             return endpoint;
@@ -950,8 +957,9 @@ public final class RemoteFeature {
     }
     private void tick() {
         long now=SystemClock.elapsedRealtime();
-        if(endpoint==null && now>=nextEndpointAttempt && needsBackground() && warming.compareAndSet(false,true)) {
-            warmTransport();
+        if (endpoint == null) {
+            if (now < nextEndpointAttempt) return;
+            if (needsBackground() && warming.compareAndSet(false, true)) warmTransport();
         }
         for(RemoteStore.Peer peer:outgoingPeers()) {
             if(peer.state==RemoteStore.State.PENDING && peer.localRole==RemoteProtocol.Role.DOM)continue;
@@ -1024,7 +1032,8 @@ public final class RemoteFeature {
     }
     private void untrack(PeerTransport.Connection connection){connections.remove(connection);connectionDeadlines.remove(connection);pairingConnections.remove(connection);}
     private boolean runPeer(RemoteStore.Peer peer,long deadline,String pairingOwner,long generation,boolean foregroundDial) {
-        String key=key(peer);boolean success=false;
+        String key=key(peer);
+        boolean success = false, endpointDeferred = false;
         RemoteProtocol.Role continuationRole=null;
         OutboundHello hello=null;
         try (NetworkWake wake=hasConnectedService()?new NetworkWake(context,deadline):null) {
@@ -1035,9 +1044,8 @@ public final class RemoteFeature {
                 hello=new OutboundHello(active,peer.localRole);
                 outboundHellos.put(key,hello);
             }
-            try{connection=active.connect(peer.identity,peer.route,Math.min(8_000,remaining(deadline)));}
-            catch(IOException oldRoute){if(peer.route.isEmpty())throw oldRoute;connection=active.connect(peer.identity,"",Math.min(8_000,remaining(deadline)));}
-            endpointFailures.set(0);nextEndpointAttempt=0;
+            connection = dialWithinDeadline(active, peer.identity, peer.route, deadline);
+            noteEndpointProgress(active);
             if(Thread.currentThread().isInterrupted()){close(connection);throw new InterruptedException("Sync work stopped");}
             track(connection,key,deadline);
             if(Thread.currentThread().isInterrupted()){untrack(connection);close(connection);throw new InterruptedException("Sync work stopped");}
@@ -1052,6 +1060,9 @@ public final class RemoteFeature {
                 }
             } finally{untrack(connection);}
             if(success)store.putMetadata(peer.identity,peer.generation,"connection_error","");
+        } catch (EndpointDeferred deferred) {
+            // An unopened local listener says nothing about the remote peer or its retry schedule.
+            endpointDeferred = true;
         } catch(Exception unavailable){
             logSessionFailure(peer.state==RemoteStore.State.ACTIVE?"outgoing-active":peer.state==RemoteStore.State.REVOKED?"outgoing-revoked":"outgoing-pending",unavailable);
             store.putMetadata(peer.identity,peer.generation,"connection_error", unavailable instanceof RemoteSession.UpdateRequired
@@ -1063,7 +1074,8 @@ public final class RemoteFeature {
                 if (hello.finish()) crossedRole=hello.role;
                 outboundHellos.remove(key,hello);
             }
-            finishAttempt(key,generation,success,peer.state!=RemoteStore.State.ACTIVE,continuationRole,crossedRole);
+            if (!endpointDeferred)
+                finishAttempt(key,generation,success,peer.state!=RemoteStore.State.ACTIVE,continuationRole,crossedRole);
         }
         return success;
     }
@@ -1072,7 +1084,7 @@ public final class RemoteFeature {
             PeerTransport.Connection connection;
             try{connection=active.accept(2000);}catch(SocketTimeoutException waiting){continue;}
             catch(IOException unavailable){break;}
-            endpointFailures.set(0);nextEndpointAttempt=0;
+            noteEndpointProgress(active);
             long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(55);track(connection,"",deadline);
             leases.incrementAndGet();
             AtomicBoolean transferred = new AtomicBoolean();
@@ -1116,8 +1128,17 @@ public final class RemoteFeature {
             catch (RejectedExecutionException full) { opener.cancel(false); }
         }
         boolean failed=false;
-        synchronized(endpointLock){if(endpoint==active){endpoint=null;failed=true;}}
-        if(failed){close(active);deferEndpointAttempt();scheduleConnectedSync(Math.max(0,nextEndpointAttempt-SystemClock.elapsedRealtime()));}
+        synchronized (endpointLock) {
+            if (endpoint == active) {
+                endpoint = null;
+                deferEndpointAttempt();
+                failed = true;
+            }
+        }
+        if (failed) {
+            close(active);
+            scheduleConnectedSync(Math.max(0, nextEndpointAttempt - SystemClock.elapsedRealtime()));
+        }
     }
     private void releaseIncoming(PeerTransport.Connection connection) {
         untrack(connection);
@@ -1167,11 +1188,15 @@ public final class RemoteFeature {
                     untrack(connection);
                 }
             } catch (Exception unavailable) {
-                logSessionFailure("outgoing-bulk", unavailable);
                 try {
                     requireActive(peer);
-                    int failures = bulkFailures.merge(scope, 1, (old, one) -> Math.min(7, old + 1));
-                    bulkBackoff.put(scope, SystemClock.elapsedRealtime() + Math.min(300_000, 5_000L << (failures - 1)));
+                    if (unavailable instanceof EndpointDeferred) {
+                        bulkBackoff.put(scope, nextEndpointAttempt);
+                    } else {
+                        logSessionFailure("outgoing-bulk", unavailable);
+                        int failures = bulkFailures.merge(scope, 1, (old, one) -> Math.min(7, old + 1));
+                        bulkBackoff.put(scope, SystemClock.elapsedRealtime() + Math.min(300_000, 5_000L << (failures - 1)));
+                    }
                     requestedBulk.add(scope);
                 } catch (RuntimeException revoked) { /* Retired queues have no transfer authority. */ }
             }
@@ -1355,13 +1380,18 @@ public final class RemoteFeature {
     }
 
     static PeerTransport.Connection dialFullAccess(PeerTransport transport, String identity, String route) throws IOException {
-        if (route.isEmpty()) return transport.connect(identity, "", 8_000);
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(8_000);
+        return dialWithinDeadline(transport, identity, route, System.nanoTime() + TimeUnit.SECONDS.toNanos(8));
+    }
+
+    private static PeerTransport.Connection dialWithinDeadline(PeerTransport transport, String identity,
+            String route, long deadline) throws IOException {
+        long dialDeadline = Math.min(deadline, System.nanoTime() + TimeUnit.SECONDS.toNanos(8));
+        if (route.isEmpty()) return transport.connect(identity, "", remaining(dialDeadline));
         try {
-            return transport.connect(identity, route, 3_000);
+            return transport.connect(identity, route, Math.min(3_000, remaining(dialDeadline)));
         } catch (IOException staleRoute) {
             if (Thread.currentThread().isInterrupted()) throw staleRoute;
-            return transport.connect(identity, "", remaining(deadline));
+            return transport.connect(identity, "", remaining(dialDeadline));
         }
     }
 
@@ -1664,6 +1694,14 @@ public final class RemoteFeature {
         }
     }
 
+    private void noteEndpointProgress(PeerTransport active) {
+        synchronized (endpointLock) {
+            if (endpoint != active) return;
+            endpointFailures.set(0);
+            nextEndpointAttempt = 0;
+        }
+    }
+
     private void deferEndpointAttempt(){
         int failures=endpointFailures.updateAndGet(previous->Math.min(6,previous+1));
         nextEndpointAttempt=SystemClock.elapsedRealtime()+Math.min(60_000,2_000L<<(failures-1));
@@ -1962,6 +2000,10 @@ public final class RemoteFeature {
                         // A successful snapshot can still leave a proven continuation in this window.
                         if(Boolean.TRUE.equals(results.get(key))&&Objects.equals(completedGeneration.get(key),generation)
                                 &&!catchUpTurns.containsKey(key))continue;
+                        if (endpoint == null && now < nextEndpointAttempt) {
+                            results.putIfAbsent(key, false);
+                            continue;
+                        }
                         if(now<nextAttempt.getOrDefault(key,0L))continue;
                         if(!busy.add(key)){results.putIfAbsent(key,false);continue;}
                         Future<Boolean> attempt=schedulePeer(peer,deadline);

@@ -175,6 +175,20 @@ public final class RemoteFeatureSchedulingAndroidTest {
         assertFalse(next.containsKey(firstKey));
         assertFalse(failures.containsKey(firstKey));
         long newGeneration = (Long) invoke("attemptGeneration", new Class<?>[0]);
+        // A running edit can discover its own endpoint is cooling down before any remote dial.
+        set("endpoint", null);
+        set("nextEndpointAttempt", retryAt);
+        try {
+            Class<?>[] attempt = {RemoteStore.Peer.class, long.class, String.class, long.class, boolean.class};
+            assertEquals(Boolean.FALSE, invoke("runPeer", attempt, first,
+                    System.nanoTime() + TimeUnit.SECONDS.toNanos(3), null, newGeneration, false));
+            assertFalse(next.containsKey(firstKey));
+            assertFalse(failures.containsKey(firstKey));
+            assertEquals("", store.metadata(first.identity, first.generation, "connection_error", ""));
+        } finally {
+            set("endpoint", transport);
+            set("nextEndpointAttempt", 0L);
+        }
         invoke("finishAttempt", args, firstKey, newGeneration, false, false, null, null);
         assertEquals(Integer.valueOf(1), failures.get(firstKey));
         assertTrue(next.get(firstKey) > SystemClock.elapsedRealtime());
