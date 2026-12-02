@@ -1,16 +1,12 @@
 package com.subhub.app.subliminal;
 
 import android.content.Context;
-import android.graphics.Color;
 import android.graphics.PixelFormat;
-import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.Gravity;
-import android.view.View;
 import android.view.WindowManager;
-import android.widget.FrameLayout;
 import android.widget.TextView;
 
 import com.subhub.app.stats.AchievementManager;
@@ -23,11 +19,10 @@ import java.util.List;
 public final class SubliminalOverlayController implements AutoCloseable {
     private static final long FADE_MILLIS = 300L;
 
-    private final Context context;
     private final WindowManager windows;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final SecureRandom random = new SecureRandom();
-    private final FrameLayout root;
+    private final WhisperOverlayLayout root;
     private final TextView message;
     /** The runtime implementation holds its counted effect permit through the entire callback. */
     public interface Effects {
@@ -57,25 +52,14 @@ public final class SubliminalOverlayController implements AutoCloseable {
         requireMain();
         // TYPE_ACCESSIBILITY_OVERLAY needs the AccessibilityService's window token. Using the
         // application context loses that token and can abort the event which activates censoring.
-        Context windowContext = context;
-        this.context = context.getApplicationContext();
-        windows = windowContext.getSystemService(WindowManager.class);
+        windows = context.getSystemService(WindowManager.class);
         this.effects = java.util.Objects.requireNonNull(effects);
         this.repository = java.util.Objects.requireNonNull(repository);
         settings = repository.load();
         phrases = repository.phrases(settings);
 
-        root = new FrameLayout(this.context);
-        root.setClipChildren(true);
-        root.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        message = new TextView(this.context);
-        message.setTextColor(Color.WHITE);
-        message.setGravity(Gravity.CENTER);
-        message.setMaxLines(2);
-        message.setAlpha(0f);
-        message.setShadowLayer(dp(3), 0f, dp(1), Color.BLACK);
-        root.addView(message, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+        root = new WhisperOverlayLayout(context, windows);
+        message = root.message();
         lifetime = new WhisperLifecycle(new WhisperLifecycle.Effects() {
             @Override public boolean run(Runnable effect) { return effects.run(effect); }
             @Override public boolean revoked() { return effects.revoked(); }
@@ -113,7 +97,6 @@ public final class SubliminalOverlayController implements AutoCloseable {
     /** All animation frames are owned callbacks, not untracked ViewPropertyAnimator end actions. */
     private void displayMessage() {
         if (!eligible || !lifetime.hasWindow() || phrases.isEmpty()) return;
-        placeInSafeRandomPosition();
         message.setAlpha(0f);
         displayStarted = SystemClock.uptimeMillis();
         effects.recordImpression(); // Exactly one counted enqueue, inside the current effect.
@@ -155,7 +138,7 @@ public final class SubliminalOverlayController implements AutoCloseable {
             hideAndUnschedule();
             settings = next;
             phrases = nextPhrases;
-            message.setTextSize(settings.getTextSizeSp());
+            root.setPreferredTextSizeSp(settings.getTextSizeSp());
             if (eligible && !phrases.isEmpty()) {
                 lifetime.ensureAdded();
                 scheduleNext(false);
@@ -203,8 +186,7 @@ public final class SubliminalOverlayController implements AutoCloseable {
         lastPhrase = phrases.get(index);
         lifetime.cancel(fade);
         message.setAlpha(0f);
-        message.setText(lastPhrase);
-        message.setTextSize(settings.getTextSizeSp());
+        root.setPhrase(lastPhrase, random.nextFloat(), random.nextFloat());
         lifetime.post(display, this::displayMessage, 16L);
     }
 
@@ -214,36 +196,11 @@ public final class SubliminalOverlayController implements AutoCloseable {
         return opacity / 100f;
     }
 
-    private void placeInSafeRandomPosition() {
-        Rect visible = new Rect();
-        root.getWindowVisibleDisplayFrame(visible);
-        int padding = dp(24);
-        int width = Math.max(1, message.getMeasuredWidth());
-        int height = Math.max(1, message.getMeasuredHeight());
-        int left = Math.max(padding, visible.left + padding);
-        int top = Math.max(padding, visible.top + padding);
-        int right = Math.max(left, visible.right - padding - width);
-        int bottom = Math.max(top, visible.bottom - padding - height);
-        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) message.getLayoutParams();
-        params.leftMargin = randomBetween(left, right);
-        params.topMargin = randomBetween(top, bottom);
-        message.setLayoutParams(params);
-    }
-
-    private int randomBetween(int minimum, int maximum) {
-        if (maximum <= minimum) return minimum;
-        return minimum + random.nextInt(maximum - minimum + 1);
-    }
-
     private void hideAndUnschedule() {
         lifetime.cancel(show);
         lifetime.cancel(display);
         lifetime.cancel(fade);
         lifetime.hide();
-    }
-
-    private int dp(int value) {
-        return Math.round(value * context.getResources().getDisplayMetrics().density);
     }
 
     private static void requireMain() {
