@@ -41,6 +41,25 @@ public class FullAccessWireTest {
         assertEquals(-1, input.read());
     }
 
+    @Test public void continuousTransferCoalescesWireWritesWithoutChangingFrameSizes() throws Exception {
+        TestConnection connection = new TestConnection();
+        FullAccessChannel.ChunkOutput output = new FullAccessChannel.ChunkOutput(connection, () -> true);
+        byte[] expected = new byte[FullAccessChannel.CHUNK_BYTES * 8];
+        new java.util.Random(27).nextBytes(expected);
+        output.write(expected);
+        output.complete();
+        assertEquals(5, connection.flushes);
+        byte[] received = new byte[expected.length];
+        DataInputStream input = connection.received();
+        for (int offset = 0; offset < expected.length; offset += FullAccessChannel.CHUNK_BYTES) {
+            assertEquals(FullAccessChannel.CHUNK_BYTES, input.readInt());
+            input.readFully(received, offset, FullAccessChannel.CHUNK_BYTES);
+        }
+        assertArrayEquals(expected, received);
+        assertEquals(0, input.readInt());
+        assertEquals(-1, input.read());
+    }
+
     @Test public void revokedTransferCannotFlushBufferedDataOrSignalSuccess() throws Exception {
         TestConnection connection = new TestConnection();
         AtomicBoolean current = new AtomicBoolean(true);
@@ -114,7 +133,10 @@ public class FullAccessWireTest {
     }
 
     private static final class TestConnection implements PeerTransport.Connection {
-        private final ByteArrayOutputStream output = new ByteArrayOutputStream();
+        int flushes;
+        private final ByteArrayOutputStream output = new ByteArrayOutputStream() {
+            @Override public void flush() { flushes++; }
+        };
 
         DataInputStream received() { return new DataInputStream(new ByteArrayInputStream(output.toByteArray())); }
 

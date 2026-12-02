@@ -294,8 +294,11 @@ public final class FullAccessChannel implements AutoCloseable {
         private final PeerTransport.Connection connection;
         private final DataOutputStream wire;
         private final BooleanSupplier current;
-        private final byte[] chunk = new byte[CHUNK_BYTES];
+        private static final int HEADER_BYTES = Integer.BYTES;
+        private final byte[] batch = new byte[2 * (HEADER_BYTES + CHUNK_BYTES)];
+        private final java.nio.ByteBuffer headers = java.nio.ByteBuffer.wrap(batch);
         private final long deadline = System.nanoTime() + MAX_TRANSFER_NANOS;
+        private int packed;
         private int used;
         private long total;
 
@@ -306,17 +309,17 @@ public final class FullAccessChannel implements AutoCloseable {
         }
 
         @Override public void write(int value) throws IOException {
-            if (used == chunk.length) flush();
-            chunk[used++] = (byte) value;
+            if (used == CHUNK_BYTES) packChunk();
+            batch[packed + HEADER_BYTES + used++] = (byte) value;
         }
 
         @Override public void write(byte[] data, int offset, int length) throws IOException {
             if (offset < 0 || length < 0 || offset > data.length - length)
                 throw new IndexOutOfBoundsException();
             while (length > 0) {
-                if (used == chunk.length) flush();
-                int amount = Math.min(chunk.length - used, length);
-                System.arraycopy(data, offset, chunk, used, amount);
+                if (used == CHUNK_BYTES) packChunk();
+                int amount = Math.min(CHUNK_BYTES - used, length);
+                System.arraycopy(data, offset, batch, packed + HEADER_BYTES + used, amount);
                 used += amount;
                 offset += amount;
                 length -= amount;
@@ -324,14 +327,25 @@ public final class FullAccessChannel implements AutoCloseable {
         }
 
         @Override public void flush() throws IOException {
-            if (used == 0) return;
-            check();
+            if (used > 0) packChunk();
+            flushBatch();
+        }
+
+        private void packChunk() throws IOException {
             if (total > MAX_BYTES - used) throw new IOException("File too large");
-            wire.writeInt(used);
-            wire.write(chunk, 0, used);
-            wire.flush();
+            headers.putInt(packed, used);
+            packed += HEADER_BYTES + used;
             total += used;
             used = 0;
+            if (batch.length - packed < HEADER_BYTES + CHUNK_BYTES) flushBatch();
+        }
+
+        private void flushBatch() throws IOException {
+            if (packed == 0) return;
+            check();
+            wire.write(batch, 0, packed);
+            wire.flush();
+            packed = 0;
         }
 
         void complete() throws IOException {

@@ -138,7 +138,9 @@ class IrohPeerTransport private constructor(private val endpoint: Endpoint, priv
             override fun write(buffer: ByteArray, offset: Int, length: Int) {
                 if (offset < 0 || length < 0 || offset > buffer.size - length) throw IndexOutOfBoundsException()
                 if (closed.get()) throw IOException("Connection closed")
-                try { timed(remainingMillis()) { sender.writeAll(buffer.copyOfRange(offset, offset + length)) } }
+                // The buffered writer owns the array until this synchronous bridge returns.
+                val payload = if (offset == 0 && length == buffer.size) buffer else buffer.copyOfRange(offset, offset + length)
+                try { timed(remainingMillis()) { sender.writeAll(payload) } }
                 catch (error: IOException) { close(); throw error }
             }
         }, 64 * 1024)
