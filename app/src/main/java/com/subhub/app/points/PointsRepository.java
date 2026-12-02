@@ -6,6 +6,7 @@ import android.util.AtomicFile;
 import com.subhub.app.internal.InternalOwnerDataBroker;
 import com.subhub.app.internal.InternalStorageScope;
 import com.subhub.app.people.DummySubPreview;
+import com.subhub.app.people.InternalRoster;
 import com.subhub.app.people.InternalSubData;
 import com.subhub.app.tasks.TaskRepository;
 import com.subhub.app.appmode.SessionPauses;
@@ -61,6 +62,7 @@ public final class PointsRepository {
                             List<Item> items, List<Request> requests, List<Entry> history,
                             Map<String, String> apps, Map<String, String> features, boolean sessionPauseSupported,
                             boolean internalSub) {}
+    record Roster(List<PersonId> people, String demoGeneration) {}
 
     private static final String VERSION = PointsPeer.CAPABILITY;
     private static final int PAGE_SIZE = 10;
@@ -109,20 +111,39 @@ public final class PointsRepository {
     }
 
     public List<PersonId> people() {
-        requireWorkspace(Role.DOM);
-        if (internalSubView) throw new SecurityException("Demo preview cannot list other profiles.");
+        return loadRoster().people();
+    }
+
+    Roster loadRoster() {
+        requireRosterAccess();
+        InternalSubData.loadIfProvisioned(context);
+        return currentRoster();
+    }
+
+    Roster currentRoster() {
+        requireRosterAccess();
         List<PersonId> people = new ArrayList<>();
         for (Peer peer : authority.peers(false))
             if (peer.localRole == Role.DOM && peer.state == RemoteStore.State.ACTIVE)
                 people.add(RemotePersonRepository.id(peer));
-        if (DummySubPreview.isEnabled(context)) people.add(PersonId.INTERNAL);
-        return List.copyOf(people);
+        String generation = InternalRoster.generation(context);
+        if (!generation.isEmpty()) people.add(PersonId.INTERNAL);
+        return new Roster(List.copyOf(people), generation);
+    }
+
+    private void requireRosterAccess() {
+        requireWorkspace(Role.DOM);
+        if (internalSubView) throw new SecurityException("Demo preview cannot list other profiles.");
     }
 
     public String localDay() { return LocalDate.now().toString(); }
 
     public ViewState state(PersonId person) {
-        if (PersonId.INTERNAL.equals(person)) return demoState();
+        return state(person, "");
+    }
+
+    ViewState state(PersonId person, String demoGeneration) {
+        if (PersonId.INTERNAL.equals(person)) return demoState(demoGeneration);
         Peer peer = select(person);
         if (peer == null) return new ViewState("", false, 0, 0, List.of(), List.of(), List.of(), Map.of(), Map.of(), false, false);
         if (!supported(peer))
@@ -239,12 +260,18 @@ public final class PointsRepository {
     private record DemoTarget(InternalSubData data, String generation) {}
 
     private DemoTarget requireDemo(Role requested) {
+        return requireDemo(requested, "");
+    }
+
+    private DemoTarget requireDemo(Role requested, String expectedGeneration) {
         requireWorkspace(Role.DOM);
         if (internalSubView != (requested == Role.SUB) || !DummySubPreview.isEnabled(context))
             throw new SecurityException("Demo Points access changed.");
         InternalSubData data = InternalSubData.get(context);
-        String generation = internalSubView ? previewGeneration : data.acknowledged().generation;
-        if (!DummySubPreview.current(context, generation, controllerRevision))
+        String generation = internalSubView ? previewGeneration : expectedGeneration;
+        if (generation.isEmpty()) generation = data.acknowledged().generation;
+        if ((!expectedGeneration.isEmpty() && !expectedGeneration.equals(generation))
+                || !DummySubPreview.current(context, generation, controllerRevision))
             throw new SecurityException("Demo Points access changed.");
         return new DemoTarget(data, generation);
     }
@@ -258,8 +285,8 @@ public final class PointsRepository {
             throw new IllegalStateException("This reward is unavailable for Demo Sub.");
     }
 
-    private ViewState demoState() {
-        DemoTarget demo = requireDemo(internalSubView ? Role.SUB : Role.DOM);
+    private ViewState demoState(String generation) {
+        DemoTarget demo = requireDemo(internalSubView ? Role.SUB : Role.DOM, generation);
         try {
             TaskRepository tasks = demoTasks(demo);
             List<TaskRuntime.PointsCredit> credits = tasks.approvedPoints();

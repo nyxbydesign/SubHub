@@ -5,6 +5,8 @@ import android.content.ContextWrapper;
 import android.content.SharedPreferences;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import com.subhub.app.points.PointsRepository;
+import com.subhub.app.remote.DummyPreviewEndpointFixture;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.DeviceRolePreferences;
 import java.io.File;
@@ -87,6 +89,26 @@ public final class InternalSubRegistryAndroidTest {
         assertTrue(InternalSubData.loadIfProvisioned(owned));
         assertFalse(DummySubPreview.isEnabled(owned));
         assertTrue(DummySubPreview.toggle(owned));
+    }
+
+    @Test public void pointsRosterHydratesAnOlderDemoBeforeSelectingItsOnlySub() throws Exception {
+        try (DummyPreviewEndpointFixture endpoint = new DummyPreviewEndpointFixture(physical)) {
+            PointsRepository points = new PointsRepository(owned);
+            assertTrue(points.people().isEmpty());
+            assertTrue(owned.registry.getAll().isEmpty());
+            assertTrue(owned.legacy.edit().putBoolean("enabled", true).commit());
+            assertNull(InternalSubData.peek(owned));
+
+            assertEquals(List.of(PersonId.INTERNAL), points.people());
+            assertEquals("ready", owned.registry.getString("provisioning", ""));
+            String generation = InternalRoster.generation(owned);
+            assertFalse(generation.isEmpty());
+
+            forgetCached();
+            assertNull(InternalSubData.peek(owned));
+            assertEquals(List.of(PersonId.INTERNAL), points.people());
+            assertEquals(generation, InternalRoster.generation(owned));
+        }
     }
 
     @Test public void establishedMissingRootCannotBeReseededByLegacyOrToggle() throws Exception {

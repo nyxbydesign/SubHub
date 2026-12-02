@@ -27,7 +27,6 @@ import androidx.appcompat.app.AlertDialog;
 
 import com.subhub.app.R;
 import com.subhub.app.people.DummySubPreview;
-import com.subhub.app.people.InternalRoster;
 import com.subhub.app.people.People;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonUi;
@@ -66,6 +65,7 @@ public final class PointsActivity extends RolePage {
         @Override public void handleOnBackPressed() { backPage(); }
     };
     private PointsRepository repository;
+    private long repositoryRevision;
     private final List<AutoCloseable> observations = new ArrayList<>();
     private PersonId selected;
     private Page destination = Page.HOME;
@@ -91,6 +91,7 @@ public final class PointsActivity extends RolePage {
             selectedDemoGeneration = demoRouteGeneration;
         }
         page(R.string.points_title, SubHubNavigation.Screen.POINTS, false);
+        repositoryRevision = ControllerPinManager.domWorkspaceRevision();
         repository = new PointsRepository(getApplicationContext(), demoSubView);
         dom = actingAsDom();
         if (state != null && state.getBoolean("points_dom") == dom) {
@@ -208,25 +209,29 @@ public final class PointsActivity extends RolePage {
             dom = nowDom;
             SubHubNavigation.bind(this, findViewById(android.R.id.content), SubHubNavigation.Screen.POINTS);
         }
-        configureHeader();
         Context app = getApplicationContext();
-        boolean expectedDom = dom;
         long revision = ControllerPinManager.domWorkspaceRevision();
+        // A primary tab may be reused after reauthentication. Explicit Demo routes stay pinned.
+        if (!demoRoute && revision != repositoryRevision) {
+            clearSelection();
+            body.removeAllViews();
+            repositoryRevision = revision;
+            repository = new PointsRepository(app);
+        }
+        configureHeader();
+        boolean expectedDom = dom;
         PointsRepository source = repository;
         if (dom && destination == Page.HOME && !demoRoute) {
             data.load("points-read", () -> {
                 requireRole(app, true, revision, "");
-                String demoGeneration = InternalRoster.generation(app);
-                List<PersonId> roster = source.people();
+                PointsRepository.Roster roster = source.loadRoster();
                 List<RosterRow> rows = new ArrayList<>();
-                for (PersonId id : roster) {
-                    String generation = PersonId.INTERNAL.equals(id) ? demoGeneration : "";
-                    if (PersonId.INTERNAL.equals(id) && generation.isEmpty())
-                        throw new IllegalStateException("Demo Points target changed");
-                    rows.add(new RosterRow(id, source.state(id), generation));
+                for (PersonId id : roster.people()) {
+                    String generation = PersonId.INTERNAL.equals(id) ? roster.demoGeneration() : "";
+                    rows.add(new RosterRow(id, source.state(id, generation), generation));
                 }
                 requireRole(app, true, revision, "");
-                if (!roster.equals(source.people()) || !InternalRoster.current(app, demoGeneration))
+                if (!roster.equals(source.currentRoster()))
                     throw new IllegalStateException("Points roster changed");
                 return rows;
             }, rows -> {
@@ -255,7 +260,7 @@ public final class PointsActivity extends RolePage {
         }
         data.load("points-read", () -> {
             requireRole(app, expectedDom, revision, demoGeneration);
-            return source.state(person);
+            return source.state(person, demoGeneration);
         }, state -> {
             if (current(expectedDom, revision, demoGeneration)) {
                 if (destination != Page.HISTORY || !state.equals(displayed)) {

@@ -12,6 +12,7 @@ import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withTagValue;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
 import static com.subhub.app.NativeUiActions.revealAboveNavigation;
+import static org.hamcrest.Matchers.startsWith;
 import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.*;
 
@@ -581,6 +582,42 @@ public final class DummySubPreviewAndroidTest {
             await(() -> ((ViewGroup) tagged(activity.get(), "points_balance_history")).getChildCount() == 6);
             onView(withText(R.string.journal_previous)).perform(revealAboveNavigation(), click());
             await(() -> ((ViewGroup) tagged(activity.get(), "points_balance_history")).getChildCount() == 24);
+        }
+    }
+
+    @Test public void soleDemoPrimaryPointsRefreshesAfterReauthAndMatchesProfile() throws Exception {
+        assertTrue(DummySubPreview.toggle(context));
+        new com.subhub.app.points.PointsRepository(context).grant(PersonId.INTERNAL, 25, "Retained Demo credit");
+        try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
+            AtomicReference<PointsActivity> author = new AtomicReference<>();
+            scenario.onActivity(author::set);
+            await(() -> tagged(author.get(), "points_add_adjustment") != null);
+
+            long originalRevision = ControllerPinManager.domWorkspaceRevision();
+            ControllerPinManager.enterSubMode();
+            await(() -> tagged(author.get(), "points_add_adjustment") == null);
+            assertTrue(ControllerPinManager.verify(context, "2468"));
+            assertNotEquals(originalRevision, ControllerPinManager.domWorkspaceRevision());
+            await(() -> resumed(author.get()) && tagged(author.get(), "points_add_adjustment") != null);
+            onView(withText(startsWith("Retained Demo credit\n"))).perform(revealAboveNavigation())
+                    .check(matches(isCompletelyDisplayed()));
+        }
+
+        try (ActivityScenario<PersonActivity> scenario = ActivityScenario.launch(authorizedProfileIntent())) {
+            AtomicReference<PersonActivity> profile = new AtomicReference<>();
+            scenario.onActivity(profile::set);
+            await(() -> tagged(profile.get(), "person_tab:points") != null);
+            Instrumentation.ActivityMonitor monitor = instrumentation.addMonitor(PointsActivity.class.getName(), null, false);
+            try {
+                tapTag("person_tab:points");
+                Activity points = instrumentation.waitForMonitorWithTimeout(monitor, 5000);
+                assertNotNull(points);
+                await(() -> resumed(points) && tagged(points, "points_add_adjustment") != null);
+                onView(withText(startsWith("Retained Demo credit\n"))).perform(revealAboveNavigation())
+                        .check(matches(isCompletelyDisplayed()));
+                instrumentation.runOnMainSync(points::finish);
+                await(() -> resumed(profile.get()));
+            } finally { instrumentation.removeMonitor(monitor); }
         }
     }
 
