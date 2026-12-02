@@ -28,6 +28,16 @@ class CanonicalCiTest(unittest.TestCase):
         run = self.require_run([self.run])
         policy.require_receipt(self.receipt, run, self.sha, self.tree)
 
+    def test_recent_workflow_listing_can_recover_an_exact_head_missing_from_search(self):
+        path = "repos/example/app/actions/workflows/android-ci.yml/runs"
+        other_head = {**self.run, "head_sha": "c" * 40, "run_number": 13}
+        with mock.patch.object(policy, "pages", return_value=[]), mock.patch.object(
+            policy, "api", return_value={"workflow_runs": [other_head, self.run]}
+        ) as api:
+            run = self.require_run(policy.workflow_runs(f"{path}?head_sha={self.sha}"))
+        api.assert_called_once_with(path + "?per_page=100&page=1")
+        policy.require_receipt(self.receipt, run, self.sha, self.tree)
+
     def test_no_missing_other_head_or_other_workflow_qualification(self):
         for change in ({"head_sha": "c" * 40}, {"workflow_id": 18}):
             with self.subTest(change=change), self.assertRaises(ValueError):

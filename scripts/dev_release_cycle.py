@@ -93,10 +93,12 @@ def cycle_sequence(current: dict, stable_run: dict, published_at: str, runs) -> 
         run["run_number"]: run for run in runs
         if anchor < run["run_number"] <= run_number
     }
+    # GitHub's date search can omit the exact upper endpoint. The direct run lookup
+    # already authenticated the current record; all earlier sequence slots still need proof.
+    if after.setdefault(run_number, current)["id"] != current["id"]:
+        raise ValueError("Current run does not match its Release workflow history")
     if set(after) != set(range(anchor + 1, run_number + 1)):
         raise ValueError("Incomplete Release workflow history for this dev cycle")
-    if after[run_number]["id"] != current["id"]:
-        raise ValueError("Current run does not match its Release workflow history")
     published = timestamp(published_at)
     sequence = sum(
         run["event"] == "push" and run["head_branch"] == "dev"

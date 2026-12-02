@@ -98,11 +98,21 @@ def pages(endpoint, key):
     raise ValueError("Canonical CI lookup exceeded its pagination bound")
 
 
+def workflow_runs(endpoint):
+    rows = pages(endpoint, "workflow_runs")
+    path, _, query = endpoint.partition("?")
+    if not rows and query.startswith("head_sha="):
+        # A newly completed run can be listed before the SHA search index catches up.
+        # require_run still selects the exact trusted head and verifies its receipt.
+        return api(path + "?per_page=100&page=1")["workflow_runs"]
+    return rows
+
+
 def wait_for_run(endpoint, workflow, repository_id, sha, wait_seconds):
     deadline = time.monotonic() + wait_seconds
     latest_order = (0, 0)
     while True:
-        runs = pages(endpoint, "workflow_runs")
+        runs = workflow_runs(endpoint)
         if time.monotonic() >= deadline:
             raise ValueError("Timed out waiting for exact-source canonical CI")
         try:
@@ -136,7 +146,7 @@ def verify(repository, *, wait_for_dev_ci=False):
     workflow = api(prefix + "/actions/workflows/android-ci.yml")
     endpoint = prefix + "/actions/workflows/android-ci.yml/runs?head_sha=" + sha
     run = (wait_for_run(endpoint, workflow, repository_id, sha, DEV_WAIT_SECONDS)
-           if wait_for_dev_ci else require_run(pages(endpoint, "workflow_runs"), workflow, repository_id, sha))
+           if wait_for_dev_ci else require_run(workflow_runs(endpoint), workflow, repository_id, sha))
     artifacts = pages(prefix + "/actions/runs/" + str(run["id"]) + "/artifacts?name=" + ARTIFACT, "artifacts")
     artifacts = [item for item in artifacts if item.get("name") == ARTIFACT and item.get("expired") is False]
     if len(artifacts) != 1:
@@ -154,7 +164,7 @@ def verify(repository, *, wait_for_dev_ci=False):
     if (latest.get("run_attempt") != run["run_attempt"]
             or latest.get("status") != "completed" or latest.get("conclusion") != "success"):
         raise ValueError("Canonical CI changed while its qualification was being verified")
-    refreshed = require_run(pages(endpoint, "workflow_runs"), workflow, repository_id, sha)
+    refreshed = require_run(workflow_runs(endpoint), workflow, repository_id, sha)
     if (refreshed["id"], refreshed["run_attempt"]) != (run["id"], run["run_attempt"]):
         raise ValueError("A newer canonical CI run superseded the qualification")
     print("Canonical CI verified for " + sha + " (run " + str(run["id"]) + ")")

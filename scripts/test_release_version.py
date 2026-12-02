@@ -78,8 +78,11 @@ class DevelopmentCycleTest(unittest.TestCase):
         history = [second, first, private, earlier]
         self.assertEqual(1, cycle_sequence(first, stable, published, history))
         self.assertEqual(2, cycle_sequence(second, stable, published, history))
+        self.assertEqual(2, cycle_sequence(second, stable, published, history[1:]))
         with self.assertRaisesRegex(ValueError, "Incomplete"):
             cycle_sequence(second, stable, published, [second, first, earlier])
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            cycle_sequence(second, stable, published, [{**second, "id": 0}, *history[1:]])
 
     def test_original_run_selects_historical_stable_when_a_retry_runs_later(self):
         earlier = {"id": 7, "tag_name": "v0.7.0", "published_at": "2026-11-12T12:00:10Z",
