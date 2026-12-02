@@ -58,21 +58,18 @@ public final class PublicFormIdentityAndroidTest {
     @Test public void walletRulesCapsAndPauseUseTheSameFormRoles() {
         try (ActivityScenario<PenanceActivity> page = ActivityScenario.launch(PenanceActivity.class)) {
             settle();
-            page.onActivity(a -> a.findViewById(android.R.id.content).findViewWithTag("wallet:rules").performClick()); settle();
-            page.onActivity(a -> {
-                int[] inputs = {R.id.rule_detection_amount, R.id.detection_batch, R.id.rule_dwell_amount,
-                        R.id.dwell_seconds, R.id.rule_tap_amount, R.id.rule_extra_time_request_amount,
-                        R.id.rule_tamper_amount, R.id.tamper_cooldown_minutes, R.id.daily_cap, R.id.weekly_cap, R.id.mercy_minutes};
-                for (int id : inputs) {
-                    EditText input = a.findViewById(id); assertInput(a, input);
-                    TextView label = findLabel(a.findViewById(R.id.rule_config_card), id); assertNotNull("Missing field label", label);
-                    TextView expected = (TextView) a.getLayoutInflater().inflate(R.layout.view_form_label, null, false);
-                    assertTextRole("field label " + id, expected, label);
-                }
-                assertSwitches(a, a.findViewById(R.id.rule_config_card));
-                assertRows(a.findViewById(R.id.rule_config_card));
-                captureSections(a, a.findViewById(R.id.rule_config_card), "rules-caps");
-            });
+            page.onActivity(a -> a.findViewById(android.R.id.content).findViewWithTag("wallet:rules").performClick());
+            settle();
+            page.onActivity(a -> assertWalletFields(a, R.id.rule_config_card, "rules",
+                    R.id.rule_detection_amount, R.id.detection_batch, R.id.rule_dwell_amount,
+                    R.id.dwell_seconds, R.id.rule_tap_amount, R.id.rule_extra_time_request_amount,
+                    R.id.rule_tamper_amount, R.id.tamper_cooldown_minutes));
+        }
+        try (ActivityScenario<PenanceActivity> page = ActivityScenario.launch(PenanceActivity.class)) {
+            page.onActivity(a -> a.findViewById(android.R.id.content).findViewWithTag("wallet:limits").performClick());
+            settle();
+            page.onActivity(a -> assertWalletFields(a, R.id.safety_config_card, "spending-limits",
+                    R.id.daily_cap, R.id.weekly_cap, R.id.mercy_minutes));
         }
         try (ActivityScenario<PenanceActivity> page = ActivityScenario.launch(PenanceActivity.class)) {
             page.onActivity(a -> a.findViewById(android.R.id.content).findViewWithTag("wallet:pause").performClick()); settle();
@@ -95,6 +92,24 @@ public final class PublicFormIdentityAndroidTest {
             }
         }
     }
+
+    private static void assertWalletFields(PenanceActivity activity, int cardId, String name, int... fields) {
+        View card = activity.findViewById(cardId);
+        assertTrue("Editor is visible: " + name, card.isShown());
+        for (int id : fields) {
+            EditText input = card.findViewById(id);
+            assertNotNull("Missing input " + activity.getResources().getResourceEntryName(id), input);
+            assertInput(activity, input);
+            TextView label = findLabel(card, id);
+            assertNotNull("Missing field label " + activity.getResources().getResourceEntryName(id), label);
+            TextView expected = (TextView) activity.getLayoutInflater().inflate(R.layout.view_form_label, null, false);
+            assertTextRole("field label " + id, expected, label);
+        }
+        assertSwitches(activity, card);
+        assertRows(card);
+        captureSections(activity, card, name);
+    }
+
     private static void assertInput(android.app.Activity a, EditText actual) {
         EditText expected = (EditText) a.getLayoutInflater().inflate(R.layout.view_preference_input, null, false);
         android.graphics.Typeface typeface = expected.getTypeface();

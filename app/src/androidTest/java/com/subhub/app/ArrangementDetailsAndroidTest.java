@@ -15,6 +15,8 @@ import android.view.ViewGroup;
 import android.widget.TextView;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.platform.app.InstrumentationRegistry;
+import com.subhub.app.people.AtmosphereContractDetails;
+import com.subhub.app.people.LocalContractDetails;
 import com.subhub.app.penance.PenanceInfraction;
 import com.subhub.app.penance.PenanceManager;
 import com.subhub.app.security.ControllerPinManager;
@@ -29,6 +31,8 @@ import org.junit.*;
 
 /** Every arrangement stays visible; summaries describe configuration without an activity claim. */
 public class ArrangementDetailsAndroidTest {
+    private static final String CHROME = "com.android.chrome";
+    private static final String SETTINGS = "com.android.settings";
     @Rule public final UiAutomationStateRule automation = new UiAutomationStateRule();
     private final Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
     private SharedPreferences settings, wallet;
@@ -46,7 +50,7 @@ public class ArrangementDetailsAndroidTest {
                 PenanceInfraction.EXTRA_TIME_REQUEST, PenanceInfraction.TAMPER_ATTEMPT}) rules.put(rule, 125);
         new PenanceManager(context).configure(true, rules, 1000, 5000, 10, 15);
         new com.subhub.app.penance.PaidPauseManager(context).configure(false, 375, 12);
-        java.util.Set<String> apps = java.util.Set.of("com.android.chrome", "com.android.settings");
+        java.util.Set<String> apps = java.util.Set.of(CHROME, SETTINGS);
         for (String app : apps) {
             try { context.getPackageManager().getApplicationInfo(app, 0); }
             catch (android.content.pm.PackageManager.NameNotFoundException missing) {
@@ -54,14 +58,17 @@ public class ArrangementDetailsAndroidTest {
             }
         }
         com.subhub.app.appmode.AppModeManager assigned = new com.subhub.app.appmode.AppModeManager(context);
-        assigned.setAllAppsEnabled(false);
-        assigned.saveIncludedPackages(apps);
+        assigned.setCensorAllAppsEnabled(false);
+        assigned.saveCensorSelectedPackages(apps);
+        assigned.setTimeLimitsAllAppsEnabled(false);
+        assigned.saveTimeLimitSelectedPackages(apps);
         com.subhub.app.appmode.AppTimerManager timers = new com.subhub.app.appmode.AppTimerManager(context);
         timers.saveSettings(true, 30, true, 60);
-        timers.saveAllowances(apps, java.util.Map.of("com.android.chrome", 15, "com.android.settings", 40));
-        assertEquals(apps, assigned.getIncludedPackages());
-        assertEquals(15, timers.allowanceMinutes("com.android.chrome"));
-        assertEquals(40, timers.allowanceMinutes("com.android.settings"));
+        timers.saveAllowances(apps, java.util.Map.of(CHROME, 15, SETTINGS, 40));
+        assertEquals(apps, assigned.getCensorSelectedPackages());
+        assertEquals(apps, assigned.getTimeLimitPackages());
+        assertEquals(15, timers.allowanceMinutes(CHROME));
+        assertEquals(40, timers.allowanceMinutes(SETTINGS));
         ControllerPinManager.enterSubMode();
     }
 
@@ -76,32 +83,41 @@ public class ArrangementDetailsAndroidTest {
                 ActivityScenario.launch(com.subhub.app.people.ContractActivity.class)) {
             awaitContract(page);
             page.onActivity(a -> assertExpanded(a, ""));
-            verifyRenderedDetails(page);
+            verifyRenderedDetails(page, true);
             page.onActivity(a -> assertSections(a, 5));
             new PenanceManager(context).configure(false, java.util.Collections.emptyMap(), 1000, 5000, 10, 15);
             page.recreate();
             awaitContract(page);
-            page.onActivity(a -> assertExpanded(a, "atmosphere"));
-            verifyRenderedDetails(page);
+            page.onActivity(a -> assertExpanded(a, ""));
+            verifyRenderedDetails(page, false);
             page.onActivity(a -> assertSections(a, 0));
         }
     }
 
-    private void verifyRenderedDetails(ActivityScenario<com.subhub.app.people.ContractActivity> page) {
-        com.subhub.app.people.PersonSnapshot snapshot = new com.subhub.app.people.LocalPersonRepository(context)
-                .load(com.subhub.app.people.PersonId.LOCAL);
-        for (com.subhub.app.people.PersonSnapshot.Section section : snapshot.sections) {
-            if (section.details.isEmpty()) continue;
-            openSection(section.key);
+    private void verifyRenderedDetails(ActivityScenario<com.subhub.app.people.ContractActivity> page, boolean hasRules) {
+        openSection("apps");
+        page.onActivity(activity -> {
+            assertExpanded(activity, "apps");
+            ViewGroup apps = detail(activity, "apps");
+            assertEquals("Two app rows and a separator", 3, apps.getChildCount());
+            assertAppRow(apps.getChildAt(0), "Chrome", CHROME);
+            assertAppRow(apps.getChildAt(2), "Settings", SETTINGS);
+        });
+        LocalContractDetails descriptions = new LocalContractDetails(context);
+        openSection("limits");
+        page.onActivity(activity -> {
+            assertExpanded(activity, "limits");
+            ViewGroup limits = detail(activity, "limits");
+            assertDetailBlocks(limits, "limits", descriptions.forSection("limits"));
+            assertTrue(text(limits).contains("Chrome · 15 min"));
+            assertTrue(text(limits).contains("Settings · 40 min"));
+            assertFalse(ControllerPinManager.isDomModeActive());
+        });
+        if (hasRules) {
+            openSection("wallet");
             page.onActivity(activity -> {
-                assertExpanded(activity, section.key);
-                assertDetailBlocks(activity, section);
-                if ("limits".equals(section.key)) {
-                    String detail = text(activity.findViewById(R.id.role_page_body)
-                            .findViewWithTag("contract_details:limits"));
-                    assertTrue(detail.contains("Chrome · 15 min"));
-                    assertTrue(detail.contains("Settings · 40 min"));
-                }
+                assertExpanded(activity, "wallet");
+                assertDetailBlocks(detail(activity, "wallet"), "wallet", descriptions.forSection("wallet"));
                 assertFalse(ControllerPinManager.isDomModeActive());
             });
         }
@@ -110,30 +126,26 @@ public class ArrangementDetailsAndroidTest {
     private void assertSections(com.subhub.app.people.ContractActivity activity, int expectedRules) {
         View content = activity.findViewById(R.id.role_page_body);
         String visible = text(content);
-        com.subhub.app.people.PersonSnapshot snapshot = new com.subhub.app.people.LocalPersonRepository(activity)
-                .load(com.subhub.app.people.PersonId.LOCAL);
-        assertEquals(5, snapshot.sections.size());
-        java.util.Map<String, com.subhub.app.people.PersonSnapshot.Section> sections = new java.util.LinkedHashMap<>();
-        for (com.subhub.app.people.PersonSnapshot.Section value : snapshot.sections) sections.put(value.key, value);
-        assertEquals(new java.util.LinkedHashSet<>(java.util.Arrays.asList("apps", "censor", "limits", "wallet", "atmosphere")), sections.keySet());
-        for (com.subhub.app.people.PersonSnapshot.Section section : snapshot.sections) {
-            assertTrue(visible.contains(section.title));
-            assertTrue(visible.contains(section.summary));
-            assertNotNull(content.findViewWithTag("contract_section:" + section.key));
-            assertFalse(section.summary.contains(activity.getString(R.string.role_service_active)));
-        }
-        assertEquals(activity.getString(R.string.role_disabled), sections.get("censor").summary);
-        assertEquals(activity.getResources().getQuantityString(R.plurals.sub_limits_selected, 3, 3),
-                sections.get("limits").summary);
-        assertEquals(expectedRules == 0 ? activity.getString(R.string.role_disabled)
-                : activity.getString(R.string.role_wallet_rule_count, expectedRules), sections.get("wallet").summary);
-        assertEquals(activity.getResources().getQuantityString(R.plurals.atmosphere_effects_active, 0, 0),
-                sections.get("atmosphere").summary);
+        assertTrue(visible.contains(activity.getString(R.string.person_apps_title)));
+        assertSection(activity, content, "apps", R.string.censor_apps_scope_title,
+                activity.getResources().getQuantityString(R.plurals.overview_apps_selected, 2, 2));
+        assertSection(activity, content, "censor", R.string.sub_censor_title,
+                activity.getString(R.string.role_disabled));
+        assertSection(activity, content, "limits", R.string.app_mode_title,
+                activity.getResources().getQuantityString(R.plurals.sub_limits_selected, 3, 3));
+        assertSection(activity, content, "wallet", R.string.overview_wallet, expectedRules == 0
+                ? activity.getString(R.string.role_disabled)
+                : activity.getString(R.string.role_wallet_rule_count, expectedRules));
+        assertSection(activity, content, "atmosphere", R.string.atmosphere_title,
+                AtmosphereContractDetails.local(activity).summary);
+        assertNull(detail(activity, "censor"));
+        assertNull(detail(activity, "atmosphere"));
+        if (expectedRules == 0) assertNull(detail(activity, "wallet"));
         View navigation = activity.findViewById(R.id.nav_contract);
         assertTrue(navigation.isShown());
         assertTrue(navigation.getHeight() >= Math.round(48 * activity.getResources().getDisplayMetrics().density));
-        assertEquals(15, new com.subhub.app.appmode.AppTimerManager(context).allowanceMinutes("com.android.chrome"));
-        assertEquals(40, new com.subhub.app.appmode.AppTimerManager(context).allowanceMinutes("com.android.settings"));
+        assertEquals(15, new com.subhub.app.appmode.AppTimerManager(context).allowanceMinutes(CHROME));
+        assertEquals(40, new com.subhub.app.appmode.AppTimerManager(context).allowanceMinutes(SETTINGS));
         Bitmap image = Bitmap.createBitmap(content.getWidth(), content.getHeight(), Bitmap.Config.ARGB_8888);
         content.draw(new Canvas(image));
         try (FileOutputStream out = new FileOutputStream(new File(context.getFilesDir(),
@@ -141,6 +153,15 @@ public class ArrangementDetailsAndroidTest {
             assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, out));
         } catch (Exception failure) { throw new AssertionError(failure); }
         finally { image.recycle(); }
+    }
+
+    private static void assertSection(Context context, View content, String key, int title, String summary) {
+        View row = content.findViewWithTag("contract_section:" + key);
+        assertNotNull("Section " + key, row);
+        String rowText = text(row);
+        assertTrue("Title for " + key, rowText.contains(context.getString(title)));
+        assertTrue("Summary for " + key, rowText.contains(summary));
+        assertFalse(rowText.contains(context.getString(R.string.role_service_active)));
     }
 
     private void awaitContract(ActivityScenario<com.subhub.app.people.ContractActivity> page) {
@@ -160,35 +181,31 @@ public class ArrangementDetailsAndroidTest {
                 .perform(revealAboveNavigation(), click());
     }
     private static void assertExpanded(com.subhub.app.people.ContractActivity activity, String selected) {
-        View body = activity.findViewById(R.id.role_page_body);
+        if (!selected.isEmpty()) assertNotNull("Expanded section " + selected, detail(activity, selected));
         for (String key : new String[] {"apps", "censor", "limits", "wallet", "atmosphere"}) {
-            View detail = body.findViewWithTag("contract_details:" + key);
+            View detail = detail(activity, key);
             if (detail != null) assertEquals("Expansion for " + key,
                     selected.equals(key) ? View.VISIBLE : View.GONE, detail.getVisibility());
         }
     }
-    private static void assertDetailBlocks(com.subhub.app.people.ContractActivity activity,
-            com.subhub.app.people.PersonSnapshot.Section section) {
-        ViewGroup detail = activity.findViewById(R.id.role_page_body).findViewWithTag("contract_details:" + section.key);
-        assertNotNull("Detail for " + section.key, detail);
+    private static ViewGroup detail(com.subhub.app.people.ContractActivity activity, String key) {
+        return activity.findViewById(R.id.role_page_body).findViewWithTag("contract_details:" + key);
+    }
+
+    private static void assertAppRow(View row, String label, String packageName) {
+        assertEquals("contract_app:" + label, row.getTag());
+        assertTrue(text(row).contains(label));
+        assertNotNull(row.findViewWithTag("contract_app_icon:" + packageName));
+        assertFalse(row.hasOnClickListeners());
+    }
+
+    private static void assertDetailBlocks(ViewGroup detail, String key, String description) {
         assertTrue("Expanded detail is rendered", detail.isShown());
-        if ("apps".equals(section.key)) {
-            assertEquals("App rows and separators", section.apps.size() * 2 - 1, detail.getChildCount());
-            for (int index = 0; index < section.apps.size(); index++) {
-                com.subhub.app.people.PersonSnapshot.App app = section.apps.get(index);
-                View row = detail.getChildAt(index * 2);
-                assertEquals("contract_app:" + app.label, row.getTag());
-                assertTrue(text(row).contains(app.label));
-                assertNotNull(row.findViewWithTag("contract_app_icon:" + app.packageName));
-                assertFalse(row.hasOnClickListeners());
-            }
-            return;
-        }
-        String[] expected = section.details.split("\\n\\s*\\n");
+        String[] expected = description.split("\\n\\s*\\n");
         assertEquals("Every label/value paragraph is rendered", expected.length, detail.getChildCount());
         for (int index = 0; index < expected.length; index++) {
             assertTrue(detail.getChildAt(index) instanceof TextView);
-            assertEquals("Paragraph " + index + " in " + section.key,
+            assertEquals("Paragraph " + index + " in " + key,
                     expected[index], ((TextView) detail.getChildAt(index)).getText().toString());
         }
     }
