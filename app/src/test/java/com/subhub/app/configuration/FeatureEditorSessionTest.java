@@ -1,6 +1,6 @@
 package com.subhub.app.configuration;
 
-import com.subhub.app.appmode.AppModeManager;
+import com.subhub.app.appmode.AppFeatureScopes;
 import com.subhub.app.remote.RemoteConfiguration;
 import com.subhub.app.settings.SettingsRepository;
 import org.junit.Test;
@@ -15,16 +15,20 @@ public final class FeatureEditorSessionTest {
             }
     }
     @Test public void appAndArtworkChangesAreIncludedButRetiredDurationAndPrivateUiStateAreNot(){
-        String main=SettingsRepository.PREFERENCES_NAME;
-        assertTrue(FeatureEditorSession.configurationKey(main,AppModeManager.KEY_ALL_APPS));
-        assertTrue(FeatureEditorSession.configurationKey(main,AppModeManager.KEY_INCLUDED_PACKAGES));
-        assertTrue(FeatureEditorSession.configurationKey(main,"app_timer_allowance_minutes:com.example.app"));
-        assertTrue(FeatureEditorSession.configurationKey(main,com.subhub.app.capture.CustomImageManager.REVISION_KEY));
-        for(String key:new String[]{"duration","minimum","maximum","hidden"})
-            assertFalse(FeatureEditorSession.configurationKey(RemoteConfiguration.DURATION_PREFS,key));
-        assertFalse(FeatureEditorSession.configurationKey(main,"local_only_witness"));
-        assertFalse(FeatureEditorSession.configurationKey(main,"app_include_all_packages_v1"));
-        assertFalse(FeatureEditorSession.configurationKey("credentials","password"));
+        String main = SettingsRepository.PREFERENCES_NAME;
+        for (String key : new String[]{AppFeatureScopes.CENSOR_ALL_APPS, AppFeatureScopes.CENSOR_PACKAGES,
+                AppFeatureScopes.TIME_LIMIT_ALL_APPS, AppFeatureScopes.TIME_LIMIT_PACKAGES,
+                "app_timer_allowance_minutes:com.example.app", com.subhub.app.capture.CustomImageManager.REVISION_KEY}) {
+            assertTrue(key, FeatureEditorSession.configurationKey(main, key));
+            assertFalse(key, FeatureEditorSession.configurationKey("unrelated-store", key));
+        }
+        for (String key : new String[]{AppFeatureScopes.LEGACY_ALL_APPS, AppFeatureScopes.LEGACY_PACKAGES,
+                AppFeatureScopes.CATALOG_PACKAGES, AppFeatureScopes.LEGACY_CATALOG_PACKAGES,
+                "app_include_revision_v1", "app_mode_armed", "commitment_end", "local_only_witness"})
+            assertFalse(key, FeatureEditorSession.configurationKey(main, key));
+        for (String key : new String[]{"duration", "minimum", "maximum", "hidden"})
+            assertFalse(key, FeatureEditorSession.configurationKey(RemoteConfiguration.DURATION_PREFS, key));
+        assertFalse(FeatureEditorSession.configurationKey("credentials", "password"));
     }
     @Test public void previewDocumentsAreCompleteValidAndFresh() throws Exception {
         org.json.JSONObject first=com.subhub.app.remote.DummyPreviewConfiguration.create();
