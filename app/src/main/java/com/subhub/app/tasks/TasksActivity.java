@@ -310,7 +310,11 @@ public final class TasksActivity extends RolePage {
                         : java.util.Arrays.asList(state.contextSignature, state.rowSignatures.get(model.selected)));
         if (model.form.isEmpty() && model.failure == null && signature.equals(renderedState)
                 && body.getChildCount() > 0 && inlineMedia.stream().noneMatch(TaskAttachmentView::isClosed)
-                && (inlineMedia.isEmpty() || inlineAuthorized()) && (!renderedLoading || model.loading)) return;
+                && (inlineMedia.isEmpty() || inlineAuthorized()) && (!renderedLoading || model.loading)) {
+            View card = body.findViewWithTag("tasks_history_preview");
+            if (card != null) setHistoryEnabled(card);
+            return;
+        }
         boolean changedLocation = renderedLocation != null && renderedTaskContent && body.getChildCount() > 0
                 && !location.equals(renderedLocation);
         if (changedLocation) resetPagePosition();
@@ -457,7 +461,14 @@ public final class TasksActivity extends RolePage {
             model.historyPage = true;
             render(); scrollTop();
         });
+        setHistoryEnabled(card);
         appendTaskRows(card, state, rows.subList(0, Math.min(HISTORY_PREVIEW_ROWS, rows.size())), true);
+    }
+
+    private void setHistoryEnabled(View card) {
+        boolean enabled = !model.busy && !model.loading;
+        card.setEnabled(enabled);
+        card.findViewWithTag("tasks_history").setEnabled(enabled);
     }
 
     private void historyPage(Snapshot state) {
