@@ -20,6 +20,8 @@ public final class FullAccessDataSources {
     static final int PAGE_SIZE = 12;
     private static final int FIRST_PAGE_SIZE = 8;
     static final int DETAIL_BATCH_SIZE = 6;
+    private static final java.util.List<String> DASHBOARD_SCOPES =
+            java.util.List.of("device_status", "sms", "notifications", "contacts", "apps");
     private static final String SMS_SOURCE = "sms_source";
     private static final String DIRECT_SMS = "direct";
     private static final String EXPORTED_SMS = "export";
@@ -275,10 +277,59 @@ public final class FullAccessDataSources {
         String status = result.optString("status");
         if (!"ok".equals(status) && !"unavailable".equals(status)) return result;
         // A viewer can retain rows only on a same-authority provider failure, never on a lost channel.
-        String revision = Long.toUnsignedString(epoch, 36) + ":" + enabledAt + ":" + smsSource + ":"
-                + smsContactsSince + ":" + textSince + ":" + usageAllowed;
+        String revision = readRevision(epoch, enabledAt, smsSource, smsContactsSince, textSince, usageAllowed);
         result.put("scopeRevision", revision);
         return "unavailable".equals(status) ? result.put("status", "temporarily_unavailable") : result;
+    }
+
+    /** A dashboard contains the same authorized head rows shown by the individual views. */
+    public static JSONObject dashboard(Context context) throws JSONException {
+        JSONObject pages = new JSONObject();
+        ReadSession session = new ReadSession();
+        for (String scope : DASHBOARD_SCOPES) {
+            String operation = switch (scope) {
+                case "sms" -> "conversations";
+                case "notifications" -> "groups";
+                case "contacts" -> "contact_rows";
+                case "apps" -> "app_rows";
+                default -> "page";
+            };
+            JSONObject page = page(context, scope, operation, "", "", session);
+            JSONArray items = page.optJSONArray("items");
+            if (items != null && items.length() > 3) {
+                JSONArray preview = new JSONArray();
+                for (int i = 0; i < 3; i++) preview.put(items.get(i));
+                page.put("items", preview);
+            }
+            pages.put(scope, page);
+        }
+        return pages;
+    }
+
+    /** Check every source again before publishing the joined response. */
+    public static boolean dashboardCurrent(Context context, JSONObject pages) {
+        long epoch = currentEpoch(context);
+        if (epoch < 0) return false;
+        for (String scope : DASHBOARD_SCOPES) {
+            JSONObject page = pages.optJSONObject(scope);
+            if (page == null || !"ok".equals(page.optString("status"))) continue;
+            long since = chosenAt(context, scope, epoch);
+            if (since <= 0 || !"ok".equals(permissionState(context, scope))) return false;
+            String sms = "sms".equals(scope) ? smsSource(context) : "";
+            if (DIRECT_SMS.equals(sms) && !hasSmsAccess(context)
+                    || EXPORTED_SMS.equals(sms) && !FullAccessSmsExport.available(context)) return false;
+            long contacts = DIRECT_SMS.equals(sms) ? contactsSharedSince(context, epoch) : 0;
+            long text = "notifications".equals(scope) ? notificationTextSince(context) : 0;
+            boolean usage = "apps".equals(scope) && hasUsageAccess(context);
+            if (!readRevision(epoch, since, sms, contacts, text, usage).equals(page.optString("scopeRevision"))
+                    || page.has("foregroundApp") && !hasUsageAccess(context)) return false;
+        }
+        return true;
+    }
+
+    private static String readRevision(long epoch, long enabledAt, String sms, long contacts, long text, boolean usage) {
+        return Long.toUnsignedString(epoch, 36) + ":" + enabledAt + ":" + sms + ":"
+                + contacts + ":" + text + ":" + usage;
     }
 
     private static long contactsSharedSince(Context context, long epoch) {

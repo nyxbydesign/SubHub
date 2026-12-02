@@ -5,12 +5,11 @@ import android.app.KeyguardManager;
 import android.app.usage.UsageEvents;
 import android.app.usage.UsageStatsManager;
 import android.content.Context;
-import android.content.pm.ApplicationInfo;
-import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import androidx.annotation.RequiresApi;
+import com.subhub.app.settings.InstalledAppCatalog;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
@@ -59,15 +58,14 @@ final class FullAccessAppsSource {
 
     /** Reuse source snapshots only for the lifetime of this authenticated connection. */
     static final class Reader {
-        private List<ApplicationInfo> apps;
-        private long appsAt;
+        private List<InstalledAppCatalog.Entry> apps, lastCatalog;
         private Usage usage;
         private long usageAt;
         private boolean measuredUsage;
 
         JSONObject page(Context context, int offset, String after, int limit, long now, boolean includeUsage)
                 throws JSONException {
-            List<ApplicationInfo> installed = installed(context);
+            List<InstalledAppCatalog.Entry> installed = installed(context);
             int start = Math.min(offset, installed.size());
             if (!after.isEmpty()) {
                 if (!validPackage(after)) throw new IllegalArgumentException("Invalid app cursor");
@@ -76,11 +74,10 @@ final class FullAccessAppsSource {
             Usage values = includeUsage ? usageSnapshot(context, now) : null;
             JSONArray rows = new JSONArray();
             int end = start + Math.min(limit, installed.size() - start);
-            PackageManager manager = context.getPackageManager();
             for (int index = start; index < end; index++) {
-                ApplicationInfo app = installed.get(index);
+                InstalledAppCatalog.Entry app = installed.get(index);
                 JSONObject item = new JSONObject().put("id", app.packageName)
-                        .put("title", FullAccessDataSources.bounded(String.valueOf(app.loadLabel(manager)), 160))
+                        .put("title", FullAccessDataSources.bounded(app.label, 160))
                         .put("detail", app.packageName);
                 if (hasTotals(values)) addTotals(item, values, app.packageName);
                 rows.put(item);
@@ -101,7 +98,7 @@ final class FullAccessAppsSource {
             JSONArray rows = new JSONArray();
             if (hasTotals(values)) {
                 Set<String> requested = new HashSet<>(List.of(node.split(",", -1)));
-                for (ApplicationInfo app : installed(context)) {
+                for (InstalledAppCatalog.Entry app : installed(context)) {
                     if (!requested.remove(app.packageName)) continue;
                     rows.put(addTotals(new JSONObject().put("id", app.packageName), values, app.packageName));
                     if (requested.isEmpty()) break;
@@ -113,14 +110,12 @@ final class FullAccessAppsSource {
             return result;
         }
 
-        private List<ApplicationInfo> installed(Context context) {
-            long now = SystemClock.elapsedRealtime();
-            if (apps == null || now - appsAt >= SNAPSHOT_MILLIS) {
-                List<ApplicationInfo> next = new ArrayList<>(context.getPackageManager().getInstalledApplications(0));
-                next.removeIf(app -> isSystemApp(app.flags));
-                next.sort(Comparator.comparing(info -> info.packageName));
-                apps = next;
-                appsAt = now;
+        private List<InstalledAppCatalog.Entry> installed(Context context) {
+            List<InstalledAppCatalog.Entry> catalog = InstalledAppCatalog.localLaunchers(context);
+            if (lastCatalog != catalog) {
+                apps = new ArrayList<>(catalog);
+                apps.sort(Comparator.comparing(info -> info.packageName));
+                lastCatalog = catalog;
             }
             return apps;
         }
@@ -164,10 +159,6 @@ final class FullAccessAppsSource {
             item.remove("todayMillis");
             item.remove("weekMillis");
         }
-    }
-
-    static boolean isSystemApp(int flags) {
-        return (flags & (ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0;
     }
 
     private record Usage(Map<String, FullAccessForegroundUsage.Totals> totals, long since) { }

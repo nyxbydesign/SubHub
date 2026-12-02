@@ -143,10 +143,18 @@ public final class FullAccessContactsAndroidTest {
             }
 
             try (FullAccessChannel status = pair.open("device_status")) {
+                assertTrue(status.supportsDashboard());
                 JSONObject snapshot = status.query(page());
                 assertEquals("ok", snapshot.getString("status"));
                 assertTrue(snapshot.has("screen"));
                 assertFalse(snapshot.has("foregroundApp")); // The fixture declines Usage Access.
+                JSONObject dashboard = status.query(new JSONObject().put("op", "dashboard")).getJSONObject("pages");
+                assertEquals("ok", dashboard.getJSONObject("device_status").getString("status"));
+                assertEquals(CONTACT, dashboard.getJSONObject("contacts").getJSONArray("items")
+                        .getJSONObject(0).getString("title"));
+                JSONArray previewApps = dashboard.getJSONObject("apps").getJSONArray("items");
+                assertTrue(previewApps.length() > 0 && previewApps.length() <= 3);
+                assertFalse(previewApps.getJSONObject(0).has("todayMillis"));
             }
             verifySmsExportWithoutAndroidSmsPermission(pair);
             verifyFilesBrowseAndTransfer(pair);

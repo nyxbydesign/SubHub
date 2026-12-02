@@ -25,6 +25,7 @@ public final class FullAccessChannel implements AutoCloseable {
     static final String RESPONSE = "full_access_response";
     static final int VERSION = 1;
     static final int DETAIL_VERSION = 1;
+    static final String DASHBOARD = "dashboard";
     static final int CHUNK_BYTES = 32 * 1024;
     private static final long MAX_BYTES = 32L * 1024 * 1024 * 1024;
     private static final long MAX_TRANSFER_NANOS = TimeUnit.MINUTES.toNanos(15);
@@ -57,6 +58,9 @@ public final class FullAccessChannel implements AutoCloseable {
     public boolean isOpen() { return !closed.get(); }
     public boolean supportsLazyContactPhotos() { return opened.optBoolean("lazyContactPhotos"); }
     public boolean supportsLazyAppUsage() { return opened.optBoolean("lazyAppUsage"); }
+    public boolean supportsDashboard() {
+        return "device_status".equals(scope) && Boolean.TRUE.equals(opened.opt(DASHBOARD));
+    }
 
     public boolean supportsLaunchBlocks() {
         return "apps".equals(scope) && Boolean.TRUE.equals(opened.opt(
@@ -162,6 +166,7 @@ public final class FullAccessChannel implements AutoCloseable {
             if (!"ready".equals(opened.optString("status"))) return opened;
             String operation = text(request, "op");
             String node = text(request, "node");
+            if (DASHBOARD.equals(operation) && !supportsDashboard()) return deniedDetails();
             if (!queryOp(scope, operation, node)) throw new IOException("Invalid view operation");
             if (isDetail(operation) && opened.optInt("detailVersion") != DETAIL_VERSION)
                 return deniedDetails();
@@ -170,6 +175,7 @@ public final class FullAccessChannel implements AutoCloseable {
     }
 
     static boolean queryOp(String scope, String operation, String node) {
+        if (DASHBOARD.equals(operation)) return "device_status".equals(scope) && node.isEmpty();
         if ("files".equals(scope)) return "list".equals(operation);
         if ("screen".equals(scope)) return "frame".equals(operation) && node.isEmpty();
         return FullAccessDataSources.supportsRead(scope, operation, node);

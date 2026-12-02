@@ -16,7 +16,6 @@ import android.app.NotificationManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -82,12 +81,13 @@ public final class DemoFullAccessAndroidTest {
         UiDevice device = UiDevice.getInstance(instrumentation);
         withViewer(viewer -> {
             assertLanding(viewer);
-            List<ApplicationInfo> installed = new ArrayList<>(context.getPackageManager().getInstalledApplications(0));
-            installed.removeIf(app -> (app.flags & (ApplicationInfo.FLAG_SYSTEM
-                    | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0);
-            installed.sort(Comparator.comparing(app -> app.packageName));
-            assertFalse(installed.isEmpty());
-            String realApp = installed.get(0).loadLabel(context.getPackageManager()).toString();
+            var installed = com.subhub.app.settings.InstalledAppCatalog.localLaunchers(context);
+            assertSame(installed, com.subhub.app.settings.InstalledAppCatalog.localLaunchers(context));
+            assertEquals(installed.size(), installed.stream().map(app -> app.packageName).distinct().count());
+            assertTrue(com.subhub.app.settings.InstalledAppCatalog.packageNames(context)
+                    .containsAll(List.of("com.android.chrome", "com.android.camera2")));
+            var firstApp = installed.stream().min(Comparator.comparing(app -> app.packageName)).orElseThrow();
+            String realApp = firstApp.label;
             await(() -> onMain(() -> {
                 View preview = visible(viewer, "device_access_preview:apps");
                 return preview != null && contains(preview, realApp);
@@ -103,6 +103,7 @@ public final class DemoFullAccessAndroidTest {
             assertFalse(onMain(() -> visible(viewer, "blackmail_entry:contacts") != null));
             assertTrue(device.pressBack());
             assertLanding(viewer);
+            assertTrue(onMain(() -> contains(visible(viewer, "device_access_preview:apps"), realApp)));
 
             tapEntry("files");
             await(() -> onMain(() -> visible(viewer, "blackmail_page:files") != null));

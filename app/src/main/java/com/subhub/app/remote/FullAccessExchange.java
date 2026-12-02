@@ -73,6 +73,7 @@ final class FullAccessExchange {
             }
             write(connection, FullAccessChannel.frame(FullAccessChannel.OPENED).put("status", "ready")
                     .put("detailVersion", FullAccessChannel.DETAIL_VERSION)
+                    .put(FullAccessChannel.DASHBOARD, "device_status".equals(scope))
                     .put(FullAccessVideo.CAPABILITY, video)
                     .put("lazyContactPhotos", "contacts".equals(scope)).put("lazyAppUsage", "apps".equals(scope))
                     .put(com.subhub.app.fullaccess.LaunchBlocks.CAPABILITY, "apps".equals(scope) && appBlocks != null)
@@ -82,7 +83,14 @@ final class FullAccessExchange {
                 JSONObject request = RemoteProtocol.read(connection.input());
                 FullAccessChannel.require(request, FullAccessChannel.REQUEST);
                 String operation = FullAccessChannel.text(request, "op");
-                if ("notifications".equals(scope) && previewKeys != null
+                if (FullAccessChannel.DASHBOARD.equals(operation) && "device_status".equals(scope)) {
+                    if (!FullAccessChannel.text(request, "node").isEmpty()
+                            || !FullAccessChannel.text(request, "cursor").isEmpty())
+                        throw new IOException("Invalid Device Access dashboard request");
+                    JSONObject previews = FullAccessDataSources.dashboard(context);
+                    respond(connection, new JSONObject().put("status", "ok").put("pages", previews),
+                            () -> current.getAsBoolean() && FullAccessDataSources.dashboardCurrent(context, previews));
+                } else if ("notifications".equals(scope) && previewKeys != null
                         && NotificationPreviewInbox.REQUEST_KEY.equals(operation)) {
                     String event = FullAccessChannel.text(request, "node");
                     if (!event.matches("[0-9a-f]{32}") || !FullAccessChannel.text(request, "cursor").isEmpty())

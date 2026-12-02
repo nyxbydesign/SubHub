@@ -73,7 +73,8 @@ public final class LaunchBlocks {
             var info = manager.getPackageInfo(app, PackageManager.GET_SERVICES | PackageManager.GET_RECEIVERS);
             var application = info.applicationInfo;
             if (application == null || !ordinaryLaunchTarget(application.enabled,
-                    FullAccessAppsSource.isSystemApp(application.flags)))
+                    (application.flags & (android.content.pm.ApplicationInfo.FLAG_SYSTEM
+                            | android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0))
                 return false;
             TelecomManager telecom = context.getSystemService(TelecomManager.class);
             if ((telecom != null && app.equals(telecom.getDefaultDialerPackage()))

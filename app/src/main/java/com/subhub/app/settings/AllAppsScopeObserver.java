@@ -31,7 +31,10 @@ public final class AllAppsScopeObserver {
         changes.addAction(Intent.ACTION_PACKAGE_CHANGED);
         changes.addDataScheme("package");
         ContextCompat.registerReceiver(app, new BroadcastReceiver() {
-            @Override public void onReceive(Context context, Intent intent) { request(); }
+            @Override public void onReceive(Context context, Intent intent) {
+                InstalledAppCatalog.invalidate();
+                request();
+            }
         }, changes, ContextCompat.RECEIVER_EXPORTED);
         selectionChanged = (preferences, key) -> {
             if (AppModeManager.KEY_ALL_APPS.equals(key)) request();

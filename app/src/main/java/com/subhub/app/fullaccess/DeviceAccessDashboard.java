@@ -49,6 +49,7 @@ final class DeviceAccessDashboard {
     };
     private boolean observingLocal;
     private final Map<String, LinearLayout> previews = new LinkedHashMap<>();
+    private final Map<String, PreviewContent> previewContent = new LinkedHashMap<>();
 
     DeviceAccessDashboard(LinearLayout overview, boolean demo, Runnable refresh) {
         this.overview = overview;
@@ -260,7 +261,13 @@ final class DeviceAccessDashboard {
         previews.keySet().forEach(scope -> showPreview(scope, summary(scope), List.of()));
     }
 
+    boolean hasLoadedPreviews() {
+        return previewContent.entrySet().stream().anyMatch(entry -> !entry.getValue().rows().isEmpty());
+    }
+
     void showPreview(String scope, int status, List<PreviewRow> items) {
+        PreviewContent content = new PreviewContent(items.isEmpty() ? status : 0, List.copyOf(items));
+        if (content.equals(previewContent.put(scope, content))) return;
         LinearLayout preview = previews.get(scope);
         preview.removeAllViews();
         if (items.isEmpty()) {
@@ -283,6 +290,7 @@ final class DeviceAccessDashboard {
     }
 
     record PreviewRow(String title, String detail) {}
+    private record PreviewContent(int emptyStatus, List<PreviewRow> rows) {}
 
     private void addScreen(LinearLayout card, Runnable open) {
         LinearLayout row = row();

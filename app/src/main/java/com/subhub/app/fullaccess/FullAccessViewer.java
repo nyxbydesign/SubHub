@@ -107,8 +107,12 @@ final class FullAccessViewer implements AutoCloseable {
     private AutoCloseable notificationSignals;
     private DashboardRead dashboardRead;
     private Runnable dashboardTimeout;
+    private boolean previewsLoaded;
     private final SharedPreferences.OnSharedPreferenceChangeListener demoPreviewChange =
-            (preferences, key) -> invalidateDashboardPreviews();
+            (preferences, key) -> {
+                invalidateDashboardPreviews();
+                if (selectedScope == null) loadDashboardPreviews();
+            };
     private final Runnable guard = new Runnable() {
         @Override public void run() {
             if (!resumed) return;
@@ -157,7 +161,11 @@ final class FullAccessViewer implements AutoCloseable {
 
         overview = PersonUi.column(activity);
         parent.addView(overview, new LinearLayout.LayoutParams(-1, -2));
-        dashboard = new DeviceAccessDashboard(overview, demo != null, this::loadDashboardPreviews);
+        dashboard = new DeviceAccessDashboard(overview, demo != null, () -> {
+            if (dashboardRead != null) return;
+            previewsLoaded = false;
+            loadDashboardPreviews();
+        });
         conversationPanel = PersonUi.column(activity);
         conversationPanel.setTag("blackmail_thread");
         conversationPanel.setVisibility(View.GONE);
@@ -242,6 +250,7 @@ final class FullAccessViewer implements AutoCloseable {
         if (resumed) return;
         resumed = true;
         dashboard.resumeLocalStatus();
+        if (demo != null) DemoFullAccess.choices(app).registerOnSharedPreferenceChangeListener(demoPreviewChange);
         showRoute();
         loadSelected(false);
         main.postDelayed(guard, SESSION_CHECK_MILLIS);
@@ -252,25 +261,26 @@ final class FullAccessViewer implements AutoCloseable {
         resumed = false;
         dashboard.pauseLocalStatus();
         closeConversation(false);
+        main.removeCallbacksAndMessages(null);
+        invalidateDashboardPreviews();
+        if (demo != null) DemoFullAccess.choices(app).unregisterOnSharedPreferenceChangeListener(demoPreviewChange);
+        stopDashboardStatus();
+        worker.cancelPrefix("full-access-view:dashboard:");
         retireSections();
         showRoute();
     }
 
     private void retireSections() {
-        main.removeCallbacksAndMessages(null);
-        invalidateDashboardPreviews();
-        if (demo != null) DemoFullAccess.choices(app).unregisterOnSharedPreferenceChangeListener(demoPreviewChange);
-        stopDashboardStatus();
         closeDashboardObserver(notificationSignals);
         notificationSignals = null;
         for (Map.Entry<String, Section> entry : sections.entrySet()) {
             Section section = entry.getValue();
             section.retire();
+            worker.cancelPrefix("full-access-view:" + section.scope + ":");
             section.panel.removeAllViews();
             entry.setValue(new Section(section.scope, section.panel));
         }
         activeLive = null;
-        worker.cancelPrefix("full-access-view:");
         queuedPages.clear();
         pageInFlight = false;
     }
@@ -284,6 +294,12 @@ final class FullAccessViewer implements AutoCloseable {
     private void selectScope(String scope, boolean entered) {
         if (!resumed || !allowed.getAsBoolean()) return;
         rememberScroll();
+        stopDashboardRead();
+        if (deviceStatusRead != null) {
+            deviceStatusRead.close();
+            deviceStatusRead = null;
+            worker.cancel(DEVICE_STATUS_READ);
+        }
         retireSections();
         selectedScope = scope;
         ++routeGeneration;
@@ -291,7 +307,6 @@ final class FullAccessViewer implements AutoCloseable {
         detailScrollPending = false;
         showRoute();
         loadSelected(entered);
-        main.postDelayed(guard, SESSION_CHECK_MILLIS);
     }
 
     private void showRoute() {
@@ -314,7 +329,6 @@ final class FullAccessViewer implements AutoCloseable {
                 });
                 readDashboardStatus();
             }
-            if (demo != null) DemoFullAccess.choices(app).registerOnSharedPreferenceChangeListener(demoPreviewChange);
             loadDashboardPreviews();
             return;
         }
@@ -334,15 +348,14 @@ final class FullAccessViewer implements AutoCloseable {
     }
 
     private void readDashboardGrant() {
-        long generation = routeGeneration;
-        if (!dashboardCurrent(generation)) return;
+        if (!dashboardAuthorized()) return;
         Context context = app;
         PersonId requested = target;
         worker.load(GRANT_READ, () -> new RemotePersonRepository(context, RemoteFeature.get(context))
                 .hasObservedFullAccessRevocation(requested), revoked -> {
-            if (revoked && dashboardCurrent(generation)) invalidateDashboardPreviews();
+            if (revoked && dashboardAuthorized()) invalidateDashboardPreviews();
         }, failure -> {
-            if (dashboardCurrent(generation)) invalidateDashboardPreviews();
+            if (dashboardAuthorized()) invalidateDashboardPreviews();
         });
     }
 
@@ -371,7 +384,7 @@ final class FullAccessViewer implements AutoCloseable {
     private Runnable deviceStatusExpiry;
 
     private void loadPairedDeviceStatus() {
-        if (target == null || !dashboardCurrent(routeGeneration) || deviceStatusRead != null) return;
+        if (target == null || !dashboardCurrent(routeGeneration) || deviceStatusRead != null || deviceStatusExpiry != null) return;
         DashboardRead read = new DashboardRead(routeGeneration);
         deviceStatusRead = read;
         Context context = app;
@@ -385,10 +398,15 @@ final class FullAccessViewer implements AutoCloseable {
         if (deviceStatusRead != read || !dashboardCurrent(read.generation)) return;
         deviceStatusRead = null;
         read.close();
+        paintPairedDeviceStatus(page);
+    }
+
+    private void paintPairedDeviceStatus(JSONObject page) {
         if (deviceStatusExpiry != null) main.removeCallbacks(deviceStatusExpiry);
         if (dashboard.showPairedStatus(page)) {
             deviceStatusExpiry = () -> {
-                if (dashboardCurrent(read.generation)) dashboard.showPairedStatus(null);
+                deviceStatusExpiry = null;
+                dashboard.showPairedStatus(null);
             };
             main.postDelayed(deviceStatusExpiry, 30_000);
         } else deviceStatusExpiry = null;
@@ -404,12 +422,16 @@ final class FullAccessViewer implements AutoCloseable {
     }
 
     private void loadDashboardPreviews() {
-        loadPairedDeviceStatus();
         if (!dashboardCurrent(routeGeneration) || dashboardRead != null) return;
+        if (previewsLoaded) {
+            loadPairedDeviceStatus();
+            return;
+        }
         DashboardRead read = new DashboardRead(routeGeneration);
         dashboardRead = read;
-        for (String scope : PREVIEW_SCOPES)
-            dashboard.showPreview(scope, R.string.blackmail_loading_entries, List.of());
+        if (!dashboard.hasLoadedPreviews())
+            for (String scope : PREVIEW_SCOPES)
+                dashboard.showPreview(scope, R.string.blackmail_loading_entries, List.of());
         dashboardTimeout = () -> {
             if (dashboardRead != read) return;
             for (int index = read.next; index < PREVIEW_SCOPES.size(); index++)
@@ -417,12 +439,30 @@ final class FullAccessViewer implements AutoCloseable {
             stopDashboardRead();
         };
         main.postDelayed(dashboardTimeout, OPEN_MILLIS);
+        worker.load(PREVIEW_READ, () -> read.initial(app, target, demo),
+                pages -> finishInitialPreviews(read, pages), failure -> finishInitialPreviews(read, null));
+    }
+
+    private void finishInitialPreviews(DashboardRead read, JSONObject pages) {
+        if (dashboardRead != read || !dashboardCurrent(read.generation)) return;
+        if (pages == null) {
+            loadPairedDeviceStatus();
+        } else {
+            if (pages.has("device_status")) paintPairedDeviceStatus(pages.optJSONObject("device_status"));
+            while (read.next < PREVIEW_SCOPES.size()) {
+                String scope = PREVIEW_SCOPES.get(read.next);
+                if (!pages.has(scope)) break;
+                paintPreview(scope, pages.optJSONObject(scope));
+                read.next++;
+            }
+        }
         loadNextPreview(read);
     }
 
     private void loadNextPreview(DashboardRead read) {
         if (dashboardRead != read || !dashboardCurrent(read.generation)) return;
         if (read.next == PREVIEW_SCOPES.size()) {
+            previewsLoaded = true;
             stopDashboardRead();
             return;
         }
@@ -437,6 +477,12 @@ final class FullAccessViewer implements AutoCloseable {
 
     private void finishPreview(DashboardRead read, String scope, JSONObject page) {
         if (dashboardRead != read || !dashboardCurrent(read.generation)) return;
+        paintPreview(scope, page);
+        read.next++;
+        loadNextPreview(read);
+    }
+
+    private void paintPreview(String scope, JSONObject page) {
         String state = page == null ? "unavailable" : page.optString("status");
         List<DeviceAccessDashboard.PreviewRow> rows = new ArrayList<>();
         int status = "temporarily_unavailable".equals(state) ? R.string.full_access_unavailable
@@ -461,8 +507,6 @@ final class FullAccessViewer implements AutoCloseable {
             }
         }
         dashboard.showPreview(scope, status, rows);
-        read.next++;
-        loadNextPreview(read);
     }
 
     private String previewNotificationDetail(JSONObject item) {
@@ -482,6 +526,7 @@ final class FullAccessViewer implements AutoCloseable {
 
     private void invalidateDashboardPreviews() {
         stopDashboardRead();
+        previewsLoaded = false;
         dashboard.clearPreviews();
         if (target != null) clearPairedDeviceStatus();
     }
@@ -496,8 +541,10 @@ final class FullAccessViewer implements AutoCloseable {
     }
 
     private boolean dashboardCurrent(long generation) {
-        return resumed && selectedScope == null && routeGeneration == generation && allowed.getAsBoolean();
+        return dashboardAuthorized() && selectedScope == null && routeGeneration == generation;
     }
+
+    private boolean dashboardAuthorized() { return resumed && allowed.getAsBoolean(); }
 
     private void stopDashboardStatus() {
         if (target == null) return;
@@ -595,6 +642,7 @@ final class FullAccessViewer implements AutoCloseable {
         Handler delivery = main;
         worker.load(workKey(session, "connect"), () -> resolve(context, requested), peer -> {
             if (!current(session)) return;
+            session.peer = peer;
             CompletableFuture<FullAccessChannel> opening = RemoteFeature.get(context).openFullAccess(peer, session.scope);
             session.opening = opening;
             opening.whenComplete((channel, failure) -> {
@@ -707,6 +755,7 @@ final class FullAccessViewer implements AutoCloseable {
     }
 
     private void receiveList(Section session, String cursor, JSONObject page, String status) {
+        if (cursor.isEmpty() && PREVIEW_SCOPES.contains(session.scope)) paintPreview(session.scope, page);
         if (!"ok".equals(status) && !"ready".equals(status)) {
             if ("notifications".equals(session.scope)) session.forwardedPreviews = List.of();
             failList(session, cursor, statusLabel(session, status));
@@ -1114,9 +1163,11 @@ final class FullAccessViewer implements AutoCloseable {
         boolean expanded = controls && id.equals(session.expandedApp);
         LinearLayout row = BlackmailViews.row(card, title, detail, R.drawable.ic_settings_apps, false, null,
                 controls ? () -> toggleApp(session, id) : null);
-        if (demo != null && !id.isEmpty() && row.getChildAt(0) instanceof FrameLayout icon
-                && icon.getChildAt(0) instanceof ImageView image)
-            com.subhub.app.util.AppIcons.bind(image, id, R.drawable.ic_settings_apps);
+        if (controls && row.getChildAt(0) instanceof FrameLayout icon && icon.getChildAt(0) instanceof ImageView image) {
+            if (demo != null) com.subhub.app.util.AppIcons.bind(image, id, R.drawable.ic_settings_apps);
+            else if (session.peer != null) RemoteUi.bindAppIcon(image,
+                    RemoteUi.appIcon(app, session.peer.identity, session.peer.generation, id), R.drawable.ic_settings_apps);
+        }
         if (!controls) return;
         row.setTag("device_access_app:" + id);
         androidx.core.view.ViewCompat.setStateDescription(row, activity.getText(
@@ -1893,6 +1944,36 @@ final class FullAccessViewer implements AutoCloseable {
 
         DashboardRead(long generation) { this.generation = generation; }
 
+        JSONObject initial(Context context, PersonId requested, DemoFullAccess local) throws Exception {
+            if (local != null) {
+                JSONObject pages = new JSONObject();
+                for (String scope : PREVIEW_SCOPES) {
+                    if (closed) return null;
+                    JSONObject result;
+                    try { result = page(context, requested, local, scope); }
+                    catch (Exception unavailable) { result = null; }
+                    pages.put(scope, result == null ? JSONObject.NULL : result);
+                }
+                return pages;
+            }
+            RemotePersonRepository people = new RemotePersonRepository(context, RemoteFeature.get(context));
+            CompletableFuture<FullAccessChannel> pending = open(context, resolve(people, requested), "device_status");
+            if (pending == null) return null;
+            try {
+                FullAccessChannel channel = pending.get();
+                if (closed) return null;
+                JSONObject pages;
+                if (channel.supportsDashboard()) {
+                    JSONObject page = channel.query(command("dashboard", "", ""));
+                    pages = page.optJSONObject("pages");
+                } else {
+                    pages = new JSONObject().put("device_status", channel.query(command("page", "", "")));
+                }
+                return !closed && channel.isCurrent() && !people.hasObservedFullAccessRevocation(requested)
+                        ? pages : null;
+            } finally { release(pending); }
+        }
+
         JSONObject page(Context context, PersonId requested, DemoFullAccess local, String scope) throws Exception {
             if (closed) return null;
             if (local != null) {
@@ -2078,6 +2159,7 @@ final class FullAccessViewer implements AutoCloseable {
     }
 
     private final class Section {
+        RemoteStore.Peer peer;
         final String scope;
         final LinearLayout panel;
         final Runnable refresh = this::refresh;

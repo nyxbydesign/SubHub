@@ -471,11 +471,8 @@ public final class FeatureEditorSession {
         Map<String,String> result=new TreeMap<>();
         if(internal){
             requireAuthority();
-            android.content.Intent launcher=new android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_LAUNCHER);
-            android.content.pm.PackageManager packages=physical.getPackageManager();
-            for(android.content.pm.ResolveInfo info:packages.queryIntentActivities(launcher,android.content.pm.PackageManager.MATCH_ALL))
-                if(info.activityInfo!=null&&!physical.getPackageName().equals(info.activityInfo.packageName))
-                    result.put(info.activityInfo.packageName,info.loadLabel(packages).toString());
+            for (var entry : com.subhub.app.settings.InstalledAppCatalog.localLaunchers(physical))
+                if (!physical.getPackageName().equals(entry.packageName)) result.put(entry.packageName, entry.label);
             return result;
         }
         for(RemoteProtocol.Change change:feature.store.mirror(peer.identity,peer.generation,RemoteProtocol.Stream.APP_CATALOG))if(!change.deleted)

@@ -11,14 +11,43 @@ import java.util.*;
 
 /** Application-only app discovery; never builds rows or retains a settings page. */
 public final class InstalledAppCatalog {
+    private static final java.util.concurrent.atomic.AtomicLong changes = new java.util.concurrent.atomic.AtomicLong();
+    private static Context catalogContext;
+    private static Locale catalogLocale;
+    private static long catalogRevision;
+    private static List<Entry> catalog;
+
+    /** One installed launchable catalog for the local editors, pairing sync, and Device Access. */
+    public static synchronized List<Entry> localLaunchers(Context context) {
+        Context app = context.getApplicationContext();
+        Locale locale = app.getResources().getConfiguration().getLocales().get(0);
+        long revision = changes.get();
+        if (catalog != null && catalogRevision == revision && catalogContext == app
+                && locale.equals(catalogLocale)) return catalog;
+        var launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+        PackageManager packages = app.getPackageManager();
+        Map<String, Entry> unique = new LinkedHashMap<>();
+        for (ResolveInfo info : packages.queryIntentActivities(launcher, PackageManager.MATCH_ALL)) {
+            if (info.activityInfo == null || unique.containsKey(info.activityInfo.packageName)) continue;
+            String name = info.activityInfo.packageName;
+            CharSequence label = info.loadLabel(packages);
+            unique.put(name, new Entry(label == null ? name : label.toString(), name, null));
+        }
+        catalog = List.copyOf(unique.values());
+        catalogContext = app;
+        catalogLocale = locale;
+        catalogRevision = revision;
+        return catalog;
+    }
+
+    static void invalidate() { changes.incrementAndGet(); }
+
     public static Set<String> packageNames(Context app) {
         com.subhub.app.configuration.FeatureEditorSession remote = com.subhub.app.configuration.FeatureEditorSession.scope(app);
         if (remote != null) return new LinkedHashSet<>(remote.catalog().keySet());
-        Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
         Set<String> names = new LinkedHashSet<>();
-        for (ResolveInfo info : app.getPackageManager().queryIntentActivities(launcher, PackageManager.MATCH_ALL))
-            if (info.activityInfo != null && !app.getPackageName().equals(info.activityInfo.packageName))
-                names.add(info.activityInfo.packageName);
+        for (Entry entry : localLaunchers(app))
+            if (!app.getPackageName().equals(entry.packageName)) names.add(entry.packageName);
         return names;
     }
     public static List<Entry> load(Context app) throws InterruptedException {
@@ -31,30 +60,10 @@ public final class InstalledAppCatalog {
             result.sort((left, right) -> collator.compare(left.label, right.label));
             return Collections.unmodifiableList(result);
         }
-        PackageManager packages = app.getPackageManager();
-        Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-        @SuppressWarnings("deprecation")
-        List<ResolveInfo> resolved =
-                packages.queryIntentActivities(launcher, PackageManager.MATCH_ALL);
-        Map<String, Entry> unique = new LinkedHashMap<>();
-        for (ResolveInfo info : resolved) {
-            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-            if (info.activityInfo == null
-                    || app.getPackageName().equals(info.activityInfo.packageName)) continue;
-            String packageName = info.activityInfo.packageName;
-            if (unique.containsKey(packageName)) continue;
-            CharSequence label = info.loadLabel(packages);
-            Drawable icon;
-            try {
-                icon = info.loadIcon(packages);
-            } catch (RuntimeException removed) {
-                icon = packages.getDefaultActivityIcon();
-            }
-            unique.put(
-                    packageName,
-                    new Entry(label == null ? packageName : label.toString(), packageName, icon));
-        }
-        List<Entry> entries = new ArrayList<>(unique.values());
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        List<Entry> entries = new ArrayList<>();
+        for (Entry entry : localLaunchers(app))
+            if (!app.getPackageName().equals(entry.packageName)) entries.add(entry);
         Collator collator = Collator.getInstance(Locale.getDefault());
         entries.sort((left, right) -> collator.compare(left.label, right.label));
         return Collections.unmodifiableList(entries);
