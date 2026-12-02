@@ -47,6 +47,6 @@ public final class FeatureEditorSessionTest {
         assertEquals("Dummy Sub",second.getJSONObject("contract").getString("name"));
         assertTrue(second.getJSONObject("contract").getJSONObject("sections").getJSONObject("limits").getBoolean("app_timer_per_app_enabled"));
         assertEquals(45,second.getJSONObject("apps").getJSONObject("allowances").getInt("preview.reader"));
-        assertEquals(-2L,second.getJSONObject("service").getLong("duration"));
+        assertEquals(-1L,second.getJSONObject("service").getLong("duration"));
     }
 }

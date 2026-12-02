@@ -92,7 +92,9 @@ public final class DomOnboardingFlowTest {
 
     @Test public void walletAndCensorExplainTheSelectedSubsContractWithoutLocalEditors() throws Exception {
         requireTerms(copy(OnboardingPage.Scene.WALLET_RULES), "select a sub", "contract", "wallet",
-                "events", "prices", "daily and weekly caps", "correction time", "do not authorize payment", "separate consent");
+                "events", "prices", "daily and weekly caps", "correction time", "editing wallet rules does not authorize payments",
+                "payer approves each payment", "manual checkout", "separate local consent",
+                "repeat payments during a permanent session", "hardcore mode");
         requireTerms(copy(OnboardingPage.Scene.CENSOR_SETTINGS), "selected sub", "contract", "censor",
                 "style", "intensity", "detection", "artwork", "allowed features", "applied status");
     }

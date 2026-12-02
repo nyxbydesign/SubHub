@@ -20,7 +20,7 @@
     <string name="dom_onboarding_wallet_caps_title">Caps and correction time</string>
     <string name="dom_onboarding_wallet_caps_body">Set daily and weekly caps and correction time. Check the selected Sub before applying changes.</string>
     <string name="dom_onboarding_wallet_payment_title">Payment consent</string>
-    <string name="dom_onboarding_wallet_payment_body">The payer approves each payment in manual checkout. Auto-Pay requires separate local consent and can make repeat payments during a permanent session while Hardcore Mode is on.</string>
+    <string name="dom_onboarding_wallet_payment_body">Editing Wallet rules does not authorize payments. The payer approves each payment in manual checkout. Auto-Pay requires separate local consent and can make repeat payments during a permanent session while Hardcore Mode is on.</string>
 
     <string name="dom_onboarding_censor_title">Censor settings</string>
     <string name="dom_onboarding_censor_body">In the selected Sub’s Contract, open Censor to configure their protection.</string>
