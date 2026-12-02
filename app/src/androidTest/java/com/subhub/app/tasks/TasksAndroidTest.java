@@ -966,7 +966,7 @@ public final class TasksAndroidTest {
             }
             androidx.test.espresso.Espresso.pressBack();
             assertHistoryPreview(page, expected.subList(0, 3));
-            tap("tasks_history");
+            tap("tasks_history_open");
             assertHistoryPreviews(page, expected, approved, declined, cancelled, refused, skipped, expired);
             switchRole(page, false);
             awaitTag(page, "tasks_history");
@@ -1203,9 +1203,11 @@ public final class TasksAndroidTest {
             assertTrue(header instanceof com.subhub.app.people.OverviewUi.HomeHeader);
             assertSame(preview.getChildAt(0), header);
             assertFalse("The whole card handles clicks", header.isClickable());
-            android.widget.TextView title = header.findViewWithTag("home_card_title");
-            assertNotNull(title);
-            assertNotNull(title.getCompoundDrawablesRelative()[2]);
+            android.widget.TextView action = header.findViewWithTag("tasks_history_open");
+            assertNotNull(action);
+            assertEquals(activity.getString(R.string.tasks_view_history), action.getText().toString());
+            assertNotNull(action.getCompoundDrawablesRelative()[2]);
+            assertTrue(action.isClickable());
             assertNotNull(header.findViewWithTag("home_card_underline"));
             assertEquals("The shared header owns the first divider",
                     1 + expected.size() + Math.max(0, expected.size() - 1), preview.getChildCount());

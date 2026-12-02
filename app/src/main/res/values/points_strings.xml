@@ -57,7 +57,7 @@
     <string name="points_no_pending">No pending requests.</string>
     <string name="points_history">History</string>
     <string name="points_recent_activity">Recent activity</string>
-    <string name="points_view_history">View history</string>
+    <string name="points_view_activity">View Activity</string>
     <string name="points_no_history">No point activity yet.</string>
     <string name="points_no_items">The shop is empty.</string>
     <string name="points_no_subs">No Subs are available.</string>

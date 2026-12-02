@@ -455,12 +455,13 @@ public final class TasksActivity extends RolePage {
         card.setTag("tasks_history_preview");
         OverviewUi.HomeHeader heading = OverviewUi.homeHeader(card, sectionTitle(R.string.tasks_history, rows.size()));
         heading.setTag("tasks_history");
-        heading.showCardChevron();
-        UiIdentity.bindClick(card, () -> {
+        Runnable openHistory = () -> {
             if (model.busy || model.loading) return;
             model.historyPage = true;
             render(); scrollTop();
-        });
+        };
+        heading.action(R.string.tasks_view_history, openHistory).setTag("tasks_history_open");
+        UiIdentity.bindClick(card, openHistory);
         setHistoryEnabled(card);
         appendTaskRows(card, state, rows.subList(0, Math.min(HISTORY_PREVIEW_ROWS, rows.size())), true);
     }
@@ -469,6 +470,7 @@ public final class TasksActivity extends RolePage {
         boolean enabled = !model.busy && !model.loading;
         card.setEnabled(enabled);
         card.findViewWithTag("tasks_history").setEnabled(enabled);
+        card.findViewWithTag("tasks_history_open").setEnabled(enabled);
     }
 
     private void historyPage(Snapshot state) {

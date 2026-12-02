@@ -597,7 +597,15 @@ public final class DummySubPreviewAndroidTest {
             AtomicReference<PointsActivity> activity = new AtomicReference<>();
             scenario.onActivity(activity::set);
             await(() -> tagged(activity.get(), "points_recent_activity") != null);
-            onView(withText(R.string.points_view_history)).perform(revealAboveNavigation(), click());
+            scenario.onActivity(page -> {
+                ViewGroup action = (ViewGroup) tagged(page, "points_view_activity");
+                assertNotNull(action);
+                assertTrue(action.getChildAt(0) instanceof android.widget.ImageView);
+                android.widget.ImageView icon = (android.widget.ImageView) action.getChildAt(0);
+                assertEquals(page.getColor(R.color.text_primary), icon.getImageTintList().getDefaultColor());
+                assertNull(icon.getBackground());
+            });
+            onView(withText(R.string.points_view_activity)).perform(revealAboveNavigation(), click());
             await(() -> tagged(activity.get(), "points_balance_history") != null);
             scenario.onActivity(page -> assertEquals(24,
                     pointsSectionCard(page, "points_balance_history", R.string.points_recent_activity).getChildCount() - 1));
@@ -694,7 +702,7 @@ public final class DummySubPreviewAndroidTest {
                     assertTrue(hasText(group, context.getString(R.string.points_approve)));
                 }
                 View recent = pointsSectionCard(activity, "points_recent_activity", R.string.points_recent_activity);
-                assertTrue(hasText(recent, context.getString(R.string.points_view_history)));
+                assertTrue(hasText(recent, context.getString(R.string.points_view_activity)));
                 return true;
             });
             onView(withText(startsWith("Retained Demo credit\n"))).perform(revealAboveNavigation())

@@ -88,7 +88,6 @@ public final class OverviewUi {
     public static final class HomeHeader extends LinearLayout {
         private final LinearLayout row;
         private final boolean stacked;
-        private final TextView label;
         private TextView actionLink;
 
         public HomeHeader(Context context, int title) {
@@ -104,7 +103,7 @@ public final class OverviewUi {
             row.setOrientation(stacked ? VERTICAL : HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setMinimumHeight(dp(context, 28));
-            label = text(context, title, 16, true);
+            TextView label = text(context, title, 16, true);
             label.setTag("home_card_title");
             if (icon != 0) UiIdentity.sectionIcon(label, icon);
             ViewCompat.setAccessibilityHeading(label, true);
@@ -137,11 +136,6 @@ public final class OverviewUi {
             click(link, action);
             actionLink = link;
             return link;
-        }
-
-        /** Indicates that the card itself opens a destination. */
-        public void showCardChevron() {
-            setChevron(label);
         }
 
         private static void setChevron(TextView text) {
