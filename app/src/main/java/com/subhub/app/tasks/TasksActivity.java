@@ -449,9 +449,9 @@ public final class TasksActivity extends RolePage {
     private void historyPreview(Snapshot state, List<TaskEngine.Occurrence> rows) {
         LinearLayout card = PersonUi.card(body);
         card.setTag("tasks_history_preview");
-        LinearLayout heading = PersonUi.row(card, 0, sectionTitle(R.string.tasks_history, rows.size()), "", null);
+        OverviewUi.HomeHeader heading = OverviewUi.homeHeader(card, sectionTitle(R.string.tasks_history, rows.size()));
         heading.setTag("tasks_history");
-        UiIdentity.addActionChevron(heading);
+        heading.showCardChevron();
         UiIdentity.bindClick(card, () -> {
             if (model.busy || model.loading) return;
             model.historyPage = true;
@@ -475,6 +475,7 @@ public final class TasksActivity extends RolePage {
 
     private void appendTaskRows(LinearLayout group, Snapshot state, List<TaskEngine.Occurrence> visible, boolean preview) {
         DateTimeFormatter dateTime = TasksUi.shortDateTime(this);
+        boolean needsDivider = group.getChildCount() > 0 && !preview;
         for (TaskEngine.Occurrence occurrence : visible) {
             DateTimeFormatter display = dateTime.withZone(occurrence.task.zone);
             String timing = switch (occurrence.status) {
@@ -486,7 +487,8 @@ public final class TasksActivity extends RolePage {
             List<Object> signature = java.util.Arrays.asList(state.scope, state.dom,
                     occurrence.task.title, timing, occurrence.status, preview);
             shownRows.add(occurrence.id);
-            if (group.getChildCount() > 0) OverviewUi.divider(group);
+            if (needsDivider) OverviewUi.divider(group);
+            needsDivider = true;
             TaskRow previous = taskRows.get(occurrence.id);
             if (previous != null && signature.equals(previous.signature)) {
                 if (previous.view.getParent() instanceof ViewGroup oldGroup) oldGroup.removeView(previous.view);

@@ -84,17 +84,18 @@ public final class OverviewUi {
         parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
     }
 
-    /** Journal's title, trailing detail and accent divider for full-size Home cards. */
+    /** Title, trailing detail and divider for full-size Home cards. */
     public static final class HomeHeader extends LinearLayout {
         private final LinearLayout row;
         private final boolean stacked;
+        private final TextView label;
         private TextView actionLink;
 
         public HomeHeader(Context context, int title) {
-            this(context, title, 0);
+            this(context, context.getString(title), 0);
         }
 
-        private HomeHeader(Context context, int title, int icon) {
+        private HomeHeader(Context context, CharSequence title, int icon) {
             super(context);
             setOrientation(VERTICAL);
             setTag("home_card_header");
@@ -103,7 +104,7 @@ public final class OverviewUi {
             row.setOrientation(stacked ? VERTICAL : HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setMinimumHeight(dp(context, 28));
-            TextView label = text(context, context.getString(title), 16, true);
+            label = text(context, title, 16, true);
             label.setTag("home_card_title");
             if (icon != 0) UiIdentity.sectionIcon(label, icon);
             ViewCompat.setAccessibilityHeading(label, true);
@@ -130,16 +131,26 @@ public final class OverviewUi {
         public View action(int title, Runnable action) {
             Context context = getContext();
             TextView link = detail(context.getString(title));
-            android.graphics.drawable.Drawable arrow = context.getDrawable(R.drawable.ic_overview_chevron).mutate();
-            arrow.setBounds(0, 0, dp(context, 16), dp(context, 16));
-            arrow.setTint(context.getColor(R.color.text_secondary));
-            link.setCompoundDrawablesRelative(null, null, arrow, null);
-            link.setCompoundDrawablePadding(dp(context, 4));
+            setChevron(link);
             if (stacked) link.setMinHeight(dp(context, 48));
             link.setMinWidth(dp(context, 48));
             click(link, action);
             actionLink = link;
             return link;
+        }
+
+        /** Indicates that the card itself opens a destination. */
+        public void showCardChevron() {
+            setChevron(label);
+        }
+
+        private static void setChevron(TextView text) {
+            Context context = text.getContext();
+            android.graphics.drawable.Drawable arrow = context.getDrawable(R.drawable.ic_overview_chevron).mutate();
+            arrow.setBounds(0, 0, dp(context, 16), dp(context, 16));
+            arrow.setTint(context.getColor(R.color.text_secondary));
+            text.setCompoundDrawablesRelative(null, null, arrow, null);
+            text.setCompoundDrawablePadding(dp(context, 4));
         }
 
         @Override
@@ -162,6 +173,14 @@ public final class OverviewUi {
     }
 
     public static HomeHeader homeHeader(LinearLayout card, int title, int icon) {
+        return homeHeader(card, card.getContext().getString(title), icon);
+    }
+
+    public static HomeHeader homeHeader(LinearLayout card, CharSequence title) {
+        return homeHeader(card, title, 0);
+    }
+
+    private static HomeHeader homeHeader(LinearLayout card, CharSequence title, int icon) {
         HomeHeader header = new HomeHeader(card.getContext(), title, icon);
         card.addView(header, new LinearLayout.LayoutParams(-1, -2));
         return header;

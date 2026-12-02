@@ -1199,6 +1199,16 @@ public final class TasksAndroidTest {
             ViewGroup preview = body.findViewWithTag("tasks_history_preview");
             assertTrue(preview.isClickable());
             assertTrue(preview.isFocusable());
+            View header = preview.findViewWithTag("tasks_history");
+            assertTrue(header instanceof com.subhub.app.people.OverviewUi.HomeHeader);
+            assertSame(preview.getChildAt(0), header);
+            assertFalse("The whole card handles clicks", header.isClickable());
+            android.widget.TextView title = header.findViewWithTag("home_card_title");
+            assertNotNull(title);
+            assertNotNull(title.getCompoundDrawablesRelative()[2]);
+            assertNotNull(header.findViewWithTag("home_card_underline"));
+            assertEquals("The shared header owns the first divider",
+                    1 + expected.size() + Math.max(0, expected.size() - 1), preview.getChildCount());
             assertEquals(expected, taskRowIds(preview, "task_history_preview:"));
             assertNull(body.findViewWithTag("tasks_history_page"));
             for (String id : expected) assertNull("Only the History card opens from this preview",
