@@ -264,6 +264,10 @@ final class GagClipboard {
     }
 
     static String applyWords(String value, java.util.function.UnaryOperator<String> complete) {
+        return applyWords(value, 0, complete);
+    }
+
+    static String applyWords(String value, int literalPrefix, java.util.function.UnaryOperator<String> complete) {
         StringBuilder result = new StringBuilder(value.length());
         for (int start = 0; start < value.length(); ) {
             int point = value.codePointAt(start);
@@ -277,7 +281,8 @@ final class GagClipboard {
                     if (!GagRules.wordCharacter(next) && !GagRules.apostrophe(next)) break;
                     end += Character.charCount(next);
                 }
-                String replacement = complete.apply(value.substring(start, end));
+                String original = value.substring(start, end);
+                String replacement = start < literalPrefix ? original : complete.apply(original);
                 // Keep a rule that expands a long clip from creating an oversized IME transaction.
                 if (replacement.length() > MAX_EXPANDED_PASTE_LENGTH - result.length()) return null;
                 result.append(replacement);

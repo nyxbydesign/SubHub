@@ -11,16 +11,14 @@ import android.os.Looper;
 import android.os.SystemClock;
 
 import com.subhub.app.R;
-import com.subhub.app.appmode.AppTimerManager;
+import com.subhub.app.atmosphere.GagParticipation;
 import com.subhub.app.configuration.FeatureEditorSession;
-import com.subhub.app.popup.PopupStormSettings;
 import com.subhub.app.remote.RemoteFeature;
 import com.subhub.app.remote.RemoteProtocol;
 import com.subhub.app.remote.RemoteSessionClock;
 import com.subhub.app.remote.RemoteStore;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.SubFeaturePolicy;
-import com.subhub.app.settings.FeatureModuleManager;
 import com.subhub.app.settings.SettingsRepository;
 
 import java.util.ArrayList;
@@ -36,6 +34,8 @@ public final class PointsFeaturePauses {
     public static final String LIMITS = "limits";
     public static final String WHISPERS = "subliminal";
     public static final String POPUPS = "popup";
+    public static final String TRIBUTES = "tributes";
+    public static final String GAG = "gag";
     public static final String REFRESH_KEY = "points_feature_pause_state";
     public static final String CENSOR_REFRESH_KEY = "points_censor_pause_revision";
     private static final String DATABASE = "points_feature_pauses.db";
@@ -131,34 +131,32 @@ public final class PointsFeaturePauses {
         synchronized (SubFeaturePolicy.LOCK) {
             synchronized (authority) {
                 if (!active(authority, peer)) return Map.of();
-                return configuredFeatures(context);
+                return allowedFeatures(context);
             }
         }
     }
 
-    private static Map<String, String> configuredFeatures(Context context) {
+    private static Map<String, String> allowedFeatures(Context context) {
         Map<String, String> result = new LinkedHashMap<>();
-        SharedPreferences settings = context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0);
-        if (SubFeaturePolicy.allowed(context, CENSOR)
-                && settings.getBoolean(FeatureModuleManager.KEY_CENSOR_ENABLED, true))
-            result.put(CENSOR, context.getString(R.string.nav_censor));
-        if (SubFeaturePolicy.allowed(context, LIMITS)
-                && (settings.getBoolean(AppTimerManager.KEY_PER_APP_ENABLED, false)
-                    || settings.getBoolean(AppTimerManager.KEY_TOTAL_ENABLED, false)))
-            result.put(LIMITS, context.getString(R.string.nav_limits));
-        if (SubFeaturePolicy.allowed(context, WHISPERS)
-                && settings.getBoolean(FeatureModuleManager.KEY_SUBLIMINAL_ENABLED, false))
-            result.put(WHISPERS, context.getString(R.string.overview_whispers));
-        if (SubFeaturePolicy.allowed(context, POPUPS)
-                && settings.getBoolean(PopupStormSettings.K_ENABLED, false))
-            result.put(POPUPS, context.getString(R.string.popup_title));
+        offer(context, result, CENSOR, CENSOR, R.string.nav_censor);
+        offer(context, result, LIMITS, LIMITS, R.string.nav_limits);
+        offer(context, result, TRIBUTES, "wallet", R.string.penance_home_title);
+        offer(context, result, WHISPERS, WHISPERS, R.string.overview_whispers);
+        offer(context, result, POPUPS, POPUPS, R.string.popup_title);
+        if (GagParticipation.availableAsPauseTarget(context))
+            result.put(GAG, context.getString(R.string.points_feature_gag));
         return result;
+    }
+
+    private static void offer(Context context, Map<String, String> options, String target,
+            String consent, int label) {
+        if (SubFeaturePolicy.allowed(context, consent)) options.put(target, context.getString(label));
     }
 
     public static boolean apply(Context context, RemoteStore.Peer peer,
             String requestId, List<String> features, int minutes) {
         if (!localSub(context, peer) || minutes < 1 || minutes > 1440 || features.isEmpty()
-                || features.size() > 4 || !isRequestId(requestId))
+                || features.size() > 6 || !isRequestId(requestId))
             return false;
         int selected = 0;
         for (String feature : features) {
@@ -188,7 +186,7 @@ public final class PointsFeaturePauses {
                         return true;
                     }
                 }
-                if (!configuredFeatures(context).keySet().containsAll(features)) return false;
+                if (!allowedFeatures(context).keySet().containsAll(features)) return false;
                 RemoteSessionClock.Sample now = RemoteSessionClock.local();
                 if (now.wall <= 0) throw new IllegalStateException("Feature pause clock unavailable");
                 long duration = minutes * 60_000L;
@@ -289,6 +287,8 @@ public final class PointsFeaturePauses {
             case LIMITS -> 2;
             case WHISPERS -> 4;
             case POPUPS -> 8;
+            case TRIBUTES -> 16;
+            case GAG -> 32;
             default -> 0;
         };
     }

@@ -43,8 +43,10 @@ import android.widget.Space;
 import android.widget.TextView;
 import androidx.core.view.ViewCompat;
 import com.subhub.app.R;
+import com.subhub.app.points.PointsFeaturePauses;
 import com.subhub.app.remote.RemoteFeature;
 import com.subhub.app.remote.RemoteUi;
+import com.subhub.app.settings.SettingsRepository;
 import static com.subhub.app.atmosphere.KeyboardOptions.Number.*;
 import static com.subhub.app.atmosphere.KeyboardOptions.Shade.*;
 import static com.subhub.app.atmosphere.KeyboardOptions.Toggle.*;
@@ -69,6 +71,7 @@ public final class GagKeyboardService extends InputMethodService {
 
 
     private final StringBuilder word = new StringBuilder();
+    private final GagRulePause rulePause = new GagRulePause();
     private final StringBuilder sentenceOpening = new StringBuilder();
     private boolean collectOpening;
     private int openingWords;
@@ -118,6 +121,8 @@ public final class GagKeyboardService extends InputMethodService {
     private boolean keyboardAlreadyEnabled;
     private final SharedPreferences.OnSharedPreferenceChangeListener participationChanged =
             (preferences, key) -> refreshWorkspace();
+    private SharedPreferences runtimeSettings;
+    private final SharedPreferences.OnSharedPreferenceChangeListener rulePauseChanged = this::onGagPauseChanged;
     private long requestedRevision = -1;
     private long rulesRevision = -1;
     private boolean rulesReadSuccessfully;
@@ -189,6 +194,8 @@ public final class GagKeyboardService extends InputMethodService {
         configurationObserver = RemoteUi.observeConfiguration(this::refreshWorkspace);
         participation = GagParticipation.preferences(this);
         participation.registerOnSharedPreferenceChangeListener(participationChanged);
+        runtimeSettings = getSharedPreferences(SettingsRepository.PREFERENCES_NAME, MODE_PRIVATE);
+        runtimeSettings.registerOnSharedPreferenceChangeListener(rulePauseChanged);
     }
 
     @Override public void onDestroy() {
@@ -201,12 +208,13 @@ public final class GagKeyboardService extends InputMethodService {
         clipboardImages.shutdownNow();
         if (configurationObserver != null) try { configurationObserver.close(); } catch (Exception ignored) { }
         participation.unregisterOnSharedPreferenceChangeListener(participationChanged);
+        runtimeSettings.unregisterOnSharedPreferenceChangeListener(rulePauseChanged);
         settings.unlisten(keyboardSettingsChanged);
         clearSuggestions();
         spelling.shutdownNow();
         main.removeCallbacksAndMessages(null);
         backend = null;
-        word.setLength(0);
+        clearComposingWord();
         super.onDestroy();
     }
 
@@ -219,7 +227,7 @@ public final class GagKeyboardService extends InputMethodService {
         super.onStartInput(editor, restarting);
         if (repeatingDelete != null) repeatingDelete.cancelRepeat();
         keyboardAlreadyEnabled = GagParticipation.keyboardEnabled(this);
-        word.setLength(0);
+        clearComposingWord();
         clearSuggestions();
         literalWord = false;
         clearPendingSpace();
@@ -287,7 +295,7 @@ public final class GagKeyboardService extends InputMethodService {
         dismissKeyPopups();
         stopClipboard();
         if (repeatingDelete != null) repeatingDelete.cancelRepeat();
-        word.setLength(0);
+        clearComposingWord();
         clearPendingSpace();
         resetOpening(false);
         clearSuggestions();
@@ -345,8 +353,9 @@ public final class GagKeyboardService extends InputMethodService {
         subWorkspace = GagActivity.canSetUp(this);
         long revision = feature.gagRevision();
         boolean allowed = subWorkspace && GagParticipation.allowed(participation, keyboardAlreadyEnabled);
+        boolean paused = observeGagPause();
         if (!allowed || !editorAllowed || rulesRevision != revision) {
-            if (rules != null && word.length() != 0) {
+            if (rules != null && word.length() != 0 && !rulePause.bypasses(paused)) {
                 leaveWordLiteral();
                 literalWord = true;
                 resetOpening(false);
@@ -371,7 +380,7 @@ public final class GagKeyboardService extends InputMethodService {
                     try {
                         GagSettings settings = value == null ? null : GagSettings.from(value);
                         boolean enabled = settings != null && settings.enabled();
-                        if (enabled && word.length() != 0) {
+                        if (enabled && word.length() != 0 && !rulePause.bypasses(observeGagPause())) {
                             leaveWordLiteral();
                             literalWord = true;
                             resetOpening(false);
@@ -385,10 +394,27 @@ public final class GagKeyboardService extends InputMethodService {
         }
     }
 
+    private void onGagPauseChanged(SharedPreferences preferences, String key) {
+        if (!PointsFeaturePauses.REFRESH_KEY.equals(key)) return;
+        observeGagPause();
+        if (editorAllowed && isInputViewShown()) scheduleSuggestions(committedCursor);
+    }
+
+    private boolean observeGagPause() {
+        boolean paused = PointsFeaturePauses.paused(this, PointsFeaturePauses.GAG);
+        rulePause.observe(paused, word.length() != 0);
+        return paused;
+    }
+
+    private void clearComposingWord() {
+        word.setLength(0);
+        rulePause.clear();
+    }
+
     private void leaveWordLiteral() {
         clearSuggestions();
         if (word.length() == 0) return;
-        word.setLength(0);
+        clearComposingWord();
         InputConnection input = getCurrentInputConnection();
         if (input != null) input.finishComposingText();
     }
@@ -416,6 +442,7 @@ public final class GagKeyboardService extends InputMethodService {
         if (editorAllowed && inWord && !literalWord) {
             if (word.length() + text.length() <= MAX_WORD_LENGTH) {
                 word.append(text);
+                observeGagPause();
                 if (!input.setComposingText(word.toString(), 1)) {
                     leaveWordLiteral();
                     literalWord = true;
@@ -481,10 +508,10 @@ public final class GagKeyboardService extends InputMethodService {
             return committed;
         }
         String original = word.toString();
-        String completed = suggestion == null ? original : suggestion;
-        word.setLength(0);
-        String proposed = completed;
-        completed = applyGag(original, proposed);
+        String proposed = suggestion == null ? original : suggestion;
+        GagRules active = subWorkspace && !rulePause.bypasses(observeGagPause()) ? rules : null;
+        clearComposingWord();
+        String completed = applyGag(active, original, proposed);
         boolean committed = suggestion == null ? input.commitText(completed + suffix, 1)
                 : commitSuggestion(input, original.length(), completed);
         if (!committed) {
@@ -546,9 +573,17 @@ public final class GagKeyboardService extends InputMethodService {
     }
 
     private String applyGag(String original, String proposed) {
-        return subWorkspace && rules != null
-                ? rules.complete(original, proposed, bound -> ThreadLocalRandom.current().nextInt(bound))
-                : proposed;
+        return applyGag(activeGagRules(), original, proposed);
+    }
+
+    private GagRules activeGagRules() {
+        boolean paused = observeGagPause();
+        return subWorkspace && !paused ? rules : null;
+    }
+
+    private static String applyGag(GagRules active, String original, String proposed) {
+        return active == null ? proposed
+                : active.complete(original, proposed, bound -> ThreadLocalRandom.current().nextInt(bound));
     }
 
     private void resetOpening(boolean collect) {
@@ -632,12 +667,13 @@ public final class GagKeyboardService extends InputMethodService {
         if (word.length() > 0) {
             int length = word.length();
             word.delete(word.offsetByCodePoints(length, -1), length);
+            if (word.length() == 0) rulePause.clear();
             boolean accepted = word.length() == 0 ? input.commitText("", 1) : input.setComposingText(word.toString(), 1);
             if (accepted) {
                 scheduleSuggestions();
                 return;
             }
-            word.setLength(0);
+            clearComposingWord();
             input.finishComposingText();
             literalWord = true;
         }
@@ -781,7 +817,7 @@ public final class GagKeyboardService extends InputMethodService {
         }
         clearPendingSpace();
         resetOpening(false);
-        word.setLength(0);
+        clearComposingWord();
         GagDeletionHistory.Snapshot expected = edit.destination(action);
         boolean applied = false;
         try {
@@ -827,6 +863,7 @@ public final class GagKeyboardService extends InputMethodService {
     }
 
     private void refreshReplacementAuthority() {
+        observeGagPause();
         // The literal path cannot replace text. Lifecycle and configuration changes still load
         // rules, and every key that could use them rechecks the current authority.
         RemoteFeature feature = backend;
@@ -1186,7 +1223,7 @@ public final class GagKeyboardService extends InputMethodService {
                 clearDeletionHistory();
                 clearPendingSpace();
                 clearSuggestions();
-                word.setLength(0);
+                clearComposingWord();
                 resetOpening(false);
                 literalWord = false;
                 if (!input.commitText(replacement, 1)) return false;
@@ -1782,8 +1819,10 @@ public final class GagKeyboardService extends InputMethodService {
         }
         refreshReplacementAuthority();
         String insertion = word + entry.text();
-        String completed = subWorkspace && rules != null
-                ? GagClipboard.applyWords(insertion, token -> applyGag(token, token)) : insertion;
+        GagRules active = activeGagRules();
+        int literalPrefix = rulePause.protectedWord() ? word.length() : 0;
+        String completed = active == null ? insertion
+                : GagClipboard.applyWords(insertion, literalPrefix, token -> applyGag(active, token, token));
         if (completed == null) {
             android.widget.Toast.makeText(this, R.string.gag_clipboard_paste_too_long, android.widget.Toast.LENGTH_SHORT).show();
             return;
@@ -1792,7 +1831,7 @@ public final class GagKeyboardService extends InputMethodService {
         clearPendingSpace();
         clearSuggestions();
         resetOpening(false);
-        word.setLength(0);
+        clearComposingWord();
         boolean pasted = input.commitText(completed, 1);
         if (!pasted) input.finishComposingText();
         literalWord = false;
@@ -2032,7 +2071,8 @@ public final class GagKeyboardService extends InputMethodService {
 
     private boolean phraseRepairAllowed() {
         // A phrase would change how a contract matches or counts the active token.
-        return !subWorkspace || !GagParticipation.allowed(participation, keyboardAlreadyEnabled)
+        return rulePause.bypasses(observeGagPause())
+                || !subWorkspace || !GagParticipation.allowed(participation, keyboardAlreadyEnabled)
                 || (rules == null && rulesReadSuccessfully && backend != null
                         && rulesRevision == backend.gagRevision());
     }

@@ -55,7 +55,8 @@
     <string name="points_choose_apps">Choose apps</string>
     <string name="points_choose_features">Choose features</string>
     <string name="points_no_apps">No apps with limits are available.</string>
-    <string name="points_no_features">No enabled features can be paused.</string>
+    <string name="points_no_features">No available features can be paused.</string>
+    <string name="points_feature_gag">Gag word matching</string>
     <string name="points_missing_target">Unavailable selection</string>
     <string name="points_item_time_per_app">Minutes per app</string>
     <string name="points_item_duration">Duration in minutes</string>

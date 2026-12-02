@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 
 import com.subhub.app.appmode.AppModeManager;
+import com.subhub.app.points.PointsFeaturePauses;
 import com.subhub.app.security.HardcoreModeManager;
 import com.subhub.app.stats.StatsRepository;
 import com.subhub.app.settings.FeatureModuleManager;
@@ -344,7 +345,8 @@ public final class PenanceManager implements PenanceRuleSettings {
                 }
                 int amount = 0;
                 List<PenanceEvent> events = loadEvents();
-                if (com.subhub.app.security.SubFeaturePolicy.allowed(context, "tasks")
+                if (!newTributesPaused()
+                        && com.subhub.app.security.SubFeaturePolicy.allowed(context, "tasks")
                         && isInfractionEnabled(PenanceInfraction.TASK_FAILURE)
                         && new AppModeManager(context).isEffectivelyArmed(nowMillis)) {
                     trimHistoryForInsertion(events);
@@ -410,7 +412,8 @@ public final class PenanceManager implements PenanceRuleSettings {
     }
 
     private int extraTimeQuoteLocked(long nowMillis) {
-        if (!com.subhub.app.security.SubFeaturePolicy.allowed(context, "limits")
+        if (newTributesPaused()
+                || !com.subhub.app.security.SubFeaturePolicy.allowed(context, "limits")
                 || !isInfractionEnabled(PenanceInfraction.EXTRA_TIME_REQUEST)
                 || !new AppModeManager(context).isEffectivelyArmed(nowMillis)) return 0;
         List<PenanceEvent> events = loadEvents();
@@ -537,7 +540,7 @@ public final class PenanceManager implements PenanceRuleSettings {
                 || !new AppModeManager(context).isEffectivelyArmed(nowMillis) || count <= 0) return rejected;
         PenanceEvent assessed;
         synchronized (LOCK) {
-            if (!sourceEligible(sourceSession, stillEligible)) return rejected;
+            if (newTributesPaused() || !sourceEligible(sourceSession, stillEligible)) return rejected;
             SharedPreferences.Editor acknowledged = sourceSession == null ? null : preferences.edit();
             if (infraction == PenanceInfraction.TAMPER_ATTEMPT) {
                 HardcoreModeManager hardcore = new HardcoreModeManager(context);
@@ -628,6 +631,7 @@ public final class PenanceManager implements PenanceRuleSettings {
                     return true;
                 }
             }
+            if (newTributesPaused()) return false;
             trimHistoryForInsertion(events);
             if (events.size() >= MAX_EVENTS) return false;
             events.add(new PenanceEvent(UUID.randomUUID().toString(), nowMillis, nowMillis,
@@ -637,6 +641,10 @@ public final class PenanceManager implements PenanceRuleSettings {
             new StatsRepository(context).recordTributeEvent(pause.getPriceCents(), false, getCurrency());
             return true;
         }
+    }
+
+    private boolean newTributesPaused() {
+        return PointsFeaturePauses.paused(context, PointsFeaturePauses.TRIBUTES);
     }
 
     private static String ruleEnabledKey(PenanceInfraction infraction) {
