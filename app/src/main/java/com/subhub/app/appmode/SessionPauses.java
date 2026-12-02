@@ -51,10 +51,10 @@ public final class SessionPauses {
     private volatile List<Grant> active = List.of();
     private final Recovery recovery = new Recovery();
     private final AtomicBoolean recoveryScheduled = new AtomicBoolean();
-    private final Runnable retryRecovery = () -> {
+    private final Runnable retryRecovery = () -> new Thread(() -> {
         recoveryScheduled.set(false);
         restoreFromDisk();
-    };
+    }, "subhub-session-pause-recovery").start();
 
     /** A never-used store admits payment. A failed read can never prove that a pause has ended. */
     static final class Recovery {

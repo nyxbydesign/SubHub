@@ -49,12 +49,12 @@ import java.util.concurrent.CopyOnWriteArrayList;
 /** Entry point for the Points workspace and the authenticated Points exchange. */
 public final class PointsRepository {
     public enum Effect { CUSTOM, APP_TIME, FEATURE_PAUSE, SESSION_PAUSE, TASK_FORGIVENESS }
-    public enum Status { QUEUED, PENDING, APPLYING, APPROVED, DENIED, FAILED }
+    public enum Status { QUEUED, PENDING, CANCELLING, APPLYING, APPROVED, DENIED, CANCELLED, FAILED }
     public record Item(String id, String title, String description, int price, String icon,
                        Effect effect, List<String> targets, int minutes) {
         public Item { targets = List.copyOf(targets); }
     }
-    public record Request(String id, Item item, Status status, long at, String detail) {}
+    public record Request(String id, Item item, Status status, long at, String detail, boolean cancelable) {}
     public record Entry(long at, String label, long points, String detail) {}
     public record ViewState(String name, boolean supported, long available, long held,
                             List<Item> items, List<Request> requests, List<Entry> history,
@@ -128,12 +128,15 @@ public final class PointsRepository {
             return new ViewState(peer.name, false, 0, 0, List.of(), List.of(), List.of(), Map.of(), Map.of(), false, false);
         try {
             var credits = peer.localRole == Role.DOM ? TaskRuntime.get(context).approvedPoints(peer) : List.<TaskRuntime.PointsCredit>of();
+            State state;
+            boolean canCancel;
             synchronized (authority) {
                 requireActive(peer, peer.localRole);
-                State state = read(peer);
+                state = read(peer);
                 if (mergeCredits(state.ledger, credits)) write(peer, state);
-                return view(peer, state);
+                canCancel = peer.localRole == Role.SUB && cancellationSupported(peer);
             }
+            return view(peer.name, state, false, canCancel);
         } catch (Exception failure) {
             throw failure(failure);
         }
@@ -192,7 +195,7 @@ public final class PointsRepository {
                 long queued = state.outbox.values().stream().filter(row -> "request".equals(row.optString("kind"))).count();
                 if (queued >= PointsLedger.MAX_OPEN || state.outbox.size() >= MAX_OUTBOX)
                     throw new IllegalStateException("Too many requests are awaiting a decision.");
-                if (view(peer, state).available() < quotedItem.price())
+                if (state.ledger.available() - provisionalHold(state) < quotedItem.price())
                     throw new IllegalStateException("There are not enough available points.");
                 String id = newId();
                 state.outbox.put(id, new JSONObject().put("id", id).put("kind", "request")
@@ -209,6 +212,27 @@ public final class PointsRepository {
             return;
         }
         change(person, Role.DOM, state -> state.ledger.decide(PointsLedger.id(requestId), approve, now()));
+    }
+
+    public void cancel(PersonId person, String requestId) {
+        String id = PointsLedger.id(requestId);
+        change(person, Role.SUB, state -> {
+            if (PersonId.INTERNAL.equals(person)) {
+                state.ledger.cancel(id, now());
+                return;
+            }
+            Peer peer = requirePerson(person, Role.SUB);
+            if (!cancellationSupported(peer)) throw new IllegalStateException("Update both devices to cancel requests.");
+            Purchase saved = state.ledger.purchases.get(id);
+            JSONObject pending = state.outbox.get(id);
+            boolean queued = pending != null && "request".equals(pending.optString("kind"));
+            if (saved == null ? !queued : saved.status() != Status.PENDING)
+                throw new IllegalStateException("This request is no longer pending.");
+            if (state.outbox.values().stream().anyMatch(row -> isCancel(row) && id.equals(row.optString("request")))) return;
+            if (state.outbox.size() >= MAX_OUTBOX) throw new IllegalStateException("Sync Points before cancelling this request.");
+            String operation = newId();
+            state.outbox.put(operation, new JSONObject().put("id", operation).put("kind", "cancel").put("request", id));
+        });
     }
 
     private record DemoTarget(InternalSubData data, String generation) {}
@@ -252,7 +276,7 @@ public final class PointsRepository {
                     android.util.Log.w("Points", "Demo reward completion is pending");
                 }
             }
-            return withDemo(demo, (state, access) -> view(access.record().profile.name, state, true));
+            return withDemo(demo, (state, access) -> view(access.record().profile.name, state, true, internalSubView));
         } catch (Exception problem) {
             throw failure(problem);
         }
@@ -438,6 +462,12 @@ public final class PointsRepository {
         return "1".equals(authority.metadata(peer.identity, peer.generation, VERSION, "0"));
     }
 
+    private boolean cancellationSupported(Peer peer) {
+        return "1".equals(authority.metadata(peer.identity, peer.generation, PointsPeer.CANCELLATION, "0"));
+    }
+
+    private static boolean isCancel(JSONObject operation) { return "cancel".equals(operation.optString("kind")); }
+
     private void requireActive(Peer peer, Role role) {
         Peer current = authority.peer(peer.identity, peer.generation);
         if (current == null || current.localRole != role || current.state != RemoteStore.State.ACTIVE || !supported(current))
@@ -469,12 +499,14 @@ public final class PointsRepository {
         synchronized (authority) {
             requireActive(peer, Role.SUB);
             State state = read(peer);
+            boolean cancel = cancellationSupported(peer);
+            int sendable = 0;
             JSONArray ops = new JSONArray();
             for (JSONObject row : state.outbox.values()) {
-                if (ops.length() == PAGE_SIZE) break;
-                ops.put(row);
+                if (!cancel && isCancel(row)) continue;
+                if (++sendable <= PAGE_SIZE) ops.put(row);
             }
-            return new JSONObject().put("operations", ops).put("more", state.outbox.size() > PAGE_SIZE).put("historyThrough", state.historyThrough)
+            return new JSONObject().put("operations", ops).put("more", sendable > PAGE_SIZE).put("historyThrough", state.historyThrough)
                     .put("apps", new JSONObject(apps)).put("features", new JSONObject(features))
                     .put("sessionPauses", true);
         }
@@ -486,8 +518,12 @@ public final class PointsRepository {
 
     private JSONObject accept(Peer peer, JSONObject page) throws Exception {
         TaskRuntime tasks = TaskRuntime.get(context);
-        var credits = tasks.approvedPoints(peer);
-        Map<String, Integer> taskRewards = tasks.pointsRewards(peer);
+        TaskRuntime.PointsProjection projection = tasks.pointsProjection(peer);
+        Map<String, String> apps = new LinkedHashMap<>();
+        Map<String, String> features = new LinkedHashMap<>();
+        PointsLedger.readOptions(page.getJSONObject("apps"), apps);
+        PointsLedger.readOptions(page.getJSONObject("features"), features);
+        boolean sessionPauses = page.getBoolean("sessionPauses");
         JSONObject result;
         boolean changed;
         List<String> newRequests = new ArrayList<>();
@@ -495,15 +531,12 @@ public final class PointsRepository {
             synchronized (authority) {
                 requireActive(peer, Role.DOM);
                 State state = read(peer);
-                String before = state.encode(false).toString();
-                mergeCredits(state.ledger, credits);
-                state.ledger.apps.clear();
-                state.ledger.features.clear();
-                PointsLedger.readOptions(page.getJSONObject("apps"), state.ledger.apps);
-                PointsLedger.readOptions(page.getJSONObject("features"), state.ledger.features);
-                state.sessionPauses = page.getBoolean("sessionPauses");
-                state.taskRewards.clear();
-                state.taskRewards.putAll(taskRewards);
+                changed = mergeCredits(state.ledger, projection.credits());
+                changed |= replaceIfChanged(state.ledger.apps, apps);
+                changed |= replaceIfChanged(state.ledger.features, features);
+                changed |= replaceIfChanged(state.taskRewards, projection.rewards());
+                changed |= state.sessionPauses != sessionPauses;
+                state.sessionPauses = sessionPauses;
                 JSONArray operations = PointsLedger.array(page, "operations", PAGE_SIZE);
                 JSONArray acknowledged = new JSONArray();
                 for (int i = 0; i < operations.length(); i++) {
@@ -515,7 +548,12 @@ public final class PointsRepository {
                         validateQuote(item, quote);
                         boolean fresh = !state.ledger.purchases.containsKey(id);
                         state.ledger.request(id, item, quote, now());
+                        changed |= fresh;
                         if (fresh && state.ledger.purchases.get(id).status() == Status.PENDING) newRequests.add(id);
+                    } else if (isCancel(op) && cancellationSupported(peer)) {
+                        String requestId = PointsLedger.id(op.getString("request"));
+                        changed |= state.ledger.cancel(requestId, now());
+                        newRequests.remove(requestId);
                     } else if ("effect".equals(op.getString("kind"))) {
                         String requestId = PointsLedger.id(op.getString("request"));
                         boolean applied = op.getBoolean("applied");
@@ -525,24 +563,23 @@ public final class PointsRepository {
                                 && !tasks.forgivePointsTask(peer, purchase.quote().target(), requestId))
                             throw new IllegalStateException("Waiting for the task forgiveness to sync.");
                         state.ledger.receipt(requestId, applied, PointsLedger.string(op, "detail", 240), now());
+                        changed |= purchase != state.ledger.purchases.get(requestId);
                     } else {
                         throw new JSONException("Unknown Points operation");
                     }
                     acknowledged.put(id);
                 }
-                changed = !before.equals(state.encode(false).toString());
                 int through = Math.toIntExact(PointsLedger.integer(page, "historyThrough"));
                 JSONArray history = state.ledger.history(through, PointsLedger.MAX_HISTORY);
                 int next = through + history.length();
-                result = state.encode(true).put("acknowledged", acknowledged)
+                result = state.encode(true, cancellationSupported(peer)).put("acknowledged", acknowledged)
                         .put("historyFrom", through).put("historyPage", history)
                         .put("historyMore", next < state.ledger.entries.size());
                 if (changed) write(peer, state);
             }
         }
-        if (!newRequests.isEmpty()) synchronized (authority) {
-            if (activeForNotice(peer)) for (String id : newRequests) PointsNotifications.request(context, peer, id);
-        }
+        for (String id : newRequests)
+            if (activeForNotice(peer)) PointsNotifications.request(context, peer, id);
         if (changed) notifyChanged();
         return result;
     }
@@ -575,11 +612,12 @@ public final class PointsRepository {
         Map<String, Integer> rewards = decodeTaskRewards(projection.optJSONObject("taskRewards"));
         boolean taskRewardsChanged;
         boolean changed;
+        boolean pending;
         Map<String, Entry> newEntries = new LinkedHashMap<>();
         synchronized (authority) {
             requireActive(peer, Role.SUB);
             State state = read(peer);
-            String before = state.encode(false).toString();
+            PointsLedger previous = state.ledger;
             if (state.historyThrough != PointsLedger.integer(projection, "historyFrom"))
                 throw new JSONException("Unexpected Points history position");
             JSONArray historyPage = PointsLedger.array(projection, "historyPage", PointsLedger.MAX_HISTORY);
@@ -596,29 +634,27 @@ public final class PointsRepository {
             state.historyThrough += historyPage.length();
             ledger.apps.putAll(appOptions);
             ledger.features.putAll(featureOptions);
+            boolean sessionPauses = projection.getBoolean("sessionPauses");
+            taskRewardsChanged = replaceIfChanged(state.taskRewards, rewards);
+            changed = taskRewardsChanged || state.sessionPauses != sessionPauses || historyPage.length() > 0
+                    || !previous.sameBalanceAndContent(ledger);
             state.ledger = ledger;
-            state.sessionPauses = projection.getBoolean("sessionPauses");
-            taskRewardsChanged = !rewards.equals(state.taskRewards);
-            state.taskRewards.clear();
-            state.taskRewards.putAll(rewards);
+            state.sessionPauses = sessionPauses;
             JSONArray acknowledgements = PointsLedger.array(projection, "acknowledged", PAGE_SIZE);
-            for (int i = 0; i < acknowledgements.length(); i++) state.outbox.remove(acknowledgements.getString(i));
-            changed = !before.equals(state.encode(false).toString());
+            for (int i = 0; i < acknowledgements.length(); i++)
+                changed |= state.outbox.remove(acknowledgements.getString(i)) != null;
             if (changed) write(peer, state);
+            boolean cancel = cancellationSupported(peer);
+            pending = state.outbox.values().stream().anyMatch(op -> cancel || !isCancel(op));
         }
-        if (!newEntries.isEmpty()) synchronized (authority) {
-            if (activeForNotice(peer)) newEntries.forEach(
-                    (id, entry) -> PointsNotifications.balance(context, peer, id, entry.points()));
-        }
+        for (var entry : newEntries.entrySet())
+            if (activeForNotice(peer)) PointsNotifications.balance(context, peer, entry.getKey(), entry.getValue().points());
         if (changed) notifyChanged();
         if (taskRewardsChanged) TaskRuntime.get(context).pointsRewardsChanged();
         for (Purchase purchase : ledger.purchases.values()) {
-            if (purchase.status() == Status.APPLYING) applyAndAcknowledge(peer, purchase);
+            if (purchase.status() == Status.APPLYING) pending |= applyAndAcknowledge(peer, purchase);
         }
-        synchronized (authority) {
-            requireActive(peer, Role.SUB);
-            return projection.getBoolean("historyMore") || !read(peer).outbox.isEmpty();
-        }
+        return projection.getBoolean("historyMore") || pending;
     }
 
     private boolean activeForNotice(Peer peer) {
@@ -626,7 +662,7 @@ public final class PointsRepository {
         return current != null && current.state == RemoteStore.State.ACTIVE && current.localRole == peer.localRole;
     }
 
-    private void applyAndAcknowledge(Peer peer, Purchase purchase) throws Exception {
+    private boolean applyAndAcknowledge(Peer peer, Purchase purchase) throws Exception {
         synchronized (EFFECT_LOCK) {
             synchronized (authority) {
                 requireActive(peer, Role.SUB);
@@ -634,10 +670,10 @@ public final class PointsRepository {
                 Purchase current = state.ledger.purchases.get(purchase.id());
                 if (current == null || current.status() != Status.APPLYING
                         || state.outbox.values().stream().anyMatch(row -> purchase.id().equals(row.optString("request")))
-                        || state.outbox.size() >= MAX_OUTBOX) return;
+                        || state.outbox.size() >= MAX_OUTBOX) return false;
             }
             PointsEffects.Result result = apply(peer, purchase);
-            if (result == PointsEffects.Result.WAITING) return;
+            if (result == PointsEffects.Result.WAITING) return false;
             boolean applied = result == PointsEffects.Result.APPLIED;
             synchronized (authority) {
                 requireActive(peer, Role.SUB);
@@ -647,6 +683,7 @@ public final class PointsRepository {
                         .put("request", purchase.id()).put("applied", applied)
                         .put("detail", applied ? "" : "The original reward target is no longer available."));
                 write(peer, state);
+                return true;
             }
         }
     }
@@ -683,21 +720,38 @@ public final class PointsRepository {
         return before != ledger.entries.size();
     }
 
-    private ViewState view(Peer peer, State state) throws JSONException {
-        return view(peer.name, state, false);
+    private static <T> boolean replaceIfChanged(Map<String, T> current, Map<String, T> incoming) {
+        if (current.equals(incoming)) return false;
+        current.clear();
+        current.putAll(incoming);
+        return true;
     }
 
-    private ViewState view(String name, State state, boolean internal) throws JSONException {
+    private static long provisionalHold(State state) throws JSONException {
+        long amount = 0;
+        for (JSONObject operation : state.outbox.values()) {
+            if ("request".equals(operation.optString("kind"))
+                    && !state.ledger.purchases.containsKey(operation.getString("id")))
+                amount += PointsLedger.integer(operation.getJSONObject("item"), "price");
+        }
+        return amount;
+    }
+
+    private ViewState view(String name, State state, boolean internal, boolean canCancel) throws JSONException {
         List<Request> requests = new ArrayList<>();
         long provisional = 0;
         Set<String> authoritative = new HashSet<>(state.ledger.purchases.keySet());
-        for (Purchase row : state.ledger.purchases.values()) requests.add(viewRequest(row));
+        Set<String> cancelling = new HashSet<>();
+        if (canCancel) for (JSONObject row : state.outbox.values())
+            if (isCancel(row)) cancelling.add(row.optString("request"));
+        for (Purchase row : state.ledger.purchases.values()) requests.add(viewRequest(row, canCancel, cancelling));
         for (JSONObject operation : state.outbox.values()) {
             String id = operation.getString("id");
             if (!"request".equals(operation.getString("kind")) || authoritative.contains(id)) continue;
             Item item = PointsLedger.item(operation.getJSONObject("item"));
             Quote quote = Quote.from(operation.getJSONObject("quote"));
-            requests.add(viewRequest(new Purchase(id, item, quote, Status.QUEUED, operation.getLong("at"), "")));
+            requests.add(viewRequest(new Purchase(id, item, quote, Status.QUEUED, operation.getLong("at"), ""),
+                    canCancel, cancelling));
             provisional += item.price();
         }
         requests.sort(Comparator.comparingLong(Request::at).reversed());
@@ -708,10 +762,12 @@ public final class PointsRepository {
                 List.copyOf(entries), Map.copyOf(state.ledger.apps), Map.copyOf(state.ledger.features), state.sessionPauses, internal);
     }
 
-    private static Request viewRequest(Purchase row) {
+    private static Request viewRequest(Purchase row, boolean canCancel, Set<String> cancelling) {
         String detail = row.detail();
         if (detail.isEmpty() && row.item().effect() == Effect.APP_TIME) detail = row.quote().day();
-        return new Request(row.id(), row.item(), row.status(), row.at(), detail);
+        boolean pending = row.status() == Status.PENDING || row.status() == Status.QUEUED;
+        Status status = pending && cancelling.contains(row.id()) ? Status.CANCELLING : row.status();
+        return new Request(row.id(), row.item(), status, row.at(), detail, pending && canCancel && status != Status.CANCELLING);
     }
 
     private static Map<String, Integer> decodeTaskRewards(JSONObject body) throws JSONException {
@@ -737,7 +793,11 @@ public final class PointsRepository {
         int historyThrough;
 
         JSONObject encode(boolean projection) throws JSONException {
-            JSONObject data = new JSONObject().put("ledger", ledger.encode(projection)).put("sessionPauses", sessionPauses)
+            return encode(projection, true);
+        }
+
+        JSONObject encode(boolean projection, boolean canCancel) throws JSONException {
+            JSONObject data = new JSONObject().put("ledger", ledger.encode(projection, canCancel)).put("sessionPauses", sessionPauses)
                     .put("taskRewards", new JSONObject(taskRewards));
             if (!projection) data.put("outbox", new JSONArray(outbox.values())).put("historyThrough", historyThrough);
             return data;

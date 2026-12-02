@@ -51,6 +51,7 @@ public final class RemoteSession {
         default boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception { return false; }
         default int pointsVersion() { return 0; }
         default int pointsPriorityVersion() { return 0; }
+        default int pointsCancelVersion() { return 0; }
         default boolean points(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception { return false; }
         default boolean unpublishedActivity(RemoteStore.Peer peer) { return false; }
         default String displayName(RemoteStore.Peer peer) { return ""; }
@@ -138,6 +139,7 @@ public final class RemoteSession {
         if (hooks.pointsVersion() == PointsPeer.VERSION) {
             hello.put("pointsVersion", PointsPeer.VERSION);
             if (hooks.pointsPriorityVersion() == 1) hello.put(POINTS_PRIORITY, 1);
+            if (hooks.pointsCancelVersion() == 1) hello.put("pointsCancelVersion", 1);
         }
         send(connection,hello,deadlineNanos);
         JSONObject response=read(connection,deadlineNanos);
@@ -244,7 +246,10 @@ public final class RemoteSession {
         store.putMetadata(peer.identity,peer.generation,"tasks_cancel_version",cancellation ? "1" : "0");
         if (cancellation) ready.put("taskCancelVersion",1);
         PointsOrder points = rememberPoints(peer, hello);
-        if (points != PointsOrder.UNSUPPORTED) ready.put("pointsVersion", PointsPeer.VERSION);
+        if (points != PointsOrder.UNSUPPORTED) {
+            ready.put("pointsVersion", PointsPeer.VERSION);
+            if (pointsCancellation(hello)) ready.put("pointsCancelVersion", 1);
+        }
         if (points == PointsOrder.AFTER_TASKS) ready.put(POINTS_PRIORITY, 1);
         receivePresence(connection, hello);
         send(connection,ready,deadlineNanos);
@@ -393,15 +398,15 @@ public final class RemoteSession {
         long remoteVersion = frame.has("pointsVersion") ? RemoteProtocol.integer(frame, "pointsVersion") : 0;
         if (frame.has("pointsVersion") && remoteVersion <= 0) throw new JSONException("Invalid Points capability");
         boolean supported = hooks.pointsVersion() == PointsPeer.VERSION && remoteVersion == PointsPeer.VERSION;
+        boolean cancellation = supported && pointsCancellation(frame);
         boolean changed = store.authorityAccess(() -> {
             synchronized (store) {
                 RemoteStore.Peer current = store.peer(peer.identity, peer.generation);
                 if (current == null || current.state != RemoteStore.State.ACTIVE || current.localRole != peer.localRole)
                     throw new SecurityException("Pairing revoked");
                 String value = supported ? "1" : "0";
-                if (value.equals(store.metadata(peer.identity, peer.generation, PointsPeer.CAPABILITY, "0"))) return false;
-                store.putMetadata(peer.identity, peer.generation, PointsPeer.CAPABILITY, value);
-                return true;
+                boolean pointsChanged = rememberPointsCapability(peer, PointsPeer.CAPABILITY, value);
+                return rememberPointsCapability(peer, PointsPeer.CANCELLATION, cancellation ? "1" : "0") || pointsChanged;
             }
         });
         if (changed) RemoteUi.configurationChanged();
@@ -410,6 +415,17 @@ public final class RemoteSession {
         long priorityVersion = RemoteProtocol.integer(frame, POINTS_PRIORITY);
         if (priorityVersion <= 0) throw new JSONException("Invalid Points priority capability");
         return priorityVersion == 1 ? PointsOrder.AFTER_TASKS : PointsOrder.LEGACY;
+    }
+
+    private boolean pointsCancellation(JSONObject frame) throws JSONException {
+        return hooks.pointsCancelVersion() == 1 && frame.has("pointsCancelVersion")
+                && RemoteProtocol.integer(frame, "pointsCancelVersion") == 1;
+    }
+
+    private boolean rememberPointsCapability(RemoteStore.Peer peer, String key, String value) {
+        if (value.equals(store.metadata(peer.identity, peer.generation, key, "0"))) return false;
+        store.putMetadata(peer.identity, peer.generation, key, value);
+        return true;
     }
 
     private static long extraTimeVersion(JSONObject frame) throws JSONException {

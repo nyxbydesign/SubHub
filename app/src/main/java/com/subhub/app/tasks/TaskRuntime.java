@@ -104,19 +104,23 @@ public final class TaskRuntime {
         return List.copyOf(credits);
     }
 
-    /** The Points projection may only publish rewards for tasks this Sub has agreed to receive. */
-    public Map<String, Integer> pointsRewards(RemoteStore.Peer peer) throws Exception {
+    public record PointsProjection(List<PointsCredit> credits, Map<String, Integer> rewards) {}
+
+    /** One task snapshot supplies both credits and the Sub's permitted reward labels. */
+    public PointsProjection pointsProjection(RemoteStore.Peer peer) throws Exception {
+        TaskEngine engine;
+        boolean allowed;
         synchronized (authorityLock()) {
             TaskRepository.Target target = pointsTarget(peer);
             if (peer.localRole != RemoteProtocol.Role.DOM) throw new SecurityException("Points rewards require the task author");
-            if (!"true".equals(authorityLock().metadata(peer.identity, peer.generation, "tasks_allowed", "false")))
-                return Map.of();
-            Map<String, Integer> rewards = new LinkedHashMap<>();
-            for (TaskDefinition task : store.load(target.scope).definitions()) {
-                if (task.pointsReward > 0) rewards.put(task.id, task.pointsReward);
-            }
-            return Collections.unmodifiableMap(rewards);
+            allowed = "true".equals(authorityLock().metadata(peer.identity, peer.generation, "tasks_allowed", "false"));
+            engine = store.load(target.scope);
         }
+        Map<String, Integer> rewards = new LinkedHashMap<>();
+        if (allowed)
+            for (TaskDefinition task : engine.definitions())
+                if (task.pointsReward > 0) rewards.put(task.id, task.pointsReward);
+        return new PointsProjection(approvedPoints(engine), Collections.unmodifiableMap(rewards));
     }
 
     /** Invalidate an open Tasks page when its paired reward projection changes. */

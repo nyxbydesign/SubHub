@@ -47,18 +47,21 @@ import com.subhub.app.util.UiIdentity;
 
 import java.text.DateFormat;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
 import java.util.Objects;
 
 /** Role-scoped shop, review queue, and point history. */
 public final class PointsActivity extends RolePage {
+    private static final int HISTORY_ROWS = 24;
     private enum Page { HOME, SUB, SHOP, EDITOR, HISTORY }
     private record RosterRow(PersonId id, ViewState state, String demoGeneration) {}
 
     private final Handler main = new Handler(Looper.getMainLooper());
-    private final Runnable observeRefresh = this::refresh;
+    private final Runnable observeRefresh = () -> {
+        if (data != null && data.isPending("points-read")) refreshAfterRead = true;
+        else refresh();
+    };
     private final OnBackPressedCallback back = new OnBackPressedCallback(false) {
         @Override public void handleOnBackPressed() { backPage(); }
     };
@@ -72,6 +75,8 @@ public final class PointsActivity extends RolePage {
     private PointsItemEditor editor;
     private Dialog activeDialog;
     private boolean foreground;
+    private boolean refreshAfterRead;
+    private int purchaseHistoryPage, balanceHistoryPage;
     private boolean dom, singleSub, demoRoute, demoSubView;
     private String demoRouteGeneration = "", selectedDemoGeneration = "";
 
@@ -129,6 +134,7 @@ public final class PointsActivity extends RolePage {
 
     @Override protected void onPause() {
         foreground = false;
+        refreshAfterRead = false;
         for (AutoCloseable observation : observations) {
             try { observation.close(); }
             catch (Exception ignored) { android.util.Log.w("Points", "Could not close points observer"); }
@@ -188,6 +194,7 @@ public final class PointsActivity extends RolePage {
 
     @Override protected void refresh() {
         if (!foreground || isFinishing()) return;
+        refreshAfterRead = false;
         if (demoRoute && !DummySubPreview.isAllowed(this)) {
             dismissDialog();
             body.removeAllViews();
@@ -228,7 +235,11 @@ public final class PointsActivity extends RolePage {
                             && !DummySubPreview.current(this, row.demoGeneration(), revision));
                     if (staleDemo) refresh(); else renderPage(() -> renderDomHome(rows));
                 }
-            }, failure -> showLoadFailure(true, revision, ""));
+                refreshAfterRead();
+            }, failure -> {
+                showLoadFailure(true, revision, "");
+                refreshAfterRead();
+            });
             return;
         }
         if (!dom && !demoSubView && !DeviceRolePreferences.supportsSub(this)) {
@@ -246,13 +257,22 @@ public final class PointsActivity extends RolePage {
             requireRole(app, expectedDom, revision, demoGeneration);
             return source.state(person);
         }, state -> {
-            if (!current(expectedDom, revision, demoGeneration)) return;
-            displayed = state;
-            configureHeader();
-            boolean sameEditor = destination == Page.EDITOR && editor != null && state.supported();
-            if (sameEditor) editor.update(state);
-            else renderPage(() -> renderPerson(state));
-        }, failure -> showLoadFailure(expectedDom, revision, demoGeneration));
+            if (current(expectedDom, revision, demoGeneration)) {
+                displayed = state;
+                configureHeader();
+                boolean sameEditor = destination == Page.EDITOR && editor != null && state.supported();
+                if (sameEditor) editor.update(state);
+                else renderPage(() -> renderPerson(state));
+            }
+            refreshAfterRead();
+        }, failure -> {
+            showLoadFailure(expectedDom, revision, demoGeneration);
+            refreshAfterRead();
+        });
+    }
+
+    private void refreshAfterRead() {
+        if (refreshAfterRead) scheduleRefresh();
     }
 
     private void showLoadFailure(boolean expectedDom, long revision, String demoGeneration) {
@@ -320,6 +340,8 @@ public final class PointsActivity extends RolePage {
         if (editor != null) editor.dismissChoice();
         dismissDialog();
         destination = page;
+        purchaseHistoryPage = 0;
+        balanceHistoryPage = 0;
         editor = null;
         restoredDraft = null;
         if (page != Page.EDITOR) itemId = null;
@@ -428,7 +450,7 @@ public final class PointsActivity extends RolePage {
     }
 
     private void renderSub(ViewState state) {
-        balance(state, true);
+        balance(state);
         List<Request> pending = requests(state, true);
         if (!pending.isEmpty()) {
             PointsViews.section(body, R.string.points_pending);
@@ -437,10 +459,11 @@ public final class PointsActivity extends RolePage {
         PointsViews.section(body, R.string.points_shop);
         if (state.items().isEmpty()) PersonUi.text(body, getString(R.string.points_no_items), false).setTag("points_empty_shop");
         for (Item item : state.items()) itemRow(item, state, () -> requestSheet(item, state));
+        recentActivity(state);
     }
 
     private void renderDomSub(ViewState state) {
-        balance(state, false);
+        balance(state);
         boolean enabled = !data.isPending("points-write");
         LinearLayout adjustments = PointsViews.twoActions(body, R.string.points_add_points,
                 enabled ? () -> adjustment(false) : null, R.string.points_remove_points,
@@ -458,19 +481,24 @@ public final class PointsActivity extends RolePage {
         List<Request> pending = requests(state, true);
         if (pending.isEmpty()) PersonUi.text(body, getString(R.string.points_no_pending), false);
         for (Request request : pending) requestCard(request, state, true);
+        recentActivity(state);
+    }
 
+    private void recentActivity(ViewState state) {
         PointsViews.section(body, R.string.points_recent_activity);
-        if (state.history().isEmpty()) PersonUi.text(body, getString(R.string.points_no_history), false);
-        else {
-            LinearLayout card = PersonUi.card(body);
-            List<Entry> history = history(state);
-            for (int i = 0; i < Math.min(3, history.size()); i++) entry(card, history.get(i));
+        LinearLayout card = PersonUi.card(body);
+        card.setTag("points_recent_activity");
+        List<Entry> history = state.history();
+        for (int i = 0; i < Math.min(3, history.size()); i++) entry(card, history.get(i));
+        if (history.isEmpty() && state.requests().stream().allMatch(PointsActivity::openRequest)) {
+            PersonUi.text(card, getString(R.string.points_no_history), false);
+        } else {
             PointsViews.row(card, PointsViews.tile(this, R.drawable.ic_overview_clock),
                     getString(R.string.points_view_history), "", "", () -> move(Page.HISTORY));
         }
     }
 
-    private void balance(ViewState state, boolean link) {
+    private void balance(ViewState state) {
         LinearLayout card = PersonUi.card(body);
         card.setBackgroundResource(R.drawable.bg_points_balance);
         LinearLayout values = new LinearLayout(this);
@@ -479,7 +507,6 @@ public final class PointsActivity extends RolePage {
         card.addView(values, new LinearLayout.LayoutParams(-1, -2));
         metric(values, state.available(), R.string.points_available, stacked);
         if (dom || state.held() > 0) metric(values, state.held(), R.string.points_held, stacked);
-        if (link) PointsViews.row(card, null, getString(R.string.points_history), "", "", () -> move(Page.HISTORY));
     }
 
     private void metric(LinearLayout values, long count, @StringRes int label, boolean stacked) {
@@ -519,14 +546,36 @@ public final class PointsActivity extends RolePage {
         List<Request> closed = requests(state, false);
         if (!closed.isEmpty()) {
             PointsViews.section(body, R.string.points_purchase_history);
-            for (Request request : closed) requestCard(request, state, false);
+            purchaseHistoryPage = Math.min(purchaseHistoryPage, (closed.size() - 1) / HISTORY_ROWS);
+            historyControls(purchaseHistoryPage, closed.size(), page -> purchaseHistoryPage = page);
+            for (Request request : historyPage(closed, purchaseHistoryPage)) requestCard(request, state, false);
         }
         if (!state.history().isEmpty()) {
             PointsViews.section(body, R.string.points_recent_activity);
+            balanceHistoryPage = Math.min(balanceHistoryPage, (state.history().size() - 1) / HISTORY_ROWS);
+            historyControls(balanceHistoryPage, state.history().size(), page -> balanceHistoryPage = page);
             LinearLayout activity = PersonUi.card(body);
-            for (Entry entry : history(state)) entry(activity, entry);
+            activity.setTag("points_balance_history");
+            for (Entry entry : historyPage(state.history(), balanceHistoryPage)) entry(activity, entry);
         }
         if (closed.isEmpty() && state.history().isEmpty()) PersonUi.text(body, getString(R.string.points_no_history), false);
+    }
+
+    private static <T> List<T> historyPage(List<T> rows, int page) {
+        int first = page * HISTORY_ROWS;
+        return rows.subList(first, Math.min(first + HISTORY_ROWS, rows.size()));
+    }
+
+    private void historyControls(int page, int count, java.util.function.IntConsumer select) {
+        if (page > 0) PointsViews.action(body, R.string.journal_previous, () -> changeHistoryPage(select, page - 1), false);
+        if ((page + 1) * HISTORY_ROWS < count)
+            PointsViews.action(body, R.string.journal_next, () -> changeHistoryPage(select, page + 1), false);
+    }
+
+    private void changeHistoryPage(java.util.function.IntConsumer select, int page) {
+        if (destination != Page.HISTORY || displayed == null) return;
+        select.accept(page);
+        renderPage(() -> renderHistory(displayed));
     }
 
     private void entry(LinearLayout parent, Entry entry) {
@@ -560,6 +609,13 @@ public final class PointsActivity extends RolePage {
                     enabled ? () -> write(() -> source.decide(target, request.id(), false), null) : null,
                     R.string.points_approve,
                     enabled ? () -> write(() -> source.decide(target, request.id(), true), null) : null, true);
+        } else if (request.cancelable()) {
+            PersonId target = targetPerson();
+            PointsRepository source = repository;
+            boolean enabled = !data.isPending("points-write");
+            PointsViews.action(card, R.string.points_cancel_request,
+                    enabled ? () -> write(() -> source.cancel(target, request.id()), null) : null, false)
+                    .setTag("points_cancel_request:" + request.id());
         }
         card.setTag("points_request:" + request.id());
     }
@@ -763,20 +819,14 @@ public final class PointsActivity extends RolePage {
                 : getString(R.string.points_held_summary, state.available(), state.held());
     }
 
-    private static List<Entry> history(ViewState state) {
-        List<Entry> sorted = new ArrayList<>(state.history());
-        sorted.sort(Comparator.comparingLong(Entry::at).reversed());
-        return sorted;
-    }
-
     private static boolean openRequest(Request request) {
-        return request.status() == Status.QUEUED || request.status() == Status.PENDING || request.status() == Status.APPLYING;
+        return request.status() == Status.QUEUED || request.status() == Status.PENDING
+                || request.status() == Status.CANCELLING || request.status() == Status.APPLYING;
     }
 
     private static List<Request> requests(ViewState state, boolean open) {
         List<Request> sorted = new ArrayList<>();
         for (Request request : state.requests()) if (openRequest(request) == open) sorted.add(request);
-        sorted.sort(Comparator.comparingLong(Request::at).reversed());
         return sorted;
     }
 
@@ -784,9 +834,11 @@ public final class PointsActivity extends RolePage {
         return switch (status) {
             case QUEUED -> R.string.points_status_queued;
             case PENDING -> R.string.points_status_pending;
+            case CANCELLING -> R.string.points_status_cancelling;
             case APPLYING -> R.string.points_status_applying;
             case APPROVED -> R.string.points_status_approved;
             case DENIED -> R.string.points_status_denied;
+            case CANCELLED -> R.string.points_status_cancelled;
             case FAILED -> R.string.points_status_failed;
         };
     }

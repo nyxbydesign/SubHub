@@ -1637,6 +1637,7 @@ public final class RemoteFeature {
             }
             @Override public int pointsVersion() { return com.subhub.app.points.PointsPeer.VERSION; }
             @Override public int pointsPriorityVersion() { return 1; }
+            @Override public int pointsCancelVersion() { return 1; }
             @Override public boolean points(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception {
                 return com.subhub.app.points.PointsPeer.exchange(context, store, connection, peer, deadline,
                         () -> requireActive(peer));

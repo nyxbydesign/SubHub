@@ -565,6 +565,27 @@ public final class DummySubPreviewAndroidTest {
         }
     }
 
+    @Test public void pointsHistoryCreatesOnlyOnePageOfRowsAtATime() throws Exception {
+        assertTrue(DummySubPreview.toggle(context));
+        var points = new com.subhub.app.points.PointsRepository(context);
+        for (int i = 1; i <= 30; i++) points.grant(PersonId.INTERNAL, i, "Android points test");
+        try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
+            AtomicReference<PointsActivity> activity = new AtomicReference<>();
+            scenario.onActivity(activity::set);
+            await(() -> tagged(activity.get(), "points_recent_activity") != null);
+            onView(withText(R.string.points_view_history)).perform(revealAboveNavigation(), click());
+            await(() -> tagged(activity.get(), "points_balance_history") != null);
+            scenario.onActivity(page -> assertEquals(24,
+                    ((ViewGroup) tagged(page, "points_balance_history")).getChildCount()));
+            onView(withText(R.string.journal_next)).perform(revealAboveNavigation(), click());
+            scenario.onActivity(page -> assertEquals(6,
+                    ((ViewGroup) tagged(page, "points_balance_history")).getChildCount()));
+            onView(withText(R.string.journal_previous)).perform(revealAboveNavigation(), click());
+            scenario.onActivity(page -> assertEquals(24,
+                    ((ViewGroup) tagged(page, "points_balance_history")).getChildCount()));
+        }
+    }
+
     @Test public void profileAuthorityRejectsForgeryAndLiveEditorRevocation() throws Exception {
         assertTrue(DummySubPreview.toggle(context));
         Intent profile = authorizedProfileIntent();

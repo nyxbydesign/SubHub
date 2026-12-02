@@ -38,6 +38,26 @@ import java.util.UUID;
 public final class PointsRepositoryAndroidTest {
     private final Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
 
+    @Test public void appTimeGrantDoesNotWaitForTheSessionRuntimeMonitor() throws Exception {
+        try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context)) {
+            RemoteStore store = RemoteFeature.get(context).store;
+            RemoteStore.Peer peer = store.peers(false).stream().findFirst().orElseThrow();
+            String id = UUID.randomUUID().toString();
+            String day = java.time.LocalDate.now().toString();
+            String zone = java.time.ZoneId.systemDefault().getId();
+            java.util.concurrent.ExecutorService worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+            try {
+                synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+                    var applied = worker.submit(() -> ExtraTimeRequests.applyPointsGrant(context, peer, id,
+                            List.of(fixture.firstPackage, fixture.secondPackage), 5, day, zone));
+                    assertTrue(applied.get(6, java.util.concurrent.TimeUnit.SECONDS));
+                }
+                assertTrue(ExtraTimeRequests.applyPointsGrant(context, peer, id,
+                        List.of(fixture.firstPackage, fixture.secondPackage), 5, day, zone));
+            } finally { worker.shutdownNow(); }
+        }
+    }
+
     @Test public void reasonsAndPurchaseDecisionsSyncWithoutSpendingHeldPointsOrCrossingPairings() throws Exception {
         try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context)) {
             SharedPreferences points = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
@@ -80,6 +100,7 @@ public final class PointsRepositoryAndroidTest {
                 buyer = transfer(fixture, dom, domPeer, sub, subPeer, true);
                 assertBalances(buyer.state(PersonId.LOCAL), 45, 40);
                 assertEquals(Status.PENDING, status(buyer.state(PersonId.LOCAL), firstRequest.id()));
+                assertFalse(request(buyer.state(PersonId.LOCAL), firstRequest.id()).cancelable());
 
                 fixture.switchDom();
                 assertBalances(author.state(first), 45, 40);
@@ -110,6 +131,37 @@ public final class PointsRepositoryAndroidTest {
                 assertHistory(settled, -45, "Returned unused points");
                 assertEquals(1L, settled.history().stream()
                         .filter(row -> row.points() == -40 && row.label().equals("Pick the movie")).count());
+
+                sub.putMetadata(subPeer.identity, subPeer.generation, PointsPeer.CANCELLATION, "1");
+                dom.putMetadata(domPeer.identity, domPeer.generation, PointsPeer.CANCELLATION, "1");
+                fixture.switchDom();
+                author.grant(first, 80, "Cancellation fixture");
+                buyer = transfer(fixture, dom, domPeer, sub, subPeer, false);
+                for (boolean firstSync : new boolean[]{false, true}) {
+                    buyer.request(PersonId.LOCAL, item, "");
+                    Request open = buyer.state(PersonId.LOCAL).requests().stream()
+                            .filter(row -> row.status() == Status.QUEUED).findFirst().orElseThrow();
+                    if (firstSync) buyer = transfer(fixture, dom, domPeer, sub, subPeer, false);
+                    assertTrue(request(buyer.state(PersonId.LOCAL), open.id()).cancelable());
+                    buyer.cancel(PersonId.LOCAL, open.id());
+                    assertEquals(Status.CANCELLING, status(buyer.state(PersonId.LOCAL), open.id()));
+                    assertBalances(buyer.state(PersonId.LOCAL), 40, 40);
+                    buyer = transfer(fixture, dom, domPeer, sub, subPeer, true);
+                    assertEquals(Status.CANCELLED, status(buyer.state(PersonId.LOCAL), open.id()));
+                    assertBalances(buyer.state(PersonId.LOCAL), 80, 0);
+                }
+
+                buyer.request(PersonId.LOCAL, item, "");
+                Request race = buyer.state(PersonId.LOCAL).requests().stream()
+                        .filter(row -> row.status() == Status.QUEUED).findFirst().orElseThrow();
+                buyer = transfer(fixture, dom, domPeer, sub, subPeer, false);
+                fixture.switchDom();
+                author.decide(first, race.id(), true);
+                fixture.switchSub();
+                buyer.cancel(PersonId.LOCAL, race.id());
+                buyer = transfer(fixture, dom, domPeer, sub, subPeer, true);
+                assertEquals(Status.APPROVED, status(buyer.state(PersonId.LOCAL), race.id()));
+                assertBalances(buyer.state(PersonId.LOCAL), 40, 0);
             } finally {
                 SharedPreferences.Editor cleanup = points.edit();
                 for (String key : ownedKeys) cleanup.remove(key);
@@ -237,6 +289,10 @@ public final class PointsRepositoryAndroidTest {
     }
 
     private static Status status(ViewState state, String id) {
-        return state.requests().stream().filter(row -> row.id().equals(id)).findFirst().orElseThrow().status();
+        return request(state, id).status();
+    }
+
+    private static Request request(ViewState state, String id) {
+        return state.requests().stream().filter(row -> row.id().equals(id)).findFirst().orElseThrow();
     }
 }

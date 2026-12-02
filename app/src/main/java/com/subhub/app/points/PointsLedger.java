@@ -114,6 +114,19 @@ final class PointsLedger {
             finish(request, applied ? Status.APPROVED : Status.FAILED, now, reason);
     }
 
+    boolean cancel(String id, long now) {
+        Purchase request = purchases.get(id);
+        if (request == null || request.status() != Status.PENDING) return false;
+        finish(request, Status.CANCELLED, now, "");
+        return true;
+    }
+
+    boolean sameBalanceAndContent(PointsLedger other) {
+        return total == other.total && held == other.held && items.equals(other.items)
+                && purchases.equals(other.purchases) && entries.equals(other.entries)
+                && apps.equals(other.apps) && features.equals(other.features);
+    }
+
     private void finish(Purchase request, Status status, long now, String reason) {
         if (status == Status.APPROVED) addEntry("purchase:" + request.id, -request.item.price(), now, request.item.title(), "");
         held -= request.item.price();
@@ -121,6 +134,10 @@ final class PointsLedger {
     }
 
     JSONObject encode(boolean projection) throws JSONException {
+        return encode(projection, true);
+    }
+
+    JSONObject encode(boolean projection, boolean canCancel) throws JSONException {
         JSONArray catalog = new JSONArray();
         for (Item item : items.values()) catalog.put(itemJson(item));
         JSONArray requests = new JSONArray();
@@ -128,7 +145,10 @@ final class PointsLedger {
         List<Purchase> sortedPurchases = new ArrayList<>(purchases.values());
         for (int i = 0; i < sortedPurchases.size(); i++) {
             Purchase row = sortedPurchases.get(i);
-            if (!projection || row.held() || sortedPurchases.size() - i <= MAX_HISTORY) requests.put(row.json());
+            if (!projection || row.held() || sortedPurchases.size() - i <= MAX_HISTORY) {
+                if (!canCancel && row.status() == Status.CANCELLED) row = row.change(Status.DENIED, "");
+                requests.put(row.json());
+            }
         }
         int offset = projection ? Math.max(0, entries.size() - MAX_HISTORY) : 0;
         return new JSONObject().put("total", total).put("held", held).put("items", catalog)

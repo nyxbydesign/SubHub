@@ -20,6 +20,7 @@ import java.util.Set;
 public final class PointsPeer {
     public static final int VERSION = 1;
     public static final String CAPABILITY = "points_version";
+    public static final String CANCELLATION = "points_cancel_version";
     static final int MAX_OPERATIONS = 10;
     static final int MAX_FRAME_BYTES = 256 * 1024;
 

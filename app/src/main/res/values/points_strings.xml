@@ -51,6 +51,9 @@
     <string name="points_deny">Deny</string>
     <string name="points_status_queued">Waiting to sync</string>
     <string name="points_status_pending">Pending review</string>
+    <string name="points_status_cancelling">Cancellation waiting to sync</string>
+    <string name="points_status_cancelled">Cancelled</string>
+    <string name="points_cancel_request">Cancel request</string>
     <string name="points_status_applying">Approved · Waiting to apply</string>
     <string name="points_status_approved">Approved</string>
     <string name="points_status_denied">Denied</string>
