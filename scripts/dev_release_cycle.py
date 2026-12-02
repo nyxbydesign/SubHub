@@ -45,7 +45,7 @@ def api(endpoint: str):
 def pages(endpoint: str, *, key: str | None = None, **query):
     for page in range(1, 101):
         payload = api(endpoint + "?" + urlencode(dict(query, per_page=PAGE_SIZE, page=page)))
-        if key is not None and payload["total_count"] >= 1000:
+        if key is not None and query and payload["total_count"] >= 1000:
             raise ValueError("Workflow history exceeds GitHub's bounded search window")
         rows = payload[key] if key else payload
         yield from rows
@@ -81,6 +81,21 @@ def trusted_run(run: dict, workflow_id: int, repository_id: int) -> bool:
     return (run.get("workflow_id") == workflow_id and run.get("path") == WORKFLOW
             and (run.get("repository") or {}).get("id") == repository_id
             and (run.get("head_repository") or {}).get("id") == repository_id)
+
+
+def cycle_history(endpoint: str, workflow_id: int, repository_id: int, first: int, current: int):
+    remaining = set(range(first, current))
+    if not remaining:
+        return
+    # Date-filtered searches can omit still-queued runs. Read the workflow listing
+    # directly and stop once every prior slot has a trusted run.
+    for run in pages(endpoint, key="workflow_runs"):
+        number = run.get("run_number")
+        if number in remaining and trusted_run(run, workflow_id, repository_id):
+            yield run
+            remaining.remove(number)
+            if not remaining:
+                return
 
 
 def cycle_sequence(current: dict, stable_run: dict, published_at: str, runs) -> int:
@@ -203,9 +218,8 @@ def resolve(repository: str, run_id: int, run_number: int) -> int:
     stable_run = stable_runs[0]
     if timestamp(stable_run["created_at"]) > timestamp(stable["published_at"]):
         raise ValueError("Stable release predates its Release workflow run")
-    runs = (run for run in pages(endpoint, key="workflow_runs",
-                                created=f"{stable_run['created_at']}..{current['created_at']}")
-            if trusted_run(run, workflow_id, repository_id))
+    first = max(LEGACY_LAST_RUN, stable_run["run_number"]) + 1
+    runs = cycle_history(endpoint, workflow_id, repository_id, first, run_number)
     sequence = cycle_sequence(current, stable_run, stable["published_at"], runs)
     return skip_legacy_tags(sequence, source[1], stable["published_at"], releases)
 

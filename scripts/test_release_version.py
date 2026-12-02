@@ -1,6 +1,7 @@
 import unittest
 
-from scripts.dev_release_cycle import cycle_sequence, skip_legacy_tags, stable_at, verify_install_order
+from unittest import mock
+from scripts.dev_release_cycle import cycle_history, cycle_sequence, skip_legacy_tags, stable_at, verify_install_order
 from scripts.release_version import build_version
 
 
@@ -90,6 +91,23 @@ class DevelopmentCycleTest(unittest.TestCase):
         newer = {**earlier, "id": 8, "tag_name": "v0.7.1", "published_at": "2026-11-12T12:00:30Z"}
         self.assertEqual(earlier, stable_at([newer, earlier], "2026-11-12T12:00:20Z"))
         self.assertEqual(newer, stable_at([newer, earlier], "2026-11-12T12:00:31Z"))
+
+    def test_listing_keeps_queued_prior_runs_without_reading_before_the_cycle(self):
+        repository = {"id": 8}
+        trusted = {"workflow_id": 7, "path": ".github/workflows/release.yml",
+                   "repository": repository, "head_repository": repository}
+        prior = {**self.workflow_run(267, 14), **trusted, "status": "queued"}
+        earlier = {**self.workflow_run(266, 12, event="workflow_dispatch"), **trusted}
+
+        def listing():
+            yield {**prior, "head_repository": {"id": 9}}
+            yield prior
+            yield earlier
+            self.fail("Cycle lookup read past the final required slot")
+
+        with mock.patch("scripts.dev_release_cycle.pages", return_value=listing()) as pages:
+            self.assertEqual([prior, earlier], list(cycle_history("workflow", 7, 8, 266, 268)))
+        pages.assert_called_once_with("workflow", key="workflow_runs")
 
     def test_legacy_immutable_tag_reserves_its_suffix_without_shifting_retries(self):
         anchor = "2026-11-16T12:15:06Z"
