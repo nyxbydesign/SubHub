@@ -75,20 +75,31 @@ public class OnboardingAndroidTest {
     public void selectedAppsAndSavedStyleSurviveRecreationAndFinishWithoutStartingService() throws Exception {
         new FeatureModuleManager(context).save(true, true, true, false);
         new SettingsRepository(context).saveAppearance(CensorAppearance.Type.BLUR, 71, false, false);
+        AppModeManager mode = new AppModeManager(context);
+        mode.setAllAppsEnabled(false);
+        Set<String> selected = Set.of("com.android.chrome", "com.android.camera2");
+        mode.saveIncludedPackages(selected);
         try (ActivityScenario<OnboardingActivity> tour = ActivityScenario.launch(OnboardingActivity.class)) {
-            OnboardingTestSupport.goTo(tour, "sub_apps", DeviceRolePreferences.Mode.SUB_ONLY);
-            tour.recreate(); assertEquals("sub_apps", OnboardingTestSupport.pageId(tour));
+            OnboardingTestSupport.choose(tour, DeviceRolePreferences.Mode.SUB_ONLY);
+            assertEquals("sub_connect_dom", OnboardingTestSupport.pageId(tour));
+            onView(withId(R.id.tour_next)).perform(click());
+            assertEquals("sub_tasks", OnboardingTestSupport.pageId(tour));
+            onView(withId(R.id.tour_next)).perform(click());
+            assertEquals("sub_allowed_features", OnboardingTestSupport.pageId(tour));
+            tour.recreate(); assertEquals("sub_allowed_features", OnboardingTestSupport.pageId(tour));
             tour.onActivity(activity -> {
+                assertNull(activity.findViewById(R.id.app_list));
                 TextView next = activity.findViewById(R.id.tour_next);
                 assertTrue(next.isEnabled());
                 assertEquals(activity.getColor(R.color.text_primary), next.getCurrentTextColor());
             });
-            capture(tour, "tour-apps");
+            capture(tour, "tour-allowed-features");
             OnboardingTestSupport.goTo(tour, "device_permissions", DeviceRolePreferences.Mode.SUB_ONLY);
             onView(withId(R.id.tour_next)).check(matches(withText(R.string.tour_finish)));
             onView(withId(R.id.tour_next)).perform(click());
         }
         assertTrue(new FeatureModuleManager(context).isWalletEnabled());
+        assertEquals(selected, new AppModeManager(context).getIncludedPackages());
         assertEquals(CensorAppearance.Type.BLUR, new SettingsRepository(context).loadAppearance().getType());
         assertFalse(new AppModeManager(context).isArmed()); assertFalse(ControllerPinManager.hasCredentials(context));
     }
@@ -116,14 +127,14 @@ public class OnboardingAndroidTest {
         new FeatureModuleManager(context).save(true, true, true, false);
         new SettingsRepository(context).saveAppearance(CensorAppearance.Type.BLUR, 71, false, false);
         try (ActivityScenario<OnboardingActivity> tour = ActivityScenario.launch(OnboardingActivity.class)) {
-            OnboardingTestSupport.goTo(tour, "sub_apps", DeviceRolePreferences.Mode.SUB_ONLY);
+            OnboardingTestSupport.goTo(tour, "sub_allowed_features", DeviceRolePreferences.Mode.SUB_ONLY);
         }
         assertTrue(ControllerPinManager.setPin(context, "2468")); assertTrue(OnboardingState.shouldStart(context));
         try (ActivityScenario<OnboardingActivity> resumed = ActivityScenario.launch(OnboardingActivity.class)) {
-            assertEquals("sub_apps", OnboardingTestSupport.pageId(resumed));
+            assertEquals("sub_allowed_features", OnboardingTestSupport.pageId(resumed));
             List<OnboardingPage> flow = OnboardingFlow.pages(DeviceRolePreferences.Mode.SUB_ONLY);
             onView(withId(R.id.tour_progress)).check(matches(withText(context.getString(R.string.tour_progress,
-                    OnboardingFlow.index(flow, "sub_apps"), flow.size()))));
+                    OnboardingFlow.index(flow, "sub_allowed_features"), flow.size()))));
             onView(withId(R.id.tour_skip)).perform(click());
         }
         assertTrue(new FeatureModuleManager(context).isWalletEnabled());

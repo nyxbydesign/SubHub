@@ -28,7 +28,6 @@ public final class OnboardingActivity extends PreferencePage {
     private List<OnboardingPage> flow;
     private LinearLayout body;
     private boolean resumeRefresh;
-    private com.subhub.app.settings.AppSelectionPanel appSelection;
     private final ActivityResultLauncher<String> notifications = registerForActivityResult(
             new ActivityResultContracts.RequestPermission(), ignored -> render(true));
 
@@ -78,7 +77,6 @@ public final class OnboardingActivity extends PreferencePage {
             }
             render(true);
         }
-        if (appSelection != null) appSelection.reload();
         resumeRefresh = false;
     }
     @Override protected void onPause() { saveDraft(); resumeRefresh = true; super.onPause(); }
@@ -99,7 +97,7 @@ public final class OnboardingActivity extends PreferencePage {
         ScrollView prior = findViewById(R.id.tour_scroll);
         int scroll = preserveScroll && prior != null ? prior.getScrollY() : 0;
         step = Math.max(0, Math.min(flow.size(), step));
-        saveDraft(); appSelection = null;
+        saveDraft();
         setContentView(R.layout.activity_onboarding); page = findViewById(R.id.tour_content); body = page;
         PrimaryHeader.bindSecondary(findViewById(android.R.id.content), R.string.tour_title, false);
         findViewById(R.id.header_role_badge).setVisibility(View.GONE);
@@ -178,7 +176,6 @@ public final class OnboardingActivity extends PreferencePage {
     private void showPage(OnboardingPage spec) {
         OnboardingPageUi.render(body, spec);
         switch (spec.kind) {
-            case APPS: features(); break;
             case SECURITY: security(); break;
             case PERMISSIONS: permissions(); break;
             default: break;
@@ -242,31 +239,6 @@ public final class OnboardingActivity extends PreferencePage {
                 .setId(R.id.keyholder_pin_change_button);
     }
 
-    private void features() {
-        LinearLayout apps = card(body);
-        apps.setTag("setup-app-card");
-        apps.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 1));
-        appSelection = new com.subhub.app.settings.AppSelectionPanel(this);
-        apps.addView(appSelection, new LinearLayout.LayoutParams(-1, -1));
-        appSelection.fillAvailableHeight();
-        appSelection.bind(this, getApplicationContext(),
-                this::editableSetup,
-                this::saveDraft);
-        appSelection.load();
-        ScrollView scroll = findViewById(R.id.tour_scroll);
-        apps.post(() -> {
-            if (apps.getParent() != body || !apps.isAttachedToWindow()) return;
-            View list = apps.findViewById(R.id.app_list);
-            LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) apps.getLayoutParams();
-            int available = scroll.getHeight() - apps.getTop() - body.getPaddingBottom() - params.bottomMargin;
-            int controls = appSelection.getHeight() - list.getHeight() + apps.getPaddingTop() + apps.getPaddingBottom();
-            // On short screens the page scrolls rather than reducing app choices to a single row.
-            params.height = Math.max(available, controls + dp(168));
-            params.weight = 0;
-            apps.setLayoutParams(params);
-        });
-    }
-
     private void permissions() {
         FeatureModuleManager modules = new FeatureModuleManager(this);
         censor = modules.isCensorEnabled(); limits = modules.isLimitsEnabled(); wallet = modules.isWalletEnabled();
@@ -320,15 +292,6 @@ public final class OnboardingActivity extends PreferencePage {
                 .remove("draft_censor").remove("draft_limits").remove("draft_wallet").apply();
     }
 
-    private boolean editableSetup() {
-        return !replay && localSetupAllowed() && (ControllerPinManager.isDomModeActive()
-                || !ControllerPinManager.hasCredentials(this));
-    }
-    private boolean localSetupAllowed() {
-        try { return DeviceRolePreferences.supportsSub(this)
-                && People.keyholder().state() == KeyholderProvider.State.NONE && People.isLocalConfigurationAllowed(); }
-        catch (RuntimeException unavailable) { return false; }
-    }
     private void finishSetup() {
         if (!replay && DeviceRolePreferences.get(this) == DeviceRolePreferences.Mode.DOM_ONLY
                 && !ControllerPinManager.isConfigured(this)) {

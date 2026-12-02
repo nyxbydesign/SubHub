@@ -21,8 +21,6 @@
     <string name="onboarding_sub_appearance_body">Preview box, pixelation, blur, or static for this device.</string>
     <string name="onboarding_sub_wallet_title">Set Wallet rules</string>
     <string name="onboarding_sub_wallet_body">Choose optional tribute events, prices, correction time, and daily and weekly caps. The payer approves each payment in manual checkout. Auto-Pay requires separate local consent.</string>
-    <string name="onboarding_sub_apps_title">Select apps</string>
-    <string name="onboarding_sub_apps_body">Choose which installed apps use your contract. Daily allowances are configured in Limits. A paired Dom manages these settings.</string>
 
     <string name="onboarding_sub_features_title">Choose allowed features</string>
     <string name="onboarding_sub_features_body">Settings → Allowed features lets you disable Censor, Limits, Tributes, Whispers, and Popup Storm locally.</string>

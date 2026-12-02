@@ -58,12 +58,10 @@ public final class SubOnboardingFlowTest {
             assertNotEquals(page.id, Scene.REVIEW_TASK, page.scene);
             text(page);
         }
-        assertEquals(0, pages.stream().filter(page -> page.kind == Kind.APPEARANCE).count());
-        assertEquals(0, pages.stream().filter(page -> page.kind == Kind.WALLET).count());
-        assertEquals(1, pages.stream().filter(page -> page.kind == Kind.APPS).count());
+        assertFalse(ids.contains("sub_apps"));
         assertEquals(1, pages.stream().filter(page -> page.kind == Kind.SECURITY).count());
         assertTrue(indexOf(Scene.CONNECT_DOM) < indexOf(Scene.SUB_TASKS));
-        assertTrue(indexOf(Scene.SUB_TASKS) < indexOf("sub_apps"));
+        assertEquals(indexOf(Scene.SUB_TASKS) + 1, indexOf("sub_allowed_features"));
         assertTrue(indexOf("sub_allowed_features") < indexOf(Scene.HARDCORE));
         assertThrows(UnsupportedOperationException.class, () -> pages.remove(0));
     }

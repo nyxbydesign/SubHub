@@ -67,8 +67,8 @@ public final class UiChangeReviewAndroidTest {
         }
         try (ActivityScenario<OnboardingActivity> page = ActivityScenario.launch(
                 new Intent(context, OnboardingActivity.class).putExtra(OnboardingActivity.REPLAY, true))) {
-            OnboardingTestSupport.goTo(page, "sub_apps");
-            settle(); page.onActivity(a -> capture(a, "setup-apps"));
+            OnboardingTestSupport.goTo(page, "sub_allowed_features");
+            settle(); page.onActivity(a -> capture(a, "setup-allowed-features"));
             OnboardingTestSupport.goTo(page, "dom_wallet");
             settle(); page.onActivity(a -> capture(a, "setup-wallet"));
             OnboardingTestSupport.goTo(page, "dom_censor");

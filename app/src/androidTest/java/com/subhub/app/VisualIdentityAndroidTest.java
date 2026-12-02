@@ -129,7 +129,7 @@ public final class VisualIdentityAndroidTest {
         }
         try (ActivityScenario<OnboardingActivity> page = ActivityScenario.launch(
                 new Intent(context, OnboardingActivity.class).putExtra(OnboardingActivity.REPLAY, true))) {
-            String[] setupPages = {"sub_apps", "sub_allowed_features", "sub_hardcore", "dom_wallet", "dom_censor", "device_permissions"};
+            String[] setupPages = {"sub_allowed_features", "sub_hardcore", "dom_wallet", "dom_censor", "device_permissions"};
             for (int step = 0; step < setupPages.length; step++) {
                 com.subhub.app.onboarding.OnboardingTestSupport.goTo(page, setupPages[step]);
                 settle();

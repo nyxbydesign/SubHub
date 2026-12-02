@@ -50,10 +50,8 @@ public class BothOnboardingFlowTest {
         assertEquals(Workspace.DOM, onlyScene(pages, Scene.REVIEW_TASK).workspace);
         assertTrue(pages.stream().anyMatch(page -> page.scene == Scene.CONTRACTS
                 && page.workspace == Workspace.DOM));
-        for (Kind kind : new Kind[] {Kind.APPS, Kind.SECURITY}) {
-            assertEquals("Required device setup: " + kind, 1,
-                    pages.stream().filter(page -> page.kind == kind).count());
-        }
+        assertEquals(1, pages.stream().filter(page -> page.kind == Kind.SECURITY).count());
+        assertFalse(pages.stream().anyMatch(page -> "sub_apps".equals(page.id)));
     }
 
     @Test public void roleHandoffKeepsSubLessonsBeforeDomLessonsInTheirOriginalOrder() {

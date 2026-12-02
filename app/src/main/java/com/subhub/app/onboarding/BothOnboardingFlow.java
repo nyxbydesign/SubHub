@@ -48,7 +48,7 @@ public final class BothOnboardingFlow {
             // Security has both instructional and setup forms; either covers the shared lesson.
             Kind sharedKind = page.scene == Scene.SECURITY ? Kind.SECURITY : page.kind;
             if (sharedKind != Kind.STORY && !setupSeen.add(sharedKind)) continue;
-            // Setup controls can share the LOCAL_FEATURES hero; only story pages repeat it.
+            // Both uses the Sub's feature consent lesson where the two roles cover it.
             if (page.kind == Kind.STORY
                     && (page.scene == Scene.LOCAL_FEATURES || page.scene == Scene.HARDCORE)
                     && !sharedStories.add(page.scene)) continue;

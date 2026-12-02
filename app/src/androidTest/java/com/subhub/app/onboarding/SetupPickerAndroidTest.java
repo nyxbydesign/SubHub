@@ -2,7 +2,6 @@ package com.subhub.app.onboarding;
 
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.*;
-import static androidx.test.espresso.assertion.ViewAssertions.matches;
 import static androidx.test.espresso.matcher.ViewMatchers.*;
 
 import static org.junit.Assert.*;
@@ -20,8 +19,8 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.R;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.DeviceRolePreferences.Mode;
 import com.subhub.app.settings.*;
-import com.subhub.app.util.PrimaryHeader;
 
 import org.junit.Test;
 
@@ -30,7 +29,7 @@ import java.lang.reflect.Field;
 
 public class SetupPickerAndroidTest {
     @Test
-    public void inlineAppChoicesSurviveRecreationAndSetupPreservesFeatureSettings() throws Exception {
+    public void freshBothSetupSkipsThePickerAndPreservesSavedAppsAndFeatures() throws Exception {
         assumeTrue(android.os.Build.MODEL.contains("sdk_gphone"));
         Instrumentation instrument = InstrumentationRegistry.getInstrumentation();
         Context context = instrument.getTargetContext();
@@ -43,13 +42,20 @@ public class SetupPickerAndroidTest {
         ControllerPinManager.enterDomMode();
         new FeatureModuleManager(context).save(true, true, true, true);
         boolean walletRulesEnabled = new com.subhub.app.penance.PenanceManager(context).isEnabled();
-        new AppModeManager(context).setAllAppsEnabled(false);
-        new AppModeManager(context).setArmed(false);
-        java.util.concurrent.atomic.AtomicReference<String> changedPackage = new java.util.concurrent.atomic.AtomicReference<>();
-        java.util.concurrent.atomic.AtomicBoolean selected = new java.util.concurrent.atomic.AtomicBoolean();
+        AppModeManager mode = new AppModeManager(context);
+        mode.setAllAppsEnabled(false);
+        mode.setArmed(false);
+        java.util.Set<String> selected = java.util.Set.of("com.android.chrome", "com.android.camera2");
+        mode.saveIncludedPackages(selected);
         try (ActivityScenario<OnboardingActivity> tour = ActivityScenario.launch(OnboardingActivity.class)) {
-            OnboardingTestSupport.goTo(tour, "sub_allowed_features");
+            OnboardingTestSupport.choose(tour, Mode.BOTH);
+            assertEquals("sub_connect_dom", OnboardingTestSupport.pageId(tour));
+            onView(withId(R.id.tour_next)).perform(click());
+            assertEquals("sub_tasks", OnboardingTestSupport.pageId(tour));
+            onView(withId(R.id.tour_next)).perform(click());
+            assertEquals("sub_allowed_features", OnboardingTestSupport.pageId(tour));
             tour.onActivity(activity -> {
+                assertNull(activity.findViewById(R.id.app_list));
                 View scene = activity.findViewById(android.R.id.content).findViewWithTag("setup-feature-overview");
                 assertNotNull(scene);
                 assertEquals(activity.getString(R.string.tour_feature_scene_accessibility), scene.getContentDescription());
@@ -66,33 +72,12 @@ public class SetupPickerAndroidTest {
                 } catch (ReflectiveOperationException error) { throw new AssertionError(error); }
                 capture(activity, "setup-mobile.png");
             });
-            OnboardingTestSupport.goTo(tour, "sub_apps");
-            awaitApps(tour, instrument);
-            onView(withId(R.id.app_list)).perform(scrollTo());
-            tour.onActivity(activity -> {
-                assertFalse(text(activity.findViewById(android.R.id.content)).contains("Whispers"));
-                ListView list = activity.findViewById(R.id.app_list);
-                View card = activity.findViewById(android.R.id.content).findViewWithTag("setup-app-card");
-                android.graphics.Rect cardBounds = new android.graphics.Rect(), scrollBounds = new android.graphics.Rect();
-                assertTrue(list.getGlobalVisibleRect(cardBounds));
-                assertTrue(activity.findViewById(R.id.tour_scroll).getGlobalVisibleRect(scrollBounds));
-                assertTrue("App choices stay inside the page viewport", cardBounds.bottom <= scrollBounds.bottom);
-                assertEquals("The app list can be revealed in full", list.getHeight(), cardBounds.height());
-                assertTrue("At least three touch rows remain available on a short screen",
-                        list.getHeight() >= activity.getResources().getDisplayMetrics().density * 144);
-                IncludedAppRow row = (IncludedAppRow) list.getChildAt(0);
-                assertNotNull(row);
-                CheckBox choice = row.choice();
-                changedPackage.set(((String) choice.getTag()).substring("included:".length()));
-                selected.set(!choice.isChecked());
-                choice.setChecked(selected.get());
-                assertEquals(selected.get(), new AppModeManager(context).getSelectedPackages().contains(changedPackage.get()));
-                capture(activity, "setup-apps.png");
-            });
             tour.recreate();
-            awaitApps(tour, instrument);
-            onView(withId(R.id.tour_progress)).check(matches(withText(context.getString(R.string.tour_progress, OnboardingFlow.index(OnboardingFlow.pages(com.subhub.app.security.DeviceRolePreferences.Mode.BOTH), "sub_apps"), OnboardingFlow.pages(com.subhub.app.security.DeviceRolePreferences.Mode.BOTH).size()))));
-            assertEquals(selected.get(), new AppModeManager(context).getSelectedPackages().contains(changedPackage.get()));
+            assertEquals("sub_allowed_features", OnboardingTestSupport.pageId(tour));
+            androidx.test.espresso.Espresso.pressBack();
+            assertEquals("sub_tasks", OnboardingTestSupport.pageId(tour));
+            assertEquals(selected, new AppModeManager(context).getIncludedPackages());
+            OnboardingTestSupport.goTo(tour, "dom_contracts");
             OnboardingTestSupport.goTo(tour, "device_permissions");
             tour.onActivity(activity -> {
                 String content = text(activity.findViewById(android.R.id.content));
@@ -105,26 +90,13 @@ public class SetupPickerAndroidTest {
             assertTrue(new FeatureModuleManager(context).isWalletEnabled());
             assertEquals(walletRulesEnabled, new com.subhub.app.penance.PenanceManager(context).isEnabled());
             assertTrue(new FeatureModuleManager(context).isSubliminalEnabled());
-            assertEquals(selected.get(), new AppModeManager(context).getSelectedPackages().contains(changedPackage.get()));
+            assertEquals(selected, new AppModeManager(context).getIncludedPackages());
             assertFalse(new AppModeManager(context).isArmed());
         } finally {
             SharedPreferenceTestRestore.restore(settings, previousSettings);
             SharedPreferenceTestRestore.restore(onboarding, previousOnboarding);
             ControllerPinManager.enterSubMode();
         }
-    }
-
-    private static void awaitApps(ActivityScenario<OnboardingActivity> tour, Instrumentation instrument) {
-        java.util.concurrent.atomic.AtomicBoolean ready = new java.util.concurrent.atomic.AtomicBoolean();
-        for (int attempt = 0; attempt < 50 && !ready.get(); attempt++) {
-            instrument.waitForIdleSync();
-            tour.onActivity(activity -> {
-                ListView list = activity.findViewById(R.id.app_list);
-                ready.set(list.getAdapter() != null && list.getAdapter().getCount() > 0 && list.getChildCount() > 0);
-            });
-            if (!ready.get()) android.os.SystemClock.sleep(100);
-        }
-        assertTrue("Installed app choices must finish loading", ready.get());
     }
 
     private static CensorPreviewView findPreview(View view) {

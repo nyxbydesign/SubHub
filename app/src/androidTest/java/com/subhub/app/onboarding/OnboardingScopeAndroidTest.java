@@ -86,8 +86,8 @@ public final class OnboardingScopeAndroidTest {
     }
 
     @Test public void dev205StablePageDraftsResumeWithoutUsingTheirOldNumericStep() {
-        Object[][] cases = {{Mode.SUB_ONLY, "sub_appearance", "sub_apps"},
-                {Mode.SUB_ONLY, "sub_wallet", "sub_apps"}, {Mode.BOTH, "sub_wallet", "sub_apps"},
+        Object[][] cases = {{Mode.SUB_ONLY, "sub_appearance", "sub_allowed_features"},
+                {Mode.SUB_ONLY, "sub_wallet", "sub_allowed_features"}, {Mode.BOTH, "sub_wallet", "sub_allowed_features"},
                 {Mode.DOM_ONLY, "dom_hardcore", "dom_create_task"},
                 {Mode.BOTH, "dom_add_sub", "dom_wallet"}, {Mode.BOTH, "dom_contracts", "dom_contracts"}};
         for (Object[] item : cases) {
@@ -112,7 +112,7 @@ public final class OnboardingScopeAndroidTest {
                     .putString("draft_wallet_rules", "{incomplete old editor draft").commit();
             Map<String, ?> rules = wallet();
             try (ActivityScenario<OnboardingActivity> page = ActivityScenario.launch(OnboardingActivity.class)) {
-                assertEquals("sub_apps", OnboardingTestSupport.pageId(page)); page.recreate();
+                assertEquals("sub_allowed_features", OnboardingTestSupport.pageId(page)); page.recreate();
                 onView(withId(R.id.tour_skip)).perform(click());
             }
             assertEquals(CensorAppearance.Type.GLITCH, new SettingsRepository(context).loadAppearance().getType());
@@ -159,11 +159,25 @@ public final class OnboardingScopeAndroidTest {
         }
     }
 
-    @Test public void legacyAppDraftStillResumesOnApps() {
-        context.getSharedPreferences("subhub_onboarding", 0).edit().putBoolean("in_progress", true)
-                .putInt("draft_step", 1).commit();
-        try (ActivityScenario<OnboardingActivity> page = ActivityScenario.launch(OnboardingActivity.class)) {
-            assertEquals("sub_apps", OnboardingTestSupport.pageId(page));
+    @Test public void removedAppDraftResumesAtFeatureConsentAndBackSkipsThePicker() {
+        for (Mode mode : List.of(Mode.SUB_ONLY, Mode.BOTH)) {
+            settings().edit().putString(DeviceRolePreferences.KEY_MODE, mode.name()).commit();
+            for (int version : new int[]{2, 4}) {
+                seed(mode, "sub_apps", version);
+                context.getSharedPreferences("subhub_onboarding", 0).edit().putInt("draft_step", 3).commit();
+                try (ActivityScenario<OnboardingActivity> page = ActivityScenario.launch(OnboardingActivity.class)) {
+                    assertEquals("sub_allowed_features", OnboardingTestSupport.pageId(page));
+                    onView(withId(R.id.app_list)).check(doesNotExist());
+                    page.recreate();
+                    assertEquals("sub_allowed_features", OnboardingTestSupport.pageId(page));
+                    pressBack();
+                    assertEquals("sub_tasks", OnboardingTestSupport.pageId(page));
+                    onView(withId(R.id.tour_next)).perform(click());
+                    assertEquals("sub_allowed_features", OnboardingTestSupport.pageId(page));
+                    onView(withId(R.id.tour_next)).perform(click());
+                    assertEquals("sub_hardcore", OnboardingTestSupport.pageId(page));
+                }
+            }
         }
     }
     private void seed(Mode role, String page, int version) {
