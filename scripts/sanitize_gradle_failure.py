@@ -110,6 +110,18 @@ LINT_SOURCES = {
 # Fixed tracked production-source labels; messages, paths and symbols remain omitted.
 # New or renamed sources require an explicit literal edit; unknown paths remain unknown.
 JAVAC_MAIN_SOURCES = {
+    b"app/src/main/java/com/subhub/app/appmode/SessionPauseExpiryReceiver.java": "main_app_mode_session_pause_expiry_receiver",
+    b"app/src/main/java/com/subhub/app/appmode/SessionPauses.java": "main_app_mode_session_pauses",
+    b"app/src/main/java/com/subhub/app/points/PointsActivity.java": "main_points_activity",
+    b"app/src/main/java/com/subhub/app/points/PointsEffects.java": "main_points_effects",
+    b"app/src/main/java/com/subhub/app/points/PointsFeaturePauses.java": "main_points_feature_pauses",
+    b"app/src/main/java/com/subhub/app/points/PointsItemEditor.java": "main_points_item_editor",
+    b"app/src/main/java/com/subhub/app/points/PointsLedger.java": "main_points_ledger",
+    b"app/src/main/java/com/subhub/app/points/PointsPeer.java": "main_points_peer",
+    b"app/src/main/java/com/subhub/app/points/PointsRepository.java": "main_points_repository",
+    b"app/src/main/java/com/subhub/app/points/PointsViews.java": "main_points_views",
+    b"app/src/main/java/com/subhub/app/remote/RemotePauseCommands.java": "main_remote_pause_commands",
+    b"app/src/main/java/com/subhub/app/tasks/TasksMainTarget.java": "main_tasks_main_target",
     b"app/src/main/java/com/subhub/app/remote/NotificationPreviewPolicy.java": "main_notification_preview_policy",
     b"app/src/main/java/com/subhub/app/remote/NotificationPreviewInbox.java": "main_notification_preview_inbox",
     b"app/src/main/java/com/subhub/app/remote/PairedNotificationSignal.java": "main_paired_notification_signal",
@@ -924,6 +936,11 @@ JAVAC_MAIN_SOURCES = {
 }
 
 JAVAC_SOURCES = {
+    b"app/src/test/java/com/subhub/app/appmode/SessionPausesTest.java": "unit_session_pauses",
+    b"app/src/test/java/com/subhub/app/points/PointsFeaturePausesTest.java": "unit_points_feature_pauses",
+    b"app/src/test/java/com/subhub/app/points/PointsLedgerTest.java": "unit_points_ledger",
+    b"app/src/test/java/com/subhub/app/points/PointsPeerTest.java": "unit_points_peer",
+    b"app/src/test/java/com/subhub/app/remote/RemotePauseCommandsTest.java": "unit_remote_pause_commands",
     b"app/src/test/java/com/subhub/app/remote/NotificationPreviewPolicyTest.java": "unit_notification_preview_policy",
     b"app/src/test/java/com/subhub/app/remote/NotificationPreviewInboxTest.java": "unit_notification_preview_inbox",
     b"app/src/test/java/com/subhub/app/remote/PairedNotificationSignalTest.java": "unit_paired_notification_signal",
