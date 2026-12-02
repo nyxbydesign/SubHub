@@ -26,6 +26,7 @@ import com.subhub.app.configuration.LegacyPackMigration;
 import com.subhub.app.security.Totp;
 import java.io.File;
 import java.lang.reflect.Field;
+import java.net.SocketTimeoutException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
@@ -233,7 +234,8 @@ public final class PeerSyncForegroundServiceAndroidTest {
             local.publish(peerIdentity,generation,RemoteProtocol.Stream.CONFIGURATION,"service-proof",new JSONObject().put("phase",5),false,System.currentTimeMillis());feature.changed();
             resumedDelivery.get(25,TimeUnit.SECONDS);
             assertEquals(5,remote.mirrored(localIdentity,generation,RemoteProtocol.Stream.CONFIGURATION,"service-proof").getInt("phase"));
-            assertTrue(feature.hasConnectedService());await(()->((Set<?>)value("busy")).isEmpty());
+            assertTrue(feature.hasConnectedService());
+            awaitInteractiveIdle();
             local.revoke(peerIdentity,generation);
             await(()->!feature.hasConnectedService()&&runningService()==null);
             await(()->value("endpoint")==null);
@@ -242,12 +244,28 @@ public final class PeerSyncForegroundServiceAndroidTest {
             assertTrue(((Map<?,?>)value("pairingLeases")).isEmpty());
             for(StatusBarNotification notification:notifications.getActiveNotifications())assertNotEquals(PeerSyncForegroundService.NOTIFICATION,notification.getId());
         }
-        void serve()throws Exception{
-            try(PeerTransport.Connection connection=peer.accept(20_000)){
-                assertEquals(localIdentity,connection.authenticatedPeerIdentity());assertTrue(connection.isDirect());connection.setReadTimeoutMillis(10_000);
-                JSONObject hello=RemoteProtocol.read(connection.input());assertEquals("hello",hello.getString("type"));
-                session().incoming(connection,hello,System.nanoTime()+TimeUnit.SECONDS.toNanos(20));
+        void awaitInteractiveIdle() throws Exception {
+            Set<?> busy = (Set<?>) value("busy");
+            long deadline = SystemClock.elapsedRealtime() + 5_000;
+            // Keep the peer reachable if the mutation arrived after the running exchange was admitted.
+            while (!busy.isEmpty() && SystemClock.elapsedRealtime() < deadline) {
+                PeerTransport.Connection admitted;
+                try { admitted = peer.accept(250); }
+                catch (SocketTimeoutException waiting) { continue; }
+                try (PeerTransport.Connection connection = admitted) { serve(connection); }
             }
+            assertTrue("Interactive sync still owns a worker before unpair", busy.isEmpty());
+        }
+        void serve() throws Exception {
+            try (PeerTransport.Connection connection = peer.accept(20_000)) { serve(connection); }
+        }
+        void serve(PeerTransport.Connection connection) throws Exception {
+            assertEquals(localIdentity, connection.authenticatedPeerIdentity());
+            assertTrue(connection.isDirect());
+            connection.setReadTimeoutMillis(10_000);
+            JSONObject hello = RemoteProtocol.read(connection.input());
+            assertEquals("hello", hello.getString("type"));
+            session().incoming(connection, hello, System.nanoTime() + TimeUnit.SECONDS.toNanos(20));
         }
         ActivityManager.RunningServiceInfo runningService(){
             for(ActivityManager.RunningServiceInfo service:target.getSystemService(ActivityManager.class).getRunningServices(Integer.MAX_VALUE))
