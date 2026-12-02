@@ -621,8 +621,11 @@ public final class DummySubPreviewAndroidTest {
             await(() -> tagged(author.get(), "points_add_adjustment") == null);
             assertTrue(ControllerPinManager.verify(context, "2468"));
             assertNotEquals(originalRevision, ControllerPinManager.domWorkspaceRevision());
-            await(() -> resumed(author.get()) && tagged(author.get(), "points_add_adjustment") != null);
-            scenario.onActivity(activity -> {
+            await(() -> {
+                PointsActivity activity = author.get();
+                if (!resumed(activity) || tagged(activity, "points_add_adjustment") == null
+                        || tagged(activity, "points_pending_requests") == null
+                        || tagged(activity, "points_recent_activity") == null) return false;
                 ViewGroup pending = pointsSectionCard(activity, "points_pending_requests", R.string.points_pending);
                 assertTrue(hasText(pending, "Pick a film"));
                 assertTrue(hasText(pending, "Pick a dessert"));
@@ -631,6 +634,7 @@ public final class DummySubPreviewAndroidTest {
                     if (pending.getChildAt(i) instanceof ViewGroup request) assertNull(request.getBackground());
                 View recent = pointsSectionCard(activity, "points_recent_activity", R.string.points_recent_activity);
                 assertTrue(hasText(recent, context.getString(R.string.points_view_history)));
+                return true;
             });
             onView(withText(startsWith("Retained Demo credit\n"))).perform(revealAboveNavigation())
                     .check(matches(isCompletelyDisplayed()));
@@ -656,7 +660,7 @@ public final class DummySubPreviewAndroidTest {
 
     private static ViewGroup pointsSectionCard(Activity activity, String tag, int heading) {
         ViewGroup card = (ViewGroup) tagged(activity, tag);
-        assertNotNull(card);
+        assertNotNull("Missing Points section card " + tag, card);
         assertNotNull(card.getBackground());
         assertTrue(hasText(card.getChildAt(0), activity.getString(heading)));
         return card;
