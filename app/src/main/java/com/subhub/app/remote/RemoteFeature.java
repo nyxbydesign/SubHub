@@ -829,11 +829,14 @@ public final class RemoteFeature {
             if (!continueSync) catchUpTurns.remove(key);
             // Preserve immediate wakes for fresh local mutations. A known catch-up still observes
             // its per-peer budget, even when receiving data produced another local sync wake.
-            boolean freshEdit = generation < globalDirtyGeneration || generation < interactiveDue.getOrDefault(key, 0L);
-            boolean freshTelemetry = generation < telemetryDue.getOrDefault(key, 0L);
-            if(!continueSync && (freshEdit || freshTelemetry && success)
-                    && (success || pending || !backgroundConnection() || generation<retryResetGeneration)){
-                if(success)consecutiveFailures.remove(key);nextAttempt.remove(key);return;
+            boolean freshInteractive = generation < interactiveDue.getOrDefault(key, 0L);
+            boolean freshGlobal = generation < globalDirtyGeneration
+                    && (success || pending || !backgroundConnection() || generation < retryResetGeneration);
+            boolean freshTelemetry = success && generation < telemetryDue.getOrDefault(key, 0L);
+            if (!continueSync && (freshInteractive || freshGlobal || freshTelemetry)) {
+                if (success || freshInteractive) consecutiveFailures.remove(key);
+                nextAttempt.remove(key);
+                return;
             }
             int failures=success?0:Math.min(6,consecutiveFailures.getOrDefault(key,0)+1);
             if(success)consecutiveFailures.remove(key);else consecutiveFailures.put(key,failures);
@@ -859,6 +862,7 @@ public final class RemoteFeature {
         String scope = key(peer);
         synchronized (attemptClockLock) {
             (interactive ? interactiveDue : telemetryDue).put(scope, ++dirtyGeneration);
+            if (interactive) consecutiveFailures.remove(scope);
             if (!consecutiveFailures.containsKey(scope)) nextAttempt.remove(scope);
         }
         try { timer.execute(() -> {

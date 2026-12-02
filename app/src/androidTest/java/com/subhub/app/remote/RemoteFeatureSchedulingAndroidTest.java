@@ -153,13 +153,33 @@ public final class RemoteFeatureSchedulingAndroidTest {
         busy.add(firstKey);
         busy.add(secondKey);
         Map<String, Long> next = (Map<String, Long>) field("nextAttempt");
+        Map<String, Integer> failures = (Map<String, Integer>) field("consecutiveFailures");
+        long retryAt = SystemClock.elapsedRealtime() + 60_000;
+        next.put(firstKey, retryAt);
+        next.put(secondKey, retryAt);
+        failures.put(firstKey, 4);
+        failures.put(secondKey, 3);
+
+        invoke("requestPeerSync", new Class<?>[]{RemoteStore.Peer.class, boolean.class}, first, false);
+        assertEquals(Long.valueOf(retryAt), next.get(firstKey));
+        assertEquals(Integer.valueOf(4), failures.get(firstKey));
         long oldGeneration = (Long) invoke("attemptGeneration", new Class<?>[0]);
         feature.changed(first);
-        Class<?>[] args = {String.class, long.class, boolean.class, boolean.class, RemoteProtocol.Role.class, RemoteProtocol.Role.class};
-        invoke("finishAttempt", args, secondKey, oldGeneration, true, false, null, null);
-        invoke("finishAttempt", args, firstKey, oldGeneration, true, false, null, null);
         assertFalse(next.containsKey(firstKey));
-        assertTrue(next.get(secondKey) > SystemClock.elapsedRealtime());
+        assertFalse(failures.containsKey(firstKey));
+        assertEquals(Long.valueOf(retryAt), next.get(secondKey));
+        assertEquals(Integer.valueOf(3), failures.get(secondKey));
+
+        Class<?>[] args = {String.class, long.class, boolean.class, boolean.class, RemoteProtocol.Role.class, RemoteProtocol.Role.class};
+        invoke("finishAttempt", args, firstKey, oldGeneration, false, false, null, null);
+        assertFalse(next.containsKey(firstKey));
+        assertFalse(failures.containsKey(firstKey));
+        long newGeneration = (Long) invoke("attemptGeneration", new Class<?>[0]);
+        invoke("finishAttempt", args, firstKey, newGeneration, false, false, null, null);
+        assertEquals(Integer.valueOf(1), failures.get(firstKey));
+        assertTrue(next.get(firstKey) > SystemClock.elapsedRealtime());
+        assertEquals(Long.valueOf(retryAt), next.get(secondKey));
+        assertEquals(Integer.valueOf(3), failures.get(secondKey));
     }
     private Object unchecked(String name){try{return field(name);}catch(Exception e){throw new AssertionError(e);}}
     @Test public void cancellationRetainsRunningAdmissionAndRejectedQueuedWorkReleasesOwnership()throws Exception{
