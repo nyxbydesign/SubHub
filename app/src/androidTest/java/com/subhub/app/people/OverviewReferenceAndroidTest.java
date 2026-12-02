@@ -364,11 +364,9 @@ public final class OverviewReferenceAndroidTest {
                 ViewGroup identity = (ViewGroup) tagged(a, "home_assigned_dom_connection");
                 ViewGroup sessionCard = a.findViewById(R.id.home_service_widget);
                 ViewGroup identitySlot = a.findViewById(R.id.home_assigned_dom);
-                ViewGroup header = sessionCard.findViewWithTag("home_card_header");
-                TextView title = header.findViewWithTag("home_card_title");
+                OverviewUi.HomeHeader header = sessionCard.findViewWithTag("home_card_header");
                 View usageCard = tagged(a, "home_app_time");
-                assertEquals(a.getString(R.string.role_session), title.getText().toString());
-                assertNull(sessionCard.findViewWithTag("home_card_underline"));
+                assertHomeHeader(sessionCard, R.string.role_session);
                 assertSame(identitySlot, identity.getParent());
                 assertSame(sessionCard, identitySlot.getParent());
                 assertNull(identitySlot.getBackground());
@@ -382,13 +380,16 @@ public final class OverviewReferenceAndroidTest {
                 assertEquals(sessionCard.getPaddingTop(), usageCard.getPaddingTop());
                 assertEquals(sessionCard.getPaddingStart(), usageCard.getPaddingStart());
                 View openContract = tagged(a, "home_open_contract");
-                assertSame(header, openContract.getParent());
+                assertSame(openContract, header.findViewWithTag("home_open_contract"));
                 assertTrue(openContract.isClickable());
-                assertTrue(openContract.getHeight() >= PersonUi.dp(a, 48));
                 if (a.getResources().getConfiguration().fontScale < 1.3f) {
                     View journalCard = (View) tagged(a, "home_journal:sub").getParent();
+                    assertHomeHeaderAlignment(journalCard, sessionCard);
                     assertHomeHeaderAlignment(journalCard, usageCard);
+                    assertNotNull(sessionCard.getTouchDelegate());
                     assertNotNull(usageCard.getTouchDelegate());
+                } else {
+                    assertTrue(openContract.getHeight() >= PersonUi.dp(a, 48));
                 }
                 assertSessionActionsFit(a, sessionCard);
                 assertNull(tagged(a, "home_tasks").findViewWithTag("home_card_header"));

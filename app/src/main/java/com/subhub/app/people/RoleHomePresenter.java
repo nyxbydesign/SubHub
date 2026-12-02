@@ -55,6 +55,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
     private AssignedDom subDom;
     private boolean subFormal, subRelationshipUnavailable;
     private com.subhub.app.relationships.RelationshipPresentation.Access homeAccess;
+    private PersonId soleTasksTarget;
 
     public static final class HomeSelection extends ViewModel {
         boolean allUsage;
@@ -247,6 +248,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
                         renderDomUnavailable(R.string.relationships_unavailable);
                         return;
                     }
+                    soleTasksTarget = loaded.people.size() == 1 ? loaded.people.get(0).id : null;
                     renderDom(loaded.people);
                 }
                 else if (!loaded.people.isEmpty()) {
@@ -298,6 +300,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
 
     private void renderDomUnavailable(int message) {
         homeAccess = null;
+        soleTasksTarget = null;
         resetDomSignatures();
         // Relationship observations own these slots, not the independent journal and local previews.
         domFavorite.removeAllViews();
@@ -309,6 +312,15 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
 
     private boolean domWorkspace() {
         return DeviceRolePreferences.supportsDom(activity) && DeviceRolePreferences.isDomWorkspace(activity);
+    }
+
+    public Intent singleSubTasksIntent() {
+        if (soleTasksTarget == null || !domWorkspace() || !ControllerPinManager.isDomWorkspaceUnlocked()
+                || homeAccess == null || !homeAccess.current(com.subhub.app.relationships.RelationshipUi::provider)
+                || homeControllerRevision != ControllerPinManager.domWorkspaceRevision()
+                || !InternalRoster.current(activity, internalGeneration)) return null;
+        return com.subhub.app.tasks.TasksOverviewActivity.singleSubIntent(
+                activity, homeAccess, soleTasksTarget, internalGeneration, homeControllerRevision);
     }
 
     private void renderDom(List<PersonSnapshot> people) {
@@ -519,7 +531,10 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
                 + person.id.value(), person.id, person.connection);
         identity.copy.setTag("home_identity_copy");
         identity.name.setTag((favorite ? "home_favorite_name:" : "home_recent_name:") + person.id.value());
-        if (person.connection != PersonSnapshot.Connection.LOCAL) {
+        if (favorite && person.connection == PersonSnapshot.Connection.CONNECTED
+                && ProfileViews.remoteContactTarget(person.id)) {
+            androidx.core.view.ViewCompat.setStateDescription(identity.view, PersonUi.connection(activity, person));
+        } else if (person.connection != PersonSnapshot.Connection.LOCAL) {
             TextView connection = OverviewUi.text(activity, PersonUi.connection(activity, person), 12, false);
             connection.setTag("home_recent_connection:" + person.id.value());
             if (person.connection == PersonSnapshot.Connection.CONNECTED)

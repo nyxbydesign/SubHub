@@ -1,5 +1,6 @@
 package com.subhub.app.tasks;
 
+import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
 import android.widget.LinearLayout;
@@ -46,6 +47,14 @@ public final class TasksOverviewActivity extends RolePage {
         return ControllerPinManager.isDomWorkspaceUnlocked() && DeviceRolePreferences.supportsDom(this);
     }
 
+    /** Reuse Overview's roster to route immediately. TasksActivity verifies it before showing task data. */
+    public static Intent singleSubIntent(Activity activity, RelationshipPresentation.Access access,
+            PersonId person, String internalGeneration, long controllerRevision) {
+        return DummySubPreview.ID.equals(person)
+                ? TasksMainTarget.demoIntent(activity, internalGeneration, controllerRevision)
+                : TasksMainTarget.intent(activity, person, controllerRevision, edge(access, person));
+    }
+
     @Override protected void refresh() {
         long epoch = ++rosterEpoch;
         data.cancel("tasks-overview-open");
@@ -77,6 +86,8 @@ public final class TasksOverviewActivity extends RolePage {
                 } catch (Exception unavailable) { summary.failed = true; }
                 result.add(summary);
             }
+            // A direct route is checked again by the destination before it can disclose task data.
+            if (selectDirectly) return new Roster(access, result, epoch, domRevision, targets.generation);
             // Counts may outlive an unlink/relink under the same provider. Reobserve after all Store work.
             RelationshipPresentation.Access fresh = RelationshipPanel.readAccess(app);
             if (fresh.provider != access.provider || fresh.legacy != access.legacy)
@@ -104,9 +115,8 @@ public final class TasksOverviewActivity extends RolePage {
             displayedRoster = loaded;
             if (loaded.summaries.size() == 1) {
                 Summary only = loaded.summaries.get(0);
-                Intent direct = DummySubPreview.ID.equals(only.person.id)
-                        ? TasksMainTarget.demoIntent(this, loaded.internalGeneration, loaded.domRevision)
-                        : TasksMainTarget.intent(this, only.person.id, loaded.domRevision, only.edge);
+                Intent direct = singleSubIntent(this, loaded.access, only.person.id,
+                        loaded.internalGeneration, loaded.domRevision);
                 if (direct == null) { refresh(); return; }
                 startActivity(direct);
                 finish();

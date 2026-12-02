@@ -113,10 +113,17 @@ public final class TaskRepository {
     }
     public TaskEngine engine() throws Exception { return internal != null ? internal.engine(internalGeneration, internalController) : runtime().store.load(target().scope); }
     public List<TaskEngine.Occurrence> list(long now) throws Exception {
+        return occurrences(sweptEngine(now), now);
+    }
+
+    TaskEngine sweptEngine(long now) throws Exception {
         Target target = target();
         if (internal != null) internal.sweep(internalGeneration, internalController, now);
         else if (allowed()) runtime().sweep(target);
-        TaskEngine engine = engine();
+        return engine();
+    }
+
+    static List<TaskEngine.Occurrence> occurrences(TaskEngine engine, long now) {
         List<TaskEngine.Occurrence> result = new ArrayList<>(engine.recorded(now));
         Set<String> present = new HashSet<>(); for (TaskEngine.Occurrence row : result) present.add(row.id);
         for (TaskDefinition task : engine.definitions()) {

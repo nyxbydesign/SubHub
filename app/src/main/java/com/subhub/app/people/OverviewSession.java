@@ -10,7 +10,6 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
-import androidx.core.view.ViewCompat;
 import com.subhub.app.R;
 import com.subhub.app.commitment.ServiceElapsedView;
 import com.subhub.app.util.UiIdentity;
@@ -22,8 +21,8 @@ final class OverviewSession {
     private final ServiceElapsedView clock;
     private final View originalCaption;
     private final LinearLayout.LayoutParams originalClockSize, originalActiveSize;
-    private final OverviewUi.HomeHeader header;
-    private final LinearLayout pairedHeader, pairedMetrics, statusLine, time, timeCopy;
+    private final OverviewUi.HomeHeader header, pairedHeader;
+    private final LinearLayout pairedMetrics, statusLine, time, timeCopy;
     private final ImageView clockIcon;
     private final TextView state, caption, pay, pause;
     private final View stateDot;
@@ -54,9 +53,10 @@ final class OverviewSession {
         originalPadding = new int[]{service.getPaddingStart(), service.getPaddingTop(), service.getPaddingEnd(), service.getPaddingBottom()};
         originalTopMargin = ((ViewGroup.MarginLayoutParams) service.getLayoutParams()).topMargin;
         header = new OverviewUi.HomeHeader(activity, R.string.role_session);
+        pairedHeader = new OverviewUi.HomeHeader(activity, R.string.role_session);
+        pairedHeader.action(R.string.overview_open_contract, openContract).setTag("home_open_contract");
         boolean stacked = activity.getResources().getConfiguration().screenWidthDp < 335
                 || activity.getResources().getConfiguration().fontScale >= 1.3f;
-        pairedHeader = pairedHeader(openContract, stacked);
         pairedMetrics = new LinearLayout(activity);
         pairedMetrics.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         pairedMetrics.setGravity(Gravity.TOP);
@@ -89,35 +89,6 @@ final class OverviewSession {
         footer.setTag("overview_session_actions");
     }
 
-    private LinearLayout pairedHeader(Runnable openContract, boolean stacked) {
-        LinearLayout row = new LinearLayout(activity);
-        row.setTag("home_card_header");
-        row.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setBaselineAligned(false);
-        TextView title = OverviewUi.text(activity, activity.getString(R.string.role_session), 16, true);
-        title.setTag("home_card_title");
-        ViewCompat.setAccessibilityHeading(title, true);
-        row.addView(title, stacked ? new LinearLayout.LayoutParams(-1, -2)
-                : new LinearLayout.LayoutParams(0, -2, 1));
-        TextView link = OverviewUi.text(activity, activity.getString(R.string.overview_open_contract), 13, false);
-        link.setTag("home_open_contract");
-        link.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
-        link.setMinHeight(dp(48));
-        link.setMinWidth(dp(48));
-        Drawable arrow = activity.getDrawable(R.drawable.ic_overview_chevron).mutate();
-        arrow.setBounds(0, 0, dp(16), dp(16));
-        arrow.setTint(activity.getColor(R.color.text_secondary));
-        link.setCompoundDrawablesRelative(null, null, arrow, null);
-        link.setCompoundDrawablePadding(dp(4));
-        OverviewUi.click(link, openContract);
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-2, -2);
-        if (stacked) size.gravity = Gravity.END;
-        else size.setMarginStart(dp(8));
-        row.addView(link, size);
-        return row;
-    }
-
     void bind(boolean enabled) {
         if (compact == enabled) return;
         compact = enabled;
@@ -136,6 +107,7 @@ final class OverviewSession {
         serviceSize.topMargin = merged ? activity.getResources().getDimensionPixelSize(R.dimen.primary_header_content_gap)
                 : compact ? 0 : originalTopMargin;
         service.setLayoutParams(serviceSize);
+        service.setTouchDelegate(null);
         for (View view : new View[]{header, pairedHeader, active, pairedMetrics, time, clock, statusLine,
                 caption, footer, relationship, pay, pause}) detach(view);
         status.setVisibility(compact ? View.GONE : View.VISIBLE);

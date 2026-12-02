@@ -539,6 +539,7 @@ public final class DummySubPreviewAndroidTest {
             scenario.onActivity(activity -> {
                 assertTrue(activity.findViewById(R.id.nav_points).isSelected());
                 assertEquals(View.GONE, activity.findViewById(R.id.button_back).getVisibility());
+                assertEquals(View.GONE, activity.findViewById(R.id.primary_header_subtitle).getVisibility());
                 assertNull(tagged(activity, "points_sub:" + DummySubPreview.ID.value()));
             });
             Instrumentation.ActivityMonitor monitor = instrumentation.addMonitor(PointsActivity.class.getName(), null, false);
@@ -770,11 +771,14 @@ public final class DummySubPreviewAndroidTest {
                 AtomicReference<com.subhub.app.MainActivity> home = new AtomicReference<>(); scenario.onActivity(home::set);
                 await(() -> tagged(home.get(), "home_favorite:dummy_sub_preview") != null);
                 Instrumentation.ActivityMonitor monitor = instrumentation.addMonitor(com.subhub.app.tasks.TasksActivity.class.getName(), null, false);
+                Instrumentation.ActivityMonitor rosterMonitor = instrumentation.addMonitor(
+                        com.subhub.app.tasks.TasksOverviewActivity.class.getName(), null, false);
                 try {
                     onView(androidx.test.espresso.matcher.ViewMatchers.withId(R.id.nav_tasks)).perform(click());
                     Activity tasks = instrumentation.waitForMonitorWithTimeout(monitor, 5000);
                     assertNotNull(tasks);
                     await(() -> resumed(tasks) && tagged(tasks, "internal_tasks_switch_view") != null);
+                    assertEquals(0, rosterMonitor.getHits());
                     instrumentation.runOnMainSync(() -> assertPrimaryDemoTasks(tasks));
                     tapTag("internal_tasks_switch_view");
                     await(() -> tasks.findViewById(R.id.bottom_navigation).getVisibility() == View.GONE
@@ -801,7 +805,10 @@ public final class DummySubPreviewAndroidTest {
                     await(() -> resumed(home.get()) && tagged(home.get(), "home_favorite:dummy_sub_preview") == null);
                     assertTrue(DummySubPreview.toggle(context));
                     assertTrue(new FavoriteSubStore(context).isFavorite(DummySubPreview.snapshot(context)));
-                } finally { instrumentation.removeMonitor(monitor); }
+                } finally {
+                    instrumentation.removeMonitor(monitor);
+                    instrumentation.removeMonitor(rosterMonitor);
+                }
             }
         } finally { SharedPreferenceTestRestore.restore(context.getSharedPreferences(FavoriteSubStore.PREFERENCES_NAME, 0), favoriteBefore); }
     }

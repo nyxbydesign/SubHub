@@ -426,7 +426,10 @@ public final class SubHubNavigation {
                 else scrollToTop(activity.findViewById(android.R.id.content));
                 return;
             }
-            activity.startActivity(new Intent(activity, target)
+            Intent route = target == TasksOverviewActivity.class && activity instanceof MainActivity home
+                    ? home.singleSubTasksIntent() : null;
+            if (route == null) route = new Intent(activity, target);
+            activity.startActivity(route
                     .putExtra(EXTRA_SECTION_HOME, selected)
                     .addFlags(selected ? Intent.FLAG_ACTIVITY_CLEAR_TOP
                             : Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));

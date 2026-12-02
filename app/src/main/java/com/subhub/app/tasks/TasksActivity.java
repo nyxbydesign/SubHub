@@ -142,12 +142,14 @@ public final class TasksActivity extends RolePage {
 
     @Override protected void onResume() {
         resumed = true;
-        if (repository != null) taskObservation = repository.observe(() -> {
-            if (!resumed || model == null) return;
-            if (model.loading || model.busy) taskDataDirty = true;
-            else refresh();
-        });
-        if (model != null) model.changed = this::render;
+        if (repository != null) taskObservation = repository.observe(this::refresh);
+        if (model != null) model.changed = () -> {
+            render();
+            if (taskDataDirty && !model.loading && !model.busy) {
+                taskDataDirty = false;
+                refresh();
+            }
+        };
         if (isPrimaryDomTab()) rosterObservation = com.subhub.app.remote.RemoteUi.observePresence(() -> {
             if (resumed && !isFinishing() && !model.busy) refresh();
         });
@@ -235,6 +237,9 @@ public final class TasksActivity extends RolePage {
         bindRoleNavigation();
         taskObservation = repository.observe(this::refresh);
         model.closeForm(); model.selected = ""; model.snapshot = null; renderedState = null;
+        model.readSequence++;
+        model.loading = false;
+        taskDataDirty = false;
         refresh();
     }
 
@@ -256,10 +261,14 @@ public final class TasksActivity extends RolePage {
     }
 
     @Override protected void refresh() {
-        if (model == null || !resumed) return;
+        if (model == null || !resumed || isFinishing()) return;
         if (!samePerson()) {
             body.removeAllViews();
             finish();
+            return;
+        }
+        if (model.loading || model.busy) {
+            taskDataDirty = true;
             return;
         }
         model.refresh(repository);
@@ -284,11 +293,6 @@ public final class TasksActivity extends RolePage {
             return;
         }
         if (mainTarget != null && model.loading && body.getChildCount() == 0) return;
-        if (taskDataDirty && !model.loading && !model.busy) {
-            taskDataDirty = false;
-            refresh();
-            return;
-        }
         Snapshot state = model.snapshot;
         List<Object> location = java.util.Arrays.asList(model.scope, repository.domView(),
                 primary, model.form, model.selected, model.proofAttachments);
@@ -909,8 +913,9 @@ public final class TasksActivity extends RolePage {
                     && (!repo.person.isLocal() || PersonRoutes.canEditLocal(app, repo.person));
             try { value.zone = repo.schedulingZone(); }
             catch (IllegalStateException unavailable) { value.zone = null; }
-            value.rows = repo.list(System.currentTimeMillis());
-            TaskEngine engine = repo.engine();
+            long now = System.currentTimeMillis();
+            TaskEngine engine = repo.sweptEngine(now);
+            value.rows = TaskRepository.occurrences(engine, now);
             for (TaskDefinition definition : engine.definitions()) if (engine.seriesRefused(definition.id)) value.refused.add(definition.id);
             List<Object> content = new ArrayList<>(java.util.Arrays.asList(value.scope, value.name, value.zone,
                     value.valid, value.dom, value.allowed, value.chosen, value.canCreate, value.canOptOut,

@@ -145,6 +145,10 @@ public final class HomeFavoritesAndroidTest {
             scenario.onActivity(activity -> {
                 View root = activity.findViewById(R.id.home_dom_overview);
                 assertNotSame(favoriteView.get(), root.findViewWithTag(favorite));
+                View identity = root.findViewWithTag("home_favorite_identity:" + first.id.value());
+                assertNull(identity.findViewWithTag("home_recent_connection:" + first.id.value()));
+                assertEquals(PersonUi.connection(activity, changed),
+                        androidx.core.view.ViewCompat.getStateDescription(identity));
                 String session = activity.getString(changed.serviceActive ? R.string.home_favorite_session_active
                         : R.string.home_favorite_session_inactive);
                 assertTrue(contains(root.findViewWithTag("home_favorite_session:" + first.id.value()),

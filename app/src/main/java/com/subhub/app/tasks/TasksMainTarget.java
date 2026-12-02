@@ -71,8 +71,8 @@ record TasksMainTarget(PersonId person, long controllerRevision, List<String> ed
         List<PersonId> ids;
         if (access.legacy) {
             ids = new ArrayList<>();
-            for (var row : RelationshipPanel.roster(context, People.repository(context), access,
-                    context.getResources().getConfiguration().getLocales().get(0))) ids.add(row.id);
+            for (PersonId candidate : People.repository(context).people())
+                if (subjects.includes(candidate)) ids.add(candidate);
         } else ids = RelationshipPresentation.rosterIds(access.snapshot);
         if (demo()) {
             if (!ids.isEmpty()) throw new Changed();

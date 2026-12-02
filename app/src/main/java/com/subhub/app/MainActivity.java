@@ -739,6 +739,10 @@ public final class MainActivity extends AppCompatActivity {
                         .putExtra(PenanceActivity.EXTRA_BEGIN_PAID_PAUSE, true));
     }
 
+    public Intent singleSubTasksIntent() {
+        return roleHome == null ? null : roleHome.singleSubTasksIntent();
+    }
+
     String censorArrangementDetails() {
         return new com.subhub.app.people.LocalContractDetails(this).forSection("censor");
     }

@@ -294,8 +294,7 @@ public final class PointsActivity extends RolePage {
         if (displayed != null && (dom || demoRoute)) {
             if (destination == Page.SUB) ((TextView) root.findViewById(R.id.primary_header_title))
                     .setText(displayed.name());
-            if (destination == Page.SHOP || destination == Page.HISTORY || destination == Page.EDITOR
-                    || destination == Page.HOME && (singleSub || demoRoute)) {
+            if (destination == Page.SHOP || destination == Page.HISTORY || destination == Page.EDITOR) {
                 TextView subtitle = PrimaryHeader.subtitle(root);
                 subtitle.setText(displayed.name());
                 subtitle.setVisibility(View.VISIBLE);
