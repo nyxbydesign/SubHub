@@ -177,7 +177,9 @@ SUBHUB_PASS_SOURCE_ONLY = {
         "contractDomProfileFollowsAppliedOwnerDespiteOtherRelationshipsAndUpdates",
         "rePairingCannotAttributeRetainedContractToTheNextDomOrGeneration",
         "optionalNotificationChoicesDoNotChangeAppliedWriterReceiptsOrReplay",
-        "incompletePriorNotificationDocumentCannotFailCommittedConfiguration"
+        "incompletePriorNotificationDocumentCannotFailCommittedConfiguration",
+        "legacyCommandsPreserveIndependentAppScopesAndNeverReviveRetiredRule",
+        "negotiatedAppScopesPersistIndependentlyAndConsentBlocksScopeChanges"
     ],
     "com.subhub.app.remote.RemoteEditorAndroidTest": [
         "pairedContractKeepsManageAppsAboveAnExpandablePreview",
