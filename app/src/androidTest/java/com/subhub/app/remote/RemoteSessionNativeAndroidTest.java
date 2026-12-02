@@ -159,6 +159,32 @@ public class RemoteSessionNativeAndroidTest {
         assertEquals(eightDays, CommitmentManager.observedElapsedMillis(context));
     }
 
+    @Test public void currentRemotePermanentTimeUsesMonotonicOriginAndRejectsRetiredOwners() throws Exception {
+        RemoteSessionNative.PreparedStart prepared = prepare(false);
+        assertTrue(apply(prepared));
+        int boot = 42;
+        RemoteSessionNative.PreparedStart witness = RemoteSessionNative.PreparedStart.parse(
+                prepared.json().put("boot", boot));
+        String active = RemoteProtocol.canonical(new RemoteSessionNative.Marker(witness, false, true, null, 0).json());
+        assertTrue(main().edit().putString(RemoteSessionNative.MAIN_KEY, active).commit());
+
+        RemoteSessionClock.Sample skewed = new RemoteSessionClock.Sample(
+                prepared.statistics.startedAt + 3_600_000L, prepared.startedElapsed + 1_500L, boot);
+        assertEquals(1_500L, RemoteSessionNative.currentPermanentElapsedMillis(context, skewed));
+        RemoteSessionClock.Sample zero = new RemoteSessionClock.Sample(
+                skewed.wall, prepared.startedElapsed, boot);
+        assertEquals(0L, RemoteSessionNative.currentPermanentElapsedMillis(context, zero));
+        assertTrue(main().edit().remove(StatsRepository.NATIVE_OWNER_KEY).commit());
+        assertEquals(-1L, RemoteSessionNative.currentPermanentElapsedMillis(context, skewed));
+        assertTrue(main().edit().putString(StatsRepository.NATIVE_OWNER_KEY, prepared.statistics.identity).commit());
+
+        String ended = RemoteProtocol.canonical(new RemoteSessionNative.Marker(
+                witness, true, true, skewed, 1).json());
+        assertTrue(main().edit().putString(RemoteSessionNative.MAIN_KEY, ended).commit());
+        assertEquals(-1L, RemoteSessionNative.currentPermanentElapsedMillis(context, skewed));
+        assertEquals(1_500L, RemoteSessionNative.observedPermanentElapsedMillis(context, skewed));
+    }
+
     @Test public void chosenDurationAndIdentitiesSurviveSerializationAndReplay() throws Exception {
         RemoteSessionNative.PreparedStart prepared = prepare(true);
         RemoteSessionNative.PreparedStart decoded = RemoteSessionNative.PreparedStart.parse(prepared.json());

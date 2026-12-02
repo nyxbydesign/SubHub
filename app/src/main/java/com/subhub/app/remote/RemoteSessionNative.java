@@ -392,17 +392,37 @@ public final class RemoteSessionNative implements AutoCloseable {
                 Marker value = marker(saved);
                 if (value == null || value.prepared.selectedDuration != -1 || !value.statisticsReady) return 0;
                 if (value.ended) return completedPermanentMillis(value);
-                StatsRepository.NativeSession origin = value.prepared.statistics;
-                if (!saved.getBoolean(AppModeManager.KEY_ARMED, false)
-                        || !origin.identity.equals(saved.getString(StatsRepository.NATIVE_OWNER_KEY, ""))
-                        || !saved.getString(AppModeManager.KEY_MANAGED_DEVICE_SESSION, "").isEmpty()
-                        || saved.getLong("commitment_ends_at", 0) != 0
-                        || !PermanentServiceMilestone.matchesStatistics(context, origin.identity, origin.startedAt)) return 0;
-                return PermanentServiceMilestone.elapsedMillis(permanentOrigin(value.prepared), now);
+                return Math.max(0L, activePermanentElapsedMillis(context, saved, value, now));
             } catch (JSONException | RuntimeException unavailable) {
                 return 0;
             }
         }
+    }
+
+    /** Returns -1 if no current remote permanent session owns the clock, never a closed record. */
+    public static long currentPermanentElapsedMillis(Context context, RemoteSessionClock.Sample now) {
+        synchronized (RuntimeSessionIdentity.LOCK) {
+            try {
+                SharedPreferences saved = context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0);
+                return activePermanentElapsedMillis(context, saved, marker(saved), now);
+            } catch (JSONException | RuntimeException unavailable) {
+                return -1L;
+            }
+        }
+    }
+
+    private static long activePermanentElapsedMillis(Context context, SharedPreferences saved,
+            Marker value, RemoteSessionClock.Sample now) {
+        if (value == null || value.prepared.selectedDuration != -1 || !value.statisticsReady || value.ended)
+            return -1L;
+        StatsRepository.NativeSession origin = value.prepared.statistics;
+        if (!saved.getBoolean(AppModeManager.KEY_ARMED, false)
+                || !origin.identity.equals(saved.getString(StatsRepository.NATIVE_OWNER_KEY, ""))
+                || !saved.getString(AppModeManager.KEY_MANAGED_DEVICE_SESSION, "").isEmpty()
+                || saved.getLong("commitment_ends_at", 0) != 0
+                || !PermanentServiceMilestone.matchesStatistics(context, origin.identity, origin.startedAt))
+            return -1L;
+        return PermanentServiceMilestone.elapsedMillis(permanentOrigin(value.prepared), now);
     }
 
     private static RemoteSessionClock.Sample permanentOrigin(PreparedStart start) {

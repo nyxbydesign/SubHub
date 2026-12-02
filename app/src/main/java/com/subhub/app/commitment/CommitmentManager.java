@@ -227,9 +227,13 @@ public final class CommitmentManager {
             }
             RuntimeSessionIdentity.Observed running = RuntimeSessionIdentity.observe(context, now);
             if (!running.active) return 0L;
+            long remote = RemoteSessionNative.currentPermanentElapsedMillis(context, now);
+            if (remote >= 0L) return remote; // A valid zero must not fall through to wall time.
             long monotonic = PermanentServiceMilestone.observedLocal(context, now);
             if (monotonic > 0) return monotonic;
-            if (running.statsIdentity.isEmpty()) return 0L;
+            // Unqualified remote receipts must not silently fall back to a wall-clock duration.
+            if (!values.getString(StatsRepository.NATIVE_OWNER_KEY, "").isEmpty()
+                    || running.statsIdentity.isEmpty()) return 0L;
             long start = context.getSharedPreferences(StatsRepository.PREFS_NAME, Context.MODE_PRIVATE)
                     .getLong("active_session_start_ms", 0L);
             return start > 0 && now.wall >= start ? now.wall - start : 0L;
