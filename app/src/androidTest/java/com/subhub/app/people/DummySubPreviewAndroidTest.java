@@ -610,6 +610,47 @@ public final class DummySubPreviewAndroidTest {
         }
     }
 
+    @Test public void approvedDemoUseSurvivesAnInterruptedProfileRead() throws Exception {
+        assertTrue(DummySubPreview.toggle(context));
+        PointsRepository dom = new PointsRepository(context);
+        PointsRepository sub = new PointsRepository(context, true);
+        dom.grant(PersonId.INTERNAL, 25, "Fixture credit");
+        dom.saveItem(PersonId.INTERNAL, new PointsRepository.Item("", "Pick a film", "", 4,
+                "movie", PointsRepository.Effect.CUSTOM, List.of(), 0, true));
+        sub.buy(PersonId.INTERNAL, sub.state(PersonId.INTERNAL).items().get(0));
+        PointsRepository.InventoryRow owned = sub.state(PersonId.INTERNAL).inventory().get(0);
+        sub.use(PersonId.INTERNAL, owned);
+        PointsRepository.Request use = dom.state(PersonId.INTERNAL).requests().get(0);
+        assertTrue(use.itemUse());
+        assertEquals(PointsRepository.Status.PENDING, use.status());
+        dom.decide(PersonId.INTERNAL, use.id(), true);
+        var savedProfile = internalFixture.data.acknowledged();
+
+        java.util.concurrent.FutureTask<Void> canceledRead = new java.util.concurrent.FutureTask<>(() -> {
+            Thread.currentThread().interrupt();
+            try {
+                assertThrows(com.subhub.app.internal.InternalSubStore.ReadInterruptedException.class,
+                        () -> InternalSubData.loadIfProvisioned(context));
+                assertTrue(Thread.currentThread().isInterrupted());
+            } finally { Thread.interrupted(); }
+            return null;
+        });
+        new Thread(canceledRead, "canceled-demo-profile-read").start();
+        canceledRead.get(5, java.util.concurrent.TimeUnit.SECONDS);
+
+        assertTrue(InternalSubData.loadIfProvisioned(context));
+        assertSame(internalFixture.data, InternalSubData.peek(context));
+        assertEquals(savedProfile, internalFixture.data.configuration.read());
+        assertTrue(DummySubPreview.isEnabled(context));
+        assertTrue(internalFixture.data.ownerDataReady());
+        PointsRepository.ViewState retained = dom.state(PersonId.INTERNAL);
+        assertEquals(1, retained.requests().size());
+        assertEquals(use.id(), retained.requests().get(0).id());
+        assertEquals(PointsRepository.Status.APPROVED, retained.requests().get(0).status());
+        assertEquals(21L, retained.available());
+        assertTrue(sub.state(PersonId.INTERNAL).inventory().isEmpty());
+    }
+
     @Test public void soleDemoPrimaryPointsRefreshesAfterReauthAndMatchesProfile() throws Exception {
         assertTrue(DummySubPreview.toggle(context));
         PointsRepository domPoints = new PointsRepository(context);

@@ -16,6 +16,8 @@ public final class InternalSubData {
     private static final java.util.Set<Context> FAILED = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
     private static final Map<Context, InternalSubData> OPEN = new IdentityHashMap<>();
     private static final Map<Context, java.util.concurrent.CompletableFuture<InternalSubData>> OPENING = new IdentityHashMap<>();
+    private static final java.util.concurrent.ExecutorService OPENERS = java.util.concurrent.Executors.newSingleThreadExecutor(
+            r -> new Thread(r, "subhub-internal-open"));
     private final java.util.concurrent.ExecutorService writes = java.util.concurrent.Executors.newSingleThreadExecutor(r -> new Thread(r, "subhub-internal-writes"));
     private volatile Thread ownerThread;
     private volatile boolean ownerDataReady;
@@ -167,32 +169,35 @@ public final class InternalSubData {
             pending = OPENING.get(app); opener = pending == null;
             if (opener) { pending = new java.util.concurrent.CompletableFuture<>(); OPENING.put(app, pending); }
         }
-        if (opener) {
-            try {
-                InternalSubData opened = new InternalSubData(FileInternalSubBackend.openExisting(parent(app, false)));
-                // This is the chosen singleton, not a speculative candidate. Ordinary reads never provision.
-                try { opened.initializeOwnerData(app, OwnerDataProvisioning.Decision.OPEN_EXISTING); }
-                catch (RuntimeException unavailable) {
-                    // Retain readable profile data, but the attached failed broker stays unavailable.
-                    // A missing runtime namespace is not evidence authorizing profile-only migration.
-                    opened.ownerDataReady = false;
-                    InternalOwnerDataBroker.attached(opened).closeAfterDrain().exceptionally(ignored -> null);
-                }
-                synchronized (InternalSubData.class) {
-                    if (FAILED.contains(app)) throw new IllegalStateException("Internal Sub provisioning needs recovery");
-                    OPEN.put(app, opened); OPENING.remove(app);
-                }
-                com.subhub.app.tasks.InternalTaskRuntime.ownerReady(app, opened);
-                pending.complete(opened);
-            } catch (Throwable unavailable) {
-                synchronized (InternalSubData.class) { FAILED.add(app); OPENING.remove(app); }
-                pending.completeExceptionally(unavailable);
-            }
-        }
+        // A canceled page may stop waiting. It does not own the sole data opener.
+        if (opener) OPENERS.execute(() -> openExisting(app, pending));
         try { return pending.get(); }
         catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); throw new IllegalStateException("Internal data open interrupted", interrupted); }
         catch (java.util.concurrent.ExecutionException unavailable) { throw new IllegalStateException("Internal Sub data unavailable", unavailable.getCause()); }
     }
+    private static void openExisting(Context app, java.util.concurrent.CompletableFuture<InternalSubData> pending) {
+        try {
+            InternalSubData opened = new InternalSubData(FileInternalSubBackend.openExisting(parent(app, false)));
+            // This is the chosen singleton, not a speculative candidate. Ordinary reads never provision.
+            try { opened.initializeOwnerData(app, OwnerDataProvisioning.Decision.OPEN_EXISTING); }
+            catch (RuntimeException unavailable) {
+                // Retain readable profile data, but the attached failed broker stays unavailable.
+                // A missing runtime namespace is not evidence authorizing profile-only migration.
+                opened.ownerDataReady = false;
+                InternalOwnerDataBroker.attached(opened).closeAfterDrain().exceptionally(ignored -> null);
+            }
+            synchronized (InternalSubData.class) {
+                if (FAILED.contains(app)) throw new IllegalStateException("Internal Sub provisioning needs recovery");
+                OPEN.put(app, opened); OPENING.remove(app);
+            }
+            com.subhub.app.tasks.InternalTaskRuntime.ownerReady(app, opened);
+            pending.complete(opened);
+        } catch (Throwable unavailable) {
+            synchronized (InternalSubData.class) { FAILED.add(app); OPENING.remove(app); }
+            pending.completeExceptionally(unavailable);
+        }
+    }
+
     /** Page workers distinguish absent data from a failed established open. */
     public static boolean loadIfProvisioned(Context source) {
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
@@ -213,6 +218,8 @@ public final class InternalSubData {
                 // A concurrent CAS listener may already have published a newer ACK while this read completed.
                 if (durable.revision >= value.acknowledged.revision) value.acknowledged = durable;
             }
+        } catch (InternalSubStore.ReadInterruptedException interrupted) {
+            throw interrupted;
         } catch (RuntimeException unavailable) {
             synchronized (InternalSubData.class) { FAILED.add(app); }
             throw unavailable;

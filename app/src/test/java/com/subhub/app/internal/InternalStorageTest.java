@@ -1,5 +1,11 @@
 package com.subhub.app.internal;
 
+import static org.junit.Assert.*;
+
+import java.io.IOException;
+import java.nio.channels.ClosedByInterruptException;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
 
 public final class InternalStorageTest {
@@ -25,4 +31,37 @@ public final class InternalStorageTest {
     @Test public void trustedPhysicalParentAliasIsCanonicalizedOnlyAtBoundary() throws Exception { InternalStorageChecks.trustedPhysicalParentAliasIsCanonicalizedOnlyAtBoundary(); }
     @Test public void ownedRootSymlinkIsNeverCanonicalizedIntoSiblingData() throws Exception { InternalStorageChecks.ownedRootSymlinkIsNeverCanonicalizedIntoSiblingData(); }
     @Test public void lazyOwnedDirectoryCreationIsConcurrentAndRejectsNonDirectories() throws Exception { InternalStorageChecks.lazyOwnedDirectoryCreationIsConcurrentAndRejectsNonDirectories(); }
+
+    @Test public void interruptedReadDoesNotPoisonTheStoreButCorruptionDoes() {
+        InternalSubRecord record = InternalSubStore.initial(new InternalProfile("Demo Sub", "", "", "", 0), Map.of());
+        AtomicReference<IOException> failure = new AtomicReference<>();
+        InternalSubStore store = new InternalSubStore(new InternalSubStore.Backend() {
+            @Override public InternalSubRecord read() throws IOException {
+                IOException current = failure.get();
+                if (current != null) throw current;
+                return record;
+            }
+            @Override public InternalSubStore.Outcome compareAndSet(InternalSubRecord expected, InternalSubRecord next) {
+                throw new AssertionError("A read must not write");
+            }
+        });
+        ClosedByInterruptException interrupt = new ClosedByInterruptException();
+        failure.set(interrupt);
+        try {
+            assertSame(interrupt, assertThrows(InternalSubStore.ReadInterruptedException.class, store::read).getCause());
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally { Thread.interrupted(); }
+        failure.set(null);
+        assertEquals(record, store.read());
+
+        IOException corruption = new IOException("Invalid durable profile");
+        failure.set(corruption);
+        Thread.currentThread().interrupt();
+        try {
+            assertSame(corruption, assertThrows(InternalSubStore.PersistenceException.class, store::read).getCause());
+        } finally { Thread.interrupted(); }
+        failure.set(null);
+        assertEquals(InternalSubStore.Outcome.UNCERTAIN,
+                assertThrows(InternalSubStore.PersistenceException.class, store::read).outcome);
+    }
 }

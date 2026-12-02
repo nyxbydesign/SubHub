@@ -110,6 +110,8 @@ public class PeopleActivity extends androidx.appcompat.app.AppCompatActivity imp
         }, failure -> {
             try {
                 if (!resumed || !mayManagePeople()) return;
+                displayedControllerRevision = requestedController;
+                displayedInternalGeneration = InternalRoster.generation(this);
                 showRosterUnavailable();
             } finally { finishRefresh(); }
         });
