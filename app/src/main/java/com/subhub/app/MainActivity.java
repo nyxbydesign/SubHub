@@ -36,6 +36,7 @@ import com.subhub.app.penance.PaidPauseManager;
 import com.subhub.app.penance.PenanceActivity;
 import com.subhub.app.penance.PenanceManager;
 import com.subhub.app.penance.PenanceSnapshot;
+import com.subhub.app.penance.WalletCurrency;
 import com.subhub.app.permissions.HomePermissionPolicy;
 import com.subhub.app.security.ControllerEditMode;
 import com.subhub.app.security.ControllerPinGate;
@@ -718,8 +719,8 @@ public final class MainActivity extends AppCompatActivity {
                                     CommitmentManager.formatDuration(paidPause.remainingMillis()))
                             : getString(
                                     R.string.paid_pause_buy,
-                                    walletManager.money(paidPause.getPriceCents()),
-                                    paidPauseDuration(paidPause.getDurationMinutes())));
+                                    paidPauseDuration(paidPause.getDurationMinutes()),
+                                    WalletCurrency.formatCompactQuote(walletManager.getCurrency(), paidPause.getPriceCents())));
         }
     }
 

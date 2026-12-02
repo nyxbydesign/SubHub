@@ -12,6 +12,13 @@ public final class WalletCurrencyTest {
         assertEquals("$92233720368547758.07", WalletCurrency.format("USD", Long.MAX_VALUE));
     }
 
+    @Test public void compactQuotesKeepFractionalAmountsAndUseCurrencySpecificSymbolPlacement() {
+        assertEquals("100€", WalletCurrency.formatCompactQuote("EUR", 10000));
+        assertEquals("100.01€", WalletCurrency.formatCompactQuote("EUR", 10001));
+        assertEquals("$100", WalletCurrency.formatCompactQuote("USD", 10000));
+        assertEquals("$100.10", WalletCurrency.formatCompactQuote("USD", 10010));
+    }
+
     @Test public void legacyEntriesRemainEurAndStatusTransitionsKeepUsd() {
         PenanceEvent legacy = new PenanceEvent("old", 0, 0, 100, 1,
                 PenanceEvent.Status.PAID, "old-settlement");

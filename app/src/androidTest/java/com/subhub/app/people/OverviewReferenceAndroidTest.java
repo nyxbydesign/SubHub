@@ -830,8 +830,10 @@ public final class OverviewReferenceAndroidTest {
         try {
             review.setVisibility(View.VISIBLE);
             pause.setVisibility(View.VISIBLE);
-            pause.setText(a.getString(R.string.paid_pause_buy, "€100.00",
-                    a.getResources().getQuantityString(R.plurals.paid_pause_hours, 24, 24)));
+            pause.setText(a.getString(R.string.paid_pause_buy,
+                    a.getResources().getQuantityString(R.plurals.paid_pause_hours, 24, 24),
+                    com.subhub.app.penance.WalletCurrency.formatCompactQuote("EUR", 10000)));
+            assertEquals("Pause 24 hours for 100€", pause.getText().toString());
             int wide = View.MeasureSpec.makeMeasureSpec(PersonUi.dp(a, 370), View.MeasureSpec.EXACTLY);
             int narrow = View.MeasureSpec.makeMeasureSpec(PersonUi.dp(a, 240), View.MeasureSpec.EXACTLY);
             int height = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
