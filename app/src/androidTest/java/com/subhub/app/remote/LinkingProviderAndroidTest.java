@@ -297,11 +297,19 @@ public final class LinkingProviderAndroidTest extends LinkingFixture {
         RemoteKeyholder authenticator=new RemoteKeyholder(context,store,secrets);
         String seed=store.authorityAccess(()->authenticator.provisionSub(store.peer(DOM,invite.id),SUB));
         RetainedPairingFixture.activateRetainedPeer(store, DOM, invite.id);ControllerPinManager.enterSubMode();
+        com.subhub.app.people.ProfileData profile = new com.subhub.app.people.ProfileData(
+                "Paired Dom", "Retained identity", "", "Woman", 34);
+        assertTrue(RemoteProfiles.receive(store, store.peer(DOM, invite.id),
+                RemoteProfiles.encode(profile, RemoteProtocol.Role.DOM, true), true, false));
+        RelationshipUi.Snapshot paired = await(real.snapshot());
+        assertEquals(RemotePersonRepository.id(store.peer(DOM, invite.id)), paired.governingDom.personId);
+        assertEquals(profile, paired.governingDomProfile);
         assertEquals(com.subhub.app.security.ControllerAuthenticator.Result.SUCCESS,store.authorityAccess(()->authenticator.verifyCode(com.subhub.app.security.Totp.code(seed,System.currentTimeMillis()/com.subhub.app.security.Totp.STEP_MILLIS))));
         assertFalse(cancelFixtureInvite(invite, PairingLifecycleClock.Direction.ACCEPT));
         assertFalse(cancelFixtureInvite(invite, PairingLifecycleClock.Direction.CREATE));
         assertEquals(RemoteStore.State.ACTIVE,store.peer(DOM,invite.id).state);assertEquals(1,count("formal_governing_slots"));
         store.revoke(DOM,invite.id);assertEquals(RemoteStore.State.REVOKED,store.peer(DOM,invite.id).state);assertEquals(0,count("formal_governing_slots"));
+        assertNull(await(real.snapshot()).governingDomProfile);
     }
 }
 

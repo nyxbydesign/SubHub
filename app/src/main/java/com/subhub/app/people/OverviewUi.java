@@ -187,9 +187,14 @@ public final class OverviewUi {
     }
 
     public static Identity identity(LinearLayout parent, ProfileData profile, boolean dom, String prefix) {
+        return identity(parent, profile, dom, prefix, null);
+    }
+
+    static Identity identity(LinearLayout parent, ProfileData profile, boolean dom, String prefix,
+            android.graphics.Bitmap portrait) {
         Context context = parent.getContext();
         LinearLayout row = new LinearLayout(context); row.setGravity(Gravity.CENTER_VERTICAL);
-        View avatar = ProfileViews.avatar(context, profile); avatar.setTag(prefix + "_avatar");
+        View avatar = new ProfileAvatarView(context, profile, portrait); avatar.setTag(prefix + "_avatar");
         row.addView(avatar, new LinearLayout.LayoutParams(dp(context, 56), dp(context, 56)));
         LinearLayout copy = PersonUi.column(context);
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -2, 1);

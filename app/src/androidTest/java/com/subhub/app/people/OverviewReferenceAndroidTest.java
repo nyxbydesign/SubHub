@@ -346,8 +346,15 @@ public final class OverviewReferenceAndroidTest {
                     if (!session.isShown() || tagged(candidate, "overview_session_state") == null)
                         missing.add("Session status");
                     if (!candidate.findViewById(R.id.service_elapsed).isShown()) missing.add("Session time served");
-                    for (String tag : List.of("home_contract_dom_name", "home_tasks", "home_app_time",
-                            "achievement_next", "home_help"))
+                    if (!hasText(tagged(candidate, "home_contract_dom_name"), "Nova")) missing.add("Dom name");
+                    if (!hasText(tagged(candidate, "home_contract_dom_details"), "34")
+                            || !hasText(tagged(candidate, "home_dom_about"), "Clear plans. Room to grow."))
+                        missing.add("Dom details");
+                    View avatar = tagged(candidate, "home_contract_dom_avatar");
+                    if (!(avatar instanceof ViewGroup avatarGroup)
+                            || !(avatarGroup.getChildAt(1) instanceof android.widget.ImageView picture)
+                            || !picture.isShown() || picture.getDrawable() == null) missing.add("Dom photo");
+                    for (String tag : List.of("home_tasks", "home_app_time", "achievement_next", "home_help"))
                         if (tagged(candidate, tag) == null) missing.add(tag);
                     View journal = tagged(candidate, "home_journal:sub");
                     if (journal == null || !hasText(journal, "Today's progress")) missing.add("saved Journal entry");
@@ -724,8 +731,7 @@ public final class OverviewReferenceAndroidTest {
 
     private AutoCloseable localDomFixture() {
         RelationshipUi.Snapshot snapshot = new RelationshipUi.Snapshot(true, "overview-local-fixture",
-                List.of(new RelationshipUi.Participant("overview-dom", RelationshipUi.Role.DOM, ProfileStore.load(context, true)),
-                        new RelationshipUi.Participant("overview-sub", RelationshipUi.Role.SUB, ProfileStore.load(context, false))),
+                List.of(new RelationshipUi.Participant("overview-sub", RelationshipUi.Role.SUB, ProfileStore.load(context, false))),
                 Collections.emptyList(), new RelationshipUi.Edge("overview-relationship", "overview-generation",
                         "overview-dom", "overview-sub", RelationshipUi.Delivery.LOCAL, "ACTIVE", 1, PersonId.LOCAL,
                         RelationshipUi.Availability.AVAILABLE, PersonSnapshot.Freshness.CURRENT), Collections.emptyList());

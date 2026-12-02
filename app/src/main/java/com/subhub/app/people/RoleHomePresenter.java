@@ -198,6 +198,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
         java.util.Locale locale = activity.getResources().getConfiguration().getLocales().get(0);
         long controllerRevision = ControllerPinManager.domWorkspaceRevision();
         long requestRevision = extraTime.revision();
+        AssignedDom previousDom = subDom;
         boolean firstDomComposition = dom && (domPeople == null || domPeople.getParent() != domBody);
         boolean firstSubComposition = !dom && (subAchievements == null || subAchievements.getParent() != subBody);
         data.load("role-home", () -> {
@@ -220,6 +221,8 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
             }
             AssignedDom assigned = dom || access == null ? null : access.legacy
                     ? assignedDom(application) : formalAssignedDom(application, access.snapshot, values.get(0));
+            if (assigned != null && assigned.profile != null)
+                assigned = assigned.withPortrait(previousDom);
             com.subhub.app.remote.ExtraTimeRequests.Snapshot requests = null;
             if (!dom) try {
                 requests = new com.subhub.app.remote.ExtraTimeRequests(application, PersonId.LOCAL)
@@ -601,7 +604,8 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
                         : dom != null && dom.profile != null ? dom.profile : person.contractDom;
                 if (profile == null) profile = ProfileData.empty(dom == null
                         ? activity.getString(R.string.role_unknown_data) : dom.name);
-                OverviewUi.Identity identity = OverviewUi.identity(relationship, profile, true, "home_contract_dom");
+                OverviewUi.Identity identity = OverviewUi.identity(relationship, profile, true, "home_contract_dom",
+                        subFormal ? dom.portrait : null);
                 if (!profile.about.isEmpty()) {
                     TextView about = OverviewUi.text(activity, profile.about, 13, false);
                     about.setMaxLines(2); about.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -758,14 +762,17 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
             if (participant.role == com.subhub.app.relationships.RelationshipUi.Role.SUB
                     && participant.ref.equals(edge.subParticipantRef)) localSub = true;
         if (person.id.isLocal() && localSub) {
-            if (edge.delivery == com.subhub.app.relationships.RelationshipUi.Delivery.PEER) {
+            profile = snapshot.governingDomProfile;
+            if (profile == null && edge.delivery == com.subhub.app.relationships.RelationshipUi.Delivery.PEER) {
                 // personId includes the peer generation, independently of the formal relationship generation.
                 if (!edge.personId.isLocal() && edge.personId.equals(person.contractDomId))
                     profile = person.contractDom;
-            } else if (edge.personId.isLocal()) {
+            } else if (profile == null && edge.personId.isLocal()) {
                 for (com.subhub.app.relationships.RelationshipUi.Participant participant : snapshot.localParticipants)
                     if (participant.role == com.subhub.app.relationships.RelationshipUi.Role.DOM
                             && participant.ref.equals(edge.domParticipantRef)) profile = participant.profile;
+                if (profile == null && LocalPersonRepository.LOCAL_CONTRACT_DOM_ID.equals(person.contractDomId))
+                    profile = person.contractDom;
             }
         }
         return new AssignedDom(profile == null ? context.getString(R.string.role_unknown_data) : profile.name,
@@ -778,9 +785,21 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
         final String name;
         final int status;
         final ProfileData profile;
+        final android.graphics.Bitmap portrait;
         AssignedDom(String name, int status) { this(name, status, null); }
         AssignedDom(String name, int status, ProfileData profile) {
-            this.name = name; this.status = status; this.profile = profile;
+            this(name, status, profile, null);
+        }
+        private AssignedDom(String name, int status, ProfileData profile, android.graphics.Bitmap portrait) {
+            this.name = name;
+            this.status = status;
+            this.profile = profile;
+            this.portrait = portrait;
+        }
+        AssignedDom withPortrait(AssignedDom previous) {
+            android.graphics.Bitmap next = previous != null && previous.profile != null
+                    && previous.profile.avatar.equals(profile.avatar) ? previous.portrait : ProfileImages.decode(profile.avatar);
+            return new AssignedDom(name, status, profile, next);
         }
     }
 

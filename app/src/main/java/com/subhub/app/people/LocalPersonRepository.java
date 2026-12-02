@@ -28,6 +28,7 @@ import java.util.Set;
 
 /** Adapts the existing on-device stores; never supplies a remote identity. */
 public final class LocalPersonRepository implements PersonRepository {
+    static final PersonId LOCAL_CONTRACT_DOM_ID = new PersonId("journal_local_dom");
     private final Context context;
     public LocalPersonRepository(Context context) { this.context = context.getApplicationContext(); }
 
@@ -219,7 +220,7 @@ public final class LocalPersonRepository implements PersonRepository {
         return person.withContractDom(localDomOwner ? ProfileStore.load(context, true)
                         : ProfileData.empty(context.getString(R.string.header_subtitle_dom)),
                         localDomOwner && com.subhub.app.security.ControllerPinManager.isConfigured(context)
-                                ? new PersonId("journal_local_dom") : null);
+                                ? LOCAL_CONTRACT_DOM_ID : null);
     }
 
     private Map<String, Boolean> localConsent() {
