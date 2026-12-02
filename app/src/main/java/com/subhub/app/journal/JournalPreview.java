@@ -99,14 +99,7 @@ public final class JournalPreview extends LinearLayout implements DefaultLifecyc
             setOrientation(VERTICAL); setTag("home_journal:" + (dom ? "dom" : "sub"));
             OverviewUi.HomeHeader header = OverviewUi.homeHeader(this, R.string.overview_your_journal);
             TextView action = (TextView) header.action(R.string.overview_open_journal, open);
-            action.setTextColor(activity.getColor(R.color.accent_text));
             action.setTag("overview_open_journal");
-            metadata = OverviewUi.text(activity, "", 12, false);
-            metadata.setTag("overview_journal_sharing");
-            metadata.setGravity(Gravity.START);
-            metadata.setPadding(0, PersonUi.dp(activity, 4), 0, 0);
-            metadata.setVisibility(GONE);
-            addView(metadata, new LayoutParams(-1, -2));
             LinearLayout row = new LinearLayout(activity); row.setGravity(android.view.Gravity.CENTER_VERTICAL);
             row.setMinimumHeight(PersonUi.dp(activity, 52));
             android.widget.ImageView icon = new android.widget.ImageView(activity); icon.setImageResource(R.drawable.ic_journal);
@@ -119,6 +112,12 @@ public final class JournalPreview extends LinearLayout implements DefaultLifecyc
             summary = OverviewUi.text(activity, activity.getString(R.string.profile_journal_loading), 14, false);
             summary.setMaxLines(2); summary.setEllipsize(android.text.TextUtils.TruncateAt.END);
             summary.setTag("overview_journal_preview"); copy.addView(summary, new LayoutParams(-1, -2));
+            metadata = OverviewUi.text(activity, "", 12, false);
+            metadata.setTag("overview_journal_sharing");
+            metadata.setGravity(Gravity.START);
+            metadata.setPadding(0, PersonUi.dp(activity, 4), 0, 0);
+            metadata.setVisibility(GONE);
+            copy.addView(metadata, new LayoutParams(-1, -2));
             addView(row, new LayoutParams(-1, -2)); entryAction = this;
             OverviewUi.click(this, open);
             // Keep the existing touch shortcut without announcing a second Journal action.

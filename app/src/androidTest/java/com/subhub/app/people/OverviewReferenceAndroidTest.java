@@ -925,6 +925,7 @@ public final class OverviewReferenceAndroidTest {
         TextView action = header.findViewWithTag("overview_open_journal");
         TextView status = card.findViewWithTag("overview_journal_sharing");
         assertEquals(card.getContext().getString(R.string.overview_open_journal), action.getText().toString());
+        assertEquals(card.getContext().getColor(R.color.text_secondary), action.getCurrentTextColor());
         assertTrue(action.isClickable());
         String expectedLabel = card.getContext().getString(sharing);
         assertEquals(expectedLabel, status.getContentDescription().toString());
@@ -941,8 +942,8 @@ public final class OverviewReferenceAndroidTest {
         } else {
             assertTrue(actionBounds.height() >= PersonUi.dp(card.getContext(), 48));
         }
-        assertEquals(title.left, statusBounds.left);
-        assertTrue(title.bottom <= statusBounds.top && statusBounds.bottom <= preview.top);
+        assertEquals(preview.left, statusBounds.left);
+        assertTrue(title.bottom <= preview.top && preview.bottom <= statusBounds.top);
         for (TextView text : new TextView[]{action, status}) {
             android.text.Layout layout = text.getLayout();
             int width = text.getWidth() - text.getCompoundPaddingLeft() - text.getCompoundPaddingRight();
