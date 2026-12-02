@@ -22,7 +22,7 @@ public final class AppSelectionPanel extends LinearLayout implements androidx.li
 
     private final StateToggle all;
     private final TextView count, allHelp;
-    private final ListView list;
+    private final AppList list;
     private final Set<String> included = new LinkedHashSet<>();
     private List<InstalledAppCatalog.Entry> entries;
     private IncludedAppsAdapter adapter;
@@ -32,7 +32,7 @@ public final class AppSelectionPanel extends LinearLayout implements androidx.li
     private AsyncUiScope jobs;
     private BooleanSupplier editable;
     private Runnable changed;
-    private boolean rendering, countOnlyForOverride, catalogLoaded;
+    private boolean rendering, countOnlyForOverride, catalogLoaded, compactDropdown;
     private AppCompatActivity host;
     private AutoCloseable iconObserver;
     private long iconEpoch;
@@ -62,7 +62,7 @@ public final class AppSelectionPanel extends LinearLayout implements androidx.li
         content.setId(R.id.app_list_content);
         content.setOrientation(VERTICAL);
         addView(content, new LayoutParams(-1, -2));
-        list = new ListView(context);
+        list = new AppList(context);
         list.setId(R.id.app_list);
         list.setNestedScrollingEnabled(true);
         list.setDivider(null);
@@ -70,6 +70,18 @@ public final class AppSelectionPanel extends LinearLayout implements androidx.li
         content.addView(list, new LayoutParams(-1, dp(360)));
         all.setEnabled(false);
         all.setOnCheckedChangeListener((button, selected) -> selectAll(selected));
+    }
+
+    void useDropdownViewport() {
+        compactDropdown = true;
+        all.setSaveEnabled(false);
+        // A standard row has a 48dp checkbox and 8dp of vertical padding.
+        list.maxHeight = dp(6 * 56);
+        LayoutParams size = new LayoutParams(-1, -2);
+        size.topMargin = dp(6);
+        list.setLayoutParams(size);
+        list.setItemsCanFocus(true);
+        list.setDescendantFocusability(FOCUS_AFTER_DESCENDANTS);
     }
 
     public void setCountOnlyForOverride(boolean compact) {
@@ -121,7 +133,10 @@ public final class AppSelectionPanel extends LinearLayout implements androidx.li
             catalogLoaded = true;
             showEntries(loaded);
             refresh();
-        }, failure -> count.setText(R.string.settings_apps_unavailable));
+        }, failure -> {
+            count.setText(R.string.settings_apps_unavailable);
+            if (compactDropdown) count.setVisibility(VISIBLE);
+        });
     }
 
     private void showEntries(List<InstalledAppCatalog.Entry> values) {
@@ -172,7 +187,7 @@ public final class AppSelectionPanel extends LinearLayout implements androidx.li
         all.setChecked(allApps);
         all.setEnabled(catalogLoaded && editable.getAsBoolean());
         allHelp.setVisibility(allApps ? VISIBLE : GONE);
-        count.setVisibility(!countOnlyForOverride || allApps ? VISIBLE : GONE);
+        count.setVisibility(!compactDropdown && (!countOnlyForOverride || allApps) ? VISIBLE : GONE);
         count.setText(getResources().getQuantityString(R.plurals.apps_selected_count,
                 included.size(), included.size()));
         rendering = false;
@@ -219,6 +234,21 @@ public final class AppSelectionPanel extends LinearLayout implements androidx.li
         stopIcons();
         if (jobs != null) jobs.cancel("included-app-selector");
         super.onDetachedFromWindow();
+    }
+
+    private static final class AppList extends ListView {
+        private int maxHeight;
+
+        AppList(Context context) { super(context); }
+
+        @Override protected void onMeasure(int widthSpec, int heightSpec) {
+            if (maxHeight > 0) {
+                int available = MeasureSpec.getMode(heightSpec) == MeasureSpec.UNSPECIFIED
+                        ? maxHeight : Math.min(maxHeight, MeasureSpec.getSize(heightSpec));
+                heightSpec = MeasureSpec.makeMeasureSpec(available, MeasureSpec.AT_MOST);
+            }
+            super.onMeasure(widthSpec, heightSpec);
+        }
     }
 
     private int dp(int value) { return Math.round(value * getResources().getDisplayMetrics().density); }

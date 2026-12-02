@@ -137,39 +137,60 @@ public final class UxFlowRegressionAndroidTest {
         apps.setTimeLimitsAllAppsEnabled(false);
         apps.saveTimeLimitSelectedPackages(Set.of());
         try (ActivityScenario<AppModeActivity> scenario = ActivityScenario.launch(AppModeActivity.class)) {
-            assertAppSelector(true, () -> onView(withId(R.id.limits_manage_apps))
-                    .perform(NativeUiActions.revealAboveNavigation(), click()));
+            assertTimeLimitsSelector();
         }
         try (ActivityScenario<com.subhub.app.settings.SettingsActivity> scenario =
                      ActivityScenario.launch(com.subhub.app.settings.SettingsActivity.class)) {
-            assertAppSelector(false, () -> onView(withTagValue(is("censor_apps_settings")))
-                    .perform(NativeUiActions.revealAboveNavigation(), click()));
+            assertCensorAppsExpanded(scenario, false);
+            tapCensorApps();
+            assertCensorAppsExpanded(scenario, true);
+            scenario.recreate();
+            assertCensorAppsExpanded(scenario, true);
+            tapCensorApps();
+            assertCensorAppsExpanded(scenario, false);
         }
         assertEquals(censor, apps.getCensorSelectedPackages());
         assertTrue(apps.getTimeLimitSelectedPackages().isEmpty());
         assertFalse(apps.isArmed());
     }
 
-    private void assertAppSelector(boolean timeLimits, Runnable open) {
+    private static void tapCensorApps() {
+        onView(withTagValue(is("censor_apps_settings")))
+                .perform(NativeUiActions.revealAboveNavigation(), click());
+    }
+
+    private static void assertCensorAppsExpanded(
+            ActivityScenario<com.subhub.app.settings.SettingsActivity> scenario, boolean expanded) {
+        scenario.onActivity(activity -> {
+            View panel = activity.findViewById(R.id.person_apps_panel);
+            assertEquals(expanded, panel.isShown());
+            View header = activity.findViewById(android.R.id.content).findViewWithTag("censor_apps_settings");
+            TextView selected = header.findViewWithTag("overview_row_value");
+            assertEquals(activity.getResources().getQuantityString(R.plurals.apps_selected_count, 1, 1),
+                    selected.getText().toString());
+            assertEquals(activity.getString(expanded ? R.string.section_expanded : R.string.section_collapsed),
+                    androidx.core.view.ViewCompat.getStateDescription(header).toString());
+        });
+    }
+
+    private void assertTimeLimitsSelector() {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
         Instrumentation.ActivityMonitor monitor = instrumentation.addMonitor(
                 LocalAppsActivity.class.getName(), null, false);
         Activity destination = null;
         try {
-            open.run();
+            onView(withId(R.id.limits_manage_apps)).perform(NativeUiActions.revealAboveNavigation(), click());
             destination = monitor.waitForActivityWithTimeout(5000);
             assertNotNull(destination);
             instrumentation.waitForIdleSync();
             Activity opened = destination;
             instrumentation.runOnMainSync(() -> {
                 assertEquals(View.VISIBLE, opened.findViewById(R.id.app_list_content).getVisibility());
-                assertEquals(timeLimits, opened.getIntent().getBooleanExtra(LocalAppsActivity.EXTRA_TIME_LIMITS, false));
+                assertTrue(opened.getIntent().getBooleanExtra(LocalAppsActivity.EXTRA_TIME_LIMITS, false));
                 TextView title = opened.findViewById(R.id.primary_header_title);
-                assertEquals(opened.getString(timeLimits ? R.string.limits_apps_title : R.string.person_apps_title),
-                        title.getText().toString());
+                assertEquals(opened.getString(R.string.limits_apps_title), title.getText().toString());
                 TextView selected = opened.findViewById(R.id.selected_count);
-                int count = timeLimits ? 0 : 1;
-                assertEquals(opened.getResources().getQuantityString(R.plurals.apps_selected_count, count, count),
+                assertEquals(opened.getResources().getQuantityString(R.plurals.apps_selected_count, 0, 0),
                         selected.getText().toString());
             });
         } finally {

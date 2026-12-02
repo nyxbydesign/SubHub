@@ -3,6 +3,7 @@ package com.subhub.app.remote;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.action.ViewActions.scrollTo;
+import static androidx.test.espresso.action.ViewActions.swipeUp;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withTagValue;
 import static com.subhub.app.NativeUiActions.revealAboveNavigation;
@@ -139,6 +140,55 @@ public class RemoteEditorAndroidTest {
         assertEquals(37, savedApps.getJSONObject("allowances").getInt("com.android.settings"));
         assertFalse(AppScopeContractFields.censor(configuration).all());
         assertFalse(AppScopeContractFields.timeLimits(configuration).all());
+        assertEquals(before, local.getAll());
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void pairedCensorDropdownScrollsToAppsBelowItsHeightCapAndSavesTheSelection() throws Exception {
+        String dom = source.peers(false).get(0).identity;
+        feature.store.putMetadata(peer.identity, generation, AppScopeContractFields.VERSION, "1");
+        JSONObject baseline = RemoteConfigurationAndroidTest.configuration();
+        JSONObject scopes = baseline.getJSONObject("apps");
+        scopes.remove("all");
+        scopes.remove("packages");
+        JSONObject selected = new JSONObject().put("all", false)
+                .put("packages", new JSONArray(List.of("com.android.settings")));
+        scopes.put("censor", selected).put("timeLimits", new JSONObject(selected.toString()));
+        source.publish(dom, generation, RemoteProtocol.Stream.BASELINE, "active", baseline, false, 2);
+        feature.store.receive(peer.identity, source.nextBatch(dom, generation, RemoteProtocol.Stream.BASELINE));
+        String packagePrefix = "com.example.fixture.app";
+        for (int index = 1; index <= 8; index++)
+            source.publish(dom, generation, RemoteProtocol.Stream.APP_CATALOG, packagePrefix + index,
+                    new JSONObject().put("label", "Test app " + index), false, 2);
+        feature.store.receive(peer.identity, source.nextBatch(dom, generation, RemoteProtocol.Stream.APP_CATALOG));
+        SharedPreferences local = context.getSharedPreferences(
+                com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME, 0);
+        Map<String, ?> before = new HashMap<>(local.getAll());
+        String lastApp = packagePrefix + "8";
+        try (ActivityScenario<SettingsActivity> page = ActivityScenario.launch(pairedIntent(SettingsActivity.class))) {
+            onView(withTagValue(is("censor_apps_settings"))).perform(revealAboveNavigation(), click());
+            await(() -> {
+                AtomicReference<Boolean> ready = new AtomicReference<>(false);
+                page.onActivity(editor -> {
+                    ListView list = editor.findViewById(R.id.app_list);
+                    ready.set(list.getCount() == 9 && list.getHeight() > 0 && list.canScrollVertically(1));
+                });
+                return ready.get();
+            });
+            page.onActivity(editor -> {
+                ListView list = editor.findViewById(R.id.app_list);
+                assertTrue(list.getHeight() <= PersonUi.dp(editor, 336));
+                assertNull(list.findViewWithTag("included:" + lastApp));
+            });
+            assertNull(feature.store.latestCommand(peer.identity, generation));
+            onView(withId(R.id.app_list)).perform(revealAboveNavigation(), swipeUp());
+            onView(withTagValue(is("included:" + lastApp))).perform(revealAboveNavigation(), click());
+            await(() -> feature.store.latestCommand(peer.identity, generation) != null);
+        }
+        RemoteStore.Command command = feature.store.latestCommand(peer.identity, generation);
+        JSONObject saved = new JSONObject(command.body).getJSONObject("configuration");
+        assertEquals(Set.of("com.android.settings", lastApp), AppScopeContractFields.censor(saved).selected());
+        assertEquals(Set.of("com.android.settings"), AppScopeContractFields.timeLimits(saved).selected());
         assertEquals(before, local.getAll());
     }
 

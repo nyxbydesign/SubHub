@@ -8,6 +8,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.CompoundButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.SeekBar;
@@ -15,6 +16,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.view.ViewCompat;
 
 import com.subhub.app.R;
 import com.subhub.app.capture.CensorImageEditor;
@@ -23,6 +25,8 @@ import com.subhub.app.detection.DetectionPreset;
 import com.subhub.app.detection.DetectorConfig;
 import com.subhub.app.detection.text.TextSmutConfig;
 import com.subhub.app.overlay.CensorPhrases;
+import com.subhub.app.people.OverviewUi;
+import com.subhub.app.people.PersonUi;
 import com.subhub.app.security.ControllerEditMode;
 import com.subhub.app.security.ControllerPinGate;
 import com.subhub.app.security.ControllerPinManager;
@@ -36,10 +40,15 @@ import java.util.function.IntConsumer;
 
 /** Styled, source-native editor for live detector and censor preferences. */
 public final class SettingsActivity extends AppCompatActivity {
+    private static final String APPS_EXPANDED = "censor_apps_expanded";
+
     private ActivitySettingsBinding binding;
     private SettingsRepository repository;
     private StatsRepository stats;
     private CensorImageEditor images;
+    private LinearLayout censorAppsHeader;
+    private AppSelectionPanel censorApps;
+    private TextView appScopeUpdate;
     private boolean bindingValues;
 
     @Override
@@ -63,6 +72,8 @@ public final class SettingsActivity extends AppCompatActivity {
         bindDisclosures();
         bindValues();
         attachListeners();
+        if (savedInstanceState != null && savedInstanceState.getBoolean(APPS_EXPANDED))
+            showCensorApps(true);
         binding.buttonCensorPresets.setOnClickListener(view -> {
             if (FeatureEditorSession.canView(this, "censor"))
                 startActivity(FeatureEditorSession.child(this, CensorPresetsActivity.class));
@@ -108,14 +119,45 @@ public final class SettingsActivity extends AppCompatActivity {
                             startActivity(new android.content.Intent(this, com.subhub.app.capture.ExportActivity.class));
                     }).setId(R.id.censor_photo_tools);
         }
-        LinearLayout apps = com.subhub.app.people.PersonUi.row(page, R.drawable.ic_settings_apps,
-                getString(R.string.person_apps_title), "", () -> {
+        addCensorAppsDropdown(page);
+    }
+
+    private void addCensorAppsDropdown(LinearLayout page) {
+        LinearLayout card = PersonUi.card(page);
+        page.removeView(card);
+        page.addView(card, page.indexOfChild(binding.censorAppearance));
+        censorApps = new AppSelectionPanel(this);
+        censorApps.setId(R.id.person_apps_panel);
+        censorApps.useDropdownViewport();
+        censorApps.bind(this, FeatureEditorSession.context(this), AppSelectionPanel.Scope.CENSOR,
+                () -> FeatureEditorSession.canEdit(this, "censor")
+                        && FeatureEditorSession.canEditAppScope(this),
+                this::refreshCensorAppsSummary);
+        censorAppsHeader = OverviewUi.row(card, R.drawable.ic_settings_apps,
+                getString(R.string.person_apps_title), censorApps.selectionSummary(), () -> {
                     if (FeatureEditorSession.canView(this, "censor"))
-                        startActivity(FeatureEditorSession.child(this, com.subhub.app.people.LocalAppsActivity.class));
+                        showCensorApps(censorApps.getVisibility() != View.VISIBLE);
                 });
-        apps.setTag("censor_apps_settings");
-        page.removeView(apps);
-        page.addView(apps, page.indexOfChild(binding.censorAppearance));
+        censorAppsHeader.setTag("censor_apps_settings");
+        appScopeUpdate = PersonUi.text(censorApps, getString(R.string.app_scope_update_peer), false);
+        censorApps.removeView(appScopeUpdate);
+        censorApps.addView(appScopeUpdate, 0);
+        card.addView(censorApps, new LinearLayout.LayoutParams(-1, -2));
+        showCensorApps(false);
+    }
+
+    private void showCensorApps(boolean expanded) {
+        censorApps.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        ImageView arrow = (ImageView) censorAppsHeader.getChildAt(censorAppsHeader.getChildCount() - 1);
+        arrow.setRotation(expanded ? -90 : 90);
+        ViewCompat.setStateDescription(censorAppsHeader, getString(expanded
+                ? R.string.section_expanded : R.string.section_collapsed));
+        if (expanded) censorApps.load();
+    }
+
+    private void refreshCensorAppsSummary() {
+        TextView value = censorAppsHeader.findViewWithTag("overview_row_value");
+        if (value != null) value.setText(censorApps.selectionSummary());
     }
 
     private void bindDisclosures() {
@@ -401,6 +443,9 @@ public final class SettingsActivity extends AppCompatActivity {
 
     private void applyLockState() {
         boolean editing = FeatureEditorSession.canEdit(SettingsActivity.this, "censor");
+        censorApps.refresh();
+        refreshCensorAppsSummary();
+        appScopeUpdate.setVisibility(FeatureEditorSession.canEditAppScope(this) ? View.GONE : View.VISIBLE);
         ControllerEditMode.renderButton(this, PrimaryHeader.editLockButton(binding.getRoot()));
         setEnabledRecursive(binding.styleGroup,
                 editing);
@@ -811,6 +856,7 @@ public final class SettingsActivity extends AppCompatActivity {
         if (binding != null) {
             bindValues();
             applyLockState();
+            if (censorApps.getVisibility() == View.VISIBLE) censorApps.reload();
             FeatureEditorSession.decorate(this);
         }
     }
@@ -832,6 +878,7 @@ public final class SettingsActivity extends AppCompatActivity {
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         FeatureEditorSession.saveState(this, state);
+        if (censorApps != null) state.putBoolean(APPS_EXPANDED, censorApps.getVisibility() == View.VISIBLE);
         super.onSaveInstanceState(state);
     }
 
