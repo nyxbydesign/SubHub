@@ -266,13 +266,17 @@ public final class OverviewReferenceAndroidTest {
                 ViewGroup activityCard = root.findViewWithTag("activity_preview:all");
                 assertHomeHeader(favorite, R.string.home_favorite_title);
                 assertHomeHeader(activityCard, R.string.overview_activity);
-                assertHomeHeader(tagged(a, "home_journal:dom"), R.string.overview_your_journal);
+                assertHomeJournalHeader(tagged(a, "home_journal:dom"), R.string.journal_private);
                 assertHomeHeader(tagged(a, "achievement_preview"), R.string.achievements_title);
                 View recentPerson = tagged(a, "home_recent_person:" + people.get().get(1).id.value());
                 assertHomeHeader((View) recentPerson.getParent(), R.string.home_recent_additions);
                 assertNull(tagged(a, "home_help:dom").findViewWithTag("home_card_header"));
             });
-            tap("home_journal:dom"); JournalActivity own = resumed(JournalActivity.class);
+            journal.save(true, journal.entry(true, PersonId.LOCAL, domPrivate), true, true);
+            await(() -> hasText(tagged(activity, "overview_journal_sharing"), activity.getString(R.string.journal_shared)));
+            capture(activity, "overview-dom-journal-shared", "home_journal:dom");
+            scenario.onActivity(a -> assertHomeJournalHeader(tagged(a, "home_journal:dom"), R.string.journal_shared));
+            tap("overview_open_journal"); JournalActivity own = resumed(JournalActivity.class);
             assertTrue(own.getIntent().getBooleanExtra("journal_dom", false));
             assertEquals(PersonId.LOCAL.value(), own.getIntent().getStringExtra(PersonRoutes.EXTRA_PERSON_ID));
             onMain(own::finish); resumed(MainActivity.class);
@@ -407,7 +411,7 @@ public final class OverviewReferenceAndroidTest {
                 assertSame(sessionCard, metrics.getParent());
                 assertTrue(identitySlot.getBottom() <= metrics.getTop());
                 assertHomeHeader(usageCard, R.string.app_mode_title);
-                assertHomeHeader(tagged(a, "home_journal:sub"), R.string.overview_your_journal);
+                assertHomeJournalHeader(tagged(a, "home_journal:sub"), R.string.journal_private);
                 assertHomeHeader(tagged(a, "achievement_preview"), R.string.achievements_title);
                 assertEquals(sessionCard.getPaddingTop(), usageCard.getPaddingTop());
                 assertEquals(sessionCard.getPaddingStart(), usageCard.getPaddingStart());
@@ -429,7 +433,7 @@ public final class OverviewReferenceAndroidTest {
                 assertTimeServedCanvasFits(a.findViewById(R.id.service_elapsed));
                 assertFalse(tagged(a, "overview_session_state").isShown());
             });
-            tap("home_journal:sub"); JournalActivity own = resumed(JournalActivity.class);
+            tap("overview_open_journal"); JournalActivity own = resumed(JournalActivity.class);
             assertFalse(own.getIntent().getBooleanExtra("journal_dom", true));
             assertEquals(PersonId.LOCAL.value(), own.getIntent().getStringExtra(PersonRoutes.EXTRA_PERSON_ID));
             onMain(own::finish); resumed(MainActivity.class);
@@ -913,6 +917,41 @@ public final class OverviewReferenceAndroidTest {
                 ((android.graphics.drawable.ColorDrawable) line.getBackground()).getColor());
         assertEquals(header.getWidth(), line.getWidth());
         assertEquals(PersonUi.dp(card.getContext(), 1), line.getHeight());
+    }
+
+    private static void assertHomeJournalHeader(View card, int sharing) {
+        assertHomeHeader(card, R.string.overview_your_journal);
+        View header = card.findViewWithTag("home_card_header");
+        TextView action = header.findViewWithTag("overview_open_journal");
+        TextView status = card.findViewWithTag("overview_journal_sharing");
+        assertEquals(card.getContext().getString(R.string.overview_open_journal), action.getText().toString());
+        assertTrue(action.isClickable());
+        String expectedLabel = card.getContext().getString(sharing);
+        assertEquals(expectedLabel, status.getContentDescription().toString());
+        String expectedArrow = status.getPaint().hasGlyph("\u2937") ? "\u2937" : "\u21b3";
+        assertEquals(expectedArrow + " " + expectedLabel, status.getText().toString());
+        android.graphics.Rect title = homeHeaderBounds(card, "home_card_title");
+        android.graphics.Rect actionBounds = homeHeaderBounds(card, "overview_open_journal");
+        android.graphics.Rect statusBounds = homeHeaderBounds(card, "overview_journal_sharing");
+        android.graphics.Rect preview = homeHeaderBounds(card, "overview_journal_preview");
+        assertEquals(header.getRight(), actionBounds.right);
+        if (card.getResources().getConfiguration().fontScale < 1.3f) {
+            assertTrue(actionBounds.top < title.bottom);
+            assertTrue(title.right < actionBounds.left);
+        } else {
+            assertTrue(actionBounds.height() >= PersonUi.dp(card.getContext(), 48));
+        }
+        assertEquals(title.left, statusBounds.left);
+        assertTrue(title.bottom <= statusBounds.top && statusBounds.bottom <= preview.top);
+        for (TextView text : new TextView[]{action, status}) {
+            android.text.Layout layout = text.getLayout();
+            int width = text.getWidth() - text.getCompoundPaddingLeft() - text.getCompoundPaddingRight();
+            assertEquals(text.length(), layout.getLineEnd(layout.getLineCount() - 1));
+            for (int line = 0; line < layout.getLineCount(); line++) {
+                assertEquals(0, layout.getEllipsisCount(line));
+                assertTrue(layout.getLineMax(line) <= width);
+            }
+        }
     }
 
     private static View tagged(Activity activity, String tag) { return activity.getWindow().getDecorView().findViewWithTag(tag); }

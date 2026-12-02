@@ -3,13 +3,16 @@ package com.subhub.app.journal;
 import android.app.Activity;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Gravity;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import androidx.core.view.ViewCompat;
 import androidx.lifecycle.DefaultLifecycleObserver;
 import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleOwner;
 import com.subhub.app.R;
+import com.subhub.app.people.OverviewUi;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonUi;
 import com.subhub.app.util.AsyncUiScope;
@@ -94,8 +97,16 @@ public final class JournalPreview extends LinearLayout implements DefaultLifecyc
         owner = (LifecycleOwner) activity; data = AsyncUiScope.forPage(owner); runtime = JournalRuntime.get(activity);
         if (overview) {
             setOrientation(VERTICAL); setTag("home_journal:" + (dom ? "dom" : "sub"));
-            metadata = com.subhub.app.people.OverviewUi.homeHeader(this, R.string.overview_your_journal).detail("");
+            OverviewUi.HomeHeader header = OverviewUi.homeHeader(this, R.string.overview_your_journal);
+            TextView action = (TextView) header.action(R.string.overview_open_journal, open);
+            action.setTextColor(activity.getColor(R.color.accent_text));
+            action.setTag("overview_open_journal");
+            metadata = OverviewUi.text(activity, "", 12, false);
+            metadata.setTag("overview_journal_sharing");
+            metadata.setGravity(Gravity.START);
+            metadata.setPadding(0, PersonUi.dp(activity, 4), 0, 0);
             metadata.setVisibility(GONE);
+            addView(metadata, new LayoutParams(-1, -2));
             LinearLayout row = new LinearLayout(activity); row.setGravity(android.view.Gravity.CENTER_VERTICAL);
             row.setMinimumHeight(PersonUi.dp(activity, 52));
             android.widget.ImageView icon = new android.widget.ImageView(activity); icon.setImageResource(R.drawable.ic_journal);
@@ -105,14 +116,16 @@ public final class JournalPreview extends LinearLayout implements DefaultLifecyc
             LinearLayout copy = PersonUi.column(activity);
             LayoutParams copySize = new LayoutParams(0, -2, 1); copySize.setMarginStart(PersonUi.dp(activity, 12));
             row.addView(copy, copySize);
-            summary = com.subhub.app.people.OverviewUi.text(activity, activity.getString(R.string.profile_journal_loading), 14, false);
+            summary = OverviewUi.text(activity, activity.getString(R.string.profile_journal_loading), 14, false);
             summary.setMaxLines(2); summary.setEllipsize(android.text.TextUtils.TruncateAt.END);
             summary.setTag("overview_journal_preview"); copy.addView(summary, new LayoutParams(-1, -2));
-            TextView action = com.subhub.app.people.OverviewUi.text(activity, activity.getString(R.string.overview_open_journal) + "  ›", 12, false);
-            action.setTextColor(activity.getColor(R.color.accent_text)); action.setGravity(android.view.Gravity.END);
-            action.setPadding(0, PersonUi.dp(activity, 4), 0, 0); copy.addView(action, new LayoutParams(-1, -2));
             addView(row, new LayoutParams(-1, -2)); entryAction = this;
-            com.subhub.app.people.OverviewUi.click(this, open); return;
+            OverviewUi.click(this, open);
+            // Keep the existing touch shortcut without announcing a second Journal action.
+            setFocusable(false);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            ViewCompat.setScreenReaderFocusable(this, false);
+            return;
         }
         setOrientation(VERTICAL); setPadding(0, PersonUi.dp(activity, 10), 0, 0);
         View divider = new View(activity); divider.setBackgroundColor(activity.getColor(R.color.outline_subtle));
@@ -212,14 +225,14 @@ public final class JournalPreview extends LinearLayout implements DefaultLifecyc
             summary.setText(target.isLocal() ? R.string.journal_empty : R.string.journal_shared_empty);
             return;
         }
-        metadata.setText((overview ? "" : DateFormat.getDateInstance(DateFormat.MEDIUM).format(new Date(entry.created)) + " · ")
-                + getContext().getString(shared ? R.string.journal_shared : R.string.journal_private));
+        String sharing = getContext().getString(shared ? R.string.journal_shared : R.string.journal_private);
         if (overview) {
-            android.graphics.drawable.Drawable icon = getContext().getDrawable(shared ? R.drawable.ic_journal_share : R.drawable.ic_ux_lock);
-            icon.setBounds(0, 0, PersonUi.dp(getContext(), 14), PersonUi.dp(getContext(), 14));
-            icon.setTint(getContext().getColor(R.color.text_secondary));
-            metadata.setCompoundDrawablesRelative(icon, null, null, null);
-            metadata.setCompoundDrawablePadding(PersonUi.dp(getContext(), 4));
+            String marker = metadata.getPaint().hasGlyph("\u2937") ? "\u2937" : "\u21b3";
+            metadata.setText(marker + " " + sharing);
+            metadata.setContentDescription(sharing);
+        } else {
+            metadata.setText(DateFormat.getDateInstance(DateFormat.MEDIUM).format(new Date(entry.created))
+                    + " · " + sharing);
         }
         metadata.setVisibility(VISIBLE);
         summary.setText(entry.displayTitle());
