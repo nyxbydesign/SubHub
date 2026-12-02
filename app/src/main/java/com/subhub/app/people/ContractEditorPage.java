@@ -8,24 +8,19 @@ import com.subhub.app.util.InputFocusPolicy;
 import com.subhub.app.util.SubHubNavigation;
 import java.util.function.BooleanSupplier;
 
-/** Keeps the Apps editor bound to its original contract throughout the page lifecycle. */
+/** Keeps a feature editor bound to its original contract throughout the page lifecycle. */
 abstract class ContractEditorPage extends RolePage {
-    private final String section;
-    private final int title;
+    private String section;
     private PersonId personId;
-
-    ContractEditorPage(String section, int title) {
-        this.section = section;
-        this.title = title;
-    }
 
     @Override protected final void onCreate(Bundle state) {
         super.onCreate(state);
+        section = editorSection();
         if (!FeatureEditorSession.attach(this, section, state)) return;
         try { personId = PersonRoutes.requireId(getIntent()); }
         catch (IllegalArgumentException invalid) { finish(); return; }
         if (!mayView()) { finish(); return; }
-        page(title, SubHubNavigation.Screen.PEOPLE, true);
+        page(editorTitle(section), SubHubNavigation.Screen.PEOPLE, true);
         secondaryBack(this::finish);
         PersonUi.text(body, FeatureEditorSession.targetName(this), false).setId(R.id.person_editor_target);
         createEditor();
@@ -33,6 +28,12 @@ abstract class ContractEditorPage extends RolePage {
     }
 
     protected abstract void createEditor();
+    protected abstract String editorSection();
+    protected abstract int editorTitle(String section);
+
+    protected final String section() {
+        return section;
+    }
 
     protected final PersonId personId() {
         return personId;
@@ -59,6 +60,7 @@ abstract class ContractEditorPage extends RolePage {
     @Override protected final void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (!section.equals(editorSection())) { finish(); return; }
         refresh();
     }
 

@@ -108,6 +108,14 @@ public final class SettingsActivity extends AppCompatActivity {
                             startActivity(new android.content.Intent(this, com.subhub.app.capture.ExportActivity.class));
                     }).setId(R.id.censor_photo_tools);
         }
+        LinearLayout apps = com.subhub.app.people.PersonUi.row(page, R.drawable.ic_settings_apps,
+                getString(R.string.person_apps_title), "", () -> {
+                    if (FeatureEditorSession.canView(this, "censor"))
+                        startActivity(FeatureEditorSession.child(this, com.subhub.app.people.LocalAppsActivity.class));
+                });
+        apps.setTag("censor_apps_settings");
+        page.removeView(apps);
+        page.addView(apps, page.indexOfChild(binding.censorAppearance));
     }
 
     private void bindDisclosures() {

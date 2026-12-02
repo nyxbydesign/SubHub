@@ -677,7 +677,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
                     app.dailyMinutes, null, app.dailyMinutes > 0 ? app.budgetMillis : 0));
         }
         values = PersonSnapshot.Allowance.ordered(values);
-        OverviewUi.homeHeader(card, R.string.role_app_time).action(selection.allUsage
+        OverviewUi.homeHeader(card, R.string.app_mode_title).action(selection.allUsage
                 ? R.string.profile_show_less : R.string.overview_show_all, () -> {
                     selection.allUsage = !selection.allUsage;
                     selection.requestedUsagePackage = null;

@@ -74,7 +74,7 @@ public final class ExtraTimeUiAndroidTest {
                 overview.assertKnownContact();
                 home.onActivity(this::assertYourDomIdentityWithoutPresence);
                 home.onActivity(a -> assertNull(tagged(a, "extra_time_inline_submit:" + fixture.firstPackage)));
-                capture(home, text(R.string.role_app_time), "extra-time-overview-collapsed");
+                capture(home, text(R.string.app_mode_title), "extra-time-overview-collapsed");
                 tap("home_usage_all");
                 await(home, a -> tagged(a, "extra_time_inline_submit:" + fixture.firstPackage) != null);
                 home.onActivity(a -> {

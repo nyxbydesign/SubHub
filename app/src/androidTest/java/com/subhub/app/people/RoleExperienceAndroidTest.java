@@ -692,7 +692,7 @@ public final class RoleExperienceAndroidTest {
             assertFalse(bodyContains(profile, context.getString(R.string.role_stat_service_time)));
             assertFalse(bodyContains(profile, context.getString(R.string.role_stat_sessions)));
             assertFalse(bodyContains(profile, context.getString(R.string.role_stat_tribute)));
-            assertFalse(bodyContains(profile, context.getString(R.string.role_app_time)));
+            assertFalse(bodyContains(profile, context.getString(R.string.app_mode_title)));
             assertTrue(hasTag(profile, "person_tab:contracts"));
         }
     }
@@ -831,7 +831,7 @@ public final class RoleExperienceAndroidTest {
             await(() -> hasTag(profile, "person_tab:contracts"));
             tapTag(profile, "person_tab:contracts");
             await(() -> hasTag(profile, "person_contract_scope"));
-            assertFalse(bodyContains(profile, context.getString(R.string.role_app_time)));
+            assertFalse(bodyContains(profile, context.getString(R.string.app_mode_title)));
             onMain(() -> {
                 LinearLayout fixture = PersonUi.column(profile);
                 PersonUi.allowances(fixture, snapshot);
@@ -956,7 +956,7 @@ public final class RoleExperienceAndroidTest {
                         context.getPackageManager().getInstalledApplications(0).stream()
                                 .filter(info -> "com.android.vending".equals(info.packageName)).findFirst().get()).toString()));
                 assertFalse(contains(body, context.getString(R.string.role_active_contract)));
-                assertFalse(contains(body, context.getString(R.string.role_app_time)));
+                assertFalse(contains(body, context.getString(R.string.app_mode_title)));
             });
         }
     }

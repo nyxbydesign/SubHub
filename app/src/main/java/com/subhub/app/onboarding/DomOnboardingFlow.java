@@ -56,8 +56,6 @@ public final class DomOnboardingFlow {
                         OnboardingPage.Workspace.DOM,
                         detail(R.string.dom_onboarding_rules_title,
                                 R.string.dom_onboarding_rules_body),
-                        detail(R.string.dom_onboarding_apps_title,
-                                R.string.dom_onboarding_apps_body),
                         detail(R.string.dom_onboarding_sessions_title,
                                 R.string.dom_onboarding_sessions_body)),
                 story("dom_allowed_features",

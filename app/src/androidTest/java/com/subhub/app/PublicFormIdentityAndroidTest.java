@@ -61,7 +61,7 @@ public final class PublicFormIdentityAndroidTest {
             page.onActivity(a -> a.findViewById(android.R.id.content).findViewWithTag("wallet:rules").performClick()); settle();
             page.onActivity(a -> {
                 int[] inputs = {R.id.rule_detection_amount, R.id.detection_batch, R.id.rule_dwell_amount,
-                        R.id.dwell_seconds, R.id.rule_tap_amount, R.id.rule_app_open_amount,
+                        R.id.dwell_seconds, R.id.rule_tap_amount, R.id.rule_extra_time_request_amount,
                         R.id.rule_tamper_amount, R.id.tamper_cooldown_minutes, R.id.daily_cap, R.id.weekly_cap, R.id.mercy_minutes};
                 for (int id : inputs) {
                     EditText input = a.findViewById(id); assertInput(a, input);

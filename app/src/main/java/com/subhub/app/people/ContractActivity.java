@@ -153,7 +153,7 @@ public final class ContractActivity extends RolePage {
             this.expand = expand;
             LinearLayout scope = OverviewUi.card(body);
             scope.setTag("person_contract_scope");
-            OverviewUi.heading(scope, R.string.overview_apps, 0, null);
+            OverviewUi.heading(scope, R.string.person_apps_title, 0, null);
             if (person.sync.hasPendingConfiguration()) PersonUi.text(scope, getString(R.string.role_changes_pending), false);
             if (person.sync.contract != PersonSnapshot.Freshness.CURRENT) PersonUi.text(scope,
                     getString(person.sync.contract == PersonSnapshot.Freshness.STALE
@@ -202,9 +202,12 @@ public final class ContractActivity extends RolePage {
                 expand.accept(value.key.equals(expanded.get()) ? "" : value.key);
                 updateDetails();
             };
-            String title = "limits".equals(value.key) ? getString(R.string.overview_app_limits)
-                    : "wallet".equals(value.key) ? getString(R.string.overview_wallet)
-                    : value.title;
+            String title = switch (value.key) {
+                case "apps" -> getString(R.string.censor_apps_scope_title);
+                case "limits" -> getString(R.string.app_mode_title);
+                case "wallet" -> getString(R.string.overview_wallet);
+                default -> value.title;
+            };
             int actualIcon = "censor".equals(value.key) ? R.drawable.ic_overview_filter
                     : "limits".equals(value.key) ? R.drawable.ic_overview_clock : icon;
             LinearLayout header = OverviewUi.row(parent, actualIcon, title, summary, toggle, "atmosphere".equals(value.key));

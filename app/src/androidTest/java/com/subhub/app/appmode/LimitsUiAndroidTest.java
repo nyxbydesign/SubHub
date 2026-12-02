@@ -58,7 +58,8 @@ public final class LimitsUiAndroidTest {
         new FeatureModuleManager(context).save(true, true, true);
         apps = new AppModeManager(context);
         apps.setArmed(false);
-        apps.saveIncludedPackages(Set.of(FIRST, SECOND));
+        apps.setTimeLimitsAllAppsEnabled(false);
+        apps.saveTimeLimitSelectedPackages(Set.of(FIRST, SECOND));
         timers = new AppTimerManager(context);
         timers.clearUsageForTesting();
         timers.saveSettings(true, 30, true, 45);
@@ -166,7 +167,7 @@ public final class LimitsUiAndroidTest {
                     a -> {
                         field(a, FIRST).requestFocus();
                         field(a, FIRST).setText("25");
-                        apps.saveIncludedPackages(Set.of(FIRST));
+                        apps.saveTimeLimitSelectedPackages(Set.of(FIRST));
                     });
             settle();
             scenario.onActivity(
@@ -182,7 +183,7 @@ public final class LimitsUiAndroidTest {
                     timers.snapshots(Set.of(FIRST), System.currentTimeMillis())
                             .get("")
                             .totalUsedMillis);
-            apps.saveIncludedPackages(Set.of(FIRST, SECOND));
+            apps.saveTimeLimitSelectedPackages(Set.of(FIRST, SECOND));
             settle();
             scenario.onActivity(a -> assertEquals("40", field(a, SECOND).getText().toString()));
         }
@@ -229,7 +230,7 @@ public final class LimitsUiAndroidTest {
                 });
                 assertTrue("Both metadata workers are held", started.await(5, java.util.concurrent.TimeUnit.SECONDS));
                 scenario.onActivity(a -> {
-                    apps.saveIncludedPackages(requested);
+                    apps.saveTimeLimitSelectedPackages(requested);
                     timers.saveAllowances(requested, Map.of(FIRST, 15, third, 33));
                     invoke(a, "renderPerAppAllowances", new Class<?>[0]);
                     assertTrue(com.subhub.app.util.AsyncUiScope.forPage(a).isPending("limits-apps"));
@@ -316,7 +317,7 @@ public final class LimitsUiAndroidTest {
     }
 
     private void showScope(AppModeActivity activity, Set<String> packages) {
-        apps.saveIncludedPackages(packages);
+        apps.saveTimeLimitSelectedPackages(packages);
         invoke(activity, "renderPerAppAllowances", new Class<?>[0]);
     }
 

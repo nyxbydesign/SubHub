@@ -66,6 +66,17 @@ public class RemoteEditorAndroidTest {
     public void pairedAppsNavigationSelectsAnAppAndPreservesTheExistingAllowance() throws Exception {
         String addedPackage = "com.example.fixture.browser";
         String dom = source.peers(false).get(0).identity;
+        feature.store.putMetadata(peer.identity, generation, AppScopeContractFields.VERSION, "1");
+        JSONObject baseline = RemoteConfigurationAndroidTest.configuration();
+        JSONObject scopes = baseline.getJSONObject("apps");
+        scopes.remove("all");
+        scopes.remove("packages");
+        JSONObject selected = new JSONObject().put("all", false)
+                .put("packages", new JSONArray(List.of("com.android.settings")));
+        scopes.put("censor", selected).put("timeLimits", new JSONObject(selected.toString()));
+        scopes.getJSONObject("allowances").put("com.android.settings", 37);
+        source.publish(dom, generation, RemoteProtocol.Stream.BASELINE, "active", baseline, false, 2);
+        feature.store.receive(peer.identity, source.nextBatch(dom, generation, RemoteProtocol.Stream.BASELINE));
         source.publish(dom, generation, RemoteProtocol.Stream.APP_CATALOG, addedPackage,
                 new JSONObject().put("label", "Fixture Browser"), false, 2);
         feature.store.receive(peer.identity, source.nextBatch(dom, generation, RemoteProtocol.Stream.APP_CATALOG));
@@ -98,6 +109,8 @@ public class RemoteEditorAndroidTest {
                 instrument.runOnMainSync(() -> {
                     View panel = editor.findViewById(R.id.person_apps_panel);
                     assertEquals("person_apps:" + person, panel.getTag());
+                    assertEquals(context.getString(R.string.person_apps_title),
+                            ((TextView) editor.findViewById(R.id.primary_header_title)).getText().toString());
                     assertTrue(((CheckBox) panel.findViewWithTag("included:com.android.settings")).isChecked());
                     assertFalse(choice.get().isChecked());
                     assertTrue(choice.get().isEnabled());
@@ -120,9 +133,12 @@ public class RemoteEditorAndroidTest {
         JSONObject configuration = new JSONObject(command.body).getJSONObject("configuration");
         JSONObject savedApps = configuration.getJSONObject("apps");
         assertEquals(RemoteStore.CommandState.QUEUED, command.state);
-        assertEquals(Set.of("com.android.settings", addedPackage), RemoteConfiguration.selected(configuration));
+        assertEquals(Set.of("com.android.settings", addedPackage),
+                AppScopeContractFields.censor(configuration).selected());
+        assertEquals(Set.of("com.android.settings"), AppScopeContractFields.timeLimits(configuration).selected());
         assertEquals(37, savedApps.getJSONObject("allowances").getInt("com.android.settings"));
-        assertFalse(savedApps.getBoolean("all"));
+        assertFalse(AppScopeContractFields.censor(configuration).all());
+        assertFalse(AppScopeContractFields.timeLimits(configuration).all());
         assertEquals(before, local.getAll());
     }
 
@@ -791,9 +807,9 @@ public class RemoteEditorAndroidTest {
         assertEquals(running,com.subhub.app.popup.PopupStormManager.get().isRunning());
     }
     @Test public void sharedTributeRuleSavesWithoutOpeningOrChangingPaymentCredentials() throws Exception {
-        JSONObject saved=nativeToggle(com.subhub.app.penance.PenanceActivity.class,R.id.rule_app_open_enabled);
+        JSONObject saved=nativeToggle(com.subhub.app.penance.PenanceActivity.class,R.id.rule_tap_enabled);
         assertTrue(saved.getJSONObject("contract").getJSONObject("sections").getJSONObject("wallet")
-                .getBoolean("rule_"+com.subhub.app.penance.PenanceInfraction.WATCHED_APP_OPEN.preferenceKey()+"_enabled"));
+                .getBoolean("rule_"+com.subhub.app.penance.PenanceInfraction.CENSORED_TAP.preferenceKey()+"_enabled"));
     }
     @Test public void editorDerivedFilesSurviveRecreationAndCloseWithoutDeletingPeerAssets() throws Exception {
         byte[] original={17,23,42};String hash=RemoteProtocol.sha256(original);RemoteAssets assets=feature.contracts.assets(peer);

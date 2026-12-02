@@ -69,7 +69,7 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
         super.onCreate(saved);
         binding = ActivityGlobalSettingsBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
-        if (showRequestedIncludedApps()) return;
+        if (showRequestedCensorApps()) return;
         restoreSubAfterHardcore = saved != null && saved.getBoolean("hardcore_restore_sub", false);
         hardcoreAwaitingAndroid = saved != null && saved.getBoolean("hardcore_awaiting_android", false);
         hardcore = new HardcoreModeManager(this);
@@ -262,7 +262,7 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
         if (view.getParent() instanceof ViewGroup) ((ViewGroup) view.getParent()).removeView(view);
     }
 
-    private boolean showRequestedIncludedApps() {
+    private boolean showRequestedCensorApps() {
         boolean requested = getIntent().getBooleanExtra(EXTRA_SHOW_INCLUDED_APPS, false)
                 || "apps".equals(getIntent().getStringExtra("settings_group"));
         if (!requested) return false;
@@ -281,7 +281,7 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (showRequestedIncludedApps()) return;
+        if (showRequestedCensorApps()) return;
         requestedGroup = intent.getStringExtra("settings_group");
         applyState();
     }

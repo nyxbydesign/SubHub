@@ -86,12 +86,6 @@
                     </LinearLayout>
                     <TextView android:id="@+id/tribute_group_apps" style="@style/Widget.SubHub.SectionHeader" android:layout_marginTop="@dimen/ui_gap_section" android:text="@string/tribute_group_apps" />
                     <LinearLayout style="@style/Widget.SubHub.WalletRuleCard">
-                            <com.subhub.app.util.StateToggle android:id="@+id/rule_app_open_enabled" style="@style/Widget.SubHub.SettingsToggle" android:text="@string/penance_rule_app_open_title" />
-                            <TextView style="@style/Widget.SubHub.FieldHelp" android:text="@string/penance_rule_app_open_help" />
-                            <TextView android:labelFor="@id/rule_app_open_amount" style="@style/Widget.SubHub.RuleCostLabel" android:layout_marginTop="@dimen/ui_gap_control" />
-                            <EditText android:id="@+id/rule_app_open_amount" style="@style/Widget.SubHub.MoneyInput" />
-                        </LinearLayout>
-                    <LinearLayout style="@style/Widget.SubHub.WalletRuleCard">
                         <com.subhub.app.util.StateToggle android:id="@+id/rule_extra_time_request_enabled" style="@style/Widget.SubHub.SettingsToggle" android:text="@string/tribute_extra_time_request_title" />
                         <TextView style="@style/Widget.SubHub.FieldHelp" android:text="@string/tribute_extra_time_request_help" />
                         <TextView android:labelFor="@id/rule_extra_time_request_amount" style="@style/Widget.SubHub.RuleCostLabel" android:layout_marginTop="@dimen/ui_gap_control" />

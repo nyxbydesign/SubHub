@@ -668,19 +668,22 @@ public final class PersonActivity extends RolePage {
                 && (internal ? FeatureEditorSession.canEdit(this, "apps")
                         : person.id.isLocal() ? PersonRoutes.canEditLocal(this, person.id)
                         : ControllerPinManager.isDomWorkspaceUnlocked() && People.connectionUi() != null);
+        boolean censorEditable = editable && (internal ? FeatureEditorSession.canEdit(this, "censor")
+                : person.id.isLocal() ? com.subhub.app.security.SubFeaturePolicy.allowed(this, "censor")
+                : People.connectionUi().canEditSection(person.id, "censor"));
         LinearLayout scope = PersonUi.card(body);
         scope.setTag("person_contract_scope");
         PersonSnapshot.Section apps = contractSection(person, "apps");
         TextView appsTitle = PersonUi.text(scope, getString(R.string.person_apps_title), true);
         androidx.core.view.ViewCompat.setAccessibilityHeading(appsTitle, true);
-        if (!editable) appsTitle.setTag("person_apps");
+        if (!censorEditable) appsTitle.setTag("person_apps");
         if (!internal) {
             if (person.sync.hasPendingConfiguration()) PersonUi.text(scope,
                     getString(R.string.role_changes_pending), false);
             freshness(scope, person.sync.contract);
         }
         PersonUi.text(scope, apps == null ? getString(R.string.role_unknown_data) : apps.summary, false);
-        if (editable) PersonUi.action(scope, R.string.limits_manage_apps,
+        if (censorEditable) PersonUi.action(scope, R.string.censor_apps_choose,
                 () -> editSection(person, "apps"), false).setTag("person_apps");
         if (apps != null) addContractApps(scope, apps, internal || person.id.isLocal());
         LinearLayout features = null;
@@ -742,7 +745,8 @@ public final class PersonActivity extends RolePage {
         CharSequence summary = atmosphere
                 ? compactAtmosphere ? "" : known ? value.summary : getString(R.string.role_unknown_data)
                 : allowed ? value.summary : getString(R.string.sub_feature_disabled);
-        LinearLayout row = PersonUi.row(parent, icon, value.title, summary,
+        String title = "limits".equals(value.key) ? getString(R.string.app_mode_title) : value.title;
+        LinearLayout row = PersonUi.row(parent, icon, title, summary,
                 canOpen ? () -> editSection(person, value.key) : null);
         row.setTag("apps".equals(value.key) ? "person_apps"
                 : "person_section:" + value.key);

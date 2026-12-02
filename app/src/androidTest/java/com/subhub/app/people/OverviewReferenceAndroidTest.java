@@ -118,7 +118,11 @@ public final class OverviewReferenceAndroidTest {
         assertTrue(ProfileStore.save(context, false, "Milo", "A steady routine and clear communication.", "", "Man", 29));
         Set<String> apps = Set.of("com.android.chrome", "com.android.vending");
         for (String app : apps) assertNotNull(context.getPackageManager().getApplicationInfo(app, 0));
-        AppModeManager assignments = new AppModeManager(context); assignments.setAllAppsEnabled(false); assignments.saveIncludedPackages(apps);
+        AppModeManager assignments = new AppModeManager(context);
+        assignments.setCensorAllAppsEnabled(false);
+        assignments.saveCensorSelectedPackages(apps);
+        assignments.setTimeLimitsAllAppsEnabled(false);
+        assignments.saveTimeLimitSelectedPackages(apps);
         AppTimerManager timers = new AppTimerManager(context); timers.saveSettings(true, 30, false, 120);
         timers.saveAllowances(apps, Map.of("com.android.chrome", 30, "com.android.vending", 20));
         assertTrue(context.getSharedPreferences("subhub_service_duration_ui", 0).edit().putLong("duration", 7_200_000L)
@@ -399,7 +403,7 @@ public final class OverviewReferenceAndroidTest {
                 View metrics = tagged(a, "overview_session_metrics");
                 assertSame(sessionCard, metrics.getParent());
                 assertTrue(identitySlot.getBottom() <= metrics.getTop());
-                assertHomeHeader(usageCard, R.string.role_app_time);
+                assertHomeHeader(usageCard, R.string.app_mode_title);
                 assertHomeHeader(tagged(a, "home_journal:sub"), R.string.overview_your_journal);
                 assertHomeHeader(tagged(a, "achievement_preview"), R.string.achievements_title);
                 assertEquals(sessionCard.getPaddingTop(), usageCard.getPaddingTop());
@@ -449,6 +453,10 @@ public final class OverviewReferenceAndroidTest {
             capture(activity, "contract-sub-apps-duration", "person_contract_scope");
             onMain(() -> {
                 View apps = tagged(activity, "contract_section:apps");
+                assertTrue(hasText(tagged(activity, "person_contract_scope"),
+                        activity.getString(R.string.person_apps_title)));
+                assertTrue(hasText(tagged(activity, "contract_section:limits"),
+                        activity.getString(R.string.app_mode_title)));
                 assertTrue(hasText(apps, activity.getResources().getQuantityString(R.plurals.overview_apps_selected, 2, 2)));
                 assertFalse(hasText(apps, "Chrome"));
                 android.widget.ImageView arrow = (android.widget.ImageView) ((ViewGroup) apps).getChildAt(((ViewGroup) apps).getChildCount() - 1);
@@ -571,8 +579,8 @@ public final class OverviewReferenceAndroidTest {
                     && context.getPackageManager().getLaunchIntentForPackage(app.packageName) != null) candidates.add(app.packageName);
         Collections.sort(candidates); assertTrue("Two additional installed launcher apps are required", candidates.size() >= 2);
         selected.add(candidates.get(0)); selected.add(candidates.get(1));
-        new AppModeManager(context).saveIncludedPackages(selected);
-        assertEquals(selected, new AppModeManager(context).getIncludedPackages());
+        new AppModeManager(context).saveTimeLimitSelectedPackages(selected);
+        assertEquals(selected, new AppModeManager(context).getTimeLimitPackages());
         Map<String, Integer> limits = new LinkedHashMap<>(); List<PersonSnapshot.Allowance> projected = new ArrayList<>();
         int index = 0;
         for (String name : selected) {

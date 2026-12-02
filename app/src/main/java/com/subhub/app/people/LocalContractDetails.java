@@ -125,15 +125,14 @@ public final class LocalContractDetails extends ContextWrapper {
         lines.add(detailLine(R.string.arrangement_limits_individual,
                 getString(settings.perAppEnabled ? R.string.control_state_on : R.string.control_state_off)
                         + (settings.perAppEnabled || !hideInactiveAllowances
-                        ? "\n" + appAllowances(timers, hideInactiveAllowances) : "")));
+                        ? "\n" + appAllowances(timers) : "")));
         return lines;
     }
 
-    private String appAllowances(AppTimerManager timers, boolean observeOnly) {
+    private String appAllowances(AppTimerManager timers) {
         List<String> apps = new ArrayList<>();
         android.content.pm.PackageManager packages = getPackageManager();
-        Set<String> included = observeOnly ? AppModeManager.observedIncludedPackages(this)
-                : new AppModeManager(this).getIncludedPackages();
+        Set<String> included = new AppModeManager(this).getTimeLimitPackages();
         for (String name : included) {
             String label = name;
             try { label = packages.getApplicationLabel(packages.getApplicationInfo(name, 0)).toString(); }
@@ -147,7 +146,7 @@ public final class LocalContractDetails extends ContextWrapper {
     private List<String> walletRuleLabels(PenanceManager wallet) {
         List<String> rules = new ArrayList<>();
         for (PenanceInfraction infraction : PenanceInfraction.values()) {
-            if (infraction == PenanceInfraction.PAID_PAUSE
+            if (infraction == PenanceInfraction.PAID_PAUSE || infraction == PenanceInfraction.WATCHED_APP_OPEN
                     || !wallet.isInfractionEnabled(infraction)) continue;
             String trigger = friendlyInfraction(infraction);
             if (infraction == PenanceInfraction.NEW_DETECTION) {

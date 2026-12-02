@@ -1,6 +1,10 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="person_apps_title">Apps</string>
+    <string name="person_apps_title">Censor apps</string>
+    <string name="censor_apps_scope_title">Scope</string>
+    <string name="censor_apps_choose">Choose Censor apps</string>
+    <string name="limits_apps_title">Time Limits apps</string>
+    <string name="app_scope_update_peer">Update the paired app to change Censor and Time Limits app selections separately.</string>
     <item name="person_apps_panel" type="id" />
     <item name="person_duration_control" type="id" />
     <item name="person_editor_target" type="id" />

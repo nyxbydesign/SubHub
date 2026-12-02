@@ -98,8 +98,6 @@ public final class PenanceActivity extends AppCompatActivity {
                         binding.ruleDwellEnabled, binding.ruleDwellAmount, binding.dwellSeconds),
                 new RuleFields(PenanceInfraction.CENSORED_TAP,
                         binding.ruleTapEnabled, binding.ruleTapAmount, null),
-                new RuleFields(PenanceInfraction.WATCHED_APP_OPEN,
-                        binding.ruleAppOpenEnabled, binding.ruleAppOpenAmount, null),
                 new RuleFields(PenanceInfraction.EXTRA_TIME_REQUEST,
                         binding.ruleExtraTimeRequestEnabled, binding.ruleExtraTimeRequestAmount, null),
                 taskFailureRule,

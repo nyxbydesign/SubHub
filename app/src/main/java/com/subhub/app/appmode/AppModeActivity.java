@@ -21,6 +21,7 @@ import androidx.appcompat.app.AppCompatActivity;
 
 import com.subhub.app.R;
 import com.subhub.app.databinding.ActivityAppModeBinding;
+import com.subhub.app.people.LocalAppsActivity;
 import com.subhub.app.security.ControllerEditMode;
 import com.subhub.app.security.ControllerPinGate;
 import com.subhub.app.security.ControllerPinManager;
@@ -37,7 +38,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/** Daily recorded usage and independent app allowances for the shared included-app scope. */
+/** Daily recorded usage and allowances for the Time Limits app scope. */
 public final class AppModeActivity extends AppCompatActivity {
     private ActivityAppModeBinding binding;
     private AppModeManager manager;
@@ -101,8 +102,9 @@ public final class AppModeActivity extends AppCompatActivity {
             dirtyTimers = savedInstanceState.getBoolean("timer_drafts_dirty", false);
         }
         binding.limitsManageApps.setOnClickListener(view -> {
-            if (FeatureEditorSession.canView(this, "apps")) startActivity(FeatureEditorSession.child(this,
-                    com.subhub.app.people.LocalAppsActivity.class));
+            if (FeatureEditorSession.canView(this, "limits"))
+                startActivity(FeatureEditorSession.child(this, LocalAppsActivity.class)
+                        .putExtra(LocalAppsActivity.EXTRA_TIME_LIMITS, true));
         });
         SubHubNavigation.bind(this, binding.getRoot(), SubHubNavigation.Screen.LIMITS);
         AppTimerManager.Settings timerSettings = timers.loadSettings();
@@ -200,7 +202,7 @@ public final class AppModeActivity extends AppCompatActivity {
     }
 
     private boolean rejectUnassignedLimit() {
-        if (populatingTimers || !editingAllowed() || !manager.getIncludedPackages().isEmpty())
+        if (populatingTimers || !editingAllowed() || !manager.getTimeLimitPackages().isEmpty())
             return false;
         restoreTimerValues();
         return true;
@@ -209,12 +211,12 @@ public final class AppModeActivity extends AppCompatActivity {
     private boolean save(boolean showInvalid) {
         if (binding == null || timers == null || manager == null || !editingAllowed()) return false;
         if (!dirtyTimers) return true;
-        Set<String> included = manager.getIncludedPackages();
+        Set<String> included = manager.getTimeLimitPackages();
         if (binding.perAppLimitEnabled.isChecked() && !included.equals(displayedPackages))
             return false;
         boolean watchedAppsRequired =
                 binding.perAppLimitEnabled.isChecked() || binding.totalLimitEnabled.isChecked();
-        if (watchedAppsRequired && manager.getIncludedPackages().isEmpty()) {
+        if (watchedAppsRequired && included.isEmpty()) {
             if (showInvalid)
                 Toast.makeText(this, R.string.app_mode_select_one, Toast.LENGTH_SHORT).show();
             return false;
@@ -273,7 +275,7 @@ public final class AppModeActivity extends AppCompatActivity {
         binding.perAppLimitEnabled.setChecked(saved.perAppEnabled);
         binding.totalLimitEnabled.setChecked(saved.totalEnabled);
         binding.totalLimitMinutes.setText(String.valueOf(saved.totalMinutes));
-        Map<String, Integer> allowances = timers.loadAllowances(manager.getIncludedPackages());
+        Map<String, Integer> allowances = timers.loadAllowances(manager.getTimeLimitPackages());
         for (Map.Entry<String, EditText> entry : allowanceInputs.entrySet()) {
             Integer minutes = allowances.get(entry.getKey());
             if (minutes != null) entry.getValue().setText(String.valueOf(minutes));
@@ -306,7 +308,7 @@ public final class AppModeActivity extends AppCompatActivity {
         if (binding == null || manager == null || timers == null) return;
         Set<String> requested =
                 java.util.Collections.unmodifiableSet(
-                        new java.util.LinkedHashSet<>(manager.getIncludedPackages()));
+                        new java.util.LinkedHashSet<>(manager.getTimeLimitPackages()));
         boolean currentRows = requested.equals(displayedPackages) && requested.equals(appRows.keySet());
         if (currentRows && (requested.equals(loadingPackages)
                 || requested.equals(failedPackages)
@@ -338,7 +340,7 @@ public final class AppModeActivity extends AppCompatActivity {
         android.content.Context app = FeatureEditorSession.context(this);
         appData.load("limits-apps", () -> loadApps(app, requested), models -> {
             loadingPackages = null;
-            if (binding == null || !manager.getIncludedPackages().equals(requested)) return;
+            if (binding == null || !manager.getTimeLimitPackages().equals(requested)) return;
             // Update only the label/icon: entered values, selection and scroll remain untouched.
             for (AppInfo model : models) {
                 AppLimitRow row = appRows.get(model.packageName);
@@ -352,7 +354,7 @@ public final class AppModeActivity extends AppCompatActivity {
 
     private void appMetadataUnavailable(Set<String> requested) {
         loadingPackages = null;
-        if (binding == null || !manager.getIncludedPackages().equals(requested)) return;
+        if (binding == null || !manager.getTimeLimitPackages().equals(requested)) return;
         failedPackages = requested;
         // Catalog availability does not determine whether the complete saved rows may be edited.
         message(R.string.limits_apps_unavailable);
@@ -468,7 +470,7 @@ public final class AppModeActivity extends AppCompatActivity {
         if (binding == null || timers == null || manager == null) return;
         if (FeatureEditorSession.remote(this)) { renderRemoteUsage(); return; }
         long now = System.currentTimeMillis();
-        Set<String> included = manager.getIncludedPackages();
+        Set<String> included = manager.getTimeLimitPackages();
         Map<String, AppTimerManager.UsageSnapshot> usage = timers.snapshots(included, now);
         long totalUsed = usage.get("").totalUsedMillis;
         AppTimerManager.Settings saved = timers.loadSettings();

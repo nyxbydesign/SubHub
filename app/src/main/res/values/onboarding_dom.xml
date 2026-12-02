@@ -25,16 +25,14 @@
     <string name="dom_onboarding_censor_title">Censor settings</string>
     <string name="dom_onboarding_censor_body">In the selected Sub’s Contract, open Censor to configure their protection.</string>
     <string name="dom_onboarding_censor_style_title">Style and detection</string>
-    <string name="dom_onboarding_censor_style_body">Choose the censor style, intensity, detection settings and artwork for that Sub.</string>
+    <string name="dom_onboarding_censor_style_body">Choose Censor apps, detection, style, intensity, and artwork for that Sub.</string>
     <string name="dom_onboarding_censor_scope_title">Apply to the selected Sub</string>
     <string name="dom_onboarding_censor_scope_body">Changes use that Sub’s connection and Allowed features. Check the applied status before relying on an update.</string>
 
     <string name="dom_onboarding_contract_title">Manage a contract</string>
     <string name="dom_onboarding_contract_body">Open Subs, select a Sub, then open Contract. Changes belong to that Sub.</string>
     <string name="dom_onboarding_rules_title">Features and artwork</string>
-    <string name="dom_onboarding_rules_body">Configure Censor, Limits, Tributes, Whispers and Popup Storm within the features the Sub allows.</string>
-    <string name="dom_onboarding_apps_title">Apps and allowances</string>
-    <string name="dom_onboarding_apps_body">Choose which apps the contract covers and set their daily time allowances.</string>
+    <string name="dom_onboarding_rules_body">Configure Censor, Time Limits, Tributes, Whispers and Popup Storm within the features the Sub allows.</string>
     <string name="dom_onboarding_sessions_title">Session controls</string>
     <string name="dom_onboarding_sessions_body">Sessions continue until you end them from the Sub’s profile.</string>
 

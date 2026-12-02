@@ -16,8 +16,10 @@ import java.util.List;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 
-/** One shared selector for setup and Settings, including the optional dynamic All Apps scope. */
+/** Selects apps for one feature, with an optional dynamic All Apps scope. */
 public final class AppSelectionPanel extends LinearLayout implements androidx.lifecycle.DefaultLifecycleObserver {
+    public enum Scope { CENSOR, TIME_LIMITS }
+
     private final StateToggle all;
     private final TextView count, allHelp;
     private final ListView list;
@@ -25,6 +27,7 @@ public final class AppSelectionPanel extends LinearLayout implements androidx.li
     private List<InstalledAppCatalog.Entry> entries;
     private IncludedAppsAdapter adapter;
     private AppModeManager apps;
+    private Scope scope;
     private Context source;
     private AsyncUiScope jobs;
     private BooleanSupplier editable;
@@ -74,19 +77,21 @@ public final class AppSelectionPanel extends LinearLayout implements androidx.li
         refresh();
     }
 
-    /** Setup owns a bounded viewport, so let its app list use all remaining height. */
+    /** The editor owns a bounded viewport; the app list uses its remaining height. */
     public void fillAvailableHeight() {
         LinearLayout content = findViewById(R.id.app_list_content);
         content.setLayoutParams(new LayoutParams(-1, 0, 1));
         list.setLayoutParams(new LayoutParams(-1, 0, 1));
     }
 
-    public void bind(AppCompatActivity activity, Context source, BooleanSupplier editable, Runnable changed) {
+    public void bind(AppCompatActivity activity, Context source, Scope scope,
+            BooleanSupplier editable, Runnable changed) {
         if (host != null) host.getLifecycle().removeObserver(this);
         if (jobs != null) jobs.cancel("included-app-selector");
         entries = null; adapter = null; catalogLoaded = false; list.setAdapter(null);
         stopIcons(); host = activity; host.getLifecycle().addObserver(this);
         this.source = source.getApplicationContext();
+        this.scope = scope;
         this.editable = editable;
         this.changed = changed;
         apps = new AppModeManager(source);
@@ -129,7 +134,8 @@ public final class AppSelectionPanel extends LinearLayout implements androidx.li
             adapter = new IncludedAppsAdapter(getContext(), entries, included, (packageName, selected) -> {
                 if (!editable.getAsBoolean()) { refresh(); return; }
                 if (selected) included.add(packageName); else included.remove(packageName);
-                apps.saveIncludedPackages(included);
+                if (scope == Scope.TIME_LIMITS) apps.saveTimeLimitSelectedPackages(included);
+                else apps.saveCensorSelectedPackages(included);
                 refresh();
                 changed.run();
             });
@@ -144,23 +150,29 @@ public final class AppSelectionPanel extends LinearLayout implements androidx.li
     private void selectAll(boolean selected) {
         if (rendering || apps == null) return;
         if (!catalogLoaded || !editable.getAsBoolean()) { refresh(); return; }
-        if (selected) {
+        if (scope == Scope.TIME_LIMITS) apps.setTimeLimitsAllAppsEnabled(selected);
+        else apps.setCensorAllAppsEnabled(selected);
+        if (selected && !com.subhub.app.configuration.FeatureEditorSession.remote(host)) {
+            long revision = apps.scopeRevision();
             Set<String> packages = new LinkedHashSet<>();
             for (InstalledAppCatalog.Entry entry : entries) packages.add(entry.packageName);
-            apps.saveAllApps(packages);
-        } else apps.setAllAppsEnabled(false);
+            apps.refreshAppCatalog(revision, packages);
+        }
         refresh();
         changed.run();
     }
 
     public void refresh() {
         if (apps == null) return;
-        included.clear(); included.addAll(apps.getSelectedPackages());
+        included.clear();
+        included.addAll(scope == Scope.TIME_LIMITS ? apps.getTimeLimitSelectedPackages()
+                : apps.getCensorSelectedPackages());
+        boolean allApps = isAllApps();
         rendering = true;
-        all.setChecked(apps.isAllApps());
+        all.setChecked(allApps);
         all.setEnabled(catalogLoaded && editable.getAsBoolean());
-        allHelp.setVisibility(apps.isAllApps() ? VISIBLE : GONE);
-        count.setVisibility(!countOnlyForOverride || apps.isAllApps() ? VISIBLE : GONE);
+        allHelp.setVisibility(allApps ? VISIBLE : GONE);
+        count.setVisibility(!countOnlyForOverride || allApps ? VISIBLE : GONE);
         count.setText(getResources().getQuantityString(R.plurals.apps_selected_count,
                 included.size(), included.size()));
         rendering = false;
@@ -171,8 +183,12 @@ public final class AppSelectionPanel extends LinearLayout implements androidx.li
     }
 
     public String selectionSummary() {
-        return apps != null && apps.isAllApps() ? getContext().getString(R.string.app_selection_all)
+        return apps != null && isAllApps() ? getContext().getString(R.string.app_selection_all)
                 : getResources().getQuantityString(R.plurals.apps_selected_count, included.size(), included.size());
+    }
+
+    private boolean isAllApps() {
+        return scope == Scope.TIME_LIMITS ? apps.isTimeLimitsAllApps() : apps.isCensorAllApps();
     }
 
     private void observeIcons() {

@@ -5,6 +5,11 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static androidx.test.espresso.Espresso.onView;
+import static androidx.test.espresso.action.ViewActions.click;
+import static androidx.test.espresso.matcher.ViewMatchers.withId;
+import static androidx.test.espresso.matcher.ViewMatchers.withTagValue;
+import static org.hamcrest.Matchers.is;
 
 import android.app.Activity;
 import android.app.Instrumentation;
@@ -27,6 +32,7 @@ import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.penance.PenanceActivity;
 import com.subhub.app.penance.PenanceInfraction;
 import com.subhub.app.penance.PenanceManager;
+import com.subhub.app.people.LocalAppsActivity;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.settings.FeatureModuleManager;
 import com.subhub.app.settings.GlobalSettingsActivity;
@@ -102,12 +108,8 @@ public final class UxFlowRegressionAndroidTest {
 
     @Test public void unassignedLimitsCannotLookEnabledAndOfferChooseApps() {
         AppModeManager apps = new AppModeManager(context);
-        apps.save(false, Collections.emptySet());
-        apps.saveIncludedPackages(
-                com.subhub.app.appmode.LegacyAppSelection.merge(
-                        false,
-                        Collections.emptySet(), Collections.emptySet(), Collections.emptySet(),
-                        java.util.Set.of()));
+        apps.setTimeLimitsAllAppsEnabled(false);
+        apps.saveTimeLimitSelectedPackages(Set.of());
         AppTimerManager timers = new AppTimerManager(context);
         timers.saveSettings(false, 30, false, 120);
         try (ActivityScenario<AppModeActivity> scenario = ActivityScenario.launch(AppModeActivity.class)) {
@@ -127,29 +129,48 @@ public final class UxFlowRegressionAndroidTest {
         }
     }
 
-    @Test public void includedAppsDestinationExpandsWithoutChangingScope() {
+    @Test public void censorAndTimeLimitsOpenIndependentAppSelectors() {
         AppModeManager apps = new AppModeManager(context);
-        apps.save(false, Collections.emptySet());
-        apps.saveIncludedPackages(
-                com.subhub.app.appmode.LegacyAppSelection.merge(
-                        false,
-                        Collections.emptySet(), Collections.emptySet(), Collections.emptySet(),
-                        java.util.Set.of()));
+        Set<String> censor = Set.of("com.android.chrome");
+        apps.setCensorAllAppsEnabled(false);
+        apps.saveCensorSelectedPackages(censor);
+        apps.setTimeLimitsAllAppsEnabled(false);
+        apps.saveTimeLimitSelectedPackages(Set.of());
+        try (ActivityScenario<AppModeActivity> scenario = ActivityScenario.launch(AppModeActivity.class)) {
+            assertAppSelector(true, () -> onView(withId(R.id.limits_manage_apps))
+                    .perform(NativeUiActions.revealAboveNavigation(), click()));
+        }
+        try (ActivityScenario<com.subhub.app.settings.SettingsActivity> scenario =
+                     ActivityScenario.launch(com.subhub.app.settings.SettingsActivity.class)) {
+            assertAppSelector(false, () -> onView(withTagValue(is("censor_apps_settings")))
+                    .perform(NativeUiActions.revealAboveNavigation(), click()));
+        }
+        assertEquals(censor, apps.getCensorSelectedPackages());
+        assertTrue(apps.getTimeLimitSelectedPackages().isEmpty());
+        assertFalse(apps.isArmed());
+    }
+
+    private void assertAppSelector(boolean timeLimits, Runnable open) {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
         Instrumentation.ActivityMonitor monitor = instrumentation.addMonitor(
-                GlobalSettingsActivity.class.getName(), null, false);
+                LocalAppsActivity.class.getName(), null, false);
         Activity destination = null;
-        try (ActivityScenario<AppModeActivity> scenario = ActivityScenario.launch(AppModeActivity.class)) {
-            scenario.onActivity(activity -> activity.findViewById(R.id.per_app_allowances_list)
-                    .findViewById(R.id.limits_manage_apps).performClick());
-            destination = monitor.waitForActivityWithTimeout(3000);
+        try {
+            open.run();
+            destination = monitor.waitForActivityWithTimeout(5000);
             assertNotNull(destination);
             instrumentation.waitForIdleSync();
             Activity opened = destination;
             instrumentation.runOnMainSync(() -> {
                 assertEquals(View.VISIBLE, opened.findViewById(R.id.app_list_content).getVisibility());
-                        assertTrue(apps.getIncludedPackages().isEmpty());
-                assertFalse(apps.isArmed());
+                assertEquals(timeLimits, opened.getIntent().getBooleanExtra(LocalAppsActivity.EXTRA_TIME_LIMITS, false));
+                TextView title = opened.findViewById(R.id.primary_header_title);
+                assertEquals(opened.getString(timeLimits ? R.string.limits_apps_title : R.string.person_apps_title),
+                        title.getText().toString());
+                TextView selected = opened.findViewById(R.id.selected_count);
+                int count = timeLimits ? 0 : 1;
+                assertEquals(opened.getResources().getQuantityString(R.plurals.apps_selected_count, count, count),
+                        selected.getText().toString());
             });
         } finally {
             if (destination != null) {
@@ -163,10 +184,8 @@ public final class UxFlowRegressionAndroidTest {
     @Test public void perAppAllowanceIsLabelledWithItsApp() {
         AppModeManager apps = new AppModeManager(context);
         Set<String> selected = Collections.singleton(context.getPackageName());
-        apps.save(false, selected);
-        apps.saveIncludedPackages(
-                com.subhub.app.appmode.LegacyAppSelection.merge(
-                        false, selected, selected, Collections.emptySet(), java.util.Set.of()));
+        apps.setTimeLimitsAllAppsEnabled(false);
+        apps.saveTimeLimitSelectedPackages(selected);
         try (ActivityScenario<AppModeActivity> scenario = ActivityScenario.launch(AppModeActivity.class)) {
             scenario.onActivity(activity -> {
                 ViewGroup list = activity.findViewById(R.id.per_app_allowances_list);

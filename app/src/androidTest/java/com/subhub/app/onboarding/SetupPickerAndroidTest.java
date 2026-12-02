@@ -46,7 +46,10 @@ public class SetupPickerAndroidTest {
         mode.setAllAppsEnabled(false);
         mode.setArmed(false);
         java.util.Set<String> selected = java.util.Set.of("com.android.chrome", "com.android.camera2");
-        mode.saveIncludedPackages(selected);
+        mode.setCensorAllAppsEnabled(false);
+        mode.saveCensorSelectedPackages(selected);
+        mode.setTimeLimitsAllAppsEnabled(false);
+        mode.saveTimeLimitSelectedPackages(java.util.Set.of("com.android.chrome"));
         try (ActivityScenario<OnboardingActivity> tour = ActivityScenario.launch(OnboardingActivity.class)) {
             OnboardingTestSupport.choose(tour, Mode.BOTH);
             assertEquals("sub_connect_dom", OnboardingTestSupport.pageId(tour));
@@ -76,8 +79,12 @@ public class SetupPickerAndroidTest {
             assertEquals("sub_allowed_features", OnboardingTestSupport.pageId(tour));
             androidx.test.espresso.Espresso.pressBack();
             assertEquals("sub_tasks", OnboardingTestSupport.pageId(tour));
-            assertEquals(selected, new AppModeManager(context).getIncludedPackages());
+            assertEquals(selected, new AppModeManager(context).getCensorSelectedPackages());
             OnboardingTestSupport.goTo(tour, "dom_contracts");
+            tour.onActivity(activity -> {
+                assertNull(activity.findViewById(R.id.app_list));
+                assertFalse(text(activity.findViewById(android.R.id.content)).contains("apps the contract covers"));
+            });
             OnboardingTestSupport.goTo(tour, "device_permissions");
             tour.onActivity(activity -> {
                 String content = text(activity.findViewById(android.R.id.content));
@@ -90,7 +97,9 @@ public class SetupPickerAndroidTest {
             assertTrue(new FeatureModuleManager(context).isWalletEnabled());
             assertEquals(walletRulesEnabled, new com.subhub.app.penance.PenanceManager(context).isEnabled());
             assertTrue(new FeatureModuleManager(context).isSubliminalEnabled());
-            assertEquals(selected, new AppModeManager(context).getIncludedPackages());
+            assertEquals(selected, new AppModeManager(context).getCensorSelectedPackages());
+            assertEquals(java.util.Set.of("com.android.chrome"),
+                    new AppModeManager(context).getTimeLimitSelectedPackages());
             assertFalse(new AppModeManager(context).isArmed());
         } finally {
             SharedPreferenceTestRestore.restore(settings, previousSettings);

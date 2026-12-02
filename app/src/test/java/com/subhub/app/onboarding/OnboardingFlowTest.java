@@ -17,6 +17,7 @@ public final class OnboardingFlowTest {
                 assertTrue(ids.add(page.id));
                 if (page.kind == OnboardingPage.Kind.PERMISSIONS) permissions++;
             }
+            assertFalse(ids.contains("sub_apps"));
             assertEquals(1, permissions);
             assertEquals(OnboardingPage.Kind.PERMISSIONS, pages.get(pages.size() - 2).kind);
             assertEquals(OnboardingPage.Kind.PROFILE, pages.get(pages.size() - 1).kind);
