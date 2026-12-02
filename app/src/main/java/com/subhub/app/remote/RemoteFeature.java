@@ -60,7 +60,8 @@ public final class RemoteFeature {
     private final Set<String> activeBulk = ConcurrentHashMap.newKeySet();
     private final Set<String> requestedBulk = ConcurrentHashMap.newKeySet();
     private final Set<PeerTransport.Connection> bulkConnections = ConcurrentHashMap.newKeySet();
-    private final Map<String,Long> bulkCaughtUp = new ConcurrentHashMap<>();
+    private record BulkCheckpoint(long revision, long elapsedAt) { }
+    private final Map<String,BulkCheckpoint> bulkCaughtUp = new ConcurrentHashMap<>();
     private final Map<String,Long> bulkBackoff = new ConcurrentHashMap<>();
     private final Map<String,Integer> bulkFailures = new ConcurrentHashMap<>();
     private final java.util.concurrent.atomic.AtomicLong telemetryRevision = new java.util.concurrent.atomic.AtomicLong();
@@ -1147,15 +1148,14 @@ public final class RemoteFeature {
             if (!bulkAllowed()) return null;
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(35);
             try (NetworkWake wake = hasConnectedService() ? new NetworkWake(context, deadline) : null) {
-                requireActive(peer);
+                RemoteStore.Peer current = withActivePeer(peer, () -> store.peer(peer.identity, peer.generation));
                 PeerTransport active = transport();
-                PeerTransport.Connection connection = dialFullAccess(active, peer.identity, peer.route);
+                PeerTransport.Connection connection = dialFullAccess(active, current.identity, current.route);
                 bulkConnections.add(connection);
                 track(connection, scope, deadline);
                 try (PeerTransport.Connection selected = connection) {
                     if (!bulkAllowed()) return null;
-                    if (session(active).outgoingBulk(selected, peer, deadline)) requestedBulk.add(scope);
-                    bulkCaughtUp.put(scope, SystemClock.elapsedRealtime());
+                    if (session(active).outgoingBulk(selected, current, deadline)) requestedBulk.add(scope);
                     bulkBackoff.remove(scope);
                     bulkFailures.remove(scope);
                 } finally {
@@ -1203,7 +1203,7 @@ public final class RemoteFeature {
             bulkConnections.add(connection);
             try (NetworkWake wake = hasConnectedService() ? new NetworkWake(context, deadline) : null) {
                 session(active).incomingBulk(connection, peer, hello, deadline);
-                bulkCaughtUp.put(scope, revision);
+                bulkCaughtUp.put(scope, new BulkCheckpoint(revision, SystemClock.elapsedRealtime()));
             } finally { bulkConnections.remove(connection); }
         } catch (Exception unavailable) { logSessionFailure("incoming-bulk", unavailable); }
     }
@@ -1734,11 +1734,12 @@ public final class RemoteFeature {
             @Override public boolean splitLanes() { return true; }
             @Override public boolean bulkNeeded(RemoteStore.Peer peer) {
                 String scope = key(peer);
-                Long caughtUp = bulkCaughtUp.get(scope);
-                if (peer.localRole == RemoteProtocol.Role.SUB)
-                    return caughtUp == null || caughtUp < telemetryRevision.get();
-                return requestedBulk.contains(scope) || appIcons.pendingDemand(peer) || caughtUp == null
-                        || SystemClock.elapsedRealtime() - caughtUp >= RemoteSyncCadence.BACKGROUND_IDLE_MILLIS;
+                if (peer.localRole == RemoteProtocol.Role.DOM)
+                    return requestedBulk.contains(scope) || appIcons.pendingDemand(peer);
+                // The publishing Sub requests the initial and periodic history transfers.
+                BulkCheckpoint caughtUp = bulkCaughtUp.get(scope);
+                return caughtUp == null || caughtUp.revision() < telemetryRevision.get()
+                        || SystemClock.elapsedRealtime() - caughtUp.elapsedAt() >= RemoteSyncCadence.BACKGROUND_IDLE_MILLIS;
             }
             @Override public void requestBulk(RemoteStore.Peer peer) { RemoteFeature.this.requestBulk(peer); }
             @Override public void contractAssetReady(RemoteStore.Peer peer) { changed(peer); }
