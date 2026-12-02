@@ -78,6 +78,31 @@ public final class ExtraTimeWireAndroidTest {
         }
     }
 
+    @Test public void pointsFollowsExtraTimeAndLegacyPeerSkipsThePhase() throws Exception {
+        dh.pointsVersion = sh.pointsVersion = 1;
+        for (boolean domInitiates : new boolean[]{true, false}) {
+            frames.clear();
+            exchange(domInitiates).success();
+            assertEquals("1", dom.metadata(st.localIdentity(), generation, "points_version", "0"));
+            assertEquals("1", sub.metadata(dt.localIdentity(), generation, "points_version", "0"));
+            assertTrue(frames.indexOf("extra_time_complete_ack") < frames.indexOf("points:DOM"));
+            assertTrue(frames.indexOf("extra_time_complete_ack") < frames.indexOf("points:SUB"));
+            assertTrue(frames.indexOf("points:DOM") < frames.indexOf("done"));
+            assertTrue(frames.indexOf("points:SUB") < frames.indexOf("done_ack"));
+        }
+
+        sh.pointsVersion = 0;
+        for (boolean domInitiates : new boolean[]{true, false}) {
+            frames.clear();
+            exchange(domInitiates).success();
+            assertEquals("0", dom.metadata(st.localIdentity(), generation, "points_version", "0"));
+            assertEquals("0", sub.metadata(dt.localIdentity(), generation, "points_version", "0"));
+            assertFalse(frames.contains("points:DOM"));
+            assertFalse(frames.contains("points:SUB"));
+            assertTrue(frames.contains("done_ack"));
+        }
+    }
+
     @Test public void earlyPhaseKeepsCoreFirstAndPreservesLegacyOrderForEitherInitiator() throws Exception {
         int revision = 0;
         for (int controlPlan = 0; controlPlan < 3; controlPlan++) {
@@ -244,7 +269,7 @@ public final class ExtraTimeWireAndroidTest {
 
     private final class Hooks implements RemoteSession.Hooks {
         final Endpoint endpoint;
-        int version = 1, earlyVersion, calls;
+        int version = 1, earlyVersion, calls, pointsVersion;
         boolean priority, missingReadinessAsset;
         Hooks(RemoteStore store, String remote, RemoteProtocol.Role role, String record) {
             endpoint = new Endpoint(store, remote, role, record);
@@ -260,6 +285,11 @@ public final class ExtraTimeWireAndroidTest {
         }
         public void extraTime(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception {
             calls++; ExtraTimePeer.exchange(endpoint, connection, peer, deadline);
+        }
+        public int pointsVersion() { return pointsVersion; }
+        public boolean points(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) {
+            frames.add("points:" + peer.localRole.name());
+            return false;
         }
         public void prepare(RemoteStore.Peer peer) { }
         public void received(RemoteStore.Peer peer, RemoteProtocol.Stream stream) { }

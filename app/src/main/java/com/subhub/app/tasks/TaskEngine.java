@@ -7,7 +7,7 @@ import java.util.*;
 
 /** Pure task projection. The Sub owns deadline outcomes; a timely pending proof never times out. */
 public final class TaskEngine {
-    public enum Status { SCHEDULED, ACTIVE, PENDING, ACCEPTED, DENIED, TIMED_OUT, REFUSED, SKIPPED, CANCELLED }
+    public enum Status { SCHEDULED, ACTIVE, PENDING, ACCEPTED, DENIED, TIMED_OUT, REFUSED, SKIPPED, CANCELLED, FORGIVEN }
     public static final class Occurrence {
         public final TaskDefinition task;
         public final LocalDate date;
@@ -25,6 +25,7 @@ public final class TaskEngine {
             this.historyEnteredAt = historyEnteredAt; this.outcomeAt = outcomeAt;
         }
         public boolean failed() { return status == Status.DENIED || status == Status.TIMED_OUT; }
+        public boolean completed() { return status == Status.ACCEPTED || status == Status.FORGIVEN; }
         public boolean inHistory() { return status != Status.SCHEDULED && status != Status.ACTIVE && status != Status.PENDING; }
     }
     /** Each section keeps its own order: History by entry time, open tasks by schedule. */
@@ -40,6 +41,12 @@ public final class TaskEngine {
     private final Set<String> refusedSeries = new HashSet<>();
     private final Map<String, Long> cancelledOccurrences = new HashMap<>(), cancelledSeries = new HashMap<>();
     private final Map<String, TaskAttachment> media = new HashMap<>();
+    private final List<TaskAction> pointsApprovals = new ArrayList<>();
+    private final Set<String> failedOccurrences = new HashSet<>();
+    private final Map<String, PointsForgiveness> pointsForgiveness = new LinkedHashMap<>();
+    private final Set<String> forgivenessRequests = new HashSet<>();
+
+    private record PointsForgiveness(String requestId, long appliedAt) { }
 
     public static int activeCount(Collection<Occurrence> occurrences) {
         Set<String> active = new HashSet<>();
@@ -48,11 +55,11 @@ public final class TaskEngine {
         return active.size();
     }
 
-    /** Count accepted occurrences, not completion requests or whole recurring definitions. */
+    /** Count accepted and forgiven occurrences independently of recurring definitions. */
     public static int completedCount(Collection<Occurrence> occurrences) {
         Set<String> completed = new HashSet<>();
         for (Occurrence occurrence : occurrences)
-            if (occurrence.status == Status.ACCEPTED) completed.add(occurrence.id);
+            if (occurrence.completed()) completed.add(occurrence.id);
         return completed.size();
     }
 
@@ -69,19 +76,22 @@ public final class TaskEngine {
         if (task == null) throw new IllegalArgumentException("Task unavailable");
         String key = task.occurrenceId(date);
         Status state = states.get(key);
+        PointsForgiveness forgiveness = pointsForgiveness.get(key);
         if (cancelled(id, date)) state = Status.CANCELLED;
+        else if (forgiveness != null && forgiveness.appliedAt > 0) state = Status.FORGIVEN;
         if (state == null) state = refusedSeries.contains(id) ? Status.REFUSED
                 : now < task.start(date).toEpochMilli() ? Status.SCHEDULED : Status.ACTIVE;
         TaskAction submission = state == Status.CANCELLED ? null : submissions.get(key);
         long historyEnteredAt = historyEntries.getOrDefault(key, 0L);
         long outcomeAt = state == Status.CANCELLED
                 ? cancelledOccurrences.getOrDefault(key, cancelledSeries.get(id))
-                : historyEnteredAt;
+                : state == Status.FORGIVEN ? forgiveness.appliedAt : historyEnteredAt;
         return new Occurrence(task, date, state, submission,
                 submission == null ? null : reviews.get(submission.id), historyEnteredAt, outcomeAt);
     }
     private void recordState(String key, Status status, long at) {
         states.put(key, status);
+        if (status == Status.DENIED || status == Status.TIMED_OUT) failedOccurrences.add(key);
         if (status != Status.PENDING) historyEntries.putIfAbsent(key, at);
     }
     /** A duplicate exact action is acknowledged without repeating its state transition or effects. */
@@ -128,7 +138,9 @@ public final class TaskEngine {
                             || !occurrence.submission.id.equals(action.submissionId))
                         throw new IllegalStateException("Completion request is no longer pending");
                     recordState(key, action.kind == TaskAction.Kind.ACCEPT ? Status.ACCEPTED : Status.DENIED, action.at);
-                    reviews.put(action.submissionId, action); break;
+                    reviews.put(action.submissionId, action);
+                    if (action.kind == TaskAction.Kind.ACCEPT && task.pointsReward > 0) pointsApprovals.add(action);
+                    break;
                 case REFUSE_ONCE: case REFUSE_SERIES:
                     if (!task.allowRefusal) throw new SecurityException("Task refusal is not enabled");
                     if (occurrence.status != Status.ACTIVE && occurrence.status != Status.SCHEDULED)
@@ -161,15 +173,88 @@ public final class TaskEngine {
         }
         return result;
     }
+    List<TaskAction> pointsApprovals() { return Collections.unmodifiableList(pointsApprovals); }
+
+    private Occurrence pointsOccurrence(String occurrenceId, long now) {
+        int split = occurrenceId.indexOf(':');
+        if (split < 1) return null;
+        String taskId = occurrenceId.substring(0, split);
+        TaskDefinition task = tasks.get(taskId);
+        if (task == null) return null;
+        try {
+            LocalDate date = LocalDate.parse(occurrenceId.substring(split + 1));
+            return task.occursOn(date) && task.occurrenceId(date).equals(occurrenceId) ? occurrence(taskId, date, now) : null;
+        } catch (java.time.format.DateTimeParseException invalid) {
+            return null;
+        }
+    }
+
+    boolean pointsForgivenessReserved(String occurrenceId) {
+        return pointsForgiveness.containsKey(occurrenceId);
+    }
+
+    boolean pointsForgivenessPrepared(String occurrenceId, String requestId) {
+        PointsForgiveness existing = pointsForgiveness.get(occurrenceId);
+        return existing != null && existing.requestId.equals(requestId);
+    }
+
+    boolean pointsForgivenessApplied(String occurrenceId, String requestId) {
+        PointsForgiveness existing = pointsForgiveness.get(occurrenceId);
+        return existing != null && existing.requestId.equals(requestId) && existing.appliedAt > 0;
+    }
+
+    /** Local projection only. The authenticated Points request owns the preparation and effect receipt. */
+    boolean recordPointsForgiveness(String occurrenceId, String requestId, long now, boolean apply, boolean domReceipt) {
+        RemoteProtocol.identifier(requestId);
+        Occurrence occurrence = pointsOccurrence(occurrenceId, now);
+        if (occurrence == null) return false;
+        PointsForgiveness existing = pointsForgiveness.get(occurrenceId);
+        if (existing != null && !existing.requestId.equals(requestId)) return false;
+        if (existing == null) {
+            if (forgivenessRequests.contains(requestId)) return false;
+            if (!occurrence.failed() && !(domReceipt && occurrence.status == Status.CANCELLED)) return false;
+            forgivenessRequests.add(requestId);
+        }
+        if (existing == null || apply && existing.appliedAt == 0)
+            pointsForgiveness.put(occurrenceId, new PointsForgiveness(requestId, apply ? now : 0));
+        return true;
+    }
+
     public JSONObject json() throws JSONException {
         JSONArray actions = new JSONArray(); for (TaskAction action : seen.values()) actions.put(action.json());
-        return new JSONObject().put("actions", actions);
+        JSONObject value = new JSONObject().put("actions", actions);
+        if (!pointsForgiveness.isEmpty()) {
+            JSONArray rows = new JSONArray();
+            for (Map.Entry<String, PointsForgiveness> entry : pointsForgiveness.entrySet())
+                rows.put(new JSONObject().put("occurrence", entry.getKey())
+                        .put("request", entry.getValue().requestId).put("appliedAt", entry.getValue().appliedAt));
+            value.put("pointsForgiveness", rows);
+        }
+        return value;
     }
     public static TaskEngine parse(JSONObject value) throws JSONException {
         TaskEngine result = new TaskEngine(); JSONArray actions = value.getJSONArray("actions");
         if (actions.length() > 20_000) throw new JSONException("Task history is full");
         for (int i = 0; i < actions.length(); i++) {
             TaskAction action = TaskAction.parse(actions.getJSONObject(i)); result.apply(action, action.domAction());
+        }
+        if (value.has("pointsForgiveness")) {
+            JSONArray rows = value.getJSONArray("pointsForgiveness");
+            if (rows.length() > 20_000) throw new JSONException("Task forgiveness history is full");
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject row = rows.getJSONObject(i);
+                TaskJson.keys(row, Set.of("occurrence", "request", "appliedAt"));
+                String occurrenceId = TaskJson.text(row, "occurrence", 139);
+                String requestId = RemoteProtocol.identifier(TaskJson.text(row, "request", 128));
+                long appliedAt = RemoteProtocol.integer(row, "appliedAt");
+                Occurrence occurrence = result.pointsOccurrence(occurrenceId, appliedAt);
+                if (appliedAt < 0 || occurrence == null || (!result.failedOccurrences.contains(occurrenceId)
+                        && occurrence.status != Status.CANCELLED)
+                        || !result.forgivenessRequests.add(requestId)
+                        || result.pointsForgiveness.putIfAbsent(occurrenceId,
+                                new PointsForgiveness(requestId, appliedAt)) != null)
+                    throw new JSONException("Invalid task forgiveness receipt");
+            }
         }
         return result;
     }

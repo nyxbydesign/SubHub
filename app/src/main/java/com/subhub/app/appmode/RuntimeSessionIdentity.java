@@ -58,7 +58,8 @@ public final class RuntimeSessionIdentity {
             SharedPreferences statistics=context.getSharedPreferences(StatsRepository.PREFS_NAME,0);
             boolean pact=CommitmentManager.isActive(main, clock);
             long pauseEnd=penance.getLong("paid_pause_active_until",0);
-            boolean pause=pauseEnd>0 && (clock.wall<=0 || pauseEnd>clock.wall);
+            boolean pause=pauseEnd>0 && (clock.wall<=0 || pauseEnd>clock.wall)
+                    && PaidPauseManager.matchesPermanentTarget(context, penance);
             boolean armed=main.getBoolean(AppModeManager.KEY_ARMED,false),screen=ScreenCaptureService.isRunning(),recognition=ScreenshotAccessibilityService.isRecognitionActive();
             boolean capture=armed||screen||recognition,active=pact||pause||capture;
             String pactId=main.getString("commitment_session_identity",""),pauseId=penance.getString("paid_pause_session_identity","");

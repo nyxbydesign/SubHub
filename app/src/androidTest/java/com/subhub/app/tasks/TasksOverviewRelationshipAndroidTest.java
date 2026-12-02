@@ -155,17 +155,55 @@ public final class TasksOverviewRelationshipAndroidTest {
         }
     }
 
-    @Test public void explicitApprovedActiveLocalEdgeIsRetainedAndNativeTapKeepsLocalTarget() throws Exception {
-        RelationshipUi.install(new Provider(snapshot(Collections.singletonList(edge(PersonId.LOCAL, 10,
-                RelationshipUi.Delivery.LOCAL, RelationshipUi.Availability.AVAILABLE)))));
+    @Test public void singleApprovedLocalEdgeOpensPrimaryTasksWithoutASelectionTap() throws Exception {
+        RelationshipUi.Edge local = edge(PersonId.LOCAL, 10,
+                RelationshipUi.Delivery.LOCAL, RelationshipUi.Availability.AVAILABLE);
+        RelationshipUi.install(new Provider(snapshot(Collections.singletonList(local))));
         try (ActivityScenario<TasksOverviewActivity> page = ActivityScenario.launch(TasksOverviewActivity.class)) {
-            awaitTag(page, button(PersonId.LOCAL));
-            assertTargets(page, Collections.singletonList(PersonId.LOCAL));
-            tap(button(PersonId.LOCAL));
             assertOpened(PersonId.LOCAL);
-            opened.set(null);
-            tap(row(PersonId.LOCAL));
-            assertOpened(PersonId.LOCAL);
+            TasksMainTarget primary = TasksMainTarget.read(opened.get());
+            assertNotNull(primary);
+            assertEquals(local.generation, primary.edge().get(1));
+        }
+    }
+
+    @Test public void singleSubTasksHasPrimaryHeaderAndReturnsToRosterWhenMembershipExpands() throws Exception {
+        RelationshipUi.Edge local = edge(PersonId.LOCAL, 10,
+                RelationshipUi.Delivery.LOCAL, RelationshipUi.Availability.AVAILABLE);
+        PersonSnapshot other = installSecondSub();
+        Provider provider = new Provider(snapshot(Collections.singletonList(local)));
+        RelationshipUi.install(provider);
+        instrumentation.removeMonitor(monitor);
+        monitor = null;
+        Intent intent = TasksMainTarget.intent(context, PersonId.LOCAL, ControllerPinManager.domWorkspaceRevision(), local);
+        try (ActivityScenario<TasksActivity> page = ActivityScenario.launch(intent)) {
+            await(() -> {
+                boolean[] found = {false};
+                page.onActivity(activity -> {
+                    found[0] = activity.findViewById(R.id.role_page_body).findViewWithTag("tasks_target") != null;
+                    assertTrue(activity.isPrimaryDomTab());
+                    assertTrue(activity.findViewById(R.id.nav_tasks).isSelected());
+                    assertEquals(View.GONE, com.subhub.app.util.PrimaryHeader.backButton(
+                            activity.findViewById(android.R.id.content)).getVisibility());
+                });
+                return found[0];
+            });
+            provider.value = CompletableFuture.completedFuture(snapshot(Arrays.asList(local, peerEdge(other))));
+            TaskRuntime.get(context).store.changed();
+            await(() -> {
+                boolean[] found = {false};
+                instrumentation.runOnMainSync(() -> {
+                    for (Activity activity : androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+                            .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED)) {
+                        if (activity instanceof TasksOverviewActivity && activity.findViewById(R.id.role_page_body)
+                                .findViewWithTag(button(other.id)) != null) {
+                            found[0] = true;
+                            activity.finish();
+                        }
+                    }
+                });
+                return found[0];
+            });
         }
     }
 
@@ -181,6 +219,7 @@ public final class TasksOverviewRelationshipAndroidTest {
             awaitTag(page, button(second.id));
             assertTargets(page, Arrays.asList(first.id, second.id));
             tap(button(first.id)); assertOpened(first.id);
+            assertNull(TasksMainTarget.read(opened.get()));
             opened.set(null);
             tap(row(second.id)); assertOpened(second.id);
         }
@@ -301,7 +340,8 @@ public final class TasksOverviewRelationshipAndroidTest {
     private void rejectChangedLocalEdge(boolean relink) throws Exception {
         RelationshipUi.Edge original = edge(PersonId.LOCAL, 10,
                 RelationshipUi.Delivery.LOCAL, RelationshipUi.Availability.AVAILABLE);
-        Provider provider = new Provider(snapshot(Collections.singletonList(original)));
+        RelationshipUi.Edge other = peerEdge(installSecondSub());
+        Provider provider = new Provider(snapshot(Arrays.asList(original, other)));
         RelationshipUi.install(provider);
         try (ActivityScenario<TasksOverviewActivity> page = ActivityScenario.launch(TasksOverviewActivity.class)) {
             awaitTag(page, button(PersonId.LOCAL));
@@ -309,7 +349,7 @@ public final class TasksOverviewRelationshipAndroidTest {
                     original.domParticipantRef, original.subParticipantRef, original.delivery, "ACTIVE",
                     original.insertionOrder, original.personId, original.availability, original.freshness);
             provider.value = CompletableFuture.completedFuture(snapshot(relink
-                    ? Collections.singletonList(replacement) : Collections.emptyList()));
+                    ? Arrays.asList(replacement, other) : Collections.singletonList(other)));
             int readsBeforeTap = provider.reads.get();
             tap(relink ? row(PersonId.LOCAL) : button(PersonId.LOCAL));
             awaitText(page, R.string.role_person_unavailable);
@@ -322,7 +362,8 @@ public final class TasksOverviewRelationshipAndroidTest {
     @Test public void pendingNativeOpenCannotOutliveARefreshEpoch() throws Exception {
         RelationshipUi.Edge local = edge(PersonId.LOCAL, 10,
                 RelationshipUi.Delivery.LOCAL, RelationshipUi.Availability.AVAILABLE);
-        Provider provider = new Provider(snapshot(Collections.singletonList(local)));
+        RelationshipUi.Edge other = peerEdge(installSecondSub());
+        Provider provider = new Provider(snapshot(Arrays.asList(local, other)));
         RelationshipUi.install(provider);
         CompletableFuture<RelationshipUi.Snapshot> held = new CompletableFuture<>();
         try (ActivityScenario<TasksOverviewActivity> page = ActivityScenario.launch(TasksOverviewActivity.class)) {
@@ -334,7 +375,7 @@ public final class TasksOverviewRelationshipAndroidTest {
             provider.value = CompletableFuture.completedFuture(snapshot(Collections.emptyList()));
             TaskRuntime.get(context).store.changed();
             awaitText(page, R.string.tasks_overview_empty);
-            held.complete(snapshot(Collections.singletonList(local)));
+            held.complete(snapshot(Arrays.asList(local, other)));
             instrumentation.waitForIdleSync();
             assertTargets(page, Collections.emptyList());
             assertNull("A refreshed page must retire its old pending open", opened.get());
@@ -349,9 +390,10 @@ public final class TasksOverviewRelationshipAndroidTest {
 
     @Test public void nativeTapCannotUseTheRosterAfterDomPinAccessIsRevoked() throws Exception {
         PersonSnapshot target = person(peer("e", "generation-5"), "Fixture peer", PersonSnapshot.Connection.OFFLINE);
-        People.installRemoteRepository(repository(Collections.singletonList(target)));
-        RelationshipUi.install(new Provider(snapshot(Collections.singletonList(edge(target.id, 10,
-                RelationshipUi.Delivery.PEER, RelationshipUi.Availability.OFFLINE)))));
+        PersonSnapshot other = installSecondSub();
+        People.installRemoteRepository(repository(Arrays.asList(target, other)));
+        RelationshipUi.install(new Provider(snapshot(Arrays.asList(edge(target.id, 10,
+                RelationshipUi.Delivery.PEER, RelationshipUi.Availability.OFFLINE), peerEdge(other)))));
         try (ActivityScenario<TasksOverviewActivity> page = ActivityScenario.launch(TasksOverviewActivity.class)) {
             awaitTag(page, button(target.id));
             page.onActivity(a -> ControllerPinManager.enterSubMode());
@@ -363,9 +405,10 @@ public final class TasksOverviewRelationshipAndroidTest {
 
     private void rejectStaleTap(boolean identity, boolean unavailable) throws Exception {
         PersonSnapshot target = person(peer("d", "generation-4"), "Fixture peer", PersonSnapshot.Connection.OFFLINE);
-        People.installRemoteRepository(repository(Collections.singletonList(target)));
-        RelationshipUi.Snapshot roster = snapshot(Collections.singletonList(edge(target.id, 10,
-                RelationshipUi.Delivery.PEER, RelationshipUi.Availability.OFFLINE)));
+        PersonSnapshot other = installSecondSub();
+        People.installRemoteRepository(repository(Arrays.asList(target, other)));
+        RelationshipUi.Snapshot roster = snapshot(Arrays.asList(edge(target.id, 10,
+                RelationshipUi.Delivery.PEER, RelationshipUi.Availability.OFFLINE), peerEdge(other)));
         RelationshipUi.install(new Provider(roster));
         try (ActivityScenario<TasksOverviewActivity> page = ActivityScenario.launch(TasksOverviewActivity.class)) {
             awaitTag(page, button(target.id));
@@ -375,6 +418,16 @@ public final class TasksOverviewRelationshipAndroidTest {
             assertTargets(page, Collections.emptyList());
             assertNull("Stale roster must not start Tasks", opened.get());
         }
+    }
+
+    private static PersonSnapshot installSecondSub() {
+        PersonSnapshot other = person(peer("f", "generation-2"), "Second Sub", PersonSnapshot.Connection.OFFLINE);
+        People.installRemoteRepository(repository(Collections.singletonList(other)));
+        return other;
+    }
+
+    private static RelationshipUi.Edge peerEdge(PersonSnapshot person) {
+        return edge(person.id, 20, RelationshipUi.Delivery.PEER, RelationshipUi.Availability.OFFLINE);
     }
 
     private static PersonId peer(String digit, String generation) {
@@ -438,7 +491,7 @@ public final class TasksOverviewRelationshipAndroidTest {
 
     private void assertOpened(PersonId expected) throws Exception {
         await(() -> opened.get() != null);
-        assertNotNull("Native tap must start the selected Tasks destination", opened.get());
+        assertNotNull("Tasks must start for the selected target", opened.get());
         assertEquals(expected.value(), opened.get().getStringExtra(PersonRoutes.EXTRA_PERSON_ID));
     }
 

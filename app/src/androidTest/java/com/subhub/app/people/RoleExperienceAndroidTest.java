@@ -149,7 +149,7 @@ public final class RoleExperienceAndroidTest {
                     context.getString(R.string.achievements_title))));
             ProfileStatsActivityAndroidTest.captureNativeProfile(home, "sub-achievements", "achievement_preview");
             onMain(() -> {
-                assertVisibleTabs(home, R.id.nav_home, R.id.nav_tasks, R.id.nav_contract, R.id.nav_stats);
+                assertVisibleTabs(home, R.id.nav_home, R.id.nav_contract, R.id.nav_tasks, R.id.nav_points, R.id.nav_stats);
                 assertNotNull(home.findViewById(R.id.button_protection));
                 assertFalse(home.findViewById(R.id.sub_dashboard).isShown());
                 assertTrue(home.findViewById(R.id.button_protection).isShown());
@@ -203,7 +203,7 @@ public final class RoleExperienceAndroidTest {
             MainActivity home = resumed(MainActivity.class);
             capture(home, "dom-overview");
             onMain(() -> {
-                assertVisibleTabs(home, R.id.nav_home, R.id.nav_people, R.id.nav_tasks, R.id.nav_stats);
+                assertVisibleTabs(home, R.id.nav_home, R.id.nav_people, R.id.nav_tasks, R.id.nav_points, R.id.nav_stats);
                 assertFalse(home.findViewById(R.id.home_service_widget).isShown());
                 assertTrue(home.findViewById(R.id.button_edit_lock).isShown());
                 assertFits(home.getWindow().getDecorView());

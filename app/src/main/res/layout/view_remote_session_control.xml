@@ -7,4 +7,9 @@
         android:layout_width="match_parent" android:layout_height="wrap_content"
         android:minHeight="48dp" android:elevation="0dp"
         android:text="@string/remote_session_start_action" />
+    <androidx.appcompat.widget.AppCompatButton
+        android:id="@+id/remote_session_pause_button" style="@style/Widget.SubHub.ServiceButton"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:minHeight="48dp" android:elevation="0dp" android:visibility="gone"
+        android:text="@string/remote_pause_session" />
 </LinearLayout>

@@ -75,12 +75,15 @@ public final class RemoteTelemetry {
                 .put("serviceActive",com.subhub.app.appmode.RuntimeSessionIdentity.active(context)).put("endSessionSupported",true).put("sessionIdentity",com.subhub.app.appmode.RuntimeSessionIdentity.current(context)).put("screenCapture",screen).put("recognitionActive",recognition)
                 .put("accessibilityBound",ScreenshotAccessibilityService.isRunning()).put("accessibilityEnabled",enabled).put("overlayPermission",Settings.canDrawOverlays(context))
                 .put("notifications",Build.VERSION.SDK_INT<33 || context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)==android.content.pm.PackageManager.PERMISSION_GRANTED)
-                .put("armed",apps.isArmed()).put("paused",new PaidPauseManager(context).isActive()).put("sessionStart",session.getLong("active_session_start_ms",0))
+                .put("armed",apps.isArmed()).put("paused",new PaidPauseManager(context).isActive()
+                        || com.subhub.app.appmode.SessionPauses.paused(context)).put("sessionStart",session.getLong("active_session_start_ms",0))
                 .put("sessionEnd",0L).put("appliedRevision",Long.parseLong(store.metadata(peer.identity,peer.generation,"applied_revision","0")));
         JSONObject consent = new JSONObject();
         for (String feature : com.subhub.app.security.SubFeaturePolicy.FEATURES)
             consent.put(feature, com.subhub.app.security.SubFeaturePolicy.allowed(context, feature));
         runtime.put("featureConsent", consent);
+        if (RemotePauseCommands.supports(store, peer))
+            runtime.put("pauseTarget", SessionPauses.observeTarget(context, peer));
         runtime.put("hardcoreEnabled", new com.subhub.app.security.HardcoreModeManager(context).isEnabled());
         runtime.put("blackmailEnabled", com.subhub.app.fullaccess.FullAccessGrant.epoch(
                 context, peer.identity, peer.generation) > 0);
@@ -106,6 +109,10 @@ public final class RemoteTelemetry {
             if(value.has("hardcoreEnabled") && !(value.get("hardcoreEnabled") instanceof Boolean))return false;
             if(value.has("blackmailEnabled") && !(value.get("blackmailEnabled") instanceof Boolean))return false;
             if(value.has("sessionIdentity") && (!(value.get("sessionIdentity") instanceof String) || !value.getString("sessionIdentity").matches("([0-9a-f]{64})?")))return false;
+            if (value.has("pauseTarget")) {
+                Object target = value.get("pauseTarget");
+                if (!(target instanceof String identity) || !identity.isEmpty() && !RemotePauseCommands.validIdentity(identity)) return false;
+            }
             return true;
         }catch(JSONException|IllegalArgumentException invalid){return false;}
     }

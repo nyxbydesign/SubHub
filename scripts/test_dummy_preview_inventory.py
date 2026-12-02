@@ -46,7 +46,7 @@ class DummyPreviewInventoryTest(unittest.TestCase):
                     set(selected) & set(native.DEVICE_PASS_SELECTORS))
             self.assertEqual(38, len(inventory["com.subhub.app.internal.OwnerAccountingAndroidTest"]["selectedMethods"]))
             self.assertNotIn("com.subhub.app.censor.android.InternalCensorAndroidTest", inventory)
-            self.assertEqual(24, len(native.suite_selectors("extra-time")))
+            self.assertEqual(25, len(native.suite_selectors("extra-time")))
             self.assertEqual(61, len(native.suite_selectors("device-pass")))
 
 if __name__ == "__main__":

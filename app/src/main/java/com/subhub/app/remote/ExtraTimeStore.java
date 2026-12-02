@@ -28,10 +28,7 @@ final class ExtraTimeStore {
     ExtraTimeStore(Context context) { preferences = context.getSharedPreferences(PREFS, 0); }
     List<Row> load(String scope) throws JSONException {
         synchronized (LOCK) {
-            if (uncertain.contains(preferences)) {
-                if (!preferences.edit().commit()) throw new IllegalStateException("App-time history is not saved");
-                uncertain.remove(preferences);
-            }
+            requireDurable();
             String raw = preferences.getString(scope,"[]");
             java.util.Map<String,Cached> scopes = cache.computeIfAbsent(preferences,unused -> new java.util.HashMap<>());
             Cached cached = scopes.get(scope);
@@ -51,20 +48,58 @@ final class ExtraTimeStore {
     }
     void save(String scope, List<Row> rows) throws JSONException {
         synchronized (LOCK) {
-            if (rows.size() > MAX_ROWS) throw new IllegalStateException("App-time history is full");
-            JSONArray data = new JSONArray();
-            for (Row row : rows) data.put(row.json(true));
-            if (!preferences.edit().putString(scope, data.toString()).commit()) {
+            String data = encode(rows);
+            if (!preferences.edit().putString(scope, data).commit()) {
                 uncertain.add(preferences);
                 throw new IllegalStateException("App-time change was not saved");
             }
             uncertain.remove(preferences);
         }
     }
+    private static String pointsScope(String scope) { return scope + "#points"; }
+
+    List<Row> pointsRows(String scope) throws JSONException {
+        return load(pointsScope(scope));
+    }
+
+    boolean hasPointsGrant(String scope, String requestId) {
+        synchronized (LOCK) {
+            requireDurable();
+            return preferences.getBoolean(pointsScope(scope) + ":" + requestId, false);
+        }
+    }
+
+    /** The request receipt and every package grant become durable together. */
+    void savePointsGrant(String scope, String requestId, List<Row> rows) throws JSONException {
+        synchronized (LOCK) {
+            String data = encode(rows);
+            String key = pointsScope(scope);
+            if (!preferences.edit().putString(key, data)
+                    .putBoolean(key + ":" + requestId, true).commit()) {
+                uncertain.add(preferences);
+                throw new IllegalStateException("Points app-time grant was not saved");
+            }
+            uncertain.remove(preferences);
+        }
+    }
+
     static Row find(List<Row> rows, String id) {
         for (Row row : rows) if (row.id.equals(id)) return row;
         return null;
     }
+    private void requireDurable() {
+        if (!uncertain.contains(preferences)) return;
+        if (!preferences.edit().commit()) throw new IllegalStateException("App-time history is not saved");
+        uncertain.remove(preferences);
+    }
+
+    private static String encode(List<Row> rows) throws JSONException {
+        if (rows.size() > MAX_ROWS) throw new IllegalStateException("App-time history is full");
+        JSONArray data = new JSONArray();
+        for (Row row : rows) data.put(row.json(true));
+        return data.toString();
+    }
+
     static void replace(List<Row> rows, Row value) {
         for (int i = 0; i < rows.size(); i++) if (rows.get(i).id.equals(value.id)) { rows.set(i, value); return; }
         rows.add(value);

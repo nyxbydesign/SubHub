@@ -118,7 +118,7 @@ public final class ScreenCaptureService extends Service {
                 if (destroyed) return;
                 if (DiagnosticsRepository.PREF_OVERLAY.equals(key)) {
                     refreshDiagnosticsOverlay();
-                } else reloadSettings();
+                } else refreshSettings(key);
             });
     private ScheduledExecutorService executor;
     private ExecutorService inferenceExecutor;
@@ -551,7 +551,7 @@ public final class ScreenCaptureService extends Service {
         else {
             DeviceProjectionAttachment exact = managedAttachment;
             managedPreferences = new ManagedPreferences(key -> exact.postMain(() -> {
-                if (DiagnosticsRepository.PREF_OVERLAY.equals(key)) refreshDiagnosticsOverlay(); else reloadSettings();
+                if (DiagnosticsRepository.PREF_OVERLAY.equals(key)) refreshDiagnosticsOverlay(); else refreshSettings(key);
                 reconcileManagedRenderer(exact);
             }, () -> {}));
             managedPreferencesAttempted = true;
@@ -754,6 +754,13 @@ public final class ScreenCaptureService extends Service {
                 });
             } catch (Exception error) { failDetectorTransition(error, DetectionEngine.resourceCleanupFailed(error)); }
         }
+    }
+
+    private void refreshSettings(String key) {
+        if (com.subhub.app.points.PointsFeaturePauses.REFRESH_KEY.equals(key)
+                || com.subhub.app.points.PointsFeaturePauses.CENSOR_REFRESH_KEY.equals(key)) {
+            reconcileCensorScreen();
+        } else reloadSettings();
     }
 
     private void reloadSettings() {

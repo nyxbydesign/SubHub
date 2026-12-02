@@ -49,7 +49,7 @@ public final class PermanentServiceClock {
     }
 
     public static boolean matchesActiveManagedOrigin(Context context, String owner, String statistics) {
-        if (!SessionExpiryAlarms.validIdentity(owner)) return false;
+        if (!owner.isEmpty() && !SessionExpiryAlarms.validIdentity(owner)) return false;
         SharedPreferences main = context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0);
         SharedPreferences stats = context.getSharedPreferences(StatsRepository.PREFS_NAME, 0);
         long origin = stats.getLong("active_session_start_ms", 0);

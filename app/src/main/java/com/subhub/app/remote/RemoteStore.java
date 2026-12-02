@@ -1366,7 +1366,15 @@ public final class RemoteStore extends SQLiteOpenHelper {
     }
 
     public synchronized JSONObject mirrored(String identity, String generation, RemoteProtocol.Stream stream, String key) {
-        try (Cursor c = getReadableDatabase().rawQuery("SELECT body,deleted FROM remote_objects WHERE peer=? AND generation=? AND stream=? AND item=?",new String[]{identity,generation,stream.name(),key})) {
+        return object("remote_objects", identity, generation, stream, key);
+    }
+
+    synchronized JSONObject publishedObject(String identity, String generation, RemoteProtocol.Stream stream, String key) {
+        return object("local_objects", identity, generation, stream, key);
+    }
+
+    private JSONObject object(String table, String identity, String generation, RemoteProtocol.Stream stream, String key) {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT body,deleted FROM " + table + " WHERE peer=? AND generation=? AND stream=? AND item=?",new String[]{identity,generation,stream.name(),key})) {
             if (!c.moveToFirst() || c.getInt(1)!=0) return null;
             try { return new JSONObject(StoredPayloads.read(c,0)); }
             catch (JSONException invalid) { throw new IllegalStateException("Invalid local mirror",invalid); }

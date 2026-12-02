@@ -3,6 +3,7 @@ package com.subhub.app.tasks;
 import android.content.Context;
 import android.net.Uri;
 import com.subhub.app.people.*;
+import com.subhub.app.points.PointsPeer;
 import com.subhub.app.remote.*;
 import com.subhub.app.security.*;
 import java.io.*;
@@ -141,8 +142,16 @@ public final class TaskRepository {
             return TaskTimezone.require(zone, received, System.currentTimeMillis());
         }
     }
+    public boolean pointsRewardsSupported() {
+        Target target = target();
+        return target.peer != null && target.peer.localRole == RemoteProtocol.Role.DOM
+                && "1".equals(authority.metadata(target.peer.identity, target.peer.generation, PointsPeer.CAPABILITY, "0"));
+    }
+
     public void create(TaskDefinition definition) throws Exception {
         Target target = target(); requireDom(target);
+        if (definition.pointsReward > 0 && !pointsRewardsSupported())
+            throw new SecurityException("Update both paired devices to use Points");
         long now = System.currentTimeMillis();
         if (definition.start(definition.nextDate(definition.firstStart.toLocalDate())).toEpochMilli() < now - 60_000)
             throw new IllegalArgumentException("Choose a future start time");
@@ -210,6 +219,8 @@ public final class TaskRepository {
                 if (dom) requireDom(live); else requireSub(live);
                 TaskRuntime runtime = runtime();
                 if (action.kind == TaskAction.Kind.CREATE) {
+                    if (action.definition.pointsReward > 0 && !pointsRewardsSupported())
+                        throw new SecurityException("Update both paired devices to use Points");
                     for (TaskDefinition existing : runtime.store.load(target.scope).definitions()) {
                         if (!existing.id.equals(action.taskId)) continue;
                         if (!RemoteProtocol.canonical(existing.json()).equals(RemoteProtocol.canonical(action.definition.json())))

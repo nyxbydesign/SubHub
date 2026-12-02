@@ -125,6 +125,7 @@ public final class PrimaryHeader {
             case PEOPLE: return R.drawable.ic_nav_people;
             case CONTRACT: return R.drawable.ic_nav_contract;
             case TASKS: return R.drawable.ic_nav_tasks;
+            case POINTS: return R.drawable.ic_nav_points;
             case ACTIVITY: return R.drawable.ic_shell_activity;
             case STATS: return R.drawable.ic_nav_stats;
             case PROFILE: return R.drawable.ic_nav_profile;

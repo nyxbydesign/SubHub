@@ -27,7 +27,7 @@ final class TasksUi {
         title.setTextSize(24);
         ViewCompat.setAccessibilityHeading(title, true);
         boolean inline = statusLabel != 0 && switch (occurrence.status) {
-            case SCHEDULED, TIMED_OUT, CANCELLED -> true;
+            case ACTIVE, SCHEDULED, TIMED_OUT, CANCELLED -> true;
             default -> false;
         };
         if (statusLabel != 0 && !inline) badge(card, context.getString(statusLabel));

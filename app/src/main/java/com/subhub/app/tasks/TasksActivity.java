@@ -24,6 +24,8 @@ import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonRoutes;
 import com.subhub.app.people.PersonUi;
 import com.subhub.app.people.RolePage;
+import com.subhub.app.points.PointsRepository;
+import com.subhub.app.remote.RemoteProtocol;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.SubFeaturePolicy;
@@ -38,6 +40,7 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
@@ -53,6 +56,8 @@ public final class TasksActivity extends RolePage {
     private UiState model;
     private TaskRepository repository;
     private PersonId person;
+    private TasksMainTarget mainTarget;
+    private AutoCloseable rosterObservation;
     private boolean primary, internalSubView;
     private boolean resumed;
     private TaskStore.Observation taskObservation;
@@ -63,9 +68,9 @@ public final class TasksActivity extends RolePage {
     private final java.util.Map<String, TaskCard> taskCards = new java.util.HashMap<>();
     private final Set<String> shownCards = new HashSet<>();
     private final Handler clock = new Handler(Looper.getMainLooper());
-    private final Runnable checkInternalAuthority = new Runnable() {
+    private final Runnable checkRouteAuthority = new Runnable() {
         @Override public void run() {
-            if (!resumed || !com.subhub.app.people.DummySubPreview.ID.equals(person)) return;
+            if (!resumed || mainTarget == null && !com.subhub.app.people.DummySubPreview.ID.equals(person)) return;
             if (!samePerson()) { if (body != null) body.removeAllViews(); closeInlineMedia(); finish(); return; }
             clock.postDelayed(this, 250);
         }
@@ -108,8 +113,11 @@ public final class TasksActivity extends RolePage {
                 : state.getBoolean("tasks.primary");
         if (!getIntent().hasExtra(PersonRoutes.EXTRA_PERSON_ID))
             getIntent().putExtra(PersonRoutes.EXTRA_PERSON_ID, PersonId.LOCAL.value());
-        try { person = PersonRoutes.requireId(getIntent()); }
-        catch (IllegalArgumentException invalid) { finish(); return; }
+        try {
+            person = PersonRoutes.requireId(getIntent());
+            mainTarget = TasksMainTarget.read(getIntent());
+            primary |= isPrimaryDomTab();
+        } catch (IllegalArgumentException invalid) { finish(); return; }
         if (com.subhub.app.people.DummySubPreview.isRequested(getIntent())
                 && !com.subhub.app.people.DummySubPreview.isAllowed(this)) { finish(); return; }
         internalSubView = com.subhub.app.people.DummySubPreview.ID.equals(person)
@@ -117,9 +125,10 @@ public final class TasksActivity extends RolePage {
         repository = new TaskRepository(getApplicationContext(), person, internalSubView);
         model = new ViewModelProvider(this).get(UiState.class);
         model.app = getApplicationContext();
+        model.mainTarget = mainTarget;
         if (model.person == null) model.restore(person.value(), state);
         if (!person.value().equals(model.person)) { finish(); return; }
-        page(R.string.tasks_title, SubHubNavigation.Screen.TASKS, false);
+        page(R.string.tasks_title, SubHubNavigation.Screen.TASKS, isPrimaryDomTab());
         body.setSaveFromParentEnabled(false);
         getOnBackPressedDispatcher().addCallback(this, new androidx.activity.OnBackPressedCallback(true) {
             @Override public void handleOnBackPressed() {
@@ -137,16 +146,23 @@ public final class TasksActivity extends RolePage {
             else refresh();
         });
         if (model != null) model.changed = this::render;
+        if (isPrimaryDomTab()) rosterObservation = com.subhub.app.remote.RemoteUi.observePresence(() -> {
+            if (resumed && !isFinishing() && !model.busy) refresh();
+        });
         super.onResume();
-        if (model != null) { clock.postDelayed(tick, 30_000); clock.post(checkInternalAuthority); }
+        if (model != null) { clock.postDelayed(tick, 30_000); clock.post(checkRouteAuthority); }
     }
 
     @Override protected void onPause() {
         resumed = false;
         if (taskObservation != null) { taskObservation.close(); taskObservation = null; }
+        if (rosterObservation != null) {
+            try { rosterObservation.close(); } catch (Exception ignored) { }
+            rosterObservation = null;
+        }
         taskDataDirty = false;
         clock.removeCallbacks(tick);
-        clock.removeCallbacks(checkInternalAuthority);
+        clock.removeCallbacks(checkRouteAuthority);
         if (model != null) model.changed = null;
         rememberPagePosition();
         closeInlineMedia();
@@ -162,29 +178,34 @@ public final class TasksActivity extends RolePage {
         if (!intent.hasExtra(PersonRoutes.EXTRA_PERSON_ID))
             intent.putExtra(PersonRoutes.EXTRA_PERSON_ID, PersonId.LOCAL.value());
         PersonId requested;
-        try { requested = PersonRoutes.requireId(intent); }
-        catch (IllegalArgumentException invalid) { finish(); return; }
-        if (!requested.equals(person)) {
+        TasksMainTarget requestedMainTarget;
+        try {
+            requested = PersonRoutes.requireId(intent);
+            requestedMainTarget = TasksMainTarget.read(intent);
+        } catch (IllegalArgumentException invalid) { finish(); return; }
+        if (!requested.equals(person) || !java.util.Objects.equals(mainTarget, requestedMainTarget)) {
             finish();
-            startActivity(new Intent(this, TasksActivity.class)
-                    .putExtra(PersonRoutes.EXTRA_PERSON_ID, requested.value()));
+            startActivity(new Intent(intent).setFlags(0));
             return;
         }
         setIntent(intent);
         if (com.subhub.app.people.DummySubPreview.isRequested(intent)
                 && !com.subhub.app.people.DummySubPreview.isAllowed(this)) { finish(); return; }
         showSectionHome();
-        refresh();
+        if (!isPrimaryDomTab()) refresh();
     }
 
-    public void showSectionHome() {
+    public boolean isPrimaryDomTab() { return mainTarget != null; }
+
+    @Override public void showSectionHome() {
         if (model == null || model.busy) return;
-        primary = person.isLocal();
+        primary = isPrimaryDomTab() || person.isLocal();
         model.closeForm();
         model.selected = "";
         model.proofAttachments = false;
         render();
         scrollTop();
+        if (isPrimaryDomTab()) refresh();
     }
 
     private void switchInternalTaskView() {
@@ -218,13 +239,18 @@ public final class TasksActivity extends RolePage {
 
     @Override protected void refresh() {
         if (model == null || !resumed) return;
-        if (!samePerson()) { finish(); return; }
+        if (!samePerson()) {
+            body.removeAllViews();
+            finish();
+            return;
+        }
         model.refresh(repository);
         render();
     }
 
     private boolean samePerson() {
         try { return person.equals(PersonRoutes.requireId(getIntent()))
+                && (mainTarget == null || mainTarget.currentRole(this))
                 && (!com.subhub.app.people.DummySubPreview.isRequested(getIntent())
                 || com.subhub.app.people.DummySubPreview.isAllowed(this)); }
         catch (IllegalArgumentException invalid) { return false; }
@@ -232,6 +258,14 @@ public final class TasksActivity extends RolePage {
 
     private void render() {
         if (!resumed || isFinishing() || !samePerson()) return;
+        if (mainTarget != null && model.failure instanceof TasksMainTarget.Changed) {
+            body.removeAllViews();
+            startActivity(new Intent(this, TasksOverviewActivity.class));
+            finish();
+            overridePendingTransition(0, 0);
+            return;
+        }
+        if (mainTarget != null && model.loading && body.getChildCount() == 0) return;
         if (taskDataDirty && !model.loading && !model.busy) {
             taskDataDirty = false;
             refresh();
@@ -333,12 +367,12 @@ public final class TasksActivity extends RolePage {
             TaskEngine.Status status = occurrence.status;
             if ((status == TaskEngine.Status.ACTIVE || status == TaskEngine.Status.SCHEDULED)
                     && state.refused.contains(occurrence.task.id)) continue;
-            if (status == TaskEngine.Status.ACCEPTED) completed.add(occurrence.id);
+            if (occurrence.completed()) completed.add(occurrence.id);
             switch (status) {
                 case ACTIVE -> active.add(occurrence);
                 case PENDING -> pending.add(occurrence);
                 case SCHEDULED -> scheduled.add(occurrence);
-                case ACCEPTED, DENIED, TIMED_OUT, REFUSED, SKIPPED, CANCELLED -> {
+                case ACCEPTED, DENIED, TIMED_OUT, REFUSED, SKIPPED, CANCELLED, FORGIVEN -> {
                     if (model.history) historyRows.add(occurrence);
                 }
             }
@@ -533,10 +567,15 @@ public final class TasksActivity extends RolePage {
     }
 
     private void details(LinearLayout card, TaskEngine.Occurrence occurrence) {
-        int status = (occurrence.submission != null
+        int status = occurrence.status == TaskEngine.Status.FORGIVEN
+                ? R.string.tasks_forgiven : (occurrence.submission != null
                 || occurrence.status == TaskEngine.Status.ACCEPTED
                 || occurrence.status == TaskEngine.Status.DENIED) ? 0 : statusLabel(occurrence.status);
         TasksUi.occurrenceHeader(card, occurrence, status);
+        int reward = model.snapshot.pointsReward(occurrence.task);
+        if (reward > 0 && !occurrence.inHistory())
+            PersonUi.text(card, getResources().getQuantityString(R.plurals.tasks_points_reward_amount, reward, reward), false)
+                    .setTag("task_points_reward:" + occurrence.id);
     }
 
     private void completionTime(LinearLayout card, TaskEngine.Occurrence occurrence) {
@@ -586,6 +625,9 @@ public final class TasksActivity extends RolePage {
         CheckBox tribute = check(card, R.string.tasks_failure_tribute, "tasks_tribute", model.draft.getBoolean("tribute"));
         tribute.setOnCheckedChangeListener((button, checked) -> model.draft.putBoolean("tribute", checked));
         PersonUi.text(card, getString(R.string.tasks_failure_help), false);
+        EditText reward = model.snapshot.canAwardPoints
+                ? field(card, R.string.tasks_points_reward, "pointsReward", 10, false) : null;
+        if (reward != null) reward.setInputType(InputType.TYPE_CLASS_NUMBER);
         LinearLayout media = PersonUi.card(body);
         PersonUi.text(media, getString(R.string.tasks_attachment_heading), true);
         mediaEditor(media, 1);
@@ -610,12 +652,24 @@ public final class TasksActivity extends RolePage {
                 minutes = Long.parseLong(duration.getText().toString());
                 if (minutes < 1 || minutes > 43200) throw new IllegalArgumentException();
             } catch (Exception invalid) { InputFocusPolicy.showError(duration, getString(R.string.tasks_duration_error)); return; }
+            int points = 0;
+            if (reward != null) {
+                reward.setError(null);
+                String amount = reward.getText().toString();
+                if (!amount.isEmpty()) try {
+                    points = Integer.parseInt(amount);
+                    if (points < 1) throw new NumberFormatException();
+                } catch (NumberFormatException invalid) {
+                    InputFocusPolicy.showError(reward, getString(R.string.tasks_points_reward_error));
+                    return;
+                }
+            }
             Set<DayOfWeek> days = EnumSet.noneOf(DayOfWeek.class);
             for (int day = 1; day <= 7; day++) if (model.draft.getBoolean("day" + day)) days.add(DayOfWeek.of(day));
             List<TaskAttachment> attachments = attachments(model.draft);
             TaskDefinition definition = new TaskDefinition(model.draft.getString("id"), title.getText().toString(),
                     instructions.getText().toString(), at, timezone, minutes * 60_000L, days,
-                    refusal.isChecked(), tribute.isChecked(), attachments.isEmpty() ? null : attachments.get(0));
+                    refusal.isChecked(), tribute.isChecked(), attachments.isEmpty() ? null : attachments.get(0), points);
             TaskRepository repo = repository;
             mutate(() -> { repo.create(definition); return null; }, true);
         }, true);
@@ -767,6 +821,7 @@ public final class TasksActivity extends RolePage {
             case SCHEDULED: return R.string.tasks_scheduled;
             case PENDING: return R.string.tasks_pending;
             case ACCEPTED: return R.string.tasks_approved;
+            case FORGIVEN: return R.string.tasks_forgiven;
             case DENIED: return R.string.tasks_denied;
             case TIMED_OUT: return R.string.tasks_timed_out;
             case SKIPPED: return R.string.tasks_skipped;
@@ -799,16 +854,20 @@ public final class TasksActivity extends RolePage {
     private static final class Snapshot {
         String scope, name;
         ZoneId zone;
-        boolean valid = true, dom, allowed, chosen, canCreate, canOptOut, supported, canCancel;
+        boolean valid = true, dom, allowed, chosen, canCreate, canOptOut, supported, canCancel, canAwardPoints;
         List<TaskEngine.Occurrence> rows = List.of();
+        Map<String, Integer> pointsRewards = Map.of();
         final Set<String> refused = new HashSet<>();
         List<Object> contentSignature, contextSignature;
         final java.util.Map<String, List<Object>> rowSignatures = new java.util.HashMap<>();
+        int pointsReward(TaskDefinition task) { return dom ? task.pointsReward : pointsRewards.getOrDefault(task.id, 0); }
+
         TaskEngine.Occurrence find(String id) {
             for (TaskEngine.Occurrence row : rows) if (row.id.equals(id)) return row;
             return null;
         }
-        static Snapshot read(TaskRepository repo, Context app) throws Exception {
+        static Snapshot read(TaskRepository repo, Context app, TasksMainTarget mainTarget) throws Exception {
+            if (mainTarget != null) mainTarget.requireCurrent(app);
             Snapshot value = new Snapshot();
             TaskRepository.Target target = repo.target();
             value.scope = target.scope; value.dom = repo.isDom(); value.allowed = repo.allowed();
@@ -816,7 +875,15 @@ public final class TasksActivity extends RolePage {
             value.chosen = repo.internal() || SubFeaturePolicy.chosen(app, "tasks");
             value.canOptOut = repo.person.isLocal() && !value.dom && !DeviceRolePreferences.isDomWorkspace(app);
             value.supported = repo.supported();
+            if (value.allowed && value.supported && !value.dom && target.peer != null
+                    && target.peer.localRole == RemoteProtocol.Role.SUB) {
+                try { value.pointsRewards = PointsRepository.taskRewards(app, target.peer); }
+                catch (RuntimeException unavailable) {
+                    // A missing shop projection must never hide an already available task.
+                }
+            }
             value.canCancel = value.dom && repo.cancellationSupported();
+            value.canAwardPoints = value.dom && repo.pointsRewardsSupported();
             value.canCreate = value.supported && value.allowed && value.dom && ControllerPinManager.hasCredentials(app)
                     && (!repo.person.isLocal() || PersonRoutes.canEditLocal(app, repo.person));
             try { value.zone = repo.schedulingZone(); }
@@ -826,17 +893,18 @@ public final class TasksActivity extends RolePage {
             for (TaskDefinition definition : engine.definitions()) if (engine.seriesRefused(definition.id)) value.refused.add(definition.id);
             List<Object> content = new ArrayList<>(java.util.Arrays.asList(value.scope, value.name, value.zone,
                     value.valid, value.dom, value.allowed, value.chosen, value.canCreate, value.canOptOut,
-                    value.supported, value.canCancel, new java.util.TreeSet<>(value.refused)));
+                    value.supported, value.canCancel, value.canAwardPoints, new java.util.TreeSet<>(value.refused)));
             value.contextSignature = new ArrayList<>(content);
             for (TaskEngine.Occurrence row : value.rows) {
                 List<Object> fields = java.util.Arrays.asList(row.id, row.status, row.historyEnteredAt, row.task.json().toString(),
-                        row.submission == null ? null : row.submission.json().toString(),
+                        value.pointsReward(row.task), row.submission == null ? null : row.submission.json().toString(),
                         row.review == null ? null : row.review.json().toString());
                 value.rowSignatures.put(row.id, fields);
                 content.add(fields);
             }
             value.contentSignature = content;
             verify(repo, value.scope, value.dom);
+            if (mainTarget != null) mainTarget.requireCurrent(app);
             return value;
         }
     }
@@ -867,6 +935,7 @@ public final class TasksActivity extends RolePage {
         private Bundle draft = new Bundle();
         private Picker picker;
         private Context app;
+        private TasksMainTarget mainTarget;
 
         public UiState() { }
         private void notifyUi() { if (!closed && changed != null) changed.run(); }
@@ -894,7 +963,7 @@ public final class TasksActivity extends RolePage {
             Context context = app;
             worker.execute(() -> {
                 Snapshot next = null; Exception error = null;
-                try { next = Snapshot.read(repo, context); } catch (Exception problem) { error = problem; }
+                try { next = Snapshot.read(repo, context, mainTarget); } catch (Exception problem) { error = problem; }
                 Snapshot result = next; Exception problem = error;
                 main.post(() -> {
                     if (closed || sequence != readSequence) return;
@@ -915,11 +984,12 @@ public final class TasksActivity extends RolePage {
             worker.execute(() -> {
                 T value = null; Snapshot next = null; Exception error = null;
                 try {
+                    if (mainTarget != null) mainTarget.requireCurrent(context);
                     verify(repo, expectedScope, expectedDom);
                     value = work.call();
                     verify(repo, expectedScope, expectedDom);
                 } catch (Exception problem) { error = problem; }
-                try { next = Snapshot.read(repo, context); }
+                try { next = Snapshot.read(repo, context, mainTarget); }
                 catch (Exception problem) { if (error == null) error = problem; }
                 T result = value; Snapshot refreshed = next; Exception problem = error;
                 main.post(() -> {

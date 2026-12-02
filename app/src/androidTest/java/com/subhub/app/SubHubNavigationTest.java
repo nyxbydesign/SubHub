@@ -75,7 +75,7 @@ public final class SubHubNavigationTest {
                 assertEquals(View.VISIBLE, gear.getVisibility()); assertTrue(gear.isClickable());
                 assertEquals(header.getWidth() - header.getPaddingEnd(), gear.getRight());
                 assertTrue(gear.getWidth() >= Math.round(48 * activity.getResources().getDisplayMetrics().density));
-                assertEquals(4, java.util.stream.IntStream.range(0, ((ViewGroup) activity.findViewById(R.id.bottom_navigation)).getChildCount())
+                assertEquals(5, java.util.stream.IntStream.range(0, ((ViewGroup) activity.findViewById(R.id.bottom_navigation)).getChildCount())
                         .filter(index -> ((ViewGroup) activity.findViewById(R.id.bottom_navigation)).getChildAt(index).getVisibility() == View.VISIBLE).count());
                 android.graphics.Bitmap image = android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888);
                 android.graphics.drawable.Drawable drawable = gear.getDrawable().getConstantState().newDrawable(activity.getResources()).mutate();
@@ -139,7 +139,7 @@ public final class SubHubNavigationTest {
                 assertEquals(View.GONE, activity.findViewById(R.id.nav_money).getVisibility());
                 assertEquals(View.GONE, activity.findViewById(R.id.nav_atmosphere).getVisibility());
                 assertVisibleTabOrder(activity.findViewById(android.R.id.content),
-                        R.id.nav_home, R.id.nav_people, R.id.nav_tasks, R.id.nav_stats);
+                        R.id.nav_home, R.id.nav_people, R.id.nav_tasks, R.id.nav_points, R.id.nav_stats);
             });
         }
     }
@@ -162,7 +162,7 @@ public final class SubHubNavigationTest {
                 assertEquals(View.VISIBLE, activity.findViewById(R.id.nav_stats).getVisibility());
                 assertEquals(View.VISIBLE, activity.findViewById(R.id.primary_header_settings).getVisibility());
                 assertVisibleTabOrder(activity.findViewById(android.R.id.content),
-                        R.id.nav_home, R.id.nav_contract, R.id.nav_tasks, R.id.nav_stats);
+                        R.id.nav_home, R.id.nav_contract, R.id.nav_tasks, R.id.nav_points, R.id.nav_stats);
             });
         } finally {
             ControllerPinManager.enterDomMode();
@@ -203,7 +203,7 @@ public final class SubHubNavigationTest {
                 .putExtra(MainActivity.EXTRA_SUPPRESS_PERMISSION_READINESS, true))) {
             scenario.onActivity(activity -> {
                 assertVisibleTabOrder(activity.findViewById(android.R.id.content),
-                        R.id.nav_home, R.id.nav_people, R.id.nav_tasks, R.id.nav_stats);
+                        R.id.nav_home, R.id.nav_people, R.id.nav_tasks, R.id.nav_points, R.id.nav_stats);
                 ControllerPinManager.enterSubMode();
                 SubHubNavigation.bind(activity, activity.findViewById(android.R.id.content), SubHubNavigation.Screen.HOME);
             });
@@ -211,14 +211,16 @@ public final class SubHubNavigationTest {
             assertDestination(com.subhub.app.people.ContractActivity.class, R.id.nav_contract, R.id.nav_tasks);
             onView(withId(R.id.nav_tasks)).perform(click());
             assertDestination(com.subhub.app.tasks.TasksActivity.class, R.id.nav_tasks, R.id.nav_contract);
+            onView(withId(R.id.nav_points)).perform(click());
+            assertDestination(com.subhub.app.points.PointsActivity.class, R.id.nav_points, R.id.nav_tasks);
             onView(withId(R.id.nav_home)).perform(click());
             scenario.recreate();
             scenario.onActivity(activity -> assertVisibleTabOrder(activity.findViewById(android.R.id.content),
-                    R.id.nav_home, R.id.nav_contract, R.id.nav_tasks, R.id.nav_stats));
+                    R.id.nav_home, R.id.nav_contract, R.id.nav_tasks, R.id.nav_points, R.id.nav_stats));
             scenario.onActivity(activity -> ControllerPinManager.enterDomMode());
             scenario.recreate();
             scenario.onActivity(activity -> assertVisibleTabOrder(activity.findViewById(android.R.id.content),
-                    R.id.nav_home, R.id.nav_people, R.id.nav_tasks, R.id.nav_stats));
+                    R.id.nav_home, R.id.nav_people, R.id.nav_tasks, R.id.nav_points, R.id.nav_stats));
         } finally {
             android.content.SharedPreferences.Editor restore = preferences.edit();
             if (existed) restore.putString(key, previous); else restore.remove(key);
@@ -353,8 +355,8 @@ public final class SubHubNavigationTest {
                 if (expectedWidth != null) assertEquals(Integer.parseInt(expectedWidth),
                         activity.getResources().getConfiguration().screenWidthDp);
                 View root = activity.findViewById(android.R.id.content);
-                assertRailFits(root, 4);
-                assertVisibleTabOrder(root, R.id.nav_home, R.id.nav_people, R.id.nav_tasks, R.id.nav_stats);
+                assertRailFits(root, 5);
+                assertVisibleTabOrder(root, R.id.nav_home, R.id.nav_people, R.id.nav_tasks, R.id.nav_points, R.id.nav_stats);
                 TextView title = activity.findViewById(R.id.primary_header_title);
                 assertEquals(activity.getString(com.subhub.app.activity.ActivitySources.repository().localOnly()
                         ? R.string.dom_activity_local_title : R.string.dom_activity_title), title.getText().toString());
@@ -485,10 +487,10 @@ public final class SubHubNavigationTest {
                             measurePage(page, pageWidth, pageHeight);
                             ViewGroup navigation = page.findViewById(R.id.bottom_navigation);
                             assertEquals(fontScale, themed.getResources().getConfiguration().fontScale, 0.001f);
-                            assertRailFits(page, 4);
+                            assertRailFits(page, 5);
                             assertVisibleTabOrder(page, dom
-                                    ? new int[] {R.id.nav_home, R.id.nav_people, R.id.nav_tasks, R.id.nav_stats}
-                                    : new int[] {R.id.nav_home, R.id.nav_contract, R.id.nav_tasks, R.id.nav_stats});
+                                    ? new int[] {R.id.nav_home, R.id.nav_people, R.id.nav_tasks, R.id.nav_points, R.id.nav_stats}
+                                    : new int[] {R.id.nav_home, R.id.nav_contract, R.id.nav_tasks, R.id.nav_points, R.id.nav_stats});
                             if (dom) assertTrue(page.findViewById(R.id.nav_people).isSelected());
                             ScrollView scroll = (ScrollView) page.getChildAt(0);
                             scroll.scrollTo(0, scroll.getChildAt(0).getHeight());
@@ -514,7 +516,7 @@ public final class SubHubNavigationTest {
                 if (expectedWidth != null) assertEquals("Actual device viewport", Integer.parseInt(expectedWidth),
                         activity.getResources().getConfiguration().screenWidthDp);
                 ViewGroup root = activity.findViewById(android.R.id.content);
-                assertRailFits(root, 4);
+                assertRailFits(root, 5);
                 TextView title = activity.findViewById(R.id.primary_header_title);
                 assertCompleteText(title);
                 assertEquals(Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 20,
@@ -553,7 +555,7 @@ public final class SubHubNavigationTest {
                     SubHubNavigation.bind(activity, page, SubHubNavigation.Screen.ACTIVITY);
                     measurePage(page, densityWidth, densityHeight);
                     measurePage(page, densityWidth, densityHeight);
-                    assertRailFits(page, 4);
+                    assertRailFits(page, 5);
                     View navigation = page.findViewById(R.id.bottom_navigation);
                     android.widget.ListView list = page.findViewById(R.id.dom_activity_list);
                     assertTrue("Activity content must clear every measured navigation row", list.getPaddingBottom()
@@ -670,9 +672,9 @@ public final class SubHubNavigationTest {
         assertTrue(selectedInfo.isSelected());
         assertEquals(Button.class.getName(), selectedInfo.getClassName());
         selectedInfo.recycle();
-        int[] tabs = {R.id.nav_home, R.id.nav_people, R.id.nav_tasks, R.id.nav_activity, R.id.nav_contract, R.id.nav_stats};
-        int[] icons = {R.id.nav_home_icon, R.id.nav_people_icon, R.id.nav_tasks_icon, R.id.nav_activity_icon, R.id.nav_contract_icon, R.id.nav_stats_icon};
-        int[] labels = {R.id.nav_home_label, R.id.nav_people_label, R.id.nav_tasks_label, R.id.nav_activity_label, R.id.nav_contract_label, R.id.nav_stats_label};
+        int[] tabs = {R.id.nav_home, R.id.nav_people, R.id.nav_tasks, R.id.nav_points, R.id.nav_activity, R.id.nav_contract, R.id.nav_stats};
+        int[] icons = {R.id.nav_home_icon, R.id.nav_people_icon, R.id.nav_tasks_icon, R.id.nav_points_icon, R.id.nav_activity_icon, R.id.nav_contract_icon, R.id.nav_stats_icon};
+        int[] labels = {R.id.nav_home_label, R.id.nav_people_label, R.id.nav_tasks_label, R.id.nav_points_label, R.id.nav_activity_label, R.id.nav_contract_label, R.id.nav_stats_label};
         for (int index = 0; index < tabs.length; index++) {
             LinearLayout tab = activity.findViewById(tabs[index]);
             if (tab.getVisibility() != View.VISIBLE) continue;

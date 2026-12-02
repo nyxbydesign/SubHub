@@ -83,6 +83,88 @@ public final class TaskRuntime {
         }
     }
     public RemoteStore authorityLock() { return scopedAuthority == null ? RemoteFeature.get(context).store : scopedAuthority; }
+
+    public record PointsCredit(String occurrenceId, int amount, long at, String title) { }
+
+    /** Read reward amounts only from the Dom's immutable task definitions and applied reviews. */
+    public List<PointsCredit> approvedPoints(RemoteStore.Peer peer) throws Exception {
+        synchronized (authorityLock()) {
+            TaskRepository.Target target = pointsTarget(peer);
+            if (peer.localRole != RemoteProtocol.Role.DOM) throw new SecurityException("Points rewards require the task author");
+            TaskEngine engine = store.load(target.scope);
+            List<PointsCredit> credits = new ArrayList<>();
+            for (TaskAction approval : engine.pointsApprovals()) {
+                TaskEngine.Occurrence occurrence = engine.occurrence(approval.taskId, approval.date, approval.at);
+                credits.add(new PointsCredit(occurrence.id, occurrence.task.pointsReward, approval.at, occurrence.task.title));
+            }
+            return List.copyOf(credits);
+        }
+    }
+
+    /** The Points projection may only publish rewards for tasks this Sub has agreed to receive. */
+    public Map<String, Integer> pointsRewards(RemoteStore.Peer peer) throws Exception {
+        synchronized (authorityLock()) {
+            TaskRepository.Target target = pointsTarget(peer);
+            if (peer.localRole != RemoteProtocol.Role.DOM) throw new SecurityException("Points rewards require the task author");
+            if (!"true".equals(authorityLock().metadata(peer.identity, peer.generation, "tasks_allowed", "false")))
+                return Map.of();
+            Map<String, Integer> rewards = new LinkedHashMap<>();
+            for (TaskDefinition task : store.load(target.scope).definitions()) {
+                if (task.pointsReward > 0) rewards.put(task.id, task.pointsReward);
+            }
+            return Collections.unmodifiableMap(rewards);
+        }
+    }
+
+    /** Invalidate an open Tasks page when its paired reward projection changes. */
+    public void pointsRewardsChanged() { store.changed(); }
+
+    public String latestFailedPointsTask(RemoteStore.Peer peer) throws Exception {
+        synchronized (authorityLock()) {
+            TaskRepository.Target target = pointsTarget(peer);
+            return store.load(target.scope).recorded(System.currentTimeMillis()).stream()
+                    .filter(TaskEngine.Occurrence::failed).min(TaskEngine.LIST_ORDER).map(row -> row.id).orElse("");
+        }
+    }
+
+    public boolean isPointsTaskForgiven(RemoteStore.Peer peer, String occurrenceId, String requestId) throws Exception {
+        synchronized (authorityLock()) {
+            TaskRepository.Target target = pointsTarget(peer);
+            return store.load(target.scope).pointsForgivenessApplied(occurrenceId, requestId);
+        }
+    }
+
+    /** Prepare on the Sub before touching Wallet, retaining the binding across either store's restart. */
+    public boolean preparePointsTaskForgiveness(RemoteStore.Peer peer, String occurrenceId, String requestId) throws Exception {
+        synchronized (SubFeaturePolicy.LOCK) {
+            synchronized (authorityLock()) {
+                TaskRepository.Target target = pointsTarget(peer);
+                if (peer.localRole != RemoteProtocol.Role.SUB) throw new SecurityException("Sub effect required");
+                TaskEngine engine = store.load(target.scope);
+                if (engine.pointsForgivenessPrepared(occurrenceId, requestId)) return true;
+                return enabled(target) && store.recordPointsForgiveness(target.scope, occurrenceId, requestId, false, false);
+            }
+        }
+    }
+
+    /** Complete on the Sub after Wallet settles or on the Dom after the peer's effect receipt. */
+    public boolean forgivePointsTask(RemoteStore.Peer peer, String occurrenceId, String requestId) throws Exception {
+        synchronized (SubFeaturePolicy.LOCK) {
+            synchronized (authorityLock()) {
+                TaskRepository.Target target = pointsTarget(peer);
+                boolean domReceipt = peer.localRole == RemoteProtocol.Role.DOM;
+                if (!domReceipt && !store.load(target.scope).pointsForgivenessPrepared(occurrenceId, requestId)) return false;
+                return store.recordPointsForgiveness(target.scope, occurrenceId, requestId, true, domReceipt);
+            }
+        }
+    }
+
+    private TaskRepository.Target pointsTarget(RemoteStore.Peer peer) {
+        TaskRepository.Target target = new TaskRepository.Target(peer.identity + "_" + peer.generation, peer);
+        requireActive(target);
+        return target;
+    }
+
     public void sweep(TaskRepository.Target target) throws Exception {
         synchronized (SubFeaturePolicy.LOCK) {
             synchronized (authorityLock()) {
@@ -137,7 +219,9 @@ public final class TaskRuntime {
                         if (!notifyDom(target, effect)) continue;
                     } else {
                         if (target.peer != null && target.peer.localRole != RemoteProtocol.Role.SUB) { store.done(target.scope, effect); continue; }
-                        TaskEngine.Occurrence row = store.load(target.scope).occurrence(effect.action.taskId, effect.action.date, System.currentTimeMillis());
+                        TaskEngine.Occurrence row = engine.occurrence(effect.action.taskId, effect.action.date, System.currentTimeMillis());
+                        // A prepared forgiveness owns the exact failure until the Wallet decision settles.
+                        if (row.failed() && engine.pointsForgivenessReserved(row.id)) continue;
                         long resumeAfter = context.getSharedPreferences(SubFeaturePolicy.STORE, 0).getLong("tasks_resume_after", 0);
                         if (row.failed() && row.task.failureTribute && effect.action.at > resumeAfter)
                             new com.subhub.app.penance.PenanceManager(context).recordTaskFailure(target.scope + ":" + effect.id, System.currentTimeMillis());

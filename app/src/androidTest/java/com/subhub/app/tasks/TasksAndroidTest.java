@@ -35,8 +35,11 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.NativeUiActions;
 import com.subhub.app.R;
 import com.subhub.app.UiAutomationStateRule;
+import com.subhub.app.people.People;
 import com.subhub.app.people.PersonId;
+import com.subhub.app.people.PersonRepository;
 import com.subhub.app.people.PersonRoutes;
+import com.subhub.app.people.PersonSnapshot;
 import com.subhub.app.people.PersonUi;
 import com.subhub.app.relationships.DomScopeObserverFixture;
 import com.subhub.app.relationships.DomSubjectScope;
@@ -797,6 +800,9 @@ public final class TasksAndroidTest {
             openTask(page, scheduled);
             assertDetailTiming(page, scheduled, R.string.tasks_scheduled);
             androidx.test.espresso.Espresso.pressBack();
+            openTask(page, running);
+            assertDetailTiming(page, running, R.string.tasks_active);
+            androidx.test.espresso.Espresso.pressBack();
             openTask(page, approved);
             assertCompletionText(page, approved, requested);
             page.onActivity(activity -> {
@@ -1338,28 +1344,33 @@ public final class TasksAndroidTest {
     }
 
     @Test public void domTasksOverviewOpensTheSelectedProfileAndReturnsFromItsList() throws Exception {
-        prepareLocalOverviewRelationship();
+        prepareLocalOverviewRelationship(false);
         seed("Prepare tomorrow", false);
-        try (ActivityScenario<TasksOverviewActivity> page = ActivityScenario.launch(TasksOverviewActivity.class)) {
-            awaitTag(page, "tasks_profile:" + PersonId.LOCAL.value());
-            onView(androidx.test.espresso.matcher.ViewMatchers.withId(R.id.nav_tasks))
-                    .check(matches(androidx.test.espresso.matcher.ViewMatchers.isSelected()));
-            capture("tasks-overview");
-            tap("tasks_profile:" + PersonId.LOCAL.value());
+        com.subhub.app.onboarding.OnboardingState.complete(context);
+        try (ActivityScenario<com.subhub.app.MainActivity> home = ActivityScenario.launch(
+                new Intent(context, com.subhub.app.MainActivity.class).setAction(Intent.ACTION_MAIN)
+                        .putExtra(com.subhub.app.MainActivity.EXTRA_SUPPRESS_PERMISSION_READINESS, true))) {
+            onView(androidx.test.espresso.matcher.ViewMatchers.withId(R.id.nav_tasks)).perform(click());
             await(() -> {
                 AtomicBoolean found = new AtomicBoolean();
                 instrumentation.runOnMainSync(() -> {
                     for (Activity activity : androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
                             .getInstance().getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED)) {
-                        if (activity instanceof TasksActivity) found.set(PersonId.LOCAL.equals(
-                                PersonRoutes.requireId(activity.getIntent()))
-                                && activity.findViewById(android.R.id.content).findViewWithTag("tasks_create") != null);
+                        if (activity instanceof TasksActivity tasks && tasks.isPrimaryDomTab()
+                                && PersonId.LOCAL.equals(PersonRoutes.requireId(tasks.getIntent()))
+                                && tasks.findViewById(android.R.id.content).findViewWithTag("tasks_create") != null) {
+                            assertTrue(tasks.findViewById(R.id.nav_tasks).isSelected());
+                            assertEquals(View.GONE, com.subhub.app.util.PrimaryHeader.backButton(
+                                    tasks.findViewById(android.R.id.content)).getVisibility());
+                            found.set(true);
+                        }
                     }
                 });
                 return found.get();
             });
+            capture("tasks-overview");
             androidx.test.espresso.Espresso.pressBack();
-            awaitTag(page, "tasks_profile:" + PersonId.LOCAL.value());
+            await(() -> home.getState() == Lifecycle.State.RESUMED);
         }
     }
 
@@ -1434,7 +1445,7 @@ public final class TasksAndroidTest {
     }
 
     @Test public void domOverviewExcludesCompletedAndRefreshesOriginalCounters() throws Exception {
-        prepareLocalOverviewRelationship();
+        prepareLocalOverviewRelationship(true);
         TaskDefinition pending = seedCounterOutcomes();
         try (ActivityScenario<TasksOverviewActivity> page = ActivityScenario.launch(TasksOverviewActivity.class)) {
             awaitTag(page, "tasks_profile:" + PersonId.LOCAL.value());
@@ -1457,17 +1468,33 @@ public final class TasksAndroidTest {
         }
     }
 
-    private void prepareLocalOverviewRelationship() throws Exception {
+    private void prepareLocalOverviewRelationship(boolean withSecondSub) throws Exception {
         assertNull(overviewRelationships);
-        // A local profile alone is not an outgoing Dom subject. Supply only this query fixture's edge.
+        // A local profile alone is not an outgoing Dom subject.
         overviewRelationships = new DomScopeObserverFixture(context);
         assertFalse(DomSubjectScope.read(context).includes(PersonId.LOCAL));
-        RelationshipUi.Edge edge = DomScopeObserverFixture.local(UUID.randomUUID().toString(), 1);
-        overviewRelationships.outgoing(edge);
+        RelationshipUi.Edge local = DomScopeObserverFixture.local(UUID.randomUUID().toString(), 1);
+        Set<PersonId> expected = Set.of(PersonId.LOCAL);
+        if (withSecondSub) {
+            RelationshipUi.Edge remote = DomScopeObserverFixture.peer("f".repeat(64), "overview-fixture", 2);
+            PersonSnapshot summary = new PersonSnapshot(remote.personId, "Second Sub", "Fixture device", "", "",
+                    PersonSnapshot.Connection.OFFLINE, PersonSnapshot.Freshness.STALE, 0,
+                    EnumSet.of(PersonSnapshot.Capability.VIEW_STATS), List.of(), List.of(),
+                    "EUR", 0, 0, 0, 0, false);
+            People.installRemoteRepository(new PersonRepository() {
+                @Override public List<PersonId> people() { return List.of(remote.personId); }
+                @Override public PersonSnapshot load(PersonId id) {
+                    if (!remote.personId.equals(id)) throw new IllegalArgumentException("Unexpected fixture profile");
+                    return summary;
+                }
+            });
+            overviewRelationships.outgoing(local, remote);
+            expected = Set.of(PersonId.LOCAL, remote.personId);
+        } else overviewRelationships.outgoing(local);
         DomSubjectScope subjects = DomSubjectScope.read(context);
         assertFalse(subjects.legacy());
-        assertEquals(Set.of(PersonId.LOCAL), subjects.personIds());
-        assertSame(edge, subjects.localEdge());
+        assertEquals(expected, subjects.personIds());
+        assertSame(local, subjects.localEdge());
     }
 
     private TaskDefinition seedCounterOutcomes() throws Exception {

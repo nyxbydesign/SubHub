@@ -36,12 +36,15 @@ public final class TaskAction {
     }
     public boolean domAction() { return kind == Kind.CREATE || kind == Kind.ACCEPT || kind == Kind.DENY || cancellation(); }
     public boolean cancellation() { return kind == Kind.CANCEL_ONCE || kind == Kind.CANCEL_SERIES; }
-    public JSONObject json() throws JSONException {
+    public JSONObject json() throws JSONException { return json(true); }
+    // Points rewards belong to the Dom's ledger; keep the version 1 Tasks wire unchanged.
+    JSONObject wireJson() throws JSONException { return json(false); }
+    private JSONObject json(boolean includePoints) throws JSONException {
         JSONArray media = new JSONArray(); for (TaskAttachment attachment : attachments) media.put(attachment.json());
         return new JSONObject().put("id", id).put("task", taskId).put("kind", kind.name())
                 .put("date", date == null ? JSONObject.NULL : date.toString()).put("at", at).put("text", text)
                 .put("submission", submissionId).put("attachments", media)
-                .put("definition", definition == null ? JSONObject.NULL : definition.json());
+                .put("definition", definition == null ? JSONObject.NULL : definition.json(includePoints));
     }
     public static TaskAction parse(JSONObject value) throws JSONException {
         TaskJson.keys(value, Set.of("id", "task", "kind", "date", "at", "text", "submission", "attachments", "definition"));

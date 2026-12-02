@@ -1,0 +1,161 @@
+package com.subhub.app.points;
+
+import android.content.Context;
+
+import com.subhub.app.remote.PeerTransport;
+import com.subhub.app.remote.RemoteProtocol;
+import com.subhub.app.remote.RemoteStore;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.IOException;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
+import java.util.Set;
+
+/** Sends the Sub's durable operations and the Dom's authoritative projection in role order. */
+public final class PointsPeer {
+    public static final int VERSION = 1;
+    public static final String CAPABILITY = "points_version";
+    static final int MAX_OPERATIONS = 10;
+    static final int MAX_FRAME_BYTES = 256 * 1024;
+
+    interface Endpoint {
+        JSONObject outgoingPage() throws Exception;
+        JSONObject acceptPage(JSONObject page) throws Exception;
+        boolean acceptProjection(JSONObject projection) throws Exception;
+    }
+
+    private final PeerTransport.Connection connection;
+    private final String peerIdentity;
+    private final String generation;
+    private final long deadline;
+    private final Runnable requireActive;
+
+    private PointsPeer(PeerTransport.Connection connection, String peerIdentity, String generation,
+            long deadline, Runnable requireActive) {
+        this.connection = connection;
+        this.peerIdentity = peerIdentity;
+        this.generation = generation;
+        this.deadline = deadline;
+        this.requireActive = requireActive;
+    }
+
+    public static boolean exchange(Context context, RemoteStore store, PeerTransport.Connection connection,
+            RemoteStore.Peer peer, long deadline, Runnable requireActive) throws Exception {
+        Endpoint endpoint = new Endpoint() {
+            @Override public JSONObject outgoingPage() throws Exception {
+                return PointsRepository.outgoingPage(context, store, peer);
+            }
+            @Override public JSONObject acceptPage(JSONObject page) throws Exception {
+                return PointsRepository.acceptPage(context, store, peer, page);
+            }
+            @Override public boolean acceptProjection(JSONObject projection) throws Exception {
+                return PointsRepository.acceptProjection(context, store, peer, projection);
+            }
+        };
+        return exchange(endpoint, connection, peer.identity, peer.generation, peer.localRole, deadline, requireActive);
+    }
+
+    static boolean exchange(Endpoint endpoint, PeerTransport.Connection connection, String peerIdentity,
+            String generation, RemoteProtocol.Role localRole, long deadline, Runnable requireActive) throws Exception {
+        PointsPeer session = new PointsPeer(connection, peerIdentity, generation, deadline, requireActive);
+        session.check();
+        return localRole == RemoteProtocol.Role.DOM ? session.dom(endpoint) : session.sub(endpoint);
+    }
+
+    private boolean dom(Endpoint endpoint) throws Exception {
+        JSONObject page = read("points_operations");
+        Set<String> sent = operations(page);
+        check();
+        JSONObject projection = endpoint.acceptPage(page);
+        validateAcknowledgements(projection, sent);
+        write("points_projection", projection);
+        return booleanField(read("points_complete"), "more");
+    }
+
+    private boolean sub(Endpoint endpoint) throws Exception {
+        JSONObject page = endpoint.outgoingPage();
+        Set<String> sent = operations(page);
+        write("points_operations", page);
+        JSONObject projection = read("points_projection");
+        int acknowledged = validateAcknowledgements(projection, sent);
+        check();
+        boolean more = endpoint.acceptProjection(projection);
+        // Continue a full outgoing page only if the remote ledger made measurable progress.
+        more |= acknowledged > 0 && page.has("more") && booleanField(page, "more");
+        write("points_complete", new JSONObject().put("more", more));
+        return more;
+    }
+
+    private static Set<String> operations(JSONObject page) throws JSONException {
+        JSONArray rows = page.getJSONArray("operations");
+        if (rows.length() > MAX_OPERATIONS) throw new JSONException("Too many Points operations");
+        if (page.has("more")) booleanField(page, "more");
+        Set<String> result = new HashSet<>();
+        for (int i = 0; i < rows.length(); i++) {
+            if (!result.add(operationId(rows.getJSONObject(i).get("id"))))
+                throw new JSONException("Duplicate Points operation");
+        }
+        return result;
+    }
+
+    private static int validateAcknowledgements(JSONObject projection, Set<String> sent) throws JSONException {
+        JSONArray rows = projection.getJSONArray("acknowledged");
+        if (rows.length() > sent.size()) throw new JSONException("Too many Points acknowledgements");
+        Set<String> seen = new HashSet<>();
+        for (int i = 0; i < rows.length(); i++) {
+            String id = operationId(rows.get(i));
+            if (!sent.contains(id) || !seen.add(id)) throw new JSONException("Unmatched Points acknowledgement");
+        }
+        return rows.length();
+    }
+
+    private static String operationId(Object value) throws JSONException {
+        if (!(value instanceof String)) throw new JSONException("Invalid Points operation ID");
+        String id = (String) value;
+        if (!id.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"))
+            throw new JSONException("Invalid Points operation ID");
+        return id;
+    }
+
+    private static boolean booleanField(JSONObject payload, String field) throws JSONException {
+        Object value = payload.get(field);
+        if (!(value instanceof Boolean)) throw new JSONException("Invalid Points continuation");
+        return (Boolean) value;
+    }
+
+    private void write(String type, JSONObject payload) throws Exception {
+        JSONObject frame = new JSONObject().put("version", RemoteProtocol.VERSION).put("pointsVersion", VERSION)
+                .put("generation", generation).put("type", type).put("payload", payload);
+        requireBounded(frame);
+        connection.setReadTimeoutMillis(check());
+        RemoteProtocol.write(connection.output(), frame);
+    }
+
+    private JSONObject read(String type) throws Exception {
+        connection.setReadTimeoutMillis(check());
+        JSONObject frame = RemoteProtocol.read(connection.input());
+        check();
+        requireBounded(frame);
+        if (RemoteProtocol.integer(frame, "pointsVersion") != VERSION || !type.equals(frame.get("type"))
+                || !generation.equals(frame.get("generation"))) throw new SecurityException("Unexpected Points frame");
+        return frame.getJSONObject("payload");
+    }
+
+    private static void requireBounded(JSONObject frame) throws IOException {
+        if (RemoteProtocol.canonical(frame).getBytes(StandardCharsets.UTF_8).length > MAX_FRAME_BYTES)
+            throw new IOException("Points frame exceeds size limit");
+    }
+
+    private long check() throws SocketTimeoutException {
+        if (!peerIdentity.equals(connection.authenticatedPeerIdentity())) throw new SecurityException("Points peer mismatch");
+        requireActive.run();
+        long remaining = deadline - System.nanoTime();
+        if (remaining <= 0) throw new SocketTimeoutException("Points sync window expired");
+        return Math.min(10_000L, Math.max(1L, remaining / 1_000_000L));
+    }
+}

@@ -21,6 +21,7 @@ public final class TasksOverviewActivity extends RolePage {
     private final java.util.Map<PersonId, LinearLayout> cards = new java.util.LinkedHashMap<>();
     private final java.util.Map<PersonId, List<Object>> signatures = new java.util.HashMap<>();
     private TaskStore.Observation taskObservation, internalObservation;
+    private AutoCloseable rosterObservation;
     private final android.os.Handler clock = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -31,6 +32,7 @@ public final class TasksOverviewActivity extends RolePage {
 
     @Override protected void onResume() {
         taskObservation = TaskRuntime.get(this).store.observe(this::refresh);
+        rosterObservation = com.subhub.app.remote.RemoteUi.observePresence(this::refresh);
         super.onResume();
         clock.postDelayed(tick, 30_000);
     }
@@ -56,13 +58,14 @@ public final class TasksOverviewActivity extends RolePage {
             RelationshipPresentation.Access access = RelationshipPanel.readAccess(app);
             InternalRoster.Rows targets = InternalRoster.append(app, RelationshipPanel.roster(app, people, access, locale), true);
             List<Summary> result = new ArrayList<>();
+            boolean selectDirectly = targets.size() == 1 && targets.generation.isEmpty();
             for (PersonSnapshot person : targets) {
                 if (!ControllerPinManager.isDomWorkspaceUnlocked() || !DeviceRolePreferences.supportsDom(app)
                         || domRevision != ControllerPinManager.domWorkspaceRevision()
                         || !access.current(RelationshipUi::provider))
                     throw new IllegalStateException("Tasks context changed");
                 Summary summary = new Summary(person, edge(access, person.id));
-                try {
+                if (!selectDirectly) try {
                     TaskRepository tasks = new TaskRepository(app, person.id);
                     summary.supported = tasks.supported();
                     summary.allowed = tasks.allowed();
@@ -99,6 +102,13 @@ public final class TasksOverviewActivity extends RolePage {
         }, loaded -> {
             if (!current(loaded)) return;
             displayedRoster = loaded;
+            if (loaded.summaries.size() == 1 && loaded.internalGeneration.isEmpty()) {
+                Summary only = loaded.summaries.get(0);
+                startActivity(TasksMainTarget.intent(this, only.person.id, loaded.domRevision, only.edge));
+                finish();
+                overridePendingTransition(0, 0);
+                return;
+            }
             if (internalObservation != null) { internalObservation.close(); internalObservation = null; }
             if (!loaded.internalGeneration.isEmpty())
                 internalObservation = new TaskRepository(app, DummySubPreview.ID).observe(this::refresh);
@@ -162,7 +172,7 @@ public final class TasksOverviewActivity extends RolePage {
     }
 
     private boolean current(Roster loaded) {
-        if (loaded.epoch != rosterEpoch) return false;
+        if (loaded.epoch != rosterEpoch || isFinishing()) return false;
         if (!allowed()) { body.removeAllViews(); return false; }
         if (loaded.domRevision != ControllerPinManager.domWorkspaceRevision()
                 || !loaded.access.current(RelationshipUi::provider)
@@ -233,6 +243,10 @@ public final class TasksOverviewActivity extends RolePage {
 
     @Override protected void onPause() {
         if (taskObservation != null) { taskObservation.close(); taskObservation = null; }
+        if (rosterObservation != null) {
+            try { rosterObservation.close(); } catch (Exception ignored) { }
+            rosterObservation = null;
+        }
         if (internalObservation != null) { internalObservation.close(); internalObservation = null; }
         clock.removeCallbacks(tick);
         ++rosterEpoch;

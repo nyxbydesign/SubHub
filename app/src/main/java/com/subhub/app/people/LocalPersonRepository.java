@@ -36,7 +36,8 @@ public final class LocalPersonRepository implements PersonRepository {
     @Override public PersonSnapshot loadSummary(PersonId id) {
         if (!PersonId.LOCAL.equals(id)) throw new IllegalArgumentException("Not this device");
         AppModeManager apps = new AppModeManager(context);
-        boolean paused = new PaidPauseManager(context).isActive();
+        boolean paused = new PaidPauseManager(context).isActive()
+                || com.subhub.app.appmode.SessionPauses.paused(context);
         boolean active = paused || CommitmentManager.isActive(context) || apps.isArmed()
                 || ScreenCaptureService.isRunning() || ScreenshotAccessibilityService.isRecognitionActive();
         String service = context.getString(paused ? R.string.role_service_paused
@@ -76,7 +77,8 @@ public final class LocalPersonRepository implements PersonRepository {
             sections = contractSections(settings, modules, apps.isAllApps(), packages, allowanceCount, wallet, null);
         }
         StatsSnapshot stats = new StatsRepository(context).load();
-        boolean paused = new PaidPauseManager(context).isActive();
+        boolean paused = new PaidPauseManager(context).isActive()
+                || com.subhub.app.appmode.SessionPauses.paused(context);
         boolean active = paused || CommitmentManager.isActive(context) || apps.isArmed()
                 || ScreenCaptureService.isRunning() || ScreenshotAccessibilityService.isRecognitionActive();
         String service = context.getString(paused ? R.string.role_service_paused

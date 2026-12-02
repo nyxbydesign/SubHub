@@ -571,6 +571,18 @@ final class AccessibilityLegacyPipeline {
                     refreshDiagnosticsOverlay();
                     return;
                 }
+                if (com.subhub.app.points.PointsFeaturePauses.REFRESH_KEY.equals(key)
+                        || com.subhub.app.points.PointsFeaturePauses.CENSOR_REFRESH_KEY.equals(key)) {
+                    if (productQualificationRoute
+                            && com.subhub.app.points.PointsFeaturePauses.CENSOR_REFRESH_KEY.equals(key))
+                        reloadProductSettings(key);
+                    else main.post(() -> {
+                        if (!running) return;
+                        reevaluateRecognition();
+                        reevaluateSubliminals();
+                    });
+                    return;
+                }
                 if (productQualificationRoute) reloadProductSettings(key);
                 else reloadSettings();
             };
@@ -6568,6 +6580,9 @@ final class AccessibilityLegacyPipeline {
                 || (!recognitionActive && !ScreenCaptureService.isRunning())
                 || packageName.isEmpty() || !packageName.equals(foregroundPackage)
                 || penance == null || CensorLabCensorSession.isActive()
+                || com.subhub.app.points.PointsFeaturePauses.paused(host,
+                        com.subhub.app.points.PointsFeaturePauses.CENSOR)
+                || com.subhub.app.appmode.SessionPauses.paused(host)
                 || ControllerPinManager.isDomModeActive()) return;
         long nowUptime = SystemClock.uptimeMillis();
         long eventUptime = event.getEventTime();
@@ -6712,9 +6727,8 @@ final class AccessibilityLegacyPipeline {
 
     private boolean appTimerRuntimeActive(long nowMillis) {
         if (CensorLabCensorSession.isActive()) return false;
-        boolean armed = new AppModeManager(host).isEffectivelyArmed(nowMillis);
-        boolean limitsEnabled = new FeatureModuleManager(host).isLimitsEnabled();
-        return AppTimerRuntimePolicy.shouldRun(armed, limitsEnabled);
+        AppModeManager mode = new AppModeManager(host);
+        return AppTimerRuntimePolicy.shouldRun(mode.isEffectivelyArmed(nowMillis), mode.limitsRuntimeEnabled());
     }
 
     private void reevaluateRecognition() {

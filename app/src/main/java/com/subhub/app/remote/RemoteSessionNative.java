@@ -463,6 +463,20 @@ public final class RemoteSessionNative implements AutoCloseable {
         }
     }
 
+    /** A partner-started reward is available only to the same pairing that owns the session. */
+    public static boolean ownsPermanentSession(Context context, String statistics, RemoteStore.Peer peer) {
+        if (!Thread.holdsLock(RuntimeSessionIdentity.LOCK)) throw new IllegalStateException("Runtime transaction required");
+        try {
+            Marker marker = get(context).marker();
+            if (marker == null || marker.ended || !marker.prepared.statistics.identity.equals(statistics)
+                    || currentPermanentElapsedMillis(context, RemoteSessionClock.local()) < 0L) return false;
+            return peer == null || marker.prepared.request.sender.equals(peer.identity)
+                    && marker.prepared.request.generation.equals(peer.generation);
+        } catch (JSONException | RuntimeException unavailable) {
+            return false;
+        }
+    }
+
     public static boolean matchesPermanentOwner(Context context, String statistics, long startedAt) {
         if (!Thread.holdsLock(RuntimeSessionIdentity.LOCK)) throw new IllegalStateException("Runtime transaction required");
         try {

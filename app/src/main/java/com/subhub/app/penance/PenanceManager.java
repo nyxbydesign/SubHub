@@ -333,10 +333,8 @@ public final class PenanceManager implements PenanceRuleSettings {
 
     /** Atomically records a local failure and its permanent occurrence receipt; never schedules a payment. */
     public int recordTaskFailure(String occurrence, long nowMillis) {
-        if (occurrence == null || occurrence.length() > 512 || nowMillis <= 0)
-            throw new IllegalArgumentException("Invalid task failure");
-        String receipt = "task_failure_receipt_" + java.util.UUID.nameUUIDFromBytes(
-                occurrence.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        if (nowMillis <= 0) throw new IllegalArgumentException("Invalid task failure");
+        String receipt = taskFailureReceipt(occurrence);
         synchronized (com.subhub.app.security.SubFeaturePolicy.LOCK) {
             synchronized (LOCK) {
                 if (preferences.contains(receipt)) {
@@ -348,7 +346,7 @@ public final class PenanceManager implements PenanceRuleSettings {
                 List<PenanceEvent> events = loadEvents();
                 if (com.subhub.app.security.SubFeaturePolicy.allowed(context, "tasks")
                         && isInfractionEnabled(PenanceInfraction.TASK_FAILURE)
-                        && new AppModeManager(context).isArmed()) {
+                        && new AppModeManager(context).isEffectivelyArmed(nowMillis)) {
                     trimHistoryForInsertion(events);
                     if (events.size() < MAX_EVENTS) amount = PenancePolicy.boundedCharge(
                             currentCurrencyEvents(events), nowMillis, 1,
@@ -367,6 +365,43 @@ public final class PenanceManager implements PenanceRuleSettings {
         }
     }
 
+    public enum TaskTributeWaiver { READY, WAITING_FOR_CHECKOUT }
+
+    /** Waive only the debit for a Points forgiveness already admitted for this exact occurrence. */
+    public TaskTributeWaiver waivePointsTaskFailure(String scopedOccurrence) {
+        String receipt = taskFailureReceipt(scopedOccurrence);
+        synchronized (LOCK) {
+            List<PenanceEvent> events = loadEvents();
+            for (int index = 0; index < events.size(); index++) {
+                PenanceEvent event = events.get(index);
+                if (!receipt.equals(event.getId()) || event.getInfraction() != PenanceInfraction.TASK_FAILURE)
+                    continue;
+                if (event.getStatus() == PenanceEvent.Status.CHECKOUT)
+                    return TaskTributeWaiver.WAITING_FOR_CHECKOUT;
+                if (event.getStatus() == PenanceEvent.Status.OPEN) {
+                    events.set(index, event.withStatus(PenanceEvent.Status.FORGIVEN, ""));
+                    if (!preferences.edit().putString(KEY_EVENTS, encodeEvents(events)).commit())
+                        throw new IllegalStateException("Task tribute waiver was not saved");
+                } else if (event.getStatus() == PenanceEvent.Status.FORGIVEN && !preferences.edit().commit()) {
+                    // A previously failed commit can already be visible in memory.
+                    throw new IllegalStateException("Task tribute waiver is not durable");
+                }
+                return TaskTributeWaiver.READY;
+            }
+            // A delayed failure effect must not add a debit after this forgiveness.
+            if (!preferences.edit().putBoolean(receipt, true).commit())
+                throw new IllegalStateException("Task tribute waiver was not saved");
+            return TaskTributeWaiver.READY;
+        }
+    }
+
+    private static String taskFailureReceipt(String occurrence) {
+        if (occurrence == null || occurrence.isEmpty() || occurrence.length() > 512)
+            throw new IllegalArgumentException("Invalid task failure");
+        return "task_failure_receipt_" + UUID.nameUUIDFromBytes(
+                occurrence.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
     /** The price of requesting time, after the current currency's existing spending caps. */
     public int quoteExtraTimeRequest(long nowMillis) {
         synchronized (com.subhub.app.security.SubFeaturePolicy.LOCK) {
@@ -377,7 +412,7 @@ public final class PenanceManager implements PenanceRuleSettings {
     private int extraTimeQuoteLocked(long nowMillis) {
         if (!com.subhub.app.security.SubFeaturePolicy.allowed(context, "limits")
                 || !isInfractionEnabled(PenanceInfraction.EXTRA_TIME_REQUEST)
-                || !new AppModeManager(context).isArmed()) return 0;
+                || !new AppModeManager(context).isEffectivelyArmed(nowMillis)) return 0;
         List<PenanceEvent> events = loadEvents();
         trimHistoryForInsertion(events);
         return events.size() >= MAX_EVENTS ? 0 : PenancePolicy.boundedCharge(
@@ -499,7 +534,7 @@ public final class PenanceManager implements PenanceRuleSettings {
                 || infraction == PenanceInfraction.CENSORED_TAP) && !modules.isCensorEnabled()) return rejected;
         if (infraction == PenanceInfraction.TASK_FAILURE || infraction == PenanceInfraction.EXTRA_TIME_REQUEST) return rejected;
         if (infraction == null || !isEnabled() || !isInfractionEnabled(infraction)
-                || !new AppModeManager(context).isArmed() || count <= 0) return rejected;
+                || !new AppModeManager(context).isEffectivelyArmed(nowMillis) || count <= 0) return rejected;
         PenanceEvent assessed;
         synchronized (LOCK) {
             if (!sourceEligible(sourceSession, stillEligible)) return rejected;
@@ -731,34 +766,43 @@ public final class PenanceManager implements PenanceRuleSettings {
         com.subhub.app.remote.RemoteActivityRecorder.PaymentAudience audience =
                 com.subhub.app.remote.RemoteActivityRecorder.paymentAudience(context);
         synchronized (LOCK) {
-            List<PenanceEvent> events = loadEvents();
-            String existing = getActiveSettlementId();
-            if (!existing.isEmpty()) {
-                return samePermanentAutomaticCheckout(authorization) && !containsPaidPause(events, existing)
-                        && preferences.edit().commit() ? settlement(events, existing) : null;
+            synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+                if (com.subhub.app.appmode.SessionPauses.paused(context)) return null;
+                return claimPermanentAutomaticSettlement(now, manualCashout, authorization, audience);
             }
-            if (getActiveCheckoutMode() != CheckoutMode.NONE) return null;
-            long total = 0;
-            for (PenanceEvent event : events) if (eligibleAutomaticRow(event) && event.isDue(now))
-                total += event.getAmountCents();
-            if (total <= 0 || total > Integer.MAX_VALUE || !manualCashout && total < AutoCashoutPolicy.MINIMUM_CENTS)
-                return null;
-            String id = UUID.randomUUID().toString();
-            for (int i = 0; i < events.size(); ++i) {
-                PenanceEvent event = events.get(i);
-                if (eligibleAutomaticRow(event) && event.isDue(now))
-                    events.set(i, event.withStatus(PenanceEvent.Status.CHECKOUT, id));
-            }
-            SharedPreferences.Editor edit = preferences.edit().putString(KEY_EVENTS, encodeEvents(events))
-                    .remove(KEY_ORDER_ID).remove(KEY_APPROVAL_URL).putString(KEY_PAYPAL_BOUNDARY, authorization.boundary)
-                    .putString(KEY_CHECKOUT_MODE, CheckoutMode.HARDCORE_AUTO.name())
-                    .putString(KEY_AUTO_GRANT, authorization.grant).putString(KEY_AUTO_SESSION, authorization.session)
-                    .putString(KEY_AUTO_UNSUBMITTED, id);
-            PaymentActivityStore.bind(edit, id, audience);
-            if (edit.commit()) return settlement(events, id);
-            releaseUnsubmittedAutomaticCheckoutLocked(id);
-            return null;
         }
+    }
+
+    private Settlement claimPermanentAutomaticSettlement(long now, boolean manualCashout,
+            HardcoreAutoPayManager.Authorization authorization,
+            com.subhub.app.remote.RemoteActivityRecorder.PaymentAudience audience) {
+        List<PenanceEvent> events = loadEvents();
+        String existing = getActiveSettlementId();
+        if (!existing.isEmpty()) {
+            return samePermanentAutomaticCheckout(authorization) && !containsPaidPause(events, existing)
+                    && preferences.edit().commit() ? settlement(events, existing) : null;
+        }
+        if (getActiveCheckoutMode() != CheckoutMode.NONE) return null;
+        long total = 0;
+        for (PenanceEvent event : events) if (eligibleAutomaticRow(event) && event.isDue(now))
+            total += event.getAmountCents();
+        if (total <= 0 || total > Integer.MAX_VALUE || !manualCashout && total < AutoCashoutPolicy.MINIMUM_CENTS)
+            return null;
+        String id = UUID.randomUUID().toString();
+        for (int i = 0; i < events.size(); ++i) {
+            PenanceEvent event = events.get(i);
+            if (eligibleAutomaticRow(event) && event.isDue(now))
+                events.set(i, event.withStatus(PenanceEvent.Status.CHECKOUT, id));
+        }
+        SharedPreferences.Editor edit = preferences.edit().putString(KEY_EVENTS, encodeEvents(events))
+                .remove(KEY_ORDER_ID).remove(KEY_APPROVAL_URL).putString(KEY_PAYPAL_BOUNDARY, authorization.boundary)
+                .putString(KEY_CHECKOUT_MODE, CheckoutMode.HARDCORE_AUTO.name())
+                .putString(KEY_AUTO_GRANT, authorization.grant).putString(KEY_AUTO_SESSION, authorization.session)
+                .putString(KEY_AUTO_UNSUBMITTED, id);
+        PaymentActivityStore.bind(edit, id, audience);
+        if (edit.commit()) return settlement(events, id);
+        releaseUnsubmittedAutomaticCheckoutLocked(id);
+        return null;
     }
 
     private boolean eligibleAutomaticRow(PenanceEvent event) {

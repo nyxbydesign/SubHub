@@ -4,6 +4,7 @@ import android.app.*;
 import android.content.Context;
 import android.os.Bundle;
 import android.os.SystemClock;
+import com.subhub.app.appmode.RuntimeSessionIdentity;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.people.People;
 import com.subhub.app.people.PersonId;
@@ -28,6 +29,7 @@ public final class RemoteFeature {
     public final RemoteStore store;
     public final RemoteContracts contracts;
     public final RemoteEndCommands endCommands;
+    private final RemotePauseCommands pauseCommands;
     public final RemoteKeyholder keyholder;
     public final RemoteActivityRepository activity;
     final RemoteAppIconIntegration appIcons;
@@ -188,9 +190,25 @@ public final class RemoteFeature {
             PairingOperationLease lease=pairingDeadlineOwners.get(approved.direction);
             return lease!=null&&lease.matches(approved)?lease.stageApproval(approved,sampled):()->{};
         });
-        store.onRevoked((identity,generation)->{RemoteStore.Peer revoked=store.peer(identity,generation);if(revoked!=null&&revoked.localRole==RemoteProtocol.Role.SUB){invalidateGag();RemoteUi.configurationChanged();}retireFullAccessPairing(identity, generation);invalidateAttempts();retirePresence(identity+":"+generation);appIcons.revoked(identity,generation);cleanupRevokedSecrets(identity,generation);activity.revoked(revoked);scheduleConnectedSync(0);});
+        store.onRevoked((identity, generation) -> {
+            RemoteStore.Peer revoked = store.peer(identity, generation);
+            if (revoked != null && revoked.localRole == RemoteProtocol.Role.SUB) {
+                invalidateGag();
+                com.subhub.app.points.PointsFeaturePauses.revoked(this.context, identity, generation);
+                com.subhub.app.appmode.SessionPauses.revoked(this.context, identity, generation);
+                RemoteUi.configurationChanged();
+            }
+            retireFullAccessPairing(identity, generation);
+            invalidateAttempts();
+            retirePresence(identity + ":" + generation);
+            appIcons.revoked(identity, generation);
+            cleanupRevokedSecrets(identity, generation);
+            activity.revoked(revoked);
+            scheduleConnectedSync(0);
+        });
         store.onActivated(peer->{if(peer.localRole==RemoteProtocol.Role.SUB){invalidateGag();ControllerPinManager.lockNow();RemoteUi.configurationChanged();}activity.refreshSource();requestConnectedServiceStart();scheduleConnectedSync(0);});
         endCommands=new RemoteEndCommands(this.context,store);
+        pauseCommands = new RemotePauseCommands(this.context, store);
         writer=new RemoteConfigurationWriter(this.context,store,this::invalidateGag);contracts=new RemoteContracts(this.context,store,writer);telemetry=new RemoteTelemetry(this.context,store);
         sessions.allowCoreThreadTimeOut(true);operations.allowCoreThreadTimeOut(true);incomingSessions.allowCoreThreadTimeOut(true);
         try{writer.recover();writer.prunePrepared();if(com.subhub.app.configuration.LegacyPackMigration.isReady(this.context)){store.retireLibraries();librariesRetired=true;}for(RemoteStore.Peer old:store.peers(true))if(old.state==RemoteStore.State.REVOKED){cleanupRevokedSecrets(old.identity,old.generation);}recovered=true;}catch(Exception unavailable){recovered=false;}
@@ -653,6 +671,29 @@ public final class RemoteFeature {
         requireDomWorkspace();pairing(transport()).approve(invitation,candidate,fingerprint,System.currentTimeMillis());changed();return null;
     });}
     public CompletableFuture<String> endSession(RemoteStore.Peer peer,String expected){return submit(()->{requireDomWorkspace();String id=endCommands.queue(peer,expected,System.currentTimeMillis());changed();return id;});}
+    CompletableFuture<RemotePauseCommands.Snapshot> pauseSnapshot(RemoteStore.Peer peer) {
+        return submit(() -> {
+            requireDomWorkspace();
+            return pauseCommands.snapshot(peer, System.currentTimeMillis());
+        });
+    }
+    CompletableFuture<String> pauseSession(RemoteStore.Peer peer, String expected, int minutes) {
+        long workspace = ControllerPinManager.domWorkspaceRevision();
+        return submit(() -> {
+            requireDomWorkspace();
+            String id;
+            synchronized (store) {
+                synchronized (RuntimeSessionIdentity.LOCK) {
+                    if (workspace != ControllerPinManager.domWorkspaceRevision()
+                            || !ControllerPinManager.isDomWorkspaceUnlocked() || !DeviceRolePreferences.supportsDom(context))
+                        throw new SecurityException("Dom workspace changed");
+                    id = pauseCommands.queue(peer, expected, minutes, System.currentTimeMillis());
+                }
+            }
+            changed();
+            return id;
+        });
+    }
     public CompletableFuture<RemoteSessionRuntime.Snapshot> sessionSnapshot(RemoteStore.Peer peer) {
         return submit(() -> {
             requireDomWorkspace();
@@ -1594,6 +1635,11 @@ public final class RemoteFeature {
                 requireActive(peer);
                 return com.subhub.app.tasks.TaskPeer.exchange(context, connection, peer, deadline);
             }
+            @Override public int pointsVersion() { return com.subhub.app.points.PointsPeer.VERSION; }
+            @Override public boolean points(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception {
+                return com.subhub.app.points.PointsPeer.exchange(context, store, connection, peer, deadline,
+                        () -> requireActive(peer));
+            }
             @Override public boolean unpublishedActivity(RemoteStore.Peer peer) { return activity.hasPendingPublication(peer); }
             @Override public String displayName(RemoteStore.Peer peer) {
                 return withActivePeer(peer,()->com.subhub.app.people.ProfileNames.get(context,peer.localRole==RemoteProtocol.Role.DOM));
@@ -1619,6 +1665,7 @@ public final class RemoteFeature {
                 withActivePeer(peer,()->{
                 activity.prepare(peer);
                 endCommands.process(peer,System.currentTimeMillis());
+                pauseCommands.process(peer);
                 if(peer.localRole==RemoteProtocol.Role.SUB) {
                     boolean available=true;try{telemetry.prepare(peer);store.putMetadata(peer.identity,peer.generation,"stats_error","");}
                     catch(Exception unavailable){available=false;store.putMetadata(peer.identity,peer.generation,"stats_error","Statistics could not be refreshed");}
@@ -1633,7 +1680,13 @@ public final class RemoteFeature {
                 return null;});
             }
             @Override public void received(RemoteStore.Peer peer,RemoteProtocol.Stream stream) throws Exception {
-                withActivePeer(peer,()->{endCommands.process(peer,System.currentTimeMillis());contracts.process(peer);return null;});
+                withActivePeer(peer, () -> {
+                    long now = System.currentTimeMillis();
+                    endCommands.process(peer, now);
+                    if (stream == RemoteProtocol.Stream.CONFIGURATION) pauseCommands.process(peer);
+                    contracts.process(peer);
+                    return null;
+                });
                 if(stream==RemoteProtocol.Stream.APP_CATALOG||stream==RemoteProtocol.Stream.APP_USAGE||stream==RemoteProtocol.Stream.EVENTS)appIcons.refresh();
             }
             @Override public void runtimeConfirmed(RemoteStore.Peer peer) {

@@ -69,4 +69,11 @@
     <string name="tasks_duration_error">Enter a duration from 1 to 43200 minutes.</string>
     <string name="tasks_proof_error">Add completion text or an attachment.</string>
     <string-array name="tasks_weekdays"><item>Mon</item><item>Tue</item><item>Wed</item><item>Thu</item><item>Fri</item><item>Sat</item><item>Sun</item></string-array>
+    <string name="tasks_points_reward">Points reward (optional)</string>
+    <string name="tasks_points_reward_error">Enter a positive whole number of points.</string>
+    <string name="tasks_forgiven">Forgiven</string>
+    <plurals name="tasks_points_reward_amount">
+        <item quantity="one">%d point on approval</item>
+        <item quantity="other">%d points on approval</item>
+    </plurals>
 </resources>

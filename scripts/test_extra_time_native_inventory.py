@@ -23,10 +23,10 @@ class NativeSuiteInventoryTest(unittest.TestCase):
 
     def test_default_inventory_includes_the_foreground_decision_notice(self):
         self.assertEqual(native.selectors(""), native.ALL_SELECTORS)
-        self.assertEqual(24, len(native.selectors("")))
+        self.assertEqual(25, len(native.selectors("")))
         self.assertEqual({
             "ExtraTimeRequestAndroidTest": 4, "ExtraTimeTributeAndroidTest": 2,
-            "ExtraTimeWireAndroidTest": 9, "ExtraTimeUiAndroidTest": 6,
+            "ExtraTimeWireAndroidTest": 10, "ExtraTimeUiAndroidTest": 6,
             "TributeSettingsRestoreAndroidTest": 3,
         }, {cls.rsplit(".", 1)[1]: len(methods) for cls, methods in native.NATIVE.items()})
         selector = "com.subhub.app.appmode.ExtraTimeUiAndroidTest#decisionFailureShowsBottomSnackbarWithoutRepeatingOnRefresh"
@@ -36,8 +36,8 @@ class NativeSuiteInventoryTest(unittest.TestCase):
 
     def test_pass_adds_24_exact_methods_without_repeating_the_new_extra_time_case(self):
         selected = native.selectors("", "subhub-pass")
-        self.assertEqual(48, len(selected))
-        self.assertEqual(48, len(set(selected)))
+        self.assertEqual(49, len(selected))
+        self.assertEqual(49, len(set(selected)))
         self.assertTrue(set(native.ALL_SELECTORS) < set(selected))
         self.assertEqual({
             "PersonRefreshAndroidTest": 2, "RemoteAppIconPresentationAndroidTest": 1,
@@ -167,7 +167,7 @@ class NativeSuiteInventoryTest(unittest.TestCase):
     def test_missing_or_duplicate_suite_members_fail_admission(self):
         values = native.SUITES["subhub-pass"]
         for changed in (values[:-1], values[:-2] + [values[0], values[-1]]):
-            with mock.patch.dict(native.SUITES, {"subhub-pass": changed}), self.assertRaisesRegex(ValueError, "48 unique"):
+            with mock.patch.dict(native.SUITES, {"subhub-pass": changed}), self.assertRaisesRegex(ValueError, "49 unique"):
                 native.suite_selectors("subhub-pass")
 
     def test_global_font_case_cannot_precede_other_cases(self):
@@ -276,7 +276,7 @@ class NativeSuiteInventoryTest(unittest.TestCase):
             self.assertEqual(native.SUBHUB_PASS_SELECTORS, receipt["suiteSelectors"])
             self.assertEqual(selected, receipt["selected"])
             self.assertEqual(selected, receipt["remaining"])
-            self.assertEqual(46, len(receipt["notSelected"]))
+            self.assertEqual(47, len(receipt["notSelected"]))
             self.assertEqual(35 * 60, receipt["producerSoftTimeoutSeconds"])
             self.assertTrue(receipt["hostedFreshGuest"])
 
@@ -293,7 +293,7 @@ class NativeSuiteInventoryTest(unittest.TestCase):
         self.assertEqual(producer.selected, methods)
         self.assertEqual(("settings", "system", "font_scale", "1.0"), events[0])
         self.assertEqual(("settings", "system", "font_scale", "1.5"), events[-2])
-        self.assertEqual(("method", native.LARGE_FONT, 48), events[-1])
+        self.assertEqual(("method", native.LARGE_FONT, 49), events[-1])
         self.assertEqual("selected_native_passed", producer.record["state"])
 
     def test_failed_method_is_not_retried_and_remaining_work_does_not_run(self):
@@ -317,14 +317,14 @@ class NativeSuiteInventoryTest(unittest.TestCase):
         value = json.loads(output.getvalue())
         self.assertEqual("subhub-pass", value["suite"])
         self.assertEqual([selected], value["selectors"])
-        self.assertEqual(48, len(value["suiteSelectors"]))
+        self.assertEqual(49, len(value["suiteSelectors"]))
 
     def test_cli_suite_argument_overrides_environment(self):
         with mock.patch.dict(os.environ, {"EXTRA_TIME_SUITE": "subhub-pass", "EXTRA_TIME_SELECTORS": ""}), \
                 mock.patch.object(sys, "argv", ["run_extra_time_native.py", "--check-inventory", "--suite", "extra-time"]), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
             native.main()
-        self.assertEqual(24, len(json.loads(output.getvalue())["selectors"]))
+        self.assertEqual(25, len(json.loads(output.getvalue())["selectors"]))
 
 
 class NativePrSubsetTest(unittest.TestCase):
@@ -478,8 +478,8 @@ class NativePrSubsetTest(unittest.TestCase):
             self.assertEqual("subhub-pass", receipt["suite"])
             self.assertEqual(self.chosen, receipt["selected"])
             self.assertEqual(self.chosen, receipt["remaining"])
-            self.assertEqual(46, len(receipt["notSelected"]))
-            self.assertEqual(48, len(receipt["suiteSelectors"]))
+            self.assertEqual(47, len(receipt["notSelected"]))
+            self.assertEqual(49, len(receipt["suiteSelectors"]))
             self.assertEqual("admission", receipt["state"])
             self.assertEqual({}, receipt["methods"])
 

@@ -1,12 +1,14 @@
 # Tasks
 
-Open **Tasks** in the bottom navigation. In the Dom workspace, choose a Sub profile to see its active, pending and scheduled tasks. Select a task card for instructions, attachments, completion requests and review. Back returns from a form to the task, then to its list. The Sub workspace opens its own Tasks list.
+Open **Tasks** in the bottom navigation. The Dom workspace opens the Tasks list directly when there is one Sub. When there are multiple profiles, choose a Sub to see their active, pending and scheduled tasks. Select a task card for instructions, attachments, completion requests and review. Back returns from a form to the task, then to its list. The Sub workspace opens its own Tasks list.
 
-The summary row shows **Completed**, **Active**, **Pending** and **Scheduled**, in that order, on both the Sub's task list and each Dom task-overview card. Completed counts only accepted occurrences in that relationship's recorded history, including when History is hidden. Each accepted day of a recurring task counts once. Pending, denied, refused, skipped, expired and cancelled occurrences do not count; repeated sync or reload does not add another completion.
+The summary row shows **Completed**, **Active**, **Pending** and **Scheduled**, in that order, on both the Sub's task list and each Dom task-overview card. Completed counts accepted and forgiven occurrences in that relationship's recorded history, including when History is hidden. Each accepted day of a recurring task counts once. Pending, denied, refused, skipped, expired and cancelled occurrences do not count; repeated sync or reload does not add another completion.
 
 Open a Sub profile and choose **Tasks** in the Contract group. A Sub can also open Tasks from Home, where the subtitle shows the number of currently active occurrences. Pending reviews and completed, failed, refused, skipped or cancelled occurrences are excluded. Repeated delivery does not increase the count.
 
 A Dom creates a task with a title, instructions, a start time, duration, and optionally one image, audio track or video. Select weekdays from Monday through Sunday for a recurring task; leave them unselected for a single task.
+
+When both paired devices support Points, the Dom can set a points reward. The Sub can see the reward in the open task. Each approved occurrence earns it once.
 
 Recurring tasks keep their chosen local time and time zone when either device changes zones. A spring DST gap moves the start forward by the gap. An autumn overlap uses the earlier offset once. Duration is elapsed time from that resolved start. Each occurrence has a stable identity based on the task and its calendar date in the task's zone.
 

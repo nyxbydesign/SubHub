@@ -77,6 +77,8 @@ public final class SubHubApp extends Application {
         LocaleHelper.applySaved(this);
         com.subhub.app.configuration.LegacyPackMigration.recoverAndMigrate(this);
         com.subhub.app.remote.RemoteUi.install(this);
+        com.subhub.app.points.PointsFeaturePauses.restore(this);
+        com.subhub.app.appmode.SessionPauses.restore(this);
         com.subhub.app.tasks.TaskRuntime.get(this).install(this);
         com.subhub.app.tasks.InternalTaskRuntime.install(this);
         new UpdateStateStore(this).cleanupInstalled(BuildConfig.VERSION_CODE);

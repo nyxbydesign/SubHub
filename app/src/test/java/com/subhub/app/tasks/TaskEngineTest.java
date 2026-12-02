@@ -83,6 +83,79 @@ public class TaskEngineTest {
         assertEquals(RemoteProtocol.canonical(engine.json()), RemoteProtocol.canonical(restored.json()));
     }
 
+    @Test public void pointsCreditsKeepOrdinaryApprovalsAcrossCancellationAndReplay() throws Exception {
+        TaskDefinition base = definition(true, true);
+        TaskDefinition paidTask = new TaskDefinition(base.id, base.title, base.text, base.firstStart, base.zone,
+                base.durationMillis, base.weekdays, true, true, null, 25);
+        TaskEngine engine = engine(paidTask);
+        LocalDate second = DATE.plusDays(1);
+        for (LocalDate day : Arrays.asList(DATE, second)) {
+            long start = paidTask.start(day).toEpochMilli();
+            TaskAction proof = action("proof-" + day, paidTask, OUTSIDE, day, start, "");
+            TaskAction approval = action("approval-" + day, paidTask, ACCEPT, day, start + 1, proof.id);
+            engine.apply(proof, false);
+            assertTrue(engine.apply(approval, true));
+            assertFalse(engine.apply(approval, true));
+        }
+        engine.apply(action("cancel-series", paidTask, CANCEL_SERIES, paidTask.end(second).toEpochMilli()), true);
+
+        TaskEngine restored = replay(engine);
+        assertEquals(2, restored.pointsApprovals().size());
+        assertEquals(DATE, restored.pointsApprovals().get(0).date);
+        assertEquals(second, restored.pointsApprovals().get(1).date);
+        assertEquals(25, restored.definitions().get(0).pointsReward);
+        assertEquals(CANCELLED, restored.occurrence(paidTask.id, DATE, 0).status);
+        assertEquals(RemoteProtocol.canonical(create(base).json()), RemoteProtocol.canonical(create(paidTask).wireJson()));
+        assertEquals(0, TaskAction.parse(create(paidTask).wireJson()).definition.pointsReward);
+    }
+
+    @Test public void pointsForgivenessPreservesFailureAndOnlyCompletesTheBoundOccurrence() throws Exception {
+        TaskDefinition task = definition(true, true);
+        TaskEngine engine = engine(task);
+        LocalDate later = DATE.plusDays(1);
+        long firstEnd = task.end(DATE).toEpochMilli(), laterStart = task.start(later).toEpochMilli();
+        engine.apply(action("timed-out", task, TIMEOUT, firstEnd), false);
+        TaskAction proof = action("proof", task, OUTSIDE, later, laterStart, "");
+        TaskAction denied = action("deny", task, DENY, later, laterStart + 1, proof.id);
+        engine.apply(proof, false);
+        engine.apply(denied, true);
+        String target = task.occurrenceId(later);
+
+        assertTrue(engine.recordPointsForgiveness(target, "points-request", laterStart + 2, false, false));
+        TaskEngine prepared = replay(engine);
+        assertEquals(DENIED, prepared.occurrence(task.id, later, laterStart + 2).status);
+        assertTrue(prepared.pointsForgivenessReserved(target));
+        assertFalse(prepared.recordPointsForgiveness(task.id + ":invalid", "invalid-date", laterStart + 3, true, false));
+        assertFalse(prepared.recordPointsForgiveness(target, "different-request", laterStart + 3, true, false));
+        assertFalse(prepared.recordPointsForgiveness(task.occurrenceId(DATE), "points-request", laterStart + 3, true, false));
+        assertTrue(prepared.recordPointsForgiveness(target, "points-request", laterStart + 3, true, false));
+
+        TaskEngine restored = replay(prepared);
+        TaskEngine.Occurrence forgiven = restored.occurrence(task.id, later, laterStart + 4);
+        assertEquals(FORGIVEN, forgiven.status);
+        assertEquals(denied.id, forgiven.review.id);
+        assertEquals(laterStart + 1, forgiven.historyEnteredAt);
+        assertEquals(laterStart + 3, forgiven.outcomeAt);
+        assertEquals(TIMED_OUT, restored.occurrence(task.id, DATE, laterStart).status);
+        assertTrue(restored.pointsForgivenessApplied(target, "points-request"));
+        assertTrue(restored.pointsApprovals().isEmpty());
+        assertEquals(1, TaskEngine.completedCount(restored.recorded(laterStart + 4)));
+    }
+
+    @Test public void preparedPointsForgivenessCanFinishAfterCancellationAndRestart() throws Exception {
+        TaskDefinition task = definition(true, true);
+        TaskEngine engine = engine(task);
+        long end = task.end(DATE).toEpochMilli();
+        String occurrenceId = task.occurrenceId(DATE);
+        engine.apply(action("timeout", task, TIMEOUT, end), false);
+        assertTrue(engine.recordPointsForgiveness(occurrenceId, "points-request", end + 1, false, false));
+        engine.apply(action("cancel", task, CANCEL_ONCE, end + 2), true);
+        TaskEngine restored = replay(engine);
+        assertTrue(restored.recordPointsForgiveness(occurrenceId, "points-request", end + 3, true, false));
+        assertTrue(replay(restored).pointsForgivenessApplied(occurrenceId, "points-request"));
+        assertEquals(CANCELLED, restored.occurrence(task.id, DATE, end + 3).status);
+    }
+
     @Test public void scheduleBoundariesRequireAnExplicitSubTimeout() throws Exception {
         TaskDefinition task = definition(true, true);
         TaskEngine engine = engine(task);
@@ -448,8 +521,11 @@ public class TaskEngineTest {
                             expected == ACCEPTED ? ACCEPT : DENY, DATE, start + 1, "proof"), true);
                 } else if (expected == REFUSED) {
                     engine.apply(action("refused", task, REFUSE_ONCE, start), false);
-                } else if (expected == TIMED_OUT) {
-                    engine.apply(action("timeout", task, TIMEOUT, task.end(DATE).toEpochMilli()), false);
+                } else if (expected == TIMED_OUT || expected == FORGIVEN) {
+                    long end = task.end(DATE).toEpochMilli();
+                    engine.apply(action("timeout", task, TIMEOUT, end), false);
+                    if (expected == FORGIVEN)
+                        assertTrue(engine.recordPointsForgiveness(task.occurrenceId(DATE), "points-request", end + 1, true, true));
                 } else if (expected == SKIPPED) {
                     engine.apply(action("skip-disabled", task, SKIP, task.end(DATE).toEpochMilli()), false);
                 } else if (expected == CANCELLED) {

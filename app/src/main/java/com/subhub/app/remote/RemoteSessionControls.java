@@ -3,9 +3,13 @@ package com.subhub.app.remote;
 import android.app.Activity;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import androidx.appcompat.app.AlertDialog;
+import androidx.appcompat.widget.AppCompatEditText;
 import androidx.lifecycle.DefaultLifecycleObserver;
 import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleOwner;
@@ -30,11 +34,22 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
         CompletableFuture<RemoteSessionRuntime.Snapshot> snapshot();
         CompletableFuture<RemoteSessionRuntime.Review> review(RemoteSessionCommands.Action action);
         CompletableFuture<String> confirm(RemoteSessionRuntime.Review review);
+        default CompletableFuture<RemotePauseCommands.Snapshot> pauseSnapshot() {
+            return CompletableFuture.completedFuture(RemotePauseCommands.Snapshot.EMPTY);
+        }
+        default CompletableFuture<String> pause(String target, int minutes) {
+            CompletableFuture<String> unavailable = new CompletableFuture<>();
+            unavailable.completeExceptionally(new UnsupportedOperationException("Session pause unavailable"));
+            return unavailable;
+        }
     }
+
+    private record Read(RemoteSessionRuntime.Snapshot session, RemotePauseCommands.Snapshot pause) { }
 
     public static final class Operation extends ViewModel {
         final SavedStateHandle saved;
         CompletableFuture<String> pending;
+        CompletableFuture<String> pendingPause;
         public Operation(SavedStateHandle saved) { this.saved = saved; }
     }
 
@@ -52,7 +67,10 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
     private final Handler clock = new Handler(Looper.getMainLooper());
     private final String key;
     private RemoteSessionRuntime.Snapshot snapshot;
-    private TextView action, status, reason;
+    private RemotePauseCommands.Snapshot pauseState = RemotePauseCommands.Snapshot.EMPTY;
+    private TextView action, status, reason, pause, pauseStatus;
+    private AlertDialog pauseDialog;
+    private boolean pauseFailed;
     private boolean showingStop;
     private boolean reviewing, readUnavailable;
     private long observationEpoch;
@@ -77,6 +95,8 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
                 return backend.reviewSession(selected, action);
             }
             public CompletableFuture<String> confirm(RemoteSessionRuntime.Review review) { return backend.confirmSession(review); }
+            public CompletableFuture<RemotePauseCommands.Snapshot> pauseSnapshot() { return backend.pauseSnapshot(selected); }
+            public CompletableFuture<String> pause(String target, int minutes) { return backend.pauseSession(selected, target, minutes); }
         };
         lifecycle = ((LifecycleOwner) activity).getLifecycle();
         work = AsyncUiScope.forContext(activity);
@@ -88,6 +108,8 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
         parent.addView(controls);
         android.view.LayoutInflater.from(activity).inflate(R.layout.view_remote_session_control, controls, true);
         action = controls.findViewById(R.id.remote_session_action_button);
+        pause = controls.findViewById(R.id.remote_session_pause_button);
+        pause.setOnClickListener(v -> choosePause());
         showAction(observed.serviceActive);
         action.setOnClickListener(v -> {
             if (showingStop) stop();
@@ -96,6 +118,9 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
         status = PersonUi.text(controls, "", false);
         status.setTag("remote_session_status");
         status.setVisibility(View.GONE);
+        pauseStatus = PersonUi.text(controls, "", false);
+        pauseStatus.setTag("remote_session_pause_status");
+        pauseStatus.setVisibility(View.GONE);
         reason = PersonUi.text(controls, "", false); reason.setTag("remote_session_reason");
         action.setEnabled(false);
         lifecycle.addObserver(this);
@@ -120,10 +145,11 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
         if (work.isPending(key + ":snapshot")) return;
         Gateway backend = gateway;
         long revision=ControllerPinManager.domWorkspaceRevision();
-        work.load(key + ":snapshot", () -> backend.snapshot().get(15, TimeUnit.SECONDS), value -> {
+        work.load(key + ":snapshot", () -> new Read(backend.snapshot().get(15, TimeUnit.SECONDS),
+                backend.pauseSnapshot().exceptionally(error -> RemotePauseCommands.Snapshot.EMPTY).get(5, TimeUnit.SECONDS)), value -> {
             if (!attached() || !authorized()||revision!=ControllerPinManager.domWorkspaceRevision()) return;
-            if (!peer.identity.equals(value.peer) || !peer.generation.equals(value.generation)) { unavailable(); return; }
-            snapshot = value; readUnavailable = false; render();
+            if (!peer.identity.equals(value.session.peer) || !peer.generation.equals(value.session.generation)) { unavailable(); return; }
+            snapshot = value.session; pauseState = value.pause; readUnavailable = false; render();
         }, failure -> {
             if (!attached()) return;
             if (!authorized()) { controls.removeAllViews(); onStop((LifecycleOwner) activity); return; }
@@ -159,6 +185,77 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
                 : reasonLabel(snapshot.reason);
         reason.setText(explanation == 0 ? "" : activity.getString(explanation));
         reason.setVisibility(explanation == 0 ? View.GONE : View.VISIBLE);
+        renderPause();
+    }
+
+    private void renderPause() {
+        boolean submitting = operation.pendingPause != null && !operation.pendingPause.isDone();
+        pause.setVisibility(pauseState.target().isEmpty() ? View.GONE : View.VISIBLE);
+        pause.setEnabled(!readUnavailable && !busy() && !submitting && pauseState.canPause());
+        int label = submitting ? R.string.role_action_pending : pauseFailed ? R.string.remote_pause_failed
+                : switch (pauseState.state()) {
+                    case NONE -> 0;
+                    case QUEUED -> R.string.remote_pause_queued;
+                    case WAITING_FOR_RESULT -> R.string.remote_pause_waiting;
+                    case APPLIED -> R.string.remote_pause_applied;
+                    case REJECTED -> R.string.remote_pause_rejected;
+                    case EXPIRED -> R.string.remote_pause_expired;
+                };
+        pauseStatus.setText(label == 0 ? "" : activity.getString(label));
+        pauseStatus.setVisibility(label == 0 ? View.GONE : View.VISIBLE);
+    }
+
+    private void choosePause() {
+        if (!attached() || !authorized() || !pause.isEnabled() || pauseDialog != null) return;
+        String target = pauseState.target();
+        ControllerPinGate.requireDomWorkspace(activity, () -> openPauseDialog(target), false);
+    }
+
+    private void openPauseDialog(String target) {
+        if (!attached() || !authorized() || !pause.isEnabled() || !target.equals(pauseState.target())) return;
+        AppCompatEditText input = new AppCompatEditText(activity);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(4)});
+        input.setHint(R.string.remote_pause_minutes);
+        input.setSingleLine(true);
+        LinearLayout form = PersonUi.column(activity);
+        int inset = Math.round(24 * activity.getResources().getDisplayMetrics().density);
+        form.setPadding(inset, 0, inset, 0);
+        form.addView(input, new LinearLayout.LayoutParams(-1, -2));
+        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle(R.string.remote_pause_session)
+                .setView(form).setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.remote_pause_session, null).create();
+        pauseDialog = dialog;
+        dialog.setOnDismissListener(ignored -> pauseDialog = null);
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            if (!attached() || !authorized() || !pause.isEnabled() || !target.equals(pauseState.target())) {
+                dialog.dismiss(); return;
+            }
+            int minutes;
+            try { minutes = Integer.parseInt(input.getText().toString()); }
+            catch (NumberFormatException invalid) { minutes = 0; }
+            if (minutes < 1 || minutes > 1440) { input.setError(activity.getString(R.string.remote_pause_invalid_duration)); return; }
+            dialog.dismiss();
+            submitPause(target, minutes);
+        }));
+        dialog.show();
+    }
+
+    private void submitPause(String target, int minutes) {
+        long revision = ControllerPinManager.domWorkspaceRevision();
+        pauseFailed = false;
+        CompletableFuture<String> pending = gateway.pause(target, minutes);
+        operation.pendingPause = pending;
+        renderPause();
+        pending.whenComplete((id, error) -> clock.post(() -> {
+            if (!attached() || !authorized() || revision != ControllerPinManager.domWorkspaceRevision()) return;
+            pauseFailed = error != null;
+            if (error == null) {
+                pauseState = new RemotePauseCommands.Snapshot(target, RemotePauseCommands.State.QUEUED);
+                load();
+            }
+            renderPause();
+        }));
     }
 
     private void showAction(boolean stop) {
@@ -224,14 +321,14 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
         if (snapshot == null) { unavailable(); return; }
         observationEpoch++; reviewing = false; work.cancel(key + ":review");
         // Preserve already observed session facts, never old command permission.
-        readUnavailable = true; action.setEnabled(false);
+        readUnavailable = true; action.setEnabled(false); pause.setEnabled(false);
         status.setText(R.string.role_refresh_failed); status.setVisibility(View.VISIBLE);
         reason.setText(R.string.remote_session_changed); reason.setVisibility(View.VISIBLE);
     }
 
     private void unavailable() {
         observationEpoch++; reviewing = false; work.cancel(key + ":review");
-        snapshot = null; action.setEnabled(false);
+        snapshot = null; action.setEnabled(false); pause.setEnabled(false);
         status.setText(R.string.remote_unknown); status.setVisibility(View.VISIBLE);
         reason.setText(R.string.remote_session_changed); reason.setVisibility(View.VISIBLE);
     }
@@ -263,6 +360,7 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
     @Override public void onStart(LifecycleOwner owner) { clock.removeCallbacks(poll); clock.post(poll); }
     @Override public void onStop(LifecycleOwner owner) {
         observationEpoch++; clock.removeCallbacks(poll); work.cancel(key + ":snapshot"); work.cancel(key + ":review"); reviewing = false;
+        if (pauseDialog != null) pauseDialog.dismiss();
     }
     @Override public void onDestroy(LifecycleOwner owner) { onStop(owner); lifecycle.removeObserver(this); }
 }

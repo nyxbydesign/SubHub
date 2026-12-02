@@ -23,6 +23,8 @@ import com.subhub.app.atmosphere.AtmosphereActivity;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.settings.GlobalSettingsActivity;
 import com.subhub.app.settings.SettingsActivity;
+import com.subhub.app.tasks.TasksActivity;
+import com.subhub.app.tasks.TasksOverviewActivity;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -30,7 +32,7 @@ import java.util.List;
 /** Role-specific primary destinations; feature editors belong to a person's contracts. */
 public final class SubHubNavigation {
     public static final String EXTRA_SECTION_HOME = "subhub.navigation.section_home";
-    public enum Screen { HOME, PEOPLE, CONTRACT, TASKS, ACTIVITY, STATS, PROFILE, CENSOR, LIMITS, MONEY, ATMOSPHERE, SETTINGS }
+    public enum Screen { HOME, PEOPLE, CONTRACT, TASKS, POINTS, ACTIVITY, STATS, PROFILE, CENSOR, LIMITS, MONEY, ATMOSPHERE, SETTINGS }
 
     /** Resets presentation within an already selected primary destination. */
     public interface SectionHome {
@@ -114,6 +116,7 @@ public final class SubHubNavigation {
         setVisible(root.findViewById(R.id.nav_atmosphere), false);
         setVisible(root.findViewById(R.id.nav_people), domMode);
         setVisible(root.findViewById(R.id.nav_tasks), true);
+        setVisible(root.findViewById(R.id.nav_points), true);
         boolean activityAvailable = com.subhub.app.activity.ActivitySources.repository().supports(null);
         setVisible(root.findViewById(R.id.nav_activity), false);
         setVisible(root.findViewById(R.id.nav_contract), !domMode);
@@ -133,10 +136,15 @@ public final class SubHubNavigation {
         bindTab(activity, root.findViewById(R.id.nav_people),
                 root.findViewById(R.id.nav_people_icon), root.findViewById(R.id.nav_people_label),
                 selected, Screen.PEOPLE, com.subhub.app.people.PeopleActivity.class);
+        Class<? extends Activity> tasksDestination =
+                !domMode || activity instanceof TasksActivity tasks && tasks.isPrimaryDomTab()
+                        ? TasksActivity.class : TasksOverviewActivity.class;
         bindTab(activity, root.findViewById(R.id.nav_tasks),
                 root.findViewById(R.id.nav_tasks_icon), root.findViewById(R.id.nav_tasks_label),
-                selected, Screen.TASKS, domMode ? com.subhub.app.tasks.TasksOverviewActivity.class
-                        : com.subhub.app.tasks.TasksActivity.class);
+                selected, Screen.TASKS, tasksDestination);
+        bindTab(activity, root.findViewById(R.id.nav_points),
+                root.findViewById(R.id.nav_points_icon), root.findViewById(R.id.nav_points_label),
+                selected, Screen.POINTS, com.subhub.app.points.PointsActivity.class);
         bindTab(activity, root.findViewById(R.id.nav_activity),
                 root.findViewById(R.id.nav_activity_icon), root.findViewById(R.id.nav_activity_label),
                 selected, Screen.ACTIVITY, com.subhub.app.activity.DomActivityActivity.class);

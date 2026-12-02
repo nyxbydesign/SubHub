@@ -116,6 +116,46 @@ public class RemoteSessionNativeAndroidTest {
         assertEquals(-1L, RemoteSessionNative.currentPermanentElapsedMillis(context, skewed));
     }
 
+    @Test public void pointsSessionTargetUsesExactNativePairingAndSurvivesPaidPause() throws Exception {
+        RemoteSessionNative.PreparedStart prepared = prepare();
+        assertTrue(apply(prepared));
+        String session = prepared.statistics.identity;
+        RemoteStore.Peer selected = new RemoteStore.Peer(prepared.request.sender, prepared.request.generation,
+                "Synthetic Dom", RemoteProtocol.Role.SUB, RemoteStore.State.ACTIVE, 0, "");
+        RemoteStore.Peer replacement = new RemoteStore.Peer(prepared.request.sender, "replacement",
+                "Synthetic Dom", RemoteProtocol.Role.SUB, RemoteStore.State.ACTIVE, 0, "");
+        synchronized (RuntimeSessionIdentity.LOCK) {
+            assertTrue(RemoteSessionNative.ownsPermanentSession(context, session, selected));
+            assertFalse(RemoteSessionNative.ownsPermanentSession(context, session, replacement));
+            assertEquals(session, com.subhub.app.appmode.SessionPauses.currentPermanentSessionLocked(context));
+        }
+
+        // Inject the acknowledged Paid Pause receipt without performing a live checkout.
+        SharedPreferences pause = context.getSharedPreferences(com.subhub.app.penance.PenanceManager.PREFS_NAME, 0);
+        com.subhub.app.penance.PaidPauseManager paidPause = new com.subhub.app.penance.PaidPauseManager(context);
+        assertTrue(pause.edit().putBoolean(
+                com.subhub.app.penance.PenanceManager.KEY_RULE_PARTICIPATION_MIGRATED, true).commit());
+        paidPause.configure(true, 500, 15);
+        String pauseId = UUID.randomUUID().toString();
+        assertTrue(pause.edit().putString("paid_pause_session_identity", pauseId)
+                .putString("paid_pause_permanent_session", session)
+                .putLong("paid_pause_active_until", System.currentTimeMillis() + 60_000L).commit());
+        AppModeManager mode = new AppModeManager(context);
+        assertTrue(mode.isArmed());
+        assertTrue(paidPause.isActive());
+        assertFalse(mode.isEffectivelyArmed(System.currentTimeMillis()));
+        assertEquals(session, stats.activeSessionIdentity());
+        paidPause.finish();
+        assertTrue(mode.isEffectivelyArmed(System.currentTimeMillis()));
+        assertEquals(session, stats.activeSessionIdentity());
+
+        endLocally();
+        synchronized (RuntimeSessionIdentity.LOCK) {
+            assertFalse(RemoteSessionNative.ownsPermanentSession(context, session, selected));
+            assertEquals("", com.subhub.app.appmode.SessionPauses.currentPermanentSessionLocked(context));
+        }
+    }
+
     @Test public void permanentStartIdentitySurvivesSerializationAndReplay() throws Exception {
         RemoteSessionNative.PreparedStart prepared = prepare();
         RemoteSessionNative.PreparedStart decoded = RemoteSessionNative.PreparedStart.parse(prepared.json());

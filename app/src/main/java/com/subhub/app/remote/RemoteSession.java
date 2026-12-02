@@ -1,5 +1,7 @@
 package com.subhub.app.remote;
 
+import com.subhub.app.points.PointsPeer;
+
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -47,6 +49,8 @@ public final class RemoteSession {
         default void extraTime(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception { }
         default int taskCancelVersion() { return 0; }
         default boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception { return false; }
+        default int pointsVersion() { return 0; }
+        default boolean points(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception { return false; }
         default boolean unpublishedActivity(RemoteStore.Peer peer) { return false; }
         default String displayName(RemoteStore.Peer peer) { return ""; }
         default void authenticate(PeerTransport.Connection connection,RemoteStore.Peer peer,long deadlineNanos)throws Exception {}
@@ -128,6 +132,7 @@ public final class RemoteSession {
             hello.put("tasksVersion", 1);
             if (hooks.taskCancelVersion() == 1) hello.put("taskCancelVersion", 1);
         }
+        if (hooks.pointsVersion() == PointsPeer.VERSION) hello.put("pointsVersion", PointsPeer.VERSION);
         send(connection,hello,deadlineNanos);
         JSONObject response=read(connection,deadlineNanos);
         if("revoked".equals(response.optString("type")) && peer.generation.equals(response.optString("generation"))) {
@@ -151,6 +156,7 @@ public final class RemoteSession {
         store.putMetadata(peer.identity,peer.generation,"tasks_version",tasks ? "1" : "0");
         store.putMetadata(peer.identity,peer.generation,"tasks_cancel_version",
                 tasks && cancelVersion(response)==1 && hooks.taskCancelVersion()==1 ? "1" : "0");
+        boolean points = rememberPoints(peer, response);
         receiveDisplayName(response, peer);
         boolean details = profileDetailsVersion(response) == 1 && hooks.profileDetailsVersion() == 1;
         boolean roleIdentity = profileRoleVersion(response) == 1 && hooks.profileRoleVersion() == 1;
@@ -166,7 +172,7 @@ public final class RemoteSession {
             receiveProfile(connection, peer, retainedProfile, details, roleIdentity, deadlineNanos);
         }
         if (authenticate) hooks.authenticate(connection, peer, deadlineNanos);
-        return exchange(connection,peer,deadlineNanos,activity,tasks,journal,controls,appIcons,priority,extraTime);
+        return exchange(connection,peer,deadlineNanos,activity,tasks,journal,controls,appIcons,priority,extraTime,points);
     }
 
     public boolean incoming(PeerTransport.Connection connection,JSONObject hello,long deadlineNanos) throws Exception {
@@ -231,6 +237,8 @@ public final class RemoteSession {
         boolean cancellation = tasks && cancelVersion(hello)==1 && hooks.taskCancelVersion()==1;
         store.putMetadata(peer.identity,peer.generation,"tasks_cancel_version",cancellation ? "1" : "0");
         if (cancellation) ready.put("taskCancelVersion",1);
+        boolean points = rememberPoints(peer, hello);
+        if (points) ready.put("pointsVersion", PointsPeer.VERSION);
         receivePresence(connection, hello);
         send(connection,ready,deadlineNanos);
         if (profile) {
@@ -238,7 +246,7 @@ public final class RemoteSession {
             sendProfile(connection, peer, hello, details, roleIdentity, deadlineNanos);
         }
         if(hello.has("authVersion"))hooks.authenticate(connection,peer,deadlineNanos);
-        return exchange(connection,peer,deadlineNanos,activity,tasks,journal,controls,appIcons,priority,extraTime);
+        return exchange(connection,peer,deadlineNanos,activity,tasks,journal,controls,appIcons,priority,extraTime,points);
     }
 
     /** A peer advertising this optional digest can accept an exact reference in its normal profile frame. */
@@ -374,6 +382,25 @@ public final class RemoteSession {
         return value;
     }
 
+    private boolean rememberPoints(RemoteStore.Peer peer, JSONObject frame) throws JSONException {
+        long remoteVersion = frame.has("pointsVersion") ? RemoteProtocol.integer(frame, "pointsVersion") : 0;
+        if (frame.has("pointsVersion") && remoteVersion <= 0) throw new JSONException("Invalid Points capability");
+        boolean supported = hooks.pointsVersion() == PointsPeer.VERSION && remoteVersion == PointsPeer.VERSION;
+        boolean changed = store.authorityAccess(() -> {
+            synchronized (store) {
+                RemoteStore.Peer current = store.peer(peer.identity, peer.generation);
+                if (current == null || current.state != RemoteStore.State.ACTIVE || current.localRole != peer.localRole)
+                    throw new SecurityException("Pairing revoked");
+                String value = supported ? "1" : "0";
+                if (value.equals(store.metadata(peer.identity, peer.generation, PointsPeer.CAPABILITY, "0"))) return false;
+                store.putMetadata(peer.identity, peer.generation, PointsPeer.CAPABILITY, value);
+                return true;
+            }
+        });
+        if (changed) RemoteUi.configurationChanged();
+        return supported;
+    }
+
     private static long extraTimeVersion(JSONObject frame) throws JSONException {
         if (!frame.has("extraTimeVersion")) return 0;
         long value = RemoteProtocol.integer(frame, "extraTimeVersion");
@@ -448,7 +475,7 @@ public final class RemoteSession {
                 || stream == RemoteProtocol.Stream.RUNTIME || stream == RemoteProtocol.Stream.BASELINE;
     }
 
-    private boolean exchange(PeerTransport.Connection connection,RemoteStore.Peer peer,long deadline,boolean activity,boolean tasks,boolean journal,boolean controls,boolean appIcons,boolean priority,ExtraTimeOrder extraTime) throws Exception {
+    private boolean exchange(PeerTransport.Connection connection,RemoteStore.Peer peer,long deadline,boolean activity,boolean tasks,boolean journal,boolean controls,boolean appIcons,boolean priority,ExtraTimeOrder extraTime,boolean points) throws Exception {
         hooks.prepare(peer);
         // Extra Time decisions use the Sub's applied allowance. Both peers observe the same Sub
         // configuration readiness, while the Dom's mirrored assets do not change that allowance.
@@ -479,6 +506,7 @@ public final class RemoteSession {
             if (controls && !phased) hooks.sessionControl(connection,peer,deadline);
             if (appIcons) { checkActive(peer); hooks.appIcons(connection,peer,deadline); }
             if (extraTimePending) { checkActive(peer); hooks.extraTime(connection,peer,deadline); }
+            if (points) continuation |= hooks.points(connection, peer, deadline);
             send(connection,message("done",peer),deadline);
             JSONObject doneAck = read(connection, deadline);
             requireType(doneAck, "done_ack", peer);
@@ -510,6 +538,7 @@ public final class RemoteSession {
             if (controls && !phased) hooks.sessionControl(connection,peer,deadline);
             if (appIcons) { checkActive(peer); hooks.appIcons(connection,peer,deadline); }
             if (extraTimePending) { checkActive(peer); hooks.extraTime(connection,peer,deadline); }
+            if (points) continuation |= hooks.points(connection, peer, deadline);
             JSONObject done = read(connection, deadline);
             requireType(done, "done", peer);
             receivePresence(connection, done);

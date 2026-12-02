@@ -3,6 +3,7 @@ package com.subhub.app.appmode;
 import android.accessibilityservice.AccessibilityServiceInfo;
 
 import android.content.Context;
+import com.subhub.app.points.PointsFeaturePauses;
 import android.content.SharedPreferences;
 import android.provider.Settings;
 import android.view.accessibility.AccessibilityManager;
@@ -322,13 +323,13 @@ public final class AppModeManager {
 
     /** Capture-method independent participation used by projection as well as Accessibility. */
     public boolean shouldCensorForeground(String foregroundPackage) {
-        return new FeatureModuleManager(context).isCensorEnabled()
-                && participates(foregroundPackage);
+        return !PointsFeaturePauses.paused(context, PointsFeaturePauses.CENSOR)
+                && new FeatureModuleManager(context).isCensorEnabled() && participates(foregroundPackage);
     }
 
     private boolean participates(String foregroundPackage) {
         return AppModePolicy.shouldRecognize(
-                isArmed(),
+                isEffectivelyArmed(System.currentTimeMillis()),
                 getIncludedPackages(),
                 foregroundPackage,
                 context.getPackageName(),
@@ -342,7 +343,8 @@ public final class AppModeManager {
             return AppModePolicy.shouldRecognize(true, getIncludedPackages(), foregroundPackage,
                     context.getPackageName(), inputMethodPackage());
         }
-        if (!new FeatureModuleManager(context).isCensorEnabled()) return false;
+        if (PointsFeaturePauses.paused(context, PointsFeaturePauses.CENSOR)
+                || !new FeatureModuleManager(context).isCensorEnabled()) return false;
         if (new SettingsRepository(context).loadCaptureMethod() != CaptureMethod.APP_MODE) {
             return false;
         }
@@ -351,14 +353,15 @@ public final class AppModeManager {
 
     public boolean shouldShowSubliminal(String foregroundPackage) {
         if (CensorLabCensorSession.isActive()) return false;
-        if (!new FeatureModuleManager(context).isSubliminalEnabled()) return false;
+        if (PointsFeaturePauses.paused(context, PointsFeaturePauses.WHISPERS)
+                || !new FeatureModuleManager(context).isSubliminalEnabled()) return false;
         return participates(foregroundPackage);
     }
 
     /** Effective one-app scope for usage accounting, without enumerating installed apps. */
     public Set<String> timerScopeForForeground(String foregroundPackage) {
         if (CensorLabCensorSession.isActive()) return Set.of();
-        if (!new FeatureModuleManager(context).isLimitsEnabled()) return Set.of();
+        if (!limitsRuntimeEnabled()) return Set.of();
         android.content.pm.ResolveInfo home = context.getPackageManager().resolveActivity(
                 new android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_HOME),
                 android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
@@ -369,15 +372,21 @@ public final class AppModeManager {
         return eligible ? Set.of(foregroundPackage.trim()) : Set.of();
     }
 
+    public boolean limitsRuntimeEnabled() {
+        return !PointsFeaturePauses.paused(context, PointsFeaturePauses.LIMITS)
+                && new FeatureModuleManager(context).isLimitsEnabled();
+    }
+
     /** Effects use the same included apps without requiring the Censor module. */
     public boolean shouldShowPopups(String foregroundPackage) {
         if (CensorLabCensorSession.isActive()) return false;
-        if (!com.subhub.app.popup.PopupStormSettings.load(context).isEnabled()) return false;
+        if (PointsFeaturePauses.paused(context, PointsFeaturePauses.POPUPS)
+                || !com.subhub.app.popup.PopupStormSettings.load(context).isEnabled()) return false;
         return participates(foregroundPackage);
     }
 
     public boolean isEffectivelyArmed(long nowMillis) {
-        return isArmed();
+        return isArmed() && !com.subhub.app.appmode.SessionPauses.paused(context);
     }
 
     public boolean isAccessibilityEnabled() {

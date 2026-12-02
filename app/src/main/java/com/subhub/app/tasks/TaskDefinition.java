@@ -17,11 +17,19 @@ public final class TaskDefinition {
     public final Set<DayOfWeek> weekdays;
     public final boolean allowRefusal, failureTribute;
     public final TaskAttachment attachment;
+    public final int pointsReward;
 
     public TaskDefinition(String id, String title, String text, LocalDateTime firstStart, ZoneId zone,
             long durationMillis, Set<DayOfWeek> weekdays, boolean allowRefusal, boolean failureTribute,
             TaskAttachment attachment) {
+        this(id, title, text, firstStart, zone, durationMillis, weekdays, allowRefusal, failureTribute, attachment, 0);
+    }
+
+    public TaskDefinition(String id, String title, String text, LocalDateTime firstStart, ZoneId zone,
+            long durationMillis, Set<DayOfWeek> weekdays, boolean allowRefusal, boolean failureTribute,
+            TaskAttachment attachment, int pointsReward) {
         this.id = RemoteProtocol.identifier(id);
+        if (pointsReward < 0) throw new IllegalArgumentException("Invalid task points reward");
         if (title == null || title.trim().isEmpty() || title.length() > 160 || text == null
                 || text.length() > 8000 || firstStart == null || zone == null || weekdays == null
                 || firstStart.getYear() < 2000 || firstStart.getYear() > 2100
@@ -33,6 +41,7 @@ public final class TaskDefinition {
         EnumSet<DayOfWeek> days = EnumSet.noneOf(DayOfWeek.class); days.addAll(weekdays);
         this.weekdays = Collections.unmodifiableSet(days);
         this.allowRefusal = allowRefusal; this.failureTribute = failureTribute; this.attachment = attachment;
+        this.pointsReward = pointsReward;
     }
     public boolean recurring() { return !weekdays.isEmpty(); }
     public boolean occursOn(LocalDate date) {
@@ -54,15 +63,27 @@ public final class TaskDefinition {
         for (int i = 0; i < 8; i++, date = date.plusDays(1)) if (occursOn(date)) return date;
         return null;
     }
-    public JSONObject json() throws JSONException {
+    public JSONObject json() throws JSONException { return json(true); }
+
+    JSONObject json(boolean includePoints) throws JSONException {
         JSONArray days = new JSONArray(); for (DayOfWeek day : weekdays) days.put(day.getValue());
-        return new JSONObject().put("id", id).put("title", title).put("text", text)
+        JSONObject value = new JSONObject().put("id", id).put("title", title).put("text", text)
                 .put("start", firstStart.toString()).put("zone", zone.getId()).put("duration", durationMillis)
                 .put("weekdays", days).put("allowRefusal", allowRefusal).put("failureTribute", failureTribute)
                 .put("attachment", attachment == null ? JSONObject.NULL : attachment.json());
+        if (includePoints && pointsReward > 0) value.put("pointsReward", pointsReward);
+        return value;
     }
     public static TaskDefinition parse(JSONObject value) throws JSONException {
-        TaskJson.keys(value, Set.of("id", "title", "text", "start", "zone", "duration", "weekdays", "allowRefusal", "failureTribute", "attachment"));
+        Set<String> fields = new HashSet<>(Set.of("id", "title", "text", "start", "zone", "duration",
+                "weekdays", "allowRefusal", "failureTribute", "attachment"));
+        long reward = 0;
+        if (value.has("pointsReward")) {
+            fields.add("pointsReward");
+            reward = RemoteProtocol.integer(value, "pointsReward");
+            if (reward < 1 || reward > Integer.MAX_VALUE) throw new JSONException("Invalid task points reward");
+        }
+        TaskJson.keys(value, fields);
         JSONArray rows = value.getJSONArray("weekdays");
         if (rows.length() > 7) throw new JSONException("Too many weekdays");
         Set<DayOfWeek> days = EnumSet.noneOf(DayOfWeek.class);
@@ -78,6 +99,6 @@ public final class TaskDefinition {
                 TaskJson.text(value, "text", 8000), LocalDateTime.parse(TaskJson.text(value, "start", 32)),
                 ZoneId.of(TaskJson.text(value, "zone", 80)), RemoteProtocol.integer(value, "duration"), days,
                 TaskJson.bool(value, "allowRefusal"), TaskJson.bool(value, "failureTribute"),
-                value.isNull("attachment") ? null : TaskAttachment.parse(value.getJSONObject("attachment")));
+                value.isNull("attachment") ? null : TaskAttachment.parse(value.getJSONObject("attachment")), (int) reward);
     }
 }

@@ -94,7 +94,7 @@ public final class TaskStore extends SQLiteOpenHelper {
                     if (c.moveToFirst() && !c.isNull(0)) seq = Math.addExact(c.getLong(0), 1);
                 }
                 ContentValues row = new ContentValues(); row.put("scope", scope); row.put("seq", seq);
-                row.put("body", action.json().toString()); db.insertOrThrow("journal", null, row);
+                row.put("body", action.wireJson().toString()); db.insertOrThrow("journal", null, row);
                 save(db, scope, engine); effects(db, scope, action, engine, notifyDom);
                 db.setTransactionSuccessful(); committed = true; return true;
             } finally {
@@ -103,6 +103,22 @@ public final class TaskStore extends SQLiteOpenHelper {
             }
         }
     }
+    boolean recordPointsForgiveness(String scope, String occurrenceId, String requestId,
+            boolean apply, boolean domReceipt) throws JSONException {
+        synchronized (lock) {
+            SQLiteDatabase db = getWritableDatabase();
+            TaskEngine engine = load(db, scope);
+            boolean existing = apply ? engine.pointsForgivenessApplied(occurrenceId, requestId)
+                    : engine.pointsForgivenessPrepared(occurrenceId, requestId);
+            if (existing) return true;
+            if (!engine.recordPointsForgiveness(occurrenceId, requestId, System.currentTimeMillis(), apply, domReceipt))
+                return false;
+            save(db, scope, engine);
+            if (apply) changed();
+            return true;
+        }
+    }
+
     /** Strict sequence and retry-content checks apply before acknowledging a peer page. */
     public long receive(String scope, JSONArray rows, boolean actorDom, boolean notifyDom) throws JSONException {
         if (rows.length() > PAGE_SIZE) throw new JSONException("Too many task actions");
@@ -125,6 +141,8 @@ public final class TaskStore extends SQLiteOpenHelper {
                     }
                     if (seq != through + 1) throw new SecurityException("Task sequence gap or unrequested replay");
                     TaskAction action = TaskAction.parse(row.getJSONObject("action"));
+                    if (action.definition != null && action.definition.pointsReward != 0)
+                        throw new SecurityException("Unexpected task points metadata");
                     if (engine.apply(action, actorDom)) effects(db, scope, action, engine, notifyDom);
                     db.execSQL("INSERT INTO receipts(scope,seq,body) VALUES(?,?,?)", new Object[]{scope, seq, canonical});
                     through = seq;
@@ -140,7 +158,7 @@ public final class TaskStore extends SQLiteOpenHelper {
     }
     private static void save(SQLiteDatabase db, String scope, TaskEngine engine) throws JSONException {
         ContentValues row = new ContentValues(); row.put("scope", scope); row.put("body", engine.json().toString());
-        db.insertWithOnConflict("projections", null, row, SQLiteDatabase.CONFLICT_REPLACE);
+        db.replaceOrThrow("projections", null, row);
     }
     private static void effects(SQLiteDatabase db, String scope, TaskAction action, TaskEngine engine, boolean notifyDom) throws JSONException {
         if (action.cancellation()) {

@@ -2,6 +2,15 @@
 <resources>
     <string name="remote_session_start_action">Start</string>
     <string name="remote_session_stop">Stop</string>
+    <string name="remote_pause_session">Pause session</string>
+    <string name="remote_pause_minutes">Minutes</string>
+    <string name="remote_pause_invalid_duration">Enter 1 to 1440 minutes.</string>
+    <string name="remote_pause_queued">Pause requested</string>
+    <string name="remote_pause_waiting">Waiting for pause confirmation</string>
+    <string name="remote_pause_applied">Pause applied by Sub</string>
+    <string name="remote_pause_rejected">This session can no longer be paused.</string>
+    <string name="remote_pause_expired">Pause request expired.</string>
+    <string name="remote_pause_failed">Could not request the pause. Check the current session.</string>
     <string name="remote_session_unsupported">This Sub’s version does not support remote start for permanent sessions.</string>
     <string name="remote_session_queued">Queued</string>
     <string name="remote_session_received">Received by Sub</string>

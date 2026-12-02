@@ -85,6 +85,7 @@
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/gag_clipboard_paths" />
         </provider>
         <activity android:name=".tasks.TasksActivity" android:exported="false" />
+        <activity android:name=".points.PointsActivity" android:exported="false" />
         <activity android:name=".journal.JournalActivity" android:exported="false" android:windowSoftInputMode="stateAlwaysHidden|adjustResize" />
         <provider android:name=".journal.JournalProvider" android:authorities="${applicationId}.journal"
             android:exported="false" android:grantUriPermissions="true" />
@@ -257,6 +258,9 @@
             android:enabled="true"
             android:exported="false" />
 
+        <receiver
+            android:name=".appmode.SessionPauseExpiryReceiver"
+            android:exported="false" />
         <receiver
             android:name=".penance.PaidPauseExpiryReceiver"
             android:enabled="true"

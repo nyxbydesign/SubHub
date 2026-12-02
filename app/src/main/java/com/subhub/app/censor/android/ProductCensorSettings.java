@@ -14,6 +14,8 @@ final class ProductCensorSettings implements SharedPreferences {
             SettingsRepository.KEY_TEXT_SMUT_ENABLED, SettingsRepository.KEY_TEXT_SMUT_SENSITIVITY,
             SettingsRepository.KEY_TEXT_SMUT_CATEGORIES, SettingsRepository.KEY_CAPTURE_METHOD,
             FeatureModuleManager.KEY_CENSOR_ENABLED, AppModeManager.KEY_ARMED,
+            com.subhub.app.points.PointsFeaturePauses.CENSOR_REFRESH_KEY,
+            com.subhub.app.appmode.SessionPauses.REFRESH_KEY,
             AppModeManager.KEY_INCLUDED_PACKAGES, AppModeManager.KEY_ALL_APPS,
             "app_include_all_packages_v1", "app_include_revision_v1", CustomImageManager.REVISION_KEY)));
     private final Map<String, Object> values;

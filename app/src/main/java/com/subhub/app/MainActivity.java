@@ -440,7 +440,8 @@ public final class MainActivity extends AppCompatActivity {
 
     private void renderServiceState() {
         if (binding == null || !DeviceRolePreferences.supportsSub(this)) return;
-        boolean paused = new PaidPauseManager(this).isActive();
+        boolean paused = new PaidPauseManager(this).isActive()
+                || com.subhub.app.appmode.SessionPauses.paused(this);
         boolean service = new AppModeManager(this).isArmed() || ScreenCaptureService.isRunning()
                 || ScreenshotAccessibilityService.isRecognitionActive() || paused;
         if (roleHome != null) roleHome.renderOverviewSession(service, paused);

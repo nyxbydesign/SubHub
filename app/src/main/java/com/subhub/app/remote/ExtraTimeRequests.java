@@ -158,7 +158,9 @@ public final class ExtraTimeRequests {
                     Set<String> packages = mode.getIncludedPackages();
                     if (!packages.isEmpty()) {
                         if (peer != null) requireActive(authority, peer);
-                        apps.addAll(appSnapshots(new AppTimerManager(context), packages, requests, rows, now));
+                        List<ExtraTimeStore.Row> pointsGrants = peer == null ? List.of() : journal.pointsRows(scope(peer));
+                        apps.addAll(appSnapshots(new AppTimerManager(context), packages, requests, rows,
+                                pointsGrants, now));
                     }
                     apps.sort((left, right) -> com.subhub.app.appmode.AppTimeOrder.compareFractions(
                             left.remainingFraction,left.label,left.packageName,right.remainingFraction,right.label,right.packageName));
@@ -177,7 +179,7 @@ public final class ExtraTimeRequests {
         return result;
     }
     private List<App> appSnapshots(AppTimerManager timers, Set<String> packages, List<Request> requests,
-            List<ExtraTimeStore.Row> rows, long now) throws Exception {
+            List<ExtraTimeStore.Row> rows, List<ExtraTimeStore.Row> pointsGrants, long now) throws Exception {
         List<App> apps = new ArrayList<>();
         AppTimerManager.Settings budget = timers.loadSettings();
         Map<String, AppTimerManager.UsageSnapshot> measurements = timers.snapshots(packages, now);
@@ -188,7 +190,9 @@ public final class ExtraTimeRequests {
             // Keep the last matching pending receipt, as in the ordered history scan.
             if (request.status == Status.PENDING) pending.put(request.packageName, request);
         }
-        Map<String, List<ExtraTimeStore.Row>> approvals = approvalsByPackage(rows, packages);
+        List<ExtraTimeStore.Row> all = new ArrayList<>(rows);
+        all.addAll(pointsGrants);
+        Map<String, List<ExtraTimeStore.Row>> approvals = approvalsByPackage(all, packages);
         for (String packageName : packages) {
             int dailyMinutes = timers.allowanceMinutes(packageName, budget);
             long dailyMillis = AppTimerManager.minutesToMillis(dailyMinutes);
@@ -210,6 +214,109 @@ public final class ExtraTimeRequests {
         }
         return apps;
     }
+    /** Package options come from the paired Sub's own installed Limits scope. */
+    public static Map<String, String> pointsApps(Context context, RemoteStore.Peer peer) {
+        if (peer == null || peer.localRole != RemoteProtocol.Role.SUB) return Map.of();
+        RemoteFeature feature = RemoteFeature.get(context);
+        if (!feature.recoveryReady()) return Map.of();
+        return feature.store.authorityObservation(() -> {
+            synchronized (SubFeaturePolicy.LOCK) {
+                synchronized (feature.store) {
+                    requireActive(feature.store, peer);
+                    Map<String, String> apps = new java.util.LinkedHashMap<>();
+                    for (String packageName : new java.util.TreeSet<>(pointsEligiblePackages(context, peer))) {
+                        if (apps.size() == 512) break;
+                        if (packageName.matches("[A-Za-z0-9._-]{1,150}")) {
+                            apps.put(packageName, pointsLabel(context, packageName));
+                        }
+                    }
+                    return Collections.unmodifiableMap(apps);
+                }
+            }
+        });
+    }
+
+    private static String pointsLabel(Context context, String packageName) {
+        String name = label(context, packageName);
+        StringBuilder safe = new StringBuilder();
+        int remaining = 96;
+        for (int offset = 0; offset < name.length();) {
+            int codePoint = name.codePointAt(offset);
+            offset += Character.charCount(codePoint);
+            if (Character.isISOControl(codePoint)) continue;
+            int bytes = codePoint <= 0x7f ? 1 : codePoint <= 0x7ff ? 2 : codePoint <= 0xffff ? 3 : 4;
+            if (bytes > remaining) break;
+            safe.appendCodePoint(codePoint);
+            remaining -= bytes;
+        }
+        String result = safe.toString().trim();
+        return result.isEmpty() ? packageName.substring(0, Math.min(96, packageName.length())) : result;
+    }
+
+    private static Set<String> pointsEligiblePackages(Context context, RemoteStore.Peer peer) {
+        if (!locallyEnabled(context, peer) || !new AppTimerManager(context).loadSettings().anyEnabled())
+            return Set.of();
+        Set<String> included = new java.util.HashSet<>(AppModeManager.observedIncludedPackages(context));
+        included.retainAll(com.subhub.app.settings.InstalledAppCatalog.packageNames(context));
+        return included;
+    }
+
+    /** Applies every quoted package under one durable receipt or declines the whole grant. */
+    public static boolean applyPointsGrant(Context context, RemoteStore.Peer peer, String requestId,
+            List<String> packages, int minutes, String day, String zone) {
+        if (peer == null || peer.localRole != RemoteProtocol.Role.SUB || minutes < MIN_MINUTES
+                || minutes > MAX_MINUTES || packages.isEmpty() || packages.size() > ExtraTimeStore.MAX_ROWS)
+            return false;
+        RemoteProtocol.identifier(requestId);
+        Set<String> targets = new java.util.LinkedHashSet<>(packages);
+        if (targets.size() != packages.size()) return false;
+        RemoteFeature feature = RemoteFeature.get(context);
+        if (!feature.recoveryReady()) throw new IllegalStateException("Connection recovery is not ready");
+        return feature.store.authorityAccess(() -> {
+            synchronized (SubFeaturePolicy.LOCK) {
+                synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+                    synchronized (feature.store) {
+                        synchronized (ExtraTimeStore.LOCK) {
+                            requireActive(feature.store, peer);
+                            String scope = scope(peer);
+                            ExtraTimeStore journal = new ExtraTimeStore(context);
+                            if (journal.hasPointsGrant(scope, requestId)) return true;
+                            long appliedAt = System.currentTimeMillis();
+                            ZoneId localZone = ZoneId.systemDefault();
+                            if (!localZone.getId().equals(zone)
+                                    || !Instant.ofEpochMilli(appliedAt).atZone(localZone).toLocalDate().toString().equals(day)
+                                    || !pointsEligiblePackages(context, peer).containsAll(targets)) return false;
+                            List<ExtraTimeStore.Row> grants = journal.pointsRows(scope);
+                            grants.removeIf(row -> !row.today(appliedAt) || !row.zone.equals(zone));
+                            if (grants.size() + targets.size() > ExtraTimeStore.MAX_ROWS) return false;
+                            AppTimerManager timers = new AppTimerManager(context);
+                            Map<String, AppTimerManager.UsageSnapshot> usage = timers.snapshots(targets, appliedAt);
+                            List<ExtraTimeStore.Row> earlier = journal.load(scope);
+                            List<ExtraTimeStore.Row> approved = new ArrayList<>();
+                            for (String packageName : targets) {
+                                String config = configuration(context, packageName);
+                                long priorCeiling = Math.max(
+                                        allowanceForRows(earlier, packageName, appliedAt, () -> config).appCeilingMillis,
+                                        allowanceForRows(grants, packageName, appliedAt, () -> config).appCeilingMillis);
+                                long appUsed = usage.get(packageName).appUsedMillis;
+                                long ceiling = Math.min(86_400_000L,
+                                        Math.max(appUsed, priorCeiling) + minutes * 60_000L);
+                                String id = UUID.nameUUIDFromBytes((requestId + ":" + packageName)
+                                        .getBytes(StandardCharsets.UTF_8)).toString();
+                                approved.add(new ExtraTimeStore.Row(id, packageName, label(context, packageName),
+                                        day, zone, config, appliedAt, appUsed, timers.allowanceMinutes(packageName),
+                                        "APPROVED", minutes, ceiling, 0, "EUR"));
+                            }
+                            grants.addAll(approved);
+                            journal.savePointsGrant(scope, requestId, grants);
+                            return true;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
     public Request submit(String packageName, int expectedTributeCents, String expectedCurrency) throws Exception {
         return submitCurrent(packageName, expectedTributeCents, expectedCurrency, null);
     }
@@ -464,7 +571,10 @@ public final class ExtraTimeRequests {
                         }
                     if (selected == null) return unavailable;
                     requireActive(feature.store, selected);
-                    return reader.read(new ExtraTimeStore(context).load(scope(selected)));
+                    ExtraTimeStore journal = new ExtraTimeStore(context);
+                    List<ExtraTimeStore.Row> rows = journal.load(scope(selected));
+                    rows.addAll(journal.pointsRows(scope(selected)));
+                    return reader.read(rows);
                 } } }
             });
         } catch (Exception failed) { return unavailable; }
