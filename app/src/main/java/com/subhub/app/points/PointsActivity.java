@@ -493,7 +493,9 @@ public final class PointsActivity extends RolePage {
         if (pending.isEmpty()) PersonUi.text(card, getString(R.string.points_no_pending), false);
         for (int i = 0; i < pending.size(); i++) {
             if (i > 0) OverviewUi.divider(card);
-            requestDetails(card, pending.get(i), state, review);
+            LinearLayout request = PersonUi.column(this);
+            card.addView(request, new LinearLayout.LayoutParams(-1, -2));
+            requestDetails(request, pending.get(i), state, review);
         }
     }
 

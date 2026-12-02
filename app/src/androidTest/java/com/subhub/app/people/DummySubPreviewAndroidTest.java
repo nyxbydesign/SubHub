@@ -611,6 +611,11 @@ public final class DummySubPreviewAndroidTest {
         PointsRepository subPoints = new PointsRepository(context, true);
         for (PointsRepository.Item item : subPoints.state(PersonId.INTERNAL).items())
             subPoints.request(PersonId.INTERNAL, item, "");
+        PointsRepository.ViewState stored = domPoints.state(PersonId.INTERNAL);
+        assertEquals(9L, stored.held());
+        List<PointsRepository.Request> durablePending = stored.requests();
+        assertEquals(2, durablePending.size());
+        assertTrue(durablePending.stream().allMatch(request -> request.status() == PointsRepository.Status.PENDING));
         try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
             AtomicReference<PointsActivity> author = new AtomicReference<>();
             scenario.onActivity(author::set);
@@ -629,9 +634,14 @@ public final class DummySubPreviewAndroidTest {
                 ViewGroup pending = pointsSectionCard(activity, "points_pending_requests", R.string.points_pending);
                 assertTrue(hasText(pending, "Pick a film"));
                 assertTrue(hasText(pending, "Pick a dessert"));
-                assertTrue(hasText(pending, context.getString(R.string.points_approve)));
-                for (int i = 0; i < pending.getChildCount(); i++)
-                    if (pending.getChildAt(i) instanceof ViewGroup request) assertNull(request.getBackground());
+                for (PointsRepository.Request request : durablePending) {
+                    ViewGroup group = pending.findViewWithTag("points_request:" + request.id());
+                    assertNotNull("Each pending request keeps its own tagged group", group);
+                    assertSame(pending, group.getParent());
+                    assertNull(group.getBackground());
+                    assertTrue(hasText(group, request.item().title()));
+                    assertTrue(hasText(group, context.getString(R.string.points_approve)));
+                }
                 View recent = pointsSectionCard(activity, "points_recent_activity", R.string.points_recent_activity);
                 assertTrue(hasText(recent, context.getString(R.string.points_view_history)));
                 return true;
