@@ -4,7 +4,6 @@ import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Bundle;
 import android.os.Handler;
@@ -32,6 +31,7 @@ import com.subhub.app.people.People;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonUi;
 import com.subhub.app.people.RolePage;
+import com.subhub.app.people.SummaryCounterCard;
 import com.subhub.app.points.PointsRepository.Effect;
 import com.subhub.app.points.PointsRepository.Entry;
 import com.subhub.app.points.PointsRepository.Item;
@@ -43,7 +43,6 @@ import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.util.PrimaryHeader;
 import com.subhub.app.util.SubHubNavigation;
-import com.subhub.app.util.UiIdentity;
 
 import java.text.DateFormat;
 import java.util.ArrayList;
@@ -513,25 +512,13 @@ public final class PointsActivity extends RolePage {
     }
 
     private void balance(ViewState state) {
-        LinearLayout card = PersonUi.card(body);
-        card.setBackgroundResource(R.drawable.bg_points_balance);
-        LinearLayout values = new LinearLayout(this);
-        boolean stacked = getResources().getConfiguration().fontScale > 1.4f;
-        values.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-        card.addView(values, new LinearLayout.LayoutParams(-1, -2));
-        metric(values, state.available(), R.string.points_available, stacked);
-        if (dom || state.held() > 0) metric(values, state.held(), R.string.points_held, stacked);
-    }
-
-    private void metric(LinearLayout values, long count, @StringRes int label, boolean stacked) {
-        LinearLayout metric = PersonUi.column(this);
-        values.addView(metric, stacked ? new LinearLayout.LayoutParams(-1, -2) : new LinearLayout.LayoutParams(0, -2, 1));
-        TextView number = PersonUi.text(metric, getString(R.string.points_balance_number, count), true);
-        UiIdentity.textSize(number, R.dimen.ui_text_title);
-        number.setTextColor(getColor(R.color.accent_text));
-        number.setTypeface(null, Typeface.BOLD);
-        number.setPadding(0, 0, 0, 0);
-        PersonUi.text(metric, getString(label), false);
+        SummaryCounterCard.Counter available = new SummaryCounterCard.Counter(
+                getString(R.string.points_balance_number, state.available()), R.string.points_available);
+        SummaryCounterCard.Counter[] counters = dom || state.held() > 0
+                ? new SummaryCounterCard.Counter[]{available, new SummaryCounterCard.Counter(
+                        getString(R.string.points_balance_number, state.held()), R.string.points_held)}
+                : new SummaryCounterCard.Counter[]{available};
+        SummaryCounterCard.add(body, "points_counts", counters).setTag("points_balance");
     }
 
     private void renderShop(ViewState state) {

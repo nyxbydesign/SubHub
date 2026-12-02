@@ -1615,6 +1615,7 @@ public final class TasksAndroidTest {
         page.onActivity(activity -> {
             android.widget.LinearLayout row = activity.findViewById(android.R.id.content).findViewWithTag("tasks_counts");
             assertEquals("All counters stay in one row", android.widget.LinearLayout.HORIZONTAL, row.getOrientation());
+            if (numbers.length == 4) com.subhub.app.SummaryCounterLayoutWitness.assertRow(row, 4);
             for (int column = 0; column < numbers.length; column++) {
                 ViewGroup cell = (ViewGroup) row.getChildAt(column);
                 for (int child = 0; child < cell.getChildCount(); child++) {

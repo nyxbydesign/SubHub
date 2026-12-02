@@ -20,6 +20,7 @@ import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.os.SystemClock;
@@ -29,6 +30,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.CompoundButton;
+import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.Spinner;
 import android.widget.TextView;
@@ -39,6 +41,7 @@ import androidx.test.runner.lifecycle.Stage;
 import androidx.test.uiautomator.UiDevice;
 import com.subhub.app.OwnedUiIntegrationFixture;
 import com.subhub.app.R;
+import com.subhub.app.SummaryCounterLayoutWitness;
 import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.UiAutomationStateRule;
 import com.subhub.app.onboarding.OnboardingState;
@@ -537,8 +540,10 @@ public final class DummySubPreviewAndroidTest {
         try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
             AtomicReference<PointsActivity> author = new AtomicReference<>();
             scenario.onActivity(author::set);
-            await(() -> tagged(author.get(), "points_add_adjustment") != null);
+            await(() -> pointsCountersLaidOut(author.get()) && tagged(author.get(), "points_add_adjustment") != null);
             scenario.onActivity(activity -> {
+                SummaryCounterLayoutWitness.assertRow((LinearLayout) tagged(activity, "points_counts"), 2);
+                assertLargeTextPointCounters(activity);
                 assertTrue(activity.findViewById(R.id.nav_points).isSelected());
                 assertEquals(View.GONE, activity.findViewById(R.id.button_back).getVisibility());
                 assertEquals(View.GONE, activity.findViewById(R.id.primary_header_subtitle).getVisibility());
@@ -553,9 +558,11 @@ public final class DummySubPreviewAndroidTest {
                 onView(withText(R.string.points_view_as_sub)).perform(revealAboveNavigation(), click());
                 Activity buyer = instrumentation.waitForMonitorWithTimeout(monitor, 5000);
                 assertNotNull(buyer);
-                await(() -> resumed(buyer) && tagged(buyer, "points_empty_shop") != null);
+                await(() -> resumed(buyer) && pointsCountersLaidOut(buyer)
+                        && tagged(buyer, "points_empty_shop") != null);
                 onView(withText(R.string.points_no_items)).check(matches(isCompletelyDisplayed()));
                 instrumentation.runOnMainSync(() -> {
+                    SummaryCounterLayoutWitness.assertRow((LinearLayout) tagged(buyer, "points_counts"), 1);
                     assertTrue(DummySubPreview.isPointsSubView(buyer));
                     assertEquals(View.GONE, buyer.findViewById(R.id.bottom_navigation).getVisibility());
                     assertEquals(View.GONE, buyer.findViewById(R.id.primary_header_settings).getVisibility());
@@ -653,6 +660,28 @@ public final class DummySubPreviewAndroidTest {
         assertNotNull(card.getBackground());
         assertTrue(hasText(card.getChildAt(0), activity.getString(heading)));
         return card;
+    }
+
+    private static boolean pointsCountersLaidOut(Activity activity) {
+        View row = tagged(activity, "points_counts");
+        return row != null && row.getWidth() > 0;
+    }
+
+    private static void assertLargeTextPointCounters(Activity activity) {
+        Configuration configuration = new Configuration(activity.getResources().getConfiguration());
+        configuration.fontScale = 2f;
+        Context large = activity.createConfigurationContext(configuration);
+        LinearLayout parent = PersonUi.column(large);
+        LinearLayout card = SummaryCounterCard.add(parent, "large_text_points_counts",
+                new SummaryCounterCard.Counter(large.getString(R.string.points_balance_number, 12_345L),
+                        R.string.points_available),
+                new SummaryCounterCard.Counter(large.getString(R.string.points_balance_number, 500L),
+                        R.string.points_held));
+        int width = View.MeasureSpec.makeMeasureSpec(PersonUi.dp(large, 180), View.MeasureSpec.EXACTLY);
+        int height = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+        parent.measure(width, height);
+        parent.layout(0, 0, parent.getMeasuredWidth(), parent.getMeasuredHeight());
+        SummaryCounterLayoutWitness.assertStack((LinearLayout) card.getChildAt(0), 2);
     }
 
     @Test public void profileAuthorityRejectsForgeryAndLiveEditorRevocation() throws Exception {

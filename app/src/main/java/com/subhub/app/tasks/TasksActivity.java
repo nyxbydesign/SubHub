@@ -23,6 +23,7 @@ import com.subhub.app.R;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonRoutes;
 import com.subhub.app.people.PersonUi;
+import com.subhub.app.people.SummaryCounterCard;
 import com.subhub.app.people.RolePage;
 import com.subhub.app.points.PointsRepository;
 import com.subhub.app.remote.RemoteProtocol;
@@ -402,9 +403,12 @@ public final class TasksActivity extends RolePage {
                 }
             }
         }
-        LinearLayout summary = PersonUi.card(body);
-        summary.setTag("tasks_summary");
-        TasksUi.counts(summary, completed.size(), active.size(), pending.size(), scheduled.size());
+        SummaryCounterCard.add(body, "tasks_counts",
+                new SummaryCounterCard.Counter(Integer.toString(completed.size()), R.string.tasks_completed),
+                new SummaryCounterCard.Counter(Integer.toString(active.size()), R.string.tasks_active),
+                new SummaryCounterCard.Counter(Integer.toString(pending.size()), R.string.tasks_pending),
+                new SummaryCounterCard.Counter(Integer.toString(scheduled.size()), R.string.tasks_scheduled))
+                .setTag("tasks_summary");
         if (state.canCreate && state.allowed && state.zone == null) {
             PersonUi.text(body, getString(R.string.tasks_timezone_unavailable), false);
         }
