@@ -48,7 +48,7 @@ public final class PublicFormIdentityAndroidTest {
         assertEquals(40, timers.allowanceMinutes("com.android.settings"));
         new PenanceManager(context).configure(true, Map.of(PenanceInfraction.NEW_DETECTION, 125,
                 PenanceInfraction.CENSORED_DWELL, 75, PenanceInfraction.CENSORED_TAP, 50,
-                PenanceInfraction.WATCHED_APP_OPEN, 100, PenanceInfraction.TAMPER_ATTEMPT, 200), 5000, 20000, 10, 30);
+                PenanceInfraction.EXTRA_TIME_REQUEST, 100, PenanceInfraction.TAMPER_ATTEMPT, 200), 5000, 20000, 10, 30);
         new PaidPauseManager(context).configure(true, 500, 15);
     }
     @After public void restore() {

@@ -382,7 +382,6 @@ public final class PenanceActivity extends AppCompatActivity {
                 binding.ruleDetectionAmount, binding.detectionBatch, binding.ruleDwellEnabled,
                 binding.ruleDwellAmount, binding.dwellSeconds,
                 binding.ruleTapEnabled, binding.ruleTapAmount,
-                binding.ruleAppOpenEnabled, binding.ruleAppOpenAmount,
                 binding.ruleExtraTimeRequestEnabled, binding.ruleExtraTimeRequestAmount, binding.dailyCap,
                 binding.ruleTamperEnabled, binding.ruleTamperAmount,
                 binding.tamperCooldownMinutes,
@@ -473,7 +472,7 @@ public final class PenanceActivity extends AppCompatActivity {
             scheduleRulesSave();
         });
         EditText[] inputs = {binding.ruleTaskFailureAmount, binding.ruleDetectionAmount, binding.detectionBatch,
-                binding.ruleDwellAmount, binding.ruleTapAmount, binding.ruleAppOpenAmount,
+                binding.ruleDwellAmount, binding.ruleTapAmount,
                 binding.ruleExtraTimeRequestAmount,
                 binding.ruleTamperAmount, binding.tamperCooldownMinutes,
                 binding.dailyCap, binding.weeklyCap, binding.mercyMinutes,

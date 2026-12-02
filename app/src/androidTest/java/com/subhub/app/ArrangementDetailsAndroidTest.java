@@ -43,7 +43,7 @@ public class ArrangementDetailsAndroidTest {
         Map<PenanceInfraction, Integer> rules = new EnumMap<>(PenanceInfraction.class);
         for (PenanceInfraction rule : new PenanceInfraction[]{PenanceInfraction.NEW_DETECTION,
                 PenanceInfraction.CENSORED_DWELL, PenanceInfraction.CENSORED_TAP,
-                PenanceInfraction.WATCHED_APP_OPEN, PenanceInfraction.TAMPER_ATTEMPT}) rules.put(rule, 125);
+                PenanceInfraction.EXTRA_TIME_REQUEST, PenanceInfraction.TAMPER_ATTEMPT}) rules.put(rule, 125);
         new PenanceManager(context).configure(true, rules, 1000, 5000, 10, 15);
         new com.subhub.app.penance.PaidPauseManager(context).configure(false, 375, 12);
         java.util.Set<String> apps = java.util.Set.of("com.android.chrome", "com.android.settings");
