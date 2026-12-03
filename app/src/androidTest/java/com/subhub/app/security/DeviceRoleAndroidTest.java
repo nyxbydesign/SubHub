@@ -147,10 +147,13 @@ public final class DeviceRoleAndroidTest {
         }
     }
 
-    @Test public void pairedBothWithMissingPinRequiresFreshCodeAndStaysInSubUntilExplicitSwitch() {
+    @Test public void pairedBothWithMissingPinRequiresFreshCodeAndStaysInSubUntilExplicitSwitch()
+            throws InterruptedException {
         assertTrue(preferences().edit().remove("controller_pin_salt").remove("controller_pin_hash")
                 .remove("both_dom_workspace").putBoolean(AppModeManager.KEY_ARMED, true).commit());
         AtomicInteger verifications = new AtomicInteger();
+        java.util.concurrent.CountDownLatch rejected = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch saved = new java.util.concurrent.CountDownLatch(1);
         KeyholderProvider provider = new KeyholderProvider() {
             public State state() { return State.READY; }
             public String assignedDomName() { return "Synthetic Dom"; }
@@ -161,9 +164,13 @@ public final class DeviceRoleAndroidTest {
             public ControllerAuthenticator.Result verifyCodeForLocalWorkspaceSetup(String code,
                     java.util.function.BooleanSupplier save) {
                 verifications.incrementAndGet();
-                if (!"654321".equals(code)) return ControllerAuthenticator.Result.INVALID;
-                return save.getAsBoolean() ? ControllerAuthenticator.Result.SUCCESS
-                        : ControllerAuthenticator.Result.UNAVAILABLE;
+                if (!"654321".equals(code)) {
+                    rejected.countDown();
+                    return ControllerAuthenticator.Result.INVALID;
+                }
+                boolean persisted = save.getAsBoolean();
+                saved.countDown();
+                return persisted ? ControllerAuthenticator.Result.SUCCESS : ControllerAuthenticator.Result.UNAVAILABLE;
             }
         };
         People.installKeyholder(provider);
@@ -189,10 +196,14 @@ public final class DeviceRoleAndroidTest {
             assertEquals(0, verifications.get());
             assertFalse(ControllerPinManager.isConfigured(context));
             submitKeyholderCode("111111");
+            assertTrue("The paired verifier did not reject the first code",
+                    rejected.await(30, java.util.concurrent.TimeUnit.SECONDS));
             awaitView(withHint(R.string.authenticator_code), hasErrorText(context.getString(R.string.authenticator_invalid)));
             assertEquals(1, verifications.get());
             assertFalse(ControllerPinManager.isConfigured(context));
             submitKeyholderCode("654321");
+            assertTrue("The paired verifier did not finish the PIN write",
+                    saved.await(30, java.util.concurrent.TimeUnit.SECONDS));
             awaitView(withId(R.id.button_edit_lock), isDisplayed());
             assertEquals(2, verifications.get());
             assertTrue(ControllerPinManager.isConfigured(context));
