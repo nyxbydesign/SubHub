@@ -1105,8 +1105,9 @@ public final class RemoteFeature {
     private void accept(PeerTransport active) {
         while(endpoint==active) {
             PeerTransport.Connection connection;
-            try{connection=active.accept(2000);}catch(SocketTimeoutException waiting){continue;}
+            try{connection=active.awaitIncoming(2000);}catch(SocketTimeoutException waiting){continue;}
             catch(IOException unavailable){break;}
+            if(endpoint!=active){close(connection);break;}
             noteEndpointProgress(active);
             long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(55);track(connection,"",deadline);
             leases.incrementAndGet();

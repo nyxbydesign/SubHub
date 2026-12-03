@@ -7,11 +7,15 @@ import computer.iroh.EndpointAddr
 import computer.iroh.EndpointId
 import computer.iroh.EndpointOptions
 import computer.iroh.EndpointTicket
+import computer.iroh.Incoming
 import computer.iroh.IrohAndroid
 import computer.iroh.RelayMode
 import computer.iroh.presetMinimal
 import computer.iroh.presetN0
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.io.BufferedInputStream
@@ -23,10 +27,12 @@ import java.net.SocketTimeoutException
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 /** Java-facing streams keep coroutines and native handles inside this adapter. */
 class IrohPeerTransport private constructor(private val endpoint: Endpoint, private val relaysEnabled: Boolean) : PeerTransport {
     private val closed = AtomicBoolean()
+    private val listener = AtomicReference<Job?>()
 
     override fun localIdentity(): String = endpoint.id().use { hex(it.toBytes()) }
 
@@ -79,34 +85,68 @@ class IrohPeerTransport private constructor(private val endpoint: Endpoint, priv
 
     @Throws(IOException::class)
     override fun accept(timeoutMillis: Long): PeerTransport.Connection = timed(timeoutMillis) {
-        if (closed.get()) throw IOException("Transport unavailable")
-        val incoming = endpoint.acceptNext() ?: throw IOException("Transport closed")
-        incoming.use {
-            it.accept().use { accepting ->
-                if (!accepting.alpn().contentEquals(ALPN)) throw IOException("Unsupported peer protocol")
-                val connection = accepting.connect()
+        nextIncoming().use { openIncoming(it) }
+    }
+
+    @Throws(IOException::class)
+    override fun awaitIncoming(handshakeTimeoutMillis: Long): PeerTransport.Connection {
+        require(handshakeTimeoutMillis in 1..60_000)
+        var opened: PeerTransport.Connection? = null
+        try {
+            return blocking {
+                val wait = currentCoroutineContext().job
+                if (!listener.compareAndSet(null, wait)) throw IOException("Incoming listener already active")
                 try {
-                    val stream = connection.acceptBi()
-                    try {
-                        val preface = stream.recv().use { recv -> recv.readExact(1u) }
-                        if (!preface.contentEquals(byteArrayOf(PREFACE))) throw IOException("Unsupported peer stream")
-                        IrohConnection(connection, stream)
-                    } catch (error: Throwable) {
-                        stream.close()
-                        throw error
+                    // Native endpoint shutdown releases acceptNext. Only the handshake needs a timer.
+                    nextIncoming().use { incoming ->
+                        withTimeout(handshakeTimeoutMillis) { openIncoming(incoming).also { opened = it } }
                     }
-                } catch (error: Throwable) {
-                    connection.close(1, byteArrayOf())
-                    connection.close()
-                    throw error
+                } finally {
+                    listener.compareAndSet(wait, null)
                 }
             }
+        } catch (error: Throwable) {
+            // A timeout can win after the connection is created but before it is returned.
+            try { opened?.close() }
+            catch (cleanup: Throwable) { error.addSuppressed(cleanup) }
+            throw error
         }
     }
+
+    private suspend fun nextIncoming(): Incoming {
+        if (closed.get()) throw IOException("Transport unavailable")
+        return endpoint.acceptNext() ?: throw IOException("Transport closed")
+    }
+
+    private suspend fun openIncoming(incoming: Incoming): PeerTransport.Connection =
+        incoming.accept().use { accepting ->
+            if (!accepting.alpn().contentEquals(ALPN)) throw IOException("Unsupported peer protocol")
+            val connection = accepting.connect()
+            try {
+                val stream = connection.acceptBi()
+                try {
+                    val preface = stream.recv().use { recv -> recv.readExact(1u) }
+                    if (!preface.contentEquals(byteArrayOf(PREFACE))) throw IOException("Unsupported peer stream")
+                    IrohConnection(connection, stream)
+                } catch (error: Throwable) {
+                    stream.close()
+                    throw error
+                }
+            } catch (error: Throwable) {
+                connection.close(1, byteArrayOf())
+                connection.close()
+                throw error
+            }
+        }
 
     override fun close() {
         if (closed.compareAndSet(false, true)) {
             try { timed(3000) { endpoint.shutdown() } }
+            catch (error: Throwable) {
+                // Retire the Java-side waiter even if native shutdown did not finish.
+                listener.getAndSet(null)?.cancel()
+                throw error
+            }
             finally { endpoint.close() }
         }
     }
@@ -205,7 +245,11 @@ class IrohPeerTransport private constructor(private val endpoint: Endpoint, priv
 
         private fun <T> timed(timeoutMillis: Long, block: suspend () -> T): T {
             require(timeoutMillis in 1..60_000)
-            try { return runBlocking { withTimeout(timeoutMillis) { block() } } }
+            return blocking { withTimeout(timeoutMillis) { block() } }
+        }
+
+        private fun <T> blocking(block: suspend () -> T): T {
+            try { return runBlocking { block() } }
             catch (timeout: TimeoutCancellationException) { throw SocketTimeoutException("Peer operation timed out") }
             catch (error: IOException) { throw error }
             catch (interrupted: InterruptedException) {
