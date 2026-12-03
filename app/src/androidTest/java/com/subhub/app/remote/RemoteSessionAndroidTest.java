@@ -452,6 +452,31 @@ public class RemoteSessionAndroidTest {
         System.out.println("PAIR_SYNC_IDLE frames=" + wireTrace.frames + " bytes=" + wireTrace.bytes);
     }
 
+    @Test public void diagnosticsQueueTracksOnlyUnacknowledgedRowsForActivePairing() throws Exception {
+        dh.splitLanes = sh.splitLanes = true;
+        String authority = dt.localIdentity();
+        String scope = authority + ":" + generation;
+        String taskScope = authority + "_" + generation;
+        sub.publish(authority, generation, RemoteProtocol.Stream.RUNTIME, "live", new JSONObject().put("running", true), false, 1);
+        sub.publish(authority, generation, RemoteProtocol.Stream.DAILY, "d1", new JSONObject().put("duration", 1), false, 1);
+        sub.publish(authority, generation, RemoteProtocol.Stream.DAILY, "d2", new JSONObject().put("duration", 2), false, 2);
+        assertEquals(List.of(new RemoteStore.SyncQueue(scope, taskScope, 0, 1, 2)), sub.syncQueues(RemoteProtocol.Role.SUB));
+        assertTrue(sub.syncQueues(RemoteProtocol.Role.DOM).isEmpty());
+
+        exchange(true, false);
+        RemoteStore.SyncQueue observed = sub.syncQueues(RemoteProtocol.Role.SUB).get(0);
+        assertEquals(scope, observed.scope());
+        assertEquals(0, observed.pendingInteractiveRows());
+        assertEquals(2, observed.pendingHistoryRows());
+        assertTrue(observed.lastSyncAt() > 0);
+
+        RemoteProtocol.Batch history = sub.nextBatch(authority, generation, RemoteProtocol.Stream.DAILY);
+        sub.acknowledge(authority, dom.receive(st.localIdentity(), history));
+        assertEquals(List.of(new RemoteStore.SyncQueue(scope, taskScope, observed.lastSyncAt(), 0, 0)), sub.syncQueues(RemoteProtocol.Role.SUB));
+        sub.revoke(authority, generation);
+        assertTrue(sub.syncQueues(RemoteProtocol.Role.SUB).isEmpty());
+    }
+
     @Test public void stalledBulkDoesNotDelayEitherSubAndResumesFromCheckpoint() throws Exception {
         dh.splitLanes = sh.splitLanes = true;
         dh.controls = sh.controls = true;
@@ -572,6 +597,49 @@ public class RemoteSessionAndroidTest {
             assertFalse(beginBulk(bulk, sh, dt, st, new WireTrace()).get(25, TimeUnit.SECONDS));
             for (RemoteProtocol.Stream stream : queued)
                 assertFalse(sub.hasPendingBatch(dt.localIdentity(), generation, stream));
+        } finally {
+            bulk.shutdownNow();
+            bulk.awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test public void nativeBacklogMeasurementDrainsRepresentativePages() throws Exception {
+        dh.splitLanes = sh.splitLanes = true;
+        RemoteProtocol.Stream[] streams = {RemoteProtocol.Stream.APP_CATALOG, RemoteProtocol.Stream.DAILY,
+                RemoteProtocol.Stream.APP_USAGE};
+        int rowsPerStream = RemoteProtocol.MAX_BATCH_RECORDS * 4;
+        for (int i = 0; i < rowsPerStream; i++) {
+            String pkg = "com.example.fixture.app" + i;
+            sub.publish(dt.localIdentity(), generation, streams[0], pkg,
+                    new JSONObject().put("schema", 1).put("package", pkg)
+                            .put("label", "Synthetic client suite application " + i), false, i + 1);
+            sub.publish(dt.localIdentity(), generation, streams[1], "day-" + i,
+                    new JSONObject().put("day", 20900 + i).put("duration", 120000 + i * 1200)
+                            .put("foreground", 90000 + i * 200).put("sessionCount", 1 + i % 4), false, i + 1);
+            sub.publish(dt.localIdentity(), generation, streams[2], "usage-" + i,
+                    new JSONObject().put("package", pkg).put("day", 20900 + i % 16)
+                            .put("duration", 750000 + i * 450), false, i + 1);
+        }
+        WireTrace trace = new WireTrace();
+        ExecutorService bulk = Executors.newFixedThreadPool(2);
+        try {
+            long started = android.os.SystemClock.elapsedRealtimeNanos();
+            int exchanges = 0;
+            boolean more;
+            do {
+                assertTrue("Backlog should drain in a bounded number of exchanges", ++exchanges <= 6);
+                more = beginBulk(bulk, sh, dt, st, trace).get(25, TimeUnit.SECONDS);
+            } while (more);
+            long elapsedMillis = TimeUnit.NANOSECONDS.toMillis(android.os.SystemClock.elapsedRealtimeNanos() - started);
+            for (RemoteProtocol.Stream stream : streams) {
+                assertFalse(sub.hasPendingBatch(dt.localIdentity(), generation, stream));
+                assertEquals(rowsPerStream, dom.mirror(st.localIdentity(), generation, stream).size());
+            }
+            assertTrue("Fixture must contain several large pages", trace.largeDataBatches >= 9);
+            System.out.println("PAIR_SYNC_BACKLOG " + new JSONObject()
+                    .put("committedRows", rowsPerStream * streams.length).put("exchanges", exchanges)
+                    .put("frames", trace.frames).put("wireBytes", trace.bytes).put("batchBytes", trace.dataBytes)
+                    .put("largeBatchFrames", trace.largeDataBatches).put("elapsedMillis", elapsedMillis));
         } finally {
             bulk.shutdownNow();
             bulk.awaitTermination(5, TimeUnit.SECONDS);
@@ -1087,7 +1155,7 @@ public class RemoteSessionAndroidTest {
     /** Counts actual serialized session frames; virtual delay excludes CPU, bandwidth and route behavior. */
     private static final class WireTrace {
         long bytes,frames,acks,controlsAt,sectionBatches,sectionFallbacks,dataBatches,presenceFrames,fullProfiles,profileReferences;
-        long assetAcks;
+        long assetAcks, dataBytes, largeDataBatches;
         final java.util.List<String> streams = new java.util.ArrayList<>();
         boolean legacyProfileOffers;
         synchronized byte[] sent(byte[] encoded)throws IOException {
@@ -1111,6 +1179,10 @@ public class RemoteSessionAndroidTest {
             if(type.equals("section_full"))sectionFallbacks++;
             if(type.equals("batch")||type.equals("section_batch")) {
                 dataBatches++;
+            dataBytes += encoded.length;
+            if (RemoteProtocol.canonical(frame).getBytes(java.nio.charset.StandardCharsets.UTF_8).length >= 16 * 1024) {
+                largeDataBatches++;
+            }
                 streams.add(frame.optString("stream"));
             }
             return encoded;

@@ -59,6 +59,7 @@ public final class RemoteFeature {
     private final ThreadPoolExecutor bulkOutgoing = bulkWorker("send", 2, 8);
     private final Set<String> activeBulk = ConcurrentHashMap.newKeySet();
     private final Set<String> requestedBulk = ConcurrentHashMap.newKeySet();
+    private final PeerSyncDiagnostics syncDiagnostics = new PeerSyncDiagnostics();
     private final Set<String> verifiedIconLanes = ConcurrentHashMap.newKeySet();
     private final Set<String> pendingIconWakes = ConcurrentHashMap.newKeySet();
     private final Set<PeerTransport.Connection> bulkConnections = ConcurrentHashMap.newKeySet();
@@ -221,6 +222,7 @@ public final class RemoteFeature {
         });
         store.onRevoked((identity, generation) -> {
             String retired = identity + ":" + generation;
+            syncDiagnostics.retire(retired);
             requestedBulk.remove(retired);
             verifiedIconLanes.remove(retired);
             pendingIconWakes.remove(retired);
@@ -1042,6 +1044,10 @@ public final class RemoteFeature {
     private void untrack(PeerTransport.Connection connection){connections.remove(connection);connectionDeadlines.remove(connection);pairingConnections.remove(connection);}
     private boolean runPeer(RemoteStore.Peer peer,long deadline,String pairingOwner,long generation,boolean foregroundDial) {
         String key=key(peer);
+        PeerSyncDiagnostics.Scope observations = peer.state == RemoteStore.State.ACTIVE ? syncDiagnostics.observe(key) : null;
+        PeerSyncDiagnostics.Attempt progress = observations == null ? null
+                : new PeerSyncDiagnostics.Attempt(PeerSyncDiagnostics.Phase.CONNECTING);
+        if (observations != null) observations.interactive = progress;
         boolean success = false, endpointDeferred = false;
         RemoteProtocol.Role continuationRole=null;
         OutboundHello hello=null;
@@ -1063,9 +1069,15 @@ public final class RemoteFeature {
                 if(peer.state==RemoteStore.State.PENDING)success=pairing(active).resume(selected,peer);
                 else if(peer.state==RemoteStore.State.REVOKED){session(active).sendRevocation(selected,peer,deadline);success=true;}
                 else {
-                    if (session(active).outgoing(selected,peer,deadline,hello==null?null:hello::acknowledged))
+                    PeerTransport.Connection observed = selected;
+                    if (progress != null) {
+                        progress.phase = PeerSyncDiagnostics.Phase.NEGOTIATING;
+                        observed = progress.observe(selected);
+                    }
+                    if (session(active, progress).outgoing(observed,peer,deadline,hello==null?null:hello::acknowledged))
                         continuationRole=peer.localRole;
                     success=true;
+                    if (observations != null) observations.updateRequired = false;
                 }
             } finally{untrack(connection);}
             if(success)store.putMetadata(peer.identity,peer.generation,"connection_error","");
@@ -1074,10 +1086,12 @@ public final class RemoteFeature {
             endpointDeferred = true;
         } catch(Exception unavailable){
             logSessionFailure(peer.state==RemoteStore.State.ACTIVE?"outgoing-active":peer.state==RemoteStore.State.REVOKED?"outgoing-revoked":"outgoing-pending",unavailable);
+            if (observations != null && unavailable instanceof RemoteSession.UpdateRequired) observations.updateRequired = true;
             store.putMetadata(peer.identity,peer.generation,"connection_error", unavailable instanceof RemoteSession.UpdateRequired
                     ? context.getString(com.subhub.app.R.string.remote_sync_update_required) : "Unable to sync");
         }
         finally {
+            if (observations != null) observations.interactive = null;
             RemoteProtocol.Role crossedRole=null;
             if (hello!=null) {
                 if (hello.finish()) crossedRole=hello.role;
@@ -1161,6 +1175,80 @@ public final class RemoteFeature {
                 && (hasConnectedService() || backgroundWindows.get() > 0));
     }
 
+    /** A local read for the Diagnostics screen. It does not initialize or wake the sync runtime. */
+    public static List<PeerSyncDiagnostics.Peer> syncDiagnosticsSnapshot(RemoteProtocol.Role role) {
+        RemoteFeature active = instance;
+        if (active == null || active.stopped || role == null || role != syncDiagnosticsRole(active.context)) return List.of();
+        List<PeerSyncDiagnostics.Peer> result = active.readSyncDiagnostics(role);
+        return role == syncDiagnosticsRole(active.context) ? result : List.of();
+    }
+
+    public static RemoteProtocol.Role syncDiagnosticsRole(Context context) {
+        DeviceRolePreferences.Mode mode = DeviceRolePreferences.get(context);
+        if (mode != DeviceRolePreferences.Mode.SUB_ONLY && ControllerPinManager.isLocalDomWorkspaceUnlocked()) {
+            return RemoteProtocol.Role.DOM;
+        }
+        return mode == DeviceRolePreferences.Mode.DOM_ONLY ? null : RemoteProtocol.Role.SUB;
+    }
+
+    private List<PeerSyncDiagnostics.Peer> readSyncDiagnostics(RemoteProtocol.Role localRole) {
+        long now = SystemClock.elapsedRealtime();
+        boolean paused = !bulkAllowed();
+        boolean waitingForEndpoint = endpoint == null;
+        long endpointDelay = Math.max(0, nextEndpointAttempt - now);
+        List<PeerSyncDiagnostics.Peer> result = new ArrayList<>();
+        RemoteProtocol.Role remoteRole = localRole == RemoteProtocol.Role.DOM ? RemoteProtocol.Role.SUB : RemoteProtocol.Role.DOM;
+        for (RemoteStore.SyncQueue queue : store.syncQueues(localRole)) {
+            String scope = queue.scope();
+            PeerSyncDiagnostics.Scope observations = syncDiagnostics.scope(scope);
+            boolean localEdit = interactiveDue.containsKey(scope);
+            boolean workerBusy = busy.contains(scope);
+            boolean updateRequired = observations != null && observations.updateRequired;
+            long taskActions = com.subhub.app.tasks.TaskRuntime.pendingPeerActions(queue.taskScope());
+            boolean hasInteractiveWork = localEdit || queue.pendingInteractiveRows() > 0 || taskActions > 0 || workerBusy;
+            long interactiveDelay = Math.max(0, nextAttempt.getOrDefault(scope, 0L) - now);
+            PeerSyncDiagnostics.Waiting interactiveWaiting;
+            if (updateRequired) interactiveWaiting = PeerSyncDiagnostics.Waiting.UPDATE_REQUIRED;
+            else if (paused) interactiveWaiting = PeerSyncDiagnostics.Waiting.PAUSED;
+            else if (consecutiveFailures.containsKey(scope) && interactiveDelay > 0) interactiveWaiting = PeerSyncDiagnostics.Waiting.RETRY;
+            else if (hasInteractiveWork && waitingForEndpoint) interactiveWaiting = PeerSyncDiagnostics.Waiting.CONNECTION;
+            else if (workerBusy) interactiveWaiting = PeerSyncDiagnostics.Waiting.WORKER;
+            else if (hasInteractiveWork) interactiveWaiting = PeerSyncDiagnostics.Waiting.QUEUED;
+            else interactiveWaiting = PeerSyncDiagnostics.Waiting.IDLE;
+
+            boolean bulkWasRequested = requestedBulk.contains(scope);
+            boolean bulkExpected = observations != null && observations.bulkHint().expected();
+            long bulkDelay = Math.max(0, bulkBackoff.getOrDefault(scope, 0L) - now);
+            PeerSyncDiagnostics.Waiting bulkWaiting;
+            if (updateRequired) bulkWaiting = PeerSyncDiagnostics.Waiting.UPDATE_REQUIRED;
+            else if (paused) bulkWaiting = PeerSyncDiagnostics.Waiting.PAUSED;
+            else if (bulkWasRequested && bulkFailures.containsKey(scope) && bulkDelay > 0) bulkWaiting = PeerSyncDiagnostics.Waiting.RETRY;
+            else if (bulkWasRequested && waitingForEndpoint) bulkWaiting = PeerSyncDiagnostics.Waiting.CONNECTION;
+            else if (activeBulk.contains(scope)) bulkWaiting = PeerSyncDiagnostics.Waiting.WORKER;
+            else if (bulkWasRequested) bulkWaiting = PeerSyncDiagnostics.Waiting.QUEUED;
+            else if (bulkExpected || queue.pendingHistoryRows() > 0) bulkWaiting = PeerSyncDiagnostics.Waiting.PEER;
+            else bulkWaiting = PeerSyncDiagnostics.Waiting.IDLE;
+
+            PeerSyncDiagnostics.Attempt interactive = observations == null ? null : observations.interactive;
+            PeerSyncDiagnostics.Attempt bulk = observations == null ? null : observations.bulk;
+            result.add(new PeerSyncDiagnostics.Peer(remoteRole, queue.pendingInteractiveRows(), queue.pendingHistoryRows(), taskActions, localEdit,
+                    diagnosticLane(interactive, interactiveWaiting, interactiveDelay, endpointDelay),
+                    diagnosticLane(bulk, bulkWaiting, bulkDelay, endpointDelay),
+                    queue.lastSyncAt(), observations == null ? 0 : observations.lastBulkAt));
+        }
+        return result;
+    }
+
+    private static PeerSyncDiagnostics.Lane diagnosticLane(PeerSyncDiagnostics.Attempt attempt,
+            PeerSyncDiagnostics.Waiting waiting, long retryDelay, long endpointDelay) {
+        long remaining = switch (waiting) {
+            case RETRY -> retryDelay;
+            case CONNECTION -> endpointDelay;
+            default -> 0;
+        };
+        return new PeerSyncDiagnostics.Lane(attempt == null ? null : attempt.snapshot(), waiting, remaining);
+    }
+
     private void requestAppIconSync(com.subhub.app.util.RemoteAppIcon request) {
         String scope = request.peer + ":" + request.generation;
         if (stopped || !pendingIconWakes.add(scope)) return;
@@ -1201,6 +1289,10 @@ public final class RemoteFeature {
         AdmittedTask<Void> job = new AdmittedTask<>(() -> {
             requestedBulk.remove(scope);
             if (!bulkAllowed()) return null;
+            PeerSyncDiagnostics.Scope observations = syncDiagnostics.observe(scope);
+            PeerSyncDiagnostics.BulkHint observedHint = observations.bulkHint();
+            PeerSyncDiagnostics.Attempt progress = new PeerSyncDiagnostics.Attempt(PeerSyncDiagnostics.Phase.CONNECTING);
+            observations.bulk = progress;
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(35);
             try (NetworkWake wake = hasConnectedService() ? new NetworkWake(context, deadline) : null) {
                 RemoteStore.Peer current = withActivePeer(peer, () -> store.peer(peer.identity, peer.generation));
@@ -1210,7 +1302,11 @@ public final class RemoteFeature {
                 track(connection, scope, deadline);
                 try (PeerTransport.Connection selected = connection) {
                     if (!bulkAllowed()) return null;
-                    if (session(active).outgoingBulk(selected, current, deadline)) requestedBulk.add(scope);
+                    progress.phase = PeerSyncDiagnostics.Phase.NEGOTIATING;
+                    boolean continuation = session(active, progress).outgoingBulk(progress.observe(selected), current, deadline);
+                    if (continuation) requestedBulk.add(scope);
+                    observations.bulkCompleted(observedHint, continuation);
+                    observations.lastBulkAt = System.currentTimeMillis();
                     bulkBackoff.remove(scope);
                     bulkFailures.remove(scope);
                 } finally {
@@ -1229,6 +1325,8 @@ public final class RemoteFeature {
                     }
                     requestedBulk.add(scope);
                 } catch (RuntimeException revoked) { /* Retired queues have no transfer authority. */ }
+            } finally {
+                observations.bulk = null;
             }
             return null;
         }, () -> {
@@ -1260,10 +1358,19 @@ public final class RemoteFeature {
             long revision = telemetryRevision.get();
             connections.put(connection, scope);
             bulkConnections.add(connection);
+            PeerSyncDiagnostics.Scope observations = syncDiagnostics.observe(scope);
+            PeerSyncDiagnostics.BulkHint observedHint = observations.bulkHint();
+            PeerSyncDiagnostics.Attempt progress = new PeerSyncDiagnostics.Attempt(PeerSyncDiagnostics.Phase.NEGOTIATING);
+            observations.bulk = progress;
             try (NetworkWake wake = hasConnectedService() ? new NetworkWake(context, deadline) : null) {
-                session(active).incomingBulk(connection, peer, hello, deadline);
+                boolean continuation = session(active, progress).incomingBulk(progress.observe(connection), peer, hello, deadline);
+                observations.bulkCompleted(observedHint, continuation);
+                observations.lastBulkAt = System.currentTimeMillis();
                 bulkCaughtUp.put(scope, new BulkCheckpoint(revision, SystemClock.elapsedRealtime()));
-            } finally { bulkConnections.remove(connection); }
+            } finally {
+                observations.bulk = null;
+                bulkConnections.remove(connection);
+            }
         } catch (Exception unavailable) { logSessionFailure("incoming-bulk", unavailable); }
     }
 
@@ -1740,6 +1847,7 @@ public final class RemoteFeature {
         String reservation=null;long attempt=attemptGeneration();boolean exchanged=false;
         RemoteProtocol.Role continuationRole=null;
         RemoteStore.Peer admitted = null;
+        PeerSyncDiagnostics.Scope observations = null;
         try(PeerTransport.Connection selected=connection) {
             store.authorityAccess(()->null);
             String type=first.optString("type");
@@ -1771,17 +1879,30 @@ public final class RemoteFeature {
             connections.put(selected,reservation);
             try(NetworkWake wake=hasConnectedService()?new NetworkWake(context,deadline):null){
                 if("revoke".equals(type))session(active).receiveRevocation(selected,first,deadline);
-                else if (session(active).incoming(selected,first,deadline)) continuationRole=peer.localRole;
+                else {
+                    PeerTransport.Connection observed = selected;
+                    PeerSyncDiagnostics.Attempt progress = null;
+                    if (peer.state == RemoteStore.State.ACTIVE) {
+                        observations = syncDiagnostics.observe(reservation);
+                        progress = new PeerSyncDiagnostics.Attempt(PeerSyncDiagnostics.Phase.NEGOTIATING);
+                        observations.interactive = progress;
+                        observed = progress.observe(selected);
+                    }
+                    if (session(active, progress).incoming(observed,first,deadline)) continuationRole=peer.localRole;
+                    if (observations != null) observations.updateRequired = false;
+                }
                 store.putMetadata(peer.identity,peer.generation,"connection_error","");
                 exchanged=peer.state==RemoteStore.State.ACTIVE && !"revoke".equals(type);
             }
         } catch (Exception unavailable) {
             logSessionFailure("incoming", unavailable);
+            if (observations != null && unavailable instanceof RemoteSession.UpdateRequired) observations.updateRequired = true;
             if (unavailable instanceof RemoteSession.UpdateRequired && admitted != null)
                 store.putMetadata(admitted.identity, admitted.generation, "connection_error",
                         context.getString(com.subhub.app.R.string.remote_sync_update_required));
         }
-        finally{untrack(connection);if(reservation!=null){
+        finally{if (observations != null) observations.interactive = null;
+            untrack(connection);if(reservation!=null){
                 // Either side may continue a verified duplex exchange that left eligible work.
                 if(exchanged)finishAttempt(reservation,attempt,true,false,continuationRole,null);
                 busy.remove(reservation);
@@ -1802,8 +1923,19 @@ public final class RemoteFeature {
         }
     }
     private RemoteSession session(PeerTransport active) {
+        return session(active, null);
+    }
+
+    private RemoteSession session(PeerTransport active, PeerSyncDiagnostics.Attempt progress) {
         return new RemoteSession(store,active,new RemoteSession.Hooks() {
             @Override public boolean splitLanes() { return true; }
+            @Override public void phase(PeerSyncDiagnostics.Phase phase) {
+                if (progress != null) progress.phase = phase;
+            }
+            @Override public void bulkExpected(RemoteStore.Peer peer, boolean expected) {
+                PeerSyncDiagnostics.Scope observations = syncDiagnostics.scope(key(peer));
+                if (observations != null) observations.expectBulk(expected);
+            }
             @Override public boolean bulkNeeded(RemoteStore.Peer peer) {
                 String scope = key(peer);
                 if (peer.localRole == RemoteProtocol.Role.DOM)

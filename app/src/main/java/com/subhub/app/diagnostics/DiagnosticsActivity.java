@@ -16,6 +16,8 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.text.TextUtils;
+import android.text.format.Formatter;
 import android.view.View;
 import android.widget.Toast;
 
@@ -30,6 +32,9 @@ import com.subhub.app.R;
 import com.subhub.app.databinding.ActivityDiagnosticsBinding;
 import com.subhub.app.detection.DetectorConfig;
 import com.subhub.app.capture.MediaProjectionLeaseRegistry;
+import com.subhub.app.remote.PeerSyncDiagnostics;
+import com.subhub.app.remote.RemoteFeature;
+import com.subhub.app.remote.RemoteProtocol;
 import com.subhub.app.security.ControllerEditMode;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.service.ScreenCaptureService;
@@ -37,8 +42,11 @@ import com.subhub.app.service.ScreenshotAccessibilityService;
 import com.subhub.app.settings.SettingsRepository;
 
 import java.io.File;
+import java.text.DateFormat;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -49,6 +57,7 @@ public final class DiagnosticsActivity extends AppCompatActivity {
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
             render();
+            refreshPeerDiagnostics();
             refreshHandler.postDelayed(this, 500);
         }
     };
@@ -62,6 +71,10 @@ public final class DiagnosticsActivity extends AppCompatActivity {
         return thread;
     });
     private boolean labBusy;
+    private boolean peerDiagnosticsVisible;
+    private boolean peerDiagnosticsReading;
+    private RemoteProtocol.Role peerDiagnosticsRole;
+    private long nextPeerDiagnosticsRead;
     private boolean renderingOverlay;
     private boolean shareWhenReady;
     private String startMarkerSession;
@@ -187,6 +200,8 @@ public final class DiagnosticsActivity extends AppCompatActivity {
 
     @Override protected void onResume() {
         super.onResume();
+        peerDiagnosticsVisible = true;
+        nextPeerDiagnosticsRead = 0;
         authorityObservation = ControllerPinManager.observeSession(this::renderAuthority);
         renderAuthority();
         refreshHandler.removeCallbacks(refresh);
@@ -194,6 +209,7 @@ public final class DiagnosticsActivity extends AppCompatActivity {
     }
 
     @Override protected void onPause() {
+        peerDiagnosticsVisible = false;
         refreshHandler.removeCallbacks(refresh);
         if (authorityObservation != null) {
             try { authorityObservation.close(); }
@@ -262,6 +278,101 @@ public final class DiagnosticsActivity extends AppCompatActivity {
                 BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, Build.VERSION.SDK_INT,
                 Build.MANUFACTURER, Build.MODEL));
         renderLabState();
+    }
+
+    private void refreshPeerDiagnostics() {
+        long now = SystemClock.elapsedRealtime();
+        if (!peerDiagnosticsVisible) return;
+        RemoteProtocol.Role role = RemoteFeature.syncDiagnosticsRole(this);
+        if (role != peerDiagnosticsRole) {
+            peerDiagnosticsRole = role;
+            nextPeerDiagnosticsRead = 0;
+            binding.peerSyncStatus.setText(role == null ? R.string.diagnostics_sync_locked : R.string.diagnostics_sync_loading);
+        }
+        if (role == null) {
+            if (!TextUtils.equals(binding.peerSyncStatus.getText(), getString(R.string.diagnostics_sync_locked))) {
+                binding.peerSyncStatus.setText(R.string.diagnostics_sync_locked);
+            }
+            return;
+        }
+        if (peerDiagnosticsReading || now < nextPeerDiagnosticsRead) return;
+        peerDiagnosticsReading = true;
+        nextPeerDiagnosticsRead = now + 2_000;
+        labIo.execute(() -> {
+            List<PeerSyncDiagnostics.Peer> peers;
+            try {
+                peers = RemoteFeature.syncDiagnosticsSnapshot(role);
+            } catch (RuntimeException unavailable) {
+                peers = null;
+            }
+            List<PeerSyncDiagnostics.Peer> snapshot = peers;
+            runOnUiThread(() -> {
+                peerDiagnosticsReading = false;
+                if (!peerDiagnosticsVisible || binding == null || role != RemoteFeature.syncDiagnosticsRole(this)) return;
+                String text = formatPeerDiagnostics(snapshot);
+                if (!TextUtils.equals(binding.peerSyncStatus.getText(), text)) binding.peerSyncStatus.setText(text);
+            });
+        });
+    }
+
+    private String formatPeerDiagnostics(List<PeerSyncDiagnostics.Peer> peers) {
+        if (peers == null) return getString(R.string.diagnostics_sync_unavailable);
+        if (peers.isEmpty()) return getString(R.string.diagnostics_sync_empty);
+        DateFormat clock = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT);
+        List<String> rows = new ArrayList<>();
+        int subs = 0;
+        int doms = 0;
+        for (PeerSyncDiagnostics.Peer peer : peers) {
+            String title = peer.remoteRole() == RemoteProtocol.Role.SUB
+                    ? getString(R.string.diagnostics_sync_sub, ++subs)
+                    : getString(R.string.diagnostics_sync_dom, ++doms);
+            String lastInteractive = peer.lastInteractiveAt() == 0 ? getString(R.string.diagnostics_sync_never)
+                    : clock.format(new Date(peer.lastInteractiveAt()));
+            String lastBulk = peer.lastBulkAt() == 0 ? getString(R.string.diagnostics_sync_not_observed)
+                    : clock.format(new Date(peer.lastBulkAt()));
+            String tasks = peer.pendingTaskActions() < 0 ? getString(R.string.diagnostics_sync_unavailable)
+                    : String.format(Locale.getDefault(), "%d", peer.pendingTaskActions());
+            rows.add(String.join("\n", title,
+                    getString(R.string.diagnostics_sync_updates, formatPeerLane(peer.interactive())),
+                    getString(R.string.diagnostics_sync_bulk, formatPeerLane(peer.bulk())),
+                    getString(R.string.diagnostics_sync_queue, peer.pendingInteractiveRows(), peer.pendingHistoryRows()),
+                    getString(R.string.diagnostics_sync_task_queue, tasks),
+                    getString(R.string.diagnostics_sync_last_update, lastInteractive),
+                    getString(R.string.diagnostics_sync_last_bulk, lastBulk))
+                    + (peer.localEditQueued() ? "\n" + getString(R.string.diagnostics_sync_edit) : ""));
+        }
+        return String.join("\n\n", rows);
+    }
+
+    private String formatPeerLane(PeerSyncDiagnostics.Lane lane) {
+        PeerSyncDiagnostics.Progress progress = lane.progress();
+        if (progress != null) {
+            int phase = switch (progress.phase()) {
+                case CONNECTING -> R.string.diagnostics_sync_connecting;
+                case NEGOTIATING -> R.string.diagnostics_sync_negotiating;
+                case SETTINGS -> R.string.diagnostics_sync_settings;
+                case ACTIONS -> R.string.diagnostics_sync_actions;
+                case HISTORY -> R.string.diagnostics_sync_history;
+                case MEDIA -> R.string.diagnostics_sync_media;
+                case CONFIRMING -> R.string.diagnostics_sync_confirming;
+            };
+            if (progress.sentBytes() == 0 && progress.receivedBytes() == 0) return getString(phase);
+            return getString(R.string.diagnostics_sync_transfer, getString(phase),
+                    Formatter.formatShortFileSize(this, progress.sentBytes()),
+                    Formatter.formatShortFileSize(this, progress.receivedBytes()));
+        }
+        int state = switch (lane.waiting()) {
+            case IDLE -> R.string.diagnostics_sync_idle;
+            case QUEUED -> R.string.diagnostics_sync_queued;
+            case WORKER -> R.string.diagnostics_sync_worker;
+            case CONNECTION -> R.string.diagnostics_sync_connection;
+            case RETRY -> R.string.diagnostics_sync_retry;
+            case PEER -> R.string.diagnostics_sync_peer;
+            case PAUSED -> R.string.diagnostics_sync_paused;
+            case UPDATE_REQUIRED -> R.string.remote_sync_update_required;
+        };
+        if (lane.retryAfterMillis() == 0) return getString(state);
+        return getString(R.string.diagnostics_sync_retry_in, getString(state), (lane.retryAfterMillis() + 999) / 1000);
     }
 
     private void startLabSession() {
