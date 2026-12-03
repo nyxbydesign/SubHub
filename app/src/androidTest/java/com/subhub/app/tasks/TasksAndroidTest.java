@@ -705,13 +705,16 @@ public final class TasksAndroidTest {
             assertEquals(TaskAction.Kind.OUTSIDE, row(task).submission.kind);
             switchRole(page, true);
             openTask(page, task);
+            awaitTag(page, "cancel_task:" + id);
             awaitTag(page, "deny:" + id); tap("deny:" + id);
             await(() -> row(task).status == TaskEngine.Status.DENIED);
             JSONArray actions = store.load(scope).json().getJSONArray("actions");
             assertEquals(submission, TaskAction.parse(actions.getJSONObject(actions.length() - 1)).submissionId);
             assertSubmissionVerdict(page, id, submission, R.string.tasks_denied);
+            onView(withTagValue(is("cancel_task:" + id))).check(doesNotExist());
             page.recreate();
             assertSubmissionVerdict(page, id, submission, R.string.tasks_denied);
+            onView(withTagValue(is("cancel_task:" + id))).check(doesNotExist());
             capture("submission-denied");
         }
     }

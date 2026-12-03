@@ -40,7 +40,7 @@ final class TaskAttachmentView extends LinearLayout implements AutoCloseable {
     private SeekBar seek;
     private TextView position;
     private long generation;
-    private boolean closed, started, ready;
+    private boolean closed, started, ready, mediaChangedDuringLoad;
     private TaskStore.Observation taskObservation;
 
     TaskAttachmentView(AppCompatActivity activity, AsyncUiScope data, TaskRepository repository,
@@ -56,7 +56,9 @@ final class TaskAttachmentView extends LinearLayout implements AutoCloseable {
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         if (!closed) taskObservation = TaskRuntime.get(getContext()).store.observe(() -> {
-            if (!closed && loaded == null && !data.isPending(jobs + "-load")) load();
+            if (closed || loaded != null) return;
+            if (data.isPending(jobs + "-load")) mediaChangedDuringLoad = true;
+            else load();
         });
         if (!started && !closed) { started = true; load(); }
     }
@@ -74,6 +76,7 @@ final class TaskAttachmentView extends LinearLayout implements AutoCloseable {
 
     private void load() {
         if (!live()) { deny(); return; }
+        mediaChangedDuringLoad = false;
         clearContent();
         long token = ++generation;
         PersonUi.text(this, TasksActivity.mediaLabel(getContext(), attachment), false).setTag("task_inline_loading");
@@ -138,6 +141,7 @@ final class TaskAttachmentView extends LinearLayout implements AutoCloseable {
         }, error -> {
             if (closed || token != generation) return;
             if (error instanceof SecurityException || !live()) deny();
+            else if (mediaChangedDuringLoad) load();
             else failure(error instanceof TaskMediaActivity.PendingSyncException);
         });
     }

@@ -595,7 +595,8 @@ public final class TasksActivity extends RolePage {
                         "refuse_series:" + occurrence.id, () -> act(occurrence, TaskAction.Kind.REFUSE_SERIES), false);
             }
         }
-        if (state.dom && occurrence.status != TaskEngine.Status.CANCELLED) {
+        if (state.dom && occurrence.status != TaskEngine.Status.CANCELLED
+                && occurrence.status != TaskEngine.Status.DENIED) {
             if (state.canCancel) action(actions, R.string.tasks_cancel_task, "cancel_task:" + occurrence.id,
                     () -> confirmCancellation(occurrence), false);
             else PersonUi.text(actions, getString(R.string.tasks_cancel_update), false);

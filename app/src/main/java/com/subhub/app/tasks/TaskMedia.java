@@ -3,7 +3,7 @@ package com.subhub.app.tasks;
 import android.content.Context;
 import android.net.Uri;
 import com.subhub.app.remote.RemoteAssets;
-import org.json.*;
+import org.json.JSONException;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
@@ -79,11 +79,9 @@ public final class TaskMedia {
         return result;
     }
     /** A peer-provided hash cannot grant permission to serve a private draft from this device. */
-    public static Map<String, TaskAttachment> published(TaskEngine engine, boolean authorDom) throws JSONException {
+    public static Map<String, TaskAttachment> published(TaskEngine engine, boolean authorDom) {
         Map<String, TaskAttachment> result = new LinkedHashMap<>();
-        JSONArray actions = engine.json().getJSONArray("actions");
-        for (int i = 0; i < actions.length(); i++) {
-            TaskAction action = TaskAction.parse(actions.getJSONObject(i));
+        for (TaskAction action : engine.actions()) {
             if (action.domAction() != authorDom) continue;
             if (action.definition != null && action.definition.attachment != null) put(result, action.definition.attachment);
             for (TaskAttachment attachment : action.attachments) put(result, attachment);

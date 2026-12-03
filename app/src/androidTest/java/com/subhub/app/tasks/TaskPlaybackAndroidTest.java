@@ -3,6 +3,9 @@ package com.subhub.app.tasks;
 import android.content.*;
 import android.os.SystemClock;
 import android.widget.VideoView;
+import androidx.lifecycle.Lifecycle;
+import androidx.lifecycle.LifecycleOwner;
+import androidx.lifecycle.LifecycleRegistry;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -10,6 +13,7 @@ import com.subhub.app.people.*;
 import com.subhub.app.remote.*;
 import com.subhub.app.security.*;
 import com.subhub.app.settings.*;
+import com.subhub.app.util.AsyncUiScope;
 import org.junit.*;
 import org.junit.runner.RunWith;
 import java.io.*;
@@ -17,6 +21,7 @@ import java.nio.*;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
@@ -163,6 +168,76 @@ public class TaskPlaybackAndroidTest {
             awaitInline(page, "task_inline_error");
             assertInlineUnavailable(page);
         }
+    }
+
+    @Test public void inlineImageArrivalWhileMissingReadIsPendingRetriesWithoutAnotherEvent() throws Exception {
+        byte[] bytes = android.util.Base64.decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+                android.util.Base64.DEFAULT);
+        seed(bytes, "image/gif");
+        RemoteAssets assets = runtime.assets("local");
+        assertTrue(assets.finish(attachment.hash).delete());
+        HeldPreviewLifecycle owner = new HeldPreviewLifecycle();
+        AtomicReference<AsyncUiScope> async = new AtomicReference<>();
+        AtomicReference<TaskAttachmentView> preview = new AtomicReference<>();
+        try (ActivityScenario<TasksActivity> page = inline()) {
+            try {
+                page.onActivity(activity -> {
+                    owner.registry.setCurrentState(Lifecycle.State.CREATED);
+                    async.set(new AsyncUiScope(owner, "task-preview-ordered-delivery"));
+                    TaskRepository repo = new TaskRepository(context, PersonId.LOCAL);
+                    preview.set(new TaskAttachmentView(activity, async.get(), repo, attachment,
+                            "local", true, () -> true, () -> {}));
+                    activity.addContentView(preview.get(), new android.widget.FrameLayout.LayoutParams(-1, -2));
+                });
+                await(() -> {
+                    AtomicBoolean readyToFail = new AtomicBoolean();
+                    page.onActivity(activity -> readyToFail.set(hasHeldMissingRead(async.get())));
+                    return readyToFail.get();
+                });
+
+                assets.append(attachment.hash, 0, bytes);
+                assets.finish(attachment.hash);
+                runtime.store.changed();
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                page.onActivity(activity -> {
+                    assertTrue(hasHeldMissingRead(async.get()));
+                    owner.registry.setCurrentState(Lifecycle.State.STARTED);
+                });
+                await(() -> {
+                    AtomicBoolean decoded = new AtomicBoolean();
+                    page.onActivity(activity -> decoded.set(preview.get().findViewWithTag("task_inline_image") != null));
+                    return decoded.get();
+                });
+            } finally {
+                page.onActivity(activity -> {
+                    if (preview.get() != null && preview.get().getParent() instanceof android.view.ViewGroup parent)
+                        parent.removeView(preview.get());
+                    owner.registry.setCurrentState(Lifecycle.State.DESTROYED);
+                });
+            }
+        }
+    }
+
+    private static boolean hasHeldMissingRead(AsyncUiScope scope) {
+        try {
+            var jobs = AsyncUiScope.class.getDeclaredField("jobs");
+            jobs.setAccessible(true);
+            Map<?, ?> pending = (Map<?, ?>) jobs.get(scope);
+            if (pending.size() != 1) return false;
+            Object read = pending.values().iterator().next();
+            var ready = read.getClass().getDeclaredField("ready");
+            var failure = read.getClass().getDeclaredField("error");
+            ready.setAccessible(true);
+            failure.setAccessible(true);
+            return ready.getBoolean(read) && failure.get(read) instanceof RemoteAssets.MissingAssetException;
+        } catch (ReflectiveOperationException failed) {
+            throw new AssertionError(failed);
+        }
+    }
+
+    private static final class HeldPreviewLifecycle implements LifecycleOwner {
+        final LifecycleRegistry registry = new LifecycleRegistry(this);
+        @Override public Lifecycle getLifecycle() { return registry; }
     }
 
     private void assertInlineUnavailable(ActivityScenario<TasksActivity> page) {
