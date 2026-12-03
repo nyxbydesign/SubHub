@@ -120,6 +120,20 @@ public final class ReleaseHistoryCatalogTest {
         assertTrue(ReleaseHistoryCatalog.forDisplay(List.of(known), false, "0.7.0").isEmpty());
     }
 
+    @Test public void installedShorthandCandidateUsesTheCanonicalHistoryRow() {
+        ReleaseHistoryItem stable = item("0.8.0", "v0.8.0", "Stable", "2026-11-12", false);
+        ReleaseHistoryItem candidate = item("0.9.0-rc1", "v0.9.0-rc1", "Installed", "2026-11-13", true);
+        ReleaseHistoryItem other = item("0.9.0-rc2", "v0.9.0-rc2", "Other", "2026-11-14", true);
+        List<ReleaseHistoryItem> history = List.of(other, candidate, stable);
+        assertEquals(List.of(candidate, stable), ReleaseHistoryCatalog.forDisplay(history, false, "0.9-rc1"));
+        assertEquals(history, ReleaseHistoryCatalog.forDisplay(history, true, "0.9-rc1"));
+        assertTrue(ReleaseHistoryCatalog.isInstalled(candidate, "0.9-rc1"));
+        ReleaseHistoryItem fallback = ReleaseHistoryCatalog.forDisplay(List.of(stable), false, "0.9-rc1").get(1);
+        assertEquals("0.9-rc1", fallback.versionName);
+        assertEquals("v0.9.0-rc1", fallback.tag);
+        assertTrue(ReleaseHistoryCatalog.isInstalled(fallback, "0.9-rc1"));
+    }
+
     private static ReleaseHistoryItem item(String version, String tag, String notes,
             String publishedAt, boolean preview) {
         return new ReleaseHistoryItem(version, tag, notes,
