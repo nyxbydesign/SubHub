@@ -46,7 +46,7 @@ public final class RemoteFeature {
     private RemoteSessionControlCoordinator sessionControlCoordinator;
     private String sessionControlIdentity = "";
     private final Object endpointLock=new Object();
-    private final ScheduledExecutorService timer=Executors.newSingleThreadScheduledExecutor(r->new Thread(r,"subhub-peer-clock"));
+    private final ScheduledExecutorService timer=newPeerClock();
     // This executor only reads immutable clock bounds and publishes attenuation; it never runs transport/SQL work.
     private final ScheduledExecutorService pairingDeadlineTimer=newPairingDeadlineTimer();
     private final ExecutorService acceptor=Executors.newSingleThreadExecutor(r->new Thread(r,"subhub-peer-accept"));
@@ -137,7 +137,7 @@ public final class RemoteFeature {
     private final Object attemptClockLock=new Object();
     private long dirtyGeneration, globalDirtyGeneration, retryResetGeneration;
     private final Map<PeerTransport.Connection,String> connections=new ConcurrentHashMap<>();
-    private final Map<PeerTransport.Connection,Long> connectionDeadlines=new ConcurrentHashMap<>();
+    private final Map<PeerTransport.Connection,ConnectionDeadline> connectionDeadlines=new ConcurrentHashMap<>();
     private final AtomicInteger leases=new AtomicInteger();
     private final java.util.concurrent.atomic.AtomicBoolean warming=new java.util.concurrent.atomic.AtomicBoolean();
     private volatile PeerTransport endpoint;
@@ -492,7 +492,7 @@ public final class RemoteFeature {
             PairingOperationLease lease=pairingLeases.get(key);
             long original=Long.MAX_VALUE;boolean owned=false;
             for(Map.Entry<PeerTransport.Connection,String> entry:pairingConnections.entrySet())if(key.equals(entry.getValue())){
-                owned=true;original=Math.min(original,connectionDeadlines.getOrDefault(entry.getKey(),System.nanoTime()));
+                owned=true;original=Math.min(original,connectionDeadlineOrNow(entry.getKey()));
             }
             for(Map.Entry<Future<?>,String> entry:pairingTasks.entrySet())if(key.equals(entry.getValue())&&!entry.getKey().isDone()){
                 owned=true;original=Math.min(original,pairingTaskDeadlines.getOrDefault(entry.getKey(),System.nanoTime()));
@@ -1036,12 +1036,56 @@ public final class RemoteFeature {
     private static String boundedCodeName(String name) {
         return name==null?"unknown":name.substring(0,Math.min(160,name.length()));
     }
-    private void track(PeerTransport.Connection connection,String key,long deadline) {
-        connections.put(connection,key);connectionDeadlines.put(connection,deadline);
-        try{timer.schedule(()->{if(connectionDeadlines.remove(connection,deadline))close(connection);},Math.max(0,deadline-System.nanoTime()),TimeUnit.NANOSECONDS);}
-        catch(RejectedExecutionException stopped){close(connection);}
+    private static ScheduledThreadPoolExecutor newPeerClock() {
+        ScheduledThreadPoolExecutor clock = new ScheduledThreadPoolExecutor(1,
+                runnable -> new Thread(runnable, "subhub-peer-clock"));
+        clock.setRemoveOnCancelPolicy(true);
+        return clock;
     }
-    private void untrack(PeerTransport.Connection connection){connections.remove(connection);connectionDeadlines.remove(connection);pairingConnections.remove(connection);}
+
+    private static final class ConnectionDeadline {
+        final long atNanos;
+        volatile ScheduledFuture<?> callback;
+
+        ConnectionDeadline(long atNanos) { this.atNanos = atNanos; }
+
+        void cancel() {
+            ScheduledFuture<?> selected = callback;
+            if (selected != null) selected.cancel(false);
+        }
+    }
+
+    private void track(PeerTransport.Connection connection,String key,long deadline) {
+        connections.put(connection, key);
+        ConnectionDeadline selected = new ConnectionDeadline(deadline);
+        ConnectionDeadline previous = connectionDeadlines.put(connection, selected);
+        if (previous != null) previous.cancel();
+        try {
+            selected.callback = timer.schedule(() -> {
+                if (connectionDeadlines.remove(connection, selected)) close(connection);
+            }, Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
+            // Completion or expiry can win before the future is published.
+            if (connectionDeadlines.get(connection) != selected) selected.cancel();
+        } catch (RejectedExecutionException stopped) {
+            if (connectionDeadlines.get(connection) == selected) close(connection);
+        }
+    }
+
+    private long connectionDeadlineOrNow(PeerTransport.Connection connection) {
+        ConnectionDeadline selected = connectionDeadlines.get(connection);
+        return selected == null ? System.nanoTime() : selected.atNanos;
+    }
+
+    private void cancelConnectionDeadline(PeerTransport.Connection connection) {
+        ConnectionDeadline selected = connectionDeadlines.remove(connection);
+        if (selected != null) selected.cancel();
+    }
+
+    private void untrack(PeerTransport.Connection connection) {
+        connections.remove(connection);
+        cancelConnectionDeadline(connection);
+        pairingConnections.remove(connection);
+    }
     private boolean runPeer(RemoteStore.Peer peer,long deadline,String pairingOwner,long generation,boolean foregroundDial) {
         String key=key(peer);
         PeerSyncDiagnostics.Scope observations = peer.state == RemoteStore.State.ACTIVE ? syncDiagnostics.observe(key) : null;
@@ -1688,7 +1732,7 @@ public final class RemoteFeature {
         long epoch = FullAccessGrant.epoch(context, identity, generation);
         FullAccessShare share = new FullAccessShare(active, connection, peer, epoch, scope);
         fullAccessShares.put(connection, share);
-        connectionDeadlines.remove(connection);
+        cancelConnectionDeadline(connection);
         connections.put(connection, key(peer));
         try {
             fullAccessPool(scope, true).execute(() -> {
