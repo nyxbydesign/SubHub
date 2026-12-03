@@ -39,6 +39,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -46,6 +47,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.WeakHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /** Entry point for the Points workspace and the authenticated Points exchange. */
@@ -90,6 +92,9 @@ public final class PointsRepository {
     private static final Object EFFECT_LOCK = new Object();
     private static final int MAX_OUTBOX = 2 * PointsLedger.MAX_OPEN;
     private static final CopyOnWriteArrayList<Runnable> OBSERVERS = new CopyOnWriteArrayList<>();
+    private static final String PERSISTENCE_CONFIRMATION = "persistence_confirmation";
+    private static final Set<SharedPreferences> UNCERTAIN_STORES =
+            Collections.newSetFromMap(new WeakHashMap<>());
     private final Context context;
     private final RemoteStore authority;
     private final boolean internalSubView;
@@ -983,8 +988,9 @@ public final class PointsRepository {
         List<Request> requests = new ArrayList<>();
         long provisional = provisionalHold(state);
         Set<String> authoritative = new HashSet<>(state.ledger.purchases.keySet());
-        Set<String> returned = home && dom ? Set.of() : state.ledger.returnedUses();
-        Set<String> reserved = home && dom ? new HashSet<>() : state.ledger.unavailableCopies(returned);
+        boolean domHome = home && dom;
+        Set<String> returned = domHome ? new HashSet<>() : state.ledger.returnedUses();
+        Set<String> reserved = domHome ? new HashSet<>() : state.ledger.unavailableCopies(returned);
         Set<String> cancelling = new HashSet<>();
         if (canCancel) for (JSONObject row : state.outbox.values())
             if (isCancel(row)) cancelling.add(row.optString("request"));
@@ -1013,8 +1019,15 @@ public final class PointsRepository {
         List<InventoryRow> inventory;
         if (home) {
             entries = recentHistory(state.ledger);
-            if (dom) inventory = List.of();
-            else {
+            if (domHome) {
+                inventory = List.of();
+                for (Entry entry : entries) {
+                    InventoryEvent event = entry.inventory();
+                    if (event != null && event.kind() == ActivityKind.USED && state.ledger.isUseReturned(event.useId())) {
+                        returned.add(event.useId());
+                    }
+                }
+            } else {
                 List<Entry> purchases = new ArrayList<>();
                 for (Entry entry : state.ledger.entries.values())
                     if (entry.inventory() != null && entry.inventory().kind() == ActivityKind.PURCHASED)
@@ -1115,7 +1128,13 @@ public final class PointsRepository {
     }
 
     private State read(Peer peer) throws JSONException {
-        return decode(preferences().getString(key(peer), ""), peer.localRole == Role.SUB);
+        SharedPreferences store = preferences();
+        String stored;
+        synchronized (UNCERTAIN_STORES) {
+            requireDurable(store);
+            stored = store.getString(key(peer), "");
+        }
+        return decode(stored, peer.localRole == Role.SUB);
     }
 
     private SharedPreferences preferences() {
@@ -1139,8 +1158,24 @@ public final class PointsRepository {
     }
 
     private void write(Peer peer, State state) throws JSONException {
-        if (!preferences().edit().putString(key(peer), state.encode(false).toString()).commit())
+        String encoded = state.encode(false).toString();
+        SharedPreferences store = preferences();
+        synchronized (UNCERTAIN_STORES) {
+            requireDurable(store);
+            UNCERTAIN_STORES.add(store);
+            if (!store.edit().putString(key(peer), encoded).commit())
+                throw new IllegalStateException("Could not save Points.");
+            UNCERTAIN_STORES.remove(store);
+        }
+    }
+
+    private static void requireDurable(SharedPreferences store) {
+        if (!UNCERTAIN_STORES.contains(store)) return;
+        // A failed commit can update the cached map. Force a new disk write of the whole file
+        // before any repository can use those rows or acknowledge their operation IDs.
+        if (!store.edit().putString(PERSISTENCE_CONFIRMATION, newId()).commit())
             throw new IllegalStateException("Could not save Points.");
+        UNCERTAIN_STORES.remove(store);
     }
 
     private static String key(Peer peer) { return peer.identity + ":" + peer.generation + ":" + peer.localRole; }

@@ -8,6 +8,7 @@ import static org.junit.Assert.assertTrue;
 import android.app.Notification;
 import android.app.NotificationManager;
 import android.content.Context;
+import android.content.ContextWrapper;
 import android.content.SharedPreferences;
 import android.os.SystemClock;
 import android.service.notification.StatusBarNotification;
@@ -32,11 +33,76 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Uses the real repositories and pairing guards. Wire negotiation is covered separately. */
 @RunWith(AndroidJUnit4.class)
 public final class PointsRepositoryAndroidTest {
     private final Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+
+    @Test public void purchaseReplayWaitsForDurablePointsAcrossRepositories() throws Exception {
+        SharedPreferences points = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
+        String fixtureStore = "points_purchase_replay_" + UUID.randomUUID();
+        SharedPreferences backing = context.getSharedPreferences(fixtureStore, Context.MODE_PRIVATE);
+        List<String> ownedKeys = new ArrayList<>();
+        try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context)) {
+            RemoteStore sub = RemoteFeature.get(context).store;
+            RemoteStore.Peer subPeer = sub.peers(false).stream().findFirst().orElseThrow();
+            enable(sub, subPeer, points, ownedKeys);
+            fixture.switchDom();
+            RemoteStore dom = RemoteFeature.get(context).store;
+            RemoteStore.Peer domPeer = dom.peers(false).stream().findFirst().orElseThrow();
+            enable(dom, domPeer, points, ownedKeys);
+            PointsRepository author = new PointsRepository(context);
+            author.grant(fixture.subPerson, 25, "Replay credit");
+            author.saveItem(fixture.subPerson, new Item("", "Choose a film", "", 7,
+                    "movie", Effect.CUSTOM, List.of(), 0));
+            PointsRepository buyer = transfer(fixture, dom, domPeer, sub, subPeer, false);
+            buyer.buy(PersonId.LOCAL, buyer.state(PersonId.LOCAL).items().get(0));
+            JSONObject page = PointsRepository.outgoingPage(context, sub, subPeer);
+            String purchase = page.getJSONArray("operations").getJSONObject(0).getString("id");
+            fixture.switchDom();
+
+            String key = ownedKeys.get(1);
+            String before = points.getString(key, "");
+            assertFalse(before.isEmpty());
+            assertTrue(backing.edit().putString(key, before).commit());
+            AtomicBoolean failNext = new AtomicBoolean(true);
+            SharedPreferences memory = new MemoryAdvancingPreferences(backing, failNext);
+            Context uncertain = new ContextWrapper(context) {
+                @Override public Context getApplicationContext() { return this; }
+                @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+                    return "relationship_points".equals(name) ? memory : super.getSharedPreferences(name, mode);
+                }
+            };
+
+            assertThrows(IllegalStateException.class, () -> PointsRepository.acceptPage(uncertain, dom, domPeer, page));
+            assertFalse(before.equals(memory.getString(key, "")));
+            assertEquals(before, backing.getString(key, ""));
+            failNext.set(true);
+            assertThrows(IllegalStateException.class, () -> PointsRepository.acceptPage(uncertain, dom, domPeer, page));
+            assertEquals(before, backing.getString(key, ""));
+            var uncertainSnapshot = memory.getAll();
+
+            JSONObject projection = PointsRepository.acceptPage(uncertain, dom, domPeer, page);
+            assertEquals(uncertainSnapshot.get(key), backing.getString(key, ""));
+            assertFalse(uncertainSnapshot.equals(backing.getAll()));
+            JSONObject saved = new JSONObject(backing.getString(key, "")).getJSONObject("ledger");
+            assertEquals(purchase, projection.getJSONArray("acknowledged").getString(0));
+            assertEquals("buy:" + purchase, projection.getJSONArray("historyPage").getJSONObject(0).getString("id"));
+            assertEquals(18, saved.getLong("total"));
+            assertEquals(7, saved.getLong("spent"));
+            assertEquals(2, saved.getJSONArray("history").length());
+            JSONObject replay = PointsRepository.acceptPage(uncertain, dom, domPeer, page);
+            assertEquals(purchase, replay.getJSONArray("acknowledged").getString(0));
+            assertEquals(saved.toString(), new JSONObject(backing.getString(key, "")).getJSONObject("ledger").toString());
+        } finally {
+            SharedPreferences.Editor cleanup = points.edit();
+            for (String key : ownedKeys) cleanup.remove(key);
+            assertTrue(cleanup.commit());
+            assertTrue(context.deleteSharedPreferences(fixtureStore));
+        }
+    }
 
     @Test public void appTimeGrantDoesNotWaitForTheSessionRuntimeMonitor() throws Exception {
         try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context)) {

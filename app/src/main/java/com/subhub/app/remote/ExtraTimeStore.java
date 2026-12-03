@@ -2,6 +2,7 @@ package com.subhub.app.remote;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import com.subhub.app.appmode.ExtraTimeAllowance.CombinedPurchase;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -113,8 +114,17 @@ final class ExtraTimeStore {
         final String id, packageName, label, day, zone, configuration, state, currency;
         final long at, appUsed, ceiling;
         final int dailyMinutes, minutes, tributeCents;
+        final CombinedPurchase combinedPurchase;
+
         Row(String id, String packageName, String label, String day, String zone, String configuration,
                 long at, long appUsed, int dailyMinutes, String state, int minutes, long ceiling, int tributeCents, String currency) {
+            this(id, packageName, label, day, zone, configuration, at, appUsed, dailyMinutes, state, minutes,
+                    ceiling, tributeCents, currency, null);
+        }
+
+        Row(String id, String packageName, String label, String day, String zone, String configuration,
+                long at, long appUsed, int dailyMinutes, String state, int minutes, long ceiling, int tributeCents,
+                String currency, CombinedPurchase combinedPurchase) {
             this.id = RemoteProtocol.identifier(id);
             if (!packageName.matches("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+") || packageName.length() > 255)
                 throw new IllegalArgumentException("Invalid app package");
@@ -128,11 +138,19 @@ final class ExtraTimeStore {
             if (!List.of("SUBMITTING", "PENDING", "APPROVED", "DECLINED", "EXPIRED").contains(state)
                     || (state.equals("APPROVED") ? minutes < 1 || minutes > 1440 : minutes != 0))
                 throw new IllegalArgumentException("Invalid app-time decision");
+            if (combinedPurchase != null && (!state.equals("APPROVED")
+                    || combinedPurchase.usedOverageAtGrantMillis() < 0
+                    || combinedPurchase.usedOverageAtGrantMillis() > appUsed
+                    || combinedPurchase.priorLegacyCeilingMillis() < 0
+                    || combinedPurchase.priorLegacyCeilingMillis() > 86_400_000L
+                    || combinedPurchase.bonusMillis() != minutes * 60_000L))
+                throw new IllegalArgumentException("Invalid shared app-time purchase");
             if (tributeCents < 0 || tributeCents > 10_000) throw new IllegalArgumentException("Invalid tribute quote");
             this.currency = com.subhub.app.penance.WalletCurrency.requireSupported(currency); this.tributeCents = tributeCents;
             this.packageName = packageName; this.label = label; this.day = day; this.zone = zone;
             this.configuration = configuration; this.at = at; this.appUsed = appUsed;
             this.dailyMinutes = dailyMinutes; this.state = state; this.minutes = minutes; this.ceiling = ceiling;
+            this.combinedPurchase = combinedPurchase;
         }
         boolean today(long now) {
             return now >= at - 30_000L && day.equals(Instant.ofEpochMilli(now).atZone(ZoneId.of(zone)).toLocalDate().toString());
@@ -156,18 +174,35 @@ final class ExtraTimeStore {
             JSONObject value = new JSONObject().put("id", id).put("package", packageName).put("label", label)
                     .put("day", day).put("zone", zone).put("configuration", configuration).put("at", at)
                     .put("used", appUsed).put("daily", dailyMinutes).put("state", state).put("minutes", minutes).put("tribute", tributeCents).put("currency", currency);
-            if (local) value.put("ceiling", ceiling);
+            if (local) {
+                value.put("ceiling", ceiling);
+                if (combinedPurchase != null) value.put("combinedPurchase", new JSONObject()
+                        .put("used", combinedPurchase.usedOverageAtGrantMillis())
+                        .put("legacyCeiling", combinedPurchase.priorLegacyCeilingMillis()));
+            }
             return value;
         }
         static Row parse(JSONObject value, boolean local) throws JSONException {
-            RemoteSessionCommands.keys(value, local ? new String[]{"id","package","label","day","zone","configuration","at","used","daily","state","minutes","tribute","currency","ceiling"}
+            boolean combined = local && value.has("combinedPurchase");
+            RemoteSessionCommands.keys(value, combined
+                    ? new String[]{"id","package","label","day","zone","configuration","at","used","daily","state","minutes","tribute","currency","ceiling","combinedPurchase"}
+                    : local ? new String[]{"id","package","label","day","zone","configuration","at","used","daily","state","minutes","tribute","currency","ceiling"}
                     : new String[]{"id","package","label","day","zone","configuration","at","used","daily","state","minutes","tribute","currency"});
             try {
+                int minutes = exactInt(value,"minutes");
+                CombinedPurchase purchase = null;
+                if (combined) {
+                    JSONObject payload = value.getJSONObject("combinedPurchase");
+                    RemoteSessionCommands.keys(payload, "used", "legacyCeiling");
+                    purchase = new CombinedPurchase(RemoteProtocol.integer(payload, "used"),
+                            RemoteProtocol.integer(payload, "legacyCeiling"), minutes * 60_000L);
+                }
                 return new Row(value.getString("id"), value.getString("package"), value.getString("label"),
                         value.getString("day"), value.getString("zone"), value.getString("configuration"),
                         RemoteProtocol.integer(value,"at"), RemoteProtocol.integer(value,"used"),
-                        exactInt(value,"daily"), value.getString("state"), exactInt(value,"minutes"),
-                        local ? RemoteProtocol.integer(value,"ceiling") : 0, exactInt(value,"tribute"), value.getString("currency"));
+                        exactInt(value,"daily"), value.getString("state"), minutes,
+                        local ? RemoteProtocol.integer(value,"ceiling") : 0, exactInt(value,"tribute"),
+                        value.getString("currency"), purchase);
             } catch (IllegalArgumentException invalid) { throw new JSONException("Invalid app-time request fields"); }
         }
         private static int exactInt(JSONObject value, String name) throws JSONException {

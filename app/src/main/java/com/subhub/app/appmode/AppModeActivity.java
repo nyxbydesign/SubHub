@@ -467,9 +467,9 @@ public final class AppModeActivity extends AppCompatActivity {
         if (FeatureEditorSession.remote(this)) { renderRemoteUsage(); return; }
         long now = System.currentTimeMillis();
         Set<String> included = manager.getTimeLimitPackages();
-        Map<String, AppTimerManager.UsageSnapshot> usage = timers.snapshots(included, now);
-        long totalUsed = usage.get("").totalUsedMillis;
         AppTimerManager.Settings saved = timers.loadSettings();
+        Map<String, AppTimerManager.UsageSnapshot> usage = timers.snapshots(included, now, saved);
+        long totalUsed = usage.get("").totalUsedMillis;
         Integer totalDraft = readMinutes(binding.totalLimitMinutes, true);
         int totalMinutes = totalDraft == null ? saved.totalMinutes : totalDraft;
         boolean combined = binding.totalLimitEnabled.isChecked(),
@@ -513,7 +513,8 @@ public final class AppModeActivity extends AppCompatActivity {
             Integer draft = readMinutes(entry.getValue().allowance, true);
             int minutes = draft == null ? timers.allowanceMinutes(entry.getKey()) : draft;
             long budget = AppTimerManager.minutesToMillis(minutes);
-            ExtraTimeAllowance extra = credits.getOrDefault(entry.getKey(), ExtraTimeAllowance.NONE);
+            ExtraTimeAllowance extra = credits.getOrDefault(entry.getKey(), ExtraTimeAllowance.NONE)
+                    .forUsage(current, AppTimerManager.minutesToMillis(saved.totalMinutes));
             long effectiveBudget = extra.individualBudget(budget);
             LimitsUsage state =
                     LimitsUsage.forApp(

@@ -6,6 +6,7 @@ import com.subhub.app.points.PointsRepository.Effect;
 import com.subhub.app.points.PointsRepository.InventoryEvent;
 import com.subhub.app.points.PointsRepository.Item;
 import com.subhub.app.points.PointsRepository.Status;
+import com.subhub.app.tasks.TaskDefinition;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -25,6 +26,7 @@ final class PointsLedger {
     static final int MAX_OPEN = 20;
     static final int MAX_HISTORY = 24;
     static final int MAX_ENTRIES = 20_000;
+    private static final int MAX_HISTORY_LABEL = 120;
     private static final Set<String> ICONS = Set.of("coins", "clock", "pause", "task", "movie", "gift", "star", "shield");
 
     record Quote(String day, String zone, String target) {
@@ -111,6 +113,11 @@ final class PointsLedger {
     Item boughtItem(String copyId) {
         Entry entry = entries.get("buy:" + copyId);
         return entry == null || entry.inventory() == null ? null : entry.inventory().item();
+    }
+
+    boolean isUseReturned(String useId) {
+        Entry entry = entries.get("return:" + useId);
+        return entry != null && entry.inventory() != null && entry.inventory().kind() == ActivityKind.RETURNED;
     }
 
     Set<String> returnedUses() {
@@ -279,6 +286,10 @@ final class PointsLedger {
             JSONObject data = new JSONObject().put("id", row.getKey()).put("at", entry.at())
                     .put("label", entry.label()).put("points", entry.points()).put("reason", entry.detail());
             InventoryEvent event = entry.inventory();
+            if (isTaskCredit(row.getKey(), entry.points(), event) && entry.label().length() > MAX_HISTORY_LABEL) {
+                // Older Points peers still read the bounded label and ignore the full title.
+                data.put("label", shortHistoryLabel(entry.label())).put("taskTitle", entry.label());
+            }
             if (event != null) {
                 data.put("event", event.kind().name()).put("copy", event.copyId());
                 if (!event.useId().isEmpty()) data.put("use", event.useId());
@@ -296,9 +307,27 @@ final class PointsLedger {
             String key = string(row, "id", 300);
             long points = integer(row, "points");
             InventoryEvent event = row.has("event") ? event(row, key, points) : null;
-            this.entries.put(key, new Entry(integer(row, "at"), string(row, "label", 120),
-                    points, string(row, "reason", 240), event));
+            boolean taskCredit = isTaskCredit(key, points, event);
+            // Existing local ledgers can contain a full title in the original label field.
+            String label = string(row, "label", taskCredit ? TaskDefinition.MAX_TITLE_LENGTH : MAX_HISTORY_LABEL);
+            if (row.has("taskTitle")) {
+                String title = string(row, "taskTitle", TaskDefinition.MAX_TITLE_LENGTH);
+                if (!taskCredit || title.length() <= MAX_HISTORY_LABEL || !label.equals(shortHistoryLabel(title)))
+                    throw new JSONException("Invalid Points task title");
+                label = title;
+            }
+            this.entries.put(key, new Entry(integer(row, "at"), label, points, string(row, "reason", 240), event));
         }
+    }
+
+    private static boolean isTaskCredit(String id, long points, InventoryEvent event) {
+        return id.startsWith("task:") && points > 0 && event == null;
+    }
+
+    private static String shortHistoryLabel(String title) {
+        int end = MAX_HISTORY_LABEL;
+        if (Character.isSurrogatePair(title.charAt(end - 1), title.charAt(end))) end--;
+        return title.substring(0, end);
     }
 
     private static InventoryEvent event(JSONObject row, String key, long points) throws JSONException {

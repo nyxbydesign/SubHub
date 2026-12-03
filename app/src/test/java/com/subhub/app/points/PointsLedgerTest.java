@@ -83,6 +83,40 @@ public final class PointsLedgerTest {
     }
 
     @Test
+    public void longTaskCreditTitlesRecoverAndRoundTripWithoutBreakingOlderPeers() throws Exception {
+        String first = "task:first";
+        String second = "task:second";
+        String nearLimit = "a".repeat(121);
+        String full = "b".repeat(119) + "\uD83C\uDF19" + "c".repeat(39);
+        PointsLedger ledger = new PointsLedger();
+        ledger.credit(first, 20, 1, nearLimit, "");
+        ledger.credit(second, 30, 2, full, "");
+
+        var old = ledger.encode(false);
+        var history = old.getJSONArray("history");
+        history.getJSONObject(0).put("label", nearLimit).remove("taskTitle");
+        history.getJSONObject(1).put("label", full).remove("taskTitle");
+        PointsLedger recovered = PointsLedger.decode(old, false, false);
+        recovered.credit(second, 30, 2, full, "");
+        assertEquals(50, recovered.available());
+        assertEquals(List.of(first, second), new ArrayList<>(recovered.entries.keySet()));
+
+        var wire = recovered.history(0, PointsLedger.MAX_HISTORY);
+        assertEquals("a".repeat(120), wire.getJSONObject(0).getString("label"));
+        assertEquals("b".repeat(119), wire.getJSONObject(1).getString("label"));
+        PointsLedger viewer = PointsLedger.decode(recovered.encode(true), true, true);
+        viewer.readHistory(wire, PointsLedger.MAX_HISTORY);
+        PointsLedger reloaded = PointsLedger.decode(viewer.encode(false), true, false);
+        assertEquals(nearLimit, reloaded.entries.get(first).label());
+        assertEquals(full, reloaded.entries.get(second).label());
+        assertEquals(50, reloaded.available());
+
+        wire.getJSONObject(1).put("taskTitle", full + "d");
+        assertThrows(org.json.JSONException.class,
+                () -> viewer.readHistory(wire, PointsLedger.MAX_HISTORY));
+    }
+
+    @Test
     public void staleItemIsRejectedAndCustomApprovalDebitsExactlyOnce() throws Exception {
         PointsLedger ledger = new PointsLedger();
         ledger.adjust(120, "Welcome", 1);
