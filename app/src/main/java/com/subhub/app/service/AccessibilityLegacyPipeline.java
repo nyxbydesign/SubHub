@@ -91,6 +91,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 /** User-enabled screenshot capture mode backed by Android's accessibility consent screen. */
 final class AccessibilityLegacyPipeline {
@@ -163,6 +164,8 @@ final class AccessibilityLegacyPipeline {
         values.put("epoch", selected.captureEpoch.token());
         values.put("document", selected.visualDocumentEpoch.get());
         values.put("fastSequence", selected.fastSubmissionSequence.get());
+        values.put("legacyFastNativeRuns", selected.legacyFastNativeRuns.get());
+        values.put("legacyFastReuses", selected.legacyFastReuses.get());
         values.put("retiredVisual", selected.nativeImageRetiredVisual.get());
         int visual = 0, text = 0;
         List<Integer> textTrackIds = new ArrayList<>();
@@ -511,6 +514,8 @@ final class AccessibilityLegacyPipeline {
     
     private AccessibilityTaskQueues pipelineCallbacks = new AccessibilityTaskQueues();
     private final AtomicInteger nativeScreenshotRequests = new AtomicInteger();
+    private final AtomicLong legacyFastNativeRuns = new AtomicLong();
+    private final AtomicLong legacyFastReuses = new AtomicLong();
     private final PipelineMain main = new PipelineMain();
     private final class PipelineMain {
         boolean post(Runnable action) { return post(action, () -> {}); }
@@ -941,6 +946,7 @@ final class AccessibilityLegacyPipeline {
         if (managedAttachment != exact) return;
         detachLaunchBlocks();
         running = false; recognitionActive = false; captureEpoch.invalidate();
+        clearLegacyFastInput();
         if (managedPopups != null) managedPopups.seal();
         if (hardcoreSettingsGuard != null) hardcoreSettingsGuard.seal();
     }
@@ -2098,6 +2104,7 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void invalidateCurrentScene(String reason) {
+        clearLegacyFastInput();
         SceneTransactionCoordinator.SceneKey invalidated;
         synchronized (sceneLifecycleLock) {
             invalidated = sceneCoordinator.invalidateCurrent();
@@ -2107,6 +2114,11 @@ final class AccessibilityLegacyPipeline {
         if (invalidated != null) {
             CensorLabLog.i(TAG, "SCENE_INVALIDATE id=" + invalidated + " reason=" + reason);
         }
+    }
+
+    private void clearLegacyFastInput() {
+        DetectionEngine realtime = fastDetector;
+        if (realtime != null) realtime.invalidateLegacyFastInput();
     }
 
     private void invalidateNonReprojectableSceneForMotion() {
@@ -3214,31 +3226,52 @@ final class AccessibilityLegacyPipeline {
         });
     }
 
-    private List<Detection> detectFastFrame(
-            DetectionEngine engine,
-            Bitmap frame,
-            int sourceWidth,
-            int sourceHeight) throws Exception {
+    private List<Detection> detectFastFrame(DetectionEngine engine, InferenceFrame candidate) throws Exception {
+        Bitmap frame = candidate.frame;
+        int sourceWidth = candidate.sourceWidth, sourceHeight = candidate.sourceHeight;
         int[] inputShape = rectangularFastInputShape(
                 sourceWidth, sourceHeight, engine.getInferenceResolution());
-        if (inputShape != null
-                && "CPU".equals(engine.getActiveProvider())
-                && !rectangularFastInputDisabled.get()) {
-            try {
-                List<Detection> result = engine.detectRectangular(
-                        frame, sourceWidth, sourceHeight, inputShape[0], inputShape[1]);
-                if (rectangularFastInputReported.compareAndSet(false, true)) {
-                    Log.i(TAG, "FAST_INPUT mode=rectangular provider=CPU shape="
-                            + inputShape[0] + 'x' + inputShape[1]
-                            + " source=" + sourceWidth + 'x' + sourceHeight);
+        boolean legacyFast = engine == fastDetector && !candidate.labCensorFrame;
+        DetectionEngine.LegacyFastScope scope = legacyFast
+                ? new DetectionEngine.LegacyFastScope(candidate.epoch, candidate.visualDocumentEpoch,
+                        candidate.captureWindowId) : null;
+        BooleanSupplier scopeCurrent = () -> engine == fastDetector
+                && candidate.captureTime.valid
+                && candidate.captureTime.kind == CaptureTimeReference.Kind.WINDOW_CLIENT_RECEIPT
+                && isCurrentCapture(candidate.epoch)
+                && candidate.captureWindowId == activeApplicationWindowId.get()
+                && isCurrentVisualDocument(candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)
+                && !CensorLabCensorSession.isActive();
+        long nativeBefore = legacyFast ? engine.legacyFastNativeRuns() : 0L;
+        long reusedBefore = legacyFast ? engine.legacyFastReuses() : 0L;
+        if (!legacyFast) engine.invalidateLegacyFastInput();
+        try {
+            if (inputShape != null && "CPU".equals(engine.getActiveProvider())
+                    && !rectangularFastInputDisabled.get()) {
+                try {
+                    List<Detection> result = legacyFast
+                            ? engine.detectLegacyFast(frame, sourceWidth, sourceHeight, inputShape, scope, scopeCurrent)
+                            : engine.detectRectangular(frame, sourceWidth, sourceHeight, inputShape[0], inputShape[1]);
+                    if (rectangularFastInputReported.compareAndSet(false, true)) {
+                        Log.i(TAG, "FAST_INPUT mode=rectangular provider=CPU shape="
+                                + inputShape[0] + 'x' + inputShape[1]
+                                + " source=" + sourceWidth + 'x' + sourceHeight);
+                    }
+                    return result;
+                } catch (RuntimeException | ai.onnxruntime.OrtException failure) {
+                    rectangularFastInputDisabled.set(true);
+                    Log.w(TAG, "Rectangular fast input rejected; keeping square fallback", failure);
                 }
-                return result;
-            } catch (RuntimeException | ai.onnxruntime.OrtException failure) {
-                rectangularFastInputDisabled.set(true);
-                Log.w(TAG, "Rectangular fast input rejected; keeping square fallback", failure);
+            }
+            return legacyFast
+                    ? engine.detectLegacyFast(frame, sourceWidth, sourceHeight, null, scope, scopeCurrent)
+                    : engine.detect(frame, sourceWidth, sourceHeight);
+        } finally {
+            if (legacyFast) {
+                legacyFastNativeRuns.addAndGet(engine.legacyFastNativeRuns() - nativeBefore);
+                legacyFastReuses.addAndGet(engine.legacyFastReuses() - reusedBefore);
             }
         }
-        return engine.detect(frame, sourceWidth, sourceHeight);
     }
 
     public static int[] rectangularFastInputShape(
@@ -3288,7 +3321,7 @@ final class AccessibilityLegacyPipeline {
         if (engine == null) {
             visualDetections = Collections.emptyList();
         } else if (fastPass) {
-            visualDetections = detectFastFrame(engine, frame, width, height);
+            visualDetections = detectFastFrame(engine, candidate);
         } else {
             FastPriorityInferenceGate.QualityAdmission admission = tryAcquireQualityGate();
             if (!admission.admitted()) {
@@ -3304,7 +3337,7 @@ final class AccessibilityLegacyPipeline {
         boolean concurrentQualityOverlap = fastPass
                 && concurrentQualityConfigured()
                 && (qualityActiveAtFastStart || qualityInferenceExecuting.get());
-        if (fastPass && engine != null) {
+        if (fastPass && engine != null && !engine.wasLastRunReused()) {
             observeFastConcurrency(engine.getLastRuntimeMs(), concurrentQualityOverlap);
         }
         if (!fastPass && engine.wasLastRunCancelled()) {
