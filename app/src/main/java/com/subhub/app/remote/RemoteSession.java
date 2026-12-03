@@ -1205,7 +1205,8 @@ public final class RemoteSession {
             } catch (Exception unavailable) { /* Presence failure must not block durable synchronization. */ }
         }
         connection.setReadTimeoutMillis(Math.min(10_000,remainingMillis(deadline)));
-        RemoteProtocol.write(connection.output(),frame);
+        if (bulkExchange && "batch".equals(type)) RemoteProtocol.writeBulkBatch(connection.output(), frame);
+        else RemoteProtocol.write(connection.output(),frame);
     }
     private static void sendEncoded(PeerTransport.Connection connection,byte[] frame,long deadline) throws IOException {
         connection.setReadTimeoutMillis(Math.min(10_000,remainingMillis(deadline)));
