@@ -6,7 +6,85 @@ import android.graphics.Matrix;
 
 /** Converts a hardware screenshot into the smallest software bitmap needed by ONNX. */
 public final class InferenceBitmapPreparer {
+    // At most one frame-local 32 MiB ARGB backing; larger sources retain the old short lifetime.
+    private static final long MAX_SHARED_SOURCE_PIXELS = 8_388_608L;
+
     private InferenceBitmapPreparer() {}
+
+    private static boolean isSrgbHardware(Bitmap source) {
+        return source.getConfig() == Bitmap.Config.HARDWARE
+                && ColorSpace.get(ColorSpace.Named.SRGB).equals(source.getColorSpace());
+    }
+
+    static SharedSrgbReadback shareSrgbReadback(Bitmap source) {
+        if (source == null || source.isRecycled() || !isSrgbHardware(source)
+                || (long) source.getWidth() * source.getHeight() > MAX_SHARED_SOURCE_PIXELS) return null;
+        return new SharedSrgbReadback(source);
+    }
+
+    static Prepared prepare(Bitmap source, int inferenceResolution, boolean retainSourceFrame,
+            SharedSrgbReadback shared) {
+        if (shared != null && shared.source == source && !source.isRecycled()) {
+            return shared.prepare(inferenceResolution, retainSourceFrame);
+        }
+        return prepare(source, inferenceResolution, retainSourceFrame);
+    }
+
+    /** One capture callback owns the backing; only independently owned outputs can leave it. */
+    static final class SharedSrgbReadback implements AutoCloseable {
+        private final Bitmap source;
+        private Bitmap backing;
+        private boolean attempted;
+        private boolean closed;
+        private int hardwareCopies;
+        private int reuses;
+        private int aliasCopies;
+
+        private SharedSrgbReadback(Bitmap source) {
+            this.source = source;
+        }
+
+        int hardwareCopies() { return hardwareCopies; }
+        int reuses() { return reuses; }
+        int aliasCopies() { return aliasCopies; }
+
+        private Prepared prepare(int inferenceResolution, boolean retainSourceFrame) {
+            if (closed) throw new IllegalStateException("Frame readback is closed");
+            boolean reusing = backing != null;
+            long copyNanos = 0L;
+            if (!reusing) {
+                if (attempted) return InferenceBitmapPreparer.prepare(source, inferenceResolution, retainSourceFrame);
+                attempted = true;
+                long started = System.nanoTime();
+                backing = source.copy(Bitmap.Config.ARGB_8888, false);
+                copyNanos = System.nanoTime() - started;
+                if (backing == null) return null;
+                hardwareCopies++;
+            }
+
+            Prepared prepared = InferenceBitmapPreparer.prepare(backing, inferenceResolution, retainSourceFrame);
+            if (prepared == null) return null;
+            Bitmap owned = prepared.bitmap;
+            if (owned == backing) {
+                // createScaledBitmap can return its source for a no-op size. The callback
+                // retains the backing, while the returned bitmap can outlive the callback.
+                owned = backing.copy(Bitmap.Config.ARGB_8888, false);
+                if (owned == null || owned == backing) return null;
+                aliasCopies++;
+            }
+            if (reusing) reuses++;
+            return new Prepared(owned, prepared.sourceWidth, prepared.sourceHeight,
+                    prepared.retainedSourceFrame, prepared.scaleNanos,
+                    prepared.readbackNanos + copyNanos, !reusing);
+        }
+
+        @Override public void close() {
+            closed = true;
+            Bitmap owned = backing;
+            backing = null;
+            if (owned != null) owned.recycle();
+        }
+    }
 
     public static Prepared prepare(Bitmap source, int inferenceResolution, boolean retainSourceFrame) {
         if (source == null || source.isRecycled()
@@ -22,8 +100,7 @@ public final class InferenceBitmapPreparer {
             // Bitmap's hardware createScaledBitmap path can read the entire source to software,
             // scale it, then upload the result back to hardware. Avoid that extra round trip for
             // ordinary sRGB screenshots. Other color spaces retain the original conversion order.
-            boolean directReadback = source.getConfig() == Bitmap.Config.HARDWARE
-                    && ColorSpace.get(ColorSpace.Named.SRGB).equals(source.getColorSpace());
+            boolean directReadback = isSrgbHardware(source);
             long readbackNanos = 0L;
             if (directReadback) {
                 long started = System.nanoTime();

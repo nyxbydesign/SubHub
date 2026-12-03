@@ -198,10 +198,205 @@ class CanonicalCiTest(unittest.TestCase):
         self.assertIn('DEV_BUILD: ${{ github.event_name == \'push\' && github.ref == \'refs/heads/dev\' }}',
                       release)
         self.assertIn('if [[ "$DEV_BUILD" == "true" ]]; then\n'
-                      '            wait_args+=(--wait-for-dev-ci)', release)
+                      '            wait_args+=(--wait-for-dev-ci --allow-same-tree-pr-ci)', release)
+        self.assertIn("pull-requests: read", release)
         self.assertIn("testDebugUnitTest lintDebug lintRelease assembleDebug assembleDebugAndroidTest assembleRelease", release)
         self.assertIn("CI_RUN_NUMBER: ${{ github.run_number }}", release)
         self.assertIn("Verify release signatures", release)
+
+class SameTreeDevMergeTest(unittest.TestCase):
+    def setUp(self):
+        self.repository = "owner/repo"
+        self.prefix = "repos/" + self.repository
+        self.workflow_endpoint = self.prefix + "/actions/workflows/android-ci.yml"
+        self.endpoint = self.workflow_endpoint + "/runs"
+        self.merge, self.before, self.head, self.tree = ("a" * 40, "b" * 40, "c" * 40, "d" * 40)
+        self.workflow = {"id": 17, "path": policy.WORKFLOW, "state": "active"}
+        self.repository_id = 23
+        self.pull = {"id": 9221, "number": 44, "merged": True, "state": "closed",
+                     "merged_at": "2026-12-03T17:00:00Z", "merge_commit_sha": self.merge,
+                     "base": {"ref": "dev", "repo": {"id": self.repository_id}},
+                     "head": {"sha": self.head, "repo": {"id": self.repository_id}}}
+        self.run = {"id": 101, "run_number": 12, "run_attempt": 1, "workflow_id": 17,
+                    "head_sha": self.head, "path": policy.WORKFLOW,
+                    "repository": {"id": self.repository_id}, "head_repository": {"id": self.repository_id},
+                    "event": "pull_request", "status": "completed", "conclusion": "success"}
+        self.receipt = {"schema": 1, "workflowPath": policy.WORKFLOW,
+                        "sourceCommit": self.head, "sourceTree": self.tree, "profile": policy.PROFILE,
+                        "runId": self.run["id"], "runAttempt": self.run["run_attempt"]}
+        self.event = {"ref": policy.DEV_REF, "before": self.before, "after": self.merge,
+                      "repository": {"id": self.repository_id}, "created": False, "deleted": False, "forced": False}
+        self.environment = {"GITHUB_ACTIONS": "true", "GITHUB_EVENT_NAME": "push", "GITHUB_REF": policy.DEV_REF,
+                            "GITHUB_EVENT_PATH": "trusted-push.json", "GITHUB_REPOSITORY": self.repository,
+                            "GITHUB_SHA": self.merge}
+        self.merge_parents = f"{self.before} {self.head}"
+
+    def test_only_development_push_can_enable_reuse(self):
+        for event, ref in (("push", "refs/tags/v1.0.0"), ("workflow_dispatch", policy.DEV_REF)):
+            with self.subTest(event=event, ref=ref), mock.patch.dict(
+                    os.environ, {"GITHUB_EVENT_NAME": event, "GITHUB_REF": ref}), \
+                    mock.patch.object(policy, "api") as api:
+                with self.assertRaisesRegex(ValueError, "development branch push"):
+                    policy.verify(self.repository, allow_same_tree_pr_ci=True)
+                api.assert_not_called()
+
+    def test_merger_requires_exact_push_parents_and_tree(self):
+        cases = [
+            ({}, {}, self.merge_parents, self.tree, self.head),
+            ({"GITHUB_SHA": self.head}, {}, self.merge_parents, self.tree, None),
+            ({"GITHUB_REPOSITORY": "other/repo"}, {}, self.merge_parents, self.tree, None),
+            ({}, {"after": self.head}, self.merge_parents, self.tree, None),
+            ({}, {"before": self.head}, self.merge_parents, self.tree, None),
+            ({}, {"ref": "refs/heads/master"}, self.merge_parents, self.tree, None),
+            ({}, {"repository": {"id": 99}}, self.merge_parents, self.tree, None),
+            ({}, {"forced": True}, self.merge_parents, self.tree, None),
+            ({}, {}, self.before, self.tree, None),
+            ({}, {}, self.merge_parents + " " + self.merge, self.tree, None),
+            ({}, {}, self.merge_parents, self.merge, None),
+        ]
+        for env, event, parents, head_tree, expected in cases:
+            with self.subTest(env=env, event=event, parents=parents, tree=head_tree), \
+                    mock.patch.dict(os.environ, {**self.environment, **env}, clear=True), \
+                    mock.patch.object(Path, "read_text", return_value=json.dumps({**self.event, **event})), \
+                    mock.patch.object(policy, "git", side_effect=[parents, head_tree]):
+                self.assertEqual(expected, policy.same_tree_merge_head(self.prefix, self.repository_id, self.merge, self.tree))
+        with mock.patch.dict(os.environ, self.environment, clear=True), \
+                mock.patch.object(Path, "read_text", side_effect=FileNotFoundError):
+            self.assertIsNone(policy.same_tree_merge_head(self.prefix, self.repository_id, self.merge, self.tree))
+
+    def test_associated_pr_requires_same_repository_base_head_and_actual_merge(self):
+        for changed in (
+                {"base": {"ref": "master", "repo": {"id": self.repository_id}}},
+                {"base": {"ref": "dev", "repo": {"id": 99}}},
+                {"head": {"sha": self.head, "repo": {"id": 99}}},
+                {"head": {"sha": self.before, "repo": {"id": self.repository_id}}},
+                {"merge_commit_sha": self.before}, {"state": "open"},
+                {"id": self.pull["id"] + 1}):
+            with self.subTest(changed=changed), mock.patch.object(policy, "pages", return_value=[self.pull]), \
+                    mock.patch.object(policy, "api", return_value={**self.pull, **changed}):
+                with self.assertRaisesRegex(ValueError, "associated PR"):
+                    policy.associated_merged_pr(self.prefix, self.repository_id, self.merge, self.head)
+        with mock.patch.object(policy, "pages", return_value=[self.pull, {**self.pull, "number": 45}]), \
+                mock.patch.object(policy, "api") as api:
+            with self.assertRaisesRegex(ValueError, "one trusted"):
+                policy.associated_merged_pr(self.prefix, self.repository_id, self.merge, self.head)
+            api.assert_not_called()
+
+    def test_dev_push_waits_only_for_plausible_pr_association_and_accepts_new_exact_signal(self):
+        exact = {**self.run, "head_sha": self.merge, "id": 102, "run_number": 13}
+        for next_runs, pr_response, wanted in (([self.run], [None, 44], ([self.run], self.head, 44)),
+                                               ([exact], [None], ([exact], self.merge, None))):
+            with self.subTest(next_runs=next_runs), \
+                    mock.patch.object(policy, "workflow_runs", side_effect=[[self.run], next_runs]), \
+                    mock.patch.object(policy, "same_tree_merge_head", return_value=self.head), \
+                    mock.patch.object(policy, "associated_merged_pr", side_effect=pr_response), \
+                    mock.patch.object(policy.time, "monotonic", return_value=0), \
+                    mock.patch.object(policy.time, "sleep") as sleep, mock.patch("builtins.print"):
+                self.assertEqual(wanted, policy.lookup_dev_source(
+                    self.endpoint, self.workflow, self.prefix, self.repository_id, self.merge, self.tree, 60))
+                sleep.assert_called_once_with(policy.POLL_SECONDS)
+        with mock.patch.object(policy, "workflow_runs", return_value=[self.run]), \
+                mock.patch.object(policy, "same_tree_merge_head", return_value=None), \
+                mock.patch.object(policy, "associated_merged_pr") as association:
+            self.assertEqual(([self.run], self.merge, None), policy.lookup_dev_source(
+                self.endpoint, self.workflow, self.prefix, self.repository_id, self.merge, self.tree, 60))
+            association.assert_not_called()
+
+    def test_status_unmerged_or_missing_association_remains_pending(self):
+        unmerged = {**self.pull, "merge_commit_sha": None, "merged": False, "merged_at": None, "state": "open"}
+        with mock.patch.object(policy, "pages", return_value=[unmerged]), \
+                mock.patch.object(policy, "api", return_value=unmerged):
+            self.assertIsNone(policy.associated_merged_pr(self.prefix, self.repository_id, self.merge, self.head))
+        with mock.patch.object(policy, "pages", return_value=[]), mock.patch.object(policy, "api") as api:
+            self.assertIsNone(policy.associated_merged_pr(self.prefix, self.repository_id, self.merge, self.head))
+            api.assert_not_called()
+
+    def test_wait_cannot_lose_newer_ci_signal_or_continue_beyond_deadline(self):
+        newer = {**self.run, "id": 102, "run_number": 13, "status": "queued", "conclusion": None}
+        with mock.patch.object(policy, "workflow_runs", side_effect=[[self.run, newer], [self.run]]), \
+                mock.patch.object(policy, "same_tree_merge_head", return_value=self.head), \
+                mock.patch.object(policy, "associated_merged_pr", return_value=None), \
+                mock.patch.object(policy.time, "monotonic", return_value=0), \
+                mock.patch.object(policy.time, "sleep"), mock.patch("builtins.print"):
+            with self.assertRaisesRegex(ValueError, "regressed"):
+                policy.lookup_dev_source(self.endpoint, self.workflow, self.prefix, self.repository_id,
+                                         self.merge, self.tree, 60)
+        with mock.patch.object(policy, "workflow_runs", return_value=[self.run]), \
+                mock.patch.object(policy, "same_tree_merge_head", return_value=self.head), \
+                mock.patch.object(policy, "associated_merged_pr", return_value=None), \
+                mock.patch.object(policy.time, "monotonic", return_value=60), \
+                mock.patch.object(policy.time, "sleep") as sleep:
+            with self.assertRaisesRegex(ValueError, "Timed out"):
+                policy.lookup_dev_source(self.endpoint, self.workflow, self.prefix, self.repository_id,
+                                         self.merge, self.tree, 60)
+            sleep.assert_not_called()
+
+    def verify_release(self, runs, refreshed, *, receipt=None, latest=None):
+        def git(command, *args):
+            return {("rev-parse", ("HEAD",)): self.merge,
+                    ("rev-parse", ("HEAD^{tree}",)): self.tree,
+                    ("show", ("-s", "--format=%P", self.merge)): self.merge_parents,
+                    ("rev-parse", (self.head + "^{tree}",)): self.tree}[command, args]
+
+        def api(endpoint):
+            return {self.prefix: {"id": self.repository_id}, self.workflow_endpoint: self.workflow,
+                    self.prefix + "/pulls/44": self.pull,
+                    self.prefix + "/actions/runs/101": latest or self.run}[endpoint]
+
+        def pages(endpoint, key=None):
+            if endpoint == self.endpoint:
+                return next(history)
+            if endpoint == self.prefix + "/commits/" + self.merge + "/pulls":
+                return [self.pull]
+            if endpoint.endswith("/artifacts?name=" + policy.ARTIFACT) and key == "artifacts":
+                return [{"name": policy.ARTIFACT, "expired": False}]
+            raise AssertionError(endpoint)
+
+        def download(arguments, **_kwargs):
+            directory = Path(arguments[arguments.index("--dir") + 1])
+            (directory / "qualification.json").write_text(json.dumps(receipt or self.receipt), encoding="utf-8")
+
+        history = iter([runs, refreshed])
+        with mock.patch.dict(os.environ, self.environment, clear=True), \
+                mock.patch.object(policy, "git", side_effect=git), \
+                mock.patch.object(policy, "api", side_effect=api), \
+                mock.patch.object(policy, "pages", side_effect=pages), \
+                mock.patch.object(policy.subprocess, "run", side_effect=download) as subprocess_run, \
+                mock.patch.object(Path, "read_text", autospec=True, side_effect=lambda path, **kwargs:
+                                  json.dumps(self.event) if path.name == "trusted-push.json" else read_text(path, **kwargs)), \
+                mock.patch("builtins.print") as output:
+            policy.verify(self.repository, wait_for_dev_ci=True, allow_same_tree_pr_ci=True)
+            subprocess_run.assert_called_once()
+            return output.call_args.args[0]
+
+    def test_exact_merge_and_proven_same_tree_pr_both_qualify(self):
+        self.assertIn("via same-tree PR #44 head " + self.head, self.verify_release([self.run], [self.run]))
+        exact = {**self.run, "head_sha": self.merge, "event": "workflow_dispatch"}
+        exact_receipt = {**self.receipt, "sourceCommit": self.merge}
+        self.assertNotIn("via ", self.verify_release([self.run, exact], [self.run, exact],
+                                                      receipt=exact_receipt, latest=exact))
+
+    def test_no_stale_pr_reuse_past_newer_pending_failed_or_untrusted_signals(self):
+        cases = [
+            {"id": 102, "run_number": 13, "status": "queued", "conclusion": None},
+            {"id": 102, "run_number": 13, "status": "completed", "conclusion": "failure"},
+            {"id": 102, "run_number": 13, "event": "workflow_dispatch"},
+            {"run_attempt": 2, "status": "in_progress", "conclusion": None},
+        ]
+        for changed in cases:
+            newer = {**self.run, **changed}
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, "not a trusted passing"):
+                self.verify_release([self.run], [self.run, newer])
+            with self.subTest(initial=changed), self.assertRaisesRegex(ValueError, "not a trusted passing"):
+                self.verify_release([self.run, newer], [self.run, newer])
+        exact_pending = {**self.run, "head_sha": self.merge, "status": "queued", "conclusion": None}
+        with self.assertRaisesRegex(ValueError, "exact merge commit superseded"):
+            self.verify_release([self.run], [self.run, exact_pending])
+        with self.assertRaisesRegex(ValueError, "receipt does not match"):
+            self.verify_release([self.run], [self.run], receipt={**self.receipt, "sourceTree": self.merge})
+
+
+read_text = Path.read_text
 
 
 if __name__ == "__main__":

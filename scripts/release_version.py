@@ -5,12 +5,15 @@ from __future__ import annotations
 
 import argparse
 import re
+import subprocess
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION_FILE = ROOT / "version.properties"
 SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?$")
+RC_NAME = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?-(rc[1-9][0-9]*)")
+MAX_VERSION_COMPONENT = "9223372036854775807"
 CI_CODE_STRIDE = 100_000
 MAX_ANDROID_CODE = 2_100_000_000
 
@@ -19,12 +22,20 @@ def read_version() -> tuple[int, str]:
     return parse_version(VERSION_FILE.read_text(encoding="utf-8"))
 
 
-def parse_version(contents: str) -> tuple[int, str]:
+def version_values(contents: str) -> dict[str, str]:
     values: dict[str, str] = {}
     for line in contents.splitlines():
         if line and not line.lstrip().startswith("#") and "=" in line:
             key, value = line.split("=", 1)
-            values[key.strip()] = value.strip()
+            key = key.strip()
+            if key == "RELEASE_CANDIDATE" and key in values:
+                raise ValueError("RELEASE_CANDIDATE must be specified at most once")
+            values[key] = value.strip()
+    return values
+
+
+def parse_version(contents: str) -> tuple[int, str]:
+    values = version_values(contents)
     try:
         code = int(values["VERSION_CODE"])
         name = values["VERSION_NAME"]
@@ -37,9 +48,54 @@ def parse_version(contents: str) -> tuple[int, str]:
     return code, name
 
 
-def write_version(code: int, name: str) -> None:
+def release_candidate(contents: str) -> str:
+    candidate = version_values(contents).get("RELEASE_CANDIDATE", "")
+    canonical_release_candidate(candidate)
+    return candidate
+
+
+def canonical_release_candidate(candidate: str) -> str:
+    if not candidate:
+        return ""
+    match = RC_NAME.fullmatch(candidate)
+    if match is None:
+        raise ValueError("RELEASE_CANDIDATE must use major.minor[.patch]-rcN, for example 0.9-rc1")
+    major, minor, patch, label = match.groups()
+    patch = patch or "0"
+    if any((len(value), value) > (len(MAX_VERSION_COMPONENT), MAX_VERSION_COMPONENT)
+           for value in (major, minor, patch)):
+        raise ValueError("RELEASE_CANDIDATE numeric version components must fit a signed 64-bit integer")
+    return f"{major}.{minor}.{patch}-{label}"
+
+
+def previous_release_candidate(revision: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{40}", revision) or revision == "0" * 40:
+        raise ValueError("--previous-revision must identify a full Git commit SHA")
+    try:
+        object_type = subprocess.check_output(
+            ["git", "cat-file", "-t", revision], cwd=ROOT, text=True, stderr=subprocess.PIPE
+        ).strip()
+        if object_type != "commit":
+            raise ValueError("--previous-revision must identify a Git commit")
+        contents = subprocess.check_output(
+            ["git", "show", f"{revision}:version.properties"], cwd=ROOT,
+            encoding="utf-8", stderr=subprocess.PIPE,
+        )
+    except subprocess.CalledProcessError as exc:
+        raise ValueError("Could not read version.properties from --previous-revision") from exc
+    try:
+        parse_version(contents)
+    except (SystemExit, ValueError) as exc:
+        raise ValueError("Invalid version.properties at --previous-revision") from exc
+    return release_candidate(contents)
+
+
+def write_version(code: int, name: str, candidate: str = "") -> None:
+    contents = f"VERSION_CODE={code}\nVERSION_NAME={name}\n"
+    if candidate:
+        contents += f"RELEASE_CANDIDATE={candidate}\n"
     VERSION_FILE.write_text(
-        f"VERSION_CODE={code}\nVERSION_NAME={name}\n",
+        contents,
         encoding="utf-8",
         newline="\n",
     )
@@ -75,29 +131,46 @@ def main() -> None:
     parser.add_argument("--ci-run-number", type=int, help="Release workflow sequence shared by both channels")
     parser.add_argument("--dev-build", action="store_true", help="Append the unique development suffix")
     parser.add_argument("--dev-sequence", type=int, help="Display number within the published stable cycle")
+    parser.add_argument("--previous-revision", help="Previous revision of a trusted development push")
     args = parser.parse_args()
 
-    old_code, old_name = read_version()
-    if args.set_version:
-        if not SEMVER.fullmatch(args.set_version):
-            parser.error("--set-version must be semantic versioning")
-        next_code = args.version_code if args.version_code is not None else old_code + 1
-        if next_code <= old_code:
-            parser.error("the new VERSION_CODE must be greater than the current code")
-        write_version(next_code, args.set_version)
-
-    code, name = read_version()
-    if args.tag and args.tag != f"v{name}":
-        raise SystemExit(f"Tag {args.tag!r} does not match VERSION_NAME {name!r}; expected v{name}")
     try:
+        if args.previous_revision is not None and (
+            not args.dev_build or args.ci_run_number is None or args.tag or args.set_version
+        ):
+            raise ValueError("--previous-revision requires a development CI build")
+
+        contents = VERSION_FILE.read_text(encoding="utf-8")
+        code, name = parse_version(contents)
+        candidate = release_candidate(contents)
+        if args.set_version:
+            if not SEMVER.fullmatch(args.set_version):
+                parser.error("--set-version must be semantic versioning")
+            next_code = args.version_code if args.version_code is not None else code + 1
+            if next_code <= code:
+                parser.error("the new VERSION_CODE must be greater than the current code")
+            code, name = next_code, args.set_version
+            write_version(code, name, candidate)
+
+        if args.tag and args.tag != f"v{name}":
+            raise ValueError(f"Tag {args.tag!r} does not match VERSION_NAME {name!r}; expected v{name}")
         code, name = build_version(code, name, args.ci_run_number, args.dev_build, args.dev_sequence)
+        display_name = name
+        selected_candidate = ""
+        if candidate and args.previous_revision is not None:
+            previous = previous_release_candidate(args.previous_revision)
+            canonical_candidate = canonical_release_candidate(candidate)
+            if canonical_candidate != canonical_release_candidate(previous):
+                selected_candidate = display_name = candidate
+                name = canonical_candidate
     except ValueError as exception:
         parser.error(str(exception))
 
     if args.github_output:
         with args.github_output.open("a", encoding="utf-8", newline="\n") as output:
-            output.write(f"version_code={code}\nversion_name={name}\nrelease_tag=v{name}\n")
-    print(f"SubHub {name} (versionCode {code})")
+            output.write(f"version_code={code}\nversion_name={name}\nrelease_tag=v{name}\n"
+                         f"display_version_name={display_name}\nrelease_candidate={selected_candidate}\n")
+    print(f"SubHub {display_name} (versionCode {code})")
 
 
 if __name__ == "__main__":

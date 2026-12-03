@@ -3,9 +3,12 @@ package com.subhub.app.remote;
 import static org.junit.Assert.*;
 
 import android.content.Context;
+import android.database.sqlite.SQLiteConstraintException;
 
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+
+import com.subhub.app.points.PointsPeer;
 
 import org.json.JSONObject;
 import org.junit.After;
@@ -33,6 +36,55 @@ public class RemoteStoreAndroidTest {
     @After public void cleanup() {
         for (RemoteStore store : stores) store.close();
         for (String name : databases) context.deleteDatabase(name);
+    }
+
+    @Test public void metadataSkipsEqualRowsAndPreservesPointsRevisionThroughFailure() {
+        String capability = PointsPeer.CAPABILITY, error = "connection_error", missing = "missing";
+        String pending = "fixture_metadata_rollback";
+        var db = dom.getWritableDatabase();
+        long revision = dom.pointsPresentationRevision();
+        db.beginTransaction();
+        try (var changes = db.compileStatement("SELECT changes()")) {
+            assertEquals(missing, dom.metadata(SUB, generation, error, missing));
+            dom.putMetadata(SUB, generation, error, "");
+            assertEquals("An empty value creates an absent row", 1L, changes.simpleQueryForLong());
+            assertEquals("", dom.metadata(SUB, generation, error, missing));
+            dom.putMetadata(SUB, generation, error, "");
+            assertEquals("An equal empty value skips the write", 0L, changes.simpleQueryForLong());
+
+            dom.putMetadata(SUB, generation, capability, "1");
+            assertEquals(1L, changes.simpleQueryForLong());
+            dom.putMetadata(SUB, generation, capability, "1");
+            assertEquals("An equal Points value skips the write", 0L, changes.simpleQueryForLong());
+            assertEquals("An equal Points write still invalidates presentation", revision + 2, dom.pointsPresentationRevision());
+            dom.putMetadata(SUB, generation, capability, "0");
+            assertEquals("A changed Points value replaces the row", 1L, changes.simpleQueryForLong());
+            assertEquals("0", dom.metadata(SUB, generation, capability, missing));
+            db.setTransactionSuccessful();
+        } finally { db.endTransaction(); }
+
+        db.beginTransaction();
+        try (var changes = db.compileStatement("SELECT changes()")) {
+            dom.putMetadata(SUB, generation, capability, "1");
+            assertEquals(1L, changes.simpleQueryForLong());
+            dom.putMetadata(SUB, generation, error, "offline");
+            assertEquals(1L, changes.simpleQueryForLong());
+            dom.putMetadata(SUB, generation, pending, "staged");
+            assertEquals(1L, changes.simpleQueryForLong());
+            assertThrows(SQLiteConstraintException.class, () -> dom.putMetadata(SUB, generation, capability, null));
+            assertEquals("A failed Points update still invalidates presentation", revision + 5, dom.pointsPresentationRevision());
+            assertThrows(SQLiteConstraintException.class, () -> dom.putMetadata(null, generation, capability, "1"));
+            assertThrows(SQLiteConstraintException.class, () -> dom.putMetadata(SUB, null, capability, "1"));
+            assertThrows(SQLiteConstraintException.class, () -> dom.putMetadata(SUB, generation, null, "1"));
+            assertEquals("Failed Points writes still invalidate presentation", revision + 7, dom.pointsPresentationRevision());
+            assertEquals("1", dom.metadata(SUB, generation, capability, missing));
+            assertEquals("offline", dom.metadata(SUB, generation, error, missing));
+            assertEquals("staged", dom.metadata(SUB, generation, pending, missing));
+        } finally { db.endTransaction(); }
+        assertEquals("0", dom.metadata(SUB, generation, capability, missing));
+        assertEquals("", dom.metadata(SUB, generation, error, missing));
+        assertEquals(missing, dom.metadata(SUB, generation, pending, missing));
+        assertEquals(revision + 7, dom.pointsPresentationRevision());
     }
 
     @Test public void acknowledgementAdvancesOnlyAfterDurableReceipt() throws Exception {

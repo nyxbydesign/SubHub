@@ -198,8 +198,10 @@ public final class TaskRuntime {
             synchronized (authorityLock()) {
                 requireActive(target);
                 if (!enabled(target)) return;
+                long now = System.currentTimeMillis();
+                TaskEngine engine = store.load(target.scope);
                 if (target.peer == null || target.peer.localRole == RemoteProtocol.Role.SUB) {
-                    long now = System.currentTimeMillis(); TaskEngine engine = store.load(target.scope); int count = 0;
+                    int count = 0;
                     long resumeAfter = context.getSharedPreferences(SubFeaturePolicy.STORE, 0).getLong("tasks_resume_after", 0);
                     for (TaskDefinition task : engine.definitions()) {
                         if (engine.seriesRefused(task.id) || engine.seriesCancelled(task.id)) continue;
@@ -216,13 +218,17 @@ public final class TaskRuntime {
                             String id = "timeout_" + UUID.nameUUIDFromBytes((target.scope + ":" + row.id).getBytes(StandardCharsets.UTF_8));
                             TaskAction.Kind kind = task.end(date).toEpochMilli() <= resumeAfter ? TaskAction.Kind.SKIP : TaskAction.Kind.TIMEOUT;
                             TaskAction action = new TaskAction(id, task.id, kind, date, now, "", "", List.of(), null);
-                            store.append(target.scope, action, false, false); engine.apply(action, false);
+                            if (store.append(target.scope, action, false, false)) engine.apply(action, false);
+                            else engine = store.load(target.scope);
                             if (++count == 64) break;
                         }
                         if (count == 64) break;
                     }
                 }
-                effects(target);
+                // Physical projection writers use these same locks. The engine includes each
+                // acknowledged timeout; started and drained effects do not change the projection.
+                requireActive(target);
+                effectsLocked(target, engine);
             }
         }
     }
@@ -230,33 +236,36 @@ public final class TaskRuntime {
         synchronized (SubFeaturePolicy.LOCK) {
             synchronized (authorityLock()) {
                 requireActive(target);
-                TaskEngine engine = store.load(target.scope);
-                cancelNotifications(target, engine);
-                if (!enabled(target)) return;
-                List<TaskStore.Effect> effects = new ArrayList<>(store.pending(target.scope));
-                effects.addAll(store.pendingNotices(target.scope));
-                for (TaskStore.Effect effect : effects) {
-                    if (engine.cancelled(effect.action.taskId, effect.action.date) && !effect.action.cancellation()) { store.done(target.scope, effect); continue; }
-                    requireActive(target);
-                    if (effect.kind.startsWith("sub_")) {
-                        if (target.peer == null || target.peer.localRole == RemoteProtocol.Role.SUB) {
-                            TaskNotifications.deliver(context, target, effect, engine);
-                        }
-                    } else if ("notification".equals(effect.kind)) {
-                        if (target.peer == null || target.peer.localRole != RemoteProtocol.Role.DOM) { store.done(target.scope, effect); continue; }
-                        if (!notifyDom(target, effect)) continue;
-                    } else {
-                        if (target.peer != null && target.peer.localRole != RemoteProtocol.Role.SUB) { store.done(target.scope, effect); continue; }
-                        TaskEngine.Occurrence row = engine.occurrence(effect.action.taskId, effect.action.date, System.currentTimeMillis());
-                        // A prepared forgiveness owns the exact failure until the Wallet decision settles.
-                        if (row.failed() && engine.pointsForgivenessReserved(row.id)) continue;
-                        long resumeAfter = context.getSharedPreferences(SubFeaturePolicy.STORE, 0).getLong("tasks_resume_after", 0);
-                        if (row.failed() && row.task.failureTribute && effect.action.at > resumeAfter)
-                            new com.subhub.app.penance.PenanceManager(context).recordTaskFailure(target.scope + ":" + effect.id, System.currentTimeMillis());
-                    }
-                    store.done(target.scope, effect);
-                }
+                effectsLocked(target, store.load(target.scope));
             }
+        }
+    }
+
+    private void effectsLocked(TaskRepository.Target target, TaskEngine engine) throws Exception {
+        cancelNotifications(target, engine);
+        if (!enabled(target)) return;
+        List<TaskStore.Effect> effects = new ArrayList<>(store.pending(target.scope));
+        effects.addAll(store.pendingNotices(target.scope));
+        for (TaskStore.Effect effect : effects) {
+            if (engine.cancelled(effect.action.taskId, effect.action.date) && !effect.action.cancellation()) { store.done(target.scope, effect); continue; }
+            requireActive(target);
+            if (effect.kind.startsWith("sub_")) {
+                if (target.peer == null || target.peer.localRole == RemoteProtocol.Role.SUB) {
+                    TaskNotifications.deliver(context, target, effect, engine);
+                }
+            } else if ("notification".equals(effect.kind)) {
+                if (target.peer == null || target.peer.localRole != RemoteProtocol.Role.DOM) { store.done(target.scope, effect); continue; }
+                if (!notifyDom(target, effect, engine)) continue;
+            } else {
+                if (target.peer != null && target.peer.localRole != RemoteProtocol.Role.SUB) { store.done(target.scope, effect); continue; }
+                TaskEngine.Occurrence row = engine.occurrence(effect.action.taskId, effect.action.date, System.currentTimeMillis());
+                // A prepared forgiveness owns the exact failure until the Wallet decision settles.
+                if (row.failed() && engine.pointsForgivenessReserved(row.id)) continue;
+                long resumeAfter = context.getSharedPreferences(SubFeaturePolicy.STORE, 0).getLong("tasks_resume_after", 0);
+                if (row.failed() && row.task.failureTribute && effect.action.at > resumeAfter)
+                    new com.subhub.app.penance.PenanceManager(context).recordTaskFailure(target.scope + ":" + effect.id, System.currentTimeMillis());
+            }
+            store.done(target.scope, effect);
         }
     }
     private void cancelNotifications(TaskRepository.Target target, TaskEngine engine) {
@@ -275,16 +284,12 @@ public final class TaskRuntime {
         return target.peer != null && target.peer.localRole == RemoteProtocol.Role.DOM
                 || SubFeaturePolicy.allowed(context, "tasks");
     }
-    private String engineTitle(TaskRepository.Target target, TaskStore.Effect effect) {
-        try { return com.subhub.app.notifications.NotificationText.clean(store.load(target.scope).occurrence(effect.action.taskId, effect.action.date, effect.action.at).task.title); }
-        catch (org.json.JSONException unavailable) { return context.getString(R.string.tasks_review_notification); }
-    }
-    private boolean notifyDom(TaskRepository.Target target, TaskStore.Effect effect) {
+    private boolean notifyDom(TaskRepository.Target target, TaskStore.Effect effect, TaskEngine engine) {
         synchronized (com.subhub.app.notifications.NotificationPreferences.DELIVERY_LOCK) {
-            return notifyDomLocked(target, effect);
+            return notifyDomLocked(target, effect, engine);
         }
     }
-    private boolean notifyDomLocked(TaskRepository.Target target, TaskStore.Effect effect) {
+    private boolean notifyDomLocked(TaskRepository.Target target, TaskStore.Effect effect, TaskEngine engine) {
         if (!com.subhub.app.notifications.NotificationPreferences.enabled(context,
                 com.subhub.app.notifications.NotificationPreferences.Role.DOM,
                 com.subhub.app.notifications.NotificationPreferences.Event.TASK_REVIEW)) return true;
@@ -294,6 +299,8 @@ public final class TaskRuntime {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel("tasks", "Tasks", NotificationManager.IMPORTANCE_DEFAULT));
         if (manager.getNotificationChannel("tasks").getImportance() == NotificationManager.IMPORTANCE_NONE) return true;
+        String title = com.subhub.app.notifications.NotificationText.clean(
+                engine.occurrence(effect.action.taskId, effect.action.date, effect.action.at).task.title);
         PersonId person = target.peer == null ? PersonId.LOCAL : RemotePersonRepository.id(target.peer);
         Intent intent = new Intent(context, TasksActivity.class).putExtra(PersonRoutes.EXTRA_PERSON_ID, person.value());
         intent.setData(android.net.Uri.parse("subhub://tasks/" + effect.action.id));
@@ -305,9 +312,9 @@ public final class TaskRuntime {
                 com.subhub.app.notifications.OptionalNotificationPresentation.present(context,
                         new NotificationCompat.Builder(context, "tasks").setSmallIcon(R.drawable.ic_nav_contract)
                                 .setContentTitle(context.getString(R.string.tasks_completion_notification))
-                                .setContentText(engineTitle(target, effect))
+                                .setContentText(title)
                                 .setStyle(new NotificationCompat.BigTextStyle().bigText(context.getString(R.string.notification_task_review_detail,
-                                        target.peer == null ? context.getString(R.string.role_sub) : com.subhub.app.notifications.NotificationText.clean(target.peer.name), engineTitle(target, effect))))
+                                        target.peer == null ? context.getString(R.string.role_sub) : com.subhub.app.notifications.NotificationText.clean(target.peer.name), title)))
                                 .setColor(context.getColor(R.color.accent)).setShowWhen(true).setWhen(effect.action.at)
                                 .setGroup("subhub.tasks:" + target.scope).setCategory(NotificationCompat.CATEGORY_SOCIAL)
                                 .setPublicVersion(new NotificationCompat.Builder(context, "tasks").setSmallIcon(R.drawable.ic_notification_subhub)

@@ -43,7 +43,7 @@ public final class RemoteConfiguration {
         text(contract,"name",160,false);text(contract,"author",160,true);text(contract,"description",4000,true);
         text(contract,"version",64,false);text(contract,"minimumAppVersion",64,false);
         SemanticVersion.parse(contract.getString("version"));
-        if(SemanticVersion.parse(installedVersion).compareTo(SemanticVersion.parse(contract.getString("minimumAppVersion")))<0) {
+        if(SemanticVersion.parseInstalled(installedVersion).compareTo(SemanticVersion.parse(contract.getString("minimumAppVersion")))<0) {
             throw new IllegalArgumentException("Contract needs a newer app version");
         }
         if(RemoteProtocol.integer(contract,"createdAt")<=0 || RemoteProtocol.integer(contract,"updatedAt")<=0)throw new IllegalArgumentException("Invalid contract date");

@@ -4,9 +4,10 @@ package com.subhub.app.censor.engine;
 public final class CensorCandidateGate {
     private CensorCandidateGate() { }
 
-    /** Normal numbered development updates carry the opt-in selector without private flags. */
-    public static boolean buildAllowed(boolean privateCandidateBuild, String versionName) {
-        return privateCandidateBuild || (versionName != null && versionName.matches(
+    /** Published development previews carry the opt-in selector without private flags. */
+    public static boolean buildAllowed(boolean privateCandidateBuild, boolean bundledReleaseCandidate,
+            String versionName) {
+        return privateCandidateBuild || bundledReleaseCandidate || (versionName != null && versionName.matches(
                 "(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)\\.(?:0|[1-9][0-9]*)-dev\\.[1-9][0-9]{0,4}"));
     }
 

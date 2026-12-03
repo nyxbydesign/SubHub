@@ -1,8 +1,12 @@
 package com.subhub.app.service;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 import android.graphics.Bitmap;
@@ -84,6 +88,138 @@ public final class InferenceBitmapPreparerAndroidTest {
             hardware.recycle();
             software.recycle();
         }
+    }
+
+    @Test public void oneSrgbReadbackMatchesBothOriginalPreparedImagesAndKeepsAliasOutputOwned() throws Exception {
+        Bitmap software = patternedSoftware();
+        Bitmap hardware = software.copy(Bitmap.Config.HARDWARE, false);
+        assertNotNull(hardware);
+        InferenceBitmapPreparer.SharedSrgbReadback shared =
+                InferenceBitmapPreparer.shareSrgbReadback(hardware);
+        assertNotNull(shared);
+        Bitmap backing = null;
+        Bitmap aliasOutput = null;
+        try {
+            assertEquals(0, shared.hardwareCopies());
+            try (InferenceBitmapPreparer.SharedSrgbReadback owner = shared) {
+                assertPreparedPixelsEqual(hardware, owner, 40);
+                assertPreparedPixelsEqual(hardware, owner, 72);
+                backing = ownedBacking(owner);
+
+                InferenceBitmapPreparer.Prepared noOp =
+                        InferenceBitmapPreparer.prepare(hardware, hardware.getHeight(), true, owner);
+                assertNotNull(noOp);
+                aliasOutput = noOp.bitmap;
+                assertNotSame(backing, aliasOutput);
+                assertTrue(noOp.retainedSourceFrame);
+                assertEquals(backing.isPremultiplied(), aliasOutput.isPremultiplied());
+                assertArrayEquals(pixels(backing), pixels(aliasOutput));
+                assertEquals(1, owner.hardwareCopies());
+                assertEquals(2, owner.reuses());
+                assertEquals(1, owner.aliasCopies());
+            }
+            assertNotNull(backing);
+            assertTrue(backing.isRecycled());
+            assertFalse(aliasOutput.isRecycled());
+            assertFalse(hardware.isRecycled());
+        } finally {
+            if (aliasOutput != null) aliasOutput.recycle();
+            hardware.recycle();
+            software.recycle();
+        }
+    }
+
+    @Test public void consumerFailureClosesOnlyTheSharedBackingAndCannotReuseIt() throws Exception {
+        Bitmap software = patternedSoftware();
+        Bitmap hardware = software.copy(Bitmap.Config.HARDWARE, false);
+        Bitmap otherHardware = software.copy(Bitmap.Config.HARDWARE, false);
+        assertNotNull(hardware);
+        assertNotNull(otherHardware);
+        InferenceBitmapPreparer.SharedSrgbReadback shared =
+                InferenceBitmapPreparer.shareSrgbReadback(hardware);
+        assertNotNull(shared);
+        Bitmap[] captured = new Bitmap[2];
+        IllegalStateException failure = new IllegalStateException("consumer stopped");
+        try {
+            IllegalStateException actual = assertThrows(IllegalStateException.class, () -> {
+                try (InferenceBitmapPreparer.SharedSrgbReadback owner = shared) {
+                    InferenceBitmapPreparer.Prepared foreign =
+                            InferenceBitmapPreparer.prepare(otherHardware, 40, false, owner);
+                    assertNotNull(foreign);
+                    try {
+                        assertTrue(foreign.hardwareReadback);
+                        assertEquals(0, owner.hardwareCopies());
+                    } finally {
+                        foreign.bitmap.recycle();
+                    }
+                    InferenceBitmapPreparer.Prepared prepared =
+                            InferenceBitmapPreparer.prepare(hardware, 40, false, owner);
+                    assertNotNull(prepared);
+                    captured[0] = prepared.bitmap;
+                    captured[1] = ownedBacking(owner);
+                    throw failure;
+                }
+            });
+            assertSame(failure, actual);
+            assertTrue(captured[1].isRecycled());
+            assertFalse(captured[0].isRecycled());
+            assertFalse(hardware.isRecycled());
+            assertFalse(otherHardware.isRecycled());
+            assertThrows(IllegalStateException.class,
+                    () -> InferenceBitmapPreparer.prepare(hardware, 40, false, shared));
+            shared.close();
+            assertTrue(captured[1].isRecycled());
+        } finally {
+            if (captured[0] != null) captured[0].recycle();
+            otherHardware.recycle();
+            hardware.recycle();
+            software.recycle();
+        }
+    }
+
+    private static Bitmap patternedSoftware() {
+        Bitmap source = Bitmap.createBitmap(64, 96, Bitmap.Config.ARGB_8888);
+        int[] pattern = new int[64 * 96];
+        for (int row = 0; row < 96; row++) {
+            for (int column = 0; column < 64; column++) {
+                pattern[row * 64 + column] = Color.argb((row + column) % 256,
+                        row * 9 % 256, column * 13 % 256, (row * column) % 256);
+            }
+        }
+        source.setPixels(pattern, 0, 64, 0, 0, 64, 96);
+        return source;
+    }
+
+    private static void assertPreparedPixelsEqual(Bitmap hardware,
+            InferenceBitmapPreparer.SharedSrgbReadback shared, int resolution) {
+        InferenceBitmapPreparer.Prepared expected = InferenceBitmapPreparer.prepare(hardware, resolution, false);
+        InferenceBitmapPreparer.Prepared actual = null;
+        try {
+            assertNotNull(expected);
+            actual = InferenceBitmapPreparer.prepare(hardware, resolution, false, shared);
+            assertNotNull(actual);
+            assertEquals(expected.bitmap.getWidth(), actual.bitmap.getWidth());
+            assertEquals(expected.bitmap.getHeight(), actual.bitmap.getHeight());
+            assertEquals(expected.bitmap.getColorSpace(), actual.bitmap.getColorSpace());
+            assertEquals(expected.bitmap.isPremultiplied(), actual.bitmap.isPremultiplied());
+            assertArrayEquals(pixels(expected.bitmap), pixels(actual.bitmap));
+        } finally {
+            if (expected != null) expected.bitmap.recycle();
+            if (actual != null) actual.bitmap.recycle();
+        }
+    }
+
+    private static int[] pixels(Bitmap bitmap) {
+        int width = bitmap.getWidth(), height = bitmap.getHeight();
+        int[] values = new int[width * height];
+        bitmap.getPixels(values, 0, width, 0, 0, width, height);
+        return values;
+    }
+
+    private static Bitmap ownedBacking(InferenceBitmapPreparer.SharedSrgbReadback shared) throws Exception {
+        java.lang.reflect.Field field = InferenceBitmapPreparer.SharedSrgbReadback.class.getDeclaredField("backing");
+        field.setAccessible(true);
+        return (Bitmap) field.get(shared);
     }
 
     @Test public void portraitQualityTilePreservesAdditionalHorizontalPixels() {

@@ -46,13 +46,20 @@ final class AccessibilityTaskQueues {
         return task;
     }
     void removeCallbacks(Runnable identity) {
+        removeCallbacks(identity, null);
+    }
+
+    /** A main-thread caller may also remove the exact pending relay from its Handler. */
+    void removeCallbacks(Runnable identity, java.util.function.Consumer<Runnable> removeRelay) {
         List<Task> snapshot;
         synchronized (mainTasks) {
             List<Task> tasks = mainTasks.get(identity);
             snapshot = tasks == null ? Collections.emptyList() : new ArrayList<>(tasks);
         }
         // Closing a final ticket may invoke a drain observer; never do that under the map lock.
-        for (Task task : snapshot) task.cancelPayload();
+        for (Task task : snapshot) {
+            if (task.cancelPayload() && removeRelay != null) removeRelay.accept(task.relay);
+        }
     }
     void seal(Runnable afterActualCallbacks) { work.seal(afterActualCallbacks); }
     boolean drained() { return !failed && work.drained(); }

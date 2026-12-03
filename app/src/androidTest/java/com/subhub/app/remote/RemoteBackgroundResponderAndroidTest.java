@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.SharedPreferences;
 import android.os.SystemClock;
+import android.os.Trace;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.configuration.LegacyPackMigration;
@@ -85,32 +86,65 @@ public final class RemoteBackgroundResponderAndroidTest {
             await(()->local.peer(peerIdentity,generation).lastSyncedAt>0&&((Set<?>)value("busy")).isEmpty());
             assertEquals(1,local.mirrored(peerIdentity,generation,RemoteProtocol.Stream.RUNTIME,"delayed-proof").getInt("phase"));
             assertFalse("Outgoing completion must leave the responder alive",window.isDone());
-            long outgoingFinished=SystemClock.elapsedRealtime();
-            Thread.sleep(750);
-            assertFalse(window.isDone());assertTrue(SystemClock.elapsedRealtime()-outgoingFinished>=700);
             PeerTransport responder=(PeerTransport)field("endpoint").get(feature);assertNotNull(responder);
             assertEquals(localIdentity,responder.localIdentity());
-            remote.publish(localIdentity,generation,RemoteProtocol.Stream.RUNTIME,"delayed-proof",new JSONObject().put("phase",2),false,System.currentTimeMillis());
-            RemoteProtocol.Batch pending=remote.nextBatch(localIdentity,generation,RemoteProtocol.Stream.RUNTIME);assertFalse(pending.changes.isEmpty());
             @SuppressWarnings("unchecked") Map<String,Long> due=(Map<String,Long>)field("nextAttempt").get(feature);
             String schedulingKey=peerIdentity+":"+generation;
+            // Same quiet interval on the released and candidate implementations, spanning several old accept timeouts.
+            due.put(schedulingKey,SystemClock.elapsedRealtime()+20_000);
+            Trace.beginSection("SubHubPeerAcceptIdle");
+            try { Thread.sleep(6_500); }
+            finally { Trace.endSection(); }
+            assertFalse(window.isDone());
+            assertSame("Keep the same native endpoint through the quiet interval",responder,value("endpoint"));
             // An earlier outgoing retry must be postponed by the incoming authenticated duplex exchange.
             due.put(schedulingKey,SystemClock.elapsedRealtime()+10_000);
             long inboundStarted=SystemClock.elapsedRealtime();
+            exchangeInbound(responder, 2);
+            assertFalse("The delayed peer exchanged within the original window",window.isDone());
+            assertEquals(2,credentialReceipts.get());
+            assertTrue("Successful inbound must prevent a redundant outgoing retry",due.get(schedulingKey)>=inboundStarted+30_000);
+
+            ExecutorService acceptor = (ExecutorService)value("acceptor");
+            Future<?> released = acceptor.submit(() -> {});
+            assertFalse("The live listener still owns the acceptor",released.isDone());
+            assertTrue(window.get(60,TimeUnit.SECONDS));
+            released.get(5,TimeUnit.SECONDS);
+            assertNull(value("endpoint"));
+            assertTrue(((Map<?,?>)field("connections").get(feature)).isEmpty());
+            assertEquals(0,((java.util.concurrent.atomic.AtomicInteger)field("backgroundWindows").get(feature)).get());
+
+            // Leave outgoing work due for a later window, so only this new endpoint can receive phase 3.
+            due.put(schedulingKey, SystemClock.elapsedRealtime() + 60_000);
+            window = workers.submit(() -> feature.backgroundWindow(20_000, cancelled::get));
+            await(() -> value("endpoint") != null);
+            PeerTransport replacement = (PeerTransport)value("endpoint");
+            assertNotSame(responder, replacement);
+            assertEquals(localIdentity, replacement.localIdentity());
+            exchangeInbound(replacement, 3);
+            assertEquals(3, credentialReceipts.get());
+
+            Future<?> replacementReleased = acceptor.submit(() -> {});
+            assertFalse(replacementReleased.isDone());
+            cancelled.set(true);
+            ExecutionException stop = assertThrows(ExecutionException.class, () -> window.get(5, TimeUnit.SECONDS));
+            assertTrue(stop.getCause() instanceof InterruptedException);
+            replacementReleased.get(5, TimeUnit.SECONDS);
+            assertNull(value("endpoint"));
+            assertTrue(((Map<?,?>)value("connections")).isEmpty());
+            assertEquals(0, ((java.util.concurrent.atomic.AtomicInteger)value("backgroundWindows")).get());
+        }
+
+        void exchangeInbound(PeerTransport responder, int phase) throws Exception {
+            remote.publish(localIdentity,generation,RemoteProtocol.Stream.RUNTIME,"delayed-proof",new JSONObject().put("phase",phase),false,System.currentTimeMillis());
+            assertFalse(remote.nextBatch(localIdentity,generation,RemoteProtocol.Stream.RUNTIME).changes.isEmpty());
             try(PeerTransport.Connection connection=peer.connect(localIdentity,responder.inviteRoute(),8_000)){
                 assertEquals(localIdentity,connection.authenticatedPeerIdentity());assertTrue(connection.isDirect());
                 session().outgoing(connection,remote.peer(localIdentity,generation),System.nanoTime()+TimeUnit.SECONDS.toNanos(15));
             }
             await(()->((Set<?>)value("busy")).isEmpty());
-            assertEquals(2,local.mirrored(peerIdentity,generation,RemoteProtocol.Stream.RUNTIME,"delayed-proof").getInt("phase"));
+            assertEquals(phase,local.mirrored(peerIdentity,generation,RemoteProtocol.Stream.RUNTIME,"delayed-proof").getInt("phase"));
             assertTrue(remote.nextBatch(localIdentity,generation,RemoteProtocol.Stream.RUNTIME).changes.isEmpty());
-            assertFalse("The delayed peer exchanged within the original window",window.isDone());
-            assertEquals(2,credentialReceipts.get());
-            assertTrue("Successful inbound must prevent a redundant outgoing retry",due.get(schedulingKey)>=inboundStarted+30_000);
-            assertTrue(window.get(60,TimeUnit.SECONDS));
-            await(()->value("endpoint")==null);
-            assertTrue(((Map<?,?>)field("connections").get(feature)).isEmpty());
-            assertEquals(0,((java.util.concurrent.atomic.AtomicInteger)field("backgroundWindows").get(feature)).get());
         }
         RemoteSession session(){
             RemoteKeyholder keyholder=new RemoteKeyholder(context,remote,peerSecrets);

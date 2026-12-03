@@ -2,9 +2,13 @@ package com.subhub.app.update;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Small SemVer 2.0 comparator used for published GitHub release tags. */
 public final class SemanticVersion implements Comparable<SemanticVersion> {
+    private static final Pattern INSTALLED_RC =
+            Pattern.compile("(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)-(rc[1-9][0-9]*)");
     private final long major;
     private final long minor;
     private final long patch;
@@ -37,6 +41,17 @@ public final class SemanticVersion implements Comparable<SemanticVersion> {
             }
         }
         return new SemanticVersion(number(core[0]), number(core[1]), number(core[2]), pre);
+    }
+
+    public static SemanticVersion parseInstalled(String versionName) {
+        return parse(canonicalInstalledName(versionName));
+    }
+
+    static String canonicalInstalledName(String versionName) {
+        if (versionName == null) return null;
+        Matcher shorthand = INSTALLED_RC.matcher(versionName);
+        if (!shorthand.matches()) return versionName;
+        return shorthand.group(1) + "." + shorthand.group(2) + ".0-" + shorthand.group(3);
     }
 
     private static long number(String value) {

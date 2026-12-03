@@ -40,6 +40,18 @@ public final class RemoteConfigurationCompatibilityTest {
         assertNotNull(RemoteConfiguration.active(value,"0.6.5"));
     }
 
+    @Test public void installedCandidateCanReadNormalContractsButCannotRelaxTheirVersionRules() throws Exception {
+        JSONObject value = configuration();
+        assertNotNull(RemoteConfiguration.active(value, "0.9-rc1"));
+        JSONObject contract = value.getJSONObject("contract");
+        contract.put("minimumAppVersion", "0.9.0-rc1");
+        assertNotNull(RemoteConfiguration.active(value, "0.9-rc1"));
+        contract.put("minimumAppVersion", "0.9.0");
+        assertThrows(IllegalArgumentException.class, () -> RemoteConfiguration.active(value, "0.9-rc1"));
+        contract.put("minimumAppVersion", "0.9-rc1");
+        assertThrows(IllegalArgumentException.class, () -> RemoteConfiguration.active(value, "0.9.0"));
+    }
+
     @Test public void gagIsOptionalOnLegacyContractsAndScopedToNegotiatedPeers() throws Exception {
         JSONObject legacy = configuration();
         assertNull(GagContractFields.section(RemoteConfiguration.active(legacy)));

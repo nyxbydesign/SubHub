@@ -13,7 +13,9 @@ import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -1207,7 +1209,12 @@ public final class RemoteStore extends SQLiteOpenHelper {
 
     synchronized void putMetadata(String identity,String generation,String name,String value) {
         if (com.subhub.app.points.PointsPeer.CAPABILITY.equals(name)) pointsPresentationRevision++;
-        getWritableDatabase().execSQL("INSERT OR REPLACE INTO remote_metadata(peer,generation,name,value) VALUES(?,?,?,?)",new Object[]{identity,generation,name,value});
+        // Ordinary equality lets null binds reach the existing NOT NULL constraints.
+        getWritableDatabase().execSQL(
+                "INSERT OR REPLACE INTO remote_metadata(peer,generation,name,value)"
+                        + " SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (SELECT 1 FROM remote_metadata"
+                        + " WHERE peer=?1 AND generation=?2 AND name=?3 AND value=?4)",
+                new Object[]{identity,generation,name,value});
     }
 
     /** A fast fence for a Points page reusing its already authorized visible data. */
@@ -1284,6 +1291,72 @@ public final class RemoteStore extends SQLiteOpenHelper {
             db.execSQL("UPDATE outgoing SET next_seq=? WHERE peer=? AND generation=? AND stream=?", new Object[]{next,identity,generation,stream.name()});
             db.setTransactionSuccessful(); return next;
         } finally { db.endTransaction(); }
+    }
+
+    /** Reconcile the current catalog in source order using this generation's stored publication. */
+    synchronized void publishAppCatalog(Peer peer, Map<String, String> labels) throws JSONException {
+        RemoteProtocol.Stream stream = RemoteProtocol.Stream.APP_CATALOG;
+        Peer current = active(getReadableDatabase(), peer.identity, peer.generation);
+        if (current.localRole != stream.writer || current.localRole != peer.localRole)
+            throw new SecurityException("Not this stream's authority");
+
+        // Keep the read and publication serialized with this store's other writers. The snapshot
+        // preserves sequence order for removals and lets identical rows avoid a write transaction.
+        Map<String, RemoteProtocol.Change> previous = new LinkedHashMap<>();
+        for (RemoteProtocol.Change change : published(peer.identity, peer.generation, stream))
+            previous.put(change.key, change);
+        for (Map.Entry<String, String> item : labels.entrySet()) {
+            String key = item.getKey();
+            JSONObject body = new JSONObject().put("schema", 1).put("package", key).put("label", item.getValue());
+            RemoteProtocol.Change prior = previous.remove(key);
+            if (prior != null && !prior.deleted && RemoteProtocol.canonical(body).equals(prior.body)) continue;
+            publish(peer.identity, peer.generation, stream, key, body, false, System.currentTimeMillis());
+        }
+        for (RemoteProtocol.Change removed : previous.values()) {
+            if (!removed.deleted)
+                publish(peer.identity, peer.generation, stream, removed.key, new JSONObject(), true,
+                        System.currentTimeMillis());
+        }
+    }
+
+    record HistoryRow(String key, LinkingWitness.CheckedWork<JSONObject> payload) { }
+
+    /** Publish historical rows in source order using a bounded read of this peer's durable rows. */
+    synchronized void publishHistoryBatch(Peer peer, RemoteProtocol.Stream stream, List<HistoryRow> rows)
+            throws Exception {
+        if (rows.isEmpty()) return;
+        if ((stream != RemoteProtocol.Stream.DAILY && stream != RemoteProtocol.Stream.APP_USAGE)
+                || rows.size() > RemoteProtocol.MAX_BATCH_RECORDS)
+            throw new IllegalArgumentException("Invalid history publication batch");
+
+        SQLiteDatabase db = getReadableDatabase();
+        Peer current = active(db, peer.identity, peer.generation);
+        if (current.localRole != stream.writer || current.localRole != peer.localRole)
+            throw new SecurityException("Not this stream's authority");
+
+        String[] args = new String[rows.size() + 3];
+        args[0] = peer.identity;
+        args[1] = peer.generation;
+        args[2] = stream.name();
+        for (int i = 0; i < rows.size(); i++) args[i + 3] = rows.get(i).key();
+        String keys = String.join(",", Collections.nCopies(rows.size(), "?"));
+        Map<String, String> stored = new HashMap<>();
+        try (Cursor cursor = db.rawQuery("SELECT item,body FROM local_objects"
+                + " WHERE peer=? AND generation=? AND stream=? AND deleted=0 AND item IN (" + keys + ")", args)) {
+            while (cursor.moveToNext()) stored.put(cursor.getString(0), StoredPayloads.read(cursor, 1));
+        }
+
+        // Keep ordinary per-row commits. A later error leaves the same durable prefix, and
+        // a repeated key compares with its last successful publication in this batch.
+        for (HistoryRow row : rows) {
+            if (stream == RemoteProtocol.Stream.APP_USAGE && "today".equals(row.key()))
+                throw new IllegalArgumentException("Current usage is not historical");
+            JSONObject body = row.payload().run();
+            String encoded = RemoteProtocol.canonical(body);
+            if (encoded.equals(stored.get(row.key()))) continue;
+            publish(peer.identity, peer.generation, stream, row.key(), body, false, System.currentTimeMillis());
+            stored.put(row.key(), encoded);
+        }
     }
 
     /** Check for deliverable rows without creating or replacing the outstanding offer. */

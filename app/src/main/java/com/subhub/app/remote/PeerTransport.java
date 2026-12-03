@@ -12,6 +12,10 @@ public interface PeerTransport extends AutoCloseable {
     default String syncRoute() throws IOException { return inviteRoute(); }
     Connection connect(String expectedPeerIdentity, String route, long timeoutMillis) throws IOException;
     Connection accept(long timeoutMillis) throws IOException;
+    /** Wait for an arrival while open only if closing the transport releases the wait. */
+    default Connection awaitIncoming(long handshakeTimeoutMillis) throws IOException {
+        return accept(handshakeTimeoutMillis);
+    }
     @Override void close() throws IOException;
 
     interface Connection extends AutoCloseable {

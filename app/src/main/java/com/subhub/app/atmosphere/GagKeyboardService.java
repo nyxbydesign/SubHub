@@ -79,17 +79,20 @@ public final class GagKeyboardService extends InputMethodService {
     private GagPersonalDictionary personalDictionary;
     private final List<LetterKey> letters = new ArrayList<>();
     private final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
-    private final java.util.concurrent.ExecutorService spelling = java.util.concurrent.Executors.newSingleThreadExecutor();
+    // Starter and next-word predictions do not depend on loading a frequency table.
+    private final java.util.concurrent.ThreadPoolExecutor lexiconWorker = newLexicalWorker("gag-lexicon");
+    private final java.util.concurrent.ThreadPoolExecutor suggestionWorker = newLexicalWorker("gag-suggestions");
     private final Runnable applyKeyboardSettings = this::applyKeyboardSettings;
     private final SharedPreferences.OnSharedPreferenceChangeListener keyboardSettingsChanged = (prefs, key) -> {
         main.removeCallbacks(applyKeyboardSettings);
         main.post(applyKeyboardSettings);
     };
     private final Runnable requestSuggestions = this::requestSuggestions;
-    private java.util.concurrent.Future<?> suggestionTask;
+    private java.util.concurrent.FutureTask<Void> suggestionTask, lexiconTask;
     private GagLexicon lexicon;
     private int loadingLanguage = -1;
     private int lexiconLanguage = -1;
+    private long lexiconLoadGeneration;
     private long suggestionGeneration;
     private GagDeleteSuggestion pendingDelete;
     private final Runnable checkDeleteSuggestions = this::checkDeleteSuggestions;
@@ -211,7 +214,9 @@ public final class GagKeyboardService extends InputMethodService {
         runtimeSettings.unregisterOnSharedPreferenceChangeListener(rulePauseChanged);
         settings.unlisten(keyboardSettingsChanged);
         clearSuggestions();
-        spelling.shutdownNow();
+        cancelLexicalTask(lexiconWorker, lexiconTask);
+        lexiconWorker.shutdownNow();
+        suggestionWorker.shutdownNow();
         main.removeCallbacksAndMessages(null);
         backend = null;
         clearComposingWord();
@@ -1954,24 +1959,52 @@ public final class GagKeyboardService extends InputMethodService {
 
     private void loadLexicon() {
         int language = layoutLanguage;
-        if (lexiconLanguage == language || loadingLanguage == language) return;
+        if (loadingLanguage == language) return;
+        cancelLexicalTask(lexiconWorker, lexiconTask);
+        lexiconTask = null;
+        loadingLanguage = -1;
+        long generation = ++lexiconLoadGeneration;
+        if (lexiconLanguage == language) return;
         loadingLanguage = language;
-        spelling.execute(() -> {
+        lexiconTask = runLexicalTask(lexiconWorker, () -> {
             // Android's asset merger unwraps .gz and stores the resulting TSV in the APK.
+            GagLexicon loaded;
             try (java.io.InputStream source = getAssets().open(KeyboardOptions.dictionaryAsset(language))) {
-                GagLexicon loaded = GagLexicon.read(source);
-                main.post(() -> {
-                    if (backend == null || language != layoutLanguage) return;
-                    lexicon = loaded;
-                    lexiconLanguage = language;
-                    if (editorAllowed && isInputViewShown()) scheduleSuggestions();
-                });
+                loaded = GagLexicon.read(source);
             } catch (java.io.IOException | NumberFormatException invalid) {
                 // Invalid optional dictionary data must not interfere with literal typing.
-            } finally {
-                main.post(() -> { if (loadingLanguage == language) loadingLanguage = -1; });
+                loaded = null;
             }
+            GagLexicon result = loaded;
+            main.post(() -> {
+                if (backend == null || generation != lexiconLoadGeneration) return;
+                loadingLanguage = -1;
+                lexiconTask = null;
+                if (result == null || language != layoutLanguage) return;
+                lexicon = result;
+                lexiconLanguage = language;
+                if (editorAllowed && isInputViewShown()) scheduleSuggestions();
+            });
         });
+    }
+
+    private static java.util.concurrent.ThreadPoolExecutor newLexicalWorker(String name) {
+        return new java.util.concurrent.ThreadPoolExecutor(1, 1, 0L, java.util.concurrent.TimeUnit.MILLISECONDS,
+                new java.util.concurrent.ArrayBlockingQueue<>(1), task -> new Thread(task, name));
+    }
+
+    private static java.util.concurrent.FutureTask<Void> runLexicalTask(
+            java.util.concurrent.ThreadPoolExecutor worker, Runnable work) {
+        var task = new java.util.concurrent.FutureTask<Void>(work, null);
+        worker.execute(task);
+        return task;
+    }
+
+    private static void cancelLexicalTask(java.util.concurrent.ThreadPoolExecutor worker,
+            java.util.concurrent.FutureTask<Void> task) {
+        if (task == null) return;
+        task.cancel(false);
+        worker.remove(task);
     }
 
     private boolean canSuggest() {
@@ -2001,10 +2034,8 @@ public final class GagKeyboardService extends InputMethodService {
         committedCursor = -1;
         suggestionGeneration++;
         main.removeCallbacks(requestSuggestions);
-        if (suggestionTask != null) {
-            suggestionTask.cancel(false);
-            suggestionTask = null;
-        }
+        cancelLexicalTask(suggestionWorker, suggestionTask);
+        suggestionTask = null;
     }
 
     private void requestSuggestions() {
@@ -2016,6 +2047,8 @@ public final class GagKeyboardService extends InputMethodService {
         String token = cursor < 0 ? word.toString() : readCommittedPrefix(input, cursor);
         long generation = suggestionGeneration;
         long epoch = editorEpoch;
+        String language = KeyboardOptions.languageTag(layoutLanguage,
+                getResources().getConfiguration().getLocales().get(0).getLanguage());
         if (token.isEmpty()) {
             GagSuggestionContext context = GagSuggestionContext.read(input);
             if (context == null || (cursor >= 0 && context.cursor() >= 0 && context.cursor() != cursor)) {
@@ -2026,26 +2059,31 @@ public final class GagKeyboardService extends InputMethodService {
             // A paste completes the text for prediction without altering the editor or literal typing.
             boolean clipboardSeparator = context.equals(clipboardPasteContext) && !before.isEmpty()
                     && !Character.isWhitespace(before.codePointBefore(before.length()));
-            if (clipboardSeparator || (suggestionSpace != null && suggestionSpace.matchesVirtualSeparator(input)))
-                before += " ";
-            List<String> candidates = nextWords(before);
-            if (shifted) {
-                List<String> uppercase = new ArrayList<>(candidates.size());
-                for (String candidate : candidates) {
-                    uppercase.add(capsLock ? candidate.toUpperCase(Locale.ROOT)
-                            : Character.toUpperCase(candidate.charAt(0)) + candidate.substring(1));
-                }
-                candidates = uppercase;
-            }
-            bindSuggestionSlots(suggestionSlots, candidates,
-                    candidate -> acceptNextWord(generation, epoch, input, context, candidate, clipboardSeparator));
+            boolean virtualSeparator = clipboardSeparator
+                    || (suggestionSpace != null && suggestionSpace.matchesVirtualSeparator(input));
+            String predictionText = virtualSeparator ? before + " " : before;
+            suggestionTask = runLexicalTask(suggestionWorker, () -> {
+                List<String> predicted = nextWords(predictionText, language);
+                main.post(() -> {
+                    if (!isCurrentSuggestion(generation, epoch, input) || word.length() != 0) return;
+                    if (!context.equals(GagSuggestionContext.read(input))) { clearSuggestions(); return; }
+                    List<String> candidates = predicted;
+                    if (shifted) {
+                        candidates = new ArrayList<>(predicted.size());
+                        for (String candidate : predicted) {
+                            candidates.add(capsLock ? candidate.toUpperCase(Locale.ROOT)
+                                    : Character.toUpperCase(candidate.charAt(0)) + candidate.substring(1));
+                        }
+                    }
+                    bindSuggestionSlots(suggestionSlots, candidates,
+                            candidate -> acceptNextWord(generation, epoch, input, context, candidate, clipboardSeparator));
+                });
+            });
             return;
         }
         GagLexicon source = lexiconLanguage == layoutLanguage ? lexicon : null;
         boolean repairPhrases = phraseRepairAllowed();
-        String language = KeyboardOptions.languageTag(layoutLanguage,
-                getResources().getConfiguration().getLocales().get(0).getLanguage());
-        suggestionTask = spelling.submit(() -> {
+        suggestionTask = runLexicalTask(suggestionWorker, () -> {
             List<String> generic = source == null ? List.of() : source.suggestions(token);
             boolean known = source != null && source.isKnownWord(token);
             if (known) {
@@ -2057,9 +2095,7 @@ public final class GagKeyboardService extends InputMethodService {
             List<String> singleWords = personalDictionary().suggestions(token, generic, 3);
             String phrase = repairPhrases && source != null ? source.phraseRepair(token, language) : null;
             main.post(() -> {
-                if (generation != suggestionGeneration || epoch != editorEpoch
-                        || input != getCurrentInputConnection()
-                        || !canSuggest()) return;
+                if (!isCurrentSuggestion(generation, epoch, input)) return;
                 if (cursor >= 0 && !token.equals(readCommittedPrefix(input, cursor))) { clearSuggestions(); return; }
                 List<String> candidates = phraseRepairAllowed() && phrase != null
                         ? GagLexicon.prioritizePhrase(token, known, singleWords, phrase) : singleWords;
@@ -2077,9 +2113,7 @@ public final class GagKeyboardService extends InputMethodService {
                         && rulesRevision == backend.gagRevision());
     }
 
-    private List<String> nextWords(String before) {
-        String language = KeyboardOptions.languageTag(layoutLanguage,
-                getResources().getConfiguration().getLocales().get(0).getLanguage());
+    private List<String> nextWords(String before, String language) {
         if (!before.isEmpty()) return personalizeNextWords(before, GagNextWords.predict(before, language));
         List<String> candidates = new ArrayList<>(3);
         GagPersonalDictionary personal = personalDictionary();

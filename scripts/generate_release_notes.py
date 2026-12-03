@@ -25,6 +25,9 @@ SUBJECT = re.compile(
 )
 GITHUB_MERGE_SUBJECT = re.compile(r"^Merge pull request #[1-9]\d* from [^\s/]+/[^\s]+$")
 SEMVER_TAG = re.compile(r"^v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
+CANONICAL_CORE_TAG = r"v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+DEV_TAG = re.compile(CANONICAL_CORE_TAG + r"-dev\.[1-9][0-9]*")
+RC_TAG = re.compile(CANONICAL_CORE_TAG + r"-rc[1-9][0-9]*")
 # The imported source history normalized commit identities, but retained this release's
 # exact tree. Bind the equivalent before using it; never move the published tag.
 SOURCE_HISTORY_EQUIVALENTS = {
@@ -81,13 +84,15 @@ def run_git(arguments: Sequence[str]) -> str:
 
 
 def previous_tag(tag: str) -> str | None:
-    try:
-        value = run_git(["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*",
-                         "--exclude", "v*-dev.*", f"{tag}^"])
-    except subprocess.CalledProcessError:
-        return equivalent_source_base(tag)
-    candidate = value.strip()
-    return candidate if SEMVER_TAG.fullmatch(candidate) else None
+    describe = ["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "--exclude", "v*-dev.*"]
+    while True:
+        try:
+            candidate = run_git([*describe, f"{tag}^"]).strip()
+        except subprocess.CalledProcessError:
+            return equivalent_source_base(tag)
+        if not RC_TAG.fullmatch(candidate):
+            return candidate if SEMVER_TAG.fullmatch(candidate) else None
+        describe.extend(("--exclude", candidate))
 
 
 def equivalent_source_base(tag: str) -> str | None:
@@ -249,7 +254,8 @@ def release_markdown(version: str, changelog: str, repository: str,
 def release_history(through_tag: str) -> list[ReleaseRecord]:
     tags = [value.strip() for value in run_git(
         ["tag", "--list", "v[0-9]*", "--sort=version:refname"]
-    ).splitlines() if SEMVER_TAG.fullmatch(value.strip()) and "-dev." not in value]
+    ).splitlines() if SEMVER_TAG.fullmatch(value.strip()) and "-dev." not in value
+        and not RC_TAG.fullmatch(value.strip())]
     if through_tag not in tags:
         raise ValueError(f"History tag is not present: {through_tag}")
     records: list[ReleaseRecord] = []
@@ -310,9 +316,13 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    if args.display_tag is not None and (args.tag != "HEAD" or not (
+            DEV_TAG.fullmatch(args.display_tag)
+            or (args.development_before is not None and RC_TAG.fullmatch(args.display_tag)))):
+        raise SystemExit("Display tags require HEAD and a numbered development tag or a release candidate push")
     if args.development_before is not None:
-        if args.tag != "HEAD" or not args.display_tag or "-dev." not in args.display_tag:
-            raise SystemExit("Development push ranges require a HEAD development display tag")
+        if args.display_tag is None:
+            raise SystemExit("Development push ranges require a development display tag")
         base = development_base(args.development_before)
     else:
         base = args.base_tag if args.base_tag is not None else previous_tag(args.tag)
@@ -323,8 +333,6 @@ def main() -> int:
     display_tag = args.display_tag or args.tag
     if not SEMVER_TAG.fullmatch(display_tag):
         raise SystemExit(f"Invalid release tag: {display_tag}")
-    if args.display_tag and (args.tag != "HEAD" or "-dev." not in display_tag):
-        raise SystemExit("Display tags are restricted to HEAD development releases")
     if not args.repository or args.changelog_output is None or args.release_output is None:
         raise SystemExit("Release output requires --repository, --changelog-output, and --release-output")
     version = display_tag[1:]

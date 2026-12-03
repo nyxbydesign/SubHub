@@ -571,6 +571,36 @@ public final class DevUpdatesAndroidTest {
         }
     }
 
+    @Test public void queuedVisibleCheckReusesFreshResultWithoutDeferringPeriodicOrExplicitChecks() throws Exception {
+        state.setAutomaticChecks(true);
+        try (FeedServer server = new FeedServer()) {
+            GitHubReleaseRepository repository = new GitHubReleaseRepository(context,
+                    server.root + "/feed", server.root + "/latest");
+            assertEquals("v0.6.4", repository.checkAutomatically(false).candidate.manifest.tag);
+            long checkedAt = state.lastCheck();
+            assertEquals("v0.6.4", repository.checkAutomatically(true).candidate.manifest.tag);
+            assertEquals("Fresh reuse did not fetch or advance the check time", 1, server.feedRequests.get());
+            assertEquals(checkedAt, state.lastCheck());
+
+            assertEquals("v0.6.4", repository.checkAutomatically(false).candidate.manifest.tag);
+            assertEquals("A fresh visible result must never defer the periodic job", 2, server.feedRequests.get());
+            assertEquals("v0.6.4", repository.check().candidate.manifest.tag);
+            assertEquals("Explicit checks do not use the automatic freshness window", 3, server.feedRequests.get());
+
+            state.setLastCheck(System.currentTimeMillis() - UpdateScheduler.FOREGROUND_INTERVAL_MILLIS - 1000L);
+            assertEquals("v0.6.4", repository.checkAutomatically(true).candidate.manifest.tag);
+            assertEquals(4, server.feedRequests.get());
+            state.setDevUpdates(true);
+            assertEquals("v0.6.4-dev.123", repository.checkAutomatically(true).candidate.manifest.tag);
+            assertEquals("Channel changes require a fresh lookup", 5, server.feedRequests.get());
+
+            state.setAutomaticChecks(false);
+            assertNull(repository.checkAutomatically(false).candidate);
+            assertNull(repository.checkAutomatically(true).candidate);
+            assertEquals("Opt-out prevents either automatic source from fetching", 5, server.feedRequests.get());
+        }
+    }
+
     @Test public void channelChangeDuringInflightCheckStartsFreshLookup() throws Exception {
         try (FeedServer server = new FeedServer()) {
             server.blockFirstFeed = true;

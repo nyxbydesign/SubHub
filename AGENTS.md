@@ -31,7 +31,7 @@ These repository rules apply to every automated or human-assisted change.
   `python scripts/release_version.py --set-version 0.2.0`
 
 - Run `python scripts/release_version.py` after editing the file.
-- A release tag must be exactly `v<VERSION_NAME>` and point at the tested release commit. Never move or reuse a published tag.
+- A stable release tag must be exactly `v<VERSION_NAME>` and point at the tested release commit. Never move or reuse a published tag.
 
 ## Required verification
 
@@ -95,12 +95,13 @@ a manual workflow run can qualify that same source when necessary. Use focused l
 checks for changed contracts and reuse unchanged passing evidence instead of repeating
 the full suite locally or on an integration-branch push.
 
-Public releases require that latest exact-source canonical run and its matching source-tree,
-run-attempt and default-profile receipt. The release job then runs release-variant lint and
-builds/signs the APKs without repeating debug/unit/tooling verification. Keep the tested
-commit intact when promoting it; a different merge commit needs its own qualification.
-Missing, expired, pending or failed qualification blocks publication. Private candidate
-flags change the build configuration, so those builds retain their own full checks.
+Public releases require the latest passing canonical run and its matching source-tree,
+run-attempt and default-profile receipt. A `dev` merge can reuse its canonical PR run when
+GitHub identifies the exact reviewed head and the merged tree matches that head. Other
+publications require a canonical run for the exact release commit. The release job still
+lints the release variant and builds and signs the APKs. Missing, expired, pending or
+failed qualification blocks publication. Private candidates with experimental flags retain
+their own full checks.
 
 The universal APK is `app/build/outputs/apk/debug/app-universal-debug.apk`. It includes every ABI supported by the project; per-ABI APKs are emitted alongside it for smaller direct installs.
 
@@ -320,7 +321,7 @@ At a live renderer callback, verify actual Surface-use and drawing-lease counts.
 2. Verify the command above and review the staged diff for secrets or unrelated files.
 3. Push the tested commit to `master`.
 4. Create and push the exact version tag, for example `git tag -a v0.2.0 -m "SubHub 0.2.0"` followed by `git push origin v0.2.0`.
-5. `.github/workflows/release.yml` validates tag/version parity and exact-source canonical CI, checks the release variant, signs all APKs, and stages the GitHub release as a draft while uploading each universal/per-ABI artifact and checksum separately. It must verify the complete asset set before publishing because immutable releases reject later uploads and permanently consume a tag even if deleted.
+5. Before signing a stable release, `.github/workflows/release.yml` requires an already published immutable RC for the same version whose source is in the stable commit's history. It also checks tag/version parity and exact-source canonical CI, checks the release variant, and stages the signed APKs and checksums as a draft. It verifies the complete asset set before publishing. Immutable releases reject later uploads and permanently consume a tag even if deleted.
 6. `scripts/generate_release_notes.py` categorizes every commit since the previous tag, places those changes in both the GitHub release and updater manifest, and keeps APK-selection guidance in its own release section. The release fails instead of publishing an empty changelog when a commit lacks a supported type prefix.
 
 Release signing is supplied only through the repository Actions secrets named in the workflow. Do not weaken signing or manufacture a different key for a later release; Android updates require the same key.
@@ -328,15 +329,26 @@ Release signing is supplied only through the repository Actions secrets named in
 ## Development releases
 
 Only pushes to `dev` build the exact pushed commit and publish a signed GitHub
-prerelease named `v<VERSION_NAME>-dev.<cycle number>`. The cycle starts at 1 after the
+prerelease. Merging a PR into `dev` starts that workflow automatically. Ordinary prereleases
+are named `v<VERSION_NAME>-dev.<cycle number>`. The cycle starts at 1 after the
 latest immutable stable publication and counts dev push runs only, including failed slots
-so retries reuse the same label. Keep dev's version.properties aligned with the published
-stable version. Existing global-suffix prereleases retain their tags and Android codes.
+so retries reuse the same label. Ordinary development releases use the checked-in
+`VERSION_NAME`. Existing global-suffix prereleases retain their tags and Android codes.
 Do not cancel an older push's
 build just because a new commit arrives. Each tag is unique and immutable; verify all APKs,
 checksums and updater metadata in the draft before publishing. Dev builds must not become the
 latest stable release or accidentally enable private experimental flags. Stable release tags
 must identify a tested commit on `master`; branch pushes never create a normal release.
+
+To cut an RC, add or change `RELEASE_CANDIDATE` in `version.properties` in the same PR
+as the candidate code. For example, `RELEASE_CANDIDATE=0.9-rc1` sets the APK version name
+and release title to `0.9-rc1`. The update manifest and tag use `0.9.0-rc1` so existing
+updaters can read them. The RC keeps the same Android code sequence. Leave `VERSION_NAME`
+and `VERSION_CODE` at their development values until preparing the stable version. A later
+push with the same RC designation uses the ordinary dev name. Change it to `0.9-rc2` to
+cut another RC. Include the patch number for a patch release, for example `0.9.1-rc1`.
+Published RC tags are immutable.
+
 Dev release notes cover the pushed commit range. For a first or rewritten branch push, describe
 the new snapshot's last commit instead of replaying unrelated legacy history. Stable changelogs
 remain cumulative since the previous stable tag; automatic dev tags must not truncate them.
