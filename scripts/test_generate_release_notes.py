@@ -5,6 +5,7 @@ import subprocess
 import unittest
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).with_name("generate_release_notes.py")
@@ -93,8 +94,50 @@ class ReleaseNotesTest(unittest.TestCase):
                     with self.subTest(commit=invalid):
                         with self.assertRaisesRegex(ValueError, "supported \\[type\\] prefix"):
                             MODULE.entries(MODULE.read_commits(invalid, base))
+
+                git("update-ref", "HEAD", left)
+                changelog = Path(directory) / "changelog.md"
+                release = Path(directory) / "release.md"
+                arguments = [str(SCRIPT), "--tag", "HEAD", "--display-tag", "v0.9.0-rc1",
+                             "--development-before", base, "--repository", "owner/SubHub",
+                             "--changelog-output", str(changelog), "--release-output", str(release)]
+                with patch.object(sys, "argv", arguments):
+                    self.assertEqual(0, MODULE.main())
+                notes = changelog.read_text(encoding="utf-8")
+                self.assertIn("Fix a branch detail", notes)
+                self.assertNotIn("Baseline", notes)
+                self.assertIn(f"compare/{base}...v0.9.0-rc1", release.read_text(encoding="utf-8"))
+
+                second_candidate = commit("[fix] Fix the preview", (left,))
+                stable = commit("[feat] Add the final change", (second_candidate,))
+                git("tag", "v0.8.0", base)
+                git("tag", "v0.8.0-dev.1", left)
+                git("tag", "v0.9.0-rc1", left)
+                git("tag", "v0.9.0-rc2", second_candidate)
+                git("tag", "v0.9.0", stable)
+                self.assertEqual("v0.8.0", MODULE.previous_tag("v0.9.0"))
+                history = MODULE.release_history("v0.9.0")
+                self.assertEqual(["v0.9.0", "v0.8.0"], [record.tag for record in history])
+                self.assertIn("Fix a branch detail", history[0].notes)
+                self.assertIn("Fix the preview", history[0].notes)
             finally:
                 MODULE.run_git = original
+
+    def test_push_display_tag_requires_a_canonical_preview_identity(self):
+        before = "a" * 40
+        for tag in ("v0.9.0", "v0.9.0-beta.1", "v0.9-rc1", "v0.9.0-rc01", "v0.9.0-rc1-extra",
+                    "v0.9.0-dev.0", "v0.9.0-dev.1-extra"):
+            with self.subTest(tag=tag), patch.object(sys, "argv", [
+                str(SCRIPT), "--tag", "HEAD", "--display-tag", tag, "--development-before", before,
+            ]):
+                with self.assertRaisesRegex(SystemExit, "Display tags require HEAD"):
+                    MODULE.main()
+        for source, push in (("HEAD", []), ("v0.9.0", ["--development-before", before])):
+            with self.subTest(source=source), patch.object(sys, "argv", [
+                str(SCRIPT), "--tag", source, "--display-tag", "v0.9.0-rc1", *push,
+            ]):
+                with self.assertRaisesRegex(SystemExit, "Display tags require HEAD"):
+                    MODULE.main()
 
     def test_omits_release_bump_noise_but_keeps_other_maintenance(self):
         values = MODULE.entries([
