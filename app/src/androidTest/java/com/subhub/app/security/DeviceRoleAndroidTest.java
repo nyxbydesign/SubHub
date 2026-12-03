@@ -182,9 +182,11 @@ public final class DeviceRoleAndroidTest {
             onView(withTagValue(is("device_role:DOM_ONLY"))).check(matches(org.hamcrest.Matchers.not(isEnabled())));
             onView(withTagValue(is("device_role:SUB_ONLY"))).check(matches(org.hamcrest.Matchers.not(isEnabled())));
             onView(withTagValue(is("device_role:BOTH"))).perform(revealAboveNavigation(), click());
-            onView(withHint(R.string.authenticator_code)).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withHint(R.string.authenticator_code)).inRoot(isDialog())
+                    .check(matches(isDisplayed())).perform(closeSoftKeyboard());
             waitForControllerKeyboard();
-            onView(withText(android.R.string.cancel)).inRoot(isDialog()).perform(click());
+            onView(withId(android.R.id.button2)).inRoot(isDialog())
+                    .check(matches(withText(android.R.string.cancel))).perform(click());
             awaitSettingsWithoutPrompt(page, R.string.authenticator_code);
             assertEquals(0, verifications.get());
             assertFalse(ControllerPinManager.isConfigured(context));
