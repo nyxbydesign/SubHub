@@ -180,7 +180,7 @@ public final class ExtraTimeRequests {
             List<ExtraTimeStore.Row> rows, List<ExtraTimeStore.Row> pointsGrants, long now) throws Exception {
         List<App> apps = new ArrayList<>();
         AppTimerManager.Settings budget = timers.loadSettings();
-        Map<String, AppTimerManager.UsageSnapshot> measurements = timers.snapshots(packages, now);
+        Map<String, AppTimerManager.UsageSnapshot> measurements = timers.snapshots(packages, now, budget);
         long totalMillis = AppTimerManager.minutesToMillis(budget.totalMinutes);
         Map<String, Request> latest = new HashMap<>(), pending = new HashMap<>();
         for (Request request : requests) {
@@ -194,10 +194,10 @@ public final class ExtraTimeRequests {
         for (String packageName : packages) {
             int dailyMinutes = timers.allowanceMinutes(packageName, budget);
             long dailyMillis = AppTimerManager.minutesToMillis(dailyMinutes);
+            AppTimerManager.UsageSnapshot usage = measurements.get(packageName);
             ExtraTimeAllowance extra = allowanceForRows(
                     approvals.getOrDefault(packageName, Collections.emptyList()), packageName, now,
-                    () -> configuration(packageName, true, budget, dailyMinutes));
-            AppTimerManager.UsageSnapshot usage = measurements.get(packageName);
+                    () -> configuration(packageName, true, budget, dailyMinutes)).forUsage(usage, totalMillis);
             long remaining = extra.remaining(usage.appUsedMillis, dailyMillis, usage.totalUsedMillis,
                     totalMillis, budget.perAppEnabled, budget.totalEnabled);
             apps.add(new App(packageName, label(context, packageName), budget.perAppEnabled ? dailyMinutes : 0,
@@ -260,7 +260,12 @@ public final class ExtraTimeRequests {
     }
 
     private static Set<String> pointsTimeLimitPackages(Context context, RemoteStore.Peer peer) {
-        if (!locallyEnabled(context, peer) || !new AppTimerManager(context).loadSettings().anyEnabled())
+        return pointsTimeLimitPackages(context, peer, new AppTimerManager(context).loadSettings());
+    }
+
+    private static Set<String> pointsTimeLimitPackages(Context context, RemoteStore.Peer peer,
+            AppTimerManager.Settings budget) {
+        if (!locallyEnabled(context, peer) || !budget.anyEnabled())
             return Set.of();
         return AppModeManager.observedTimeLimitPackages(context);
     }
@@ -290,30 +295,35 @@ public final class ExtraTimeRequests {
                         if (journal.hasPointsGrant(scope, requestId)) return true;
                         long appliedAt = System.currentTimeMillis();
                         ZoneId localZone = ZoneId.systemDefault();
+                        AppTimerManager timers = new AppTimerManager(context);
+                        AppTimerManager.Settings budget = timers.loadSettings();
                         if (!localZone.getId().equals(zone)
                                 || !Instant.ofEpochMilli(appliedAt).atZone(localZone).toLocalDate().toString().equals(day)
                                 || !installed.keySet().containsAll(targets)
-                                || !pointsTimeLimitPackages(context, peer).containsAll(targets)) return false;
+                                || !pointsTimeLimitPackages(context, peer, budget).containsAll(targets)) return false;
                         List<ExtraTimeStore.Row> grants = journal.pointsRows(scope);
                         grants.removeIf(row -> !row.today(appliedAt) || !row.zone.equals(zone));
                         if (grants.size() + targets.size() > ExtraTimeStore.MAX_ROWS) return false;
-                        AppTimerManager timers = new AppTimerManager(context);
-                        Map<String, AppTimerManager.UsageSnapshot> usage = timers.snapshots(targets, appliedAt);
+                        Map<String, AppTimerManager.UsageSnapshot> usage = timers.snapshots(targets, appliedAt, budget);
                         List<ExtraTimeStore.Row> earlier = journal.load(scope);
+                        earlier.addAll(grants);
                         List<ExtraTimeStore.Row> approved = new ArrayList<>();
                         for (String packageName : targets) {
-                            String config = configuration(context, packageName);
-                            long priorCeiling = Math.max(
-                                    allowanceForRows(earlier, packageName, appliedAt, () -> config).appCeilingMillis,
-                                    allowanceForRows(grants, packageName, appliedAt, () -> config).appCeilingMillis);
-                            long appUsed = usage.get(packageName).appUsedMillis;
+                            int dailyMinutes = timers.allowanceMinutes(packageName, budget);
+                            String config = configuration(packageName, true, budget, dailyMinutes);
+                            ExtraTimeAllowance prior = allowanceForRows(earlier, packageName, appliedAt, () -> config);
+                            AppTimerManager.UsageSnapshot measured = usage.get(packageName);
+                            long appUsed = measured.appUsedMillis;
                             long ceiling = Math.min(86_400_000L,
-                                    Math.max(appUsed, priorCeiling) + minutes * 60_000L);
+                                    Math.max(appUsed, prior.individualCeilingMillis()) + minutes * 60_000L);
+                            ExtraTimeAllowance.CombinedPurchase combined = budget.totalEnabled
+                                    ? new ExtraTimeAllowance.CombinedPurchase(measured.combinedOverageMillis,
+                                            prior.appCeilingMillis, minutes * 60_000L) : null;
                             String id = UUID.nameUUIDFromBytes((requestId + ":" + packageName)
                                     .getBytes(StandardCharsets.UTF_8)).toString();
                             approved.add(new ExtraTimeStore.Row(id, packageName, pointsLabel(installed.get(packageName), packageName),
-                                    day, zone, config, appliedAt, appUsed, timers.allowanceMinutes(packageName),
-                                    "APPROVED", minutes, ceiling, 0, "EUR"));
+                                    day, zone, config, appliedAt, appUsed, dailyMinutes,
+                                    "APPROVED", minutes, ceiling, 0, "EUR", combined));
                         }
                         grants.addAll(approved);
                         journal.savePointsGrant(scope, requestId, grants);
@@ -589,16 +599,20 @@ public final class ExtraTimeRequests {
 
     private static ExtraTimeAllowance allowanceForRows(List<ExtraTimeStore.Row> rows, String packageName,
             long now, LinkingWitness.CheckedWork<String> configuration) throws Exception {
-        long bonus = 0, ceiling = 0;
+        long bonus = 0, individualCeiling = 0, legacySharedCeiling = 0;
+        List<ExtraTimeAllowance.CombinedPurchase> combined = new ArrayList<>();
         String config = null;
         for (ExtraTimeStore.Row row : rows) if (row.packageName.equals(packageName)
                 && row.state.equals("APPROVED") && now >= row.at && row.today(now) && row.zone.equals(ZoneId.systemDefault().getId())) {
             if (config == null) config = configuration.run();
             if (row.configuration.equals(config)) {
-                bonus = Math.min(86_400_000L, bonus + row.minutes * 60_000L); ceiling = Math.max(ceiling,row.ceiling);
+                bonus = Math.min(86_400_000L, bonus + row.minutes * 60_000L);
+                individualCeiling = Math.max(individualCeiling, row.ceiling);
+                if (row.combinedPurchase == null) legacySharedCeiling = Math.max(legacySharedCeiling, row.ceiling);
+                else combined.add(row.combinedPurchase);
             }
         }
-        return new ExtraTimeAllowance(bonus,ceiling);
+        return new ExtraTimeAllowance(bonus, individualCeiling, legacySharedCeiling, combined);
     }
     private static boolean supported(RemoteStore store, RemoteStore.Peer peer) {
         return "1".equals(store.metadata(peer.identity,peer.generation,"extra_time_version","0"));

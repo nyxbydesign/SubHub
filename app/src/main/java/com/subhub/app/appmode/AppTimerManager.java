@@ -24,6 +24,7 @@ public final class AppTimerManager {
     private static final String KEY_DAY = "day";
     private static final String KEY_TOTAL_USED = "total_used_ms";
     private static final String PACKAGE_PREFIX = "package_used_ms:";
+    private static final String COMBINED_OVERAGE_PREFIX = "package_combined_overage_ms:";
     private static final String ALLOWANCE_PREFIX = "app_timer_allowance_minutes:";
     private static final int DEFAULT_PER_APP_MINUTES = 30;
     private static final int DEFAULT_TOTAL_MINUTES = 120;
@@ -53,10 +54,16 @@ public final class AppTimerManager {
     public static final class UsageSnapshot {
         public final long appUsedMillis;
         public final long totalUsedMillis;
+        public final long combinedOverageMillis;
 
         private UsageSnapshot(long appUsedMillis, long totalUsedMillis) {
+            this(appUsedMillis, totalUsedMillis, 0);
+        }
+
+        private UsageSnapshot(long appUsedMillis, long totalUsedMillis, long combinedOverageMillis) {
             this.appUsedMillis = Math.max(0L, appUsedMillis);
             this.totalUsedMillis = Math.max(0L, totalUsedMillis);
+            this.combinedOverageMillis = Math.min(this.appUsedMillis, Math.max(0L, combinedOverageMillis));
         }
 
         /** Actual measured owner data. Unavailable storage must throw, never supply fabricated zero. */
@@ -244,31 +251,51 @@ public final class AppTimerManager {
             ownerUsage.recordUsage(packageName, elapsedMillis, nowMillis);
             return;
         }
-        ensureCurrentDay(nowMillis);
-        String packageKey = packageKey(packageName);
-        long appUsed = safeAdd(usagePreferences.getLong(packageKey, 0L), elapsedMillis);
-        long totalUsed = safeAdd(usagePreferences.getLong(KEY_TOTAL_USED, 0L), elapsedMillis);
-        usagePreferences.edit()
-                .putLong(packageKey, appUsed)
-                .putLong(KEY_TOTAL_USED, totalUsed)
-                .apply();
+        synchronized (usagePreferences) {
+            ensureCurrentDay(nowMillis);
+            String packageKey = packageKey(packageName);
+            long appUsed = safeAdd(usagePreferences.getLong(packageKey, 0L), elapsedMillis);
+            long totalBefore = usagePreferences.getLong(KEY_TOTAL_USED, 0L);
+            long totalUsed = safeAdd(totalBefore, elapsedMillis);
+            SharedPreferences.Editor usage = usagePreferences.edit()
+                    .putLong(packageKey, appUsed)
+                    .putLong(KEY_TOTAL_USED, totalUsed);
+            if (settings.totalEnabled) {
+                // Charge a straddling sample to the shared budget first, then to this app's overage.
+                long sharedRemaining = Math.max(0L, minutesToMillis(settings.totalMinutes) - totalBefore);
+                long overage = elapsedMillis - Math.min(elapsedMillis, sharedRemaining);
+                if (overage > 0) {
+                    String key = combinedOverageKey(packageName, settings.totalMinutes);
+                    usage.putLong(key, safeAdd(usagePreferences.getLong(key, 0L), overage));
+                }
+            }
+            usage.apply();
+            queueHistory(packageName,appUsed);
+            queueHistory("",totalUsed);
+        }
         stats.recordLimitedAppUsage(elapsedMillis);
-        queueHistory(packageName,appUsed);
-        queueHistory("",totalUsed);
         com.subhub.app.remote.RemoteDeviceData.changed(context);
     }
 
     public synchronized UsageSnapshot snapshot(String packageName, long nowMillis) {
+        return snapshot(packageName, nowMillis, loadSettings());
+    }
+
+    private UsageSnapshot snapshot(String packageName, long nowMillis, Settings settings) {
         requireUsage();
         if (ownerUsage != null) return measured(ownerUsage.snapshot(packageName == null ? "" : packageName, nowMillis));
-        ensureCurrentDay(nowMillis);
-        return new UsageSnapshot(
-                usagePreferences.getLong(packageKey(packageName), 0L),
-                usagePreferences.getLong(KEY_TOTAL_USED, 0L));
+        synchronized (usagePreferences) {
+            ensureCurrentDay(nowMillis);
+            return deviceUsageSnapshot(packageName, usagePreferences.getLong(KEY_TOTAL_USED, 0L), settings);
+        }
     }
 
     /** One day check and one consistent aggregate for a visible list of app budgets. */
     public synchronized Map<String, UsageSnapshot> snapshots(Set<String> packages, long nowMillis) {
+        return snapshots(packages, nowMillis, loadSettings());
+    }
+
+    public synchronized Map<String, UsageSnapshot> snapshots(Set<String> packages, long nowMillis, Settings settings) {
         requireUsage();
         if (ownerUsage != null) {
             java.util.LinkedHashSet<String> expected = new java.util.LinkedHashSet<>();
@@ -285,19 +312,24 @@ public final class AppTimerManager {
                 throw new IllegalStateException("Inconsistent owner usage snapshot");
             return java.util.Collections.unmodifiableMap(result);
         }
-        ensureCurrentDay(nowMillis);
-        long total = usagePreferences.getLong(KEY_TOTAL_USED, 0L);
-        Map<String, UsageSnapshot> result = new LinkedHashMap<>();
-        result.put("", new UsageSnapshot(0L, total));
-        if (packages != null)
-            for (String name : packages) {
-                if (name != null && !name.isEmpty())
-                    result.put(
-                            name,
-                            new UsageSnapshot(
-                                    usagePreferences.getLong(packageKey(name), 0L), total));
-            }
-        return java.util.Collections.unmodifiableMap(result);
+        synchronized (usagePreferences) {
+            ensureCurrentDay(nowMillis);
+            long total = usagePreferences.getLong(KEY_TOTAL_USED, 0L);
+            Map<String, UsageSnapshot> result = new LinkedHashMap<>();
+            result.put("", new UsageSnapshot(0L, total));
+            if (packages != null)
+                for (String name : packages) {
+                    if (name != null && !name.isEmpty())
+                        result.put(name, deviceUsageSnapshot(name, total, settings));
+                }
+            return java.util.Collections.unmodifiableMap(result);
+        }
+    }
+
+    private UsageSnapshot deviceUsageSnapshot(String packageName, long total, Settings settings) {
+        long overage = settings.totalEnabled
+                ? usagePreferences.getLong(combinedOverageKey(packageName, settings.totalMinutes), 0L) : 0L;
+        return new UsageSnapshot(usagePreferences.getLong(packageKey(packageName), 0L), total, overage);
     }
 
     public synchronized LimitStatus limitStatus(String packageName,
@@ -306,10 +338,10 @@ public final class AppTimerManager {
         if (!isSelected(packageName, selectedPackages)) return LimitStatus.NONE;
         Settings settings = loadSettings();
         if (!settings.anyEnabled()) return LimitStatus.NONE;
-        UsageSnapshot usage = snapshot(packageName, nowMillis);
+        UsageSnapshot usage = snapshot(packageName, nowMillis, settings);
         ExtraTimeAllowance extra = ownerUsage != null ? ExtraTimeAllowance.NONE
                 : com.subhub.app.remote.ExtraTimeRequests.allowance(context, packageName, nowMillis);
-        return evaluateLimit(settings, usage, settings.perAppEnabled ? allowanceMinutes(packageName) : 0, extra);
+        return evaluateLimit(settings, usage, settings.perAppEnabled ? allowanceMinutes(packageName, settings) : 0, extra);
     }
 
     /** Project one already sampled budget for an included app. */
@@ -327,7 +359,8 @@ public final class AppTimerManager {
         }
         if (settings.totalEnabled
                 && usage.totalUsedMillis >= minutesToMillis(settings.totalMinutes)
-                && !extra.permitsSharedException(usage.appUsedMillis)) {
+                && !extra.forUsage(usage, minutesToMillis(settings.totalMinutes))
+                        .permitsSharedException(usage.appUsedMillis)) {
             return LimitStatus.COMBINED;
         }
         return LimitStatus.NONE;
@@ -345,7 +378,7 @@ public final class AppTimerManager {
     synchronized void clearUsageForTesting() {
         requireUsage();
         if (ownerUsage != null) throw new UnsupportedOperationException("Owner usage cleanup belongs to its test fixture");
-        usagePreferences.edit().clear().commit();
+        synchronized (usagePreferences) { usagePreferences.edit().clear().commit(); }
     }
 
     private void ensureCurrentDay(long nowMillis) {
@@ -386,13 +419,15 @@ public final class AppTimerManager {
     public synchronized void checkpointHistory(long nowMillis) {
         requireUsage();
         if (ownerUsage != null) { ownerUsage.checkpointHistory(nowMillis); return; }
-        ensureCurrentDay(nowMillis);
         java.util.List<com.subhub.app.stats.DailyAppUsageStore.Entry> rows=new java.util.ArrayList<>();
-        String epoch=usagePreferences.getString("history_epoch",""),day=usagePreferences.getString(KEY_DAY,""),zone=usagePreferences.getString("history_zone","");
-        for(Map.Entry<String,?> item:usagePreferences.getAll().entrySet()) {
-            String name=item.getKey();if(!(item.getValue() instanceof Long))continue;
-            if(name.startsWith(PACKAGE_PREFIX) || name.equals(KEY_TOTAL_USED))rows.add(new com.subhub.app.stats.DailyAppUsageStore.Entry(
-                    epoch,day,zone,name.equals(KEY_TOTAL_USED)?"":name.substring(PACKAGE_PREFIX.length()),Math.max(0,(Long)item.getValue())));
+        synchronized (usagePreferences) {
+            ensureCurrentDay(nowMillis);
+            String epoch=usagePreferences.getString("history_epoch",""),day=usagePreferences.getString(KEY_DAY,""),zone=usagePreferences.getString("history_zone","");
+            for(Map.Entry<String,?> item:usagePreferences.getAll().entrySet()) {
+                String name=item.getKey();if(!(item.getValue() instanceof Long))continue;
+                if(name.startsWith(PACKAGE_PREFIX) || name.equals(KEY_TOTAL_USED))rows.add(new com.subhub.app.stats.DailyAppUsageStore.Entry(
+                        epoch,day,zone,name.equals(KEY_TOTAL_USED)?"":name.substring(PACKAGE_PREFIX.length()),Math.max(0,(Long)item.getValue())));
+            }
         }
         history().checkpoint(rows);
     }
@@ -410,6 +445,10 @@ public final class AppTimerManager {
 
     private static String packageKey(String packageName) {
         return PACKAGE_PREFIX + (packageName == null ? "" : packageName);
+    }
+
+    private static String combinedOverageKey(String packageName, int combinedMinutes) {
+        return COMBINED_OVERAGE_PREFIX + combinedMinutes + ":" + packageName;
     }
 
     private static String safePackage(String packageName) {
