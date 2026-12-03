@@ -40,7 +40,7 @@ jobs:
         env:
           RELEASE_NOTES_REF: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          python3 -m unittest scripts.test_generate_release_notes scripts.test_release_version scripts.test_release_candidate_policy scripts.test_analyze_replacement_trace scripts.test_verify_canonical_ci scripts.test_sanitize_gradle_failure scripts.test_native_ci_policy scripts.test_native_preprovisioned scripts.test_run_extra_time_native scripts.test_extra_time_native_inventory
+          python3 -m unittest scripts.test_generate_release_notes scripts.test_release_version scripts.test_release_candidate_policy scripts.test_require_published_rc scripts.test_analyze_replacement_trace scripts.test_verify_canonical_ci scripts.test_sanitize_gradle_failure scripts.test_native_ci_policy scripts.test_native_preprovisioned scripts.test_run_extra_time_native scripts.test_extra_time_native_inventory
           python3 scripts/generate_release_notes.py --tag "$RELEASE_NOTES_REF" --check-only
       - name: Test, lint, and build universal APK
         shell: bash
