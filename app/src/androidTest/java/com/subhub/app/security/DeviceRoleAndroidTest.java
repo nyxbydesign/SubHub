@@ -184,6 +184,7 @@ public final class DeviceRoleAndroidTest {
             onView(withHint(R.string.authenticator_code)).inRoot(isDialog()).check(matches(isDisplayed()));
             waitForControllerKeyboard();
             onView(withText(android.R.string.cancel)).inRoot(isDialog()).perform(click());
+            awaitSettingsWithoutPrompt(page, R.string.authenticator_code);
             assertEquals(0, verifications.get());
             assertFalse(ControllerPinManager.isConfigured(context));
 
@@ -204,6 +205,7 @@ public final class DeviceRoleAndroidTest {
             submitKeyholderCode("654321");
             assertTrue("The paired verifier did not finish the PIN write",
                     saved.await(30, java.util.concurrent.TimeUnit.SECONDS));
+            awaitSettingsWithoutPrompt(page, R.string.authenticator_code);
             awaitView(withId(R.id.button_edit_lock), isDisplayed());
             assertEquals(2, verifications.get());
             assertTrue(ControllerPinManager.isConfigured(context));
@@ -217,6 +219,7 @@ public final class DeviceRoleAndroidTest {
                     .perform(replaceText("5729"), closeSoftKeyboard());
             waitForControllerKeyboard();
             onView(withText(R.string.controller_pin_unlock)).inRoot(isDialog()).perform(click());
+            awaitSettingsWithoutPrompt(page, R.string.controller_pin_label);
             assertTrue(DeviceRolePreferences.isDomWorkspace(context));
             assertTrue(new AppModeManager(context).isArmed());
             assertSame(provider, People.keyholder());
@@ -232,6 +235,20 @@ public final class DeviceRoleAndroidTest {
 
     private static void waitForControllerKeyboard() {
         androidx.test.uiautomator.UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).waitForIdle();
+    }
+
+    private static void awaitSettingsWithoutPrompt(ActivityScenario<GlobalSettingsActivity> page, int hint) {
+        long deadline = android.os.SystemClock.elapsedRealtime() + 5000;
+        java.util.concurrent.atomic.AtomicBoolean focused = new java.util.concurrent.atomic.AtomicBoolean();
+        do {
+            page.onActivity(activity -> focused.set(activity.hasWindowFocus()));
+            if (focused.get()) {
+                onView(withHint(hint)).check(doesNotExist());
+                return;
+            }
+            android.os.SystemClock.sleep(25);
+        } while (android.os.SystemClock.elapsedRealtime() < deadline);
+        fail("Settings did not regain window focus after authentication");
     }
 
     private static void awaitView(org.hamcrest.Matcher<View> view, org.hamcrest.Matcher<View> state) {
