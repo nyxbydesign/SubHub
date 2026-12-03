@@ -30,6 +30,7 @@ import static androidx.test.espresso.action.ViewActions.*;
 import static androidx.test.espresso.assertion.ViewAssertions.*;
 import static androidx.test.espresso.matcher.RootMatchers.isDialog;
 import static androidx.test.espresso.matcher.ViewMatchers.*;
+import static com.subhub.app.NativeUiActions.revealAboveNavigation;
 import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.*;
 
@@ -180,7 +181,7 @@ public final class DeviceRoleAndroidTest {
             awaitView(withTagValue(is("device_role:BOTH")), isEnabled());
             onView(withTagValue(is("device_role:DOM_ONLY"))).check(matches(org.hamcrest.Matchers.not(isEnabled())));
             onView(withTagValue(is("device_role:SUB_ONLY"))).check(matches(org.hamcrest.Matchers.not(isEnabled())));
-            onView(withTagValue(is("device_role:BOTH"))).perform(scrollTo(), click());
+            onView(withTagValue(is("device_role:BOTH"))).perform(revealAboveNavigation(), click());
             onView(withHint(R.string.authenticator_code)).inRoot(isDialog()).check(matches(isDisplayed()));
             waitForControllerKeyboard();
             onView(withText(android.R.string.cancel)).inRoot(isDialog()).perform(click());
@@ -188,7 +189,7 @@ public final class DeviceRoleAndroidTest {
             assertEquals(0, verifications.get());
             assertFalse(ControllerPinManager.isConfigured(context));
 
-            onView(withTagValue(is("device_role:BOTH"))).perform(scrollTo(), click());
+            onView(withTagValue(is("device_role:BOTH"))).perform(revealAboveNavigation(), click());
             onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).perform(replaceText("5729"));
             onView(withHint(R.string.controller_pin_confirm_label)).inRoot(isDialog())
                     .perform(replaceText("5729"), closeSoftKeyboard());
