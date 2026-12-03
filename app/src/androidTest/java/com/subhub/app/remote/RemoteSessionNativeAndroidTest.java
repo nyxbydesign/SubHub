@@ -13,6 +13,7 @@ import com.subhub.app.commitment.CommitmentManager;
 import com.subhub.app.people.LocalSessionControls;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.stats.RemoteSessionStatsFixture;
 import com.subhub.app.stats.StatsRepository;
@@ -53,7 +54,7 @@ public class RemoteSessionNativeAndroidTest {
         stats = RemoteSessionStatsFixture.create(context);
         nativeSession = RemoteSessionNative.installLegacyFixture(context, () -> stats,
                 (android.app.Application) target.getApplicationContext());
-        wasDom = ControllerPinManager.isDomModeActive(); ControllerPinManager.enterDomMode();
+        wasDom = ControllerPinManager.isDomModeActive(); ControllerWorkspaceTestFixture.selectDom();
         RemoteSessionClock.observe(context);
     }
     private SharedPreferences.Editor editor(SharedPreferences.Editor saved, String name) {
@@ -73,7 +74,7 @@ public class RemoteSessionNativeAndroidTest {
         for (String name : new String[]{SettingsRepository.PREFERENCES_NAME, StatsRepository.PREFS_NAME,
                 com.subhub.app.penance.PenanceManager.PREFS_NAME}) target.getSharedPreferences(prefix + name, 0).edit().clear().commit();
         stats.sessionStamp();
-        if (wasDom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+        if (wasDom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
     }
     private SharedPreferences main() { return context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0); }
     private int count() { return context.getSharedPreferences(StatsRepository.PREFS_NAME, 0).getInt("sessions_count", 0); }

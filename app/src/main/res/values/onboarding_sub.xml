@@ -37,6 +37,4 @@
     <string name="onboarding_sub_hardcore_payments_body">Auto-Pay needs separate consent and a verified saved wallet. When enabled with Hardcore Mode and a permanent session active, it can send repeated Tribute payments after their correction windows, within your daily and weekly caps. The session stays active until ended. If you enabled Auto-Pay for timed sessions, review and enable it again.</string>
     <string name="onboarding_sub_hardcore_action">Hardcore settings</string>
 
-    <string name="onboarding_sub_security_title">Keyholder and recovery</string>
-    <string name="onboarding_sub_security_body">A local keyholder PIN is optional when unpaired. When paired, your Dom provides a keyholder code for local recovery and unpairing; ordinary contract changes stay with your Dom. Check this access before enabling Hardcore.</string>
 </resources>

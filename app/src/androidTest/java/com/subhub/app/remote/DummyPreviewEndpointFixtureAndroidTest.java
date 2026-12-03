@@ -10,6 +10,7 @@ import org.junit.After;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
 
@@ -49,7 +50,7 @@ public final class DummyPreviewEndpointFixtureAndroidTest {
             } catch (Throwable restore) { if (failure == null) failure = restore; else failure.addSuppressed(restore); }
             try {
                 if (wasDom != ControllerPinManager.isDomModeActive()) {
-                    if (wasDom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+                    if (wasDom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
                 }
             } catch (Throwable restore) { if (failure == null) failure = restore; else failure.addSuppressed(restore); }
         }

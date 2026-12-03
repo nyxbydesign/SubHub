@@ -9,7 +9,7 @@ import android.widget.TextView;
 import com.subhub.app.MainActivity;
 import com.subhub.app.R;
 
-/** Shared Dom/Sub role toggle for settings-changing surfaces. */
+/** Shared Dom/Sub workspace switch for Both devices. */
 public final class ControllerEditMode {
     public interface Listener {
         void onEditStateChanged(boolean editing);
@@ -30,7 +30,6 @@ public final class ControllerEditMode {
                 && !activePactSurface) {
             button.setVisibility(View.GONE);
             listener.onEditStateChanged(false);
-            enterSubMode(activity);
             return;
         }
         button.setOnClickListener(view -> toggle());
@@ -43,14 +42,13 @@ public final class ControllerEditMode {
     }
 
     public static void renderButton(Activity activity, TextView button) {
-        boolean unlocked = ControllerPinManager.isDomWorkspaceUnlocked();
-        if (!canSwitchWorkspace(activity)) button.setVisibility(View.GONE);
         boolean domWorkspace = DeviceRolePreferences.isDomWorkspace(activity);
-        button.setText(unlocked ? R.string.role_dom : R.string.role_sub);
+        button.setVisibility(canSwitchWorkspace(activity) ? View.VISIBLE : View.GONE);
+        button.setText(domWorkspace ? R.string.role_dom : R.string.role_sub);
         button.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, 0, 0);
-        button.setContentDescription(activity.getString(unlocked ? R.string.role_enter_sub : R.string.role_enter_dom));
+        button.setContentDescription(activity.getString(domWorkspace ? R.string.role_enter_sub : R.string.role_enter_dom));
         androidx.appcompat.widget.TooltipCompat.setTooltipText(button, button.getContentDescription());
-        button.setSelected(unlocked);
+        button.setSelected(domWorkspace);
         TextView badge = activity.findViewById(R.id.header_role_badge);
         if (badge != null) badge.setText(domWorkspace ? R.string.role_dom : R.string.role_sub);
     }
@@ -78,16 +76,8 @@ public final class ControllerEditMode {
     }
 
     private void toggle() {
-        if (isEditing()) {
-            if (supportsSubSurface()) {
-                ControllerPinManager.enterSubMode();
-                refresh();
-            } else {
-                enterSubMode(activity);
-            }
-        } else {
-            ControllerPinGate.unlock(activity, this::refresh, false);
-        }
+        if (supportsSubSurface()) switchWorkspace(activity, this::refresh);
+        else switchWorkspace(activity, () -> returnHome(activity));
     }
 
     private boolean supportsSubSurface() {
@@ -95,9 +85,21 @@ public final class ControllerEditMode {
         return activity instanceof com.subhub.app.popup.PopupStormActivity;
     }
 
-    /** Locks controller access and returns to the configured device workspace. */
-    public static void enterSubMode(Activity activity) {
-        ControllerPinManager.enterSubMode();
+    public static void switchWorkspace(Activity activity, Runnable switched) {
+        if (!canSwitchWorkspace(activity)) return;
+        if (DeviceRolePreferences.isDomWorkspace(activity)) {
+            ControllerPinManager.enterSubMode();
+            if (!DeviceRolePreferences.isDomWorkspace(activity)) switched.run();
+        } else {
+            ControllerPinGate.unlockDomWorkspace(activity, switched, false);
+        }
+    }
+
+    public static void switchWorkspace(Activity activity) {
+        switchWorkspace(activity, () -> returnHome(activity));
+    }
+
+    private static void returnHome(Activity activity) {
         if (activity instanceof MainActivity) return;
         activity.startActivity(new Intent(activity, MainActivity.class)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));

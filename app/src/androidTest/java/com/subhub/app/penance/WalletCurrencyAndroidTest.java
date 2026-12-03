@@ -21,6 +21,7 @@ import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.databinding.ViewWalletConnectionBinding;
 import com.subhub.app.help.HelpActivity;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.FeatureModuleManager;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
 import org.json.JSONObject;
@@ -266,7 +267,7 @@ public final class WalletCurrencyAndroidTest {
 
     @Test public void currencySelectorIsControllerGatedAndPersistsConfirmedChoice() {
         new PayPalCredentialStore(context).clear();
-        com.subhub.app.security.ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (androidx.test.core.app.ActivityScenario<com.subhub.app.penance.PenanceActivity> scenario =
                 androidx.test.core.app.ActivityScenario.launch(com.subhub.app.penance.PenanceActivity.class)) {
             scenario.onActivity(activity -> {
@@ -312,7 +313,7 @@ public final class WalletCurrencyAndroidTest {
         assertTrue(manager.changeCurrency("USD"));
         assertEquals(0, manager.snapshot(System.currentTimeMillis()).getDueCents());
         for (boolean dom : new boolean[] {true, false}) {
-            if (dom) ControllerPinManager.enterDomMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom();
             else ControllerPinManager.enterSubMode();
             try (ActivityScenario<PenanceActivity> scenario = ActivityScenario.launch(PenanceActivity.class)) {
                 scenario.onActivity(activity -> assertEquals(dom, ControllerPinManager.isDomModeActive()));

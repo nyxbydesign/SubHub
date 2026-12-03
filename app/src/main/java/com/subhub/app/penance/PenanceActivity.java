@@ -360,11 +360,9 @@ public final class PenanceActivity extends AppCompatActivity {
     }
 
     private void toggleEditSession() {
-        if (ControllerPinManager.isDomModeActive()) {
-            // Flush the last edit before leaving the role that is allowed to save it.
-            commitRules(true);
-            FeatureEditorSession.leaveEditor(this);
-        } else ControllerPinGate.unlock(this, this::applyEditState, false);
+        if (FeatureEditorSession.remote(this) || !ControllerEditMode.canSwitchWorkspace(this)) return;
+        if (ControllerPinManager.isDomModeActive()) commitRules(true);
+        ControllerEditMode.switchWorkspace(this);
     }
 
     private void applyEditState() {

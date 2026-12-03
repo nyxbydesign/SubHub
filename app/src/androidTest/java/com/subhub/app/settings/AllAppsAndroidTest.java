@@ -12,6 +12,7 @@ import com.subhub.app.people.LocalAppsActivity;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonRoutes;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import java.util.*;
 import org.junit.*;
 
@@ -22,8 +23,8 @@ public final class AllAppsAndroidTest {
     @Before public void fixture() {
         preferences = context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0);
         original = preferences.getAll();
-        ControllerPinManager.setPin(context, "2468");
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.setPin(context, "2468");
+        ControllerWorkspaceTestFixture.selectDom();
         AppModeManager scope = new AppModeManager(context);
         scope.setAllAppsEnabled(false);
         scope.saveIncludedPackages(Set.of("com.android.settings"));

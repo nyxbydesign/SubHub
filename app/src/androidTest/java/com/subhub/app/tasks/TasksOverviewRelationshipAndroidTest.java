@@ -29,6 +29,7 @@ import com.subhub.app.people.ProfileData;
 import com.subhub.app.relationships.RelationshipPanel;
 import com.subhub.app.relationships.RelationshipUi;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.SubFeaturePolicy;
 import com.subhub.app.settings.SettingsRepository;
@@ -93,8 +94,8 @@ public final class TasksOverviewRelationshipAndroidTest {
         assertTrue(context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
                 .putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.BOTH.name()).commit());
         ControllerPinManager.initialize(context);
-        assertTrue(ControllerPinManager.setPin(context, "2468"));
-        ControllerPinManager.enterDomMode();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
+        ControllerWorkspaceTestFixture.selectDom();
         OnboardingState.complete(context);
         People.installLocalProjection(ignored -> person(PersonId.LOCAL, "Fixture local Sub", PersonSnapshot.Connection.LOCAL));
         RelationshipUi.install(new Provider(snapshot(Collections.emptyList())));

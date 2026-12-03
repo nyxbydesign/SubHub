@@ -34,6 +34,7 @@ import com.subhub.app.BuildConfig;
 import com.subhub.app.R;
 import com.subhub.app.censor.android.ProductCensorQualification;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.service.ScreenshotAccessibilityService;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
 
@@ -139,7 +140,7 @@ public final class DevelopmentUpdateScheduleAndroidTest {
             if (receiver != null) context.getPackageManager().setComponentEnabledSetting(
                     receiver, previousReceiver, android.content.pm.PackageManager.DONT_KILL_APP);
             if (ControllerPinManager.isDomModeActive() != previousDom) {
-                if (previousDom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+                if (previousDom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             }
         }
         boolean managerRestored = originalManager == null || WorkManager.getInstance(context) == originalManager;

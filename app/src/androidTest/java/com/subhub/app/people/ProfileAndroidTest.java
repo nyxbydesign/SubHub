@@ -28,6 +28,7 @@ import com.subhub.app.atmosphere.GagActivity;
 import com.subhub.app.atmosphere.GagParticipation;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.security.SubFeaturePolicy;
@@ -61,7 +62,7 @@ public final class ProfileAndroidTest {
             before.put(store, new LinkedHashMap<>(context.getSharedPreferences(store, 0).getAll()));
         new SettingsRepository(context).preferences().edit().putString(DeviceRolePreferences.KEY_MODE,
                 DeviceRolePreferences.Mode.BOTH.name()).commit();
-        assertTrue(ControllerPinManager.setPin(context, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
         ControllerPinManager.enterSubMode();
         OnboardingState.complete(context);
         context.getSharedPreferences(SubFeaturePolicy.STORE, 0).edit().putBoolean("censor", true).commit();
@@ -127,7 +128,7 @@ public final class ProfileAndroidTest {
 
     @Test public void editsSaveAtomicallyAndCancelledDraftsLeaveBothRoleProfilesUnchanged() {
         assertTrue(ProfileStore.save(context, false, "Saved Sub", "Original Sub bio", ""));
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         assertTrue(ProfileStore.save(context, true, "Saved Dom", "Original Dom bio", ""));
         ControllerPinManager.enterSubMode();
         Intent edit = new Intent(context, ProfileEditorActivity.class).putExtra(ProfileEditorActivity.EXTRA_DOM, false);
@@ -154,14 +155,14 @@ public final class ProfileAndroidTest {
         }
         assertEquals("Updated Sub", ProfileStore.load(context, false).name);
         assertFalse(ProfileStore.save(context, true, "Wrong owner", "", ""));
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         assertFalse(ProfileStore.save(context, false, "Wrong owner", "", ""));
     }
 
     @Test public void emptyAboutMeIsOptionalAndOnlyChangesOnSaveForEitherRole() throws Exception {
         String avatar = profileImage(Color.rgb(67, 135, 208));
         for (boolean dom : new boolean[]{false, true}) {
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             assertTrue(ProfileStore.save(context, dom, "Keep this name", "Original biography", avatar, "Fixture gender", 29));
             ProfileData original = ProfileStore.load(context, dom), other = ProfileStore.load(context, !dom);
             Intent edit = new Intent(context, ProfileEditorActivity.class).putExtra(ProfileEditorActivity.EXTRA_DOM, dom);
@@ -350,7 +351,7 @@ public final class ProfileAndroidTest {
             ProfileEditorActivity editor = resumed(ProfileEditorActivity.class);
             InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
                 CompoundButton stale = editor.findViewById(android.R.id.content).findViewWithTag("sub_feature:tasks");
-                ControllerPinManager.enterDomMode(); stale.performClick();
+                ControllerWorkspaceTestFixture.selectDom(); stale.performClick();
                 editor.findViewById(android.R.id.content).findViewWithTag("profile_save").performClick();
                 assertTrue(SubFeaturePolicy.chosen(context, "tasks")); ControllerPinManager.enterSubMode();
             });
@@ -424,7 +425,7 @@ public final class ProfileAndroidTest {
             dictionary.removeCustomWord(word);
             if (dictionary.isLearningEnabled() != priorLearning) dictionary.setLearningEnabled(priorLearning);
         }
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         boolean prior = GagParticipation.allowed(context);
         assertFalse(GagParticipation.setAllowed(context, !prior));
         assertEquals(prior, GagParticipation.allowed(context));
@@ -438,7 +439,7 @@ public final class ProfileAndroidTest {
 
     @Test public void nativeRoleSwitchesKeepDomAndSubIdentitySeparate() {
         assertTrue(ProfileStore.save(context, false, "Fixture Sub", "Sub bio", ""));
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         assertTrue(ProfileStore.save(context, true, "Fixture Dom", "Dom bio", ""));
         ControllerPinManager.enterSubMode();
         try (ActivityScenario<ProfileActivity> scenario = ActivityScenario.launch(ProfileActivity.class)) {
@@ -457,13 +458,13 @@ public final class ProfileAndroidTest {
 
     @Test public void returningToProfileAfterAnotherWorkspaceChangeUsesTheCurrentRoleOnFirstResume() {
         assertTrue(ProfileStore.save(context, false, "Returning Sub", "Sub identity", ""));
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         assertTrue(ProfileStore.save(context, true, "Returning Dom", "Dom identity", ""));
         ControllerPinManager.enterSubMode();
         try (ActivityScenario<ProfileActivity> scenario = ActivityScenario.launch(ProfileActivity.class)) {
             assertSelf(scenario, false, "Returning Sub");
             scenario.moveToState(androidx.lifecycle.Lifecycle.State.STARTED);
-            ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
             scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED);
             assertSelf(scenario, true, "Returning Dom");
             scenario.moveToState(androidx.lifecycle.Lifecycle.State.STARTED);
@@ -473,55 +474,39 @@ public final class ProfileAndroidTest {
         }
     }
 
-    @Test @SdkSuppress(minSdkVersion = 29) public void domOnlyOwnProfileStaysEditableWhileStatisticsRequireTheExistingPin() throws Exception {
+    @Test @SdkSuppress(minSdkVersion = 29) public void domOnlyOwnProfileAndStatisticsStayAvailableWithoutPin() throws Exception {
         new SettingsRepository(context).preferences().edit().putString(DeviceRolePreferences.KEY_MODE,
                 DeviceRolePreferences.Mode.DOM_ONLY.name()).commit();
         ControllerPinManager.enterSubMode();
-        assertTrue(ProfileStore.save(context, true, "My Dom profile", "Own profile while locked", ""));
+        assertTrue(ProfileStore.save(context, true, "My Dom profile", "My own profile", ""));
         try (ActivityScenario<ProfileActivity> scenario = ActivityScenario.launch(ProfileActivity.class)) {
             assertSelf(scenario, true, "My Dom profile");
-            assertFalse(ControllerPinManager.isDomModeActive());
-            capture(scenario, "dom-only-locked-profile").recycle();
+            assertTrue(DeviceRolePreferences.isDomWorkspace(context));
+            capture(scenario, "dom-only-profile").recycle();
             onView(tag("profile_edit")).perform(revealAboveNavigation(), click());
             onView(withId(R.id.header_role_badge)).check(
                     androidx.test.espresso.assertion.ViewAssertions.matches(withText(R.string.role_dom)));
             onView(tag("profile_name:dom")).perform(revealAboveNavigation(), replaceText("Updated own Dom"), closeSoftKeyboard());
             onView(tag("profile_save")).perform(revealAboveNavigation(), click());
             assertSelf(scenario, true, "Updated own Dom");
-            onView(tag("profile_stats_unlock")).perform(revealAboveNavigation(), click());
-            onView(withHint(R.string.controller_pin_label)).check(
-                    androidx.test.espresso.assertion.ViewAssertions.matches(isDisplayed()));
-            assertFalse(ControllerPinManager.isDomModeActive());
-            onView(withHint(R.string.controller_pin_label)).perform(closeSoftKeyboard());
-            onView(withText(android.R.string.cancel)).perform(click());
-            onView(withHint(R.string.controller_pin_label)).check(
-                    androidx.test.espresso.assertion.ViewAssertions.doesNotExist());
-            scenario.onActivity(a -> {
-                assertTrue(a.findViewById(R.id.stats_section_profile).isSelected());
-                assertNull(a.findViewById(R.id.stats_lifetime_summary));
-                assertNull(a.findViewById(R.id.daily_statistics_panel));
-                assertNull(a.findViewById(R.id.achievement_list));
-            });
-            onView(tag("profile_stats_unlock")).perform(revealAboveNavigation(), click());
-            onView(withHint(R.string.controller_pin_label)).perform(replaceText("2468"), closeSoftKeyboard());
-            onView(withText(R.string.controller_pin_unlock)).perform(click());
+            onView(tag("profile_stats_unlock")).check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist());
+            onView(withHint(R.string.controller_pin_label)).check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist());
             await(scenario, a -> a.findViewById(R.id.stats_lifetime_summary) != null
                     && a.findViewById(R.id.stats_lifetime_summary).isShown());
             scenario.onActivity(a -> {
                 assertTrue(a.findViewById(R.id.stats_lifetime_summary).isShown());
                 assertEquals(View.GONE, a.findViewById(R.id.button_edit_lock).getVisibility());
-                assertEquals(View.GONE, a.getWindow().getDecorView().findViewWithTag("profile_stats_locked").getVisibility());
             });
             onView(withId(R.id.stats_section_profile)).perform(revealAboveNavigation(), click());
             scenario.onActivity(a -> ControllerPinManager.enterSubMode());
             scenario.recreate();
             assertSelf(scenario, true, "Updated own Dom");
-            assertFalse(ControllerPinManager.isDomModeActive());
+            assertTrue(DeviceRolePreferences.isDomWorkspace(context));
         }
     }
 
     @Test @SdkSuppress(minSdkVersion = 29) public void pairedSubContractStartsWithReadOnlyAllowancesAndProfileHasNoDeviceFiller() throws Exception {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         PersonId id = new PersonId("remote_" + String.join("", Collections.nCopies(64, "a"))
                 + "_" + String.join("", Collections.nCopies(32, "b")));
         Map<String, Boolean> consent = new LinkedHashMap<>();
@@ -705,7 +690,7 @@ public final class ProfileAndroidTest {
         String avatar;
         try { avatar = ProfileImages.encode(portrait); } finally { portrait.recycle(); }
         assertTrue(ProfileStore.save(context, false, "Mara Sinclair", "Books, walks and quiet evenings.\nTaking things one day at a time.", avatar));
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         assertTrue(ProfileStore.save(context, true, "Alex Morgan", "Clear expectations and good communication.", avatar));
         context.getSharedPreferences(SubFeaturePolicy.STORE, 0).edit().putBoolean("censor", false)
                 .putBoolean("limits", true).putBoolean("wallet", true).putBoolean("subliminal", false).putBoolean("popup", true).commit();
@@ -718,7 +703,7 @@ public final class ProfileAndroidTest {
             DeviceRolePreferences.Mode mode = name.startsWith("both") ? DeviceRolePreferences.Mode.BOTH
                     : dom ? DeviceRolePreferences.Mode.DOM_ONLY : DeviceRolePreferences.Mode.SUB_ONLY;
             new SettingsRepository(context).preferences().edit().putString(DeviceRolePreferences.KEY_MODE, mode.name()).commit();
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             try (ActivityScenario<ProfileActivity> scenario = ActivityScenario.launch(ProfileActivity.class)) {
                 assertSelf(scenario, dom, dom ? "Alex Morgan" : "Mara Sinclair");
                 await(scenario, a -> avatarReady(a.findViewById(android.R.id.content)));
@@ -778,7 +763,7 @@ public final class ProfileAndroidTest {
 
     @Test @SdkSuppress(minSdkVersion = 29)
     public void domProfileKeepsAllTimeInlineAndUsesSharedAchievementsCard() throws Exception {
-        assertTrue(ControllerPinManager.verify(context, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
         try (ActivityScenario<ProfileActivity> scenario = ActivityScenario.launch(ProfileActivity.class)) {
             await(scenario, activity -> {
                 View root = activity.findViewById(android.R.id.content);
@@ -906,7 +891,7 @@ public final class ProfileAndroidTest {
     }
 
     @Test @SdkSuppress(minSdkVersion = 29) public void compactReadOnlyAllowancesKeepUnknownAndDeniedChoicesWithoutEditControls() throws Exception {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         PersonId id = new PersonId("remote_" + String.join("", Collections.nCopies(64, "a")) + "_" + String.join("", Collections.nCopies(32, "b")));
         AtomicReference<PersonSnapshot> current = new AtomicReference<>();
         PersonSnapshot base = new PersonSnapshot(id, "Paired Sub", "Fixture device", "Contract", "Inactive",
@@ -945,7 +930,7 @@ public final class ProfileAndroidTest {
             scenario.onActivity(a -> assertAboveNavigation(a, (View) a.findViewById(android.R.id.content)
                     .findViewWithTag("feature_consent_grid").getParent(), true));
         }
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         PersonId id = new PersonId("remote_" + String.join("", Collections.nCopies(64, "a")) + "_" + String.join("", Collections.nCopies(32, "b")));
         Map<String, Boolean> consent = new LinkedHashMap<>();
         for (String key : SubFeaturePolicy.FEATURES) consent.put(key, !"censor".equals(key));
@@ -1081,10 +1066,10 @@ public final class ProfileAndroidTest {
     @Test @SdkSuppress(minSdkVersion = 29)
     public void bothRoleProfileCardsUseSwitchAndSingleRolesKeepTheirIdentity() throws Exception {
         for(DeviceRolePreferences.Mode mode:new DeviceRolePreferences.Mode[]{DeviceRolePreferences.Mode.BOTH,DeviceRolePreferences.Mode.DOM_ONLY,DeviceRolePreferences.Mode.SUB_ONLY}) {
-            ControllerPinManager.enterDomMode();assertTrue(DeviceRolePreferences.set(context,mode));
+            ControllerWorkspaceTestFixture.selectDom();assertTrue(DeviceRolePreferences.set(context,mode));
             for(boolean dom:new boolean[]{false,true}) {
                 if(dom&&mode==DeviceRolePreferences.Mode.SUB_ONLY || !dom&&mode==DeviceRolePreferences.Mode.DOM_ONLY)continue;
-                if(dom)ControllerPinManager.enterDomMode();else ControllerPinManager.enterSubMode();
+                if(dom)ControllerWorkspaceTestFixture.selectDom();else ControllerPinManager.enterSubMode();
                 assertTrue(ProfileStore.save(context,dom,dom?"Own Dom":"Own Sub","Clear communication.",""));
                 try(ActivityScenario<ProfileActivity> scenario=ActivityScenario.launch(ProfileActivity.class)) {
                     scenario.onActivity(a->{
@@ -1118,7 +1103,7 @@ public final class ProfileAndroidTest {
 
     @Test @SdkSuppress(minSdkVersion = 29) public void profileSelectorsUseEqualHalvesOrAReadableStack() throws Exception {
         for (boolean dom : new boolean[]{false, true}) {
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             try (ActivityScenario<ProfileActivity> scenario = ActivityScenario.launch(ProfileActivity.class)) {
                 capture(scenario, dom ? "equal-selectors-dom" : "equal-selectors-sub").recycle();
                 scenario.onActivity(a -> {

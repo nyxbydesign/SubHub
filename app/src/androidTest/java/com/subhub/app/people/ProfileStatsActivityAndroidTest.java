@@ -35,6 +35,7 @@ import com.subhub.app.commitment.CommitmentManager;
 import com.subhub.app.journal.JournalRuntime;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
@@ -81,7 +82,7 @@ public final class ProfileStatsActivityAndroidTest {
         CommitmentManager.emergencyRelease(context);
         new StatsRepository(context).endSession();
         OnboardingState.complete(context);
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         prior = ActivitySources.repository();
         ActivitySources.install(source);
         Set<String> apps = Set.of("com.android.chrome", "com.android.settings");

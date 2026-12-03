@@ -6,7 +6,7 @@ import com.subhub.app.R;
 import com.subhub.app.util.PreferencePage;
 import com.subhub.app.util.PrimaryHeader;
 
-/** One setup destination selects local PIN control or a paired remote keyholder. */
+/** Opens pairing or the current remote keyholder. */
 public final class AuthenticatorActivity extends PreferencePage {
     private KeyholderSetupView setup;
 

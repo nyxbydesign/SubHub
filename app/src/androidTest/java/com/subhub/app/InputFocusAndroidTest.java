@@ -23,6 +23,7 @@ import com.subhub.app.help.HelpActivity;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinGate;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
 import com.subhub.app.util.ThemedDialogs;
@@ -43,7 +44,7 @@ public class InputFocusAndroidTest {
         }
         context.getSharedPreferences("subhub_privacy", 0).edit().putBoolean("app_lock", false).commit();
         OnboardingState.complete(context);
-        ControllerPinManager.setPin(context, "2468");
+        ControllerWorkspaceTestFixture.setPin(context, "2468");
         ControllerPinManager.enterSubMode();
     }
     @After public void restore() {
@@ -87,7 +88,7 @@ public class InputFocusAndroidTest {
     @Test public void domUnlockAndSetupKeepAutomaticFocusAndKeyboard() {
         AtomicReference<View> pin = new AtomicReference<>();
         try (ActivityScenario<HelpActivity> page = ActivityScenario.launch(HelpActivity.class)) {
-            page.onActivity(a -> ControllerPinGate.unlock(a, () -> {}, false));
+            page.onActivity(a -> ControllerPinGate.unlockDomWorkspace(a, () -> {}, false));
             onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).check((view, error) -> {
                 assertNull(error); assertTrue(view.hasFocus()); pin.set(view);
             });
@@ -98,7 +99,7 @@ public class InputFocusAndroidTest {
                         .remove("controller_pin_salt").remove("controller_pin_hash")
                         .remove("controller_keyholder_optional").commit();
                 context.getSharedPreferences("subhub_controller_auth", 0).edit().clear().commit();
-                ControllerPinGate.ensureConfigured(a, () -> {});
+                ControllerPinGate.setupBothPin(a, () -> {});
             });
             onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).check((view, error) -> {
                 assertNull(error); assertTrue(view.hasFocus()); pin.set(view);

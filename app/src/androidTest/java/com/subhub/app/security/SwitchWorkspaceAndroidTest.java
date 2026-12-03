@@ -2,8 +2,6 @@ package com.subhub.app.security;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.widget.EditText;
-import android.widget.LinearLayout;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -29,6 +27,7 @@ import org.junit.runner.RunWith;
 import static org.junit.Assert.*;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.*;
+import static androidx.test.espresso.assertion.ViewAssertions.*;
 import static androidx.test.espresso.matcher.RootMatchers.isDialog;
 import static androidx.test.espresso.matcher.ViewMatchers.*;
 
@@ -63,9 +62,42 @@ public final class SwitchWorkspaceAndroidTest {
                     .remove("commitment_ends_at").remove("commitment_ends_elapsed")
                     .putBoolean(HardcoreModeManager.KEY_REQUESTED, false).commit();
             com.subhub.app.onboarding.OnboardingState.complete(context);
-            assertTrue(ControllerPinManager.setPin(context, "5729"));
+            assertTrue(ControllerWorkspaceTestFixture.setPin(context, "5729"));
             ControllerPinManager.enterSubMode();
         });
+    }
+
+    @Test public void explicitWorkspaceSwitchUsesPinAndSelectedWorkspaceSurvivesRelaunch() {
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
+            onView(withId(R.id.button_edit_lock)).check(matches(withContentDescription(R.string.role_enter_dom)))
+                    .perform(click());
+            onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withHint(R.string.controller_pin_label)).inRoot(isDialog())
+                    .perform(replaceText("0000"), closeSoftKeyboard());
+            onView(withText(R.string.controller_pin_unlock)).inRoot(isDialog()).perform(click());
+            assertFalse(DeviceRolePreferences.isDomWorkspace(context));
+            onView(withHint(R.string.controller_pin_label)).inRoot(isDialog())
+                    .perform(replaceText("5729"), closeSoftKeyboard());
+            onView(withText(R.string.controller_pin_unlock)).inRoot(isDialog()).perform(click());
+            onView(withId(R.id.button_edit_lock)).check(matches(withContentDescription(R.string.role_enter_sub)));
+            assertTrue(DeviceRolePreferences.isDomWorkspace(context));
+            assertFalse(ControllerPinManager.isSessionUnlocked());
+            scenario.recreate();
+            onView(withId(R.id.button_edit_lock)).check(matches(withContentDescription(R.string.role_enter_sub)));
+            onView(withHint(R.string.controller_pin_label)).check(doesNotExist());
+        }
+
+        ControllerPinManager.lockNow();
+        ControllerPinManager.initialize(context);
+        try (ActivityScenario<MainActivity> reopened = ActivityScenario.launch(MainActivity.class)) {
+            onView(withId(R.id.button_edit_lock)).check(matches(withContentDescription(R.string.role_enter_sub)))
+                    .perform(click());
+            onView(withId(R.id.button_edit_lock)).check(matches(withContentDescription(R.string.role_enter_dom)));
+            onView(withHint(R.string.controller_pin_label)).check(doesNotExist());
+            assertFalse(DeviceRolePreferences.isDomWorkspace(context));
+            reopened.recreate();
+            onView(withId(R.id.button_edit_lock)).check(matches(withContentDescription(R.string.role_enter_dom)));
+        }
     }
 
     @Test public void assignedOfflinePinOpensOnlyOwnWorkspaceAndPreservesActiveSub() {
@@ -82,12 +114,12 @@ public final class SwitchWorkspaceAndroidTest {
                     .putString("commitment_session_identity", "12345678-1234-1234-1234-123456789abc").commit();
             SharedPreferences stats = context.getSharedPreferences(StatsRepository.PREFS_NAME, 0);
             stats.edit().putString("active_session_identity", "22345678-1234-1234-1234-123456789abc").commit();
-            Map<String, ?> before = new LinkedHashMap<>(preferences().getAll());
+            Map<String, Object> before = new LinkedHashMap<>(preferences().getAll());
             Map<String, ?> statsBefore = new LinkedHashMap<>(stats.getAll());
             String identity = RuntimeSessionIdentity.current(context);
             RuntimeSessionIdentity.ComponentObservation components = RuntimeSessionIdentity.componentObservation(context);
             assertFalse(identity.isEmpty());
-            assertFalse(ControllerPinManager.verify(context, "5729"));
+            assertFalse(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "5729"));
             assertFalse(ControllerPinManager.verifyLocalDomWorkspace(context, "0000"));
             int reads = stateReads.get();
             assertTrue(ControllerPinManager.verifyLocalDomWorkspace(context, "5729"));
@@ -104,57 +136,52 @@ public final class SwitchWorkspaceAndroidTest {
             assertFalse(ControllerPinManager.canEditConfiguration());
             assertFalse(LocalSessionControls.end(context, PersonId.LOCAL));
             assertEquals(ProtectionStopPolicy.Decision.REQUIRE_CONTROLLER, ProtectionStopPolicy.decision(context));
-            assertFalse(ControllerPinManager.setPin(context, "9371"));
-            assertFalse(ControllerPinManager.removePin(context));
+            assertFalse(ControllerPinManager.enableBoth(context, "9371"));
             assertFalse(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.DOM_ONLY));
             assertTrue(RuntimeSessionIdentity.active(context));
             assertEquals(identity, RuntimeSessionIdentity.current(context));
             assertTrue(components.isCurrent());
             assertEquals(components.signature, RuntimeSessionIdentity.componentSignature(context));
+            before.put("both_dom_workspace", true);
             assertEquals(before, preferences().getAll());
             assertEquals(statsBefore, stats.getAll());
         });
     }
 
-    @Test public void proofRetiresOnLockRoleCredentialOrProviderReplacement() {
+    @Test public void pairedProofRetiresIndependentlyOfPersistedWorkspace() {
         main(() -> {
             KeyholderProvider provider = KeyholderPresentationAndroidTest.provider(KeyholderProvider.State.READY, "Synthetic Dom");
             People.installKeyholder(provider);
             assertTrue(ControllerPinManager.verifyLocalDomWorkspace(context, "5729"));
+            ControllerPinManager.enterPairedAuthorization(provider);
+            assertTrue(ControllerPinManager.isSessionUnlocked());
             long first = ControllerPinManager.domWorkspaceRevision();
             ControllerPinManager.lockNow();
-            assertFalse(ControllerPinManager.isLocalDomWorkspaceUnlocked());
-            assertTrue(ControllerPinManager.verifyLocalDomWorkspace(context, "5729"));
-            assertTrue(ControllerPinManager.domWorkspaceRevision() > first);
-            preferences().edit().putString(DeviceRolePreferences.KEY_MODE, "SUB_ONLY").commit();
-            assertFalse(ControllerPinManager.isLocalDomWorkspaceUnlocked());
-            assertFalse(ControllerPinManager.verifyLocalDomWorkspace(context, "5729"));
-            preferences().edit().putString(DeviceRolePreferences.KEY_MODE, "BOTH").commit();
-            assertFalse(ControllerPinManager.isLocalDomWorkspaceUnlocked());
-            assertTrue(ControllerPinManager.verifyLocalDomWorkspace(context, "5729"));
-            String oldHash = preferences().getString("controller_pin_hash", "");
-            preferences().edit().putString("controller_pin_hash", "replacement").commit();
-            assertFalse(ControllerPinManager.isLocalDomWorkspaceUnlocked());
-            preferences().edit().putString("controller_pin_hash", oldHash).commit();
-            assertFalse(ControllerPinManager.isLocalDomWorkspaceUnlocked());
-            assertTrue(ControllerPinManager.verifyLocalDomWorkspace(context, "5729"));
-            People.installKeyholder(KeyholderPresentationAndroidTest.provider(KeyholderProvider.State.UNAVAILABLE, "Same name"));
-            assertFalse(ControllerPinManager.isLocalDomWorkspaceUnlocked());
-            assertTrue(ControllerPinManager.verifyLocalDomWorkspace(context, "5729"));
+            assertTrue(ControllerPinManager.isLocalDomWorkspaceUnlocked());
             assertFalse(ControllerPinManager.isSessionUnlocked());
+            assertTrue(ControllerPinManager.domWorkspaceRevision() > first);
+
+            People.installKeyholder(KeyholderPresentationAndroidTest.provider(KeyholderProvider.State.UNAVAILABLE, "Same name"));
+            assertTrue(ControllerPinManager.isLocalDomWorkspaceUnlocked());
+            assertFalse(ControllerPinManager.isSessionUnlocked());
+            ControllerPinManager.enterPairedAuthorization(provider);
+            assertFalse(ControllerPinManager.isSessionUnlocked());
+
+            ControllerPinManager.enterSubMode();
+            assertFalse(ControllerPinManager.isLocalDomWorkspaceUnlocked());
+            ControllerPinManager.initialize(context);
+            assertFalse(ControllerPinManager.isLocalDomWorkspaceUnlocked());
         });
     }
 
-    @Test public void freshWorkspacePromptDoesNotReuseUnlockedProof() {
+    @Test public void selectedWorkspaceOpensOwnProfileWithoutRequestingAnotherPin() {
         People.installKeyholder(KeyholderPresentationAndroidTest.provider(KeyholderProvider.State.UNAVAILABLE, "Synthetic Dom"));
         main(() -> assertTrue(ControllerPinManager.verifyLocalDomWorkspace(context, "5729")));
         AtomicInteger accepted = new AtomicInteger();
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-            scenario.onActivity(activity -> ControllerPinGate.authenticateDomWorkspace(activity, accepted::incrementAndGet, false));
-            assertEquals(0, accepted.get());
-            onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).perform(replaceText("5729"), closeSoftKeyboard());
-            onView(withText(R.string.controller_pin_unlock)).inRoot(isDialog()).perform(click());
+            scenario.onActivity(activity -> ControllerPinGate.requireDomWorkspace(activity, accepted::incrementAndGet, false));
             assertEquals(1, accepted.get());
+            onView(withHint(R.string.controller_pin_label)).check(doesNotExist());
             assertFalse(ControllerPinManager.isSessionUnlocked());
             assertTrue(ControllerPinManager.isLocalDomWorkspaceUnlocked());
             onView(withId(R.id.nav_stats)).perform(click());
@@ -196,62 +223,31 @@ public final class SwitchWorkspaceAndroidTest {
         }
     }
 
-    @Test public void localReauthenticationCannotCarryAReviewAcrossLockOrProviderReplacement() {
-        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-            scenario.onActivity(activity -> {
-                assertTrue(ControllerPinManager.verify(activity, "5729"));
-                long reviewed = ControllerPinManager.domWorkspaceRevision();
-                KeyholderProvider provider = People.keyholder();
-                EditText input = new EditText(activity);
-                ControllerCredentialChoice choice = new ControllerCredentialChoice(activity, new LinearLayout(activity), input);
-                assertFalse(ControllerPinManager.verify(activity, "0000", provider, reviewed));
-                input.setText("5729");
-                assertTrue(choice.verify(reviewed));
-                assertEquals(reviewed, ControllerPinManager.domWorkspaceRevision());
-
-                ControllerPinManager.enterSubMode();
-                assertFalse(choice.verify(reviewed));
-                assertFalse(ControllerPinManager.isDomModeActive());
-                assertTrue(ControllerPinManager.verify(activity, "5729"));
-                assertFalse(choice.verify(reviewed));
-                long nextReview = ControllerPinManager.domWorkspaceRevision();
-                assertFalse(ControllerPinManager.verify(activity, "5729", provider, reviewed));
-
-                People.installKeyholder(new KeyholderProvider() {
-                    public State state() { return State.NONE; }
-                    public String assignedDomName() { return ""; }
-                    public ControllerAuthenticator.Result verifyCode(String code) {
-                        throw new AssertionError("A local review must never use a substituted provider's code");
-                    }
-                });
-                assertFalse(choice.verify(nextReview));
-                assertFalse(ControllerPinManager.verify(activity, "5729", provider, nextReview));
-            });
-        }
-    }
-
     @Test public void protectedCredentialChoiceStillRequiresAssignedRemoteCode() {
         People.installKeyholder(new KeyholderProvider() {
             public State state() { return State.READY; }
             public String assignedDomName() { return "Synthetic Dom"; }
             public ControllerAuthenticator.Result verifyCode(String code) {
                 if (!"684219".equals(code)) return ControllerAuthenticator.Result.INVALID;
-                ControllerPinManager.enterDomMode();
+                ControllerPinManager.enterPairedAuthorization(this);
                 return ControllerAuthenticator.Result.SUCCESS;
             }
         });
+        AtomicInteger authorized = new AtomicInteger();
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
-            scenario.onActivity(activity -> {
-                EditText input = new EditText(activity);
-                ControllerCredentialChoice choice = new ControllerCredentialChoice(activity, new LinearLayout(activity), input);
-                input.setText("5729"); assertFalse(choice.verify());
-                assertFalse(ControllerPinManager.isDomModeActive());
-                input.setText("684219"); assertTrue(choice.verify());
-                assertTrue(ControllerPinManager.isDomModeActive());
-                assertTrue(ControllerPinManager.isSessionUnlocked());
-                assertTrue(ControllerPinManager.isDomWorkspaceUnlocked());
-                assertFalse(ControllerPinManager.isLocalDomWorkspaceUnlocked());
-            });
+            scenario.onActivity(activity -> ControllerPinGate.authenticatePaired(activity, authorized::incrementAndGet, false));
+            onView(withHint(R.string.authenticator_code)).inRoot(isDialog())
+                    .perform(replaceText("5729"), closeSoftKeyboard());
+            onView(withText(R.string.controller_pin_unlock)).inRoot(isDialog()).perform(click());
+            assertEquals(0, authorized.get());
+            assertFalse(ControllerPinManager.isSessionUnlocked());
+
+            onView(withHint(R.string.authenticator_code)).inRoot(isDialog())
+                    .perform(replaceText("684219"), closeSoftKeyboard());
+            onView(withText(R.string.controller_pin_unlock)).inRoot(isDialog()).perform(click());
+            assertEquals(1, authorized.get());
+            assertTrue(ControllerPinManager.isSessionUnlocked());
+            assertFalse(ControllerPinManager.isLocalDomWorkspaceUnlocked());
         }
     }
 }

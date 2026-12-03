@@ -25,6 +25,7 @@ import com.subhub.app.remote.RemoteSession;
 import com.subhub.app.remote.RemoteStore;
 import com.subhub.app.remote.TimedPairingFixture;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.settings.SettingsRepository;
@@ -62,7 +63,7 @@ public final class JournalCurrentAudienceAndroidTest {
         InstrumentationRegistry.getInstrumentation().getUiAutomation();
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
         new SettingsRepository(context).preferences().edit().putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.BOTH.name()).commit();
-        assertTrue(ControllerPinManager.setPin(context, "2468")); unlockDom();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468")); unlockDom();
         root = new File(context.getCacheDir(), "journal-current-" + UUID.randomUUID()); assertTrue(root.mkdir());
         dn = "journal-current-dom-" + UUID.randomUUID(); sn = "journal-current-sub-" + UUID.randomUUID();
         dj = "journal-current-dj-" + UUID.randomUUID(); sj = "journal-current-sj-" + UUID.randomUUID();
@@ -76,7 +77,7 @@ public final class JournalCurrentAudienceAndroidTest {
         serving = Executors.newSingleThreadExecutor(); pair();
     }
     private static byte[] seed() { byte[] bytes = new byte[32]; new SecureRandom().nextBytes(bytes); return bytes; }
-    private void unlockDom() { assertTrue(ControllerPinManager.verify(context, "2468")); ControllerPinManager.enterDomMode(); }
+    private void unlockDom() { assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468")); ControllerWorkspaceTestFixture.selectDom(); }
     private static Object storage(RemoteStore store, String name, Class<?>[] types, Object... args) throws Exception {
         Method method = RemoteStore.class.getDeclaredMethod(name, types); method.setAccessible(true); return method.invoke(store, args);
     }

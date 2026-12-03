@@ -1,5 +1,7 @@
 package com.subhub.app;
 
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -139,7 +141,7 @@ public final class HomeSettingsStructureContractTest {
 
     @Test public void helpAndDiagnosticsStayInSettingsWhilePaymentsBelongToWallet() {
         boolean originallyDom = com.subhub.app.security.ControllerPinManager.isDomModeActive();
-        com.subhub.app.security.ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try {
             try (ActivityScenario<GlobalSettingsActivity> scenario =
                          ActivityScenario.launch(GlobalSettingsActivity.class)) {
@@ -177,7 +179,7 @@ public final class HomeSettingsStructureContractTest {
                 wallet.onActivity(activity -> assertTrue(activity.findViewById(R.id.paypal_card).isShown()));
             }
         } finally {
-            if (originallyDom) com.subhub.app.security.ControllerPinManager.enterDomMode();
+            if (originallyDom) ControllerWorkspaceTestFixture.selectDom();
             else com.subhub.app.security.ControllerPinManager.enterSubMode();
         }
     }

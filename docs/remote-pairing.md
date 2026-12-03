@@ -2,22 +2,22 @@
 
 SubHub pairs a Dom device with a Sub device using Iroh. App data stays on the devices. Connections are encrypted between the paired identities; a relay can carry encrypted traffic when a direct connection is unavailable. Pairing does not require a central account or a message-storage service. Relay availability and each phone's network and battery restrictions still affect connectivity.
 
-Choose Dom only, Sub only, or Both for each device. Dom only provides the management workspace without setting up local protection. Device usage is separate from unlocking controller access. Existing installations keep Both until changed; an assigned Dom or active local protection can prevent a capability change.
+Choose Dom only, Sub only, or Both for each device. Dom only opens the management workspace directly. Both requires a PIN for switching from Sub to Dom and remembers the selected workspace across launches. An assigned Dom or active local protection can prevent a device-role change.
 
 ## Pair
 
-1. On the Dom phone, set up local control with a PIN under Settings → Keyholder and enter Dom mode.
+1. On the Dom phone, open the Dom workspace. On a Both device, use the workspace switch and enter the PIN if the Sub workspace is open.
 2. Open People and choose Add Sub. Its QR code opens directly; share or copy the pairing code from that page. The app keeps a usable invitation or automatically replaces an unusable pending attempt. Anyone holding an unused invitation can request pairing, so share it privately.
-3. On the Sub phone, choose Pair with Dom in setup or Settings → Keyholder. Paste the pairing code. Existing invitation links also work, including links opened by a QR reader; SubHub does not require a camera permission. The Sub does not need to create a local PIN first. If it already has local credentials, authenticate before assigning a Dom.
+3. On the Sub phone, choose Pair with Dom in setup or Settings → Keyholder. Paste the pairing code. You can also open an existing invitation link, including one scanned with a QR reader.
 4. Review the device fingerprint and shared controls on both phones, then approve the pairing explicitly. Compare fingerprints with the other person before accepting an unexpected request.
 
-The Sub automatically creates a separate authenticator credential for this relationship. Its paired Dom stores it over the encrypted, identity-bound connection before pairing completes. On the Dom phone, open that Sub’s Connection → Keyholder code and authenticate to view a short-lived code. Codes work on the Sub without an active network connection; a successfully used code cannot be reused. Both phones need the correct time.
+The Sub automatically creates an authenticator credential for this relationship. Its paired Dom stores it over the encrypted, identity-bound connection before pairing completes. In the Dom workspace, open that Sub’s Connection → Keyholder code to view a short-lived code. Codes work on the Sub without an active network connection. A successfully used code cannot be reused. Both phones need the correct time.
 
 For an existing pairing, update both phones and let them sync once to provision the relationship’s keyholder code. If protected credential storage is missing or unreadable, the app refuses to replace it silently. When the devices can still connect, unpair from the Dom and approve a new pairing to establish a new credential.
 
-While a Dom is assigned, the Sub’s keyholder screen offers code-based recovery and hides local PIN controls. Old local credentials cannot replace the assigned Dom. Recovery access allows unpairing; ordinary local Sub configuration remains managed until the relationship is revoked.
+While a Dom is assigned, the Sub’s keyholder screen offers code-based recovery. Recovery access allows unpairing. The assigned Dom manages the Sub configuration until the relationship is revoked.
 
-On a Both device, its existing local PIN can independently open its Dom profile and manage its outgoing Sub relationships, including while its own Dom is offline. That workspace unlock leaves the incoming Sub session, timer, configuration, and protection unchanged. It does not authorize stopping local Sub protection, changing its managed configuration, or unpairing its assigned Dom. Settings → Keyholder remains available for inspecting status when connection or credential checks are unavailable.
+On a Both device, use its workspace PIN to switch to Dom and manage its outgoing Sub relationships, including while its own Dom is offline. Management of its incoming Sub relationship stays with its assigned Dom. Settings → Keyholder shows the relationship status and available recovery actions.
 
 The Dom's lists, Activity, Tasks, and aggregate statistics include the local Sub only after an explicit local relationship is approved. The Sub's own profile, history, and tasks remain independent of that relationship.
 

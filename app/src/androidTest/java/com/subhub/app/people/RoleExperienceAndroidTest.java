@@ -36,6 +36,7 @@ import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.DeviceRolePreferences;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.GlobalSettingsActivity;
 import com.subhub.app.settings.SettingsActivity;
 import com.subhub.app.settings.SettingsRepository;
@@ -94,8 +95,8 @@ public final class RoleExperienceAndroidTest {
         People.installRemoteRepository(null);
         People.installRemoteAuthority(() -> false);
         People.installConnectionUi(null);
-        assertTrue(ControllerPinManager.setPin(context, "2468"));
-        assertTrue(ControllerPinManager.verify(context, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
         assertTrue(new SettingsRepository(context).preferences().edit()
                 .putString(com.subhub.app.security.DeviceRolePreferences.KEY_MODE,
                         com.subhub.app.security.DeviceRolePreferences.Mode.BOTH.name()).commit());
@@ -202,7 +203,7 @@ public final class RoleExperienceAndroidTest {
 
     @Test @SdkSuppress(minSdkVersion = 29)
     public void domNavigatesThroughPeopleAndConfiguresContractThere() throws Exception {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
             await(() -> visibleChildCount(MainActivity.class, R.id.home_dom_overview) >= 2);
             MainActivity home = resumed(MainActivity.class);
@@ -281,7 +282,7 @@ public final class RoleExperienceAndroidTest {
                 return remote(id);
             }
         });
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         Map<String, ?> before = new LinkedHashMap<>(new SettingsRepository(context).preferences().getAll());
         try (ActivityScenario<PersonActivity> scenario = ActivityScenario.launch(new Intent(context, PersonActivity.class)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, remoteId.value()))) {
@@ -308,7 +309,7 @@ public final class RoleExperienceAndroidTest {
     @Test @SdkSuppress(minSdkVersion = 29)
     public void pairedAuthorityDeniesOrdinaryLocalConfigurationEvenInDom() throws Exception {
         People.installRemoteAuthority(() -> true);
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         assertFalse(ControllerPinManager.canEditConfiguration());
         assertFalse(new LocalPersonRepository(context).load(PersonId.LOCAL).can(PersonSnapshot.Capability.EDIT_CONTRACT));
         try (ActivityScenario<PersonActivity> scenario = ActivityScenario.launch(new Intent(context, PersonActivity.class)
@@ -368,7 +369,7 @@ public final class RoleExperienceAndroidTest {
     public void profileStartsPermanentLocalSessionWithoutAnotherMenu() throws Exception {
         keepAccessibilityServices = true;
         automation();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         assertFalse(LocalSessionControls.isActive(context));
         new com.subhub.app.settings.FeatureModuleManager(context).setCensorEnabled(false);
         assertTrue(context.getSharedPreferences("subhub_service_duration_ui", 0).edit()
@@ -400,7 +401,7 @@ public final class RoleExperienceAndroidTest {
     }
     @Test @SdkSuppress(minSdkVersion = 29)
     public void domReachesAndEndsLocalSessionThroughPersonControls() throws Exception {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         new AppModeManager(context).startPermanentService();
         try (ActivityScenario<PersonActivity> scenario = ActivityScenario.launch(new Intent(context, PersonActivity.class)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, PersonId.LOCAL.value()))) {
@@ -421,7 +422,7 @@ public final class RoleExperienceAndroidTest {
 
     @Test @SdkSuppress(minSdkVersion = 29)
     public void localProfileSurvivesRecreationAndEndsUntimedProtection() throws Exception {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         com.subhub.app.appmode.ProtectionSessionManager.markMediaProjectionStarted(context);
         new AppModeManager(context).setArmed(true);
         Intent target = new Intent(context, PersonActivity.class)
@@ -442,7 +443,7 @@ public final class RoleExperienceAndroidTest {
 
     @Test @SdkSuppress(minSdkVersion = 29)
     public void subCanEndSessionOnlyWhenHardcoreIsOff() throws Exception {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         assertTrue(new AppModeManager(context).startPermanentService());
         var hardcore = new com.subhub.app.security.HardcoreModeManager(context);
         hardcore.beginActivation();
@@ -466,7 +467,7 @@ public final class RoleExperienceAndroidTest {
 
     @Test @SdkSuppress(minSdkVersion = 29)
     public void domCanEndPaidPauseWithoutItsExpiryRearmingTheSession() throws Exception {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         new com.subhub.app.penance.PenanceManager(context).configure(true, 100, 500, 2000, 0);
         com.subhub.app.penance.PaidPauseManager pause = new com.subhub.app.penance.PaidPauseManager(context);
         pause.configure(true, 500, 15);
@@ -515,7 +516,7 @@ public final class RoleExperienceAndroidTest {
 
     @Test @SdkSuppress(minSdkVersion = 29)
     public void remoteSessionIntentCannotOperateOnThisDevice() {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         Map<String, ?> before = new LinkedHashMap<>(new SettingsRepository(context).preferences().getAll());
         Intent target = home().putExtra(MainActivity.EXTRA_LOCAL_SESSION, true)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, "peer:synthetic-alex");
@@ -538,7 +539,7 @@ public final class RoleExperienceAndroidTest {
             public void openPairing(Activity activity, boolean dom) { asDom.set(dom); }
             public void openConnection(Activity activity, PersonId id) { }
         });
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<PeopleActivity> scenario = ActivityScenario.launch(PeopleActivity.class)) {
             PeopleActivity people = resumed(PeopleActivity.class);
             await(() -> hasTag(people, "person:" + alex.value()) && hasTag(people, "person:" + sam.value()));
@@ -582,8 +583,8 @@ public final class RoleExperienceAndroidTest {
                     com.subhub.app.security.AuthenticatorActivity.class)));
             com.subhub.app.security.AuthenticatorActivity keyholder = resumed(com.subhub.app.security.AuthenticatorActivity.class);
             onMain(() -> {
-                assertNull(keyholder.findViewById(R.id.keyholder_pin_change_button));
-                assertNull(keyholder.findViewById(R.id.keyholder_remove_pin));
+                assertNoViewWithResourceId(keyholder, "keyholder_pin_change_button");
+                assertNoViewWithResourceId(keyholder, "keyholder_remove_pin");
                 assertNull(keyholder.findViewById(R.id.keyholder_pair_device));
                 assertNoViewWithResourceId(keyholder, "authenticator_pairing_qr");
                 assertEquals("Synthetic Dom", ((TextView) keyholder.findViewById(R.id.keyholder_assigned_dom)).getText().toString());
@@ -601,7 +602,7 @@ public final class RoleExperienceAndroidTest {
             People.installKeyholder(com.subhub.app.security.KeyholderPresentationAndroidTest.provider(
                     com.subhub.app.security.KeyholderProvider.State.NONE, ""));
             People.installRemoteAuthority(() -> false);
-            ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
             scenario.recreate();
             GlobalSettingsActivity domSettings = resumed(GlobalSettingsActivity.class);
             onMain(() -> {
@@ -611,7 +612,7 @@ public final class RoleExperienceAndroidTest {
             tap(domSettings, R.id.settings_connections_security);
             com.subhub.app.security.AuthenticatorActivity local = resumed(com.subhub.app.security.AuthenticatorActivity.class);
             onMain(() -> {
-                assertNotNull(local.findViewById(R.id.keyholder_pin_change_button));
+                assertNoViewWithResourceId(local, "keyholder_pin_change_button");
                 assertNotNull(local.findViewById(R.id.keyholder_pair_device));
                 assertNoViewWithResourceId(local, "authenticator_pairing_qr");
                 assertHeaderTextClearsControls(local);
@@ -633,7 +634,7 @@ public final class RoleExperienceAndroidTest {
             public void editSection(Activity activity, PersonId id, String section) { assertEquals(peer, id); actions.add(section); }
             public void openStats(Activity activity, PersonId id) { assertEquals(peer, id); actions.add("stats"); }
         });
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         Map<String, ?> before = new LinkedHashMap<>(new SettingsRepository(context).preferences().getAll());
         try (ActivityScenario<PersonActivity> scenario = ActivityScenario.launch(new Intent(context, PersonActivity.class)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, peer.value()))) {
@@ -676,7 +677,7 @@ public final class RoleExperienceAndroidTest {
             public void openConnection(Activity activity, PersonId id) { }
             public void openStats(Activity activity, PersonId id) { opened.set(id); }
         });
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<PersonActivity> scenario = ActivityScenario.launch(new Intent(context, PersonActivity.class)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, peer.value()))) {
             PersonActivity profile = resumed(PersonActivity.class);
@@ -709,7 +710,7 @@ public final class RoleExperienceAndroidTest {
                 commands.add(expectedSessionIdentity);
             }
         });
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         new AppModeManager(context).startPermanentService();
         try (ActivityScenario<PersonActivity> scenario = ActivityScenario.launch(new Intent(context, PersonActivity.class)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, peer.value()))) {
@@ -744,7 +745,7 @@ public final class RoleExperienceAndroidTest {
                 fail("An ineligible snapshot must not expose End session");
             }
         });
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         for (PersonSnapshot value : List.of(
                 remoteSession(peer, PersonSnapshot.Freshness.UNKNOWN, true, true, "generation"),
                 remoteSession(peer, PersonSnapshot.Freshness.STALE, true, true, "generation"),
@@ -782,7 +783,7 @@ public final class RoleExperienceAndroidTest {
             public void openPairing(Activity activity) { }
             public void openConnection(Activity activity, PersonId id) { }
         });
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<PersonActivity> page = ActivityScenario.launch(new Intent(context, PersonActivity.class)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, peer.value()))) {
             PersonActivity profile = resumed(PersonActivity.class);
@@ -819,7 +820,7 @@ public final class RoleExperienceAndroidTest {
             public List<PersonId> people() { return List.of(peer); }
             public PersonSnapshot load(PersonId id) { return snapshot; }
         });
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<PersonActivity> scenario = ActivityScenario.launch(new Intent(context, PersonActivity.class)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, peer.value()))) {
             PersonActivity profile = resumed(PersonActivity.class);
@@ -851,7 +852,7 @@ public final class RoleExperienceAndroidTest {
             public void editSection(Activity activity, PersonId id, String section) { fail("Home must not dispatch hidden quick editors"); }
         });
         Map<String, ?> before = new LinkedHashMap<>(new SettingsRepository(context).preferences().getAll());
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
             MainActivity home = resumed(MainActivity.class);
             await(() -> hasTag(home, "home_choose_favorite"));
@@ -931,7 +932,7 @@ public final class RoleExperienceAndroidTest {
         String firstLabel = ProfileViews.targetDiscriminator(context, first, "Pixel 8");
         assertEquals(firstLabel, ProfileViews.targetDiscriminator(context, renamedGeneration, "Pixel 8"));
         assertNotEquals(firstLabel, ProfileViews.targetDiscriminator(context, second, "Pixel 8"));
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<PersonActivity> page = ActivityScenario.launch(new Intent(context, PersonActivity.class)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, PersonId.LOCAL.value()))) {
             PersonActivity profile = resumed(PersonActivity.class);
@@ -953,7 +954,7 @@ public final class RoleExperienceAndroidTest {
 
     @Test @SdkSuppress(minSdkVersion = 29)
     public void profileChildrenRestoreTheirSectionAndBackReturnsToStatus() throws Exception {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<PersonActivity> scenario = ActivityScenario.launch(new Intent(context, PersonActivity.class)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, PersonId.LOCAL.value()))) {
             for (String section : List.of("contracts", "connection")) {
@@ -975,7 +976,7 @@ public final class RoleExperienceAndroidTest {
 
     @Test @SdkSuppress(minSdkVersion = 29)
     public void appsRecreationKeepsTheSavedScopeAndStaleChoicesCannotWrite() throws Exception {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         AppModeManager assignments = new AppModeManager(context);
         Set<String> selected = Set.of("com.android.chrome", "com.android.vending");
         try (ActivityScenario<LocalAppsActivity> scenario = ActivityScenario.launch(new Intent(context, LocalAppsActivity.class)
@@ -1009,7 +1010,7 @@ public final class RoleExperienceAndroidTest {
     public void localContractEditorsRejectMissingRemoteAndSubTargets() {
         Map<String, ?> settings = new LinkedHashMap<>(new SettingsRepository(context).preferences().getAll());
         Map<String, ?> duration = new LinkedHashMap<>(context.getSharedPreferences("subhub_service_duration_ui", 0).getAll());
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         for (Class<? extends Activity> type : List.of(LocalAppsActivity.class)) {
             assertEditorRejected(type, null);
             assertEditorRejected(type, "peer:synthetic-alex");

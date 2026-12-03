@@ -53,6 +53,7 @@ import com.subhub.app.remote.PairingActivity;
 import com.subhub.app.remote.RemoteProtocol;
 import com.subhub.app.remote.RemoteUi;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.SubFeaturePolicy;
 import com.subhub.app.settings.SettingsRepository;
@@ -97,8 +98,8 @@ public final class DummySubPreviewAndroidTest {
         isolateJournalCache();
         assertFalse("Use an idle, owned UI guest", LocalSessionControls.isActive(context));
         assertTrue(context.getSharedPreferences("subhub_dummy_preview", 0).edit().clear().commit());
-        assertTrue(ControllerPinManager.setPin(context, "2468"));
-        assertTrue(ControllerPinManager.verify(context, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
         assertTrue("Fixture role transition must respect the controller guard", DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.BOTH));
         OnboardingState.complete(context);
         String sessionHistory = "";
@@ -125,7 +126,7 @@ public final class DummySubPreviewAndroidTest {
         for(String store:preferenceStores())cleanup.attempt(()->SharedPreferenceTestRestore.restore(
                 context.getSharedPreferences(store,0),saved.containsKey(store)?saved.get(store):Collections.emptyMap()));
         cleanup.attempt(this::restoreJournalCache);
-        cleanup.attempt(()->{if(originalDom)ControllerPinManager.enterDomMode();else ControllerPinManager.enterSubMode();});
+        cleanup.attempt(()->{if(originalDom)ControllerWorkspaceTestFixture.selectDom();else ControllerPinManager.enterSubMode();});
         cleanup.finish();
     }
     private static void closeOwnedFixtures(OwnedFixtureCleanup cleanup,AutoCloseable endpoint,AutoCloseable internal) {
@@ -331,7 +332,7 @@ public final class DummySubPreviewAndroidTest {
             assertTrue("Role loss hides rather than deletes owned data", internalFixture.data.store.read().visible);
         }
         assertRejected(route);
-        ControllerPinManager.enterDomMode(); assertRejected(route); // A new role revision cannot revive an old route.
+        ControllerWorkspaceTestFixture.selectDom(); assertRejected(route); // A new role revision cannot revive an old route.
         assertFalse(DummySubPreview.toggle(context)); assertRejected(route);
         assertTrue(DummySubPreview.toggle(context)); assertRejected(route); // Nor can toggling back on.
         assertRealState(before, rows);
@@ -707,7 +708,7 @@ public final class DummySubPreviewAndroidTest {
             long originalRevision = ControllerPinManager.domWorkspaceRevision();
             ControllerPinManager.enterSubMode();
             await(() -> tagged(author.get(), "points_add_adjustment") == null);
-            assertTrue(ControllerPinManager.verify(context, "2468"));
+            assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
             assertNotEquals(originalRevision, ControllerPinManager.domWorkspaceRevision());
             await(() -> {
                 PointsActivity activity = author.get();
@@ -950,7 +951,7 @@ public final class DummySubPreviewAndroidTest {
         ControllerPinManager.enterSubMode();
         instrumentation.runOnMainSync(() -> assertNull(data.peekPresentation()));
         assertThrows(SecurityException.class, () -> data.loadPresentation(context, after));
-        assertTrue(ControllerPinManager.verify(context, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
     }
 
     private static String sectionDetails(PersonSnapshot snapshot, String key) {
@@ -1064,7 +1065,7 @@ public final class DummySubPreviewAndroidTest {
             assertTrue(drained.await(5, java.util.concurrent.TimeUnit.SECONDS));
             assertEquals(original, internalTotalMinutes(false));
             await(() -> page.get().isFinishing() || page.get().isDestroyed());
-        } finally { release.countDown(); assertTrue(ControllerPinManager.verify(context, "2468")); }
+        } finally { release.countDown(); assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468")); }
     }
 
     @Test public void rapidInternalLimitEditAndBackDrainsTheLatestStagedValueAfterAck() throws Exception {
@@ -1355,7 +1356,7 @@ public final class DummySubPreviewAndroidTest {
         ControllerPinManager.enterSubMode();
         assertRejected(original);
         assertRejected(DummySubPreview.taskNotificationIntent(context,generation));
-        assertTrue(ControllerPinManager.verify(context,"2468"));
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,"2468"));
         assertRejected(original); // Unlocking again does not renew a route from the old controller epoch.
         Intent current=DummySubPreview.taskNotificationIntent(context,generation);
         assertFalse(DummySubPreview.toggle(context));assertTrue(DummySubPreview.toggle(context));

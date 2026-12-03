@@ -684,8 +684,6 @@ public final class RemoteFeature {
     private void requireEnrollmentAccess(){
         if(!com.subhub.app.security.DeviceRolePreferences.supportsSub(context))throw new SecurityException("Sub capability unavailable");
         if(controlsLocal())throw new SecurityException("A Dom is already assigned or recovery is unavailable");
-        boolean credentials=ControllerPinManager.isConfigured(context)||new com.subhub.app.security.ControllerAuthenticator(context).isPaired();
-        if(credentials&&!ControllerPinManager.isSessionUnlocked())throw new SecurityException("Existing keyholder authentication required");
     }
     public CompletableFuture<Enrollment> prepareEnrollment(String code){return submit(()->{
         requireEnrollmentAccess();PairingInvite invite=PairingInvite.parse(code,System.currentTimeMillis());String identity=transport().localIdentity();
@@ -908,28 +906,23 @@ public final class RemoteFeature {
     public void kick(){if(hasConnectedService()){scheduleConnectedSync(0);return;}try{timer.execute(()->{try{if(foreground)tick();}catch(RuntimeException ignored){android.util.Log.w("PeerSync","Sync attempt deferred");}});}catch(RejectedExecutionException ignored){}}
     public boolean isConnected(RemoteStore.Peer peer){return connections.containsValue(key(peer));}
     private static String key(RemoteStore.Peer peer){return peer.identity+":"+peer.generation;}
-    private void requireKeyholder(){store.authorityAccess(()->{if(!ControllerPinManager.isSessionUnlocked()||!ControllerPinManager.hasCredentials(context))throw new SecurityException("Keyholder access required");return null;});}
+    private void requireKeyholder(){store.authorityAccess(()->{if(!ControllerPinManager.isSessionUnlocked())throw new SecurityException("Keyholder access required");return null;});}
     /** Outgoing Dom authority is independent of the incoming Sub's controller availability. */
     void requireDomWorkspace(){
         long revision=ControllerPinManager.domWorkspaceRevision();
         boolean local=ControllerPinManager.isLocalDomWorkspaceUnlocked();
         com.subhub.app.security.KeyholderProvider provider=People.keyholder();
-        com.subhub.app.security.KeyholderProvider.State state=local?null:provider.state();
         store.authorityAccess(()->{
             if(revision!=ControllerPinManager.domWorkspaceRevision()||provider!=People.keyholder()
                     ||local!=ControllerPinManager.isLocalDomWorkspaceUnlocked()
                     ||!com.subhub.app.security.DeviceRolePreferences.supportsDom(context)
                     ||!ControllerPinManager.isDomWorkspaceUnlocked())throw new SecurityException("Dom workspace changed");
-            if(local){if(!ControllerPinManager.isConfigured(context))throw new SecurityException("Local Dom credentials required");}
-            else if(!ControllerPinManager.isSessionUnlocked()
-                    ||state!=com.subhub.app.security.KeyholderProvider.State.NONE&&state!=com.subhub.app.security.KeyholderProvider.State.READY
-                    ||!ControllerPinManager.hasCredentials(context))throw new SecurityException("Keyholder access required");
             return null;
         });
     }
     private PairingService pairing(PeerTransport transport){return pairing(transport,-1);}
     private PairingService pairing(PeerTransport transport,long revision){return new PairingService(store,secrets,transport,keyholder,
-            ()->ControllerPinManager.isSessionUnlocked() && ControllerPinManager.hasCredentials(context),
+            ControllerPinManager::isSessionUnlocked,
             ()->{requireDomWorkspace();if(revision>=0&&revision!=ControllerPinManager.domWorkspaceRevision())throw new SecurityException("Dom workspace changed");return true;},android.os.Build.MODEL,pairingClock);}
 
     private static final class EndpointDeferred extends IOException {
@@ -959,7 +952,12 @@ public final class RemoteFeature {
     private boolean needsBackground() {
         if(!recoveryReady())return false;
         for(RemoteStore.Peer peer:store.peers(true))if(peer.state!=RemoteStore.State.REVOKED || !"true".equals(store.metadata(peer.identity,peer.generation,"revocation_delivered","")))return true;
-        return liveInvitation();
+        try {
+            return liveInvitation();
+        } catch (IllegalStateException unavailable) {
+            // An unverified linking receipt cannot start background sync or prevent the app from opening.
+            return false;
+        }
     }
     private boolean liveInvitation(){
         FormalRelationshipClock.Sample observed=pairingClock.observe();observed.requireValid();

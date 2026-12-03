@@ -360,8 +360,7 @@ public final class PairingActivity extends RemotePage {
     static Intent sharePayload(PairingInvite invite){return new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,invite.code());}
     private void authorizeEnrollment(Runnable action){
         if(com.subhub.app.people.People.keyholder().state()!=com.subhub.app.security.KeyholderProvider.State.NONE){notice(R.string.remote_read_only);return;}
-        if(com.subhub.app.security.ControllerPinManager.isConfigured(this)||new com.subhub.app.security.ControllerAuthenticator(this).isPaired())authorize(action);
-        else action.run();
+        action.run();
     }
     private void confirm(long interactionRevision) {
         if(!visible()||interactionRevision!=visibleRevision)return;

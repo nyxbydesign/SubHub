@@ -27,8 +27,6 @@ import com.subhub.app.R;
 import com.subhub.app.BuildConfig;
 import com.subhub.app.databinding.ActivityHelpBinding;
 import com.subhub.app.security.ControllerEditMode;
-import com.subhub.app.security.ControllerPinManager;
-import com.subhub.app.security.ControllerPinGate;
 import com.subhub.app.diagnostics.DiagnosticsActivity;
 import com.subhub.app.util.LocaleHelper;
 import com.subhub.app.update.UpdateCandidate;
@@ -67,13 +65,8 @@ public final class HelpActivity extends AppCompatActivity {
         binding.helpDiagnostics.setOnClickListener(view ->
                 startActivity(new Intent(this, DiagnosticsActivity.class)));
         addSections();
-        PrimaryHeader.editLockButton(binding.getRoot()).setOnClickListener(view -> {
-            if (ControllerPinManager.isDomModeActive()) {
-                ControllerEditMode.enterSubMode(this);
-            } else {
-                ControllerPinGate.unlock(this, this::renderEditableActions, false);
-            }
-        });
+        PrimaryHeader.editLockButton(binding.getRoot()).setOnClickListener(view ->
+                ControllerEditMode.switchWorkspace(this, this::renderEditableActions));
         binding.helpSearch.addTextChangedListener(new android.text.TextWatcher() {
             @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence text, int start, int before, int count) {

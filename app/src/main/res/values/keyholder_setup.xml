@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="keyholder_local_control">On this device</string>
-    <string name="keyholder_local_help">Use a PIN to unlock Dom controls on this device.</string>
     <string name="keyholder_remote_control">Remote Dom</string>
     <string name="keyholder_remote_help">Pair with your Dom’s device. Their SubHub app receives your keyholder token automatically.</string>
     <string name="keyholder_remote_code_help">Your Dom can provide a current code to unlock this device.</string>

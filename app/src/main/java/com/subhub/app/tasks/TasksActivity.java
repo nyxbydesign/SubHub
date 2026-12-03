@@ -29,7 +29,6 @@ import com.subhub.app.people.SummaryCounterCard;
 import com.subhub.app.people.RolePage;
 import com.subhub.app.points.PointsRepository;
 import com.subhub.app.remote.RemoteProtocol;
-import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.SubFeaturePolicy;
 import com.subhub.app.util.InputFocusPolicy;
@@ -979,7 +978,7 @@ public final class TasksActivity extends RolePage {
             }
             value.canCancel = value.dom && repo.cancellationSupported();
             value.canAwardPoints = value.dom && repo.pointsRewardsSupported();
-            value.canCreate = value.supported && value.allowed && value.dom && ControllerPinManager.hasCredentials(app)
+            value.canCreate = value.supported && value.allowed && value.dom
                     && (!repo.person.isLocal() || PersonRoutes.canEditLocal(app, repo.person));
             try { value.zone = repo.schedulingZone(); }
             catch (IllegalStateException unavailable) { value.zone = null; }

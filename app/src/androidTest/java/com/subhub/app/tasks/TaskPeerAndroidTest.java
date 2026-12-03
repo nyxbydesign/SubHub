@@ -1,5 +1,7 @@
 package com.subhub.app.tasks;
 
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
+
 import android.Manifest;
 import android.app.NotificationManager;
 import android.content.Context;
@@ -60,7 +62,7 @@ public class TaskPeerAndroidTest {
                 return target.openOrCreateDatabase(databaseName(name), mode, factory, handler);
             }
         };
-        assertTrue(com.subhub.app.security.ControllerPinManager.setPin(context, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
         store = new RemoteStore(context, "peer.db");
         java.lang.reflect.Constructor<TaskRuntime> constructor = TaskRuntime.class.getDeclaredConstructor(Context.class, RemoteStore.class);
         constructor.setAccessible(true); runtime = constructor.newInstance(context, store);
@@ -190,7 +192,7 @@ public class TaskPeerAndroidTest {
         runtime.store.receive(domScope, runtime.store.outgoing(subScope, 0), false, true);
         boolean wasDom = com.subhub.app.security.ControllerPinManager.isDomModeActive();
         try {
-            com.subhub.app.security.ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
             TaskRepository repo = repository();
             assertThrows(TaskMediaActivity.PendingSyncException.class,
                     () -> TaskMediaActivity.resolve(repo, proof, domScope, true));
@@ -208,7 +210,7 @@ public class TaskPeerAndroidTest {
                     () -> TaskMediaActivity.resolve(repo, proof, domScope, true));
             assertFalse(unavailable instanceof TaskMediaActivity.PendingSyncException);
         } finally {
-            if (wasDom) com.subhub.app.security.ControllerPinManager.enterDomMode();
+            if (wasDom) ControllerWorkspaceTestFixture.selectDom();
             else com.subhub.app.security.ControllerPinManager.enterSubMode();
         }
     }
@@ -366,7 +368,7 @@ public class TaskPeerAndroidTest {
             long received = Long.parseLong(store.metadata(subId, generation, "tasks_timezone_received", "0"));
             assertEquals(ZoneId.of("Asia/Tokyo"), TaskTimezone.require("Asia/Tokyo", received, System.currentTimeMillis()));
             java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("America/Los_Angeles"));
-            com.subhub.app.security.ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
             TaskRepository repository = repository();
             assertEquals(ZoneId.of("Asia/Tokyo"), repository.schedulingZone());
             store.taskTimezoneReceived(subId, generation, "Asia/Tokyo", 1);
@@ -391,7 +393,7 @@ public class TaskPeerAndroidTest {
             assertEquals("0", store.metadata(subId, generation, "tasks_timezone_received", "unexpected"));
         } finally {
             java.util.TimeZone.setDefault(previous);
-            if (wasDom) com.subhub.app.security.ControllerPinManager.enterDomMode();
+            if (wasDom) ControllerWorkspaceTestFixture.selectDom();
             else com.subhub.app.security.ControllerPinManager.enterSubMode();
         }
     }

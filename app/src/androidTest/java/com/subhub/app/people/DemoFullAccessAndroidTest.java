@@ -49,6 +49,7 @@ import com.subhub.app.internal.InternalConfigurationStore;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.remote.DummyPreviewEndpointFixture;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
@@ -437,8 +438,8 @@ public final class DemoFullAccessAndroidTest {
         for (String name : stores) previous.put(name, new LinkedHashMap<>(context.getSharedPreferences(name, 0).getAll()));
         boolean wasDom = ControllerPinManager.isDomModeActive();
         try {
-            assertTrue(ControllerPinManager.setPin(context, "2468"));
-            assertTrue(ControllerPinManager.verify(context, "2468"));
+            assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
+            assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
             assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.BOTH));
             OnboardingState.complete(context);
             try (InternalSubUiFixture demo = new InternalSubUiFixture(context);
@@ -474,7 +475,7 @@ public final class DemoFullAccessAndroidTest {
         } finally {
             for (String name : stores)
                 SharedPreferenceTestRestore.restore(context.getSharedPreferences(name, 0), previous.get(name));
-            if (wasDom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (wasDom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
         }
     }
 

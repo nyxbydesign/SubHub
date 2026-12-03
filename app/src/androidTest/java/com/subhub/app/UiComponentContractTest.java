@@ -26,6 +26,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.subhub.app.atmosphere.AtmosphereActivity;
 import com.subhub.app.penance.PenanceActivity;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -44,7 +45,7 @@ public final class UiComponentContractTest {
                 assertTrue(activity.findViewById(R.id.nav_stats).isSelected());
             });
         }
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<AtmosphereActivity> scenario = ActivityScenario.launch(AtmosphereActivity.class)) {
             scenario.onActivity(activity -> {
                 assertTrue(activity.findViewById(R.id.whispers_card).isShown());
@@ -110,7 +111,7 @@ public final class UiComponentContractTest {
 
     @Test
     public void atmosphereActionsHaveReadableTextAndFullTouchTargets() {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<AtmosphereActivity> scenario =
                 ActivityScenario.launch(AtmosphereActivity.class)) {
             scenario.onActivity(activity -> {
@@ -137,7 +138,7 @@ public final class UiComponentContractTest {
 
     @Test
     public void moneyInputsHavePersistentLabelsAndReadableActions() {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<PenanceActivity> scenario =
                 ActivityScenario.launch(PenanceActivity.class)) {
             scenario.onActivity(

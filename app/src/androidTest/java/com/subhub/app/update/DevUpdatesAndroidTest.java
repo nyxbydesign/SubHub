@@ -25,6 +25,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.BuildConfig;
 import com.subhub.app.R;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.util.StateToggle;
 import java.io.BufferedReader;
 import java.io.File;
@@ -78,7 +79,7 @@ public final class DevUpdatesAndroidTest {
             com.subhub.app.settings.SharedPreferenceTestRestore.restore(preferences, originalPreferences);
         } finally {
             if (ControllerPinManager.isDomModeActive() != originalDom) {
-                if (originalDom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+                if (originalDom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             }
         }
         assertEquals(originalPreferences, preferences.getAll());

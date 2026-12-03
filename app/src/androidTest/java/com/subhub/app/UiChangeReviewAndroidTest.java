@@ -14,6 +14,7 @@ import com.subhub.app.help.HelpActivity;
 import com.subhub.app.onboarding.*;
 import com.subhub.app.penance.*;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.*;
 import java.io.*;
 import java.util.*;
@@ -30,8 +31,8 @@ public final class UiChangeReviewAndroidTest {
             before.put(prefs, prefs.getAll());
         }
         OnboardingState.complete(context);
-        ControllerPinManager.setPin(context, "2468");
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.setPin(context, "2468");
+        ControllerWorkspaceTestFixture.selectDom();
         new AppModeManager(context).save(false, Set.of("com.android.chrome", "com.android.settings"));
         new AppTimerManager(context).saveSettings(true, 30, true, 60);
         new AppTimerManager(context).saveAllowances(Set.of("com.android.chrome", "com.android.settings"),

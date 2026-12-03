@@ -80,7 +80,8 @@ public class OnboardingAndroidTest {
         onView(withId(R.id.tour_skip)).check(matches(withText(R.string.onboarding_profile_skip))).perform(click());
         assertTrue(device.wait(Until.hasObject(By.res("com.subhub.app", "nav_home")), 8000));
         assertTrue(OnboardingState.completed(context)); assertFalse(OnboardingState.shouldStart(context));
-        assertFalse(ControllerPinManager.hasCredentials(context)); assertTrue(ControllerPinManager.allowsUnkeyedAccess(context));
+        assertFalse(ControllerPinManager.isConfigured(context));
+        assertEquals(DeviceRolePreferences.Mode.SUB_ONLY, DeviceRolePreferences.get(context));
         assertFalse(new AppModeManager(context).isArmed());
         assertEquals(profiles, context.getSharedPreferences("subhub_profile_names", 0).getAll());
     }
@@ -146,12 +147,12 @@ public class OnboardingAndroidTest {
         assertTrue(new FeatureModuleManager(context).isWalletEnabled());
         assertEquals(selected, new AppModeManager(context).getIncludedPackages());
         assertEquals(CensorAppearance.Type.BLUR, new SettingsRepository(context).loadAppearance().getType());
-        assertFalse(new AppModeManager(context).isArmed()); assertFalse(ControllerPinManager.hasCredentials(context));
+        assertFalse(new AppModeManager(context).isArmed()); assertFalse(ControllerPinManager.isConfigured(context));
     }
 
     @Test public void replayDoesNotResetSavedChoices() {
         new FeatureModuleManager(context).save(false, true, false, true);
-        ControllerPinManager.useWithoutKeyholder(context); OnboardingState.complete(context);
+        OnboardingState.complete(context);
         new SettingsRepository(context).saveAppearance(CensorAppearance.Type.GLITCH, 71, false, false);
         Map<String, ?> onboarding = new LinkedHashMap<>(context.getSharedPreferences("subhub_onboarding", 0).getAll());
         DeviceRolePreferences.Mode role = DeviceRolePreferences.get(context);
@@ -170,13 +171,14 @@ public class OnboardingAndroidTest {
         assertEquals(onboarding, context.getSharedPreferences("subhub_onboarding", 0).getAll());
     }
 
-    @Test public void incompleteSetupResumesAfterCredentialsAreConfigured() {
+    @Test public void incompleteSubSetupResumesWithoutCreatingCredentials() {
         new FeatureModuleManager(context).save(true, true, true, false);
         new SettingsRepository(context).saveAppearance(CensorAppearance.Type.BLUR, 71, false, false);
         try (ActivityScenario<OnboardingActivity> tour = ActivityScenario.launch(OnboardingActivity.class)) {
             OnboardingTestSupport.goTo(tour, "sub_allowed_features", DeviceRolePreferences.Mode.SUB_ONLY);
         }
-        assertTrue(ControllerPinManager.setPin(context, "2468")); assertTrue(OnboardingState.shouldStart(context));
+        assertFalse(ControllerPinManager.isConfigured(context));
+        assertTrue(OnboardingState.shouldStart(context));
         try (ActivityScenario<OnboardingActivity> resumed = ActivityScenario.launch(OnboardingActivity.class)) {
             assertEquals("sub_allowed_features", OnboardingTestSupport.pageId(resumed));
             List<OnboardingPage> flow = OnboardingFlow.pages(DeviceRolePreferences.Mode.SUB_ONLY);

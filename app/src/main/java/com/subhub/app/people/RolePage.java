@@ -1,15 +1,12 @@
 package com.subhub.app.people;
 
-import android.content.Intent;
 import android.os.Bundle;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
-import com.subhub.app.MainActivity;
 import com.subhub.app.R;
 import com.subhub.app.security.ControllerEditMode;
-import com.subhub.app.security.ControllerPinGate;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.util.AsyncUiScope;
 import com.subhub.app.util.PrimaryHeader;
@@ -75,8 +72,8 @@ public abstract class RolePage extends AppCompatActivity implements SubHubNaviga
         }
         if (body == null) return;
         if (domOnly && !ControllerPinManager.isDomWorkspaceUnlocked()) {
-            if (DummySubPreview.isRequested(getIntent())) { finish(); return; }
-            ControllerEditMode.enterSubMode(this);
+            body.removeAllViews();
+            finish();
             return;
         }
         bindRoleNavigation();
@@ -89,12 +86,7 @@ public abstract class RolePage extends AppCompatActivity implements SubHubNaviga
         ControllerEditMode.renderButton(this, role);
         role.setOnClickListener(v -> {
             if (DummySubPreview.isRequested(getIntent()) && !allowsPrimaryDemoNavigation()) return;
-            if (ControllerPinManager.isDomWorkspaceUnlocked()) ControllerEditMode.enterSubMode(this);
-            else ControllerPinGate.unlockDomWorkspace(this, () -> {
-                startActivity(new Intent(this, MainActivity.class)
-                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
-                finish();
-            }, false);
+            ControllerEditMode.switchWorkspace(this);
         });
         SubHubNavigation.bind(this, findViewById(android.R.id.content), screen);
     }

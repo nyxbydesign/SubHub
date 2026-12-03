@@ -15,6 +15,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.MainActivity;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.GlobalSettingsActivity;
 
 import org.json.*;
@@ -40,7 +41,7 @@ public class UiPerformanceAndroidTest {
         assumeTrue(android.os.Build.MODEL.contains("sdk_gphone"));
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         OnboardingState.complete(context);
-        ControllerPinManager.setPin(context, "2468");
+        ControllerWorkspaceTestFixture.setPin(context, "2468");
         List<WeakReference<Activity>> activities = new ArrayList<>();
         JSONArray reports = new JSONArray();
         String phase = InstrumentationRegistry.getArguments().getString("profilePhase", "baseline");

@@ -1,10 +1,10 @@
 package com.subhub.app.onboarding;
 
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.Espresso.pressBack;
 import static androidx.test.espresso.action.ViewActions.*;
 import static androidx.test.espresso.assertion.ViewAssertions.*;
-import static androidx.test.espresso.matcher.RootMatchers.isDialog;
 import static androidx.test.espresso.matcher.ViewMatchers.*;
 import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.*;
@@ -84,13 +84,15 @@ public final class RoleOnboardingAndroidTest {
             assertEquals(Mode.SUB_ONLY, DeviceRolePreferences.get(context)); page.recreate();
             assertEquals("sub_connect_dom", OnboardingTestSupport.pageId(page));
             pressBack(); OnboardingTestSupport.choose(page, Mode.DOM_ONLY);
-            assertEquals("dom_security", OnboardingTestSupport.pageId(page));
+            assertEquals("dom_add_sub", OnboardingTestSupport.pageId(page));
             assertEquals(Mode.DOM_ONLY, DeviceRolePreferences.get(context));
             pressBack(); OnboardingTestSupport.choose(page, Mode.BOTH);
+            OnboardingTestSupport.configureSwitchPin();
             OnboardingTestSupport.goTo(page, "both_dom_handoff", Mode.BOTH); page.recreate();
             assertEquals("both_dom_handoff", OnboardingTestSupport.pageId(page));
             assertEquals(Mode.BOTH, DeviceRolePreferences.get(context));
-            assertFalse(ControllerPinManager.isDomModeActive()); assertFalse(ControllerPinManager.hasCredentials(context));
+            assertFalse(DeviceRolePreferences.isDomWorkspace(context));
+            assertTrue(ControllerPinManager.isConfigured(context));
         }
     }
 
@@ -107,73 +109,45 @@ public final class RoleOnboardingAndroidTest {
     }
 
     @Test public void existingCompletedInstallDoesNotRestartSetupOrResetSettings() {
-        assertTrue(ControllerPinManager.setPin(context, "2468")); OnboardingState.complete(context);
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468")); OnboardingState.complete(context);
         new SettingsRepository(context).saveAppearance(com.subhub.app.settings.CensorAppearance.Type.GLITCH, 71, false, false);
         Map<String, ?> settings = new LinkedHashMap<>(context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).getAll());
         assertFalse(OnboardingState.shouldStart(context)); assertFalse(OnboardingState.inProgress(context));
         assertEquals(settings, context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).getAll());
-        assertTrue(ControllerPinManager.verify(context, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
         assertEquals(com.subhub.app.settings.CensorAppearance.Type.GLITCH, new SettingsRepository(context).loadAppearance().getType());
     }
 
-    @Test public void changingEstablishedRoleRequiresAuthenticationAndCancelPreservesIt() {
+    @Test public void bothRequiresMatchingSwitchPinBeforeChangingRoleAndSurvivesRecreation() {
         try (ActivityScenario<OnboardingActivity> page = ActivityScenario.launch(OnboardingActivity.class)) {
-            OnboardingTestSupport.choose(page, Mode.SUB_ONLY); assertTrue(ControllerPinManager.setPin(context, "2468"));
+            OnboardingTestSupport.choose(page, Mode.SUB_ONLY);
             pressBack();
-            onView(withTagValue(is("device_role:DOM_ONLY"))).perform(scrollTo(), click());
-            UiDevice.getInstance(instrumentation).waitForIdle();
-            captureAuthWindows(page, "auth-before-cancel");
-            onView(withText(android.R.string.cancel)).inRoot(isDialog()).perform(click());
-            awaitPickerWindow(page);
+            OnboardingTestSupport.choose(page, Mode.BOTH);
+            assertEquals(OnboardingFlow.BOTH_SWITCH_PIN, OnboardingTestSupport.pageId(page));
             assertEquals(Mode.SUB_ONLY, DeviceRolePreferences.get(context));
-            onView(withTagValue(is("device_role:DOM_ONLY"))).perform(scrollTo(), click());
-            onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).perform(replaceText("2468"), closeSoftKeyboard());
-            onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).check(matches(withText("2468")));
-            UiDevice.getInstance(instrumentation).waitForIdle();
-            onView(withText(R.string.controller_pin_unlock)).inRoot(isDialog()).perform(click());
-            long roleDeadline = SystemClock.uptimeMillis() + 5000;
-            while (DeviceRolePreferences.get(context) != Mode.DOM_ONLY && SystemClock.uptimeMillis() < roleDeadline)
-                SystemClock.sleep(25);
-            if (DeviceRolePreferences.get(context) != Mode.DOM_ONLY) captureAuthWindows(page, "auth-submit");
-            assertEquals(Mode.DOM_ONLY, DeviceRolePreferences.get(context));
-            onView(withId(R.id.tour_next)).perform(click()); assertEquals("dom_security", OnboardingTestSupport.pageId(page));
+            assertFalse(ControllerPinManager.isConfigured(context));
+            onView(withId(R.id.tour_skip)).check(matches(withEffectiveVisibility(Visibility.GONE)));
+
+            onView(withId(R.id.onboarding_switch_pin)).perform(scrollTo(), replaceText("2468"));
+            onView(withId(R.id.onboarding_confirm_switch_pin)).perform(scrollTo(), replaceText("2469"), closeSoftKeyboard());
+            onView(withId(R.id.tour_next)).perform(click());
+            assertEquals(OnboardingFlow.BOTH_SWITCH_PIN, OnboardingTestSupport.pageId(page));
+            assertFalse(ControllerPinManager.isConfigured(context));
+
+            page.recreate();
+            assertEquals(OnboardingFlow.BOTH_SWITCH_PIN, OnboardingTestSupport.pageId(page));
+            assertEquals(Mode.SUB_ONLY, DeviceRolePreferences.get(context));
+            OnboardingTestSupport.configureSwitchPin();
+            assertEquals("sub_connect_dom", OnboardingTestSupport.pageId(page));
+            assertEquals(Mode.BOTH, DeviceRolePreferences.get(context));
+            assertTrue(ControllerPinManager.isConfigured(context));
+            assertFalse(DeviceRolePreferences.isDomWorkspace(context));
+            page.recreate();
+            assertEquals("sub_connect_dom", OnboardingTestSupport.pageId(page));
         }
     }
 
-    private void awaitPickerWindow(ActivityScenario<OnboardingActivity> page) {
-        long deadline = SystemClock.uptimeMillis() + 5000;
-        java.util.concurrent.atomic.AtomicBoolean focused = new java.util.concurrent.atomic.AtomicBoolean();
-        while (SystemClock.uptimeMillis() < deadline) {
-            page.onActivity(activity -> focused.set(activity.getWindow().getDecorView().hasWindowFocus()
-                    && activity.findViewById(R.id.onboarding_role_choice) != null));
-            if (focused.get()) return;
-            SystemClock.sleep(25);
-        }
-        captureAuthWindows(page, "auth-cancel");
-        fail("Role picker window did not regain focus after authentication cancellation");
-    }
-
-    private void captureAuthWindows(ActivityScenario<OnboardingActivity> page, String label) {
-        String run = InstrumentationRegistry.getArguments().getString("evidence_run", "refresh");
-        java.io.File folder = new java.io.File(context.getFilesDir(), "ui-v3/" + run);
-        assertTrue(folder.isDirectory() || folder.mkdirs());
-        try {
-            UiDevice.getInstance(instrumentation).dumpWindowHierarchy(new java.io.File(folder, label + "-window.xml"));
-        } catch (java.io.IOException unavailable) { throw new AssertionError(unavailable); }
-        if (Build.VERSION.SDK_INT >= 29) page.onActivity(activity -> {
-            StringBuilder windows = new StringBuilder();
-            for (View root : android.view.inspector.WindowInspector.getGlobalWindowViews()) {
-                windows.append(root.getClass().getName()).append(" identity=").append(System.identityHashCode(root)).append(" focused=").append(root.hasWindowFocus())
-                        .append(" shown=").append(root.isShown()).append(" title=")
-                        .append(((android.view.WindowManager.LayoutParams) root.getLayoutParams()).getTitle()).append('\n');
-            }
-            try { java.nio.file.Files.write(new java.io.File(folder, label + "-roots.txt").toPath(),
-                    windows.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8)); }
-            catch (java.io.IOException unavailable) { throw new AssertionError(unavailable); }
-        });
-    }
-
-    @Test public void pairingActionsUseTheCorrectDirectionAndDomAuthentication() {
+    @Test public void pairingActionsUseTheCorrectDirectionWithoutASingleRolePin() {
         final List<Boolean> opened = new ArrayList<>();
         People.installConnectionUi(new ConnectionUi() {
             @Override public void openPairing(android.app.Activity activity) { fail("Pairing direction is required"); }
@@ -187,14 +161,9 @@ public final class RoleOnboardingAndroidTest {
             pressBack(); OnboardingTestSupport.choose(page, Mode.DOM_ONLY);
             OnboardingTestSupport.goTo(page, "dom_add_sub", Mode.DOM_ONLY);
             onView(withTagValue(is("onboarding_action:dom_add_sub"))).perform(scrollTo(), click());
-            assertEquals("dom_security", OnboardingTestSupport.pageId(page)); assertEquals(1, opened.size());
-            assertTrue(ControllerPinManager.setPin(context, "2468")); ControllerPinManager.enterSubMode();
-            OnboardingTestSupport.goTo(page, "dom_add_sub", Mode.DOM_ONLY);
-            onView(withTagValue(is("onboarding_action:dom_add_sub"))).perform(scrollTo(), click());
-            onView(withText(android.R.string.cancel)).inRoot(isDialog()).perform(click()); assertEquals(1, opened.size());
-            onView(withTagValue(is("onboarding_action:dom_add_sub"))).perform(scrollTo(), click());
-            onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).perform(replaceText("2468"), closeSoftKeyboard());
-            onView(withText(R.string.controller_pin_unlock)).inRoot(isDialog()).perform(click());
+            assertEquals("dom_add_sub", OnboardingTestSupport.pageId(page));
+            assertFalse(ControllerPinManager.isConfigured(context));
+            onView(withHint(R.string.controller_pin_label)).check(doesNotExist());
             assertEquals(Arrays.asList(false, true), opened);
         }
     }
@@ -251,15 +220,19 @@ public final class RoleOnboardingAndroidTest {
             List<OnboardingPage> flow = OnboardingFlow.pages(role);
             for (int i = 0; i < flow.size(); i++) {
                 OnboardingPage spec = flow.get(i); assertEquals(spec.id, OnboardingTestSupport.pageId(page));
-                capture(page, role.name().toLowerCase(Locale.ROOT) + "-" + spec.id + "-top"); assertTextAndFooter(page);
+                boolean switchPin = OnboardingFlow.BOTH_SWITCH_PIN.equals(spec.id);
+                if (!switchPin) capture(page, role.name().toLowerCase(Locale.ROOT) + "-" + spec.id + "-top");
+                assertTextAndFooter(page);
                 scrollToSettledBottom(page);
-                capture(page, role.name().toLowerCase(Locale.ROOT) + "-" + spec.id + "-bottom"); assertTextAndFooter(page);
+                if (!switchPin) capture(page, role.name().toLowerCase(Locale.ROOT) + "-" + spec.id + "-bottom");
+                assertTextAndFooter(page);
                 page.onActivity(activity -> assertFalse("The final instructions can be reached",
                         activity.findViewById(R.id.tour_scroll).canScrollVertically(1)));
-                assertFalse(ControllerPinManager.isDomModeActive());
+                if (role != Mode.DOM_ONLY) assertFalse(DeviceRolePreferences.isDomWorkspace(context));
                 assertFalse(new HardcoreModeManager(context).isRequested());
                 assertFalse(new AppModeManager(context).isArmed());
-                if (i + 1 < flow.size()) onView(withId(R.id.tour_next)).perform(click());
+                if (switchPin) OnboardingTestSupport.configureSwitchPin();
+                else if (i + 1 < flow.size()) onView(withId(R.id.tour_next)).perform(click());
             }
         }
     }
@@ -371,7 +344,7 @@ public final class RoleOnboardingAndroidTest {
 
     @Test public void replayingAnotherRoleKeepsDeviceCapabilitiesAndPermissionScope() {
         assertTrue(DeviceRolePreferences.set(context, Mode.DOM_ONLY));
-        assertTrue(ControllerPinManager.setPin(context, "2468")); ControllerPinManager.enterSubMode();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468")); ControllerPinManager.enterSubMode();
         OnboardingState.complete(context);
         Map<String, ?> completed = new LinkedHashMap<>(context.getSharedPreferences("subhub_onboarding", 0).getAll());
         try (ActivityScenario<OnboardingActivity> page = ActivityScenario.launch(

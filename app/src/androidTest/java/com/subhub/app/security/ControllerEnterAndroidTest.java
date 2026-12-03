@@ -45,7 +45,7 @@ public final class ControllerEnterAndroidTest {
             before.put(prefs, prefs.getAll());
             assertTrue(prefs.edit().clear().commit());
         }
-        assertTrue(ControllerPinManager.setPin(context, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
         ControllerPinManager.enterSubMode();
     }
 
@@ -58,7 +58,7 @@ public final class ControllerEnterAndroidTest {
     @Test public void imeDoneValidatesThePinAndUnlocksOnlyWhenCorrect() {
         AtomicInteger authorized = new AtomicInteger();
         try (ActivityScenario<HelpActivity> page = ActivityScenario.launch(HelpActivity.class)) {
-            page.onActivity(a -> ControllerPinGate.unlock(a, authorized::incrementAndGet, false));
+            page.onActivity(a -> ControllerPinGate.unlockDomWorkspace(a, authorized::incrementAndGet, false));
             onView(withHint(R.string.controller_pin_label)).inRoot(isDialog())
                     .perform(replaceText("1111"), pressImeActionButton());
             assertEquals(0, authorized.get());
@@ -74,16 +74,19 @@ public final class ControllerEnterAndroidTest {
         }
     }
 
-    @Test public void hardwareEnterSubmitsTheChangedPinOnceOnRelease() {
+    @Test public void hardwareEnterSubmitsTheNewBothPinOnceOnRelease() {
         AtomicInteger changed = new AtomicInteger();
-        ControllerPinManager.enterDomMode();
+        assertTrue(ControllerPinManager.verifyLocalDomWorkspace(context, "2468"));
+        assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.SUB_ONLY));
         try (ActivityScenario<HelpActivity> page = ActivityScenario.launch(HelpActivity.class)) {
-            page.onActivity(a -> ControllerPinGate.changePin(a, changed::incrementAndGet));
+            page.onActivity(a -> ControllerPinGate.setupBothPin(a, changed::incrementAndGet));
             onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).perform(replaceText("1357"));
             onView(withHint(R.string.controller_pin_confirm_label)).inRoot(isDialog())
                     .perform(replaceText("1357"), physicalEnter(changed));
             assertEquals(1, changed.get());
-            assertTrue(ControllerPinManager.verify(context, "1357"));
+            assertEquals(DeviceRolePreferences.Mode.BOTH, DeviceRolePreferences.get(context));
+            assertFalse(DeviceRolePreferences.isDomWorkspace(context));
+            assertTrue(ControllerPinManager.verifyLocalDomWorkspace(context, "1357"));
         }
     }
 
@@ -94,13 +97,13 @@ public final class ControllerEnterAndroidTest {
                 // The custom runner prepares a PIN during activity creation.
                 // Clear it afterward so this fixture exercises actual first setup.
                 assertTrue(context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit().clear().commit());
-                assertFalse(ControllerPinManager.hasCredentials(context));
-                ControllerPinGate.ensureConfigured(a, configured::incrementAndGet);
+                assertFalse(ControllerPinManager.isConfigured(context));
+                ControllerPinGate.setupBothPin(a, configured::incrementAndGet);
             });
             onView(withHint(R.string.controller_pin_label)).inRoot(isDialog())
                     .perform(replaceText("8642"), pressImeActionButton());
             assertEquals(0, configured.get());
-            assertFalse(ControllerPinManager.hasCredentials(context));
+            assertFalse(ControllerPinManager.isConfigured(context));
             onView(withHint(R.string.controller_pin_confirm_label)).inRoot(isDialog()).check((view, missing) -> {
                 assertNull(missing);
                 assertNotNull(((EditText) view).getError());
@@ -108,7 +111,7 @@ public final class ControllerEnterAndroidTest {
             onView(withHint(R.string.controller_pin_confirm_label)).inRoot(isDialog())
                     .perform(replaceText("8642"), pressImeActionButton());
             assertEquals(1, configured.get());
-            assertTrue(ControllerPinManager.hasCredentials(context));
+            assertTrue(ControllerPinManager.isConfigured(context));
             assertFalse(ControllerPinManager.isDomModeActive());
         }
     }

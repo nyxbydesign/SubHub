@@ -34,6 +34,7 @@ import com.subhub.app.penance.PenanceInfraction;
 import com.subhub.app.penance.PenanceManager;
 import com.subhub.app.people.LocalAppsActivity;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.FeatureModuleManager;
 import com.subhub.app.settings.GlobalSettingsActivity;
 import com.subhub.app.settings.SettingsRepository;
@@ -65,7 +66,7 @@ public final class UxFlowRegressionAndroidTest {
             original.put(prefs, new LinkedHashMap<>(prefs.getAll()));
         }
         context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME,0).edit().putString(com.subhub.app.security.DeviceRolePreferences.KEY_MODE,"BOTH").commit();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         new FeatureModuleManager(context).save(true, true, true);
         new AppModeManager(context).setArmed(false);
     }
@@ -88,7 +89,7 @@ public final class UxFlowRegressionAndroidTest {
             }
             editor.commit();
         }
-        if (originalDom) ControllerPinManager.enterDomMode();
+        if (originalDom) ControllerWorkspaceTestFixture.selectDom();
         else ControllerPinManager.enterSubMode();
     }
 

@@ -88,10 +88,9 @@ public final class TaskRepository {
             throw new SecurityException("Pairing is no longer active");
         return new Target(peer.identity + "_" + peer.generation, peer);
     }
-    /** A local Sub target retains protected author authority; outgoing Dom peers use workspace proof. */
+    /** Task presentation follows the selected workspace. */
     static boolean domSession(PersonId person) {
-        return person != null && (person.isLocal() ? ControllerPinManager.isDomModeActive()
-                : ControllerPinManager.isDomWorkspaceUnlocked());
+        return person != null && ControllerPinManager.isDomWorkspaceUnlocked();
     }
     public boolean domView() { return internal != null ? !internalSubView : domSession(person); }
     public boolean isDom() { target(); return domView(); }
@@ -323,7 +322,7 @@ public final class TaskRepository {
     private void requireDom(Target target) {
         if (internal != null && internalSubView) throw new SecurityException("Internal author view required");
         if (!supported()) throw new SecurityException("Update both paired devices to use Tasks");
-        if (!domSession(person) || !ControllerPinManager.hasCredentials(context)
+        if (!domSession(person)
                 || (target.peer != null && target.peer.localRole != RemoteProtocol.Role.DOM)
                 || (person.isLocal() && !PersonRoutes.canEditLocal(context, person)))
             throw new SecurityException("Task author access required");
@@ -335,7 +334,6 @@ public final class TaskRepository {
             return;
         }
         if (!person.isLocal() || DeviceRolePreferences.isDomWorkspace(context)
-                || ControllerPinManager.isDomModeActive()
                 || (target.peer != null && target.peer.localRole != RemoteProtocol.Role.SUB))
             throw new SecurityException("Sub access required");
     }

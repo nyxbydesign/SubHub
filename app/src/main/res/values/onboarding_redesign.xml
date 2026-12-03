@@ -7,8 +7,6 @@
     <string name="onboarding_dom_workspace">Dom setup</string>
     <string name="onboarding_device_workspace">Device setup</string>
     <string name="onboarding_permissions_body">Choose which Android access to allow. You can continue without granting access and enable it later when you use a feature.</string>
-    <string name="onboarding_security_ready">Local PIN configured</string>
-    <string name="onboarding_security_body">Keep local access available for settings and recovery. A remote connection uses its own pairing and approval.</string>
     <string name="onboarding_replay_action">This walkthrough previews that role. Use Settings to change your device role.</string>
     <string name="onboarding_hardcore_sub_only">Open the Sub workspace to configure Hardcore.</string>
     <string name="onboarding_graphic_connect">Two phones connected through a private pairing invitation</string>

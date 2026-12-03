@@ -946,6 +946,10 @@ public final class RemoteStore extends SQLiteOpenHelper {
     }
     private Peer activatePairingRows(SQLiteDatabase db,Peer peer){
         pointsPresentationRevision++;
+        // Fence queued local protection commands before publishing a governing Sub relationship.
+        // The authority/store transaction excludes a fresh local protection observation until it ends.
+        if (peer.localRole == RemoteProtocol.Role.SUB)
+            com.subhub.app.security.ControllerPinManager.lockNow();
         db.execSQL("UPDATE peers SET state='ACTIVE' WHERE peer=? AND generation=? AND state='PENDING'",new Object[]{peer.identity,peer.generation});
         FormalRelationshipStore.mapPeer(db,peer.identity,peer.generation,false);return peer(db,peer.identity,peer.generation);
     }
@@ -1214,6 +1218,9 @@ public final class RemoteStore extends SQLiteOpenHelper {
         revokeRows(db,identity,generation);
     }
     private static void revokeRows(SQLiteDatabase db,String identity,String generation){
+        Peer retiring = peer(db, identity, generation);
+        if (retiring != null && retiring.localRole == RemoteProtocol.Role.SUB && retiring.state == State.ACTIVE)
+            com.subhub.app.security.ControllerPinManager.lockNow();
         db.execSQL("UPDATE peers SET state='REVOKED' WHERE peer=? AND generation=?",new Object[]{identity,generation});
         if (peer(db, identity, generation) != null) FormalRelationshipStore.mapPeer(db, identity, generation, false);
         db.delete("outbox","peer=? AND generation=?",new String[]{identity,generation});

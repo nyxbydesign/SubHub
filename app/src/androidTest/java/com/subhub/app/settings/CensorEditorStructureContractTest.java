@@ -21,6 +21,7 @@ import androidx.test.runner.lifecycle.Stage;
 
 import com.subhub.app.R;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 
 import org.junit.After;
 import org.junit.Before;
@@ -73,7 +74,7 @@ public final class CensorEditorStructureContractTest {
         preferences = new SettingsRepository(context).preferences();
         originalPreferences = new java.util.LinkedHashMap<>(preferences.getAll());
         preferences.edit().putBoolean(FeatureModuleManager.KEY_CENSOR_ENABLED, true).commit();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
     }
 
     @After public void leaveDomMode() {

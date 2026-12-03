@@ -252,9 +252,6 @@ public final class FeatureEditorSession {
         return canEdit(activity,section);
     }
     public static boolean remote(Context context){return scope(context)!=null;}
-    public static void leaveEditor(AppCompatActivity activity) {
-        if (remote(activity)||DummySubPreview.isRequested(activity.getIntent())) activity.finish(); else ControllerEditMode.enterSubMode(activity);
-    }
     public static Context context(Context source){FeatureEditorSession scope=scope(source);return scope==null?source:scope.context;}
     public static boolean canEdit(AppCompatActivity activity,String section){
         FeatureEditorSession scope=scope(activity);
@@ -322,7 +319,8 @@ public final class FeatureEditorSession {
         if(invalidated)throw new SecurityException("Editor was reloaded");
         RemoteStore.Peer current=feature.store.peer(peer.identity,peer.generation);
         if(!feature.recoveryReady()||!DeviceRolePreferences.supportsDom(context.getBaseContext())
-                ||!ControllerPinManager.isDomModeActive()||!ControllerPinManager.hasCredentials(context.getBaseContext())
+                ||!ControllerPinManager.isDomWorkspaceUnlocked()
+                ||controllerRevision!=ControllerPinManager.domWorkspaceRevision()
                 ||current==null||current.localRole!=RemoteProtocol.Role.DOM||current.state!=RemoteStore.State.ACTIVE)
             throw new SecurityException("Remote editor is unavailable");
     }

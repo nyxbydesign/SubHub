@@ -15,6 +15,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.penance.*;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
 import com.subhub.app.util.StateToggle;
@@ -36,7 +37,7 @@ public final class PublicFormIdentityAndroidTest {
                 PayPalCredentialStore.PREFS_NAME, "subhub_onboarding"}) {
             SharedPreferences prefs = context.getSharedPreferences(name, 0); before.put(prefs, prefs.getAll());
         }
-        OnboardingState.complete(context); ControllerPinManager.setPin(context, "2468"); ControllerPinManager.enterDomMode();
+        OnboardingState.complete(context); ControllerWorkspaceTestFixture.setPin(context, "2468"); ControllerWorkspaceTestFixture.selectDom();
         new PayPalCredentialStore(context).clear(); new HardcoreAutoPayManager(context).disable();
         java.util.Set<String> selected = java.util.Set.of("com.android.chrome", "com.android.settings");
         com.subhub.app.appmode.AppModeManager apps = new com.subhub.app.appmode.AppModeManager(context);

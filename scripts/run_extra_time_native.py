@@ -416,7 +416,7 @@ DEVICE_PASS_SOURCE_ONLY = {
         "gagParticipationUsesThePreviousChoiceAndSaveOpensOnlyKeyboardSetup",
         "nativeRoleSwitchesKeepDomAndSubIdentitySeparate",
         "returningToProfileAfterAnotherWorkspaceChangeUsesTheCurrentRoleOnFirstResume",
-        "domOnlyOwnProfileStaysEditableWhileStatisticsRequireTheExistingPin",
+        "domOnlyOwnProfileAndStatisticsStayAvailableWithoutPin",
         "pairedSubContractStartsWithReadOnlyAllowancesAndProfileHasNoDeviceFiller",
         "avatarDecoderRejectsBrokenOrOversizedImageDimensionsBeforeSaving",
         "renderedRoleProfilesRetainReadableNavigationStatisticsAndOriginalAchievements",

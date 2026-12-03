@@ -8,6 +8,7 @@ import android.graphics.Color;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.people.PersonSnapshot;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.util.RemoteAppIcon;
 import com.subhub.app.util.RemoteAppIcons;
 import java.io.*;
@@ -279,7 +280,7 @@ public final class RemoteAppIconIntegrationAndroidTest extends LinkingFixture {
             page.onActivity(activity->{int before=notices.get();ControllerPinManager.enterSubMode();assertEquals(before,notices.get());assertFalse(icons.currentAuthority().permits(complete));});
             awaitImage(view,false);assertNull(callbackFailure.get());assertNull(icons.load(complete));assertNull(icons.identity(SUB,generation,PACKAGE).descriptor);
             assertZeroProtectedReadsWhileViewerAbsent();
-            assertTrue(ControllerPinManager.verify(context,"624871"));icons.refresh();receivePng(png());
+            assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,"624871"));icons.refresh();receivePng(png());
             RemoteAppIcon restored=icons.identity(SUB,generation,PACKAGE);
             page.onActivity(activity->RemoteUi.bindAppIcon(view.get(),restored,com.subhub.app.R.drawable.ic_settings_apps));
             awaitImage(view,true);

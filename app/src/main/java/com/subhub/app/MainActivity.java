@@ -39,7 +39,6 @@ import com.subhub.app.penance.PenanceSnapshot;
 import com.subhub.app.penance.WalletCurrency;
 import com.subhub.app.permissions.HomePermissionPolicy;
 import com.subhub.app.security.ControllerEditMode;
-import com.subhub.app.security.ControllerPinGate;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.HardcoreModeManager;
@@ -271,11 +270,7 @@ public final class MainActivity extends AppCompatActivity {
         binding.subWalletCard.setOnClickListener(openContract);
         binding.subAtmosphereCard.setOnClickListener(openContract);
         if (DeviceRolePreferences.supportsSub(this)) AppShortcuts.install(this);
-        ControllerPinGate.ensureConfigured(this, () -> {
-            if (!DeviceRolePreferences.supportsSub(this))
-                ControllerPinGate.unlock(this, this::renderEditState, false);
-            else handleShortcutIntent(getIntent());
-        });
+        handleShortcutIntent(getIntent());
     }
 
     @Override
@@ -647,16 +642,12 @@ public final class MainActivity extends AppCompatActivity {
     }
 
     private void toggleEditSession() {
-        if (ControllerPinManager.isDomWorkspaceUnlocked()) {
-            ControllerPinManager.enterSubMode();
-            renderEditState();
-        } else if (DeviceRolePreferences.supportsDom(this)) ControllerPinGate.unlockDomWorkspace(this, this::renderEditState, false);
+        ControllerEditMode.switchWorkspace(this, this::renderEditState);
     }
 
     private void renderEditState() {
         if (binding == null) return;
         ControllerEditMode.renderButton(this, editLockButton);
-        editLockButton.setVisibility(ControllerEditMode.canSwitchWorkspace(this) ? View.VISIBLE : View.GONE);
         PrimaryHeader.backButton(binding.getRoot()).setVisibility(localSessionPage ? View.VISIBLE : View.GONE);
         PrimaryHeader.backButton(binding.getRoot()).setOnClickListener(view -> finish());
         PrimaryHeader.bindPrimary(binding.getRoot(), localSessionPage

@@ -21,8 +21,6 @@ import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonRoutes;
 import com.subhub.app.people.PersonUi;
 import com.subhub.app.security.ControllerEditMode;
-import com.subhub.app.security.ControllerPinGate;
-import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.DeviceRoleView;
 import com.subhub.app.security.HardcoreReadinessNotificationManager;
@@ -45,10 +43,9 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
     private DeviceRoleView role;
     private LinearLayout privacy, permissions, localPermissions, notifications, backgroundSync;
     private View permissionsHeading;
-    private View lockDomWorkspace;
     private HardcoreModeManager hardcore;
     private ActivityResultLauncher<Intent> hardcoreActivation, hardcoreAccessibility;
-    private boolean updatingHardcore, restoreSubAfterHardcore, hardcoreAwaitingAndroid;
+    private boolean updatingHardcore, hardcoreAwaitingAndroid;
     private String requestedGroup;
     private TextView reviewConsent;
     private TextView gagSetup;
@@ -70,7 +67,6 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
         binding = ActivityGlobalSettingsBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
         if (showRequestedCensorApps()) return;
-        restoreSubAfterHardcore = saved != null && saved.getBoolean("hardcore_restore_sub", false);
         hardcoreAwaitingAndroid = saved != null && saved.getBoolean("hardcore_awaiting_android", false);
         hardcore = new HardcoreModeManager(this);
         hardcoreReview = new ViewModelProvider(this).get(HardcoreReviewState.class);
@@ -95,13 +91,11 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
         });
         requestedGroup = getIntent().getStringExtra("settings_group");
         PrimaryHeader.editLockButton(binding.getRoot()).setOnClickListener(view -> toggleController());
-        if (restoreSubAfterHardcore && !hardcoreAwaitingAndroid) finishHardcoreFlow();
-        else applyState();
+        applyState();
         com.subhub.app.util.InputFocusPolicy.openActivityForReading(this);
     }
 
     @Override protected void onSaveInstanceState(Bundle output) {
-        output.putBoolean("hardcore_restore_sub", restoreSubAfterHardcore);
         output.putBoolean("hardcore_awaiting_android", hardcoreAwaitingAndroid);
         super.onSaveInstanceState(output);
     }
@@ -118,11 +112,6 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
             recreate();
         });
         device.addView(role, new LinearLayout.LayoutParams(-1, -2));
-        lockDomWorkspace = action(device, R.string.device_role_lock_workspace, () -> {
-            if (DeviceRolePreferences.get(this) != DeviceRolePreferences.Mode.DOM_ONLY) return;
-            ControllerPinManager.lockNow();
-            applyState();
-        });
 
         heading(body, R.string.device_settings_connections, "connections");
         LinearLayout connections = PersonUi.card(body);
@@ -293,16 +282,11 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
     }
 
     private void toggleController() {
-        if (ControllerPinManager.isDomWorkspaceUnlocked()) {
-            ControllerPinManager.enterSubMode();
-            applyState();
-        } else ControllerPinGate.unlockDomWorkspace(this, this::applyState, false);
+        ControllerEditMode.switchWorkspace(this, this::applyState);
     }
     private void applyState() {
         if (binding == null || role == null) return;
         role.refresh();
-        lockDomWorkspace.setVisibility(DeviceRolePreferences.get(this) == DeviceRolePreferences.Mode.DOM_ONLY
-                && ControllerPinManager.isDomWorkspaceUnlocked() ? View.VISIBLE : View.GONE);
         com.subhub.app.remote.BackgroundSyncControls.bind(this, backgroundSync);
         com.subhub.app.notifications.NotificationControls.bind(this, notifications);
         refreshConnection();
@@ -439,8 +423,6 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
     }
 
     private void finishHardcoreFlow() {
-        if (restoreSubAfterHardcore) ControllerPinManager.enterSubMode();
-        restoreSubAfterHardcore = false;
         hardcoreAwaitingAndroid = false;
         if (!hardcore.isEnabled()) com.subhub.app.security.SubFeaturePolicy.consentHardcore(this, false);
         com.subhub.app.security.SubFeaturePolicy.changed(this);

@@ -62,8 +62,7 @@ public final class RemoteConfigurationEdits {
             synchronized(SubFeaturePolicy.LOCK){synchronized(store){synchronized(com.subhub.app.appmode.RuntimeSessionIdentity.LOCK){
                 if(expectedWorkspaceRevision!=ControllerPinManager.domWorkspaceRevision())throw new SecurityException("Dom workspace changed");
                 store.requireConfigurationEditor(peer.identity,peer.generation);
-                if(!ControllerPinManager.isDomWorkspaceUnlocked()
-                        || !(ControllerPinManager.isLocalDomWorkspaceUnlocked()||ControllerPinManager.hasCredentials(context)))
+                if(!ControllerPinManager.isDomWorkspaceUnlocked())
                     throw new SecurityException("Dom workspace is locked");
                 JSONObject current=editing(peer);
                 if(current==null)throw new IllegalStateException("Source configuration unavailable");
@@ -105,8 +104,7 @@ public final class RemoteConfigurationEdits {
             synchronized(SubFeaturePolicy.LOCK){synchronized(store){synchronized(com.subhub.app.appmode.RuntimeSessionIdentity.LOCK){
                 if(expectedWorkspaceRevision!=ControllerPinManager.domWorkspaceRevision())throw new SecurityException("Dom workspace changed");
                 store.requireConfigurationEditor(peer.identity,peer.generation);
-                if(!ControllerPinManager.isDomWorkspaceUnlocked()
-                        || !(ControllerPinManager.isLocalDomWorkspaceUnlocked()||ControllerPinManager.hasCredentials(context)))
+                if(!ControllerPinManager.isDomWorkspaceUnlocked())
                     throw new SecurityException("Dom workspace is locked");
                 JSONObject baseline=store.mirrored(peer.identity,peer.generation,RemoteProtocol.Stream.BASELINE,"active");
                 if(baseline==null)throw new IllegalStateException("Source configuration unavailable");

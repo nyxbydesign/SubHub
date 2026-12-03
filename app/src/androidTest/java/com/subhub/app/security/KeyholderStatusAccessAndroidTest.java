@@ -183,9 +183,9 @@ public final class KeyholderStatusAccessAndroidTest {
 
     private static void assertReadonly(AuthenticatorActivity page, int expected) {
         assertTrue(hasStatus(page, expected));
-        assertNull(page.findViewById(R.id.keyholder_pin_change_button));
-        assertNull(page.findViewById(R.id.keyholder_remove_pin));
-        assertNull(page.findViewById(R.id.keyholder_remove_authenticator));
+        com.subhub.app.NativeUiActions.assertNoViewWithResourceId(page, "keyholder_pin_change_button");
+        com.subhub.app.NativeUiActions.assertNoViewWithResourceId(page, "keyholder_remove_pin");
+        com.subhub.app.NativeUiActions.assertNoViewWithResourceId(page, "keyholder_remove_authenticator");
         assertNull(page.findViewById(R.id.keyholder_pair_device));
         assertFalse(page.findViewById(R.id.button_edit_lock).isShown());
     }

@@ -63,8 +63,8 @@ public final class JournalRuntime {
     }
     private void requireLocalShared(boolean dom, PersonId id) {
         if (!id.value().equals(dom ? "journal_local_sub" : "journal_local_dom")
-                || !DeviceRolePreferences.supportsDom(context) || !DeviceRolePreferences.supportsSub(context)
-                || !ControllerPinManager.isConfigured(context)) throw new SecurityException("Local journal unavailable");
+                || DeviceRolePreferences.get(context) != DeviceRolePreferences.Mode.BOTH)
+            throw new SecurityException("Local journal unavailable");
     }
 
     public RemoteStore.Peer peer(PersonId id, boolean dom) {
@@ -166,8 +166,7 @@ public final class JournalRuntime {
         synchronized (authority) {
             requireScreen(dom);
             Set<String> active = new LinkedHashSet<>();
-            if (DeviceRolePreferences.supportsDom(context) && DeviceRolePreferences.supportsSub(context)
-                    && ControllerPinManager.isConfigured(context)) active.add(dom ? "local-sub" : "local-dom");
+            if (DeviceRolePreferences.get(context) == DeviceRolePreferences.Mode.BOTH) active.add(dom ? "local-sub" : "local-dom");
             for (RemoteStore.Peer peer : authority.peers(false))
                 if (peer.state == RemoteStore.State.ACTIVE && peer.localRole == (dom ? RemoteProtocol.Role.DOM : RemoteProtocol.Role.SUB))
                     active.add(scope(peer));

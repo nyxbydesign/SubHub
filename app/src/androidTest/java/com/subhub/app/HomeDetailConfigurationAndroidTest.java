@@ -1,6 +1,5 @@
 package com.subhub.app;
 
-import static com.subhub.app.NativeUiActions.assertNoViewWithResourceId;
 import static org.junit.Assert.*;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
@@ -20,6 +19,8 @@ import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.people.ContractActivity;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
+import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
 import com.subhub.app.util.AsyncUiScope;
@@ -45,7 +46,7 @@ public final class HomeDetailConfigurationAndroidTest {
         prefs.edit().putBoolean(AppModeManager.KEY_ARMED, false).remove("commitment_ends_at")
                 .putString(com.subhub.app.security.DeviceRolePreferences.KEY_MODE,
                         com.subhub.app.security.DeviceRolePreferences.Mode.BOTH.name()).commit();
-        if (!ControllerPinManager.isConfigured(context)) assertTrue(ControllerPinManager.setPin(context, "2468"));
+        if (!ControllerPinManager.isConfigured(context)) assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
         String chrome = "com.android.chrome", settings = "com.android.settings";
         context.getPackageManager().getApplicationInfo(chrome, 0);
         context.getPackageManager().getApplicationInfo(settings, 0);
@@ -59,9 +60,7 @@ public final class HomeDetailConfigurationAndroidTest {
         ControllerPinManager.enterSubMode();
     }
     @After public void restore() {
-        ControllerPinManager.enterDomMode();
         SharedPreferenceTestRestore.restore(prefs, before); SharedPreferenceTestRestore.restore(auth, authBefore);
-        ControllerPinManager.enterSubMode();
     }
     @Test public void limitsListsDistinctInstalledAppAllowancesAndEmptySelection() throws Exception {
         try (ActivityScenario<ContractActivity> scenario = launch()) {
@@ -85,7 +84,7 @@ public final class HomeDetailConfigurationAndroidTest {
         }
     }
     @Test public void currentConfigurationAndSecurityShowTheirOwnDetailsWithoutSecrets() throws Exception {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         new com.subhub.app.settings.FeatureModuleManager(context).setSubliminalEnabled(true);
         prefs.edit().putBoolean(com.subhub.app.popup.PopupStormSettings.K_ENABLED, true).commit();
         auth.edit().putString("encrypted_secret", "SYNTHETIC_SECRET_DO_NOT_SHOW").commit();
@@ -94,7 +93,6 @@ public final class HomeDetailConfigurationAndroidTest {
             awaitContract(scenario);
             inspect("home-current-config.png", text -> {
                 assertTrue(text.contains(context.getString(R.string.role_local_configuration)));
-                assertFalse(text.contains(context.getString(R.string.keyholder_status_both)));
                 assertFalse(text.contains("SYNTHETIC_SECRET_DO_NOT_SHOW"));
             });
             assertEffectDetails();
@@ -106,10 +104,10 @@ public final class HomeDetailConfigurationAndroidTest {
         }
         try (ActivityScenario<com.subhub.app.security.AuthenticatorActivity> security =
                 ActivityScenario.launch(com.subhub.app.security.AuthenticatorActivity.class)) {
-            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            KeyholderPresentationAndroidTest.awaitRendered(security, KeyholderPresentationAndroidTest::pairingRendered);
             security.onActivity(this::assertSecurityDetails);
             security.recreate();
-            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            KeyholderPresentationAndroidTest.awaitRendered(security, KeyholderPresentationAndroidTest::pairingRendered);
             security.onActivity(this::assertSecurityDetails);
         }
     }
@@ -154,11 +152,9 @@ public final class HomeDetailConfigurationAndroidTest {
         View content = activity.findViewById(android.R.id.content);
         String copy = text(content);
         assertTrue(copy.contains(context.getString(R.string.keyholder_home_title)));
-        assertTrue(copy.contains(context.getString(R.string.keyholder_status_pin)));
-        assertNoViewWithResourceId(activity, "authenticator_pairing_qr");
+        KeyholderPresentationAndroidTest.assertPairingOnly(activity);
         assertFalse(copy.contains("SYNTHETIC_SECRET_DO_NOT_SHOW"));
         assertTrue(activity.findViewById(R.id.keyholder_pair_device).isShown());
-        assertTrue(activity.findViewById(R.id.keyholder_pin_change_button).isShown());
         assertNull(activity.findViewById(R.id.keyholder_pair_button));
         checkTextFits(content);
     }

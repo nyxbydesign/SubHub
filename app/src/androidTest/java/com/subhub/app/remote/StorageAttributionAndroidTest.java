@@ -36,7 +36,7 @@ public class StorageAttributionAndroidTest {
         Context context=InstrumentationRegistry.getInstrumentation().getTargetContext();
         String prefix="storage-attribution-"+UUID.randomUUID();names=new String[]{prefix+"-local.db",prefix+"-sub.db",prefix+"-dom.db"};
         context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME,0).edit().putString(DeviceRolePreferences.KEY_MODE,DeviceRolePreferences.Mode.BOTH.name()).commit();
-        ControllerPinManager.initialize(context);ControllerPinManager.enterDomMode();
+        ControllerPinManager.initialize(context);ControllerWorkspaceTestFixture.selectDom();
         try(ActivityScenario<MainActivity> page=ActivityScenario.launch(MainActivity.class)) {
             InstrumentationRegistry.getInstrumentation().waitForIdleSync();
         }

@@ -29,6 +29,7 @@ import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.people.ContractActivity;
 import com.subhub.app.people.PeopleActivity;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.DeviceRolePreferences.Mode;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
@@ -64,7 +65,7 @@ public final class PrimaryPageHeaderAndroidTest {
         assertFalse(com.subhub.app.people.LocalSessionControls.isActive(context));
         achievements = new LinkedHashMap<>(context.getSharedPreferences("betablocker_achievements", 0).getAll());
         OnboardingState.complete(context);
-        assertTrue(ControllerPinManager.setPin(context, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
         new AchievementManager(context).takePendingNotifications();
     }
     @After public void restore() {
@@ -84,7 +85,7 @@ public final class PrimaryPageHeaderAndroidTest {
     private void inspect(Mode mode, boolean dom, String name) throws Exception {
         context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
                 .putString(DeviceRolePreferences.KEY_MODE, mode.name()).commit();
-        if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+        if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
         int reference;
         try (ActivityScenario<GlobalSettingsActivity> page = ActivityScenario.launch(GlobalSettingsActivity.class)) {
             reference = inspectPage(page, name+"-settings", R.drawable.ic_tab_settings, R.string.global_settings_title, true);

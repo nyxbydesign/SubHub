@@ -21,6 +21,7 @@ import com.subhub.app.R;
 import com.subhub.app.appmode.AppModeActivity;
 import com.subhub.app.atmosphere.AtmosphereActivity;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerEditMode;
 import com.subhub.app.settings.GlobalSettingsActivity;
 import com.subhub.app.settings.SettingsActivity;
 import com.subhub.app.tasks.TasksActivity;
@@ -78,16 +79,8 @@ public final class SubHubNavigation {
         activity.getLayoutInflater().inflate(R.layout.view_bottom_pill_nav, root, true);
         activity.setContentView(root);
         TextView role = PrimaryHeader.editLockButton(root);
-        role.setVisibility(View.VISIBLE);
-        role.setOnClickListener(view -> {
-            if (ControllerPinManager.isDomWorkspaceUnlocked()) {
-                com.subhub.app.security.ControllerEditMode.enterSubMode(activity);
-            } else com.subhub.app.security.ControllerPinGate.unlockDomWorkspace(activity, () -> {
-                activity.startActivity(new Intent(activity, MainActivity.class)
-                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
-                activity.finish();
-            }, false);
-        });
+        ControllerEditMode.renderButton(activity, role);
+        role.setOnClickListener(view -> ControllerEditMode.switchWorkspace(activity));
         bind(activity, root, active);
     }
 

@@ -32,6 +32,7 @@ import com.subhub.app.configuration.FeatureEditorSession;
 import com.subhub.app.people.*;
 import com.subhub.app.popup.PopupStormActivity;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.SettingsActivity;
 import com.subhub.app.stats.StatsActivity;
 import com.subhub.app.subliminal.SubliminalSettingsActivity;
@@ -52,8 +53,8 @@ public class RemoteEditorAndroidTest {
         context=InstrumentationRegistry.getInstrumentation().getTargetContext();UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
         assertTrue(context.getSharedPreferences(com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME,0).edit()
                 .putString(com.subhub.app.security.DeviceRolePreferences.KEY_MODE,com.subhub.app.security.DeviceRolePreferences.Mode.BOTH.name()).commit());
-        assertTrue(ControllerPinManager.setPin(context,"2468"));
-        assertTrue(ControllerPinManager.verify(context,"2468"));ControllerPinManager.enterDomMode();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context,"2468"));
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,"2468"));ControllerWorkspaceTestFixture.selectDom();
         database="editor-"+UUID.randomUUID();feature=new RemoteFeature(context,new RemoteStore(context,database+".db"));source=new RemoteStore(context,database+"source.db");
         char[] a=new char[64],b=new char[64];Arrays.fill(a,'a');Arrays.fill(b,'b');String dom=new String(a),sub=new String(b);
         PairingInvite invite=PairingInvite.create(dom,"ticket",1000);generation=invite.id;TimedPairingFixture.activeDom(feature.store, invite, sub, "Fixture Sub");TimedPairingFixture.activeSub(source, invite, sub, "Dom");peer=feature.store.peer(sub,generation);

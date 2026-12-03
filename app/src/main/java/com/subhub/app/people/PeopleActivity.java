@@ -4,6 +4,7 @@ import android.os.Bundle;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import com.subhub.app.R;
+import com.subhub.app.security.ControllerEditMode;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.util.SubHubNavigation;
 import java.util.List;
@@ -32,7 +33,7 @@ public class PeopleActivity extends androidx.appcompat.app.AppCompatActivity imp
             if (!resumed) return;
             if (!mayManagePeople()) {
                 hideProtectedContent();
-                com.subhub.app.security.ControllerEditMode.enterSubMode(PeopleActivity.this);
+                finish();
                 return;
             }
             if (displayedControllerRevision != ControllerPinManager.domWorkspaceRevision()
@@ -265,15 +266,15 @@ public class PeopleActivity extends androidx.appcompat.app.AppCompatActivity imp
         com.subhub.app.util.PrimaryHeader.bindPrimary(findViewById(android.R.id.content),
                 R.drawable.ic_nav_people, R.string.role_people, 0);
         android.widget.TextView role = com.subhub.app.util.PrimaryHeader.editLockButton(findViewById(android.R.id.content));
-        com.subhub.app.security.ControllerEditMode.renderButton(this, role);
-        role.setOnClickListener(view -> com.subhub.app.security.ControllerEditMode.enterSubMode(this));
+        ControllerEditMode.renderButton(this, role);
+        role.setOnClickListener(view -> ControllerEditMode.switchWorkspace(this));
         SubHubNavigation.bind(this, findViewById(android.R.id.content), SubHubNavigation.Screen.PEOPLE);
         authority.removeCallbacks(checkAuthority);
         authority.postDelayed(checkAuthority, 500);
         if (mayManagePeople()) { refresh(); observePresence(); }
         else {
             hideProtectedContent();
-            com.subhub.app.security.ControllerEditMode.enterSubMode(this);
+            finish();
         }
     }
 

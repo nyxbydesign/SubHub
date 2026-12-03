@@ -44,6 +44,7 @@ import com.subhub.app.UiAutomationStateRule;
 import com.subhub.app.configuration.LegacyPackMigration;
 import com.subhub.app.people.People;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.security.SubFeaturePolicy;
@@ -124,8 +125,8 @@ public final class PairingForegroundServiceAndroidTest {
             assertTrue(LegacyPackMigration.isReady(context));
             assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.BOTH));
             assertEquals(DeviceRolePreferences.Mode.BOTH, DeviceRolePreferences.get(context));
-            assertTrue(ControllerPinManager.setPin(context, "624871"));
-            assertTrue(ControllerPinManager.verify(context, "624871"));
+            assertTrue(ControllerWorkspaceTestFixture.setPin(context, "624871"));
+            assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "624871"));
             // Real native transport, with no relay dependency or substituted endpoint.
             assertTrue(context.getSharedPreferences("subhub_peer_transport", 0).edit()
                     .putStringSet("relay_urls", Collections.emptySet()).commit());
@@ -192,8 +193,8 @@ public final class PairingForegroundServiceAndroidTest {
         }
         People.installKeyholder(fixture.keyholder);
         People.installRemoteAuthority(fixture::controlsLocal);
-        assertTrue(ControllerPinManager.setPin(target, "624871"));
-        assertTrue(ControllerPinManager.verify(target, "624871"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(target, "624871"));
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(target, "624871"));
         assertTrue(DeviceRolePreferences.set(target, DeviceRolePreferences.Mode.BOTH));
         evidence = new File(target.getExternalFilesDir(null), "pairing-foreground-" + UUID.randomUUID());
         assertTrue(evidence.mkdirs());
@@ -254,7 +255,7 @@ public final class PairingForegroundServiceAndroidTest {
             // Service ownership ends before committed ACTIVE work's existing 55-second drain.
             assertReleased(60_000);
             // The remote Sub activation can lock the process's local controller session.
-            assertTrue(ControllerPinManager.verify(target, "624871"));
+            assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(target, "624871"));
             page.close(); page = null; launch(); tapCreate();
             RemoteFeature.PairingOperation expiring = current(); awaitRunning(expiring);
             page.moveToState(Lifecycle.State.CREATED);

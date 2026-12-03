@@ -18,7 +18,7 @@
 ## Start with a pair
 
 1. Install SubHub on **Android 8.0 or newer**. Choose the `-universal.apk` file if you’re unsure which APK to use. Each release includes SHA-256 checksums.
-2. Choose **Dom**, **Sub**, or **Both**. Both gives you separate workspaces on one device. Set a controller PIN to unlock Dom.
+2. Choose **Dom**, **Sub**, or **Both**. Choosing Both gives you separate workspaces on one device and asks you to set a PIN for switching from Sub to Dom.
 3. On Dom, open **Subs → Add Sub**. On Sub, choose **Pair with Dom** during setup or under **Settings → Keyholder**. Compare fingerprints on both devices and approve the pair. [Pairing and recovery](docs/remote-pairing.md)
 4. Open the selected Sub’s **Contract** on Dom to configure the rules. Review the applied Contract on Sub and grant the Android access needed by the features you use.
 

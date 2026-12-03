@@ -25,6 +25,7 @@ import com.subhub.app.appmode.AppModeActivity;
 import com.subhub.app.atmosphere.AtmosphereActivity;
 import com.subhub.app.penance.PenanceActivity;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.FeatureModuleManager;
 import com.subhub.app.settings.GlobalSettingsActivity;
 import com.subhub.app.settings.SettingsActivity;
@@ -40,7 +41,7 @@ public final class PrimaryHeaderContractTest {
 
     @Before public void setUp() {
         context = ApplicationProvider.getApplicationContext();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         new FeatureModuleManager(context).save(true, true, true);
     }
 
@@ -126,7 +127,7 @@ public final class PrimaryHeaderContractTest {
             assertHeader(GlobalSettingsActivity.class, R.string.global_settings_title);
             assertHeader(PenanceActivity.class, R.string.penance_title);
         } finally {
-            ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
         }
     }
 

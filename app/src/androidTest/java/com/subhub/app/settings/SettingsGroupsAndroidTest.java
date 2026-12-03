@@ -15,6 +15,7 @@ import androidx.test.uiautomator.UiDevice;
 import androidx.test.uiautomator.Until;
 import com.subhub.app.R;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import org.junit.*;
 import java.util.*;
 
@@ -30,9 +31,9 @@ public class SettingsGroupsAndroidTest {
         consentBefore=new HashMap<>(context.getSharedPreferences(com.subhub.app.security.SubFeaturePolicy.STORE,0).getAll());
         new SettingsRepository(InstrumentationRegistry.getInstrumentation().getTargetContext()).preferences().edit()
                 .remove(com.subhub.app.security.DeviceRolePreferences.KEY_MODE).commit();
-        ControllerPinManager.setPin(
+        ControllerWorkspaceTestFixture.setPin(
                 InstrumentationRegistry.getInstrumentation().getTargetContext(), "2468");
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
     }
 
     @After
@@ -208,7 +209,7 @@ public class SettingsGroupsAndroidTest {
         for (com.subhub.app.security.DeviceRolePreferences.Mode mode : com.subhub.app.security.DeviceRolePreferences.Mode.values()) {
             new SettingsRepository(context).preferences().edit().putString(
                     com.subhub.app.security.DeviceRolePreferences.KEY_MODE, mode.name()).commit();
-            ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
             try (ActivityScenario<GlobalSettingsActivity> page = ActivityScenario.launch(GlobalSettingsActivity.class)) {
                 assertNoProfileControls(page); page.recreate(); assertNoProfileControls(page);
             }

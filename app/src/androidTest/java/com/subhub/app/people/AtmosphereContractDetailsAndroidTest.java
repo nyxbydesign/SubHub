@@ -37,6 +37,7 @@ import com.subhub.app.remote.RemoteExtraTimeUiFixture;
 import com.subhub.app.remote.RemoteFeature;
 import com.subhub.app.remote.RemotePersonRepository;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.security.SubFeaturePolicy;
@@ -533,11 +534,11 @@ public final class AtmosphereContractDetailsAndroidTest {
     }
 
     private void readyUi(boolean dom) {
-        assertTrue(ControllerPinManager.setPin(context, "2468"));
-        assertTrue(ControllerPinManager.verify(context, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
         assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.BOTH));
         OnboardingState.complete(context);
-        if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+        if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
         // Contract identity remains an unpaired presentation; no synthetic transport or session action.
         People.installLocalProjection(p -> p.withContractDom(ProfileData.empty("Dom"), null));
     }

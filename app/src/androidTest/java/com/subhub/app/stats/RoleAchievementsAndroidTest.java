@@ -25,6 +25,7 @@ import com.subhub.app.remote.RemoteProtocol;
 import com.subhub.app.remote.RemoteStore;
 import com.subhub.app.remote.RemoteTelemetry;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
@@ -74,7 +75,7 @@ public final class RoleAchievementsAndroidTest {
                 .putBoolean(com.subhub.app.appmode.AppModeManager.KEY_ARMED, false).commit();
         People.installRemoteRepository(null);
         People.installRemoteAuthority(() -> false);
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         OnboardingState.complete(context);
         assertCaptureIdle();
     }
@@ -122,7 +123,7 @@ public final class RoleAchievementsAndroidTest {
         assertEquals(41, sub.all().size()); assertTrue(sub.isUnlocked("first_session"));
         assertFalse(sub.isUnlocked("dom_subs_1"));
         assertEquals("first_session", sub.takePendingNotifications().get(0).getId());
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         assertTrue(AchievementManager.forWorkspace(context).isUnlocked("dom_subs_1"));
     }
 
@@ -267,7 +268,7 @@ public final class RoleAchievementsAndroidTest {
         assertTrue(original.current());
         ControllerPinManager.enterSubMode();
         assertFalse(original.current());
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         assertFalse(original.current());
         StatisticsDisplayIdentity fresh = new StatisticsDisplayIdentity(context);
         assertTrue(fresh.current());
@@ -424,7 +425,7 @@ public final class RoleAchievementsAndroidTest {
     @Test public void bothHomeCardsRouteToTheSameStatisticsAndAchievementsSections() throws Exception {
         seedUi();
         for (boolean dom : new boolean[]{true, false}) {
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             consumeNotifications();
             try (ActivityScenario<MainActivity> scenario = launch(MainActivity.class)) {
                 await(scenario, root -> {
@@ -468,7 +469,7 @@ public final class RoleAchievementsAndroidTest {
     public void bothStatisticsPagesShareCalendarLayoutAndRestoreMonthlySelection() throws Exception {
         seedUi(); seedDailyUi();
         for (boolean dom : new boolean[]{true, false}) {
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             try (ActivityScenario<StatsActivity> scenario = launch(StatsActivity.class)) {
                 await(scenario, root -> root.findViewById(com.subhub.app.R.id.daily_day_summary) != null
                         && ((ViewGroup)root.findViewById(com.subhub.app.R.id.stats_achievements)).getChildCount() > 0);
@@ -509,7 +510,7 @@ public final class RoleAchievementsAndroidTest {
     @Test public void statisticsSwitcherRetainsCalendarAndSectionAcrossRecreation() throws Exception {
         seedUi(); seedDailyUi();
         for (boolean dom : new boolean[] {true, false}) {
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             consumeNotifications();
             try (ActivityScenario<StatsActivity> scenario = launch(StatsActivity.class)) {
                 await(scenario, root -> root.findViewById(com.subhub.app.R.id.daily_range_year) != null);

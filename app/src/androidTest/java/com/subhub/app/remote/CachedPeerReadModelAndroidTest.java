@@ -1,5 +1,6 @@
 package com.subhub.app.remote;
 
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import static org.junit.Assert.*;
 
 import android.content.Context;
@@ -57,7 +58,7 @@ public final class CachedPeerReadModelAndroidTest {
         });
         assertTrue(context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME,0).edit()
                 .putString(DeviceRolePreferences.KEY_MODE,"BOTH").commit());
-        assertTrue(ControllerPinManager.setPin(context,"624871"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context,"624871"));
         assertTrue(com.subhub.app.configuration.LegacyPackMigration.recoverAndMigrate(context));
         store=FormalRelationshipCoordinator.createOwnedFixture(context);
         generation=UUID.randomUUID().toString();incoming=UUID.randomUUID().toString();
@@ -265,7 +266,7 @@ public final class CachedPeerReadModelAndroidTest {
         } finally {
             try {
                 if(ownsSession){ControllerPinManager.enterSubMode();People.installKeyholder(originalProvider);
-                    if(originalFull)ControllerPinManager.enterDomMode();if(application!=null)application.set(null,originalApplication);}
+                    if(originalFull)ControllerWorkspaceTestFixture.selectDom();if(application!=null)application.set(null,originalApplication);}
             } finally {
                 if(store!=null){FormalRelationshipCoordinator.releaseOwnedFixture(store);assertTrue(target.deleteDatabase(store.getDatabaseName()));}
                 if(context!=null)for(String name:preferences)assertTrue(context.getSharedPreferences(name,0).edit().clear().commit());

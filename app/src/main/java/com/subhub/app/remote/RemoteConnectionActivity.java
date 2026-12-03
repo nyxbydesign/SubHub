@@ -74,15 +74,31 @@ public final class RemoteConnectionActivity extends RemotePage {
             row.setTag("connection_stream_"+stream.name());
             ((android.view.ViewGroup)row.getChildAt(0)).getChildAt(1).setTag("connection_observed_"+stream.name());
         }
-        if(peer.state!=RemoteStore.State.REVOKED)button(card,R.string.remote_unpair,()->authorize(()->{feature.revoke(peer);render();}));
+        if(peer.state!=RemoteStore.State.REVOKED)button(card,R.string.remote_unpair,this::confirmUnpair);
         scroll.restorePosition(position);
     }
     static RemoteProtocol.Stream[] observedStreams(RemoteStore.Peer peer){
         return peer.localRole==RemoteProtocol.Role.SUB?new RemoteProtocol.Stream[]{RemoteProtocol.Stream.CONFIGURATION}
                 :new RemoteProtocol.Stream[]{RemoteProtocol.Stream.BASELINE,RemoteProtocol.Stream.STATS,RemoteProtocol.Stream.RUNTIME};
     }
+    private void confirmUnpair() {
+        RemoteStore.Peer selected = peer;
+        if (!resumed || selected == null) return;
+        long revision = com.subhub.app.security.ControllerPinManager.domWorkspaceRevision();
+        com.subhub.app.util.ThemedDialogs.builder(this)
+                .setMessage(R.string.remote_unpair_confirm)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.remote_unpair, (dialog, which) -> {
+                    if (!resumed || revision != com.subhub.app.security.ControllerPinManager.domWorkspaceRevision()) return;
+                    authorize(() -> {
+                        if (!resumed) return;
+                        work(() -> { feature.revoke(selected); return true; }, done -> render());
+                    });
+                }).show();
+    }
+
     private void showCode(){
-        com.subhub.app.security.ControllerPinGate.authenticateDomWorkspace(this,()->{
+        com.subhub.app.security.ControllerPinGate.requireDomWorkspace(this,()->{
             if(!resumed)return;long request=++codeRequest;RemoteStore.Peer selected=peer;long authorizedAt=SystemClock.elapsedRealtime();long revision=com.subhub.app.security.ControllerPinManager.domWorkspaceRevision();
             work(()->{if(revision!=com.subhub.app.security.ControllerPinManager.domWorkspaceRevision()||SystemClock.elapsedRealtime()-authorizedAt>30_000)throw new SecurityException("Authentication expired");return feature.keyholder.code(selected);},code->{
                 RemoteStore.Peer current=feature.store.peer(selected.identity,selected.generation);

@@ -27,6 +27,7 @@ import com.subhub.app.remote.RemoteProtocol;
 import com.subhub.app.remote.RemoteStore;
 import com.subhub.app.remote.TimedPairingFixture;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
@@ -57,8 +58,8 @@ public final class DemoPointsRepositoryAndroidTest {
 
         try (InternalSubUiFixture demo = new InternalSubUiFixture(context);
              DummyPreviewEndpointFixture endpoint = new DummyPreviewEndpointFixture(context)) {
-            assertTrue(ControllerPinManager.setPin(context, "2468"));
-            assertTrue(ControllerPinManager.verify(context, "2468"));
+            assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
+            assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
             assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.BOTH));
 
             RemoteStore store = RemoteFeature.get(context).store;
@@ -121,7 +122,7 @@ public final class DemoPointsRepositoryAndroidTest {
             cleanup.attempt(() -> assertTrue(pairedPoints.edit().remove(pairedKey).commit()));
             cleanup.attempt(() -> SharedPreferenceTestRestore.restore(settings, originalSettings));
             cleanup.attempt(() -> {
-                if (originalDom) ControllerPinManager.enterDomMode();
+                if (originalDom) ControllerWorkspaceTestFixture.selectDom();
                 else ControllerPinManager.enterSubMode();
             });
             cleanup.finish();

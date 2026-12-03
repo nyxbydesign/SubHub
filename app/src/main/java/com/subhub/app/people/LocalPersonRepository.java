@@ -12,6 +12,7 @@ import com.subhub.app.penance.PaidPauseManager;
 import com.subhub.app.penance.PenanceManager;
 import com.subhub.app.popup.PopupStormSettings;
 import com.subhub.app.remote.ExtraTimeRequests;
+import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.SubFeaturePolicy;
 import com.subhub.app.service.ScreenCaptureService;
 import com.subhub.app.service.ScreenshotAccessibilityService;
@@ -219,7 +220,7 @@ public final class LocalPersonRepository implements PersonRepository {
                 && !settings.preferences().contains("remote_active_configuration");
         return person.withContractDom(localDomOwner ? ProfileStore.load(context, true)
                         : ProfileData.empty(context.getString(R.string.header_subtitle_dom)),
-                        localDomOwner && com.subhub.app.security.ControllerPinManager.isConfigured(context)
+                        localDomOwner && DeviceRolePreferences.get(context) == DeviceRolePreferences.Mode.BOTH
                                 ? LOCAL_CONTRACT_DOM_ID : null);
     }
 

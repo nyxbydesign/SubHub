@@ -133,7 +133,7 @@ public final class RemoteSessionControls implements DefaultLifecycleObserver {
 
     private boolean authorized() {
         if (peer == null || !feature.recoveryReady() || !DeviceRolePreferences.supportsDom(application)
-                || !ControllerPinManager.isDomWorkspaceUnlocked() || !(ControllerPinManager.isLocalDomWorkspaceUnlocked()||ControllerPinManager.hasCredentials(application))) return false;
+                || !ControllerPinManager.isDomWorkspaceUnlocked()) return false;
         RemoteStore.Peer current = feature.store.peer(peer.identity, peer.generation);
         return current != null && current.state == RemoteStore.State.ACTIVE
                 && current.localRole == RemoteProtocol.Role.DOM;

@@ -24,6 +24,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 
 import com.subhub.app.R;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.subliminal.SubliminalSettingsActivity;
 import com.subhub.app.subliminal.SubliminalSettingsRepository;
 import com.subhub.app.util.SelectionGrid;
@@ -52,7 +53,7 @@ public final class CensorUxRedesignAndroidTest {
         preferences = new SettingsRepository(context).preferences();
         saved = new LinkedHashMap<>(preferences.getAll());
         wasDom = ControllerPinManager.isDomModeActive();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         new FeatureModuleManager(context).save(true, true, true);
     }
 
@@ -72,7 +73,7 @@ public final class CensorUxRedesignAndroidTest {
             }
         }
         assertTrue(edit.commit());
-        if (wasDom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+        if (wasDom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
     }
 
     @Test public void coreChoicesPrecedeCollapsedAppearanceAndCompatibilityDetails() {

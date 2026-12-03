@@ -16,8 +16,8 @@
     <string name="remote_invite_input">Invitation code</string>
     <string name="remote_sync_now">Sync now</string>
     <string name="remote_unpair">Unpair</string>
+    <string name="remote_unpair_confirm">Unpair this device?</string>
     <string name="remote_failure">Could not complete this action. Check the connection and try again.</string>
-    <string name="remote_credentials">Set up a keyholder PIN or authenticator before pairing.</string>
     <string name="remote_pending">Waiting for the other device’s approval</string>
     <string name="remote_saved">Saved on this device; sync pending</string>
     <string name="remote_autosave_ready">Changes sync automatically</string>

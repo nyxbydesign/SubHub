@@ -12,6 +12,7 @@ import com.subhub.app.appmode.RuntimeSessionIdentity;
 import com.subhub.app.people.People;
 import com.subhub.app.security.ControllerAuthenticator;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderProvider;
 import com.subhub.app.security.SubFeaturePolicy;
@@ -20,6 +21,7 @@ import java.lang.reflect.Field;
 import java.util.Collections;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -37,17 +39,22 @@ public final class RemoteSessionControlCoordinatorAndroidTest {
     private boolean wrappingCreated;
     private RemoteSessionControlCoordinator coordinator;
     private KeyholderProvider originalProvider, ownedProvider;
-    private boolean originalMode;
+    private boolean originalPairedAuthorization;
+    private BooleanSupplier originalRemoteAuthority;
     private Field applicationField;
     private Object originalApplication;
     private Runnable afterObservation;
     private RemoteFeature feature;
     private java.io.File facadeDirectory;
     private Context facadeContext;
-    private int observations;
     @Before public void setup() throws Exception {
         target = InstrumentationRegistry.getInstrumentation().getTargetContext(); prefix = "session-coordinator-" + UUID.randomUUID() + "-";
-        database = prefix + "db"; originalProvider = People.keyholder(); originalMode = ControllerPinManager.isDomModeActive();
+        database = prefix + "db";
+        originalProvider = People.keyholder();
+        originalPairedAuthorization = ControllerPinManager.isSessionUnlocked();
+        Field remoteAuthority = People.class.getDeclaredField("remoteAuthority");
+        remoteAuthority.setAccessible(true);
+        originalRemoteAuthority = (BooleanSupplier) remoteAuthority.get(null);
         applicationField = ControllerPinManager.class.getDeclaredField("application"); applicationField.setAccessible(true);
         originalApplication = applicationField.get(null);
         context = new ContextWrapper(target) {
@@ -57,9 +64,11 @@ public final class RemoteSessionControlCoordinatorAndroidTest {
         store = new RemoteStore(context, database); independent = new RemoteStore(context, database);
         wrappingAlias = "subhub.test.coordinator." + UUID.randomUUID();
         keyholder = new RemoteKeyholder(context, store, new RemoteSecrets(context, "secrets", wrappingAlias));
-        ownedProvider = provider(); People.installKeyholder(ownedProvider);
-        main().edit().putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.DOM_ONLY.name()).commit();
-        assertTrue(ControllerPinManager.setPin(context, "7351"));
+        ownedProvider = provider();
+        People.installKeyholder(ownedProvider);
+        People.installRemoteAuthority(store::isRemotelyControlled);
+        main().edit().putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.BOTH.name()).commit();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "7351"));
         long now = System.currentTimeMillis();
         PairingInvite invite = PairingInvite.create(DOM, "fixture", now);
         generation = invite.id;
@@ -72,21 +81,22 @@ public final class RemoteSessionControlCoordinatorAndroidTest {
         return new KeyholderProvider() {
             @Override public State state() {
                 assertFalse(Thread.holdsLock(store)); assertFalse(Thread.holdsLock(SubFeaturePolicy.LOCK)); assertFalse(Thread.holdsLock(RuntimeSessionIdentity.LOCK));
-                assertFalse(store.getWritableDatabase().inTransaction()); observations++;
+                assertFalse(store.getWritableDatabase().inTransaction());
                 State value = keyholder.state(); Runnable action = afterObservation; afterObservation = null;
                 if (action != null) action.run(); return value;
             }
             @Override public String assignedDomName() { return keyholder.assignedDomName(); }
-            @Override public ControllerAuthenticator.Result verifyCode(String code) { return keyholder.verifyCode(code); }
+            @Override public ControllerAuthenticator.Result verifyCode(String code) { return keyholder.verifyCode(code, this); }
             @Override public boolean withLocalAuthority(java.util.function.BooleanSupplier action) { return keyholder.withLocalAuthority(action); }
         };
     }
     @After public void cleanup() throws Exception {
         afterObservation = null;
         try {
+            if (originalRemoteAuthority != null) People.installRemoteAuthority(originalRemoteAuthority);
             if (originalProvider != null) People.installKeyholder(originalProvider);
-            if (originalMode) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
             if (applicationField != null) applicationField.set(null, originalApplication);
+            if (originalPairedAuthorization) ControllerPinManager.enterPairedAuthorization(originalProvider);
             if (feature != null) feature.shutdownForTest();
         } finally {
             try {
@@ -145,9 +155,9 @@ public final class RemoteSessionControlCoordinatorAndroidTest {
         state(false, 9, RemoteSessionRuntime.Readiness.APP_MODE_READY, Reason.NONE);
         RemoteSessionRuntime.Review reconstructed = new RemoteSessionRuntime.Review(review.request, review.sourceWitness, review.preparedAt);
         assertEquals(review.request.id, new RemoteSessionControlCoordinator(context, store, DOM).confirm(reconstructed));
-        assertTrue(ControllerPinManager.setPin(context, "8642")); assertEquals(review.request.id, coordinator.confirm(reconstructed));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "8642")); assertEquals(review.request.id, coordinator.confirm(reconstructed));
         assertEquals(1, count()); assertEquals("1", floor()); assertEquals(review.request.expiresAt, recorded(review).request.expiresAt);
-        ControllerPinManager.lockNow(); assertThrows(SecurityException.class, () -> coordinator.confirm(reconstructed)); assertEquals(1, count());
+        ControllerPinManager.enterSubMode(); assertThrows(SecurityException.class, () -> coordinator.confirm(reconstructed)); assertEquals(1, count());
     }
     @Test public void reconstructedUnconfirmedReviewCannotCreateIntentAndOriginalStillWorks() throws Exception {
         RemoteSessionRuntime.Review original = review();
@@ -157,20 +167,21 @@ public final class RemoteSessionControlCoordinatorAndroidTest {
         assertEquals(0, count()); assertEquals("0", floor()); assertEquals(original.request.id, coordinator.confirm(original)); assertEquals(1, count());
     }
     @Test public void changedCredentialsRequireNewReviewEvenWhileDomSessionRemainsUnlocked() throws Exception {
-        RemoteSessionRuntime.Review old = review(); assertTrue(ControllerPinManager.setPin(context, "8642"));
-        assertTrue(ControllerPinManager.isSessionUnlocked()); assertThrows(SecurityException.class, () -> coordinator.confirm(old));
+        RemoteSessionRuntime.Review old = review(); assertTrue(ControllerWorkspaceTestFixture.setPin(context, "8642"));
+        assertTrue(ControllerPinManager.isDomWorkspaceUnlocked()); assertThrows(SecurityException.class, () -> coordinator.confirm(old));
         assertEquals(0, count()); assertEquals("0", floor());
         RemoteSessionRuntime.Review fresh = review(); assertEquals(fresh.request.id, coordinator.confirm(fresh)); assertEquals(1, count());
     }
-    @Test public void unlockedModeWithoutActualCredentialsCannotMintOrQueueAnIntent() throws Exception {
-        main().edit().remove("controller_pin_salt").remove("controller_pin_hash").commit();
-        assertTrue(ControllerPinManager.isDomModeActive());
-        assertThrows(SecurityException.class, () -> coordinator.review(peer(), Action.STOP));
-        assertThrows(SecurityException.class, () -> coordinator.snapshot(peer()));
-        assertEquals(0, count()); assertEquals("0", store.metadata(SUB, generation, "session_control_allocated", "0"));
+    @Test public void domOnlyWithNoLocalPinCanQueueAnIntent() throws Exception {
+        main().edit().putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.DOM_ONLY.name())
+                .remove("controller_pin_salt").remove("controller_pin_hash").commit();
+        assertTrue(ControllerPinManager.isDomWorkspaceUnlocked());
+        assertFalse(ControllerPinManager.isSessionUnlocked());
+        RemoteSessionRuntime.Review review = review();
+        assertEquals(review.request.id, coordinator.confirm(review)); assertEquals(1, count());
     }
-    @Test public void realPrivateRemoteCredentialAdmitsReviewButGoverningScopeChangeRefusesItsConfirmation() throws Exception {
-        main().edit().putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.BOTH.name()).commit();
+    @Test public void pairedCodeDoesNotSelectDomAndGoverningScopeChangeRefusesItsConfirmation() throws Exception {
+        ControllerPinManager.enterSubMode();
         String parent = String.join("", Collections.nCopies(64, "e"));
         PairingInvite governing = PairingInvite.create(parent, "fixture", System.currentTimeMillis());
         TimedPairingFixture.activeSub(store, governing, DOM, "Synthetic Dom");
@@ -179,8 +190,11 @@ public final class RemoteSessionControlCoordinatorAndroidTest {
         String secret = keyholder.provisionSub(store.peer(parent, governing.id), DOM);
         assertFalse(ControllerPinManager.isSessionUnlocked());
         String code = com.subhub.app.security.Totp.code(secret, System.currentTimeMillis() / com.subhub.app.security.Totp.STEP_MILLIS);
-        assertEquals(ControllerAuthenticator.Result.SUCCESS, keyholder.verifyCode(code)); assertTrue(ControllerPinManager.isSessionUnlocked());
+        assertEquals(ControllerAuthenticator.Result.SUCCESS, ownedProvider.verifyCode(code));
+        assertTrue(ControllerPinManager.isSessionUnlocked());
         assertEquals(KeyholderProvider.State.READY, ownedProvider.state());
+        assertThrows(SecurityException.class, this::review);
+        assertTrue(ControllerPinManager.verifyLocalDomWorkspace(context, "7351"));
         RemoteSessionRuntime.Review review = review(); assertEquals(0, count());
         independent.revoke(parent, governing.id);
         assertThrows(SecurityException.class, () -> coordinator.confirm(review)); assertEquals(0, count()); assertEquals("0", floor());
@@ -189,7 +203,7 @@ public final class RemoteSessionControlCoordinatorAndroidTest {
         RemoteSessionRuntime.Review old = review(); People.installKeyholder(provider());
         assertThrows(SecurityException.class, () -> coordinator.confirm(old)); assertEquals(0, count());
         RemoteSessionRuntime.Review current = review();
-        main().edit().putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.BOTH.name()).commit();
+        main().edit().putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.DOM_ONLY.name()).commit();
         assertThrows(SecurityException.class, () -> coordinator.confirm(current)); assertEquals(0, count());
         RemoteSessionRuntime.Review both = review(); main().edit().putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.SUB_ONLY.name()).commit();
         assertThrows(SecurityException.class, () -> coordinator.confirm(both)); assertEquals(0, count());
@@ -202,14 +216,16 @@ public final class RemoteSessionControlCoordinatorAndroidTest {
         assertThrows(SecurityException.class, () -> coordinator.confirm(current)); assertEquals(0, count()); assertEquals("0", floor());
     }
     @Test public void authorityMutationDuringObservationCannotAllocateOrQueueAReview() throws Exception {
-        afterObservation = () -> assertTrue(ControllerPinManager.setPin(context, "8642"));
+        ControllerPinManager.enterSubMode();
+        afterObservation = () -> assertTrue(ControllerWorkspaceTestFixture.setPin(context, "8642"));
         assertThrows(SecurityException.class, () -> coordinator.review(peer(), Action.STOP));
         assertEquals("0", store.metadata(SUB, generation, "session_control_allocated", "0")); assertEquals(0, count());
+        ControllerPinManager.enterSubMode();
         afterObservation = () -> People.installKeyholder(provider());
         assertThrows(SecurityException.class, () -> coordinator.review(peer(), Action.STOP)); assertEquals(0, count());
     }
     @Test public void newGoverningDomDuringObservationCannotUseTheOldLocalAuthorityScope() throws Exception {
-        assertTrue(main().edit().putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.BOTH.name()).commit());
+        ControllerPinManager.enterSubMode();
         PairingInvite governing = PairingInvite.create(String.join("", Collections.nCopies(64, "e")), "fixture", System.currentTimeMillis());
         afterObservation = () -> {
             TimedPairingFixture.activeSub(independent, governing, DOM, "Synthetic Dom");
@@ -217,7 +233,7 @@ public final class RemoteSessionControlCoordinatorAndroidTest {
         assertThrows(SecurityException.class, () -> coordinator.review(peer(), Action.STOP)); assertEquals(0, count());
         RemoteStore.Peer installed = independent.peer(governing.domIdentity, governing.id);
         assertNotNull(installed); assertEquals(RemoteProtocol.Role.SUB, installed.localRole); assertEquals(RemoteStore.State.ACTIVE, installed.state);
-        assertEquals(DeviceRolePreferences.Mode.BOTH, DeviceRolePreferences.get(context)); assertTrue(ControllerPinManager.isSessionUnlocked());
+        assertEquals(DeviceRolePreferences.Mode.BOTH, DeviceRolePreferences.get(context)); assertFalse(ControllerPinManager.isSessionUnlocked());
         assertEquals("0", store.metadata(SUB, generation, "session_control_allocated", "0"));
     }
     @Test public void failedQueueCommitRetainsSameReviewIdentityAndOriginalDeadlineForRetry() throws Exception {
@@ -226,7 +242,7 @@ public final class RemoteSessionControlCoordinatorAndroidTest {
         try { assertThrows(android.database.sqlite.SQLiteException.class, () -> coordinator.confirm(review)); assertEquals(0, count()); assertEquals("0", floor()); }
         finally { store.getWritableDatabase().execSQL("DROP TRIGGER deny_session_command"); }
         assertEquals(review.request.id, coordinator.confirm(review)); assertEquals(digest, recorded(review).request.digest());
-        assertEquals(review.request.expiresAt, recorded(review).request.expiresAt); assertEquals(1, count()); assertTrue(observations > 0);
+        assertEquals(review.request.expiresAt, recorded(review).request.expiresAt); assertEquals(1, count());
     }
     private Object minted(RemoteSessionRuntime.Review review) throws Exception {
         Field field = RemoteSessionControlCoordinator.class.getDeclaredField("reviews"); field.setAccessible(true);
@@ -357,7 +373,7 @@ public final class RemoteSessionControlCoordinatorAndroidTest {
             assertEquals(0, count()); assertEquals("0", floor()); assertEquals("0", store.metadata(SUB, generation, "session_control_allocated", "0"));
             assertEquals(source, store.metadata(SUB, generation, RemoteSessionControlState.METADATA, ""));
             assertFalse(main().getBoolean(com.subhub.app.appmode.AppModeManager.KEY_ARMED, false));
-            ControllerPinManager.lockNow(); futureFailure(SecurityException.class, feature.sessionSnapshot(peer()));
+            ControllerPinManager.enterSubMode(); futureFailure(SecurityException.class, feature.sessionSnapshot(peer()));
             awaitOwnedLease(leases);
             assertEquals(0, count()); assertEquals("0", floor());
         } finally { assertTrue(leases.decrementAndGet() >= 0); }

@@ -19,6 +19,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.R;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences.Mode;
 import com.subhub.app.settings.*;
 
@@ -38,8 +39,7 @@ public class SetupPickerAndroidTest {
         java.util.Map<String, ?> previousSettings = settings.getAll();
         java.util.Map<String, ?> previousOnboarding = onboarding.getAll();
         onboarding.edit().clear().commit();
-        ControllerPinManager.useWithoutKeyholder(context);
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         new FeatureModuleManager(context).save(true, true, true, true);
         boolean walletRulesEnabled = new com.subhub.app.penance.PenanceManager(context).isEnabled();
         AppModeManager mode = new AppModeManager(context);
@@ -52,6 +52,8 @@ public class SetupPickerAndroidTest {
         mode.saveTimeLimitSelectedPackages(java.util.Set.of("com.android.chrome"));
         try (ActivityScenario<OnboardingActivity> tour = ActivityScenario.launch(OnboardingActivity.class)) {
             OnboardingTestSupport.choose(tour, Mode.BOTH);
+            assertEquals(OnboardingFlow.BOTH_SWITCH_PIN, OnboardingTestSupport.pageId(tour));
+            onView(withId(R.id.tour_next)).perform(click());
             assertEquals("sub_connect_dom", OnboardingTestSupport.pageId(tour));
             onView(withId(R.id.tour_next)).perform(click());
             assertEquals("sub_tasks", OnboardingTestSupport.pageId(tour));

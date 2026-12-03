@@ -15,6 +15,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.R;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.settings.SettingsRepository;
@@ -37,7 +38,7 @@ public final class ProfileDetailsAndroidTest {
         before = new LinkedHashMap<>(context.getSharedPreferences(ProfileNames.STORE, 0).getAll());
         new SettingsRepository(context).preferences().edit().putString(DeviceRolePreferences.KEY_MODE,
                 DeviceRolePreferences.Mode.BOTH.name()).commit();
-        assertTrue(ControllerPinManager.setPin(context, "2468")); ControllerPinManager.enterSubMode();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468")); ControllerPinManager.enterSubMode();
         OnboardingState.complete(context);
     }
     @After public void restore() {
@@ -69,7 +70,7 @@ public final class ProfileDetailsAndroidTest {
         }
         assertEquals(29, ProfileStore.load(context, false).age);
         assertEquals("Non-binary", ProfileStore.load(context, false).gender);
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         assertTrue(ProfileStore.save(context, true, "Rowan", "Other role bio", "", "Woman", 34));
         ControllerPinManager.enterSubMode();
         assertTrue(ProfileStore.save(context, false, "Renamed Avery", "Changed bio", ""));

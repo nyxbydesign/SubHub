@@ -29,6 +29,7 @@ import com.subhub.app.detection.ObjectTracker;
 import com.subhub.app.diagnostics.DiagnosticsActivity;
 import com.subhub.app.diagnostics.DiagnosticsRepository;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.security.SubFeaturePolicy;
 import com.subhub.app.service.ScreenCaptureService;
@@ -197,7 +198,7 @@ public final class DiagnosticsOverlayVisibilityAndroidTest {
             });
             assertFalse(RuntimeSessionIdentity.active(context));
         }
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<DiagnosticsActivity> scenario = ActivityScenario.launch(DiagnosticsActivity.class)) {
             scenario.onActivity(activity -> assertTrue(activity.findViewById(R.id.switch_diagnostics_overlay).isEnabled()));
             onView(withId(R.id.switch_diagnostics_overlay)).perform(scrollTo(), click());

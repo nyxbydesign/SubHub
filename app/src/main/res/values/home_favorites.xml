@@ -6,5 +6,4 @@
     <string name="home_favorite_remove">Remove favorite</string>
     <string name="home_favorite_gesture">Long-press a Sub to set or remove your favorite.</string>
     <string name="home_recent_additions">Recent additions</string>
-    <string name="home_dom_locked">Unlock Dom</string>
 </resources>

@@ -21,6 +21,7 @@ import androidx.test.uiautomator.*;
 import com.subhub.app.R;
 import com.subhub.app.capture.ExportActivity;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.*;
 import java.io.*;
 import java.util.*;
@@ -35,7 +36,7 @@ public final class GallerySubModeAndroidTest {
     private final List<Uri> owned = new ArrayList<>();
     @Before public void fixture() {
         prefs = ExportSettings.preferences(context); original = prefs.getAll();
-        ControllerPinManager.setPin(context, "2468");
+        ControllerWorkspaceTestFixture.setPin(context, "2468");
         ControllerPinManager.enterSubMode();
         Intents.init();
     }

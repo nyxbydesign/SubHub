@@ -17,7 +17,7 @@ public final class People {
     public static void installKeyholder(com.subhub.app.security.KeyholderProvider provider) {
         java.util.Objects.requireNonNull(provider);
         synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
-            com.subhub.app.security.ControllerPinManager.invalidateInternalStartAuthority();
+            com.subhub.app.security.ControllerPinManager.lockNow();
             keyholder = provider;
         }
     }

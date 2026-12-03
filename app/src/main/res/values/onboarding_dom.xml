@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="dom_onboarding_security_title">Secure Dom access</string>
-    <string name="dom_onboarding_security_body">Use a local PIN to protect Dom controls on this device.</string>
 
     <string name="dom_onboarding_pair_title">Add a Sub</string>
     <string name="dom_onboarding_pair_body">Create an invitation, then approve the Sub who joins it.</string>

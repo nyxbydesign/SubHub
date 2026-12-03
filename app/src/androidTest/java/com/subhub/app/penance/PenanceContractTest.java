@@ -18,6 +18,7 @@ import com.subhub.app.R;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.commitment.CommitmentManager;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.HardcoreModeManager;
 import com.subhub.app.settings.FeatureModuleManager;
 import com.subhub.app.settings.SettingsRepository;
@@ -157,7 +158,7 @@ public final class PenanceContractTest {
                 .putString("active_paypal_boundary", "wrong-environment").commit());
         boolean wasDom = ControllerPinManager.isDomModeActive();
         try {
-            ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
             assertTrue(manager.hasAmbiguousAutomaticCheckout());
             org.junit.Assert.assertNull(manager.reviewAutomaticReceipt());
             assertTrue(saved.edit().putString("active_paypal_boundary", store.load().boundaryId()).commit());
@@ -179,7 +180,7 @@ public final class PenanceContractTest {
             PayPalOrdersClient.AutomaticReceipt receipt = PayPalOrdersClient.automaticReceipt(review, order, response);
             ControllerPinManager.enterSubMode();
             assertFalse(manager.applyAutomaticReceipt(review, receipt));
-            ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
             assertFalse(manager.applyAutomaticReceipt(review, receipt));
             PenanceManager.AutomaticReceiptReview renewed = manager.reviewAutomaticReceipt();
             assertNotNull(renewed);
@@ -189,7 +190,7 @@ public final class PenanceContractTest {
             assertEquals("", manager.getActiveSettlementId());
             assertEquals(1500, manager.getTotalPaidCents());
         } finally {
-            if (wasDom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (wasDom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
         }
     }
 
@@ -265,7 +266,7 @@ public final class PenanceContractTest {
     }
 
     @Test public void paidPauseOfferStaysConfigurableWhenMoneyRulesAreDisabled() {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<PenanceActivity> scenario =
                      ActivityScenario.launch(PenanceActivity.class)) {
             scenario.onActivity(activity -> {
@@ -535,7 +536,7 @@ public final class PenanceContractTest {
     }
 
     @Test public void walletUsesFocusedRuleEditorAndSubHomeEntryRemainsAvailable() {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<PenanceActivity> scenario =
                      ActivityScenario.launch(PenanceActivity.class)) {
             scenario.onActivity(activity ->
@@ -586,7 +587,7 @@ public final class PenanceContractTest {
     }
 
     @Test public void detectionBatchInputFollowsNewDetectionRuleToggle() {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<PenanceActivity> scenario =
                      ActivityScenario.launch(PenanceActivity.class)) {
             scenario.onActivity(activity -> {

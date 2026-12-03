@@ -98,8 +98,6 @@ public final class RemoteKeyholder implements KeyholderProvider {
     public Code code(RemoteStore.Peer peer) throws GeneralSecurityException {
         KeyholderProvider provider=com.subhub.app.people.People.keyholder();
         long revision=ControllerPinManager.domWorkspaceRevision();
-        boolean local=ControllerPinManager.isLocalDomWorkspaceUnlocked();
-        State authority=local?null:provider.state();
         try {
             return store.authorityObservation(()->{
                 synchronized(store){
@@ -108,16 +106,8 @@ public final class RemoteKeyholder implements KeyholderProvider {
                     if(!com.subhub.app.security.DeviceRolePreferences.supportsDom(context)
                             ||provider!=com.subhub.app.people.People.keyholder()
                             ||revision!=ControllerPinManager.domWorkspaceRevision()
-                            ||local!=ControllerPinManager.isLocalDomWorkspaceUnlocked())
+                            ||!ControllerPinManager.isDomWorkspaceUnlocked())
                         throw new SecurityException("Dom workspace changed");
-                    if(local){
-                        if(!ControllerPinManager.isConfigured(context))throw new SecurityException("Local Dom credentials required");
-                    }else{
-                        if(authority!=State.NONE&&authority!=State.READY)
-                            throw new GeneralSecurityException("Keyholder authority unavailable");
-                        if(!ControllerPinManager.isDomModeActive()||!ControllerPinManager.hasCredentials(context))
-                            throw new SecurityException("Keyholder access required");
-                    }
                     String secret=secrets.controllerSecret(current.localRole,current.identity,current.generation);
                     if(secret==null)throw new GeneralSecurityException("Controller credential unavailable");
                     long now=wall.getAsLong();
@@ -136,6 +126,10 @@ public final class RemoteKeyholder implements KeyholderProvider {
     }
 
     @Override public ControllerAuthenticator.Result verifyCode(String code) {
+        return verifyCode(code, this);
+    }
+
+    ControllerAuthenticator.Result verifyCode(String code, KeyholderProvider owner) {
         synchronized (store) {
             try {
                 SQLiteDatabase db = store.getWritableDatabase();
@@ -168,7 +162,7 @@ public final class RemoteKeyholder implements KeyholderProvider {
                     db.setTransactionSuccessful();
                 } finally { db.endTransaction(); }
                 // Only a durably consumed code can authorize the local recovery session.
-                ControllerPinManager.enterDomMode();
+                ControllerPinManager.enterPairedAuthorization(owner);
                 return ControllerAuthenticator.Result.SUCCESS;
             } catch (GeneralSecurityException | RuntimeException unavailable) {
                 return ControllerAuthenticator.Result.UNAVAILABLE;

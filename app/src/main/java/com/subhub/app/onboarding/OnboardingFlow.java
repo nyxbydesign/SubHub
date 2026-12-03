@@ -10,9 +10,10 @@ import java.util.Set;
 
 /** Stable page identities keep a resumed draft independent of presentation order. */
 public final class OnboardingFlow {
-    public static final int VERSION = 5;
+    public static final int VERSION = 6;
     public static final int STABLE_IDS_VERSION = 3;
     public static final String ROLE = "role";
+    public static final String BOTH_SWITCH_PIN = "both_switch_pin";
     public static final String PROFILE = "setup_profile";
     private static final String SUB_FEATURES = "sub_allowed_features";
     private OnboardingFlow() { }
@@ -48,6 +49,8 @@ public final class OnboardingFlow {
 
     public static String resumePage(List<OnboardingPage> pages, String id) {
         if (index(pages, id) > 0 || ROLE.equals(id)) return id;
+        if (!pages.isEmpty() && ("dom_security".equals(id) || "sub_security".equals(id)))
+            return index(pages, BOTH_SWITCH_PIN) > 0 ? BOTH_SWITCH_PIN : pages.get(0).id;
         // Finish the Sub lessons before reaching the moved Dom settings later in Both.
         if ("sub_appearance".equals(id) || "sub_wallet".equals(id) || "sub_apps".equals(id))
             return index(pages, SUB_FEATURES) > 0 ? SUB_FEATURES : ROLE;

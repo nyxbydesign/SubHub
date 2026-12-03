@@ -32,6 +32,7 @@ import com.subhub.app.relationships.RelationshipPanel;
 import com.subhub.app.relationships.RelationshipUi;
 import com.subhub.app.relationships.RelationshipPreparationKey;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
@@ -75,7 +76,7 @@ public final class DomSubjectScopeActivityAndroidTest extends LinkingFixture {
             }
         };
         previousProvider = RelationshipUi.provider(); previousActivity = ActivitySources.repository();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         formal = provider(); RelationshipUi.install(formal);
         activity = new RemoteActivityRepository(context, store, () -> fail("Unexpected synchronization"),
                 new RemoteActivityRepository.Notifications() {
@@ -149,7 +150,7 @@ public final class DomSubjectScopeActivityAndroidTest extends LinkingFixture {
         assertTrue(target.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
                 .putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.BOTH.name()).commit());
         // The activity uses the app preferences; the real provider uses the owned fixture's store.
-        assertTrue(ControllerPinManager.setPin(target, "624871"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(target, "624871"));
         try (ActivityScenario<PeopleActivity> page = ActivityScenario.launch(PeopleActivity.class)) {
             awaitAction(page, "relationship_prepare");
             tapAction("relationship_prepare");

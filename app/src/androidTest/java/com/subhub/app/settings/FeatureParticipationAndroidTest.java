@@ -15,6 +15,7 @@ import com.subhub.app.appmode.AppModeActivity;
 import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.penance.*;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import java.util.Map;
 import org.junit.*;
 
@@ -28,8 +29,8 @@ public class FeatureParticipationAndroidTest {
         preferences = context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0);
         walletPreferences = context.getSharedPreferences(PenanceManager.PREFS_NAME, 0);
         original = preferences.getAll(); originalWallet = walletPreferences.getAll();
-        ControllerPinManager.setPin(context, "2468");
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.setPin(context, "2468");
+        ControllerWorkspaceTestFixture.selectDom();
         new FeatureModuleManager(context).save(true, true, true);
         new PenanceManager(context).configure(true, Map.of(PenanceInfraction.NEW_DETECTION, 125), 1000, 5000, 10, 15);
         new PaidPauseManager(context).configure(false, 500, 15);

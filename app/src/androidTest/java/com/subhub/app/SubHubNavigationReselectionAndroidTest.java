@@ -22,6 +22,7 @@ import com.subhub.app.activity.ActivitySources;
 import com.subhub.app.people.*;
 import com.subhub.app.relationships.DomScopeObserverFixture;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.settings.SettingsRepository;
@@ -68,7 +69,7 @@ public final class SubHubNavigationReselectionAndroidTest {
                 for (Map.Entry<Field, Object> entry : hooks.entrySet()) entry.getKey().set(null, entry.getValue());
             } catch (IllegalAccessException failure) { throw new AssertionError(failure); }
             finally {
-                if (originalDom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+                if (originalDom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             }
         }
     };
@@ -163,7 +164,7 @@ public final class SubHubNavigationReselectionAndroidTest {
 
     @Test public void profileReselectionLeavesTheCatalogAtTheTopInEitherWorkspace() throws Exception {
         for (boolean dom : new boolean[]{true, false}) {
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             assertTrue(ProfileStore.save(context, dom, dom ? "Synthetic Dom" : "Synthetic Sub",
                     "Synthetic reading, running and cooking profile. ".repeat(10), ""));
             Map<String, ?> profiles = new LinkedHashMap<>(context.getSharedPreferences("subhub_profile_names", 0).getAll());
@@ -221,7 +222,7 @@ public final class SubHubNavigationReselectionAndroidTest {
         PersonSnapshot local = overviewPerson(person(PersonId.LOCAL, "Synthetic Sub"), allowances, 0);
         People.installLocalProjection(ignored -> local);
         for (boolean dom : new boolean[]{true, false}) {
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             try (ActivityScenario<MainActivity> page = ActivityScenario.launch(MainActivity.class)) {
                 MainActivity activity = host(page);
                 if (dom) {
@@ -257,7 +258,7 @@ public final class SubHubNavigationReselectionAndroidTest {
     }
 
     @Test public void peopleReselectionResetsTheNestedRosterWithoutChangingFavorites() throws Exception {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         Map<PersonId, PersonSnapshot> roster = new LinkedHashMap<>();
         List<com.subhub.app.relationships.RelationshipUi.Edge> edges = new ArrayList<>();
         String[] names = {"Morgan", "Sage", "River", "Robin", "Avery", "Quinn", "Rowan", "Alex"};

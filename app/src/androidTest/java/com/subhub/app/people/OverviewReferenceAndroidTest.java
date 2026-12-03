@@ -46,6 +46,7 @@ import com.subhub.app.popup.PopupStormSettings;
 import com.subhub.app.R;
 import com.subhub.app.relationships.RelationshipUi;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.security.SubFeaturePolicy;
@@ -94,8 +95,8 @@ public final class OverviewReferenceAndroidTest {
                 "betablocker_stats", "betablocker_achievements", "subhub_service_duration_ui",
                 "subhub_app_timer_usage", "subhub_penance"))
             originals.put(name, new LinkedHashMap<>(context.getSharedPreferences(name, 0).getAll()));
-        assertTrue(ControllerPinManager.setPin(context, "2468"));
-        ControllerPinManager.enterDomMode();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
+        ControllerWorkspaceTestFixture.selectDom();
         assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.BOTH));
         OnboardingState.complete(context);
         assertTrue(context.getSharedPreferences(FavoriteSubStore.PREFERENCES_NAME, 0).edit().clear().commit());
@@ -103,7 +104,7 @@ public final class OverviewReferenceAndroidTest {
         android.content.SharedPreferences.Editor achievementFixture = context.getSharedPreferences("betablocker_achievements", 0)
                 .edit().remove("pending_notifications");
         for (boolean dom : new boolean[]{true, false}) {
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             java.util.List<com.subhub.app.stats.AchievementManager.Achievement> catalog =
                     com.subhub.app.stats.AchievementManager.forWorkspace(context).all();
             for (int index = 0; index < 4; index++) {
@@ -113,9 +114,9 @@ public final class OverviewReferenceAndroidTest {
             }
         }
         assertTrue(achievementFixture.putStringSet("unlocked", earned).commit());
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         journal = JournalRuntime.get(context); recoverJournalFixtures();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         assertTrue(ProfileStore.save(context, true, "Nova", "Clear plans. Room to grow.", avatar(), "Woman", 34));
         ControllerPinManager.enterSubMode();
         assertTrue(ProfileStore.save(context, false, "Milo", "A steady routine and clear communication.", "", "Man", 29));
@@ -149,7 +150,7 @@ public final class OverviewReferenceAndroidTest {
         domShared = entry(true, "A shared plan for the day.", true, 3000);
         domPrivate = entry(true, "A good day to slow down.", "An owned private entry.", false, 1000);
         subPrivate = entry(false, "Today's progress", "A little progress today.", false, 1000);
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         assertTrue(new FavoriteSubStore(context).toggle(people.get().get(0)));
     }
 
@@ -164,7 +165,7 @@ public final class OverviewReferenceAndroidTest {
     @Test @SdkSuppress(minSdkVersion = 29)
     public void bothOverviewHelpCardsAreIdenticalLastAndOpenTheSameHelp() throws Exception {
         for (boolean dom : new boolean[]{true, false}) {
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
                 MainActivity activity = resumed(MainActivity.class);
                 String tag = dom ? "home_help:dom" : "home_help";
@@ -708,32 +709,28 @@ public final class OverviewReferenceAndroidTest {
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
-    public void sharedContractJournalLinkRechecksAudienceAndLockedDomDoesNotReadPeople() throws Exception {
+    public void sharedContractJournalLinkRechecksAudienceAndDomOnlyOpensWithoutPin() throws Exception {
         ControllerPinManager.enterSubMode();
         try (ActivityScenario<ContractActivity> scenario = ActivityScenario.launch(ContractActivity.class)) {
             ContractActivity activity = resumed(ContractActivity.class);
             await(() -> tagged(activity, "profile_journal") != null && tagged(activity, "profile_journal").isEnabled());
             assertFalse("Sub cannot change device capabilities", DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.SUB_ONLY));
-            assertTrue(ControllerPinManager.verify(context, "2468"));
+            assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
             assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.SUB_ONLY));
             ControllerPinManager.enterSubMode();
             await(() -> !tagged(activity, "profile_journal").isEnabled());
             capture(activity, "contract-sub-journal-unavailable", "person_contract_identity");
             onMain(() -> assertFalse(hasText(activity.findViewById(R.id.role_page_body), "A good day to slow down.")));
         }
-        assertTrue(ControllerPinManager.verify(context, "2468"));
         assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.DOM_ONLY));
-        ControllerPinManager.enterSubMode();
-        int before = peerReads.get();
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
-            onView(withText(R.string.controller_pin_unlock_title)).check(androidx.test.espresso.assertion.ViewAssertions.matches(
-                    androidx.test.espresso.matcher.ViewMatchers.isDisplayed()));
-            onView(withId(android.R.id.button2)).perform(click());
+            onView(androidx.test.espresso.matcher.ViewMatchers.withHint(R.string.controller_pin_label))
+                    .check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist());
             MainActivity activity = resumed(MainActivity.class);
-            await(() -> tagged(activity, "home_dom_unlock") != null);
-            capture(activity, "overview-dom-locked", null);
-            assertEquals(before, peerReads.get());
-            onMain(() -> assertNull(tagged(activity, "home_journal:dom")));
+            onMain(() -> {
+                assertTrue(DeviceRolePreferences.isDomWorkspace(activity));
+                assertNull(tagged(activity, "home_dom_unlock"));
+            });
         }
     }
 
@@ -782,7 +779,7 @@ public final class OverviewReferenceAndroidTest {
         for (Class<? extends Activity> type : List.of(com.subhub.app.settings.SettingsActivity.class,
                 com.subhub.app.appmode.AppModeActivity.class, com.subhub.app.penance.PenanceActivity.class,
                 com.subhub.app.atmosphere.AtmosphereActivity.class, com.subhub.app.help.HelpActivity.class)) {
-            ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
             try (ActivityScenario<? extends Activity> scenario = ActivityScenario.launch(type)) {
                 Activity activity = resumed(type);
                 await(() -> activity.findViewById(R.id.primary_header_title).isLaidOut()
@@ -830,7 +827,7 @@ public final class OverviewReferenceAndroidTest {
         return entry(dom, "", text, share, ago);
     }
     private String entry(boolean dom, String title, String text, boolean share, long ago) throws Exception {
-        if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+        if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
         String id = UUID.randomUUID().toString().replace("-", ""); journalFixtures.put(id, dom); writeLedger();
         long now = System.currentTimeMillis() - ago;
         journal.save(dom, new JournalEntry(id, now, now, title, text, null, List.of()), share, share); return id;
@@ -846,11 +843,11 @@ public final class OverviewReferenceAndroidTest {
     }
     private void deleteJournalFixtures() throws Exception {
         if (journal == null) return;
-        assertTrue(ControllerPinManager.verify(context, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
         assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.BOTH));
         for (String id : new ArrayList<>(journalFixtures.keySet())) {
             boolean dom = journalFixtures.get(id);
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             journal.delete(dom, id); journalFixtures.remove(id); writeLedger();
         }
         Files.deleteIfExists(ledger().toPath());

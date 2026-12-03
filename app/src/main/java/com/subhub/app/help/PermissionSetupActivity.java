@@ -13,8 +13,6 @@ import com.subhub.app.R;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.databinding.ActivityPermissionSetupBinding;
 import com.subhub.app.security.ControllerEditMode;
-import com.subhub.app.security.ControllerPinGate;
-import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.util.PrimaryHeader;
 
 /** Android retains authority over restricted settings and Accessibility consent. */
@@ -32,13 +30,7 @@ public final class PermissionSetupActivity extends AppCompatActivity {
         PrimaryHeader.bindSecondary(binding.getRoot(), R.string.permission_setup_title, true);
         PrimaryHeader.backButton(binding.getRoot()).setOnClickListener(view -> finish());
         PrimaryHeader.editLockButton(binding.getRoot())
-                .setOnClickListener(
-                        view -> {
-                            if (ControllerPinManager.isDomModeActive()) {
-                                ControllerPinManager.enterSubMode();
-                                renderGuide();
-                            } else ControllerPinGate.unlock(this, this::renderGuide, false);
-                        });
+                .setOnClickListener(view -> ControllerEditMode.switchWorkspace(this, this::renderGuide));
         int[] titles = {
             R.id.permission_step_one_title,
             R.id.permission_step_two_title,

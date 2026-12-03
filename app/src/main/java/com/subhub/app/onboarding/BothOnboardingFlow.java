@@ -6,7 +6,6 @@ import java.util.Collections;
 import java.util.EnumSet;
 import java.util.List;
 
-import static com.subhub.app.onboarding.OnboardingPage.Kind;
 import static com.subhub.app.onboarding.OnboardingPage.Scene;
 import static com.subhub.app.onboarding.OnboardingPage.Workspace;
 
@@ -16,9 +15,11 @@ public final class BothOnboardingFlow {
 
     public static List<OnboardingPage> pages() {
         List<OnboardingPage> pages = new ArrayList<>();
-        EnumSet<Kind> setupSeen = EnumSet.noneOf(Kind.class);
         EnumSet<Scene> sharedStories = EnumSet.noneOf(Scene.class);
-        append(pages, SubOnboardingFlow.pages(), setupSeen, sharedStories);
+        pages.add(OnboardingPage.setup(OnboardingFlow.BOTH_SWITCH_PIN,
+                R.string.controller_pin_setup_title, R.string.controller_pin_setup_body,
+                Scene.SECURITY, Workspace.DEVICE, OnboardingPage.Kind.SECURITY));
+        append(pages, SubOnboardingFlow.pages(), sharedStories);
 
         pages.add(OnboardingPage.story(
                 "both_dom_handoff",
@@ -33,24 +34,20 @@ public final class BothOnboardingFlow {
                 OnboardingPage.detail(R.string.onboarding_both_access_title,
                         R.string.onboarding_both_access_body)));
 
-        append(pages, DomOnboardingFlow.pages(), setupSeen, sharedStories);
+        append(pages, DomOnboardingFlow.pages(), sharedStories);
         return Collections.unmodifiableList(pages);
     }
 
     private static void append(List<OnboardingPage> target, List<OnboardingPage> source,
-            EnumSet<Kind> setupSeen, EnumSet<Scene> sharedStories) {
+            EnumSet<Scene> sharedStories) {
         for (OnboardingPage page : source) {
             // Pairing is taught once in Sub; the Dom handoff reuses that relationship.
             // Device-wide permissions follow the complete journey in the activity.
-            if (page.scene == Scene.CONNECT_SUB || page.kind == Kind.PERMISSIONS || page.scene == Scene.PERMISSIONS
+            if (page.scene == Scene.CONNECT_SUB || page.scene == Scene.PERMISSIONS
                     || page.scene == Scene.SWITCH_ROLES) continue;
 
-            // Security has both instructional and setup forms; either covers the shared lesson.
-            Kind sharedKind = page.scene == Scene.SECURITY ? Kind.SECURITY : page.kind;
-            if (sharedKind != Kind.STORY && !setupSeen.add(sharedKind)) continue;
             // Both uses the Sub's feature consent lesson where the two roles cover it.
-            if (page.kind == Kind.STORY
-                    && (page.scene == Scene.LOCAL_FEATURES || page.scene == Scene.HARDCORE)
+            if ((page.scene == Scene.LOCAL_FEATURES || page.scene == Scene.HARDCORE)
                     && !sharedStories.add(page.scene)) continue;
 
             target.add(page);

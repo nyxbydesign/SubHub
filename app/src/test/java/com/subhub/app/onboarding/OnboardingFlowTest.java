@@ -38,7 +38,7 @@ public final class OnboardingFlowTest {
         for (Mode mode : List.of(Mode.SUB_ONLY, Mode.BOTH))
             for (int step = 1; step <= 3; step++)
                 assertEquals("sub_allowed_features", OnboardingFlow.legacyPage(OnboardingFlow.pages(mode), 2, step));
-        assertKind(sub, 2, 4, OnboardingPage.Kind.SECURITY);
+        assertEquals("sub_connect_dom", OnboardingFlow.legacyPage(sub, 2, 4));
         assertKind(sub, 2, 5, OnboardingPage.Kind.PERMISSIONS);
         for (int step = 0; step <= 5; step++) {
             assertEquals(OnboardingFlow.ROLE, OnboardingFlow.legacyPage(sub, 1, step));
@@ -46,11 +46,11 @@ public final class OnboardingFlowTest {
         assertEquals(OnboardingFlow.ROLE, OnboardingFlow.legacyPage(sub, 2, 0));
     }
 
-    @Test public void olderDomLocalEditorDraftsResolveToSecurityAndNeverAddSubEditors() {
+    @Test public void olderDomLocalEditorDraftsResolveToPairingAndNeverAddSubEditors() {
         List<OnboardingPage> dom = OnboardingFlow.pages(Mode.DOM_ONLY);
         for (int old = 1; old <= 4; old++) {
             OnboardingPage page = dom.get(OnboardingFlow.index(dom, OnboardingFlow.legacyPage(dom, 2, old)) - 1);
-            assertEquals(OnboardingPage.Kind.SECURITY, page.kind);
+            assertEquals("dom_add_sub", page.id);
         }
         assertEquals(0, OnboardingFlow.index(dom, "sub_apps"));
         assertEquals(OnboardingFlow.ROLE, OnboardingFlow.pageId(dom, -1));
@@ -80,7 +80,12 @@ public final class OnboardingFlowTest {
         assertEquals("dom_wallet", OnboardingFlow.resumePage(both, "dom_add_sub"));
         assertEquals("dom_add_sub", OnboardingFlow.resumePage(dom, "dom_add_sub"));
         assertEquals(OnboardingFlow.ROLE, OnboardingFlow.resumePage(sub, "dom_add_sub"));
-        assertEquals(7, sub.size()); assertEquals(10, dom.size()); assertEquals(13, both.size());
+        for (String retired : List.of("dom_security", "sub_security")) {
+            assertEquals("dom_add_sub", OnboardingFlow.resumePage(dom, retired));
+            assertEquals("sub_connect_dom", OnboardingFlow.resumePage(sub, retired));
+            assertEquals(OnboardingFlow.BOTH_SWITCH_PIN, OnboardingFlow.resumePage(both, retired));
+        }
+        assertEquals(6, sub.size()); assertEquals(9, dom.size()); assertEquals(13, both.size());
     }
 
     private void assertKind(List<OnboardingPage> pages, int version, int old, OnboardingPage.Kind expected) {

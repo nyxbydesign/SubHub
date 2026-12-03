@@ -141,7 +141,7 @@ public final class RemoteUi implements ConnectionUi {
                 try{return feature.store.authorityObservation(feature.keyholder::assignedDomName);}catch(RuntimeException unavailable){return "";}
             }
             public com.subhub.app.security.ControllerAuthenticator.Result verifyCode(String code){
-                try{return feature.recoveryReady()?feature.store.authorityAccess(()->feature.keyholder.verifyCode(code)):com.subhub.app.security.ControllerAuthenticator.Result.UNAVAILABLE;}
+                try{return feature.recoveryReady()?feature.store.authorityAccess(()->feature.keyholder.verifyCode(code,this)):com.subhub.app.security.ControllerAuthenticator.Result.UNAVAILABLE;}
                 catch(RuntimeException unavailable){return com.subhub.app.security.ControllerAuthenticator.Result.UNAVAILABLE;}
             }
         };

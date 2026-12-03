@@ -27,6 +27,9 @@ import com.subhub.app.onboarding.OnboardingActivity;
 import com.subhub.app.popup.PopupStormActivity;
 import com.subhub.app.popup.PopupStormSettings;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
+import com.subhub.app.security.DeviceRolePreferences;
+import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.people.LocalAppsActivity;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonRoutes;
@@ -54,9 +57,8 @@ public class UiFollowupAndroidTest {
     @Before public void fixture() throws Exception {
         preferences = context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0);
         original = preferences.getAll();
-        preferences.edit().remove(com.subhub.app.security.DeviceRolePreferences.KEY_MODE).commit();
-        ControllerPinManager.setPin(context, "2468");
-        ControllerPinManager.enterDomMode();
+        preferences.edit().putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.BOTH.name()).commit();
+        ControllerWorkspaceTestFixture.selectDom();
         Set<String> selected = Set.of("com.android.chrome", "com.android.settings");
         for (String name : selected) context.getPackageManager().getApplicationInfo(name, 0);
         AppModeManager assignments = new AppModeManager(context);
@@ -77,7 +79,7 @@ public class UiFollowupAndroidTest {
             try {
                 if (overlayMode != null) shell("appops set " + context.getPackageName()
                         + " SYSTEM_ALERT_WINDOW " + overlayMode);
-            } finally { ControllerPinManager.enterSubMode(); }
+            } finally { ControllerPinManager.lockNow(); }
         }
     }
 
@@ -130,7 +132,7 @@ public class UiFollowupAndroidTest {
         }
     }
 
-    @Test public void atmosphereContainsEffectsAndSubCannotReachTheirEditors() {
+    @Test public void atmosphereContainsEffectsAndSubCannotReachTheirEditors() throws InterruptedException {
         preferences.edit().putBoolean(PopupStormSettings.K_ENABLED, false).commit();
         new FeatureModuleManager(context).setSubliminalEnabled(true);
         try (ActivityScenario<AtmosphereActivity> page = ActivityScenario.launch(new Intent(context, AtmosphereActivity.class)
@@ -167,8 +169,9 @@ public class UiFollowupAndroidTest {
                 .check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist());
         try (ActivityScenario<com.subhub.app.security.AuthenticatorActivity> page =
                 ActivityScenario.launch(com.subhub.app.security.AuthenticatorActivity.class)) {
+            KeyholderPresentationAndroidTest.awaitRendered(page, KeyholderPresentationAndroidTest::pairingRendered);
             page.onActivity(a -> {
-                assertNotNull(a.findViewById(R.id.keyholder_pin_change_button));
+                KeyholderPresentationAndroidTest.assertPairingOnly(a);
                 assertNull(a.findViewById(R.id.keyholder_pair_button));
                 assertNotNull(a.findViewById(R.id.keyholder_pair_device));
                 assertFalse(ControllerPinManager.isDomModeActive());
@@ -191,7 +194,7 @@ public class UiFollowupAndroidTest {
                 assertTrue(new FeatureModuleManager(context).isSubliminalEnabled());
             });
         }
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         prepareOverlayPermission();
         preferences.edit().putBoolean(PopupStormSettings.K_ENABLED, false)
                 .putBoolean(PopupStormSettings.K_ACK, false).commit();

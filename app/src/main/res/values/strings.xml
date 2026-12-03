@@ -94,7 +94,7 @@
     <string name="hardcore_admin_label">SubHub Hardcore Mode</string>
     <string name="hardcore_admin_description">Adds quitting friction while preserving your chosen service state.</string>
     <string name="hardcore_admin_system_explanation">Hardcore Mode adds a deliberate release step before uninstall. It does not start service by itself.</string>
-    <string name="hardcore_settings_blocked">Unlock Dom, then turn off Hardcore Mode.</string>
+    <string name="hardcore_settings_blocked">Open SubHub to turn off Hardcore Mode.</string>
     <string name="hardcore_guard_window_title">SubHub Hardcore guard</string>
     <string name="censor_tools_title">Censor Tools</string>
     <string name="censor_tool_settings">Filter rules</string>
@@ -590,7 +590,6 @@
     <string name="help_body_limits">Limits shows today’s recorded app usage, a combined daily budget and an allowance for each included app. Use either budget or both; the smaller remaining time applies. Usage resets at local midnight. When a budget is exhausted, SubHub returns the covered app to Home. Removing an app preserves the recorded combined total for that day. SubHub, keyboards and essential Android surfaces are excluded. Accessibility is required; Screen Capture alone cannot enforce foreground-app time.</string>
     <string name="help_body_wallet">A little tribute for temptation. Wallet is optional and local until checkout. The Dom chooses enabled events, prices, batching, correction time, and daily and weekly caps. The payer approves each payment in manual checkout. Auto-Pay requires separate consent and can make repeat payments within your caps while Hardcore Mode and a permanent session are active. PayPal may ask you to authorize again.</string>
     <string name="help_body_paypal_setup">Use a PayPal Business account and create or select a REST app in the PayPal Developer Dashboard. Start with Sandbox credentials and a sandbox personal buyer; Live credentials are separate and move real money. Enable Save payment methods/Vault for the same app and complete PayPal’s business-profile eligibility step under Account Settings › Payment Preferences. In Wallet → PayPal with Dom access, choose the matching environment, connect its Client ID and secret, then Link Payer Wallet and approve the billing agreement in PayPal. Linking itself creates no charge. PayPal’s dashboard may label the eligible wallet capability “PayPal and Venmo”; Venmo is US-only and is not a German/EUR payment option.</string>
-    <string name="help_body_hardcore">Hardcore Mode is optional platform-supported friction. It asks for Device Admin, adds a deliberate Dom release before protected uninstall/data-clear paths, and can guard Android settings while service is active. It does not wipe data, set passwords, use the camera, force-lock the device, or make Android unbreakable. Confirm the Dom PIN and recovery path before handing over control.</string>
     <string name="help_body_troubleshooting">If censors do not appear, open Permission Check and fix the missing permission. Check the included-app list and the feature settings. If App Mode stalls, turn SubHub off and on in Android Accessibility, then ask the Dom to end and restart the session from the device profile. Android secure windows may block capture. Diagnostics shows service state, detector, frame rate, latency, and recent errors. For PayPal, check the selected environment and credentials, and confirm the saved-wallet status is Ready.</string>
     <string name="help_body_privacy">Image and text detection run on this device. Ordinary screen snapshots are processed in memory and are not saved. Censor Lab saves a bounded video only after Android’s screen-recording approval, never records microphone audio, and keeps the capture private until you share it. Settings, the included-app list, statistics, arrangements, diagnostics, and Wallet history otherwise stay local unless you export or share them. PayPal credentials and saved-wallet IDs are encrypted with Android Keystore; OAuth, checkout, wallet authorization, and fraud-risk data go directly to PayPal.</string>
     <string name="help_body_updates">Open Manage Updates below to check SubHub’s public GitHub releases. SubHub selects the smaller APK for this device, verifies its hash, package, version, and signing certificate, then hands it to Android for final approval. Automatic checks include stable and preview builds; downloads never start without your tap.</string>
@@ -627,7 +626,7 @@
     <string name="penance_rule_tap_help">Trying to peek? Each eligible tap on a visible censor adds tribute.</string>
     <string name="penance_rule_app_open_title">Assigned app opened</string>
     <string name="penance_rule_tamper_title">Blocked control attempt</string>
-    <string name="penance_rule_tamper_help">Wrong Dom PINs, blocked uninstall or data-clear actions, attempts to leave locked service, and Device Admin removal. Hardcore Mode only.</string>
+    <string name="penance_rule_tamper_help">Failed workspace PIN or paired keyholder checks, blocked uninstall or data-clear actions, attempts to leave locked service, and Device Admin removal. Hardcore Mode only.</string>
     <string name="penance_tamper_cooldown_label">Cooldown (Minutes)</string>
     <string name="penance_rule_cost_label">Tribute Due</string>
     <string name="penance_detection_batch_label">Every N Censors</string>
@@ -798,20 +797,19 @@
     <string name="app_mode_notification_resume_projection">Tap to grant fresh Android screen-capture approval and resume.</string>
     <string name="app_mode_notification_armed">App Mode is armed and waiting for its foreground rule.</string>
     <string name="app_mode_disarm">Disarm</string>
-    <string name="controller_pin_setup_title">Set the Dom PIN</string>
-    <string name="controller_pin_setup_body">The Dom keeps the keys. This PIN opens every rule and setting. The Sub sees active rules, permitted controls, and payment.</string>
-    <string name="controller_pin_label">Dom PIN (4–12 digits)</string>
-    <string name="controller_pin_confirm_label">Confirm Dom PIN</string>
+    <string name="controller_pin_setup_title">Set a PIN for switching to Dom</string>
+    <string name="controller_pin_setup_body">Use this PIN to switch from Sub to Dom on this device.</string>
+    <string name="controller_pin_label">PIN (4–12 digits)</string>
+    <string name="controller_pin_confirm_label">Confirm PIN</string>
     <string name="controller_pin_set">Set PIN</string>
     <string name="controller_pin_mismatch">The PINs do not match.</string>
     <string name="controller_pin_invalid">Use 4–12 digits.</string>
-    <string name="controller_pin_unlock_title">Unlock Dom</string>
-    <string name="controller_pin_unlock_body">Your rules await. Enter the Dom PIN to open every feature and setting.</string>
+    <string name="controller_pin_unlock_title">Switch to Dom</string>
+    <string name="controller_pin_unlock_body">Enter your PIN to switch from Sub to Dom.</string>
     <string name="controller_pin_unlock">Unlock</string>
-    <string name="controller_pin_wrong">That PIN is not correct.</string>
+    <string name="controller_pin_wrong">Incorrect PIN.</string>
     <string name="controller_edit_locked">Unlock</string>
     <string name="controller_edit_unlocked">Lock</string>
-    <string name="controller_edit_locked_description">Unlock Dom controls with the PIN</string>
     <string name="controller_edit_unlocked_description">Lock Dom controls and return to Sub</string>
     <string name="controller_edit_lock_hint">The Dom holds this key. Unlock to change the setting.</string>
 
@@ -934,8 +932,6 @@
     <string name="update_automatic_help">Checks every minute while SubHub is open.</string>
     <string name="update_dev_toggle">Development updates</string>
     <string name="update_dev_help">Include development builds from GitHub. These may be less stable.</string>
-    <string name="update_dev_dom_help">Unlock Dom to change Development updates.</string>
-    <string name="update_automatic_dom_help">Unlock Dom to change automatic checks.</string>
     <string name="update_release_notes">What’s New</string>
     <string name="update_history_help">Tap a build to open its changelog.</string>
     <string name="update_history_newer">Newer releases</string>

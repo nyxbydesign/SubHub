@@ -5,7 +5,6 @@ import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import com.subhub.app.appmode.RuntimeSessionIdentity;
 import com.subhub.app.people.People;
-import com.subhub.app.security.ControllerAuthenticator;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.HardcoreModeManager;
@@ -51,14 +50,13 @@ final class RemoteSessionControlCoordinator {
         final KeyholderProvider.State state;
         final RemoteStore.Peer governing;
         final RemoteSessionClock.Sample began, completed;
-        final String credentials;
         final DeviceRolePreferences.Mode role;
         final boolean localDomWorkspace;
         final long workspaceRevision;
         Authority(KeyholderProvider provider, KeyholderProvider.State state, RemoteStore.Peer governing,
-                RemoteSessionClock.Sample began, RemoteSessionClock.Sample completed, String credentials, DeviceRolePreferences.Mode role, boolean localDomWorkspace, long workspaceRevision) {
+                RemoteSessionClock.Sample began, RemoteSessionClock.Sample completed, DeviceRolePreferences.Mode role, boolean localDomWorkspace, long workspaceRevision) {
             this.provider = provider; this.state = state; this.governing = governing; this.began = began; this.completed = completed;
-            this.credentials = credentials; this.role = role;
+            this.role = role;
             this.localDomWorkspace=localDomWorkspace;this.workspaceRevision=workspaceRevision;
         }
     }
@@ -66,31 +64,22 @@ final class RemoteSessionControlCoordinator {
         if (Thread.holdsLock(store) || Thread.holdsLock(SubFeaturePolicy.LOCK) || Thread.holdsLock(RuntimeSessionIdentity.LOCK))
             throw new IllegalStateException("Observe controller authority outside locks");
     }
-    private String credentialWitness() {
-        // Compare the saved salted/encrypted records without decrypting under SQLite. This digest stays process-local.
-        android.content.SharedPreferences main = context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0);
-        android.content.SharedPreferences authenticator = context.getSharedPreferences("subhub_controller_auth", 0);
-        org.json.JSONArray values = new org.json.JSONArray();
-        values.put(main.getString("controller_pin_salt", "")).put(main.getString("controller_pin_hash", ""))
-                .put(authenticator.getString("encrypted_secret", ""));
-        return RemoteProtocol.sha256(values.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-    }
     private Authority observeAuthority() {
         outsideLocks();
         RemoteSessionClock.Sample began = RemoteSessionClock.observe(context);
         long workspaceRevision=ControllerPinManager.domWorkspaceRevision();
         boolean localDomWorkspace=ControllerPinManager.isLocalDomWorkspaceUnlocked();
         KeyholderProvider provider = People.keyholder();
-        String credentials = credentialWitness(); DeviceRolePreferences.Mode role = DeviceRolePreferences.get(context);
+        DeviceRolePreferences.Mode role = DeviceRolePreferences.get(context);
         RemoteStore.Peer before = RemoteSessionRuntime.assignedDom(store);
         KeyholderProvider.State state = localDomWorkspace ? null : provider.state();
         RemoteStore.Peer after = RemoteSessionRuntime.assignedDom(store);
-        if (!samePeer(before, after) || !credentials.equals(credentialWitness())
+        if (!samePeer(before, after) || role != DeviceRolePreferences.get(context)
                 || workspaceRevision!=ControllerPinManager.domWorkspaceRevision()
                 || localDomWorkspace!=ControllerPinManager.isLocalDomWorkspaceUnlocked()
-                || !localDomWorkspace&&state != KeyholderProvider.State.NONE && state != KeyholderProvider.State.READY)
+                || !localDomWorkspace && state != KeyholderProvider.State.READY)
             throw new SecurityException("Controller authority unavailable");
-        return new Authority(provider, state, after, began, RemoteSessionClock.observe(context), credentials, role, localDomWorkspace, workspaceRevision);
+        return new Authority(provider, state, after, began, RemoteSessionClock.observe(context), role, localDomWorkspace, workspaceRevision);
     }
     private static boolean samePeer(RemoteStore.Peer left, RemoteStore.Peer right) {
         return left == null ? right == null : right != null && left.identity.equals(right.identity)
@@ -110,19 +99,11 @@ final class RemoteSessionControlCoordinator {
                 || observed.localDomWorkspace!=ControllerPinManager.isLocalDomWorkspaceUnlocked()
                 || !observed.localDomWorkspace&&!ControllerPinManager.isSessionUnlocked()
                 || !DeviceRolePreferences.supportsDom(context) || !DeviceRolePreferences.isDomWorkspace(context)
-                || observed.role != DeviceRolePreferences.get(context) || !observed.credentials.equals(credentialWitness())
+                || observed.role != DeviceRolePreferences.get(context)
                 || !samePeer(observed.governing, RemoteSessionRuntime.assignedDom(store)))
             throw new SecurityException("Controller authority changed");
-        if (observed.localDomWorkspace) {
-            if(!ControllerPinManager.isConfigured(context))throw new SecurityException("Local Dom credentials required");
-            return;
-        }
-        if (observed.state == KeyholderProvider.State.NONE) {
-            if (observed.governing != null || !ControllerPinManager.isConfigured(context) && !new ControllerAuthenticator(context).isPaired())
-                throw new SecurityException("Controller credentials required");
-        } else if (observed.state != KeyholderProvider.State.READY || observed.governing == null) {
+        if (!observed.localDomWorkspace && (observed.state != KeyholderProvider.State.READY || observed.governing == null))
             throw new SecurityException("Controller authority unavailable");
-        }
     }
     private RemoteStore.Peer currentDomPeer(RemoteStore.Peer requested) {
         if (requested == null) throw new SecurityException("Current Sub relationship required");
@@ -234,7 +215,6 @@ final class RemoteSessionControlCoordinator {
                             || minted.authority.state != authority.state || minted.authority.role != authority.role
                             || minted.authority.workspaceRevision!=authority.workspaceRevision
                             || minted.authority.localDomWorkspace!=authority.localDomWorkspace
-                            || !minted.authority.credentials.equals(authority.credentials)
                             || !samePeer(minted.authority.governing, authority.governing))
                         throw new SecurityException("Session review expired or unavailable");
                     RemoteSessionRuntime.Snapshot state = snapshot(peer, now); requireEligible(state, request.action);

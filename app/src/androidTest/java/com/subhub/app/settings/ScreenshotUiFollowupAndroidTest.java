@@ -22,6 +22,7 @@ import com.subhub.app.detection.DetectionPreset;
 import com.subhub.app.popup.PopupStormActivity;
 import com.subhub.app.popup.PopupStormSettings;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.subliminal.SubliminalSettings;
 import com.subhub.app.subliminal.SubliminalSettingsActivity;
 import com.subhub.app.subliminal.SubliminalSettingsRepository;
@@ -32,7 +33,7 @@ import org.junit.runner.RunWith;
 @RunWith(AndroidJUnit4.class)
 public final class ScreenshotUiFollowupAndroidTest {
     private final Context context = ApplicationProvider.getApplicationContext();
-    @Before public void enterDom() { ControllerPinManager.enterDomMode(); }
+    @Before public void enterDom() { ControllerWorkspaceTestFixture.selectDom(); }
 
     @Test public void fourStopSliderPersistsEveryStepFromRealKeyboardInput() {
         SubliminalSettingsRepository repository = new SubliminalSettingsRepository(context);

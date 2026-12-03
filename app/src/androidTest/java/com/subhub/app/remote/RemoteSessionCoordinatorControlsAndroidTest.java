@@ -29,6 +29,7 @@ import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonRoutes;
 import com.subhub.app.people.PersonSnapshot;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.settings.SettingsRepository;
@@ -148,13 +149,13 @@ public final class RemoteSessionCoordinatorControlsAndroidTest {
         pinApplication = ControllerPinManager.class.getDeclaredField("application");
         pinApplication.setAccessible(true); originalPinApplication = pinApplication.get(null);
         assertTrue(RemoteSessionRuntime.applicationEnabled());
-        if (!ControllerPinManager.hasCredentials(target)) {
+        if (!ControllerPinManager.isConfigured(target)) {
             // IntegrationFixture restores an initially unkeyed guest; never replace existing credentials.
-            assertTrue(ControllerPinManager.setPin(target,
+            assertTrue(ControllerWorkspaceTestFixture.setPin(target,
                     InstrumentationRegistry.getArguments().getString("controller_pin", "2468")));
         }
         assertTrue("Keep the runner's ordinary controller fixture enabled",
-                ControllerPinManager.hasCredentials(target));
+                ControllerPinManager.isConfigured(target));
         assertTrue("Application startup must have completed recovery", LegacyPackMigration.isReady(target));
         previous = RemoteFeature.get(target); assertAccepting(previous);
         prefix = "session-controls-coordinator-" + UUID.randomUUID() + "-";
@@ -176,8 +177,8 @@ public final class RemoteSessionCoordinatorControlsAndroidTest {
         People.installKeyholder(feature.keyholder);
         assertTrue(authority.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
                 .putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.DOM_ONLY.name()).commit());
-        assertTrue(ControllerPinManager.setPin(authority, "7351"));
-        assertTrue(ControllerPinManager.verify(authority, "7351"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(authority, "7351"));
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(authority, "7351"));
         // IntegrationFixture restores this exact typed global preference snapshot and People hooks.
         assertTrue(target.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
                 .putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.DOM_ONLY.name()).commit());

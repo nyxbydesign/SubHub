@@ -1,5 +1,7 @@
 package com.subhub.app.capture;
 
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
+
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
@@ -34,7 +36,7 @@ import java.util.concurrent.atomic.AtomicReference;
 @RunWith(AndroidJUnit4.class)
 public final class ExportAndCustomUiTest {
     @org.junit.Before public void enterControllerForEditableScreens() {
-        com.subhub.app.security.ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
     }
     @After public void clearCustomImages() {
         Context context = ApplicationProvider.getApplicationContext();

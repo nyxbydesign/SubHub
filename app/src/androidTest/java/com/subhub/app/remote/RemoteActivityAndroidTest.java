@@ -1,5 +1,6 @@
 package com.subhub.app.remote;
 
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import static org.junit.Assert.*;
 import android.content.*;
 import android.database.Cursor;
@@ -81,11 +82,11 @@ public class RemoteActivityAndroidTest {
         ControllerPinManager.initialize(context);
         String pin = InstrumentationRegistry.getArguments().getString("controller_pin", "2468");
         if (!ControllerPinManager.isConfigured(context)) {
-            assertFalse("Do not replace another credential owner", ControllerPinManager.hasCredentials(context));
+            assertFalse("Do not replace another credential owner", ControllerPinManager.isConfigured(context));
             // IntegrationFixture restores the original settings, including an initially unkeyed guest.
-            assertTrue("Prepare only the missing ordinary local PIN", ControllerPinManager.setPin(context, pin));
+            assertTrue("Prepare only the missing ordinary local PIN", ControllerWorkspaceTestFixture.setPin(context, pin));
         }
-        assertTrue("Authenticate the configured PIN without replacing it", ControllerPinManager.verify(context, pin));
+        assertTrue("Authenticate the configured PIN without replacing it", ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, pin));
         assertTrue(ControllerPinManager.isDomWorkspaceUnlocked());
     }
     private RemoteStore database(){String name="activity-"+UUID.randomUUID()+".db";databases.add(name);return new RemoteStore(context,name);}

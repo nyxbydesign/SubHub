@@ -14,6 +14,7 @@ import com.subhub.app.R;
 import com.subhub.app.UiRefreshWitness;
 import com.subhub.app.NativeUiActions;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
 import java.time.LocalDate;
@@ -144,7 +145,7 @@ public final class StatsRefreshAndroidTest {
 
     @Test @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
     public void openCatalogRefreshesProgressAndDetailsWithoutNavigation() throws Exception {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         new StatsRepository(context, false).setCustomPhrasesCount(3);
         try (ActivityScenario<AchievementsActivity> page = ActivityScenario.launch(AchievementsActivity.class)) {
             AtomicReference<AchievementsActivity> current = new AtomicReference<>();
@@ -210,7 +211,7 @@ public final class StatsRefreshAndroidTest {
     }
 
     @Test public void pausedDomCatalogWithholdsRowsUntilSameProviderMembershipIsValidated() throws Exception {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         new StatsRepository(context, false).setCustomPhrasesCount(3);
         com.subhub.app.relationships.RelationshipUi.Provider previous = com.subhub.app.relationships.RelationshipUi.provider();
         MembershipProjection provider = new MembershipProjection();
@@ -322,7 +323,7 @@ public final class StatsRefreshAndroidTest {
     }
 
     private void assertPeriodTotals(boolean dom) throws Exception {
-        if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+        if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
         LocalDate today = LocalDate.now();
         Map<String, Map<String, Long>> days = new TreeMap<>();
         days.put(today.minusDays(1).toString(), new TreeMap<>(Collections.singletonMap("service_ms", 3600000L)));

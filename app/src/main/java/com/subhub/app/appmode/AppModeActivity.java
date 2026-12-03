@@ -23,8 +23,6 @@ import com.subhub.app.R;
 import com.subhub.app.databinding.ActivityAppModeBinding;
 import com.subhub.app.people.LocalAppsActivity;
 import com.subhub.app.security.ControllerEditMode;
-import com.subhub.app.security.ControllerPinGate;
-import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.util.AsyncUiScope;
 import com.subhub.app.util.PrimaryHeader;
 import com.subhub.app.util.SubHubNavigation;
@@ -155,7 +153,7 @@ public final class AppModeActivity extends AppCompatActivity {
         super.onResume();
         if (manager == null) return;
         if (!FeatureEditorSession.canView(this, "limits")) {
-            FeatureEditorSession.leaveEditor(this);
+            finish();
             return;
         }
         failedPackages = null;
@@ -176,9 +174,7 @@ public final class AppModeActivity extends AppCompatActivity {
 
     private void toggleEditSession() {
         if (FeatureEditorSession.remote(this)) return;
-        if (ControllerPinManager.isSessionUnlocked()) {
-            FeatureEditorSession.leaveEditor(this);
-        } else ControllerPinGate.unlock(this, this::applyEditState, false);
+        ControllerEditMode.switchWorkspace(this);
     }
 
     private void applyEditState() {

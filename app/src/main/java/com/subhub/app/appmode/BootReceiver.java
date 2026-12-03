@@ -5,7 +5,6 @@ import android.content.Context;
 import android.content.Intent;
 
 import com.subhub.app.commitment.CommitmentManager;
-import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.HardcoreModeManager;
 import com.subhub.app.security.HardcoreReadinessNotificationManager;
 import com.subhub.app.security.ProtectionStopPolicy;
@@ -42,7 +41,6 @@ public final class BootReceiver extends BroadcastReceiver {
             return;
         }
         if (Intent.ACTION_BOOT_COMPLETED.equals(action)) {
-            ControllerPinManager.enterSubMode();
             PaidPauseManager paidPause = new PaidPauseManager(context);
             if (paidPause.isActive()) {
                 paidPause.applyBootPolicy();

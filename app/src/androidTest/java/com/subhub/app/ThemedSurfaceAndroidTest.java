@@ -19,6 +19,7 @@ import androidx.test.espresso.assertion.ViewAssertions;
 
 import com.google.android.material.snackbar.Snackbar;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.util.ColorPickerDialog;
 import com.subhub.app.util.ThemedDialogs;
 
@@ -78,7 +79,7 @@ public final class ThemedSurfaceAndroidTest {
     }
 
     @Test public void inlineNoticesUseThemedTextAndActionWithoutChangingNavigation() {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         AtomicReference<Snackbar> notice = new AtomicReference<>();
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(MainActivity.class)) {
             scenario.onActivity(activity -> {

@@ -17,6 +17,7 @@ import com.subhub.app.R;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
 import java.io.File;
@@ -45,7 +46,7 @@ public final class WalletHistoryGroupingAndroidTest {
         }
         context.getSharedPreferences(PenanceManager.PREFS_NAME, 0).edit().clear().commit();
         OnboardingState.complete(context);
-        ControllerPinManager.setPin(context, "2468");
+        ControllerWorkspaceTestFixture.setPin(context, "2468");
         ControllerPinManager.enterSubMode();
         new AppModeManager(context).setArmed(false);
         new PayPalCredentialStore(context).clear();

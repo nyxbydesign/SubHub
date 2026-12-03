@@ -43,6 +43,7 @@ import com.subhub.app.atmosphere.AtmosphereActivity;
 import com.subhub.app.diagnostics.DiagnosticsActivity;
 import com.subhub.app.penance.PenanceActivity;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.HardcoreModeManager;
 import com.subhub.app.settings.FeatureModuleManager;
 import com.subhub.app.settings.GlobalSettingsActivity;
@@ -94,7 +95,7 @@ public final class SubHubNavigationTest {
         }
     }
     @Before public void prepareRole() {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         com.subhub.app.people.People.installRemoteAuthority(() -> false);
         com.subhub.app.onboarding.OnboardingState.complete(ApplicationProvider.getApplicationContext());
     }
@@ -122,9 +123,9 @@ public final class SubHubNavigationTest {
     @Before public void enterDomMode() {
         android.content.Context context = ApplicationProvider.getApplicationContext();
         if (!ControllerPinManager.isConfigured(context)) {
-            ControllerPinManager.setPin(context, "2468");
+            ControllerWorkspaceTestFixture.setPin(context, "2468");
         }
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
     }
 
     @Test public void disabledAreasRemainReachableThroughPeopleWhileSettingsRemainsAvailable() {
@@ -165,7 +166,7 @@ public final class SubHubNavigationTest {
                         R.id.nav_home, R.id.nav_contract, R.id.nav_tasks, R.id.nav_points, R.id.nav_stats);
             });
         } finally {
-            ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
         }
     }
 
@@ -186,7 +187,7 @@ public final class SubHubNavigationTest {
                         activity.findViewById(R.id.button_help).getVisibility());
             });
         } finally {
-            ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
         }
     }
 
@@ -217,7 +218,7 @@ public final class SubHubNavigationTest {
             scenario.recreate();
             scenario.onActivity(activity -> assertVisibleTabOrder(activity.findViewById(android.R.id.content),
                     R.id.nav_home, R.id.nav_contract, R.id.nav_tasks, R.id.nav_points, R.id.nav_stats));
-            scenario.onActivity(activity -> ControllerPinManager.enterDomMode());
+            scenario.onActivity(activity -> ControllerWorkspaceTestFixture.selectDom());
             scenario.recreate();
             scenario.onActivity(activity -> assertVisibleTabOrder(activity.findViewById(android.R.id.content),
                     R.id.nav_home, R.id.nav_people, R.id.nav_tasks, R.id.nav_points, R.id.nav_stats));
@@ -225,7 +226,7 @@ public final class SubHubNavigationTest {
             android.content.SharedPreferences.Editor restore = preferences.edit();
             if (existed) restore.putString(key, previous); else restore.remove(key);
             assertTrue(restore.commit());
-            ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
         }
     }
 
@@ -256,7 +257,7 @@ public final class SubHubNavigationTest {
                 assertNotNull(activity.findViewById(R.id.primary_header_settings).getBackground());
             });
         } finally {
-            ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
         }
     }
 
@@ -275,7 +276,7 @@ public final class SubHubNavigationTest {
             assertFalse(destination.findViewById(R.id.switch_diagnostics_overlay).isEnabled());
             destination.finish();
         } finally {
-            ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
         }
     }
 
@@ -316,7 +317,7 @@ public final class SubHubNavigationTest {
                         .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED))
                     assertFalse(a instanceof com.subhub.app.activity.DomActivityActivity);
             });
-        } finally { ControllerPinManager.enterDomMode(); }
+        } finally { ControllerWorkspaceTestFixture.selectDom(); }
     }
 
     @Test public void activitySectionReturnsToSubsWithNativeBackAndItsSectionButton() {
@@ -422,7 +423,7 @@ public final class SubHubNavigationTest {
             assertEquals("Sub space does not query Dom unread counts", subReads, reads.get());
             assertFalse("Unread repository must never run on main", queriedOnMain.get());
         } finally {
-            ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
             com.subhub.app.activity.ActivitySources.install(original);
         }
     }
@@ -457,7 +458,7 @@ public final class SubHubNavigationTest {
                 for (int width : widths) {
                     for (float fontScale : fontScales) {
                         for (boolean dom : new boolean[] {true, false}) {
-                            if (dom) ControllerPinManager.enterDomMode();
+                            if (dom) ControllerWorkspaceTestFixture.selectDom();
                             else ControllerPinManager.enterSubMode();
                             Configuration configuration = new Configuration(activity.getResources()
                                     .getConfiguration());
@@ -502,7 +503,7 @@ public final class SubHubNavigationTest {
                     }
                 }
             });
-        } finally { ControllerPinManager.enterDomMode(); }
+        } finally { ControllerWorkspaceTestFixture.selectDom(); }
     }
 
     @Test public void actualDeviceShellFitsAtRequestedFontScaleAndViewport() {

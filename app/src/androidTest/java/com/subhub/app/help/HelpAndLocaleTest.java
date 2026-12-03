@@ -23,6 +23,7 @@ import com.subhub.app.MainActivity;
 import com.subhub.app.R;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.util.AppShortcuts;
 import com.subhub.app.util.LocaleHelper;
@@ -106,7 +107,7 @@ public final class HelpAndLocaleTest {
         Intent home = new Intent(context, MainActivity.class).setAction(Intent.ACTION_MAIN);
         for (boolean dom : new boolean[]{true,false}) {
             context.getSharedPreferences("subhub_home",0).edit().remove("keyholder_intro_dismissed").remove("dismissed_permission_state").commit();
-            if(dom)ControllerPinManager.enterDomMode();else ControllerPinManager.enterSubMode();
+            if(dom)ControllerWorkspaceTestFixture.selectDom();else ControllerPinManager.enterSubMode();
             try(ActivityScenario<MainActivity> scenario=ActivityScenario.launch(home)) {
                 scenario.onActivity(activity->{
                     View card=activity.findViewById(R.id.global_notice_host);

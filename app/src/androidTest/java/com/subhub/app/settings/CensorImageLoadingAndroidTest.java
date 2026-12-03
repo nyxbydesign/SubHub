@@ -19,6 +19,7 @@ import com.subhub.app.R;
 import com.subhub.app.capture.CensorImageEditor;
 import com.subhub.app.capture.CustomImageManager;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 
 import org.junit.Test;
 
@@ -57,7 +58,7 @@ public class CensorImageLoadingAndroidTest {
                     .putBoolean(SettingsRepository.KEY_REVERSE_MODE, false)
                     .putBoolean(FeatureModuleManager.KEY_CENSOR_ENABLED, true)
                     .commit();
-            ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
             try (ActivityScenario<SettingsActivity> scenario =
                     ActivityScenario.launch(SettingsActivity.class)) {
                 InstrumentationRegistry.getInstrumentation().waitForIdleSync();
@@ -125,7 +126,7 @@ public class CensorImageLoadingAndroidTest {
                 if (!existing.contains(entry.getId())) manager.delete(entry.getId());
             SharedPreferenceTestRestore.restore(prefs, original);
             fixture.delete();
-            if (wasDom) ControllerPinManager.enterDomMode();
+            if (wasDom) ControllerWorkspaceTestFixture.selectDom();
             else ControllerPinManager.enterSubMode();
         }
     }

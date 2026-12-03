@@ -6,7 +6,6 @@ import java.util.Collections;
 import java.util.List;
 
 import static com.subhub.app.onboarding.OnboardingPage.detail;
-import static com.subhub.app.onboarding.OnboardingPage.setup;
 import static com.subhub.app.onboarding.OnboardingPage.story;
 
 /** Controller setup and the journey from invitation to reviewing a Sub's work. */
@@ -15,12 +14,6 @@ public final class DomOnboardingFlow {
 
     public static List<OnboardingPage> pages() {
         return Collections.unmodifiableList(Arrays.asList(
-                setup("dom_security",
-                        R.string.dom_onboarding_security_title,
-                        R.string.dom_onboarding_security_body,
-                        OnboardingPage.Scene.SECURITY,
-                        OnboardingPage.Workspace.DEVICE,
-                        OnboardingPage.Kind.SECURITY),
                 story("dom_add_sub",
                         R.string.dom_onboarding_pair_title,
                         R.string.dom_onboarding_pair_body,

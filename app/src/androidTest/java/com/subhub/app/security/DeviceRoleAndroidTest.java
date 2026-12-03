@@ -56,27 +56,35 @@ public final class DeviceRoleAndroidTest {
         preferences().edit().remove(DeviceRolePreferences.KEY_MODE).putBoolean(AppModeManager.KEY_ARMED, false)
                 .remove("commitment_ends_at").putBoolean(HardcoreModeManager.KEY_REQUESTED, false).commit();
         OnboardingState.complete(context);
-        assertTrue(ControllerPinManager.setPin(context, "5729"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "5729"));
     }
     private android.content.SharedPreferences preferences() { return new SettingsRepository(context).preferences(); }
 
-    @Test public void existingDevicesDefaultToBothAndDomWorkspaceDoesNotUnlockCredentials() {
-        assertEquals(DeviceRolePreferences.Mode.BOTH, DeviceRolePreferences.get(context));
-        assertTrue(DeviceRolePreferences.supportsDom(context)); assertTrue(DeviceRolePreferences.supportsSub(context));
-        ControllerPinManager.enterSubMode();
-        assertFalse(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.DOM_ONLY));
-        assertTrue(ControllerPinManager.verify(context, "5729"));
-        assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.DOM_ONLY));
-        ControllerPinManager.lockNow();
-        assertTrue(DeviceRolePreferences.isDomWorkspace(context));
-        assertFalse(ControllerPinManager.isDomModeActive());
-        assertTrue(DeviceRolePreferences.supportsDom(context)); assertFalse(DeviceRolePreferences.supportsSub(context));
-        assertFalse(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.SUB_ONLY));
-        assertTrue(ControllerPinManager.verify(context, "5729"));
-        assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.SUB_ONLY));
-        assertFalse(DeviceRolePreferences.supportsDom(context)); assertTrue(DeviceRolePreferences.supportsSub(context));
-        ControllerPinManager.enterSubMode();
-        assertFalse(DeviceRolePreferences.isDomWorkspace(context));
+    @Test public void clearingLegacySingleRolePinLeavesRoleAndOtherPreferencesIntact() {
+        for (DeviceRolePreferences.Mode role : new DeviceRolePreferences.Mode[] {
+                DeviceRolePreferences.Mode.DOM_ONLY, DeviceRolePreferences.Mode.SUB_ONLY}) {
+            assertTrue(preferences().edit().putString(DeviceRolePreferences.KEY_MODE, role.name())
+                    .putString("controller_pin_salt", "legacy-salt")
+                    .putString("controller_pin_hash", "legacy-hash")
+                    .putBoolean("controller_keyholder_optional", true)
+                    .putBoolean("has_seen_onboarding", false)
+                    .putBoolean("both_dom_workspace", true)
+                    .putInt("legacy_pin_cleanup_control", 17).commit());
+            assertTrue(context.getSharedPreferences("subhub_controller_auth", 0).edit()
+                    .putString("encrypted_secret", "retired-fixture").commit());
+            ControllerPinManager.initialize(context);
+            assertEquals(role, DeviceRolePreferences.get(context));
+            assertEquals(role == DeviceRolePreferences.Mode.DOM_ONLY, DeviceRolePreferences.isDomWorkspace(context));
+            assertFalse(ControllerPinManager.isConfigured(context));
+            assertFalse(ControllerPinManager.verifyLocalDomWorkspace(context, "5729"));
+            assertFalse(preferences().contains("controller_pin_salt"));
+            assertFalse(preferences().contains("controller_pin_hash"));
+            assertFalse(preferences().contains("controller_keyholder_optional"));
+            assertFalse(preferences().contains("both_dom_workspace"));
+            assertTrue(context.getSharedPreferences("subhub_controller_auth", 0).getAll().isEmpty());
+            assertTrue(preferences().getBoolean("has_seen_onboarding", false));
+            assertEquals(17, preferences().getInt("legacy_pin_cleanup_control", 0));
+        }
     }
 
     @Test public void assignedOrUnavailableKeyholdersCannotBeEscapedThroughDeviceRoles() {
@@ -111,33 +119,35 @@ public final class DeviceRoleAndroidTest {
         assertEquals(DeviceRolePreferences.Mode.BOTH, DeviceRolePreferences.get(context));
     }
 
-    @Test public void inlineRoleSelectionRequiresFreshPinEvenForAnUnlockedController() {
+    @Test public void settingsOnlyRequestsPinForEnteringBothAndCancelPreservesSingleRole() {
+        assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.DOM_ONLY));
         try (ActivityScenario<GlobalSettingsActivity> page = ActivityScenario.launch(GlobalSettingsActivity.class)) {
-            onView(withTagValue(is("device_role:DOM_ONLY"))).perform(scrollTo())
-                    .check((view, failure) -> {
-                        if (failure != null) throw failure;
-                        assertTrue(view.isEnabled());
-                        assertEquals(context.getColor(R.color.text_primary),
-                                ((TextView) view).getCurrentTextColor());
-                    }).perform(click());
+            onView(withTagValue(is("device_role:SUB_ONLY"))).perform(scrollTo(), click());
+            assertEquals(DeviceRolePreferences.Mode.SUB_ONLY, DeviceRolePreferences.get(context));
+            onView(withHint(R.string.controller_pin_label)).check(doesNotExist());
+            assertFalse(ControllerPinManager.isConfigured(context));
+
+            onView(withTagValue(is("device_role:BOTH"))).perform(scrollTo(), click());
             onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).check(matches(isDisplayed()));
             onView(withText(android.R.string.cancel)).inRoot(isDialog()).perform(click());
+            assertEquals(DeviceRolePreferences.Mode.SUB_ONLY, DeviceRolePreferences.get(context));
+            assertFalse(ControllerPinManager.isConfigured(context));
+
+            onView(withTagValue(is("device_role:BOTH"))).perform(scrollTo(), click());
+            onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).perform(replaceText("5729"));
+            onView(withHint(R.string.controller_pin_confirm_label)).inRoot(isDialog())
+                    .perform(replaceText("5729"), closeSoftKeyboard());
+            onView(withText(R.string.controller_pin_set)).inRoot(isDialog()).perform(click());
             assertEquals(DeviceRolePreferences.Mode.BOTH, DeviceRolePreferences.get(context));
-            assertTrue(ControllerPinManager.isDomModeActive());
-            onView(withTagValue(is("device_role:DOM_ONLY"))).perform(scrollTo(), click());
-            unlockPin();
-            assertEquals(DeviceRolePreferences.Mode.DOM_ONLY, DeviceRolePreferences.get(context));
-            page.onActivity(a -> {
-                assertNull(a.findViewById(R.id.switch_hardcore_mode));
-                assertNull(a.findViewById(R.id.hardcore_card));
-                assertFalse(a.findViewById(R.id.android_access_card).isShown());
-                assertTrue(a.findViewById(R.id.privacy_discreet_toggle).isShown());
-                assertNotNull(a.findViewById(android.R.id.content).findViewWithTag("settings:help"));
-            });
+            assertTrue(ControllerPinManager.isConfigured(context));
+            assertFalse(DeviceRolePreferences.isDomWorkspace(context));
+            page.recreate();
+            assertEquals(DeviceRolePreferences.Mode.BOTH, DeviceRolePreferences.get(context));
+            onView(withHint(R.string.controller_pin_label)).check(doesNotExist());
         }
     }
 
-    @Test public void domOnlyKeyholderOffersLocalPinAndAuthenticatedAddSub() {
+    @Test public void domOnlyKeyholderOffersAddSubWithoutLocalPin() {
         assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.DOM_ONLY));
         AtomicInteger pairs = new AtomicInteger();
         People.installConnectionUi(new ConnectionUi() {
@@ -148,14 +158,13 @@ public final class DeviceRoleAndroidTest {
         ControllerPinManager.enterSubMode();
         try (ActivityScenario<AuthenticatorActivity> page = ActivityScenario.launch(AuthenticatorActivity.class)) {
             page.onActivity(a -> {
-                assertNotNull(a.findViewById(R.id.keyholder_pin_change_button));
+                com.subhub.app.NativeUiActions.assertNoViewWithResourceId(a, "keyholder_pin_change_button");
                 assertNotNull(a.findViewById(R.id.keyholder_add_sub));
                 assertNull(a.findViewById(R.id.keyholder_pair_device));
                 assertNull(a.findViewById(R.id.keyholder_setup_remote));
             });
             onView(withId(R.id.keyholder_add_sub)).perform(scrollTo(), click());
-            assertEquals(0, pairs.get());
-            unlockPin();
+            onView(withHint(R.string.controller_pin_label)).check(doesNotExist());
             assertEquals(1, pairs.get());
             page.recreate();
             page.onActivity(a -> assertNotNull(a.findViewById(R.id.keyholder_add_sub)));
@@ -167,11 +176,11 @@ public final class DeviceRoleAndroidTest {
         try (ActivityScenario<OnboardingActivity> page = ActivityScenario.launch(OnboardingActivity.class)) {
             onView(withTagValue(is("device_role:DOM_ONLY"))).perform(scrollTo(), click());
             assertEquals(DeviceRolePreferences.Mode.DOM_ONLY, DeviceRolePreferences.get(context));
-            assertFalse(ControllerPinManager.isDomModeActive());
+            assertTrue(DeviceRolePreferences.isDomWorkspace(context));
             onView(withId(R.id.tour_next)).perform(click());
             page.onActivity(a -> {
-                assertEquals(a.getString(R.string.dom_onboarding_security_title), ((TextView) a.findViewById(R.id.tour_step_title)).getText().toString());
-                assertNotNull(a.findViewById(R.id.keyholder_pin_change_button));
+                assertNotNull(a.findViewById(android.R.id.content).findViewWithTag("onboarding_action:dom_add_sub"));
+                com.subhub.app.NativeUiActions.assertNoViewWithResourceId(a, "keyholder_pin_change_button");
                 assertNull(a.findViewById(android.R.id.content).findViewWithTag("setup-app-card"));
                 assertNull(a.findViewById(android.R.id.content).findViewWithTag("setup-feature-overview"));
             });
@@ -179,7 +188,7 @@ public final class DeviceRoleAndroidTest {
         }
     }
 
-    @Test public void domOnlyResumesStaleDraftAtPinAndNeverAppliesLocalConfiguration() {
+    @Test public void domOnlyResumesStaleDraftAtPairingAndNeverAppliesLocalConfiguration() {
         pristine();
         assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.DOM_ONLY));
         SettingsRepository settings = new SettingsRepository(context);
@@ -188,12 +197,8 @@ public final class DeviceRoleAndroidTest {
                 .putInt("draft_step", 2).putInt("draft_flow_version", 2)
                 .putBoolean("draft_appearance_changed", true).putString("draft_style", CensorAppearance.Type.BLUR.getPreferenceValue()).commit();
         try (ActivityScenario<OnboardingActivity> page = ActivityScenario.launch(OnboardingActivity.class)) {
-            page.onActivity(a -> assertEquals(a.getString(R.string.dom_onboarding_security_title),
-                    ((TextView) a.findViewById(R.id.tour_step_title)).getText().toString()));
-            onView(withId(R.id.keyholder_pin_change_button)).perform(scrollTo(), click());
-            onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).perform(replaceText("5729"), closeSoftKeyboard());
-            onView(withHint(R.string.controller_pin_confirm_label)).inRoot(isDialog()).perform(replaceText("5729"), closeSoftKeyboard());
-            onView(withText(R.string.controller_pin_set)).inRoot(isDialog()).perform(click());
+            assertEquals("dom_add_sub", com.subhub.app.onboarding.OnboardingTestSupport.pageId(page));
+            page.onActivity(a -> com.subhub.app.NativeUiActions.assertNoViewWithResourceId(a, "keyholder_pin_change_button"));
             com.subhub.app.onboarding.OnboardingTestSupport.goTo(page, "device_permissions", DeviceRolePreferences.Mode.DOM_ONLY);
             onView(withText(R.string.tour_accessibility_title)).check(doesNotExist());
             onView(withText(R.string.tour_overlay_title)).check(doesNotExist());
@@ -204,21 +209,14 @@ public final class DeviceRoleAndroidTest {
         }
     }
 
-    @Test public void subHardcoreReleaseKeepsItsCredentialAndConfirmationGuards() {
+    @Test public void subHardcoreReleaseConfirmationDoesNotSwitchWorkspaces() {
         preferences().edit().putBoolean(HardcoreModeManager.KEY_REQUESTED, true).commit();
         ControllerPinManager.enterSubMode();
         try (ActivityScenario<GlobalSettingsActivity> page = ActivityScenario.launch(GlobalSettingsActivity.class)) {
             page.onActivity(a -> assertNotNull(a.findViewById(R.id.switch_hardcore_mode)));
             onView(withId(R.id.switch_hardcore_mode)).perform(scrollTo(), click());
-            onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).check(matches(isDisplayed()));
-            assertTrue(preferences().getBoolean(HardcoreModeManager.KEY_REQUESTED, false));
-            onView(withText(android.R.string.cancel)).inRoot(isDialog()).perform(click());
-            assertTrue(preferences().getBoolean(HardcoreModeManager.KEY_REQUESTED, false));
-            assertFalse(ControllerPinManager.isDomModeActive());
-            onView(withId(R.id.switch_hardcore_mode)).perform(scrollTo(), click());
-            unlockPin();
             onView(withText(R.string.hardcore_release_title)).inRoot(isDialog()).check(matches(isDisplayed()));
-            page.onActivity(a -> assertNull(a.findViewById(R.id.switch_hardcore_mode)));
+            onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).check(doesNotExist());
             assertTrue(preferences().getBoolean(HardcoreModeManager.KEY_REQUESTED, false));
             onView(withText(android.R.string.cancel)).inRoot(isDialog()).perform(click());
             assertFalse(ControllerPinManager.isDomModeActive());
@@ -231,12 +229,8 @@ public final class DeviceRoleAndroidTest {
         context.getSharedPreferences("subhub_onboarding", 0).edit().clear().commit();
         context.getSharedPreferences("subhub_controller_auth", 0).edit().clear().commit();
         preferences().edit().remove("controller_pin_salt").remove("controller_pin_hash")
-                .remove("controller_keyholder_optional").remove("has_seen_onboarding").remove(DeviceRolePreferences.KEY_MODE).commit();
+                .remove("controller_keyholder_optional").remove("both_dom_workspace").remove("has_seen_onboarding").remove(DeviceRolePreferences.KEY_MODE).commit();
         ControllerPinManager.enterSubMode();
-        assertTrue(OnboardingState.isPristine(context));
-    }
-    private static void unlockPin() {
-        onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).perform(replaceText("5729"), closeSoftKeyboard());
-        onView(withText(R.string.controller_pin_unlock)).inRoot(isDialog()).perform(click());
+        assertTrue(OnboardingState.shouldStart(context));
     }
 }

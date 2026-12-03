@@ -37,6 +37,7 @@ import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.Rule;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import org.junit.runner.RunWith;
 
@@ -79,7 +80,7 @@ public final class PeerSyncForegroundServiceAndroidTest {
                 for(Map.Entry<Field,Object> entry:hooks.entrySet())entry.getKey().set(null,entry.getValue());
                 application.set(null,originalApplication);
             }catch(IllegalAccessException failure){throw new AssertionError(failure);}
-            if(originalDom)ControllerPinManager.enterDomMode();else ControllerPinManager.enterSubMode();
+            if(originalDom)ControllerWorkspaceTestFixture.selectDom();else ControllerPinManager.enterSubMode();
             InstrumentationRegistry.getInstrumentation().waitForIdleSync();
         }
     };
@@ -141,7 +142,7 @@ public final class PeerSyncForegroundServiceAndroidTest {
                 public void kick(Context ignored){fallbackKicks.incrementAndGet();}
             });
             assertTrue(feature.recoveryReady());assertFalse((Boolean)field("foreground").get(feature));
-            assertTrue(ControllerPinManager.setPin(context,"624871"));assertTrue(ControllerPinManager.verify(context,"624871"));
+            assertTrue(ControllerWorkspaceTestFixture.setPin(context,"624871"));assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,"624871"));
 
             NotificationManager notifications=target.getSystemService(NotificationManager.class);
             NotificationChannel previousChannel=notifications.getNotificationChannel(PeerSyncForegroundService.CHANNEL);

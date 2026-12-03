@@ -1,5 +1,7 @@
 package com.subhub.app.remote;
 
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
+
 import static org.junit.Assert.*;
 import android.content.Context;
 import android.content.ContextWrapper;
@@ -306,7 +308,7 @@ public final class VerifiedPaymentActivityAndroidTest {
         new com.subhub.app.settings.FeatureModuleManager(context).save(true, true, true);
         boolean wasDom = com.subhub.app.security.ControllerPinManager.isDomModeActive();
         try {
-            com.subhub.app.security.ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
             assertTrue(com.subhub.app.remote.RemoteSessionExpiryAndroidTest.seedLegacyTimedSession(context, 3600000, 3600000) != null);
         } finally { if (!wasDom) com.subhub.app.security.ControllerPinManager.enterSubMode(); }
         PaidPauseManager pause = new PaidPauseManager(context); pause.configure(true, 500, 15);

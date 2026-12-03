@@ -25,7 +25,7 @@ public final class RoleActionAndroidTest {
             original.put(prefs, prefs.getAll());
         }
         context.getSharedPreferences("subhub_controller_auth", 0).edit().clear().commit();
-        ControllerPinManager.setPin(context, "2468");
+        ControllerWorkspaceTestFixture.setPin(context, "2468");
         ControllerPinManager.enterSubMode();
     }
     @After public void restore() {
@@ -48,17 +48,18 @@ public final class RoleActionAndroidTest {
             assertTrue(called.get());
         }
     }
-    @Test public void unkeyedSubStillChoosesDomExplicitly() {
-        ControllerPinManager.enterDomMode();
-        assertTrue(ControllerPinManager.removePin(context));
-        ControllerPinManager.enterSubMode();
+    @Test public void subOnlyKeepsProtectedActionsUnavailableAndHidesWorkspaceSwitch() {
+        assertTrue(ControllerPinManager.verifyLocalDomWorkspace(context, "2468"));
+        assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.SUB_ONLY));
         AtomicBoolean called = new AtomicBoolean();
         try (ActivityScenario<MainActivity> page = ActivityScenario.launch(new Intent(context, MainActivity.class)
                 .setAction(Intent.ACTION_MAIN).putExtra(MainActivity.EXTRA_SUPPRESS_PERMISSION_READINESS, true))) {
             page.onActivity(a -> ControllerPinGate.require(a, () -> called.set(true), false));
-            assertFalse(called.get()); assertFalse(ControllerPinManager.isDomModeActive());
-            page.onActivity(a -> a.findViewById(R.id.button_edit_lock).performClick());
-            assertTrue(ControllerPinManager.isDomModeActive());
+            assertFalse(called.get());
+            onView(withId(R.id.button_edit_lock)).check(androidx.test.espresso.assertion.ViewAssertions.matches(
+                    withEffectiveVisibility(Visibility.GONE)));
+            onView(withHint(R.string.controller_pin_label)).check(doesNotExist());
         }
     }
+
 }

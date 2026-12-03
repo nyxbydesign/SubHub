@@ -49,6 +49,7 @@ import com.subhub.app.relationships.RelationshipUi;
 import com.subhub.app.remote.RemoteAssets;
 import com.subhub.app.remote.RemoteFeature;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.SubFeaturePolicy;
 import com.subhub.app.settings.SettingsRepository;
@@ -135,8 +136,8 @@ public final class TasksAndroidTest {
         assertTrue(context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
                 .putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.BOTH.name()).commit());
         ControllerPinManager.initialize(context);
-        assertTrue(ControllerPinManager.setPin(context, "2468"));
-        ControllerPinManager.enterDomMode();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
+        ControllerWorkspaceTestFixture.selectDom();
         assertTrue(PersonRoutes.canEditLocal(context, PersonId.LOCAL));
         instrumentation.waitForIdleSync();
     }
@@ -289,7 +290,7 @@ public final class TasksAndroidTest {
         TaskDefinition task = seed("header navigation", false);
         assertTrue(context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
                 .putString(DeviceRolePreferences.KEY_MODE, mode.name()).commit());
-        if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+        if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
         try (ActivityScenario<TasksActivity> page = launch()) {
             awaitTag(page, "task_open:" + occurrenceId(task));
             assertTaskHeader(page, mode, dom, false);
@@ -778,7 +779,7 @@ public final class TasksAndroidTest {
             onView(withTagValue(is("tasks_allowed"))).check(doesNotExist());
             assertFalse(repository.allowed());
         }
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<com.subhub.app.people.ProfileActivity> profile = ActivityScenario.launch(com.subhub.app.people.ProfileActivity.class)) {
             awaitTag(profile, "self_profile:dom");
             onView(withTagValue(is("sub_feature:tasks"))).check(doesNotExist());
@@ -1313,7 +1314,7 @@ public final class TasksAndroidTest {
         TaskAttachment image = new TaskAttachment(hash.toString(), "image/gif", bytes.length);
         seed("image authorization", false, image);
         for (boolean roleChange : new boolean[]{true, false}) {
-            if (roleChange) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (roleChange) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             Intent intent = new Intent(context, TaskMediaActivity.class)
                     .putExtra(PersonRoutes.EXTRA_PERSON_ID, PersonId.LOCAL.value())
                     .putExtra(TaskMediaActivity.EXTRA_SCOPE, scope)
@@ -1758,7 +1759,7 @@ public final class TasksAndroidTest {
         TaskDefinition task = seed("cancel recurring", true);
         ControllerPinManager.enterSubMode();
         repository.act(task.id, task.firstStart.toLocalDate(), TaskAction.Kind.OUTSIDE, "", List.of(), "");
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<TasksActivity> page = launch()) {
             openTask(page, task); String tag = "cancel_task:" + occurrenceId(task);
             awaitTag(page, tag); tap(tag);
@@ -1867,7 +1868,7 @@ public final class TasksAndroidTest {
 
     private void switchRole(ActivityScenario<TasksActivity> page, boolean dom) {
         page.moveToState(Lifecycle.State.CREATED);
-        if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+        if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
         page.moveToState(Lifecycle.State.RESUMED);
     }
     private void tap(String tag) {

@@ -14,6 +14,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.UiAutomationStateRule;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.settings.GlobalSettingsActivity;
 import com.subhub.app.settings.SettingsRepository;
@@ -107,7 +108,7 @@ public final class NotificationControlsAndroidTest {
         instrumentation.waitForIdleSync();
     }
     @Test public void pairedBothLocalPinWorkspaceShowsDomChoicesWithoutProtectedDomAuthority() {
-        assertTrue(ControllerPinManager.setPin(context, "5729"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "5729"));
         ControllerPinManager.enterSubMode();
         com.subhub.app.people.People.installKeyholder(KeyholderPresentationAndroidTest.provider(
                 com.subhub.app.security.KeyholderProvider.State.READY, "Synthetic assigned Dom"));
@@ -133,8 +134,8 @@ public final class NotificationControlsAndroidTest {
         }
     }
     @Test public void nativeTogglePersistsAndRecreationUsesPreferencesInBothDirections() {
-        assertTrue(ControllerPinManager.setPin(context, "5729"));
-        ControllerPinManager.enterDomMode();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "5729"));
+        ControllerWorkspaceTestFixture.selectDom();
         String tag = "notification:" + key(Role.DOM, Event.TRACKED_APP_OPENED);
         try (ActivityScenario<GlobalSettingsActivity> scenario = ActivityScenario.launch(GlobalSettingsActivity.class)) {
             scenario.onActivity(activity -> {
@@ -165,7 +166,7 @@ public final class NotificationControlsAndroidTest {
             scenario.onActivity(activity -> {
                 assertWorkspace(activity, Role.SUB);
                 assertFalse(((CompoundButton) activity.findViewById(android.R.id.content).findViewWithTag(sub)).isChecked());
-                assertTrue(ControllerPinManager.verify(activity, "5729"));
+                assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(activity, "5729"));
             });
             scenario.recreate();
             scenario.onActivity(activity -> {

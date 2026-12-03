@@ -2,6 +2,8 @@ package com.subhub.app.onboarding;
 
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
+import static androidx.test.espresso.action.ViewActions.closeSoftKeyboard;
+import static androidx.test.espresso.action.ViewActions.replaceText;
 import static androidx.test.espresso.action.ViewActions.scrollTo;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withTagValue;
@@ -30,6 +32,16 @@ public final class OnboardingTestSupport {
         onView(withTagValue(is("device_role:" + role.name()))).perform(scrollTo(), click());
         onView(withId(R.id.tour_next)).perform(click());
     }
+    private static boolean showsSwitchPin(ActivityScenario<OnboardingActivity> page) {
+        java.util.concurrent.atomic.AtomicBoolean present = new java.util.concurrent.atomic.AtomicBoolean();
+        page.onActivity(activity -> present.set(activity.findViewById(R.id.onboarding_switch_pin) != null));
+        return present.get();
+    }
+    public static void configureSwitchPin() {
+        onView(withId(R.id.onboarding_switch_pin)).perform(scrollTo(), replaceText("2468"));
+        onView(withId(R.id.onboarding_confirm_switch_pin)).perform(scrollTo(), replaceText("2468"), closeSoftKeyboard());
+        onView(withId(R.id.tour_next)).perform(click());
+    }
     public static void goTo(ActivityScenario<OnboardingActivity> page, String id) {
         goTo(page, id, Mode.BOTH);
     }
@@ -48,7 +60,8 @@ public final class OnboardingTestSupport {
             if (id.equals(current)) return;
             if (OnboardingFlow.ROLE.equals(current)) { choose(page, role); continue; }
             int index = OnboardingFlow.index(flow, current);
-            if (index == 0 || index > target) androidx.test.espresso.Espresso.pressBack();
+            if (OnboardingFlow.BOTH_SWITCH_PIN.equals(current) && index < target && showsSwitchPin(page)) configureSwitchPin();
+            else if (index == 0 || index > target) androidx.test.espresso.Espresso.pressBack();
             else onView(withId(R.id.tour_next)).perform(click());
         }
         fail("Setup did not reach " + id);

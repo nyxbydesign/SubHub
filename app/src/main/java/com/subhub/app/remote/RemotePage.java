@@ -36,15 +36,17 @@ public abstract class RemotePage extends AppCompatActivity {
     protected boolean mayEdit() {
         RemoteStore.Peer current=peer==null?null:feature.store.peer(peer.identity,peer.generation);
         return feature.recoveryReady() && DeviceRolePreferences.supportsDom(this) && current!=null && current.localRole==RemoteProtocol.Role.DOM && current.state==RemoteStore.State.ACTIVE
-                && ControllerPinManager.isDomWorkspaceUnlocked() && (ControllerPinManager.isLocalDomWorkspaceUnlocked()||ControllerPinManager.hasCredentials(this));
+                && ControllerPinManager.isDomWorkspaceUnlocked();
     }
     protected void authorize(Runnable action) {
-        if((requiresDom()||peer!=null&&peer.localRole==RemoteProtocol.Role.DOM)&&!DeviceRolePreferences.supportsDom(this)){notice(R.string.remote_read_only);return;}
-        if(!((requiresDom()||peer!=null&&peer.localRole==RemoteProtocol.Role.DOM)&&ControllerPinManager.canUnlockLocalDomWorkspace(this))&&!ControllerPinManager.hasCredentials(this)){notice(R.string.remote_credentials);return;}
-        if(requiresDom()||peer!=null&&peer.localRole==RemoteProtocol.Role.DOM)
-            ControllerPinGate.unlockDomWorkspace(this,()->{if(ControllerPinManager.isDomWorkspaceUnlocked()
-                    &&DeviceRolePreferences.supportsDom(this))action.run();},false);
-        else ControllerPinGate.unlock(this,()->{if(ControllerPinManager.isSessionUnlocked())action.run();},false);
+        if (requiresDom() || peer != null && peer.localRole == RemoteProtocol.Role.DOM) {
+            if (DeviceRolePreferences.supportsDom(this) && ControllerPinManager.isDomWorkspaceUnlocked()) action.run();
+            else notice(R.string.remote_read_only);
+            return;
+        }
+        ControllerPinGate.unlockPaired(this, () -> {
+            if (ControllerPinManager.isSessionUnlocked()) action.run();
+        }, false);
     }
     protected <T> void work(Callable<T> action,Consumer<T> success) { work(action,success,()->notice(R.string.remote_failure)); }
     protected <T> void work(Callable<T> action,Consumer<T> success,Runnable failure) {

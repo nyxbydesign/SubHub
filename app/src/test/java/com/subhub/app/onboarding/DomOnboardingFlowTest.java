@@ -16,9 +16,8 @@ import org.w3c.dom.NodeList;
 import static org.junit.Assert.*;
 
 public final class DomOnboardingFlowTest {
-    @Test public void establishesAuthorityAndConsentBeforeTaskAuthoringAndReview() {
+    @Test public void startsWithPairingAndExplainsConsentBeforeTaskAuthoringAndReview() {
         List<OnboardingPage> pages = DomOnboardingFlow.pages();
-        int security = position(pages, OnboardingPage.Scene.SECURITY);
         int pairing = position(pages, OnboardingPage.Scene.CONNECT_SUB);
         int contract = position(pages, OnboardingPage.Scene.CONTRACTS);
         int consent = position(pages, OnboardingPage.Scene.LOCAL_FEATURES);
@@ -27,8 +26,8 @@ public final class DomOnboardingFlowTest {
         int create = position(pages, OnboardingPage.Scene.CREATE_TASK);
         int review = position(pages, OnboardingPage.Scene.REVIEW_TASK);
 
-        assertEquals(0, security);
-        assertTrue(security < pairing && pairing < contract);
+        assertEquals(0, pairing);
+        assertTrue(pairing < contract);
         assertEquals(pairing + 1, wallet); assertEquals(wallet + 1, censor);
         assertTrue(censor < contract && contract < consent && consent < create);
         assertEquals("Task review needs its own page immediately after creation", create + 1, review);
@@ -40,20 +39,14 @@ public final class DomOnboardingFlowTest {
         List<OnboardingPage> pages = DomOnboardingFlow.pages();
         Set<String> ids = new HashSet<>();
         Set<OnboardingPage.Scene> scenes = new HashSet<>();
-        int securityPages = 0;
         int pairingActions = 0;
         for (OnboardingPage page : pages) {
             assertTrue("Dom draft identifiers need their own namespace", page.id.startsWith("dom_"));
             assertTrue("Duplicate page: " + page.id, ids.add(page.id));
             assertTrue("Each topic needs a distinct hero scene", scenes.add(page.scene));
-            if (page.kind == OnboardingPage.Kind.SECURITY) {
-                securityPages++;
-                assertEquals(OnboardingPage.Scene.SECURITY, page.scene);
-                assertEquals(OnboardingPage.Workspace.DEVICE, page.workspace);
-            } else {
-                assertEquals("Dom has no local feature or permissions setup", OnboardingPage.Kind.STORY, page.kind);
-                assertEquals(OnboardingPage.Workspace.DOM, page.workspace);
-            }
+            assertEquals("Dom has no local PIN or permissions setup", OnboardingPage.Kind.STORY, page.kind);
+            assertNotEquals(OnboardingPage.Scene.SECURITY, page.scene);
+            assertEquals(OnboardingPage.Workspace.DOM, page.workspace);
             if (page.action != OnboardingPage.Action.NONE) {
                 pairingActions++;
                 assertEquals(OnboardingPage.Action.PAIR_SUB, page.action);
@@ -61,7 +54,6 @@ public final class DomOnboardingFlowTest {
                 assertTrue(page.actionLabel != 0);
             }
         }
-        assertEquals(1, securityPages);
         assertEquals(1, pairingActions);
         assertFalse(pages.stream().anyMatch(page -> page.scene == OnboardingPage.Scene.HARDCORE));
         assertThrows(UnsupportedOperationException.class, pages::clear);

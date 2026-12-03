@@ -60,7 +60,6 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
     private AchievementPreviewView achievements;
     private LocalRetainedStatistics localFacts;
     private StatisticsDisplayIdentity localFactsIdentity;
-    private android.view.View statisticsUnlock;
     private int sessionLimit = 3;
     private com.subhub.app.util.AsyncUiScope data;
 
@@ -191,13 +190,7 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
     protected boolean initiallyShowProfile() { return false; }
 
     private boolean workspaceReadable() {
-        return workspace != null && (workspace.accessible(this) || lockedOwnProfile());
-    }
-
-    private boolean lockedOwnProfile() {
-        return hasSections && profileSelected && workspace == AchievementRole.DOM && !workspace.accessible(this)
-                && com.subhub.app.security.DeviceRolePreferences.get(this)
-                        == com.subhub.app.security.DeviceRolePreferences.Mode.DOM_ONLY;
+        return workspace != null && workspace.accessible(this);
     }
 
     public final void showProfile() {
@@ -221,14 +214,7 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
 
     public final void showAchievements(boolean selected) {
         if (!hasSections || selected == catalogSelected && !profileSelected) return;
-        if (!workspace.accessible(this)) {
-            if (lockedOwnProfile()) com.subhub.app.security.ControllerPinGate.unlockDomWorkspace(this, () -> {
-                com.subhub.app.security.ControllerEditMode.renderButton(this,
-                        com.subhub.app.util.PrimaryHeader.editLockButton(findViewById(android.R.id.content)));
-                showAchievements(selected);
-            }, false);
-            return;
-        }
+        if (!workspace.accessible(this)) return;
         rememberScroll();
         pauseSection();
         catalogSelected = selected;
@@ -256,23 +242,6 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
         }
         boolean staged = profileSelected && hasOwnProfile();
         if (!staged) page.setVisibility(catalogSelected || !workspace.accessible(this) ? View.GONE : View.VISIBLE);
-        if (lockedOwnProfile() && statisticsUnlock == null) {
-            LinearLayout unlock = card(shell);
-            unlock.setTag("profile_stats_locked");
-            heading(unlock, R.string.role_stats);
-            button(unlock, getString(R.string.controller_pin_unlock), () ->
-                    com.subhub.app.security.ControllerPinGate.unlockDomWorkspace(this, () -> {
-                        com.subhub.app.security.ControllerEditMode.renderButton(this,
-                                com.subhub.app.util.PrimaryHeader.editLockButton(findViewById(android.R.id.content)));
-                        renderSection();
-                        if (resumed) resumeSection();
-                    }, false)).setTag("profile_stats_unlock");
-            statisticsUnlock = unlock;
-            shell.removeView(unlock);
-            shell.addView(unlock, shell.indexOfChild(page));
-        }
-        if (statisticsUnlock != null) statisticsUnlock.setVisibility(lockedOwnProfile()
-                ? android.view.View.VISIBLE : android.view.View.GONE);
         if (profile != null && !staged) profile.view().setVisibility(profileSelected ? View.VISIBLE : View.GONE);
         if (catalog != null) catalog.view().setVisibility(catalogSelected ? android.view.View.VISIBLE : android.view.View.GONE);
         updateProfileVisibility();
@@ -364,16 +333,12 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
         boolean dom = workspace == AchievementRole.DOM && targetProfile;
         android.view.View root = findViewById(android.R.id.content);
         android.widget.TextView role = com.subhub.app.util.PrimaryHeader.editLockButton(root);
-        role.setVisibility(dom ? android.view.View.GONE : android.view.View.VISIBLE);
         com.subhub.app.security.ControllerEditMode.renderButton(this, role);
+        if (targetProfile || !hasSections) role.setVisibility(View.GONE);
         com.subhub.app.util.PrimaryHeader.backButton(root).setVisibility(
                 dom ? android.view.View.VISIBLE : android.view.View.GONE);
-        if (hasSections) role.setOnClickListener(view -> {
-            if (com.subhub.app.security.ControllerPinManager.isDomWorkspaceUnlocked()) {
-                com.subhub.app.security.ControllerPinManager.enterSubMode();
-                recreate();
-            } else com.subhub.app.security.ControllerPinGate.unlockDomWorkspace(this, this::recreate, false);
-        });
+        if (hasSections && !targetProfile) role.setOnClickListener(view ->
+                com.subhub.app.security.ControllerEditMode.switchWorkspace(this, this::recreate));
         com.subhub.app.util.PrimaryHeader.bindPrimary(root,
                 hasSections ? (profileSelected ? R.drawable.ic_nav_profile : R.drawable.ic_nav_stats) : 0,
                 profileSelected ? R.string.role_profile : catalogSelected ? R.string.achievements_title : R.string.role_stats,

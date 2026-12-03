@@ -16,6 +16,7 @@ import com.subhub.app.OwnedUiIntegrationFixture;
 import com.subhub.app.R;
 import com.subhub.app.remote.RemoteUnpairedUiFixture;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.util.PageScrollView;
@@ -49,7 +50,7 @@ public final class PersonRefreshAndroidTest {
         remote = new RemoteUnpairedUiFixture(context);
         assertTrue(new SettingsRepository(context).preferences().edit().putString(DeviceRolePreferences.KEY_MODE,
                 DeviceRolePreferences.Mode.DOM_ONLY.name()).commit());
-        assertTrue(ControllerPinManager.setPin(context, "2468")); ControllerPinManager.enterDomMode();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468")); ControllerWorkspaceTestFixture.selectDom();
         current.set(snapshot(1, "Sub"));
         People.installRemoteRepository(new PersonRepository() {
             public List<PersonId> people() { return List.of(id); }

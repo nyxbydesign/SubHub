@@ -186,12 +186,12 @@ JADX emitted method-level errors in application code including `MainActivity`, `
 
 ## App shell and language surface
 
-SubHub now has one product-wide Dom/Sub presentation boundary. Sub mode is the
-default after process start and shows one aggregate dashboard containing only
-enabled modules and their active state. It exposes Start/Stop Protection but no
-bottom navigation, configuration links, or editable controls. Dom mode requires
-the controller PIN and restores the full feature-aware navigation and settings
-until the user explicitly returns to Sub mode or the process ends.
+SubHub has separate Dom and Sub workspaces. A single-role device opens the
+workspace selected in setup. A Both device starts in the Sub workspace and
+remembers the last selected workspace across app launches. Switching from Sub
+to Dom requires the Both PIN. Switching back to Sub is immediate. The Sub
+workspace shows the current protection and actions available to the Sub. The
+Dom workspace shows management, navigation, and settings for the Dom's scope.
 
 This boundary is separate from Android permissions and the optional service
 lock. It is an app-local presentation and configuration boundary, not a device

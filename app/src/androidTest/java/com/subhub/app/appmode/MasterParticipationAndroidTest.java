@@ -17,6 +17,7 @@ import com.subhub.app.R;
 import com.subhub.app.commitment.CommitmentManager;
 import com.subhub.app.popup.PopupStormSettings;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.CaptureMethod;
 import com.subhub.app.settings.FeatureModuleManager;
 import com.subhub.app.settings.GlobalSettingsActivity;
@@ -52,7 +53,7 @@ public final class MasterParticipationAndroidTest {
         // This policy fixture starts an already-configured session; milestone popovers are
         // tested separately and must not obscure the genuine Leave Service touch target.
         achievements.edit().putStringSet("unlocked", unlocked).remove("pending_notifications").commit();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         CommitmentManager.emergencyRelease(context);
         preferences.edit().putBoolean(com.subhub.app.security.HardcoreModeManager.KEY_REQUESTED, false).commit();
     }

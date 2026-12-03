@@ -12,6 +12,7 @@ import androidx.test.core.app.ApplicationProvider;
 
 import com.subhub.app.R;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.FeatureModuleManager;
 
 import org.junit.Before;
@@ -27,7 +28,7 @@ public final class SubWalletCheckoutTest {
         android.content.Context context = ApplicationProvider.getApplicationContext();
         FeatureModuleManager current = new FeatureModuleManager(context);
         current.save(current.isCensorEnabled(), current.isLimitsEnabled(), true);
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
     }
 
     @Test public void subModeShowsCheckoutAndHidesWalletRules() {

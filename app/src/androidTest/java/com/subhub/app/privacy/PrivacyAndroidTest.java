@@ -10,6 +10,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.MainActivity;
 import com.subhub.app.R;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.GlobalSettingsActivity;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -90,7 +91,7 @@ public class PrivacyAndroidTest {
                 try { unlocked.setBoolean(lifecycle,unlockedBefore); } catch (IllegalAccessException unavailable) { throw new AssertionError(unavailable); }
                 PrivacyLifecycle.refresh();
             });
-            if(originalDom)ControllerPinManager.enterDomMode();else ControllerPinManager.enterSubMode();
+            if(originalDom)ControllerWorkspaceTestFixture.selectDom();else ControllerPinManager.enterSubMode();
         }
     }
     @Test public void discreetAliasAndNotificationPersistWithoutChangingActions() {

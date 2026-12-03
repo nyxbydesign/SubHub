@@ -9,6 +9,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.subhub.app.popup.PopupStormSettings;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.*;
 
 import org.junit.*;
@@ -28,7 +29,7 @@ public class AppModeContractTest {
         preferences = new SettingsRepository(context)
                 .preferences();
         before = preferences.getAll();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         new FeatureModuleManager(context).save(true, true, true, true);
         preferences
                 .edit()

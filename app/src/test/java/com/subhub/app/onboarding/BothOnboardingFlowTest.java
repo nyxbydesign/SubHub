@@ -56,8 +56,11 @@ public class BothOnboardingFlowTest {
 
     @Test public void roleHandoffKeepsSubLessonsBeforeDomLessonsInTheirOriginalOrder() {
         List<OnboardingPage> pages = BothOnboardingFlow.pages();
-        assertEquals("Start directly with the Sub journey", Scene.CONNECT_DOM, pages.get(0).scene);
-        assertEquals(Workspace.SUB, pages.get(0).workspace);
+        assertEquals(OnboardingFlow.BOTH_SWITCH_PIN, pages.get(0).id);
+        assertEquals(Kind.SECURITY, pages.get(0).kind);
+        assertEquals(Workspace.DEVICE, pages.get(0).workspace);
+        assertEquals(Scene.CONNECT_DOM, pages.get(1).scene);
+        assertEquals(Workspace.SUB, pages.get(1).workspace);
 
         int handoff = indexOf(pages, "both_dom_handoff");
         assertTrue(handoff > 1);
@@ -77,7 +80,7 @@ public class BothOnboardingFlowTest {
         assertEquals(handoff + 1, indexOfScene(pages, Scene.WALLET_RULES));
         assertEquals(handoff + 2, indexOfScene(pages, Scene.CENSOR_SETTINGS));
         assertTrue(indexOfScene(pages, Scene.CREATE_TASK) < indexOfScene(pages, Scene.REVIEW_TASK));
-        assertReusedOrder(SubOnboardingFlow.pages(), pages.subList(0, handoff));
+        assertReusedOrder(SubOnboardingFlow.pages(), pages.subList(1, handoff));
         assertReusedOrder(DomOnboardingFlow.pages(), pages.subList(handoff + 1, pages.size()));
     }
 
@@ -127,7 +130,7 @@ public class BothOnboardingFlowTest {
                     assertEquals(Action.NONE, page.action);
                     assertEquals(0, page.actionLabel);
             }
-            if (page.id.startsWith("both_")) {
+            if (page.id.startsWith("both_") && page.kind != Kind.SECURITY) {
                 assertEquals(Kind.STORY, page.kind);
                 assertEquals(Action.NONE, page.action);
             }
@@ -176,17 +179,16 @@ public class BothOnboardingFlowTest {
 
     @Test public void handoffTeachesExplicitRoleSwitchingWithoutEndingTheSession() {
         String orientation = copyFor("both_dom_handoff");
-        requireTerms(orientation, "sub and dom", "dom workspace", "menu", "unlocking",
+        requireTerms(orientation, "sub and dom", "dom workspace", "menu", "enter your pin when switching to dom",
                 "preserves settings", "active session");
     }
 
     @Test public void domPreviewDoesNotImplyAnUnlockedSessionOrOverrideRemoteAuthority() {
         String handoff = copyFor("both_dom_handoff");
         requireTerms(handoff, "this device", "connected sub", "separate contract", "tasks",
-                "preview dom controls", "unlock dom separately", "remote dom", "recovery",
-                "unpairing");
+                "preview dom controls", "switch to dom", "paired", "keyholder code", "device recovery");
         for (OnboardingPage page : BothOnboardingFlow.pages()) {
-            if (!page.id.startsWith("both_")) continue;
+            if (!page.id.startsWith("both_") || page.kind == Kind.SECURITY) continue;
             assertTrue(text(page.title).length() <= 42);
             assertFalse(text(page.description).contains("\n"));
             assertTrue(page.details.size() <= 3);

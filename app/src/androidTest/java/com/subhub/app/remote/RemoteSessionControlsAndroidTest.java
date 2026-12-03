@@ -1,5 +1,6 @@
 package com.subhub.app.remote;
 
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import static org.junit.Assert.*;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
@@ -113,8 +114,8 @@ public class RemoteSessionControlsAndroidTest {
         hadMode = prefs.contains(DeviceRolePreferences.KEY_MODE); mode = prefs.getString(DeviceRolePreferences.KEY_MODE, "BOTH");
         prefs.edit().putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.BOTH.name()).commit();
         com.subhub.app.configuration.LegacyPackMigration.recoverAndMigrate(context);
-        assertTrue(ControllerPinManager.setPin(context, "2468")); assertTrue(ControllerPinManager.verify(context, "2468"));
-        ControllerPinManager.enterDomMode();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468")); assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
+        ControllerWorkspaceTestFixture.selectDom();
         previous = RemoteFeature.get(context);
         assertAccepting(previous, "Application endpoint before fixture");
         database = "session-ui-" + UUID.randomUUID();

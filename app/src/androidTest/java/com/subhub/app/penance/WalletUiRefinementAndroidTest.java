@@ -17,6 +17,7 @@ import com.subhub.app.R;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.FeatureModuleManager;
 
 import org.junit.*;
@@ -33,8 +34,8 @@ public class WalletUiRefinementAndroidTest {
         assumeTrue(android.os.Build.MODEL.contains("sdk_gphone"));
         context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         OnboardingState.complete(context);
-        ControllerPinManager.setPin(context, "2468");
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.setPin(context, "2468");
+        ControllerWorkspaceTestFixture.selectDom();
         new FeatureModuleManager(context).save(true, true, true, false);
         new AppModeManager(context).save(true, Set.of("com.android.chrome"));
         context.getSharedPreferences(PenanceManager.PREFS_NAME, 0).edit().clear().commit();

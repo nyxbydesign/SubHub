@@ -31,7 +31,7 @@ public class StorageCompressionAndroidTest {
         context=InstrumentationRegistry.getInstrumentation().getTargetContext();
         original=new HashMap<>(context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME,0).getAll());
         context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME,0).edit().putString(DeviceRolePreferences.KEY_MODE,DeviceRolePreferences.Mode.BOTH.name()).commit();
-        ControllerPinManager.initialize(context);ControllerPinManager.enterDomMode();
+        ControllerPinManager.initialize(context);ControllerWorkspaceTestFixture.selectDom();
     }
     @After public void cleanup() {
         if(context==null)return;

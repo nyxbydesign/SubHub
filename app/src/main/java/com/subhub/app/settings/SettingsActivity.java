@@ -28,7 +28,6 @@ import com.subhub.app.overlay.CensorPhrases;
 import com.subhub.app.people.OverviewUi;
 import com.subhub.app.people.PersonUi;
 import com.subhub.app.security.ControllerEditMode;
-import com.subhub.app.security.ControllerPinGate;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.stats.StatsRepository;
 import com.subhub.app.util.PrimaryHeader;
@@ -87,13 +86,9 @@ public final class SettingsActivity extends AppCompatActivity {
     }
 
     private void toggleEditSession() {
-        if (FeatureEditorSession.remote(this)) return;
-        if (ControllerPinManager.isDomModeActive()) {
-            saveCustomPhrases();
-            FeatureEditorSession.leaveEditor(this);
-        } else {
-            ControllerPinGate.unlock(this, this::applyLockState, false);
-        }
+        if (FeatureEditorSession.remote(this) || !ControllerEditMode.canSwitchWorkspace(this)) return;
+        if (ControllerPinManager.isDomModeActive()) saveCustomPhrases();
+        ControllerEditMode.switchWorkspace(this);
     }
 
     private void arrangeCensorSections() {
@@ -863,7 +858,7 @@ public final class SettingsActivity extends AppCompatActivity {
         super.onResume();
         if (binding == null || isFinishing()) return;
         if (!FeatureEditorSession.canView(SettingsActivity.this, "censor")) {
-            FeatureEditorSession.leaveEditor(this);
+            finish();
             return;
         }
         SubHubNavigation.bind(this, binding.getRoot(), SubHubNavigation.Screen.CENSOR);

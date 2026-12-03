@@ -3,7 +3,6 @@ package com.subhub.app.security;
 import android.content.Context;
 import android.content.SharedPreferences;
 import com.subhub.app.appmode.RuntimeSessionIdentity;
-import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.people.LocalSessionControls;
 import com.subhub.app.people.People;
 import com.subhub.app.settings.SettingsRepository;
@@ -88,27 +87,54 @@ public final class DeviceRolePreferences {
         return mode == Mode.DOM_ONLY || mode == Mode.BOTH && ControllerPinManager.isDomWorkspaceUnlocked();
     }
 
-    /** Established devices require controller authentication; pairing and active protection stay authoritative. */
+    public static boolean enableBoth(Context context, String pin) {
+        return ControllerPinManager.enableBoth(context, pin);
+    }
+
+    /** Pairing and active protection stay authoritative during local capability changes. */
     public static boolean set(Context context, Mode mode) {
         Objects.requireNonNull(mode);
-        if (get(context) == mode && storedRoleValid(context) && !ControllerPinManager.runtimeRoleNeedsAcknowledgment()
-                && !deviceRoleNeedsAcknowledgment(context)) return true;
+        if (mode == Mode.BOTH) {
+            return get(context) == Mode.BOTH && storedRoleValid(context)
+                    && ControllerPinManager.isConfigured(context)
+                    && !ControllerPinManager.runtimeRoleNeedsAcknowledgment()
+                    && !deviceRoleNeedsAcknowledgment(context);
+        }
+        return writeRole(context, mode, ControllerPinManager::clearLocalWorkspacePin);
+    }
+
+    static boolean writeBoth(Context context,
+            java.util.function.Consumer<SharedPreferences.Editor> credential) {
+        return writeRole(context, Mode.BOTH, credential);
+    }
+
+    private static boolean writeRole(Context context, Mode mode,
+            java.util.function.Consumer<SharedPreferences.Editor> edit) {
+        KeyholderProvider owner = People.keyholder();
         return ControllerPinManager.withLocalAuthority(() -> {
             synchronized (RuntimeSessionIdentity.LOCK) {
-                if (!People.isLocalConfigurationAllowed()) return false;
-                if (!OnboardingState.isPristine(context)
-                        && (!ControllerPinManager.hasCredentials(context) || !ControllerPinManager.isDomModeActive())) return false;
+                if (owner != People.keyholder() || !People.isLocalConfigurationAllowed()) return false;
+                Mode current = get(context);
+                if (current == Mode.BOTH && ControllerPinManager.isConfigured(context)
+                        && !ControllerPinManager.isLocalDomWorkspaceUnlocked()) return false;
                 if (mode == Mode.DOM_ONLY && hasSubProtection(context)) return false;
                 DeviceStartState start = startState(context);
-                start.begin(); // Retire pending DEVICE prompts before SharedPreferences memory changes.
+                start.begin();
                 long mutation = -1;
                 boolean saved = false;
                 try {
                     mutation = ControllerPinManager.beginRuntimeRoleMutation();
-                    saved = preferences(context).edit().putString(KEY_MODE, mode.name()).commit(); return saved;
+                    SharedPreferences.Editor transaction = preferences(context).edit().putString(KEY_MODE, mode.name());
+                    edit.accept(transaction);
+                    saved = transaction.commit();
+                    return saved;
                 } finally {
-                    try { if (mutation >= 0) ControllerPinManager.runtimeRoleMutationReturned(mutation, saved); }
-                    finally { start.returned(saved); }
+                    try {
+                        if (mutation >= 0) ControllerPinManager.runtimeRoleMutationReturned(mutation, saved);
+                        ControllerPinManager.roleWriteReturned(context, saved);
+                    } finally {
+                        start.returned(saved);
+                    }
                 }
             }
         });

@@ -49,6 +49,7 @@ import com.subhub.app.people.PersonRoutes;
 import com.subhub.app.people.PersonSnapshot;
 import com.subhub.app.people.PersonUi;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.settings.SettingsRepository;
@@ -93,7 +94,7 @@ public final class RemoteAppIconPresentationAndroidTest {
         preferences = new LinkedHashMap<>(target.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).getAll());
         assertTrue(target.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
                 .putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.BOTH.name()).commit());
-        assertTrue(ControllerPinManager.setPin(target, "2468")); assertTrue(ControllerPinManager.verify(target, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(target, "2468")); assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(target, "2468"));
     }
     @After public void restoreRole() {
         if (preferences != null) SharedPreferenceTestRestore.restore(target.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0), preferences);

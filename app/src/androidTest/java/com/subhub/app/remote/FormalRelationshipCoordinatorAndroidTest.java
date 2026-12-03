@@ -1,5 +1,6 @@
 package com.subhub.app.remote;
 
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import static org.junit.Assert.*;
 import android.database.Cursor;
 import com.subhub.app.relationships.RelationshipUi;
@@ -104,7 +105,7 @@ public final class FormalRelationshipCoordinatorAndroidTest extends FormalRelati
     @Test public void actualCredentialAndRoleChangesInvalidateEarlierReview() {
         FormalRelationshipCoordinator engine=coordinator();FormalRelationshipCoordinator.InternalSnapshot s=engine.internalSnapshot();
         RelationshipUi.LocalReview review=engine.prepareLocal("credentials",s.dom,s.sub,s.changeCounter);
-        assertTrue(com.subhub.app.security.ControllerPinManager.setPin(context,"735982"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context,"735982"));
         assertThrows(SecurityException.class,()->engine.confirmLocal(review.operationId,review.requestDigest));
         assertEquals(RelationshipRecoveryUi.ReviewResult.Kind.REVIEW,engine.reviewLocal(review.operationId,review.requestDigest).kind);
         context.getSharedPreferences(com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME,0).edit()

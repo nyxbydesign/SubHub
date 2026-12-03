@@ -1,18 +1,8 @@
 <resources>
     <string name="authenticator_title">Keyholder</string>
-    <string name="authenticator_remove">Remove authenticator</string>
-    <string name="authenticator_qr">Authenticator pairing QR code</string>
     <string name="authenticator_code">Six-digit keyholder code</string>
-    <string name="authenticator_confirm">Pair keyholder</string>
     <string name="authenticator_invalid">Code expired, already used, or incorrect. Check automatic time on both phones and try a fresh code.</string>
-    <string name="authenticator_throttled">Too many attempts. Wait before trying another code, or use the Dom PIN.</string>
-    <string name="authenticator_unavailable">Authenticator unavailable. Use the Dom PIN to pair it again.</string>
-    <string name="authenticator_method_pin">Dom PIN</string>
-    <item name="authenticator_confirmation" type="id" />
-    <item name="authenticator_confirm_button" type="id" />
     <string name="keyholder_your_lock">Your lock</string>
     <string name="keyholder_handover_title">Pair authenticator</string>
-    <string name="keyholder_manual">Show setup key</string>
-    <string name="keyholder_confirm_title">Enter their six-digit code</string>
     <item name="keyholder_pair_button" type="id" />
 </resources>

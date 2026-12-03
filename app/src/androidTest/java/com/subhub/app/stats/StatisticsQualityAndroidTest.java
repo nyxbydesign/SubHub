@@ -22,6 +22,7 @@ import com.subhub.app.R;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonRoutes;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 
 import org.junit.*;
 import org.junit.runner.RunWith;
@@ -132,7 +133,7 @@ public class StatisticsQualityAndroidTest {
             assertHistoryPage(stats, 3, R.string.stats_more_sessions);
         } finally {
             assertTrue(preferences.edit().putString("session_history", originalHistory).commit());
-            if (originalDom) ControllerPinManager.enterDomMode();
+            if (originalDom) ControllerWorkspaceTestFixture.selectDom();
         }
     }
 

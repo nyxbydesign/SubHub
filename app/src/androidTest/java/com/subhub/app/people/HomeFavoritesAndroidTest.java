@@ -21,6 +21,7 @@ import com.subhub.app.activity.ActivityRepository;
 import com.subhub.app.activity.ActivitySources;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
 import java.util.ArrayList;
@@ -66,10 +67,10 @@ public final class HomeFavoritesAndroidTest {
                 "betablocker_stats", "betablocker_achievements"))
             original.put(name, new LinkedHashMap<>(context.getSharedPreferences(name, 0).getAll()));
         assertTrue(context.getSharedPreferences(FavoriteSubStore.PREFERENCES_NAME, 0).edit().clear().commit());
-        assertTrue(ControllerPinManager.setPin(context, "2468"));
-        assertTrue(ControllerPinManager.verify(context, "2468"));
-        ControllerPinManager.enterDomMode();
-        assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.BOTH));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
+        ControllerWorkspaceTestFixture.selectDom();
+        assertTrue(DeviceRolePreferences.enableBoth(context, "2468"));
         OnboardingState.complete(context);
         favorites = new FavoriteSubStore(context);
         roster = new ArrayList<>(java.util.Arrays.asList(person('a', "Alex", 1), person('b', "Sam", 2)));
@@ -516,36 +517,25 @@ public final class HomeFavoritesAndroidTest {
         assertEquals("", favorites.identity());
     }
 
-    @Test public void domOnlyLockKeepsItsWorkspaceAndStopsPeopleAndActivityReads() {
+    @Test public void domOnlyRecreatesWithRemoteOverviewAndNoWorkspaceSwitch() {
         assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.DOM_ONLY));
         assertTrue(favorites.toggle(roster.get(0)));
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
             awaitTag(scenario, "home_favorite:" + roster.get(0).id.value());
             awaitTag(scenario, "activity_preview_entry:fact-1");
-            assertEquals(0, localReads.get());
-            scenario.onActivity(activity -> {
-                assertEquals(View.GONE, activity.findViewById(R.id.button_edit_lock).getVisibility());
-                ControllerPinManager.enterSubMode();
-            });
             scenario.recreate();
-            awaitTag(scenario, "home_dom_unlock");
-            int beforePeople = peopleReads.get(), beforeActivity = activityReads.get();
-            SystemClock.sleep(1100);
-            assertEquals(beforePeople, peopleReads.get());
-            assertEquals(beforeActivity, activityReads.get());
+            awaitTag(scenario, "home_favorite:" + roster.get(0).id.value());
+            awaitTag(scenario, "activity_preview_entry:fact-1");
             scenario.onActivity(activity -> {
-                assertFalse(ControllerPinManager.isDomModeActive());
+                assertTrue(DeviceRolePreferences.isDomWorkspace(context));
+                assertEquals(View.GONE, activity.findViewById(R.id.button_edit_lock).getVisibility());
+                assertNull(activity.findViewById(R.id.home_dom_overview).findViewWithTag("home_dom_unlock"));
                 for (int id : new int[] {R.id.nav_people, R.id.nav_stats}) assertTrue(activity.findViewById(id).isShown());
-                assertFalse(activity.findViewById(R.id.nav_activity).isShown());
                 for (int id : new int[] {R.id.nav_contract, R.id.home_service_widget, R.id.global_notice_host})
                     assertFalse(activity.findViewById(id).isShown());
-                assertNull(activity.findViewById(R.id.home_dom_overview).findViewWithTag("activity_preview:all"));
                 activity.findViewById(R.id.button_protection).performClick();
                 assertFalse(new com.subhub.app.appmode.AppModeManager(context).isArmed());
             });
-            scenario.recreate();
-            awaitTag(scenario, "home_dom_unlock");
-            assertEquals(beforePeople, peopleReads.get());
             assertEquals(0, localReads.get());
         }
     }
@@ -553,17 +543,17 @@ public final class HomeFavoritesAndroidTest {
     @Test public void domOnlyRosterExcludesThisDeviceAndBothPreservesIt() throws Exception {
         assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.DOM_ONLY));
         assertFalse(People.repository(context).people().contains(PersonId.LOCAL));
-        assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.BOTH));
+        assertTrue(DeviceRolePreferences.enableBoth(context, "2468"));
         assertTrue(People.repository(context).people().contains(PersonId.LOCAL));
     }
 
-    @Test public void subOnlyTemporaryLocalAuthenticationNeverBecomesRemoteManagement() {
+    @Test public void subOnlyDoesNotExposeRemoteManagement() {
         assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.SUB_ONLY));
-        assertTrue(ControllerPinManager.isDomModeActive());
+        assertFalse(ControllerPinManager.isDomModeActive());
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
             awaitTag(scenario, "achievement_preview");
             scenario.onActivity(activity -> {
-                assertTrue("Device capabilities do not erase a local credential session", ControllerPinManager.isDomModeActive());
+                assertFalse(ControllerPinManager.isDomModeActive());
                 assertFalse(activity.findViewById(R.id.home_dom_overview).isShown());
                 assertFalse(activity.findViewById(R.id.nav_activity).isShown());
                 assertFalse(activity.findViewById(R.id.nav_people).isShown());

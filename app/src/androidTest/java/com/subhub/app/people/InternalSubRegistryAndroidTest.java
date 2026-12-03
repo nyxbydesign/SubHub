@@ -8,6 +8,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.subhub.app.points.PointsRepository;
 import com.subhub.app.remote.DummyPreviewEndpointFixture;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
@@ -47,8 +48,8 @@ public final class InternalSubRegistryAndroidTest {
         originalPersistenceFailure = persistenceField.getBoolean(null);
         persistenceCaptured = true;
         persistenceField.setBoolean(null, false);
-        assertTrue("Install the owned registry fixture's PIN", ControllerPinManager.setPin(physical, TEST_PIN));
-        assertTrue("Authenticate the owned registry fixture", ControllerPinManager.verify(physical, TEST_PIN));
+        assertTrue("Install the owned registry fixture's PIN", ControllerWorkspaceTestFixture.setPin(physical, TEST_PIN));
+        assertTrue("Authenticate the owned registry fixture", ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(physical, TEST_PIN));
         assertTrue(DeviceRolePreferences.set(physical, DeviceRolePreferences.Mode.BOTH));
         root = new File(physical.getCacheDir(), "internal-registry-" + UUID.randomUUID());
         assertTrue(root.mkdir());
@@ -77,7 +78,7 @@ public final class InternalSubRegistryAndroidTest {
             cleanup.attempt(() -> {
                 if (DeviceRolePreferences.get(physical) == originalMode) return;
                 assertTrue("Authenticate before restoring the original device role",
-                        ControllerPinManager.verify(physical, TEST_PIN));
+                        ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(physical, TEST_PIN));
                 assertTrue("Restore the original device role", DeviceRolePreferences.set(physical, originalMode));
             });
             cleanup.attempt(() -> {
@@ -88,7 +89,7 @@ public final class InternalSubRegistryAndroidTest {
             });
             cleanup.attempt(() -> {
                 if (originalDom != ControllerPinManager.isDomModeActive()) {
-                    if (originalDom) ControllerPinManager.enterDomMode();
+                    if (originalDom) ControllerWorkspaceTestFixture.selectDom();
                     else ControllerPinManager.enterSubMode();
                 }
                 assertEquals(originalDom, ControllerPinManager.isDomModeActive());

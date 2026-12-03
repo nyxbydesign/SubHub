@@ -35,6 +35,7 @@ import com.subhub.app.penance.PayPalCredentialStore;
 import com.subhub.app.penance.PenanceInfraction;
 import com.subhub.app.penance.PenanceManager;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
 
@@ -67,8 +68,8 @@ public final class VisualIdentityAndroidTest {
             before.put(prefs, prefs.getAll());
         }
         OnboardingState.complete(context);
-        ControllerPinManager.setPin(context, "2468");
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.setPin(context, "2468");
+        ControllerWorkspaceTestFixture.selectDom();
         context.getSharedPreferences("subhub_privacy", 0).edit().putBoolean("app_lock", false).commit();
         context.getPackageManager().getApplicationInfo("com.android.chrome", 0);
         context.getPackageManager().getApplicationInfo("com.android.settings", 0);

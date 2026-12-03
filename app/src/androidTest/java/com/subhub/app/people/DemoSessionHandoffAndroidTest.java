@@ -30,6 +30,7 @@ import com.subhub.app.runtime.AppRuntimeGateway;
 import com.subhub.app.runtime.RuntimeOwnerStore;
 import com.subhub.app.runtime.SQLiteRuntimeOwnerBackend;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.service.ScreenshotAccessibilityService;
 import com.subhub.app.settings.SettingsRepository;
@@ -72,8 +73,8 @@ public final class DemoSessionHandoffAndroidTest {
         automationConfig.setUiAutomationFlags(automationFlags);
         UiAutomation automation = instrumentation.getUiAutomation(automationFlags);
         try {
-            if (!ControllerPinManager.isConfigured(context)) assertTrue(ControllerPinManager.setPin(context, "2468"));
-            assertTrue(ControllerPinManager.verify(context, "2468"));
+            if (!ControllerPinManager.isConfigured(context)) assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
+            assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
             assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.BOTH));
             OnboardingState.complete(context);
             if (reuse) InternalSubData.get(context);

@@ -15,6 +15,7 @@ import com.subhub.app.people.People;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.penance.PenanceManager;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderProvider;
 import com.subhub.app.security.SubFeaturePolicy;
@@ -125,7 +126,7 @@ public final class RemoteExtraTimeUiFixture implements AutoCloseable {
         assertTrue(context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
                 .putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.BOTH.name()).commit());
         ControllerPinManager.initialize(context);
-        assertTrue("Synthetic controller setup must be acknowledged", ControllerPinManager.setPin(context, PIN));
+        assertTrue("Synthetic controller setup must be acknowledged", ControllerWorkspaceTestFixture.setPin(context, PIN));
         chooseInstalledApps();
         seedSettings();
         domIdentity = RemoteProtocol.sha256((prefix + ":dom").getBytes(StandardCharsets.UTF_8));

@@ -28,6 +28,7 @@ import java.util.concurrent.CompletableFuture;
 import com.subhub.app.UiAutomationStateRule;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.settings.SettingsRepository;
@@ -86,7 +87,7 @@ public final class SubsRosterPreviewAndroidTest {
         assertTrue(context.getSharedPreferences(FavoriteSubStore.PREFERENCES_NAME, 0).edit().clear().commit());
         assertTrue(new SettingsRepository(context).preferences().edit().putString(DeviceRolePreferences.KEY_MODE,
                 DeviceRolePreferences.Mode.DOM_ONLY.name()).commit());
-        assertTrue(ControllerPinManager.setPin(context, "2468")); ControllerPinManager.enterDomMode();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468")); ControllerWorkspaceTestFixture.selectDom();
         OnboardingState.complete(context);
     }
 
@@ -270,7 +271,7 @@ public final class SubsRosterPreviewAndroidTest {
         assertTrue(new SettingsRepository(context).preferences().edit().putString(DeviceRolePreferences.KEY_MODE,
                 DeviceRolePreferences.Mode.BOTH.name()).commit());
         for (boolean dom : new boolean[]{false, true}) {
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             String role = context.getString(dom ? R.string.role_dom : R.string.role_sub);
             assertTrue(ProfileStore.save(context, dom, role, "Clear communication and shared plans.", "", dom ? "Woman" : "Non-binary", dom ? 34 : 32));
             try (ActivityScenario<ProfileActivity> scenario = ActivityScenario.launch(ProfileActivity.class)) {

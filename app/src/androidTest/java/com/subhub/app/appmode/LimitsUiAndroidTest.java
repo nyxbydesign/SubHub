@@ -19,6 +19,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.R;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.FeatureModuleManager;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
@@ -54,7 +55,7 @@ public final class LimitsUiAndroidTest {
             SharedPreferences preferences = context.getSharedPreferences(name, 0);
             original.put(preferences, new LinkedHashMap<>(preferences.getAll()));
         }
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         OnboardingState.complete(context);
         new FeatureModuleManager(context).save(true, true, true);
         apps = new AppModeManager(context);

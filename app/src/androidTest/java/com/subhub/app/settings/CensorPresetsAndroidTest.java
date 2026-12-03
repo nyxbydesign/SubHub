@@ -20,6 +20,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.capture.export.ExportSettings;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import org.junit.*;
 import org.junit.runner.RunWith;
 import java.io.File;
@@ -44,7 +45,7 @@ public final class CensorPresetsAndroidTest {
         beforeExport = new LinkedHashMap<>(exported.getAll());
         beforeSaved = new LinkedHashMap<>(saved.getAll());
         wasDom = ControllerPinManager.isDomModeActive();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         saved.edit().clear().commit();
         live.edit().clear().putString("detection_quality", "high")
                 .putString("censor_coverage", "whole_person").putString("capture_method", "screen_recording")
@@ -55,7 +56,7 @@ public final class CensorPresetsAndroidTest {
         SharedPreferenceTestRestore.restore(live, beforeLive);
         SharedPreferenceTestRestore.restore(exported, beforeExport);
         SharedPreferenceTestRestore.restore(saved, beforeSaved);
-        if (wasDom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+        if (wasDom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
     }
 
     @Test public void presetsFollowAppearanceDisclosure() {

@@ -1,5 +1,6 @@
 package com.subhub.app.onboarding;
 
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.Espresso.pressBack;
 import static androidx.test.espresso.action.ViewActions.click;
@@ -70,7 +71,7 @@ public final class OnboardingScopeAndroidTest {
     }
 
     @Test public void replayingMovedSettingsCannotChangeLocalRulesOrStyle() {
-        OnboardingState.complete(context); assertTrue(ControllerPinManager.setPin(context, "2468"));
+        OnboardingState.complete(context); assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
         ControllerPinManager.enterSubMode();
         Map<String, ?> settings = new LinkedHashMap<>(settings().getAll()), rules = wallet();
         Map<String, ?> draft = new LinkedHashMap<>(context.getSharedPreferences("subhub_onboarding", 0).getAll());
@@ -82,7 +83,7 @@ public final class OnboardingScopeAndroidTest {
         }
         assertEquals(settings, settings().getAll()); assertEquals(rules, wallet());
         assertEquals(draft, context.getSharedPreferences("subhub_onboarding", 0).getAll());
-        assertFalse(ControllerPinManager.isDomModeActive()); assertTrue(ControllerPinManager.verify(context, "2468"));
+        assertFalse(ControllerPinManager.isDomModeActive()); assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
     }
 
     @Test public void dev205StablePageDraftsResumeWithoutUsingTheirOldNumericStep() {

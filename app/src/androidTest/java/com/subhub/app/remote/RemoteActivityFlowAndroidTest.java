@@ -1,5 +1,6 @@
 package com.subhub.app.remote;
 
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import static org.junit.Assert.*;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
@@ -47,8 +48,8 @@ public final class RemoteActivityFlowAndroidTest {
         } else {
             assertEquals(KeyholderProvider.State.NONE,People.keyholder().state());
             preferences.put(SettingsRepository.PREFERENCES_NAME,new HashMap<>(context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME,0).getAll()));
-            assertTrue(ControllerPinManager.setPin(context,"2468"));
-            assertTrue(ControllerPinManager.verify(context,"2468"));ControllerPinManager.enterDomMode();
+            assertTrue(ControllerWorkspaceTestFixture.setPin(context,"2468"));
+            assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,"2468"));ControllerWorkspaceTestFixture.selectDom();
         }
         assertTrue(DeviceRolePreferences.supportsDom(context));assertTrue(DeviceRolePreferences.supportsSub(context));
     }

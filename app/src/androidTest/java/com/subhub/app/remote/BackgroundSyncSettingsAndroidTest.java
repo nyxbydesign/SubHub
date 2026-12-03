@@ -15,6 +15,7 @@ import androidx.work.WorkInfo;
 import androidx.work.WorkManager;
 import com.subhub.app.UiAutomationStateRule;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.settings.GlobalSettingsActivity;
@@ -45,7 +46,7 @@ public final class BackgroundSyncSettingsAndroidTest {
         originalNotices=new LinkedHashMap<>(context.getSharedPreferences(com.subhub.app.notifications.NotificationPreferences.STORE,0).getAll());
         assertTrue(context.getSharedPreferences(BackgroundSyncPreferences.STORE,0).edit().clear().commit());
         assertTrue(context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME,0).edit().putString(DeviceRolePreferences.KEY_MODE,DeviceRolePreferences.Mode.BOTH.name()).commit());
-        assertTrue(ControllerPinManager.setPin(context,"5729"));ControllerPinManager.enterSubMode();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context,"5729"));ControllerPinManager.enterSubMode();
     }
     @After public void restore(){
         if(originalChoice!=null)SharedPreferenceTestRestore.restore(context.getSharedPreferences(BackgroundSyncPreferences.STORE,0),originalChoice);

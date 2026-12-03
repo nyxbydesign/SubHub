@@ -14,8 +14,6 @@ import android.widget.TextView;
 import com.subhub.app.R;
 import com.subhub.app.capture.export.ExportSettings;
 import com.subhub.app.security.ControllerEditMode;
-import com.subhub.app.security.ControllerPinGate;
-import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.util.PreferencePage;
 import com.subhub.app.util.PrimaryHeader;
 import com.subhub.app.util.SelectionGrid;
@@ -56,10 +54,7 @@ public final class CensorPresetsActivity extends PreferencePage {
         ControllerEditMode.renderButton(this, edit);
         edit.setOnClickListener(view -> {
             if (FeatureEditorSession.remote(this)) return;
-            if (ControllerPinManager.isSessionUnlocked()) {
-                ControllerPinManager.enterSubMode();
-                render();
-            } else ControllerPinGate.unlock(this, this::render, false);
+            ControllerEditMode.switchWorkspace(this, this::render);
         });
         if (getIntent().getBooleanExtra(EXTRA_EXPORT, false))
             fieldLabel(page, getString(R.string.export_appearance_title));

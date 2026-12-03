@@ -164,11 +164,10 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
             domPeople = null;
             domAchievements = null;
             resetDomSignatures();
-            if (domBody.findViewWithTag("home_dom_unlock") == null) {
+            if (domBody.findViewWithTag("home_dom_unavailable") == null) {
                 domBody.removeAllViews();
-                PersonUi.action(domBody, R.string.home_dom_locked, () ->
-                        com.subhub.app.security.ControllerPinGate.unlockDomWorkspace(activity, () -> refresh(true), false), true)
-                        .setTag("home_dom_unlock");
+                PersonUi.text(domBody, activity.getString(R.string.role_person_unavailable), false)
+                        .setTag("home_dom_unavailable");
             }
             return;
         }

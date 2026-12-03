@@ -20,6 +20,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.MainActivity;
 import com.subhub.app.UiAutomationStateRule;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.notifications.NotificationPreferences;
 import static com.subhub.app.notifications.NotificationPreferences.*;
@@ -67,8 +68,8 @@ public final class ActivityNotificationsAndroidTest {
         original = ActivitySources.repository();
         repository = new DomActivityAndroidTest.FeedRepository();
         ActivitySources.install(repository);
-        assertTrue(ControllerPinManager.setPin(context, "5729"));
-        ControllerPinManager.enterDomMode();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "5729"));
+        ControllerWorkspaceTestFixture.selectDom();
     }
     @After public void restore() {
         try {

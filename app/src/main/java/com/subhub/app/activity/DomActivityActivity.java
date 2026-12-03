@@ -5,6 +5,7 @@ import android.view.View;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.lifecycle.ViewModel;
 import com.subhub.app.R;
+import com.subhub.app.security.ControllerEditMode;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.util.PrimaryHeader;
@@ -19,14 +20,14 @@ public final class DomActivityActivity extends AppCompatActivity {
     public static final String EXTRA_ENTRY_KEY = "subhub.activity.entry";
     public static final String EXTRA_LOCAL_HISTORY = "subhub.activity.local";
     private DomActivityPane feed;
-    private boolean resumed, authenticating;
+    private boolean resumed;
     private final android.os.Handler authority = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable checkAuthority = new Runnable() {
         @Override public void run() {
             if (!resumed) return;
-            if (!mayRead() && !authenticating) {
+            if (!mayRead()) {
                 feed.pause();
-                com.subhub.app.security.ControllerEditMode.enterSubMode(DomActivityActivity.this);
+                finish();
                 return;
             }
             authority.postDelayed(this, 500);
@@ -56,9 +57,8 @@ public final class DomActivityActivity extends AppCompatActivity {
         });
         root.findViewById(R.id.primary_header_settings).setVisibility(View.GONE);
         PrimaryHeader.bindSecondary(root, feed.title(), true);
-        com.subhub.app.security.ControllerEditMode.renderButton(this, PrimaryHeader.editLockButton(root));
-        PrimaryHeader.editLockButton(root).setOnClickListener(view ->
-                com.subhub.app.security.ControllerEditMode.enterSubMode(this));
+        ControllerEditMode.renderButton(this, PrimaryHeader.editLockButton(root));
+        PrimaryHeader.editLockButton(root).setOnClickListener(view -> ControllerEditMode.switchWorkspace(this));
     }
 
     @Override protected void onResume() {
@@ -68,13 +68,7 @@ public final class DomActivityActivity extends AppCompatActivity {
         bindPage();
         authority.removeCallbacks(checkAuthority); authority.postDelayed(checkAuthority, 500);
         if (mayRead()) feed.resume();
-        else if (!authenticating) {
-            authenticating = true; feed.pause();
-            com.subhub.app.security.ControllerPinGate.unlockDomWorkspace(this, () -> {
-                authenticating = false;
-                if (resumed && mayRead()) { bindPage(); feed.resume(); }
-            }, true);
-        }
+        else finish();
     }
 
     @Override protected void onPause() {
