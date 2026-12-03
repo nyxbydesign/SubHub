@@ -62,14 +62,12 @@ public final class RemoteTelemetry {
             }
         }
         publish(peer,RemoteProtocol.Stream.APP_USAGE,"today",new JSONObject().put("schema",1).put("day",java.time.LocalDate.now().toString()).put("zone",java.time.ZoneId.systemDefault().getId()).put("millis",now).put("effectiveBudgets",effectiveBudgets));
-        Set<String> catalog=new HashSet<>();
+        Map<String, String> catalog = new LinkedHashMap<>();
         for(InstalledAppCatalog.Entry entry:InstalledAppCatalog.load(context)) {
-            catalog.add(entry.packageName);
             String label=entry.label.length()>160?entry.label.substring(0,160):entry.label;
-            publish(peer,RemoteProtocol.Stream.APP_CATALOG,entry.packageName,new JSONObject().put("schema",1).put("package",entry.packageName).put("label",label));
+            catalog.put(entry.packageName, label);
         }
-        for(RemoteProtocol.Change old:store.published(peer.identity,peer.generation,RemoteProtocol.Stream.APP_CATALOG))
-            if(!old.deleted && !catalog.contains(old.key))store.publish(peer.identity,peer.generation,RemoteProtocol.Stream.APP_CATALOG,old.key,new JSONObject(),true,System.currentTimeMillis());
+        store.publishAppCatalog(peer, catalog);
     }
 
     void prepareRuntime(RemoteStore.Peer peer) throws Exception {

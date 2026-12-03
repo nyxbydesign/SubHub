@@ -1286,6 +1286,32 @@ public final class RemoteStore extends SQLiteOpenHelper {
         } finally { db.endTransaction(); }
     }
 
+    /** Reconcile the current catalog in source order using this generation's stored publication. */
+    synchronized void publishAppCatalog(Peer peer, Map<String, String> labels) throws JSONException {
+        RemoteProtocol.Stream stream = RemoteProtocol.Stream.APP_CATALOG;
+        Peer current = active(getReadableDatabase(), peer.identity, peer.generation);
+        if (current.localRole != stream.writer || current.localRole != peer.localRole)
+            throw new SecurityException("Not this stream's authority");
+
+        // Keep the read and publication serialized with this store's other writers. The snapshot
+        // preserves sequence order for removals and lets identical rows avoid a write transaction.
+        Map<String, RemoteProtocol.Change> previous = new LinkedHashMap<>();
+        for (RemoteProtocol.Change change : published(peer.identity, peer.generation, stream))
+            previous.put(change.key, change);
+        for (Map.Entry<String, String> item : labels.entrySet()) {
+            String key = item.getKey();
+            JSONObject body = new JSONObject().put("schema", 1).put("package", key).put("label", item.getValue());
+            RemoteProtocol.Change prior = previous.remove(key);
+            if (prior != null && !prior.deleted && RemoteProtocol.canonical(body).equals(prior.body)) continue;
+            publish(peer.identity, peer.generation, stream, key, body, false, System.currentTimeMillis());
+        }
+        for (RemoteProtocol.Change removed : previous.values()) {
+            if (!removed.deleted)
+                publish(peer.identity, peer.generation, stream, removed.key, new JSONObject(), true,
+                        System.currentTimeMillis());
+        }
+    }
+
     /** Check for deliverable rows without creating or replacing the outstanding offer. */
     synchronized boolean hasPendingBatch(String identity, String generation, RemoteProtocol.Stream stream) {
         SQLiteDatabase db = getReadableDatabase();
