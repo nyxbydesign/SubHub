@@ -36,7 +36,8 @@ public final class TaskPeer {
     }
     private boolean exchange() throws Exception {
         if (lane.updates) runtime.sweep(target);
-        boolean localAllowed = runtime.enabled(target) && (!runtime.store.load(target.scope).hasCancellations()
+        TaskEngine projection = runtime.enabled(target) ? runtime.store.load(target.scope) : null;
+        boolean localAllowed = projection != null && (!projection.hasCancellations()
                 || "1".equals(runtime.authorityLock().metadata(target.peer.identity, target.peer.generation, "tasks_cancel_version", "0")));
         JSONObject status = frame("tasks_status").put("allowed", localAllowed)
                 .put("received", localAllowed ? runtime.store.received(target.scope) : 0);
@@ -74,8 +75,8 @@ public final class TaskPeer {
         if (!enabled) return false; // Neither side reads, writes or acknowledges the private journal while disabled.
         long remoteThrough = RemoteProtocol.integer(remote, "received");
         boolean outgoing, incoming;
-        if (dom) { outgoing = push(remoteThrough); incoming = pull(); }
-        else { incoming = pull(); outgoing = push(remoteThrough); }
+        if (dom) { outgoing = push(remoteThrough); incoming = pull(projection); }
+        else { incoming = pull(projection); outgoing = push(remoteThrough); }
         if (lane.updates) synchronized (SubFeaturePolicy.LOCK) { check(); runtime.effects(target); }
         return outgoing || incoming;
     }
@@ -133,18 +134,22 @@ public final class TaskPeer {
                     || (chunks > 0 && (assetsRemaining || wants.length() == MAX_WANTS));
         }
     }
-    private boolean pull() throws Exception {
+    private boolean pull(TaskEngine projection) throws Exception {
         JSONArray actions = lane.updates ? read("tasks_actions").getJSONArray("actions") : new JSONArray();
-        if (lane == PeerSyncLane.INTERACTIVE && actions.length() == 0) return false;
         long before, through;
         Map<String, TaskAttachment> needs = new LinkedHashMap<>(); JSONArray wants = new JSONArray();
         synchronized (SubFeaturePolicy.LOCK) {
             synchronized (runtime.authorityLock()) {
                 check();
+                if (lane == PeerSyncLane.INTERACTIVE && actions.length() == 0) {
+                    // The action receipt can survive while the separate bulk request is lost.
+                    if (missingPeerMedia(projection)) mediaPending.run();
+                    return false;
+                }
                 before = runtime.store.received(target.scope);
                 through = lane.updates ? runtime.store.receive(target.scope, actions,
                         target.peer.localRole == RemoteProtocol.Role.SUB, target.peer.localRole == RemoteProtocol.Role.DOM) : before;
-                if (!lane.media && through > before) mediaPending.run();
+                if (!lane.media && (through > before || missingPeerMedia(projection))) mediaPending.run();
                 for (TaskAttachment attachment : lane.media ? TaskMedia.published(runtime.store.load(target.scope),
                         target.peer.localRole == RemoteProtocol.Role.SUB).values() : List.<TaskAttachment>of()) {
                     if (needs.size() == MAX_WANTS) break;
@@ -197,6 +202,23 @@ public final class TaskPeer {
         return (through > before && actions.length() == TaskStore.PAGE_SIZE)
                 || (chunks > 0 && (completed < needs.size() || needs.size() == MAX_WANTS));
     }
+
+    private boolean missingPeerMedia(TaskEngine projection) throws Exception {
+        var attachments = TaskMedia.published(projection,
+                target.peer.localRole == RemoteProtocol.Role.SUB);
+        if (attachments.isEmpty()) return false;
+        try {
+            RemoteAssets assets = runtime.assets(target.scope);
+            for (TaskAttachment attachment : attachments.values()) {
+                if (!assets.isComplete(attachment.hash)) return true;
+            }
+            return false;
+        } catch (IOException unavailable) {
+            // Let the bulk lane handle unavailable storage while metadata still syncs.
+            return true;
+        }
+    }
+
     private void check() {
         runtime.requireActive(target);
         if (!runtime.enabled(target)) throw new SecurityException("Tasks disabled by Sub");

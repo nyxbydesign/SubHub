@@ -167,6 +167,11 @@ public class TaskPeerAndroidTest {
 
     private boolean exchangeTasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
             PeerSyncLane lane) throws Exception {
+        return exchangeTasks(connection, peer, deadline, lane, () -> {});
+    }
+
+    private boolean exchangeTasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
+            PeerSyncLane lane, Runnable requestMedia) throws Exception {
         java.lang.reflect.Constructor<TaskPeer> constructor = TaskPeer.class.getDeclaredConstructor(
                 TaskRuntime.class, PeerTransport.Connection.class, RemoteStore.Peer.class, long.class);
         constructor.setAccessible(true);
@@ -174,6 +179,9 @@ public class TaskPeerAndroidTest {
         java.lang.reflect.Field selectedLane = TaskPeer.class.getDeclaredField("lane");
         selectedLane.setAccessible(true);
         selectedLane.set(selected, lane);
+        java.lang.reflect.Field mediaPending = TaskPeer.class.getDeclaredField("mediaPending");
+        mediaPending.setAccessible(true);
+        mediaPending.set(selected, requestMedia);
         java.lang.reflect.Method exchange = TaskPeer.class.getDeclaredMethod("exchange"); exchange.setAccessible(true);
         return (boolean) invoke(selected, exchange);
     }
@@ -441,26 +449,73 @@ public class TaskPeerAndroidTest {
         TaskAction submit = new TaskAction("split-proof", task.id, TaskAction.Kind.SUBMIT,
                 task.firstStart.toLocalDate(), System.currentTimeMillis(), "Done", "", List.of(proof), null);
         assertTrue(runtime.store.append(subScope, submit, false, false));
-        taskLane(PeerSyncLane.INTERACTIVE);
+        AtomicInteger domMedia = new AtomicInteger(), subMedia = new AtomicInteger();
+        taskLane(PeerSyncLane.INTERACTIVE, domMedia, subMedia);
         assertEquals(submit.id, runtime.store.load(domScope).occurrence(task.id, submit.date, submit.at).submission.id);
+        long receipt = runtime.store.received(domScope);
+        assertTrue(receipt > 0);
+        assertEquals(1, domMedia.get());
         assertFalse(retained.isComplete(proof.hash));
+
+        TaskAction review = new TaskAction("split-proof-denied", task.id, TaskAction.Kind.DENY, submit.date,
+                System.currentTimeMillis(), "", submit.id, List.of(), null);
+        assertTrue(runtime.store.append(domScope, review, true, false));
+        taskLane(PeerSyncLane.INTERACTIVE);
+        assertEquals(TaskEngine.Status.DENIED,
+                runtime.store.load(subScope).occurrence(task.id, submit.date, review.at).status);
+
+        // The metadata committed, but no bulk connection carried the first request. Reopen
+        // the durable ledger and create fresh lane instances with no outstanding request.
+        runtime.store.close();
+        domMedia.set(0);
+        subMedia.set(0);
+        assertArrayEquals(new boolean[]{false, false}, taskLane(PeerSyncLane.INTERACTIVE, domMedia, subMedia));
+        assertEquals(receipt, runtime.store.received(domScope));
+        assertEquals(1, domMedia.get());
+        assertEquals(0, subMedia.get());
+
+        // A request for currently unavailable bytes must not keep the bulk burst alive.
+        java.nio.file.Path sourceFile = source.finish(proof.hash).toPath();
+        java.nio.file.Path unavailable = sourceFile.resolveSibling("temporarily-unavailable-proof");
+        java.nio.file.Files.move(sourceFile, unavailable);
+        try {
+            assertArrayEquals(new boolean[]{false, false}, taskLane(PeerSyncLane.BULK));
+            assertEquals(0L, retained.offset(proof.hash));
+        } finally {
+            java.nio.file.Files.move(unavailable, sourceFile);
+        }
         assertArrayEquals(new boolean[]{true, true}, taskLane(PeerSyncLane.BULK));
         assertEquals(8L * RemoteAssets.CHUNK_BYTES, retained.offset(proof.hash));
+        domMedia.set(0);
+        assertArrayEquals(new boolean[]{false, false}, taskLane(PeerSyncLane.INTERACTIVE, domMedia, subMedia));
+        assertEquals(1, domMedia.get());
+        assertEquals(0, subMedia.get());
         taskLane(PeerSyncLane.BULK);
         assertTrue(retained.isComplete(proof.hash));
         assertEquals(proof.hash, RemoteAssets.digest(retained.finish(proof.hash)));
+        TaskEngine.Occurrence historical = runtime.store.load(domScope).occurrence(task.id, submit.date, review.at);
+        assertEquals(TaskEngine.Status.DENIED, historical.status);
+        assertEquals(submit.id, historical.submission.id);
         assertArrayEquals(new boolean[]{false, false}, taskLane(PeerSyncLane.BULK));
-        assertArrayEquals(new boolean[]{false, false}, taskLane(PeerSyncLane.INTERACTIVE));
+        domMedia.set(0);
+        assertArrayEquals(new boolean[]{false, false}, taskLane(PeerSyncLane.INTERACTIVE, domMedia, subMedia));
+        assertEquals(0, domMedia.get());
+        assertEquals(0, subMedia.get());
     }
 
     private boolean[] taskLane(PeerSyncLane lane) throws Exception {
+        return taskLane(lane, new AtomicInteger(), new AtomicInteger());
+    }
+
+    private boolean[] taskLane(PeerSyncLane lane, AtomicInteger domMedia, AtomicInteger subMedia) throws Exception {
         var worker = Executors.newSingleThreadExecutor();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
                 Socket domSocket = new Socket(InetAddress.getLoopbackAddress(), server.getLocalPort());
                 Socket subSocket = server.accept()) {
-            Future<Boolean> sub = worker.submit(() -> exchangeTasks(connection(subSocket, domId), subPeer, deadline, lane));
-            boolean dom = exchangeTasks(connection(domSocket, subId), domPeer, deadline, lane);
+            Future<Boolean> sub = worker.submit(() -> exchangeTasks(connection(subSocket, domId), subPeer,
+                    deadline, lane, subMedia::incrementAndGet));
+            boolean dom = exchangeTasks(connection(domSocket, subId), domPeer, deadline, lane, domMedia::incrementAndGet);
             return new boolean[]{dom, sub.get(18, TimeUnit.SECONDS)};
         } finally {
             worker.shutdownNow();

@@ -35,7 +35,7 @@ public final class TaskMediaActivity extends RolePage {
     private PersonId person;
     private TaskAttachment attachment;
     private String scope;
-    private boolean dom, resumed;
+    private boolean dom, resumed, mediaChangedDuringLoad;
     private TaskStore.Observation taskObservation;
     private long generation;
     private ImageView image;
@@ -67,7 +67,9 @@ public final class TaskMediaActivity extends RolePage {
     @Override protected void onResume() {
         resumed = true;
         taskObservation = TaskRuntime.get(this).store.observe(() -> {
-            if (resumed && displayed == null && !data.isPending("task-media")) refresh();
+            if (!resumed || displayed != null) return;
+            if (data.isPending("task-media")) mediaChangedDuringLoad = true;
+            else refresh();
         });
         super.onResume();
         if (body != null) secondaryBack(this::finish);
@@ -91,6 +93,7 @@ public final class TaskMediaActivity extends RolePage {
 
     @Override protected void refresh() {
         if (repository == null || !resumed) return;
+        mediaChangedDuringLoad = false;
         clearMedia();
         data.cancel("task-play");
         if (!liveRole()) { finish(); return; }
@@ -137,6 +140,7 @@ public final class TaskMediaActivity extends RolePage {
         }, failure -> {
             if (!resumed || requested != generation) return;
             if (failure instanceof SecurityException || !liveRole()) revokeAccess();
+            else if (mediaChangedDuringLoad) refresh();
             else showStatus(failure instanceof PendingSyncException
                     ? R.string.tasks_media_sync_pending : R.string.tasks_media_unavailable);
         });
