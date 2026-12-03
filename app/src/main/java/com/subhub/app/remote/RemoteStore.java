@@ -1209,7 +1209,12 @@ public final class RemoteStore extends SQLiteOpenHelper {
 
     synchronized void putMetadata(String identity,String generation,String name,String value) {
         if (com.subhub.app.points.PointsPeer.CAPABILITY.equals(name)) pointsPresentationRevision++;
-        getWritableDatabase().execSQL("INSERT OR REPLACE INTO remote_metadata(peer,generation,name,value) VALUES(?,?,?,?)",new Object[]{identity,generation,name,value});
+        // Ordinary equality lets null binds reach the existing NOT NULL constraints.
+        getWritableDatabase().execSQL(
+                "INSERT OR REPLACE INTO remote_metadata(peer,generation,name,value)"
+                        + " SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (SELECT 1 FROM remote_metadata"
+                        + " WHERE peer=?1 AND generation=?2 AND name=?3 AND value=?4)",
+                new Object[]{identity,generation,name,value});
     }
 
     /** A fast fence for a Points page reusing its already authorized visible data. */
