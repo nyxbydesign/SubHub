@@ -7,6 +7,8 @@ import android.app.NotificationManager;
 import android.content.Context;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import com.subhub.app.notifications.NotificationPreferences;
+import com.subhub.app.penance.PenanceManager;
 import com.subhub.app.remote.*;
 import com.subhub.app.security.SubFeaturePolicy;
 import org.json.*;
@@ -161,6 +163,141 @@ public class TaskPeerAndroidTest {
                 Context.class, com.subhub.app.people.PersonId.class, RemoteStore.class, TaskRuntime.class);
         constructor.setAccessible(true); return constructor.newInstance(context, RemotePersonRepository.id(domPeer), store, runtime);
     }
+
+    @Test public void settledRecurringSweepMeasuresProjectionCostWithoutChangingTheLedger() throws Exception {
+        muteSweepNotices();
+        ZoneId zone = ZoneId.of("America/New_York");
+        ZonedDateTime settled = ZonedDateTime.now(zone).minusHours(6);
+        LocalDate last = settled.toLocalDate();
+        LocalDate first = last.minusDays(119);
+        LocalTime time = settled.toLocalTime().withSecond(0).withNano(0);
+        JSONArray incoming = new JSONArray();
+        long sequence = 0;
+        for (int series = 0; series < 8; series++) {
+            TaskDefinition daily = new TaskDefinition("settled-" + series, "Settled", "", first.atTime(time),
+                    zone, 60_000L, EnumSet.allOf(DayOfWeek.class), false, false, null);
+            assertTrue(runtime.store.append(subScope, sweepCreate(daily), true, false));
+            for (LocalDate day = first; !day.isAfter(last); day = day.plusDays(1)) {
+                long end = daily.end(day).toEpochMilli();
+                TaskAction skip = new TaskAction("settled-skip-" + sequence, daily.id, TaskAction.Kind.SKIP,
+                        day, end, "", "", List.of(), null);
+                incoming.put(new JSONObject().put("seq", ++sequence).put("action", skip.wireJson()));
+                if (incoming.length() == TaskStore.PAGE_SIZE) {
+                    assertEquals(sequence, runtime.store.receive(subScope, incoming, false, false));
+                    incoming = new JSONArray();
+                }
+            }
+        }
+        if (incoming.length() > 0) assertEquals(sequence, runtime.store.receive(subScope, incoming, false, false));
+        assertEquals(960L, sequence);
+
+        TaskRepository.Target sub = new TaskRepository.Target(subScope, subPeer);
+        runtime.sweep(sub);
+        runtime.sweep(sub);
+        assertTrue(runtime.store.pending(subScope).isEmpty());
+        assertTrue(runtime.store.pendingNotices(subScope).isEmpty());
+        String before = RemoteProtocol.canonical(runtime.store.load(subScope).json());
+        long writes = sweepRows("SELECT COUNT(*) FROM journal WHERE scope=?", subScope);
+        int repetitions = 6;
+        long cpuStart = android.os.Debug.threadCpuTimeNanos();
+        android.os.Trace.beginSection("SubHubTaskSweepSettled");
+        try {
+            for (int pass = 0; pass < repetitions; pass++) runtime.sweep(sub);
+        } finally {
+            android.os.Trace.endSection();
+        }
+        long cpuNanos = android.os.Debug.threadCpuTimeNanos() - cpuStart;
+        assertTrue(cpuNanos > 0);
+        assertEquals(before, RemoteProtocol.canonical(runtime.store.load(subScope).json()));
+        assertEquals(writes, sweepRows("SELECT COUNT(*) FROM journal WHERE scope=?", subScope));
+        assertEquals(sequence, runtime.store.received(subScope));
+        assertTrue(runtime.store.pending(subScope).isEmpty());
+        assertTrue(runtime.store.pendingNotices(subScope).isEmpty());
+        android.util.Log.i("SubHubTaskSweepCompare", "settledSweeps=" + repetitions
+                + " historicalActions=" + sequence + " threadCpuNanos=" + cpuNanos);
+    }
+
+    @Test public void recurringSweepRecoversCommittedTimeoutsAndEffectsWithoutReplay() throws Exception {
+        muteSweepNotices();
+        ZoneId zone = ZoneOffset.UTC;
+        ZonedDateTime sample = ZonedDateTime.now(zone);
+        LocalDate first = sample.toLocalDate().minusDays(80);
+        LocalDateTime recently = sample.toLocalDateTime().minusHours(5).withSecond(0).withNano(0);
+        TaskDefinition failure = new TaskDefinition("fixture-failure", "Failure", "", recently, zone,
+                3_600_000L, Set.of(), false, true, null);
+        TaskDefinition overlap = new TaskDefinition("fixture-overlap", "Overlap", "", recently.minusDays(1), zone,
+                TimeUnit.DAYS.toMillis(3), Set.of(), false, false, null);
+        TaskDefinition daily = new TaskDefinition("fixture-recurring", "Recurring", "", first.atStartOfDay(), zone,
+                60_000L, EnumSet.allOf(DayOfWeek.class), false, false, null);
+        for (TaskDefinition definition : List.of(failure, overlap, daily)) {
+            assertTrue(runtime.store.append(subScope, sweepCreate(definition), true, false));
+        }
+        LocalDate proofDay = first.plusDays(2);
+        TaskAction proof = new TaskAction("fixture-timely-proof", daily.id, TaskAction.Kind.SUBMIT,
+                proofDay, daily.start(proofDay).toEpochMilli() + 1_000L, "Complete", "", List.of(), null);
+        assertTrue(runtime.store.append(subScope, proof, false, false));
+        assertTrue(context.getSharedPreferences(SubFeaturePolicy.STORE, 0).edit()
+                .putLong("tasks_resume_after", daily.end(first).toEpochMilli()).commit());
+        TaskRepository.Target sub = new TaskRepository.Target(subScope, subPeer);
+        String journalCount = "SELECT COUNT(*) FROM journal WHERE scope=?";
+        String completedEffects = "SELECT COUNT(*) FROM effects WHERE scope=? AND kind=? AND done=1";
+        long seeded = sweepRows(journalCount, subScope);
+
+        runtime.sweep(sub);
+        TaskEngine firstPass = runtime.store.load(subScope);
+        assertEquals(64, sweepRows(journalCount, subScope) - seeded);
+        assertEquals(TaskEngine.Status.SKIPPED, firstPass.occurrence(daily.id, first, sample.toInstant().toEpochMilli()).status);
+        assertEquals(TaskEngine.Status.PENDING, firstPass.occurrence(daily.id, proofDay, sample.toInstant().toEpochMilli()).status);
+        assertEquals(TaskEngine.Status.TIMED_OUT,
+                firstPass.occurrence(failure.id, recently.toLocalDate(), sample.toInstant().toEpochMilli()).status);
+        assertEquals(1, sweepRows(completedEffects, subScope, "failure"));
+        assertEquals(1, sweepRows(completedEffects, subScope, "sub_started"));
+        assertEquals(1L, taskFailureReceipts());
+        assertTrue(runtime.store.pending(subScope).isEmpty());
+
+        // Reopen the real SQLite projection after a pass that intentionally leaves a backlog.
+        runtime.store.close();
+        runtime.sweep(sub);
+        TaskEngine recovered = runtime.store.load(subScope);
+        assertEquals(TaskEngine.Status.TIMED_OUT, recovered.occurrence(daily.id,
+                sample.toLocalDate().minusDays(1), sample.toInstant().toEpochMilli()).status);
+        assertEquals(proof.id, recovered.occurrence(daily.id, proofDay, sample.toInstant().toEpochMilli()).submission.id);
+        long caughtUp = sweepRows(journalCount, subScope);
+        assertTrue(caughtUp > seeded + 64);
+        runtime.sweep(sub);
+        assertEquals(caughtUp, sweepRows(journalCount, subScope));
+        assertEquals(1, sweepRows(completedEffects, subScope, "failure"));
+        assertEquals(1, sweepRows(completedEffects, subScope, "sub_started"));
+        assertEquals(1L, taskFailureReceipts());
+        assertTrue(runtime.store.pending(subScope).isEmpty());
+        assertTrue(runtime.store.pendingNotices(subScope).isEmpty());
+    }
+
+    private void muteSweepNotices() {
+        // The wrapped context owns these preferences. Do not clear global Android notices.
+        assertTrue(context.getSharedPreferences(NotificationPreferences.STORE, Context.MODE_PRIVATE).edit()
+                .putBoolean(NotificationPreferences.key(NotificationPreferences.Role.SUB, NotificationPreferences.Event.TASKS), false)
+                .commit());
+    }
+
+    private long taskFailureReceipts() {
+        return context.getSharedPreferences(PenanceManager.PREFS_NAME, Context.MODE_PRIVATE).getAll().keySet()
+                .stream().filter(key -> key.startsWith("task_failure_receipt_")).count();
+    }
+
+    private static TaskAction sweepCreate(TaskDefinition definition) {
+        long beforeStart = definition.start(definition.firstStart.toLocalDate()).toEpochMilli() - 1_000L;
+        return new TaskAction("create-" + definition.id, definition.id, TaskAction.Kind.CREATE, null, beforeStart,
+                "", "", List.of(), definition);
+    }
+
+    private long sweepRows(String sql, String... arguments) {
+        try (android.database.Cursor rows = runtime.store.getReadableDatabase().rawQuery(sql, arguments)) {
+            assertTrue(rows.moveToFirst());
+            return rows.getLong(0);
+        }
+    }
+
     private boolean exchangeTasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception {
         return exchangeTasks(connection, peer, deadline, PeerSyncLane.COMBINED);
     }
