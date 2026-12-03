@@ -5,12 +5,16 @@ import android.database.sqlite.SQLiteDatabase;
 import android.os.SystemClock;
 import android.provider.Settings;
 
+import com.subhub.app.appmode.RuntimeSessionIdentity;
+import com.subhub.app.people.People;
 import com.subhub.app.security.ControllerAuthenticator;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.KeyholderProvider;
 import com.subhub.app.security.Totp;
 
 import java.security.GeneralSecurityException;
+import java.util.Objects;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
 
@@ -130,12 +134,32 @@ public final class RemoteKeyholder implements KeyholderProvider {
     }
 
     ControllerAuthenticator.Result verifyCode(String code, KeyholderProvider owner) {
+        return verifyCode(code, owner, null);
+    }
+
+    @Override public ControllerAuthenticator.Result verifyCodeForLocalWorkspaceSetup(String code, BooleanSupplier save) {
+        return verifyCodeForLocalWorkspaceSetup(code, this, save);
+    }
+
+    ControllerAuthenticator.Result verifyCodeForLocalWorkspaceSetup(String code, KeyholderProvider owner,
+            BooleanSupplier save) {
+        Objects.requireNonNull(save);
+        try {
+            return store.authorityAccess(() -> verifyCode(code, owner, save));
+        } catch (RuntimeException unavailable) {
+            return ControllerAuthenticator.Result.UNAVAILABLE;
+        }
+    }
+
+    private ControllerAuthenticator.Result verifyCode(String code, KeyholderProvider owner, BooleanSupplier save) {
         synchronized (store) {
             try {
+                if (save != null && owner != People.keyholder()) return ControllerAuthenticator.Result.UNAVAILABLE;
+                RemoteStore.Peer peer;
                 SQLiteDatabase db = store.getWritableDatabase();
                 db.beginTransaction();
                 try {
-                    RemoteStore.Peer peer = assignedDom();
+                    peer = assignedDom();
                     if (peer == null || peer.state != RemoteStore.State.ACTIVE)
                         return ControllerAuthenticator.Result.UNAVAILABLE;
                     String secret = secrets.controllerSecret(peer.localRole, peer.identity, peer.generation);
@@ -161,8 +185,19 @@ public final class RemoteKeyholder implements KeyholderProvider {
                     put(peer, "blocked_elapsed", 0);
                     db.setTransactionSuccessful();
                 } finally { db.endTransaction(); }
-                // Only a durably consumed code can authorize the local recovery session.
-                ControllerPinManager.enterPairedAuthorization(owner);
+                if (save == null) {
+                    // Only a durably consumed code can authorize the local recovery session.
+                    ControllerPinManager.enterPairedAuthorization(owner);
+                } else {
+                    RemoteStore.Peer current = assignedDom();
+                    if (current == null || !peer.identity.equals(current.identity)
+                            || !peer.generation.equals(current.generation))
+                        return ControllerAuthenticator.Result.UNAVAILABLE;
+                    synchronized (RuntimeSessionIdentity.LOCK) {
+                        if (owner != People.keyholder() || !save.getAsBoolean())
+                            return ControllerAuthenticator.Result.UNAVAILABLE;
+                    }
+                }
                 return ControllerAuthenticator.Result.SUCCESS;
             } catch (GeneralSecurityException | RuntimeException unavailable) {
                 return ControllerAuthenticator.Result.UNAVAILABLE;

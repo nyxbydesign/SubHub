@@ -37,8 +37,30 @@ public final class ControllerPinManager {
     private static final String KEY_DOM_WORKSPACE = "both_dom_workspace";
     private static final String KEY_OPTIONAL = "controller_keyholder_optional";
     private static KeyholderProvider pairedAuthorization;
-    private static KeyholderProvider localProtectionOwner;
-    private static long localProtectionRevision;
+    private static final long PROTECTION_REFRESH_MS = 30_000;
+    private static final long PROTECTION_RETRY_MS = 2_000;
+    private static ProtectionObservation localProtection;
+    private static ProtectionObservation pendingProtection;
+    private static final class ProtectionWorker {
+        static final java.util.concurrent.Executor EXECUTOR = java.util.concurrent.Executors.newSingleThreadExecutor(
+                work -> new Thread(work, "subhub-protection-authority"));
+    }
+    private static final class ProtectionObservation {
+        final KeyholderProvider owner;
+        final long revision;
+        boolean allowed;
+        long refreshAt;
+        long expires;
+
+        ProtectionObservation(KeyholderProvider owner, long revision) {
+            this.owner = owner;
+            this.revision = revision;
+        }
+
+        boolean matches(KeyholderProvider candidate, long candidateRevision) {
+            return owner == candidate && revision == candidateRevision;
+        }
+    }
     private static boolean workspaceWriteUncertain;
     private static volatile Context application;
     private static long workspaceRevision;
@@ -146,23 +168,168 @@ public final class ControllerPinManager {
 
     /** The local PIN belongs solely to the Both workspace switch. */
     public static boolean isConfigured(Context context) {
-        return canUnlockLocalDomWorkspace(context);
+        synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+            try {
+                SharedPreferences preferences = preferences(context);
+                return DeviceRolePreferences.get(context) == DeviceRolePreferences.Mode.BOTH
+                        && (pendingBothPin == null || pendingBothPin.preferences != preferences)
+                        && hasStoredPin(preferences);
+            } catch (RuntimeException invalid) {
+                return false;
+            }
+        }
     }
 
     /** Writes the new role and its initial PIN in the same preference transaction. */
     public static boolean enableBoth(Context context, String pin) {
-        String value = normalize(pin);
-        if (!value.matches("[0-9]{4,12}")) return false;
-        byte[] salt = new byte[16];
-        new SecureRandom().nextBytes(salt);
         try {
-            String encodedSalt = Base64.encodeToString(salt, Base64.NO_WRAP);
-            String encodedHash = Base64.encodeToString(derive(value, salt), Base64.NO_WRAP);
-            return DeviceRolePreferences.writeBoth(context, editor -> editor
-                    .putString(KEY_SALT, encodedSalt).putString(KEY_HASH, encodedHash)
-                    .remove(KEY_DOM_WORKSPACE).remove(KEY_OPTIONAL));
-        } catch (GeneralSecurityException invalid) {
+            BothPinWrite write = prepareBothWrite(context, pin, false);
+            return write != null && DeviceRolePreferences.writeBoth(context, write);
+        } catch (GeneralSecurityException | RuntimeException invalid) {
             return false;
+        }
+    }
+
+    private static BothPinWrite pendingBothPin;
+
+    static final class BothPinWrite {
+        final SharedPreferences preferences;
+        final KeyholderProvider owner;
+        final String salt;
+        final String hash;
+        final boolean credentialOnly;
+        final DeviceRolePreferences.Mode originalRole;
+        private final BothPinWrite retryOf;
+
+        private BothPinWrite(SharedPreferences preferences, KeyholderProvider owner, String salt, String hash,
+                boolean credentialOnly, DeviceRolePreferences.Mode originalRole, BothPinWrite retryOf) {
+            this.preferences = preferences;
+            this.owner = owner;
+            this.salt = salt;
+            this.hash = hash;
+            this.credentialOnly = credentialOnly;
+            this.originalRole = originalRole;
+            this.retryOf = retryOf;
+        }
+
+        void edit(SharedPreferences.Editor editor) {
+            editor.putString(KEY_SALT, salt).putString(KEY_HASH, hash)
+                    .remove(KEY_OPTIONAL).remove(KEY_DOM_WORKSPACE);
+        }
+    }
+
+    private static BothPinWrite prepareBothWrite(Context context, String pin, boolean credentialOnly)
+            throws GeneralSecurityException {
+        String value = normalize(pin);
+        if (!value.matches("[0-9]{4,12}")) return null;
+        SharedPreferences preferences = preferences(context);
+        KeyholderProvider owner = com.subhub.app.people.People.keyholder();
+        BothPinWrite prior;
+        DeviceRolePreferences.Mode originalRole;
+        synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+            prior = pendingBothPin;
+            originalRole = prior == null ? DeviceRolePreferences.get(context) : prior.originalRole;
+            if (prior != null && (prior.preferences != preferences || prior.owner != owner
+                    || prior.credentialOnly != credentialOnly)) return null;
+        }
+        byte[] salt;
+        if (prior == null) {
+            salt = new byte[16];
+            new SecureRandom().nextBytes(salt);
+        } else {
+            salt = Base64.decode(prior.salt, Base64.NO_WRAP);
+        }
+        byte[] hash = derive(value, salt);
+        if (prior != null && !MessageDigest.isEqual(Base64.decode(prior.hash, Base64.NO_WRAP), hash)) return null;
+        return new BothPinWrite(preferences, owner, Base64.encodeToString(salt, Base64.NO_WRAP),
+                Base64.encodeToString(hash, Base64.NO_WRAP), credentialOnly, originalRole, prior);
+    }
+
+    static boolean hasPendingBothWrite() {
+        return pendingBothPin != null;
+    }
+
+    static DeviceRolePreferences.Mode acknowledgedRoleDuringBothWrite(Context context) {
+        synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+            return pendingBothPin != null && !pendingBothPin.credentialOnly
+                    && pendingBothPin.preferences == preferences(context) ? pendingBothPin.originalRole : null;
+        }
+    }
+
+    public static boolean isPendingBothEnrollmentFrom(Context context, DeviceRolePreferences.Mode originalRole) {
+        synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+            return pendingBothPin != null && !pendingBothPin.credentialOnly && pendingBothPin.originalRole == originalRole
+                    && pendingBothPin.owner == com.subhub.app.people.People.keyholder()
+                    && pendingBothPin.preferences == preferences(context);
+        }
+    }
+
+    static boolean isCurrentBothWrite(Context context, BothPinWrite write) {
+        return write.retryOf == pendingBothPin && write.preferences == preferences(context)
+                && write.owner == com.subhub.app.people.People.keyholder()
+                && (write.retryOf == null ? write.originalRole == DeviceRolePreferences.get(context)
+                    : !hasStoredPin(write.preferences)
+                    || write.salt.equals(write.preferences.getString(KEY_SALT, ""))
+                    && write.hash.equals(write.preferences.getString(KEY_HASH, "")));
+    }
+
+    static void bothWriteReturned(BothPinWrite write, boolean saved) {
+        pendingBothPin = saved ? null : new BothPinWrite(write.preferences, write.owner, write.salt, write.hash,
+                write.credentialOnly, write.originalRole, null);
+    }
+
+    public static final class RecoveryWitness {
+        private final KeyholderProvider provider;
+        private final long revision;
+        private final SharedPreferences preferences;
+
+        private RecoveryWitness(KeyholderProvider provider, long revision, SharedPreferences preferences) {
+            this.provider = provider;
+            this.revision = revision;
+            this.preferences = preferences;
+        }
+    }
+
+    /** Observes the current paired owner off the main thread before displaying credential repair. */
+    public static RecoveryWitness capturePairedBothPinRecovery(Context context) {
+        RecoveryWitness candidate = new RecoveryWitness(com.subhub.app.people.People.keyholder(),
+                domWorkspaceRevision(), preferences(context));
+        try {
+            return isPairedBothPinRecoveryCurrent(context, candidate)
+                    && candidate.provider.state() == KeyholderProvider.State.READY
+                    && isPairedBothPinRecoveryCurrent(context, candidate) ? candidate : null;
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+    }
+
+    public static boolean isPairedBothPinRecoveryCurrent(Context context, RecoveryWitness witness) {
+        synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+            if (witness == null || witness.provider != com.subhub.app.people.People.keyholder()
+                    || witness.revision != workspaceRevision || witness.preferences != preferences(context)
+                    || !DeviceRolePreferences.isStoredBoth(context)) return false;
+            if (pendingBothPin != null) {
+                return pendingBothPin.credentialOnly && pendingBothPin.owner == witness.provider
+                        && pendingBothPin.preferences == witness.preferences;
+            }
+            return !roleMutations.blocked() && !hasStoredPin(witness.preferences);
+        }
+    }
+
+    public static ControllerAuthenticator.Result enrollPairedBothPin(Context context, RecoveryWitness witness,
+            String pin, String freshCode) {
+        try {
+            if (!isPairedBothPinRecoveryCurrent(context, witness)) return ControllerAuthenticator.Result.UNAVAILABLE;
+            BothPinWrite write = prepareBothWrite(context, pin, true);
+            if (write == null) return ControllerAuthenticator.Result.UNAVAILABLE;
+            return witness.provider.verifyCodeForLocalWorkspaceSetup(freshCode, () -> {
+                synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+                    return isPairedBothPinRecoveryCurrent(context, witness) && isCurrentBothWrite(context, write)
+                            && DeviceRolePreferences.writePairedBothPin(context, write);
+                }
+            });
+        } catch (GeneralSecurityException | RuntimeException unavailable) {
+            return ControllerAuthenticator.Result.UNAVAILABLE;
         }
     }
 
@@ -170,24 +337,24 @@ public final class ControllerPinManager {
         editor.remove(KEY_SALT).remove(KEY_HASH).remove(KEY_DOM_WORKSPACE).remove(KEY_OPTIONAL);
     }
 
-    static void roleWriteReturned(Context context, boolean saved) {
+    static void roleWriteReturned(Context context, boolean saved, boolean preservesPairedAuthorization) {
         if (context.getApplicationContext() != null) application = context.getApplicationContext();
         workspaceWriteUncertain = !saved;
         workspaceRevision++;
         retireInternalStarts();
-        if (saved) pairedAuthorization = null;
+        if (saved && !preservesPairedAuthorization) pairedAuthorization = null;
+        if (saved) isDomModeActive();
         sessionChanged();
     }
 
     public static boolean canUnlockLocalDomWorkspace(Context context) {
-        try {
-            if (DeviceRolePreferences.get(context) != DeviceRolePreferences.Mode.BOTH) return false;
-            SharedPreferences preferences = preferences(context);
-            return !preferences.getString(KEY_SALT, "").isEmpty()
-                    && !preferences.getString(KEY_HASH, "").isEmpty();
-        } catch (RuntimeException invalid) {
-            return false;
+        synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+            return !roleMutations.blocked() && isConfigured(context);
         }
+    }
+
+    private static boolean hasStoredPin(SharedPreferences preferences) {
+        return !preferences.getString(KEY_SALT, "").isEmpty() && !preferences.getString(KEY_HASH, "").isEmpty();
     }
 
     public static boolean verifyLocalDomWorkspace(Context context, String pin) {
@@ -262,37 +429,57 @@ public final class ControllerPinManager {
     public static void lockNow() {
         synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
             pairedAuthorization = null;
-            localProtectionOwner = null;
+            localProtection = null;
+            pendingProtection = null;
             workspaceRevision++;
             retireInternalStarts();
             sessionChanged();
         }
     }
 
-    /** Local navigation can never authorize protection on a device governed by a paired peer. */
+    /** Hot callers consume only a current observation. Provider reads run on the owner worker. */
     public static boolean isDomModeActive() {
-        KeyholderProvider provider = com.subhub.app.people.People.keyholder();
-        boolean alreadyLocked = Thread.holdsLock(com.subhub.app.appmode.RuntimeSessionIdentity.LOCK);
         synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
             if (isSessionUnlocked()) return true;
             if (!isLocalDomWorkspaceUnlocked()) return false;
-            if (localProtectionOwner == provider && localProtectionRevision == workspaceRevision) return true;
-            if (alreadyLocked) return false;
+            KeyholderProvider owner = com.subhub.app.people.People.keyholder();
+            long now = android.os.SystemClock.elapsedRealtime();
+            ProtectionObservation current = localProtection;
+            boolean usable = current != null && current.matches(owner, workspaceRevision) && now < current.expires;
+            if (usable && now < current.refreshAt) return current.allowed;
+            if (pendingProtection == null || !pendingProtection.matches(owner, workspaceRevision)) {
+                ProtectionObservation request = new ProtectionObservation(owner, workspaceRevision);
+                pendingProtection = request;
+                ProtectionWorker.EXECUTOR.execute(() -> observeProtection(request));
+            }
+            return usable && current.allowed;
         }
+    }
+
+    private static void observeProtection(ProtectionObservation request) {
+        synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+            if (pendingProtection != request || !request.matches(com.subhub.app.people.People.keyholder(), workspaceRevision))
+                return;
+        }
+        boolean allowed = false;
+        boolean stable = false;
         try {
-            // Pairing takes its owner lock before RuntimeSessionIdentity.LOCK.
-            return provider.withLocalAuthority(() -> {
-                if (!com.subhub.app.people.People.isLocalConfigurationAllowed()) return false;
-                synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
-                    if (provider != com.subhub.app.people.People.keyholder() || !isLocalDomWorkspaceUnlocked())
-                        return false;
-                    localProtectionOwner = provider;
-                    localProtectionRevision = workspaceRevision;
-                    return true;
-                }
-            });
+            allowed = request.owner.withLocalAuthority(com.subhub.app.people.People::isLocalConfigurationAllowed);
+            stable = allowed || request.owner.state() == KeyholderProvider.State.READY;
         } catch (RuntimeException unavailable) {
-            return false;
+            // Temporary denial is refreshed after the retry period.
+        }
+        synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+            if (pendingProtection != request) return;
+            pendingProtection = null;
+            if (!request.matches(com.subhub.app.people.People.keyholder(), workspaceRevision)
+                    || !isLocalDomWorkspaceUnlocked()) return;
+            request.allowed = allowed;
+            long now = android.os.SystemClock.elapsedRealtime();
+            request.expires = now + (stable ? PROTECTION_REFRESH_MS : PROTECTION_RETRY_MS);
+            request.refreshAt = stable ? request.expires - PROTECTION_RETRY_MS : request.expires;
+            localProtection = request;
+            sessionChanged();
         }
     }
 
@@ -324,6 +511,7 @@ public final class ControllerPinManager {
         retireInternalStarts();
         boolean saved = preferences.edit().putBoolean(KEY_DOM_WORKSPACE, selectDom).commit();
         workspaceWriteUncertain = !saved;
+        if (saved && selectDom) isDomModeActive();
         sessionChanged();
         return saved;
     }

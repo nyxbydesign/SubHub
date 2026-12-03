@@ -214,6 +214,39 @@ public final class RemoteKeyholderAndroidTest {
         assertThrows(SecurityException.class, () -> sub.provisionSub(subPeer, SUB));
     }
 
+    @Test public void workspacePinAuthorizationConsumesFreshAssignedCodeWithoutUnlockingProtection() throws Exception {
+        String secret = ready();
+        String code = current(secret);
+        AtomicInteger writes = new AtomicInteger();
+
+        People.installKeyholder(dom);
+        assertEquals(ControllerAuthenticator.Result.UNAVAILABLE,
+                sub.verifyCodeForLocalWorkspaceSetup(code, () -> writes.incrementAndGet() == 1));
+        assertEquals(0, writes.get());
+
+        People.installKeyholder(sub);
+        assertEquals(ControllerAuthenticator.Result.SUCCESS, sub.verifyCodeForLocalWorkspaceSetup(code, () -> {
+            assertTrue(Thread.holdsLock(subStore));
+            assertTrue(Thread.holdsLock(com.subhub.app.appmode.RuntimeSessionIdentity.LOCK));
+            assertFalse(subStore.hasCurrentFormalTransaction());
+            assertFalse(ControllerPinManager.isSessionUnlocked());
+            return writes.incrementAndGet() == 1;
+        }));
+        assertFalse(ControllerPinManager.isSessionUnlocked());
+        assertEquals(ControllerAuthenticator.Result.INVALID,
+                sub.verifyCodeForLocalWorkspaceSetup(code, () -> writes.incrementAndGet() == 1));
+        assertEquals(1, writes.get());
+
+        wall.addAndGet(Totp.STEP_MILLIS);
+        elapsed.addAndGet(Totp.STEP_MILLIS);
+        String newCode = current(secret);
+        assertEquals(ControllerAuthenticator.Result.UNAVAILABLE,
+                sub.verifyCodeForLocalWorkspaceSetup(newCode, () -> false));
+        assertEquals(ControllerAuthenticator.Result.INVALID, sub.verifyCode(newCode));
+        assertFalse(ControllerPinManager.isSessionUnlocked());
+        assertEquals(1, writes.get());
+    }
+
     @Test public void wrappingKeyLossAndMissingCiphertextFailClosedWithoutReplacingTheSeed() throws Exception {
         String secret = ready();
         SharedPreferences prefs = context.getSharedPreferences(subName, 0);

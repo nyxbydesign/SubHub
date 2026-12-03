@@ -19,6 +19,8 @@ While a Dom is assigned, the Sub’s keyholder screen offers code-based recovery
 
 On a Both device, use its workspace PIN to switch to Dom and manage its outgoing Sub relationships, including while its own Dom is offline. Management of its incoming Sub relationship stays with its assigned Dom. Settings → Keyholder shows the relationship status and available recovery actions.
 
+If your Both device already has an assigned Dom and you never set a workspace PIN, select Both in Settings. Enter a fresh keyholder code from your assigned Dom to set the workspace PIN. Your pairing stays in place.
+
 The Dom's lists, Activity, Tasks, and aggregate statistics include the local Sub only after an explicit local relationship is approved. The Sub's own profile, history, and tasks remain independent of that relationship.
 
 An invitation expires and is limited to one relationship. Pairing by itself preserves the Sub's current configuration and running session. Android permissions remain local: pairing cannot grant Accessibility, screen capture, usage access, or other platform permissions.

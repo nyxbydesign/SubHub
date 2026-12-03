@@ -77,6 +77,8 @@ public final class DeviceRolePreferences {
         catch (IllegalArgumentException | ClassCastException invalid) { return false; }
     }
     public static Mode get(Context context) {
+        Mode acknowledged = ControllerPinManager.acknowledgedRoleDuringBothWrite(context);
+        if (acknowledged != null) return acknowledged;
         try { return Mode.valueOf(preferences(context).getString(KEY_MODE, Mode.BOTH.name())); }
         catch (IllegalArgumentException | ClassCastException invalid) { return Mode.BOTH; }
     }
@@ -100,44 +102,62 @@ public final class DeviceRolePreferences {
                     && !ControllerPinManager.runtimeRoleNeedsAcknowledgment()
                     && !deviceRoleNeedsAcknowledgment(context);
         }
-        return writeRole(context, mode, ControllerPinManager::clearLocalWorkspacePin);
+        return writeRole(context, mode, null);
     }
 
-    static boolean writeBoth(Context context,
-            java.util.function.Consumer<SharedPreferences.Editor> credential) {
-        return writeRole(context, Mode.BOTH, credential);
+    static boolean isStoredBoth(Context context) {
+        try { return Mode.BOTH.name().equals(preferences(context).getString(KEY_MODE, Mode.BOTH.name())); }
+        catch (ClassCastException malformed) { return false; }
     }
 
-    private static boolean writeRole(Context context, Mode mode,
-            java.util.function.Consumer<SharedPreferences.Editor> edit) {
+    static boolean writeBoth(Context context, ControllerPinManager.BothPinWrite write) {
+        return writeRole(context, Mode.BOTH, write);
+    }
+
+    static boolean writePairedBothPin(Context context, ControllerPinManager.BothPinWrite write) {
+        if (!Thread.holdsLock(RuntimeSessionIdentity.LOCK) || !write.credentialOnly || !isStoredBoth(context))
+            return false;
+        return persistRole(context, Mode.BOTH, write);
+    }
+
+    private static boolean writeRole(Context context, Mode mode, ControllerPinManager.BothPinWrite write) {
         KeyholderProvider owner = People.keyholder();
         return ControllerPinManager.withLocalAuthority(() -> {
             synchronized (RuntimeSessionIdentity.LOCK) {
                 if (owner != People.keyholder() || !People.isLocalConfigurationAllowed()) return false;
-                Mode current = get(context);
-                if (current == Mode.BOTH && ControllerPinManager.isConfigured(context)
+                if (write == null ? ControllerPinManager.hasPendingBothWrite()
+                        : !ControllerPinManager.isCurrentBothWrite(context, write)) return false;
+                if (get(context) == Mode.BOTH && ControllerPinManager.isConfigured(context)
                         && !ControllerPinManager.isLocalDomWorkspaceUnlocked()) return false;
                 if (mode == Mode.DOM_ONLY && hasSubProtection(context)) return false;
-                DeviceStartState start = startState(context);
-                start.begin();
-                long mutation = -1;
-                boolean saved = false;
-                try {
-                    mutation = ControllerPinManager.beginRuntimeRoleMutation();
-                    SharedPreferences.Editor transaction = preferences(context).edit().putString(KEY_MODE, mode.name());
-                    edit.accept(transaction);
-                    saved = transaction.commit();
-                    return saved;
-                } finally {
-                    try {
-                        if (mutation >= 0) ControllerPinManager.runtimeRoleMutationReturned(mutation, saved);
-                        ControllerPinManager.roleWriteReturned(context, saved);
-                    } finally {
-                        start.returned(saved);
-                    }
-                }
+                return persistRole(context, mode, write);
             }
         });
+    }
+
+    private static boolean persistRole(Context context, Mode mode, ControllerPinManager.BothPinWrite write) {
+        boolean credentialOnly = write != null && write.credentialOnly;
+        DeviceStartState start = startState(context);
+        if (!credentialOnly) start.begin();
+        long mutation = -1;
+        boolean saved = false;
+        try {
+            if (!credentialOnly) mutation = ControllerPinManager.beginRuntimeRoleMutation();
+            SharedPreferences.Editor transaction = preferences(context).edit();
+            if (!credentialOnly) transaction.putString(KEY_MODE, mode.name());
+            if (write != null) write.edit(transaction);
+            else ControllerPinManager.clearLocalWorkspacePin(transaction);
+            saved = transaction.commit();
+            return saved;
+        } finally {
+            try {
+                if (mutation >= 0) ControllerPinManager.runtimeRoleMutationReturned(mutation, saved);
+                if (write != null) ControllerPinManager.bothWriteReturned(write, saved);
+                ControllerPinManager.roleWriteReturned(context, saved, credentialOnly);
+            } finally {
+                if (!credentialOnly) start.returned(saved);
+            }
+        }
     }
     public static boolean hasSubProtection(Context context) {
         HardcoreModeManager hardcore = new HardcoreModeManager(context);

@@ -1,6 +1,7 @@
 package com.subhub.app.security;
 
 import android.app.Activity;
+import android.content.Context;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -15,6 +16,7 @@ import android.widget.TextView;
 import androidx.appcompat.app.AlertDialog;
 
 import com.subhub.app.R;
+import com.subhub.app.util.AsyncUiScope;
 import com.subhub.app.util.ThemedDialogs;
 
 /** Consistent setup and unlock dialogs for settings-changing surfaces. */
@@ -42,10 +44,12 @@ public final class ControllerPinGate {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
                 if (!allowsLocalSetup(provider)) { dialog.dismiss(); return; }
                 String value = pin.getText().toString();
-                if (!value.equals(confirmation.getText().toString())) {
+                if (!value.matches("[0-9]{4,12}")) {
+                    pin.setError(activity.getString(R.string.controller_pin_invalid));
+                } else if (!value.contentEquals(confirmation.getText())) {
                     confirmation.setError(activity.getString(R.string.controller_pin_mismatch));
                 } else if (!DeviceRolePreferences.enableBoth(activity, value)) {
-                    pin.setError(activity.getString(R.string.controller_pin_invalid));
+                    pin.setError(activity.getString(R.string.device_role_pin_save_unavailable));
                 } else {
                     dialog.dismiss();
                     changed.run();
@@ -54,6 +58,91 @@ public final class ControllerPinGate {
         });
         dialog.show();
         watchAuthority(activity, dialog, () -> allowsLocalSetup(provider), () -> {});
+    }
+
+    /** A paired legacy Both device can enroll only its missing workspace switch PIN. */
+    static void recoverPairedBothPin(Activity activity, ControllerPinManager.RecoveryWitness witness,
+            Runnable changed, Runnable refresh) {
+        Context app = activity.getApplicationContext();
+        if (!ControllerPinManager.isPairedBothPinRecoveryCurrent(app, witness)) return;
+        LinearLayout panel = ThemedDialogs.formPanel(activity);
+        panel.addView(ThemedDialogs.formTitle(activity, activity.getString(R.string.controller_pin_setup_title)));
+        panel.addView(explainer(activity, activity.getString(R.string.device_role_paired_pin_setup_body)));
+        EditText code = pinInput(activity, R.string.authenticator_code);
+        com.subhub.app.util.InputBounds.limit(code, 6);
+        EditText pin = pinInput(activity, R.string.controller_pin_label);
+        EditText confirmation = pinInput(activity, R.string.controller_pin_confirm_label);
+        panel.addView(code);
+        panel.addView(pin);
+        panel.addView(confirmation);
+        AsyncUiScope work = AsyncUiScope.forContext(activity);
+        String job = "paired-switch-pin-setup:" + android.view.View.generateViewId();
+        AlertDialog dialog = ThemedDialogs.builder(activity).setView(panel)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.controller_pin_set, null).create();
+        dialog.setOnShowListener(ignored -> {
+            styleSecureDialog(dialog);
+            bindSubmit(dialog, confirmation);
+            com.subhub.app.util.InputFocusPolicy.focusController(dialog, code);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                if (work.isPending(job)) return;
+                if (!ControllerPinManager.isPairedBothPinRecoveryCurrent(app, witness)) {
+                    pairedSetupUnavailable(activity, dialog, refresh);
+                    return;
+                }
+                String value = pin.getText().toString();
+                if (!value.matches("[0-9]{4,12}")) {
+                    pin.setError(activity.getString(R.string.controller_pin_invalid));
+                    return;
+                }
+                if (!value.contentEquals(confirmation.getText())) {
+                    confirmation.setError(activity.getString(R.string.controller_pin_mismatch));
+                    return;
+                }
+                String freshCode = code.getText().toString();
+                if (!freshCode.matches("[0-9]{6}")) {
+                    code.setError(activity.getString(R.string.authenticator_invalid));
+                    return;
+                }
+                code.getText().clear();
+                setRecoveryFormEnabled(dialog, false, code, pin, confirmation);
+                work.loadSerial(job, () -> ControllerPinManager.enrollPairedBothPin(app, witness, value, freshCode),
+                        result -> {
+                            if (!dialog.isShowing()) return;
+                            if (result == ControllerAuthenticator.Result.SUCCESS) {
+                                dialog.dismiss();
+                                changed.run();
+                            } else if (result == ControllerAuthenticator.Result.UNAVAILABLE
+                                    || !ControllerPinManager.isPairedBothPinRecoveryCurrent(app, witness)) {
+                                pairedSetupUnavailable(activity, dialog, refresh);
+                            } else {
+                                setRecoveryFormEnabled(dialog, true, code, pin, confirmation);
+                                code.requestFocus();
+                                code.setError(activity.getString(result == ControllerAuthenticator.Result.THROTTLED
+                                        ? R.string.keyholder_remote_throttled : R.string.authenticator_invalid));
+                            }
+                        }, failure -> pairedSetupUnavailable(activity, dialog, refresh));
+            });
+        });
+        dialog.show();
+        watchAuthority(activity, dialog, () -> work.isPending(job)
+                || ControllerPinManager.isPairedBothPinRecoveryCurrent(app, witness), refresh);
+    }
+
+    private static void setRecoveryFormEnabled(AlertDialog dialog, boolean enabled, EditText... fields) {
+        dialog.setCancelable(enabled);
+        dialog.setCanceledOnTouchOutside(enabled);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(enabled);
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(enabled);
+        for (EditText field : fields) field.setEnabled(enabled);
+    }
+
+    private static void pairedSetupUnavailable(Activity activity, AlertDialog dialog, Runnable refresh) {
+        if (!dialog.isShowing()) return;
+        dialog.dismiss();
+        refresh.run();
+        android.widget.Toast.makeText(activity, R.string.device_role_paired_pin_setup_unavailable,
+                android.widget.Toast.LENGTH_LONG).show();
     }
 
     private static boolean allowsLocalSetup(KeyholderProvider provider) {

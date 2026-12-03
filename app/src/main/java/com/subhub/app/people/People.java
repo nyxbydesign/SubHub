@@ -20,6 +20,7 @@ public final class People {
             com.subhub.app.security.ControllerPinManager.lockNow();
             keyholder = provider;
         }
+        com.subhub.app.security.ControllerPinManager.isDomModeActive();
     }
     private People() {}
 
@@ -56,7 +57,10 @@ public final class People {
 
     /** The pairing owner supplies durable authority; UI mode never grants remote permission. */
     public static void installRemoteAuthority(java.util.function.BooleanSupplier authority) {
-        remoteAuthority = java.util.Objects.requireNonNull(authority);
+        synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+            remoteAuthority = java.util.Objects.requireNonNull(authority);
+            com.subhub.app.security.ControllerPinManager.lockNow();
+        }
     }
 
     public static boolean isLocalConfigurationAllowed() {

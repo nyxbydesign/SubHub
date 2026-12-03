@@ -147,6 +147,85 @@ public final class DeviceRoleAndroidTest {
         }
     }
 
+    @Test public void pairedBothWithMissingPinRequiresFreshCodeAndStaysInSubUntilExplicitSwitch() {
+        assertTrue(preferences().edit().remove("controller_pin_salt").remove("controller_pin_hash")
+                .remove("both_dom_workspace").putBoolean(AppModeManager.KEY_ARMED, true).commit());
+        AtomicInteger verifications = new AtomicInteger();
+        KeyholderProvider provider = new KeyholderProvider() {
+            public State state() { return State.READY; }
+            public String assignedDomName() { return "Synthetic Dom"; }
+            public ControllerAuthenticator.Result verifyCode(String code) {
+                fail("PIN enrollment must use the dedicated paired authorization");
+                return ControllerAuthenticator.Result.UNAVAILABLE;
+            }
+            public ControllerAuthenticator.Result verifyCodeForLocalWorkspaceSetup(String code,
+                    java.util.function.BooleanSupplier save) {
+                verifications.incrementAndGet();
+                if (!"654321".equals(code)) return ControllerAuthenticator.Result.INVALID;
+                return save.getAsBoolean() ? ControllerAuthenticator.Result.SUCCESS
+                        : ControllerAuthenticator.Result.UNAVAILABLE;
+            }
+        };
+        People.installKeyholder(provider);
+        People.installRemoteAuthority(() -> true);
+        ControllerPinManager.enterPairedAuthorization(provider);
+        try (ActivityScenario<GlobalSettingsActivity> page = ActivityScenario.launch(GlobalSettingsActivity.class)) {
+            awaitView(withTagValue(is("device_role:BOTH")), isEnabled());
+            onView(withTagValue(is("device_role:DOM_ONLY"))).check(matches(org.hamcrest.Matchers.not(isEnabled())));
+            onView(withTagValue(is("device_role:SUB_ONLY"))).check(matches(org.hamcrest.Matchers.not(isEnabled())));
+            onView(withTagValue(is("device_role:BOTH"))).perform(scrollTo(), click());
+            onView(withHint(R.string.authenticator_code)).inRoot(isDialog()).check(matches(isDisplayed()));
+            onView(withText(android.R.string.cancel)).inRoot(isDialog()).perform(click());
+            assertEquals(0, verifications.get());
+            assertFalse(ControllerPinManager.isConfigured(context));
+
+            onView(withTagValue(is("device_role:BOTH"))).perform(scrollTo(), click());
+            onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).perform(replaceText("5729"));
+            onView(withHint(R.string.controller_pin_confirm_label)).inRoot(isDialog())
+                    .perform(replaceText("5729"), closeSoftKeyboard());
+            onView(withText(R.string.controller_pin_set)).inRoot(isDialog()).perform(click());
+            assertEquals(0, verifications.get());
+            assertFalse(ControllerPinManager.isConfigured(context));
+            submitKeyholderCode("111111");
+            awaitView(withHint(R.string.authenticator_code), hasErrorText(context.getString(R.string.authenticator_invalid)));
+            assertEquals(1, verifications.get());
+            assertFalse(ControllerPinManager.isConfigured(context));
+            submitKeyholderCode("654321");
+            awaitView(withId(R.id.button_edit_lock), isDisplayed());
+            assertEquals(2, verifications.get());
+            assertTrue(ControllerPinManager.isConfigured(context));
+            assertEquals(DeviceRolePreferences.Mode.BOTH, DeviceRolePreferences.get(context));
+            assertFalse(DeviceRolePreferences.isDomWorkspace(context));
+            assertTrue(new AppModeManager(context).isArmed());
+            assertSame(provider, People.keyholder());
+
+            onView(withId(R.id.button_edit_lock)).perform(click());
+            onView(withHint(R.string.controller_pin_label)).inRoot(isDialog())
+                    .perform(replaceText("5729"), closeSoftKeyboard());
+            onView(withText(R.string.controller_pin_unlock)).inRoot(isDialog()).perform(click());
+            assertTrue(DeviceRolePreferences.isDomWorkspace(context));
+            assertTrue(new AppModeManager(context).isArmed());
+            assertSame(provider, People.keyholder());
+        }
+    }
+
+    private static void submitKeyholderCode(String value) {
+        onView(withHint(R.string.authenticator_code)).inRoot(isDialog())
+                .perform(replaceText(value), closeSoftKeyboard());
+        onView(withText(R.string.controller_pin_set)).inRoot(isDialog()).perform(click());
+    }
+
+    private static void awaitView(org.hamcrest.Matcher<View> view, org.hamcrest.Matcher<View> state) {
+        long deadline = android.os.SystemClock.elapsedRealtime() + 5000;
+        do {
+            try { onView(view).check(matches(state)); return; }
+            catch (AssertionError | androidx.test.espresso.NoMatchingViewException pending) {
+                if (android.os.SystemClock.elapsedRealtime() >= deadline) throw pending;
+                android.os.SystemClock.sleep(25);
+            }
+        } while (true);
+    }
+
     @Test public void domOnlyKeyholderOffersAddSubWithoutLocalPin() {
         assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.DOM_ONLY));
         AtomicInteger pairs = new AtomicInteger();

@@ -144,6 +144,15 @@ public final class RemoteUi implements ConnectionUi {
                 try{return feature.recoveryReady()?feature.store.authorityAccess(()->feature.keyholder.verifyCode(code,this)):com.subhub.app.security.ControllerAuthenticator.Result.UNAVAILABLE;}
                 catch(RuntimeException unavailable){return com.subhub.app.security.ControllerAuthenticator.Result.UNAVAILABLE;}
             }
+            public com.subhub.app.security.ControllerAuthenticator.Result verifyCodeForLocalWorkspaceSetup(
+                    String code, java.util.function.BooleanSupplier save) {
+                try {
+                    return feature.recoveryReady() ? feature.keyholder.verifyCodeForLocalWorkspaceSetup(code, this, save)
+                            : com.subhub.app.security.ControllerAuthenticator.Result.UNAVAILABLE;
+                } catch (RuntimeException unavailable) {
+                    return com.subhub.app.security.ControllerAuthenticator.Result.UNAVAILABLE;
+                }
+            }
         };
     }
     @Override public void openPairing(Activity activity){openPairing(activity,ControllerPinManager.isDomWorkspaceUnlocked());}

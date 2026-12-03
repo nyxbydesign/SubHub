@@ -86,17 +86,29 @@ public final class OnboardingActivity extends PreferencePage {
     }
 
     private boolean restoreRole(String role, String stored) {
-        if (!replay && !storedRole.name().equals(stored)) return false;
-        try { selectedRole = DeviceRolePreferences.Mode.valueOf(role); }
-        catch (IllegalArgumentException invalid) { return false; }
+        try {
+            DeviceRolePreferences.Mode requested = DeviceRolePreferences.Mode.valueOf(role);
+            if (!replay) {
+                DeviceRolePreferences.Mode previous = DeviceRolePreferences.Mode.valueOf(stored);
+                if (!roleMatchesCurrent(previous, requested)) return false;
+                storedRole = previous;
+            }
+            selectedRole = requested;
+        } catch (IllegalArgumentException invalid) { return false; }
         flow = OnboardingFlow.pages(selectedRole, !replay);
         return true;
+    }
+
+    private boolean roleMatchesCurrent(DeviceRolePreferences.Mode previous, DeviceRolePreferences.Mode requested) {
+        return previous == DeviceRolePreferences.get(this)
+                || requested == DeviceRolePreferences.Mode.BOTH
+                        && ControllerPinManager.isPendingBothEnrollmentFrom(this, previous);
     }
 
     @Override protected void onResume() {
         super.onResume();
         if (resumeRefresh && body != null) {
-            if (!replay && storedRole != DeviceRolePreferences.get(this)) {
+            if (!replay && !roleMatchesCurrent(storedRole, selectedRole)) {
                 storedRole = DeviceRolePreferences.get(this);
                 selectedRole = storedRole; flow = OnboardingFlow.pages(selectedRole, true);
                 step = 0; roleChosen = false;
@@ -202,7 +214,8 @@ public final class OnboardingActivity extends PreferencePage {
     }
 
     private void choose(DeviceRolePreferences.Mode role) {
-        selectedRole = role; storedRole = DeviceRolePreferences.get(this); roleChosen = true;
+        if (!roleMatchesCurrent(storedRole, role)) storedRole = DeviceRolePreferences.get(this);
+        selectedRole = role; roleChosen = true;
         flow = OnboardingFlow.pages(role, !replay); step = 0; render();
     }
 
@@ -326,8 +339,8 @@ public final class OnboardingActivity extends PreferencePage {
             switchPinConfirmation.setError(getString(R.string.controller_pin_mismatch));
             return false;
         }
-        if (storedRole != DeviceRolePreferences.get(this) || !DeviceRolePreferences.enableBoth(this, pin)) {
-            notice(getString(R.string.device_role_change_unavailable));
+        if (!roleMatchesCurrent(storedRole, selectedRole) || !DeviceRolePreferences.enableBoth(this, pin)) {
+            notice(getString(R.string.device_role_pin_save_unavailable));
             return false;
         }
         storedRole = DeviceRolePreferences.Mode.BOTH;

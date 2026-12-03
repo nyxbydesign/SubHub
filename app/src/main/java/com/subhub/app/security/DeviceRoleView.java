@@ -1,6 +1,7 @@
 package com.subhub.app.security;
 
 import android.app.Activity;
+import android.content.Context;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
@@ -18,6 +19,7 @@ public final class DeviceRoleView extends LinearLayout {
     private final TextView status;
     private final com.subhub.app.util.AsyncUiScope work;
     private final String authorityJob = "device-role-authority:" + View.generateViewId();
+    private ControllerPinManager.RecoveryWitness pairedPinRecovery;
 
     public DeviceRoleView(Activity activity, Runnable changed) {
         super(activity);
@@ -49,6 +51,12 @@ public final class DeviceRoleView extends LinearLayout {
     private void request(DeviceRolePreferences.Mode requested) {
         DeviceRolePreferences.Mode current = DeviceRolePreferences.get(activity);
         select(current);
+        if (requested == DeviceRolePreferences.Mode.BOTH && pairedPinRecovery != null) {
+            if (ControllerPinManager.isPairedBothPinRecoveryCurrent(activity, pairedPinRecovery))
+                ControllerPinGate.recoverPairedBothPin(activity, pairedPinRecovery, this::roleChanged, this::refresh);
+            else refresh();
+            return;
+        }
         if (!localAuthority()) return;
         if (requested == DeviceRolePreferences.Mode.BOTH) {
             if (current != requested || !ControllerPinManager.isConfigured(activity))
@@ -77,25 +85,35 @@ public final class DeviceRoleView extends LinearLayout {
         if (work.isPending(authorityJob)) return;
         DeviceRolePreferences.Mode selected = DeviceRolePreferences.get(activity);
         KeyholderProvider provider = People.keyholder();
-        render(selected, false, true);
+        Context app = activity.getApplicationContext();
+        render(selected, false, true, null);
         work.load(authorityJob, () -> {
             KeyholderProvider.State state = provider.state();
             boolean local = state == KeyholderProvider.State.NONE && People.isLocalConfigurationAllowed();
-            return new AuthorityDisplay(local, state == KeyholderProvider.State.UNAVAILABLE);
+            ControllerPinManager.RecoveryWitness recovery = selected == DeviceRolePreferences.Mode.BOTH
+                    && state == KeyholderProvider.State.READY
+                    ? ControllerPinManager.capturePairedBothPinRecovery(app) : null;
+            return new AuthorityDisplay(local, state == KeyholderProvider.State.UNAVAILABLE, recovery);
         }, display -> {
             if (!isAttachedToWindow()) return;
             if (People.keyholder() != provider || DeviceRolePreferences.get(activity) != selected) {
                 refresh(); return;
             }
-            render(selected, display.local, display.unavailable);
-        }, failure -> { if (isAttachedToWindow()) render(DeviceRolePreferences.get(activity), false, true); });
+            render(selected, display.local, display.unavailable,
+                    display.recovery != null && ControllerPinManager.isPairedBothPinRecoveryCurrent(app, display.recovery)
+                            ? display.recovery : null);
+        }, failure -> { if (isAttachedToWindow()) render(DeviceRolePreferences.get(activity), false, true, null); });
     }
-    private void render(DeviceRolePreferences.Mode selected, boolean local, boolean unavailable) {
+    private void render(DeviceRolePreferences.Mode selected, boolean local, boolean unavailable,
+            ControllerPinManager.RecoveryWitness recovery) {
+        pairedPinRecovery = recovery;
         select(selected);
-        for (int index = 0; index < choices.getChildCount(); index++)
-            choices.getChildAt(index).setEnabled(local);
-        status.setText(local ? "" : activity.getString(unavailable
-                ? R.string.device_role_unavailable : R.string.device_role_managed));
+        for (int index = 0; index < choices.getChildCount(); index++) {
+            View choice = choices.getChildAt(index);
+            choice.setEnabled(local || recovery != null && choice.getTag().equals("device_role:BOTH"));
+        }
+        status.setText(local ? "" : activity.getString(recovery != null ? R.string.device_role_paired_pin_required
+                : unavailable ? R.string.device_role_unavailable : R.string.device_role_managed));
         status.setVisibility(local ? GONE : VISIBLE);
     }
     @Override protected void onAttachedToWindow() {
@@ -108,8 +126,10 @@ public final class DeviceRoleView extends LinearLayout {
     }
     private static final class AuthorityDisplay {
         final boolean local, unavailable;
-        AuthorityDisplay(boolean local, boolean unavailable) {
+        final ControllerPinManager.RecoveryWitness recovery;
+        AuthorityDisplay(boolean local, boolean unavailable, ControllerPinManager.RecoveryWitness recovery) {
             this.local = local; this.unavailable = unavailable;
+            this.recovery = recovery;
         }
     }
     private boolean localAuthority() {
