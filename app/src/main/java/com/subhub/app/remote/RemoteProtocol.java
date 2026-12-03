@@ -30,6 +30,9 @@ public final class RemoteProtocol {
     public static final int MAX_RECORD_BYTES = 256 * 1024;
     public static final int MAX_BATCH_RECORDS = 128;
     public static final int UPDATE_PAGE_BYTES = 48 * 1024;
+    private static final int COMPRESSION_THRESHOLD = 512;
+    private static final int BULK_COMPRESSION_THRESHOLD = 16 * 1024;
+    private static final int BULK_COMPRESSION_LEVEL = 6;
 
     /** A page may carry one larger valid record to ensure ordered queues always make progress. */
     public static int recordBytes(JSONObject record) {
@@ -199,22 +202,30 @@ public final class RemoteProtocol {
     }
 
     public static void write(OutputStream output, JSONObject message) throws IOException {
-        write(output, message, 512, Deflater.BEST_SPEED);
+        write(output, message, COMPRESSION_THRESHOLD, Deflater.BEST_SPEED);
+    }
+
+    static void writeBulkBatch(OutputStream output, JSONObject message) throws IOException {
+        writeFrame(output, message, COMPRESSION_THRESHOLD, Deflater.BEST_SPEED, true);
+        output.flush();
     }
 
     // Package scope lets the bounded wire benchmark compare policies on identical frames.
     static void write(OutputStream output, JSONObject message, int threshold, int level) throws IOException {
-        writeFrame(output, message, threshold, level);
+        writeFrame(output, message, threshold, level, false);
         output.flush();
     }
 
     static void writeMediaHeader(OutputStream output, JSONObject message) throws IOException {
-        writeFrame(output, message, Integer.MAX_VALUE, Deflater.BEST_SPEED);
+        writeFrame(output, message, Integer.MAX_VALUE, Deflater.BEST_SPEED, false);
     }
 
-    private static void writeFrame(OutputStream output, JSONObject message, int threshold, int level) throws IOException {
+    private static void writeFrame(OutputStream output, JSONObject message, int threshold, int level,
+            boolean bulkBatch) throws IOException {
         byte[] plain = canonical(message).getBytes(StandardCharsets.UTF_8);
         if (plain.length > MAX_FRAME_BYTES) throw new IOException("Frame too large");
+        // Bulk database pages repeat field names and values. Interactive frames and binary media keep their fast path.
+        if (bulkBatch && plain.length >= BULK_COMPRESSION_THRESHOLD) level = BULK_COMPRESSION_LEVEL;
         ByteArrayOutputStream compressed = null;
         if (plain.length >= threshold) {
             ByteArrayOutputStream zipped = new ByteArrayOutputStream();

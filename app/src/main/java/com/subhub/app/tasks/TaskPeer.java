@@ -136,22 +136,17 @@ public final class TaskPeer {
     }
     private boolean pull(TaskEngine projection) throws Exception {
         JSONArray actions = lane.updates ? read("tasks_actions").getJSONArray("actions") : new JSONArray();
+        if (lane == PeerSyncLane.INTERACTIVE) return pullInteractive(projection, actions);
         long before, through;
         Map<String, TaskAttachment> needs = new LinkedHashMap<>(); JSONArray wants = new JSONArray();
         synchronized (SubFeaturePolicy.LOCK) {
             synchronized (runtime.authorityLock()) {
                 check();
-                if (lane == PeerSyncLane.INTERACTIVE && actions.length() == 0) {
-                    // The action receipt can survive while the separate bulk request is lost.
-                    if (missingPeerMedia(projection)) mediaPending.run();
-                    return false;
-                }
                 before = runtime.store.received(target.scope);
                 through = lane.updates ? runtime.store.receive(target.scope, actions,
                         target.peer.localRole == RemoteProtocol.Role.SUB, target.peer.localRole == RemoteProtocol.Role.DOM) : before;
-                if (!lane.media && (through > before || missingPeerMedia(projection))) mediaPending.run();
-                for (TaskAttachment attachment : lane.media ? TaskMedia.published(runtime.store.load(target.scope),
-                        target.peer.localRole == RemoteProtocol.Role.SUB).values() : List.<TaskAttachment>of()) {
+                for (TaskAttachment attachment : TaskMedia.published(runtime.store.load(target.scope),
+                        target.peer.localRole == RemoteProtocol.Role.SUB).values()) {
                     if (needs.size() == MAX_WANTS) break;
                     RemoteAssets assets = runtime.assets(target.scope);
                     assets.reserve(attachment.hash, attachment.length);
@@ -169,7 +164,6 @@ public final class TaskPeer {
             }
         }
         send(frame("tasks_receipt").put("received", through).put("assets", wants));
-        if (!lane.media) return through > before && actions.length() == TaskStore.PAGE_SIZE;
         if (lane == PeerSyncLane.BULK && needs.isEmpty()) return false;
         int chunks = 0, completed = 0;
         while (true) {
@@ -203,12 +197,45 @@ public final class TaskPeer {
                 || (chunks > 0 && (completed < needs.size() || needs.size() == MAX_WANTS));
     }
 
+    private boolean pullInteractive(TaskEngine projection, JSONArray actions) throws Exception {
+        long before = 0;
+        long through = 0;
+        synchronized (SubFeaturePolicy.LOCK) {
+            synchronized (runtime.authorityLock()) {
+                check();
+                if (actions.length() != 0) {
+                    before = runtime.store.received(target.scope);
+                    through = runtime.store.receive(target.scope, actions,
+                            target.peer.localRole == RemoteProtocol.Role.SUB, target.peer.localRole == RemoteProtocol.Role.DOM);
+                }
+            }
+        }
+        // A receipt can survive a lost bulk request. Searching retained files must not hold either authority lock.
+        if (through > before || missingPeerMedia(projection)) {
+            synchronized (SubFeaturePolicy.LOCK) {
+                synchronized (runtime.authorityLock()) {
+                    check();
+                    mediaPending.run();
+                }
+            }
+        }
+        if (actions.length() == 0) return false;
+        send(frame("tasks_receipt").put("received", through).put("assets", new JSONArray()));
+        return through > before && actions.length() == TaskStore.PAGE_SIZE;
+    }
+
     private boolean missingPeerMedia(TaskEngine projection) throws Exception {
         var attachments = TaskMedia.published(projection,
                 target.peer.localRole == RemoteProtocol.Role.SUB);
         if (attachments.isEmpty()) return false;
         try {
-            RemoteAssets assets = runtime.assets(target.scope);
+            RemoteAssets assets;
+            synchronized (SubFeaturePolicy.LOCK) {
+                synchronized (runtime.authorityLock()) {
+                    check();
+                    assets = runtime.assets(target.scope);
+                }
+            }
             for (TaskAttachment attachment : attachments.values()) {
                 if (!assets.isComplete(attachment.hash)) return true;
             }

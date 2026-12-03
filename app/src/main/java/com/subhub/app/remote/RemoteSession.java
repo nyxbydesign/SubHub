@@ -63,6 +63,8 @@ public final class RemoteSession {
         default void authenticate(PeerTransport.Connection connection,RemoteStore.Peer peer,long deadlineNanos)throws Exception {}
         default boolean splitLanes() { return false; }
         default boolean bulkNeeded(RemoteStore.Peer peer) { return false; }
+        default void phase(PeerSyncDiagnostics.Phase phase) { }
+        default void bulkExpected(RemoteStore.Peer peer, boolean expected) { }
         default void requestBulk(RemoteStore.Peer peer) { }
         default void prepareInteractive(RemoteStore.Peer peer) throws Exception { prepare(peer); }
         default void prepareBulk(RemoteStore.Peer peer) throws Exception { }
@@ -317,6 +319,7 @@ public final class RemoteSession {
             PointsOrder points, boolean profilePending) throws Exception {
         boolean dom = peer.localRole == RemoteProtocol.Role.DOM;
         int state;
+        hooks.phase(PeerSyncDiagnostics.Phase.SETTINGS);
         if (dom) {
             hooks.prepareInteractive(peer);
             state = pushState(connection, peer, deadline, activity, 0);
@@ -327,6 +330,7 @@ public final class RemoteSession {
             state |= pushState(connection, peer, deadline, activity, 0, (state & NEEDS_ASSETS) != 0);
         }
         boolean startsReady = (state & NEEDS_ASSETS) == 0;
+        hooks.phase(PeerSyncDiagnostics.Phase.ACTIONS);
         if (controls) { checkActive(peer); hooks.sessionControl(connection, peer, deadline, startsReady); }
         boolean[] mediaPending = {false};
         Runnable requestMedia = () -> mediaPending[0] = true;
@@ -342,24 +346,28 @@ public final class RemoteSession {
         if (journal) continuation |= journal(connection, peer, deadline, PeerSyncLane.INTERACTIVE, requestMedia);
 
         boolean bulk = state != 0 || mediaPending[0] || profilePending || hooks.bulkNeeded(peer);
+        boolean observedBulk = bulk;
+        hooks.phase(PeerSyncDiagnostics.Phase.CONFIRMING);
         if (dom) {
             send(connection, message("done", peer).put("bulk", bulk), deadline);
             JSONObject ack = read(connection, deadline);
             requireType(ack, "done_ack", peer);
             bulk |= booleanMember(ack, "bulk");
+            observedBulk = bulk;
             receivePresence(connection, ack);
             try { send(connection, message("done_complete", peer), deadline); }
             catch (IOException closedAfterReceipt) { /* The other peer confirmed the updates. */ }
         } else {
             JSONObject done = read(connection, deadline);
             requireType(done, "done", peer);
-            booleanMember(done, "bulk");
+            observedBulk |= booleanMember(done, "bulk");
             receivePresence(connection, done);
             send(connection, message("done_ack", peer).put("bulk", bulk), deadline);
             terminalDrain(connection, "done_complete", peer, deadline);
         }
         hooks.complete(peer);
         store.synced(peer.identity, peer.generation, System.currentTimeMillis());
+        hooks.bulkExpected(peer, observedBulk);
         if (dom && bulk) hooks.requestBulk(peer);
         return continuation;
     }
@@ -415,17 +423,23 @@ public final class RemoteSession {
         boolean dom = peer.localRole == RemoteProtocol.Role.DOM;
         boolean activity = (features & BULK_ACTIVITY) != 0;
         bulkExchange = true;
-        if ((features & BULK_PROFILE) != 0) exchangeBulkProfiles(connection, peer, deadline, remote, retainedProfile);
+        if ((features & BULK_PROFILE) != 0) {
+            hooks.phase(PeerSyncDiagnostics.Phase.MEDIA);
+            exchangeBulkProfiles(connection, peer, deadline, remote, retainedProfile);
+        }
+        hooks.phase(PeerSyncDiagnostics.Phase.HISTORY);
         hooks.prepareBulk(peer);
         // Small telemetry batches and resumable assets use a separate connection for this pairing.
         if (dom) {
             pushState(connection, peer, deadline, activity, 1);
             pullState(connection, peer, deadline, activity, 1);
+            hooks.phase(PeerSyncDiagnostics.Phase.MEDIA);
             pushAssets(connection, peer, deadline, false);
             pullAssets(connection, peer, deadline, false);
         } else {
             pullState(connection, peer, deadline, activity, 1);
             pushState(connection, peer, deadline, activity, 1);
+            hooks.phase(PeerSyncDiagnostics.Phase.MEDIA);
             pullAssets(connection, peer, deadline, false);
             pushAssets(connection, peer, deadline, false);
         }
@@ -438,6 +452,7 @@ public final class RemoteSession {
             hooks.appIcons(connection, peer, deadline);
             if (dom && hooks.bulkNeeded(peer)) continuation = true;
         }
+        hooks.phase(PeerSyncDiagnostics.Phase.CONFIRMING);
         if (dom) {
             send(connection, message("bulk_done", peer), deadline);
             JSONObject ack = read(connection, deadline);
@@ -772,7 +787,7 @@ public final class RemoteSession {
         return value;
     }
 
-    private static boolean core(RemoteProtocol.Stream stream) {
+    static boolean core(RemoteProtocol.Stream stream) {
         return stream == RemoteProtocol.Stream.CONFIGURATION || stream == RemoteProtocol.Stream.COMMAND_RESULT
                 || stream == RemoteProtocol.Stream.RUNTIME || stream == RemoteProtocol.Stream.BASELINE;
     }
@@ -1205,7 +1220,8 @@ public final class RemoteSession {
             } catch (Exception unavailable) { /* Presence failure must not block durable synchronization. */ }
         }
         connection.setReadTimeoutMillis(Math.min(10_000,remainingMillis(deadline)));
-        RemoteProtocol.write(connection.output(),frame);
+        if (bulkExchange && "batch".equals(type)) RemoteProtocol.writeBulkBatch(connection.output(), frame);
+        else RemoteProtocol.write(connection.output(),frame);
     }
     private static void sendEncoded(PeerTransport.Connection connection,byte[] frame,long deadline) throws IOException {
         connection.setReadTimeoutMillis(Math.min(10_000,remainingMillis(deadline)));

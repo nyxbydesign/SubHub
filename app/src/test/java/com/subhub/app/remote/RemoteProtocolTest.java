@@ -60,6 +60,53 @@ public class RemoteProtocolTest {
         assertEquals(0,output.toByteArray()[4]);
     }
 
+    @Test public void largerBulkBatchUsesStrongerGzipWithoutChangingTheWireContract() throws Exception {
+        String text = "appName=Fixture;duration=123456;label=Sample setting;".repeat(500);
+        JSONObject message = new JSONObject().put("version", 1).put("type", "batch").put("text", text);
+        ByteArrayOutputStream ordinary = new ByteArrayOutputStream();
+        RemoteProtocol.write(ordinary, message);
+        ByteArrayOutputStream bulk = new ByteArrayOutputStream();
+        RemoteProtocol.writeBulkBatch(bulk, message);
+        assertTrue(bulk.size() < ordinary.size());
+        assertEquals(1, bulk.toByteArray()[4]);
+        assertEquals(text, RemoteProtocol.read(new ByteArrayInputStream(bulk.toByteArray())).getString("text"));
+
+        message.put("text", "fixture".repeat(128));
+        ordinary.reset();
+        bulk.reset();
+        RemoteProtocol.write(ordinary, message);
+        RemoteProtocol.writeBulkBatch(bulk, message);
+        assertArrayEquals(ordinary.toByteArray(), bulk.toByteArray());
+    }
+
+    @Test public void syncProgressCountsFramedAndBinaryBytesWithoutConsumingTheStream() throws Exception {
+        JSONObject header = new JSONObject().put("version", 1).put("type", "asset_chunk").put("offset", 0);
+        byte[] image = randomBytes(2048);
+        PeerSyncDiagnostics.Attempt progress = new PeerSyncDiagnostics.Attempt(PeerSyncDiagnostics.Phase.MEDIA);
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        PeerMediaFrame.write(progress.observe(bufferedMedia(null, output)), header, image, true);
+        assertEquals(new PeerSyncDiagnostics.Progress(PeerSyncDiagnostics.Phase.MEDIA, output.size(), 0), progress.snapshot());
+
+        try (PeerTransport.Connection incoming = progress.observe(bufferedMedia(new ByteArrayInputStream(output.toByteArray()), null))) {
+            assertEquals(SUB, incoming.authenticatedPeerIdentity());
+            assertTrue(incoming.isDirect());
+            assertArrayEquals(image, PeerMediaFrame.read(incoming, RemoteProtocol.read(incoming.input()), true));
+            assertEquals(-1, incoming.input().read());
+        }
+        assertEquals(new PeerSyncDiagnostics.Progress(PeerSyncDiagnostics.Phase.MEDIA, output.size(), output.size()), progress.snapshot());
+    }
+
+    @Test public void anOlderBulkCompletionCannotClearNewlyObservedRemoteWork() {
+        PeerSyncDiagnostics.Scope state = new PeerSyncDiagnostics.Scope();
+        state.expectBulk(true);
+        PeerSyncDiagnostics.BulkHint first = state.bulkHint();
+        state.expectBulk(true);
+        state.bulkCompleted(first, false);
+        assertTrue(state.bulkHint().expected());
+        state.bulkCompleted(state.bulkHint(), false);
+        assertFalse(state.bulkHint().expected());
+    }
+
     @Test public void compressionPolicyBenchmarkUsesBoundedIdenticalJsonFixtures() throws Exception {
         String[] names={"idle","runtime","contract","media"};
         JSONObject[] frames={new JSONObject().put("version",1).put("type","state_ack").put("phase",0),

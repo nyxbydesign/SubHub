@@ -19,7 +19,7 @@ import java.util.concurrent.*;
 
 /** Tasks wake only their own ledger and peer sync; Android background deadlines are best effort. */
 public final class TaskRuntime {
-    private static TaskRuntime instance;
+    private static volatile TaskRuntime instance;
     public static synchronized TaskRuntime get(Context context) {
         if (instance == null) instance = new TaskRuntime(context.getApplicationContext());
         return instance;
@@ -44,6 +44,17 @@ public final class TaskRuntime {
     public RemoteAssets assets(String scope) throws Exception {
         if (!scope.matches("local|[0-9a-f]{64}_[A-Za-z0-9_-]{1,128}")) throw new SecurityException("Invalid Tasks scope");
         return new RemoteAssets(new File(context.getFilesDir(), "tasks-media/" + scope));
+    }
+
+    /** Observes the existing journal without preparing offers or waking Tasks. */
+    public static long pendingPeerActions(String scope) {
+        TaskRuntime runtime = instance;
+        if (runtime == null) return -1;
+        try {
+            return runtime.store.pendingPeerActions(scope);
+        } catch (android.database.sqlite.SQLiteException | IllegalStateException unavailable) {
+            return -1;
+        }
     }
     public synchronized void install(Application application) {
         if (installed) return; installed = true;

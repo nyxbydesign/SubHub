@@ -507,6 +507,66 @@ public class TaskPeerAndroidTest {
         return taskLane(lane, new AtomicInteger(), new AtomicInteger());
     }
 
+    @Test public void settledMediaInspectionDoesNotHoldUrgentUpdateAuthority() throws Exception {
+        create();
+        taskLane(PeerSyncLane.INTERACTIVE);
+        byte[] image = android.util.Base64.decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", 0);
+        TaskAttachment proof = new TaskAttachment(RemoteProtocol.sha256(image), "image/gif", image.length);
+        RemoteAssets retained = runtime.assets(domScope);
+        retained.reserve(proof.hash, proof.length);
+        retained.append(proof.hash, 0, image);
+        retained.finish(proof.hash);
+        assertTrue(runtime.store.append(subScope, new TaskAction("settled-lock-proof", task.id, TaskAction.Kind.SUBMIT,
+                task.firstStart.toLocalDate(), System.currentTimeMillis(), "Done", "", List.of(proof), null), false, false));
+        taskLane(PeerSyncLane.INTERACTIVE);
+
+        var field = RemoteAssets.class.getDeclaredField("lock");
+        field.setAccessible(true);
+        Object assetLock = field.get(retained);
+        FutureTask<boolean[]> exchange = new FutureTask<>(() -> taskLane(PeerSyncLane.INTERACTIVE));
+        Thread exchangeThread = new Thread(exchange, "test-settled-task-exchange");
+        FutureTask<Boolean> edit = new FutureTask<>(() -> {
+            synchronized (SubFeaturePolicy.LOCK) {
+                synchronized (runtime.authorityLock()) { return true; }
+            }
+        });
+        Thread editThread = new Thread(edit, "test-urgent-task-edit");
+        boolean editAdmitted;
+        try {
+            synchronized (assetLock) {
+                exchangeThread.start();
+                long deadline = android.os.SystemClock.elapsedRealtime() + 8_000;
+                boolean inspecting = false;
+                while (!exchange.isDone() && android.os.SystemClock.elapsedRealtime() < deadline) {
+                    inspecting = exchangeThread.getState() == Thread.State.BLOCKED
+                            && Arrays.stream(exchangeThread.getStackTrace()).anyMatch(frame ->
+                                    frame.getClassName().equals(RemoteAssets.class.getName()) && frame.getMethodName().equals("isComplete"));
+                    if (inspecting) break;
+                    android.os.SystemClock.sleep(10);
+                }
+                assertTrue("The idle exchange must reach the settled-media file check", inspecting);
+                editThread.start();
+                deadline = android.os.SystemClock.elapsedRealtime() + 3_000;
+                while (!edit.isDone() && editThread.getState() != Thread.State.BLOCKED
+                        && android.os.SystemClock.elapsedRealtime() < deadline) android.os.SystemClock.sleep(10);
+                assertTrue("The authority probe must either finish or wait on its lock", edit.isDone()
+                        || editThread.getState() == Thread.State.BLOCKED);
+                editAdmitted = edit.isDone();
+                assertFalse(exchange.isDone());
+            }
+            assertTrue(edit.get(5, TimeUnit.SECONDS));
+            assertArrayEquals(new boolean[]{false, false}, exchange.get(15, TimeUnit.SECONDS));
+        } finally {
+            exchangeThread.join(15_000);
+            editThread.join(5_000);
+            assertFalse(exchangeThread.isAlive());
+            assertFalse(editThread.isAlive());
+        }
+        String argument = InstrumentationRegistry.getArguments().getString("expect_task_asset_lock_independent", "true");
+        System.out.println("PAIR_SYNC_TASK_LOCK urgentAuthorityWhileFileCheckBlocked=" + editAdmitted);
+        assertEquals(Boolean.parseBoolean(argument), editAdmitted);
+    }
+
     private boolean[] taskLane(PeerSyncLane lane, AtomicInteger domMedia, AtomicInteger subMedia) throws Exception {
         var worker = Executors.newSingleThreadExecutor();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);

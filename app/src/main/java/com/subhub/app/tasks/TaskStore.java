@@ -242,6 +242,15 @@ public final class TaskStore extends SQLiteOpenHelper {
             }
         }
     }
+
+    long pendingPeerActions(String scope) {
+        synchronized (lock) {
+            try (Cursor row = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM journal WHERE scope=?"
+                    + " AND seq>COALESCE((SELECT acked FROM cursors WHERE scope=?),0)", new String[]{scope, scope})) {
+                return row.moveToFirst() ? row.getLong(0) : 0;
+            }
+        }
+    }
     public long received(String scope) { synchronized (lock) { return cursor(getReadableDatabase(), scope, "received"); } }
     private static long cursor(SQLiteDatabase db, String scope, String field) {
         try (Cursor c = db.rawQuery("SELECT " + field + " FROM cursors WHERE scope=?", new String[]{scope})) {

@@ -14,7 +14,9 @@ import org.json.JSONObject;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Per-relationship mirrors and acknowledgements never share the device's live preference stores. */
 public final class RemoteStore extends SQLiteOpenHelper {
@@ -700,6 +702,33 @@ public final class RemoteStore extends SQLiteOpenHelper {
             while (rows.moveToNext()) peers.add(readPeer(rows));
         }
         return peers;
+    }
+
+    record SyncQueue(String scope, String taskScope, long lastSyncAt, long pendingInteractiveRows,
+            long pendingHistoryRows) { }
+
+    synchronized List<SyncQueue> syncQueues(RemoteProtocol.Role role) {
+        Map<String, SyncQueue> queues = new LinkedHashMap<>();
+        try (Cursor rows = getReadableDatabase().rawQuery(
+                "SELECT p.peer,p.generation,p.last_sync,t.stream,COUNT(o.seq)"
+                        + " FROM peers p LEFT JOIN outgoing t ON t.peer=p.peer AND t.generation=p.generation"
+                        + " LEFT JOIN outbox o ON o.peer=t.peer AND o.generation=t.generation AND o.stream=t.stream"
+                        + " AND o.seq>t.acked WHERE p.state='ACTIVE' AND p.local_role=?"
+                        + " GROUP BY p.peer,p.generation,t.stream ORDER BY p.name,p.peer", new String[]{role.name()})) {
+            while (rows.moveToNext()) {
+                String scope = rows.getString(0) + ":" + rows.getString(1);
+                SyncQueue previous = queues.get(scope);
+                long interactive = previous == null ? 0 : previous.pendingInteractiveRows();
+                long history = previous == null ? 0 : previous.pendingHistoryRows();
+                if (!rows.isNull(3)) {
+                    if (RemoteSession.core(RemoteProtocol.Stream.valueOf(rows.getString(3)))) interactive += rows.getLong(4);
+                    else history += rows.getLong(4);
+                }
+                queues.put(scope, new SyncQueue(scope, rows.getString(0) + "_" + rows.getString(1),
+                        rows.getLong(2), interactive, history));
+            }
+        }
+        return new ArrayList<>(queues.values());
     }
 
     synchronized void updateDisplayName(String identity, String generation, String name) {
