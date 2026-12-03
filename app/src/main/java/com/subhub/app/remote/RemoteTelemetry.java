@@ -38,16 +38,26 @@ public final class RemoteTelemetry {
                 .put("currentAssessedEUR",repository.tributeCents("EUR",true)).put("currentAssessedUSD",repository.tributeCents("USD",true));
         publish(peer,RemoteProtocol.Stream.STATS,"summary",totals);
         DailyStatsStore daily=DailyStatsStore.get(context);daily.syncStats(context.getSharedPreferences(StatsRepository.PREFS_NAME,0));daily.syncWallet();
+        List<RemoteStore.HistoryRow> history = new ArrayList<>(RemoteProtocol.MAX_BATCH_RECORDS);
         for(Map.Entry<String,Map<String,Long>> row:daily.days("0000-01-01","9999-12-31").entrySet()) {
-            JSONObject metrics=new JSONObject();for(Map.Entry<String,Long> value:row.getValue().entrySet())metrics.put(value.getKey(),value.getValue());
-            publish(peer,RemoteProtocol.Stream.DAILY,row.getKey(),new JSONObject().put("schema",1).put("day",row.getKey()).put("zone",JSONObject.NULL).put("metrics",metrics));
+            history.add(new RemoteStore.HistoryRow(row.getKey(), () -> {
+                JSONObject metrics = new JSONObject();
+                for (Map.Entry<String, Long> value : row.getValue().entrySet()) metrics.put(value.getKey(), value.getValue());
+                return new JSONObject().put("schema", 1).put("day", row.getKey()).put("zone", JSONObject.NULL)
+                        .put("metrics", metrics);
+            }));
+            if (history.size() == RemoteProtocol.MAX_BATCH_RECORDS) flushHistory(peer, RemoteProtocol.Stream.DAILY, history);
         }
+        flushHistory(peer, RemoteProtocol.Stream.DAILY, history);
         AppModeManager apps=new AppModeManager(context);AppTimerManager timers=new AppTimerManager(context);timers.checkpointHistory(System.currentTimeMillis());
         for(DailyAppUsageStore.Entry entry:DailyAppUsageStore.get(context).entries()) {
             String key=RemoteProtocol.sha256((entry.epoch+":"+entry.packageName).getBytes(StandardCharsets.UTF_8));
-            publish(peer,RemoteProtocol.Stream.APP_USAGE,key,new JSONObject().put("schema",1).put("epoch",entry.epoch).put("day",entry.day)
-                    .put("zone",entry.zone.isEmpty()?JSONObject.NULL:entry.zone).put("package",entry.packageName).put("millis",entry.millis));
+            history.add(new RemoteStore.HistoryRow(key, () -> new JSONObject().put("schema", 1)
+                    .put("epoch", entry.epoch).put("day", entry.day).put("zone", entry.zone.isEmpty() ? JSONObject.NULL : entry.zone)
+                    .put("package", entry.packageName).put("millis", entry.millis)));
+            if (history.size() == RemoteProtocol.MAX_BATCH_RECORDS) flushHistory(peer, RemoteProtocol.Stream.APP_USAGE, history);
         }
+        flushHistory(peer, RemoteProtocol.Stream.APP_USAGE, history);
         long usageAt=System.currentTimeMillis();JSONObject effectiveBudgets=new JSONObject();
         JSONObject now=new JSONObject();Map<String,AppTimerManager.UsageSnapshot> usage=timers.snapshots(timers.loadSettings().anyEnabled()?apps.getTimeLimitPackages():Collections.emptySet(),usageAt);
         for(Map.Entry<String,AppTimerManager.UsageSnapshot> entry:usage.entrySet())now.put(entry.getKey(),entry.getKey().isEmpty()?entry.getValue().totalUsedMillis:entry.getValue().appUsedMillis);
@@ -68,6 +78,12 @@ public final class RemoteTelemetry {
             catalog.put(entry.packageName, label);
         }
         store.publishAppCatalog(peer, catalog);
+    }
+
+    private void flushHistory(RemoteStore.Peer peer, RemoteProtocol.Stream stream, List<RemoteStore.HistoryRow> rows)
+            throws Exception {
+        store.publishHistoryBatch(peer, stream, rows);
+        rows.clear();
     }
 
     void prepareRuntime(RemoteStore.Peer peer) throws Exception {
