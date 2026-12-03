@@ -155,6 +155,110 @@ public final class BothPinAuthorityRecoveryAndroidTest {
         assertFalse(ControllerPinManager.isDomModeActive());
     }
 
+    @Test public void diagnosticsRefreshesAuthorityWithoutReopening() {
+        selectDomOnly();
+        assertTrue(backing.edit().putBoolean(
+                com.subhub.app.diagnostics.DiagnosticsRepository.PREF_OVERLAY, false).commit());
+        CountDownLatch reading = new CountDownLatch(1);
+        CountDownLatch complete = new CountDownLatch(1);
+        People.installKeyholder(new ProbeOwner() {
+            @Override public State state() { return State.NONE; }
+            @Override public boolean withLocalAuthority(BooleanSupplier work) {
+                reading.countDown();
+                await(complete);
+                return work.getAsBoolean();
+            }
+        });
+        try {
+            await(reading);
+            try (androidx.test.core.app.ActivityScenario<com.subhub.app.diagnostics.DiagnosticsActivity> scenario =
+                         androidx.test.core.app.ActivityScenario.launch(com.subhub.app.diagnostics.DiagnosticsActivity.class)) {
+                scenario.onActivity(activity -> assertFalse(activity.findViewById(
+                        com.subhub.app.R.id.switch_diagnostics_overlay).isEnabled()));
+                complete.countDown();
+                AtomicBoolean enabled = new AtomicBoolean();
+                eventually(() -> {
+                    scenario.onActivity(activity -> enabled.set(activity.findViewById(
+                            com.subhub.app.R.id.switch_diagnostics_overlay).isEnabled()));
+                    return enabled.get();
+                });
+            }
+        } finally {
+            complete.countDown();
+        }
+    }
+
+    @Test public void exportAppearanceWaitsForVerifiedAuthority() {
+        selectDomOnly();
+        CountDownLatch reading = new CountDownLatch(1);
+        CountDownLatch complete = new CountDownLatch(1);
+        People.installKeyholder(new ProbeOwner() {
+            @Override public State state() { return State.NONE; }
+            @Override public boolean withLocalAuthority(BooleanSupplier work) {
+                reading.countDown();
+                await(complete);
+                return work.getAsBoolean();
+            }
+        });
+        try {
+            await(reading);
+            try (androidx.test.core.app.ActivityScenario<com.subhub.app.capture.export.ExportAppearanceActivity> scenario =
+                         androidx.test.core.app.ActivityScenario.launch(com.subhub.app.capture.export.ExportAppearanceActivity.class)) {
+                scenario.onActivity(activity -> {
+                    assertFalse(activity.isFinishing());
+                    assertFalse(hasExportControls(activity));
+                });
+                complete.countDown();
+                AtomicBoolean editing = new AtomicBoolean();
+                eventually(() -> {
+                    scenario.onActivity(activity -> editing.set(hasExportControls(activity)));
+                    return editing.get();
+                });
+            }
+        } finally {
+            complete.countDown();
+        }
+    }
+
+    @Test public void exportAppearanceKeepsExistingPairedAuthorization() {
+        ProbeOwner owner = new ProbeOwner() {
+            @Override public State state() { return State.READY; }
+        };
+        People.installKeyholder(owner);
+        ControllerPinManager.enterPairedAuthorization(owner);
+        try (androidx.test.core.app.ActivityScenario<com.subhub.app.capture.export.ExportAppearanceActivity> scenario =
+                     androidx.test.core.app.ActivityScenario.launch(com.subhub.app.capture.export.ExportAppearanceActivity.class)) {
+            scenario.onActivity(activity -> assertTrue(hasExportControls(activity)));
+        }
+    }
+
+    private static boolean hasExportControls(android.app.Activity activity) {
+        java.util.ArrayList<android.view.View> matches = new java.util.ArrayList<>();
+        activity.findViewById(android.R.id.content).findViewsWithText(matches,
+                activity.getString(com.subhub.app.R.string.export_independent_help), android.view.View.FIND_VIEWS_WITH_TEXT);
+        return !matches.isEmpty();
+    }
+
+    @Test public void positiveProtectionProofRefreshesBeforeIdleExpiry() throws InterruptedException {
+        selectDomOnly();
+        AtomicInteger reads = new AtomicInteger();
+        CountDownLatch refresh = new CountDownLatch(1);
+        People.installKeyholder(new ProbeOwner() {
+            @Override public State state() { return State.NONE; }
+            @Override public boolean withLocalAuthority(BooleanSupplier work) {
+                boolean allowed = work.getAsBoolean();
+                if (reads.incrementAndGet() == 2) refresh.countDown();
+                return allowed;
+            }
+        });
+        eventually(ControllerPinManager::isDomModeActive);
+        long oldProofExpiresBy = SystemClock.elapsedRealtime() + 30_100;
+        assertTrue("No predicate call should be needed to start renewal", refresh.await(34, TimeUnit.SECONDS));
+        SystemClock.sleep(Math.max(0, oldProofExpiresBy - SystemClock.elapsedRealtime()));
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(
+                () -> assertTrue(ControllerPinManager.isDomModeActive()));
+    }
+
     private void selectDomOnly() {
         assertTrue(backing.edit().putString(DeviceRolePreferences.KEY_MODE, "DOM_ONLY").commit());
         ControllerPinManager.initialize(target);

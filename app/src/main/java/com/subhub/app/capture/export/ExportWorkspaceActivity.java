@@ -22,7 +22,6 @@ import com.subhub.app.R;
 import com.subhub.app.capture.CensorRenderer;
 import com.subhub.app.databinding.ActivityExportWorkspaceBinding;
 import com.subhub.app.detection.DetectionEngine;
-import com.subhub.app.security.ControllerPinGate;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.util.PreferencePage;
@@ -192,15 +191,14 @@ public class ExportWorkspaceActivity extends PreferencePage {
     }
 
     private void openAppearance(boolean categories) {
-        ControllerPinGate.require(
-                this,
-                () ->
-                        startActivity(
-                                new Intent(this, ExportAppearanceActivity.class)
-                                        .putExtra(
-                                                ExportAppearanceActivity.EXTRA_SHOW_CATEGORIES,
-                                                categories)),
-                false);
+        ControllerPinManager.LocalProtectionAccess access = ControllerPinManager.isSessionUnlocked()
+                ? ControllerPinManager.LocalProtectionAccess.GRANTED : ControllerPinManager.localProtectionAccess();
+        if (access == ControllerPinManager.LocalProtectionAccess.DENIED) {
+            notice(getString(R.string.controller_pin_unlock_title));
+            return;
+        }
+        startActivity(new Intent(this, ExportAppearanceActivity.class)
+                .putExtra(ExportAppearanceActivity.EXTRA_SHOW_CATEGORIES, categories));
     }
     private void select(List<Uri> uris) {
         if (uris == null || uris.isEmpty()) return;
@@ -437,8 +435,12 @@ public class ExportWorkspaceActivity extends PreferencePage {
         boolean editable = !preparing && !running;
         pick.setEnabled(editable); configure.setEnabled(editable);
         areas.setEnabled(editable);
-        ControllerPinGate.markLocked(configure);
-        ControllerPinGate.markLocked(areas);
+        boolean unlocked = ControllerPinManager.isDomModeActive();
+        for (View action : new View[] {configure, areas}) {
+            action.setAlpha(unlocked ? 1f : .45f);
+            androidx.core.view.ViewCompat.setStateDescription(action,
+                    unlocked ? null : getString(R.string.controller_pin_unlock_title));
+        }
         setChoicesEnabled(qualityChoices, editable);
         setChoicesEnabled(detectionChoices, editable); mute.setEnabled(editable); deletion.setEnabled(editable);
         previewSelection.setEnabled(editable);

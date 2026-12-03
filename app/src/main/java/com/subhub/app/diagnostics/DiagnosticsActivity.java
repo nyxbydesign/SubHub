@@ -54,7 +54,7 @@ public final class DiagnosticsActivity extends AppCompatActivity {
     };
     private ActivityDiagnosticsBinding binding;
     private SettingsRepository settings;
-    private ControllerEditMode editMode;
+    private AutoCloseable authorityObservation;
     private MediaProjectionManager projectionManager;
     private final ExecutorService labIo = Executors.newSingleThreadExecutor(runnable -> {
         Thread thread = new Thread(runnable, "censor-lab-export");
@@ -140,27 +140,32 @@ public final class DiagnosticsActivity extends AppCompatActivity {
         binding.switchReplacementCandidate.setChecked(
                 com.subhub.app.censor.android.ProductCensorQualification.candidateSelected(this));
         binding.switchReplacementCandidate.setOnCheckedChangeListener((button, checked) -> {
-            if (!candidateAvailable || !ControllerPinManager.isDomModeActive()) {
+            if (!candidateAvailable || !mayEnableOverlay()) {
                 button.setChecked(com.subhub.app.censor.android.ProductCensorQualification.candidateSelected(this));
                 return;
             }
             com.subhub.app.censor.android.ProductCensorQualification.selectCandidate(this, checked);
         });
-        if (ControllerPinManager.isDomModeActive()) {
-            editMode = ControllerEditMode.bind(this, PrimaryHeader.editLockButton(binding.getRoot()), editing -> {
-                renderOverlayControl();
-                binding.switchReplacementCandidate.setEnabled(editing && candidateAvailable);
-            });
-        } else {
-            PrimaryHeader.editLockButton(binding.getRoot()).setVisibility(android.view.View.GONE);
-            renderOverlayControl();
-            binding.switchReplacementCandidate.setEnabled(false);
-        }
+        PrimaryHeader.editLockButton(binding.getRoot()).setOnClickListener(view -> {
+            if (mayEnableOverlay()) ControllerEditMode.switchWorkspace(this);
+        });
         render();
     }
 
     private boolean mayEnableOverlay() {
-        return editMode != null && editMode.isEditing();
+        return ControllerPinManager.hasLocalProtectionAuthority()
+                && com.subhub.app.people.PersonRoutes.isLocalTarget(getIntent());
+    }
+
+    private void renderAuthority() {
+        if (binding == null) return;
+        boolean editing = mayEnableOverlay();
+        android.widget.TextView button = PrimaryHeader.editLockButton(binding.getRoot());
+        if (editing) ControllerEditMode.renderButton(this, button);
+        else button.setVisibility(View.GONE);
+        binding.switchReplacementCandidate.setEnabled(editing
+                && com.subhub.app.censor.android.ProductCensorQualification.candidateSupported());
+        renderOverlayControl();
     }
 
     private void renderOverlayControl() {
@@ -182,13 +187,19 @@ public final class DiagnosticsActivity extends AppCompatActivity {
 
     @Override protected void onResume() {
         super.onResume();
-        if (editMode != null) editMode.refresh();
+        authorityObservation = ControllerPinManager.observeSession(this::renderAuthority);
+        renderAuthority();
         refreshHandler.removeCallbacks(refresh);
         refreshHandler.post(refresh);
     }
 
     @Override protected void onPause() {
         refreshHandler.removeCallbacks(refresh);
+        if (authorityObservation != null) {
+            try { authorityObservation.close(); }
+            catch (Exception impossible) { throw new IllegalStateException(impossible); }
+            authorityObservation = null;
+        }
         super.onPause();
     }
 
@@ -205,15 +216,15 @@ public final class DiagnosticsActivity extends AppCompatActivity {
 
     private void render() {
         if (binding == null) return;
-        renderOverlayControl();
+        renderAuthority();
         DiagnosticsRepository.Snapshot live = DiagnosticsRepository.snapshot();
         String state = live.isRunning() ? (live.isReady() ? "RUNNING" : "INITIALIZING") : "IDLE";
         binding.runtimeStatus.setText(String.format(Locale.ROOT,
-                "State: %s\nCapture: %s\nProvider: %s\nModel: %s\nModel input: %d × %d\nUptime: %s",
+                "State: %s\nCapture: %s\nProvider: %s\nModel: %s\nModel input: %d Ã— %d\nUptime: %s",
                 state, live.getMode(), live.getProvider(), live.getModel(), live.getResolution(),
                 live.getResolution(), duration(live.getUptimeMs())));
         binding.performanceStatus.setText(String.format(Locale.ROOT,
-                "Frames: %d processed / %d stale dropped\nRegions: %d total / %d latest\nInference: %d ms latest / %d ms average / %d ms peak\nStages: %d ms preprocess / %d ms runtime / %d ms postprocess\nFrame age before UI: %d ms\nEnd-to-end overlay publish: %d ms\nText: %d Accessibility candidates / %d stable / %d OCR stable\nOCR: %d runs / %d ms latest / %d ms average / %d ms peak / %d stale dropped\nLatest frame: %d × %d\nLast sanitized failure: %s",
+                "Frames: %d processed / %d stale dropped\nRegions: %d total / %d latest\nInference: %d ms latest / %d ms average / %d ms peak\nStages: %d ms preprocess / %d ms runtime / %d ms postprocess\nFrame age before UI: %d ms\nEnd-to-end overlay publish: %d ms\nText: %d Accessibility candidates / %d stable / %d OCR stable\nOCR: %d runs / %d ms latest / %d ms average / %d ms peak / %d stale dropped\nLatest frame: %d Ã— %d\nLast sanitized failure: %s",
                 live.getFrames(), live.getDroppedFrames(),
                 live.getTotalDetections(), live.getLastDetections(),
                 live.getLastInferenceMs(), live.getAverageInferenceMs(), live.getPeakInferenceMs(),
@@ -228,7 +239,7 @@ public final class DiagnosticsActivity extends AppCompatActivity {
 
         DetectorConfig config = settings.loadDetectorConfig();
         binding.configurationStatus.setText(String.format(Locale.ROOT,
-                "Preset: %s\nRequested model: %s\nInput: %d × %d\nCapture scale: %.0f%%\nInterval: %d ms\nConfidence: %.0f%%\nEnabled detector categories: %d",
+                "Preset: %s\nRequested model: %s\nInput: %d Ã— %d\nCapture scale: %.0f%%\nInterval: %d ms\nConfidence: %.0f%%\nEnabled detector categories: %d",
                 settings.loadDetectionPreset().preferenceValue(), config.getModelFilename(),
                 config.getInferenceResolution(), config.getInferenceResolution(),
                 config.getCaptureScale() * 100f, config.getDetectionIntervalMs(),

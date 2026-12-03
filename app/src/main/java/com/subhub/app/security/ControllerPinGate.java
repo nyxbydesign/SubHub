@@ -16,6 +16,7 @@ import android.widget.TextView;
 import androidx.appcompat.app.AlertDialog;
 
 import com.subhub.app.R;
+import com.subhub.app.penance.TamperTributeReporter;
 import com.subhub.app.util.AsyncUiScope;
 import com.subhub.app.util.ThemedDialogs;
 
@@ -106,7 +107,15 @@ public final class ControllerPinGate {
                 }
                 code.getText().clear();
                 setRecoveryFormEnabled(dialog, false, code, pin, confirmation);
-                work.loadSerial(job, () -> ControllerPinManager.enrollPairedBothPin(app, witness, value, freshCode),
+                work.loadSerial(job, () -> {
+                            ControllerAuthenticator.Result result =
+                                    ControllerPinManager.enrollPairedBothPin(app, witness, value, freshCode);
+                            if (result == ControllerAuthenticator.Result.INVALID
+                                    && ControllerPinManager.isPairedBothPinRecoveryCurrent(app, witness)) {
+                                TamperTributeReporter.record(app);
+                            }
+                            return result;
+                        },
                         result -> {
                             if (!dialog.isShowing()) return;
                             if (result == ControllerAuthenticator.Result.SUCCESS) {

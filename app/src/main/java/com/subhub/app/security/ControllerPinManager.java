@@ -41,14 +41,25 @@ public final class ControllerPinManager {
     private static final long PROTECTION_RETRY_MS = 2_000;
     private static ProtectionObservation localProtection;
     private static ProtectionObservation pendingProtection;
+    private static java.util.concurrent.ScheduledFuture<?> protectionRefresh;
+    private static ProtectionObservation scheduledProtection;
+    private static long lastProtectionUse;
     private static final class ProtectionWorker {
-        static final java.util.concurrent.Executor EXECUTOR = java.util.concurrent.Executors.newSingleThreadExecutor(
-                work -> new Thread(work, "subhub-protection-authority"));
+        static final java.util.concurrent.ScheduledThreadPoolExecutor EXECUTOR = newExecutor();
+
+        private static java.util.concurrent.ScheduledThreadPoolExecutor newExecutor() {
+            java.util.concurrent.ScheduledThreadPoolExecutor worker = new java.util.concurrent.ScheduledThreadPoolExecutor(
+                    1, work -> new Thread(work, "subhub-protection-authority"));
+            worker.setRemoveOnCancelPolicy(true);
+            return worker;
+        }
     }
     private static final class ProtectionObservation {
         final KeyholderProvider owner;
         final long revision;
         boolean allowed;
+        boolean conclusive;
+        long observedAt;
         long refreshAt;
         long expires;
 
@@ -342,6 +353,7 @@ public final class ControllerPinManager {
         workspaceWriteUncertain = !saved;
         workspaceRevision++;
         retireInternalStarts();
+        retireProtectionObservation();
         if (saved && !preservesPairedAuthorization) pairedAuthorization = null;
         if (saved) isDomModeActive();
         sessionChanged();
@@ -429,8 +441,7 @@ public final class ControllerPinManager {
     public static void lockNow() {
         synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
             pairedAuthorization = null;
-            localProtection = null;
-            pendingProtection = null;
+            retireProtectionObservation();
             workspaceRevision++;
             retireInternalStarts();
             sessionChanged();
@@ -440,20 +451,65 @@ public final class ControllerPinManager {
     /** Hot callers consume only a current observation. Provider reads run on the owner worker. */
     public static boolean isDomModeActive() {
         synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
-            if (isSessionUnlocked()) return true;
-            if (!isLocalDomWorkspaceUnlocked()) return false;
+            return isSessionUnlocked() || hasLocalProtectionAuthority();
+        }
+    }
+
+    public enum LocalProtectionAccess { GRANTED, PENDING, DENIED }
+
+    /** Local editors cannot borrow a paired peer's process authorization. */
+    public static boolean hasLocalProtectionAuthority() {
+        return localProtectionAccess() == LocalProtectionAccess.GRANTED;
+    }
+
+    public static LocalProtectionAccess localProtectionAccess() {
+        synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+            if (!isLocalDomWorkspaceUnlocked()) return LocalProtectionAccess.DENIED;
             KeyholderProvider owner = com.subhub.app.people.People.keyholder();
             long now = android.os.SystemClock.elapsedRealtime();
+            lastProtectionUse = now;
             ProtectionObservation current = localProtection;
             boolean usable = current != null && current.matches(owner, workspaceRevision) && now < current.expires;
-            if (usable && now < current.refreshAt) return current.allowed;
-            if (pendingProtection == null || !pendingProtection.matches(owner, workspaceRevision)) {
-                ProtectionObservation request = new ProtectionObservation(owner, workspaceRevision);
-                pendingProtection = request;
-                ProtectionWorker.EXECUTOR.execute(() -> observeProtection(request));
-            }
-            return usable && current.allowed;
+            if (!usable || now >= current.refreshAt) queueProtectionObservation(owner);
+            else if (current.allowed && protectionRefresh == null) scheduleProtectionRefresh(current);
+            if (!usable) return LocalProtectionAccess.PENDING;
+            if (current.allowed) return LocalProtectionAccess.GRANTED;
+            return current.conclusive ? LocalProtectionAccess.DENIED : LocalProtectionAccess.PENDING;
         }
+    }
+
+    private static void queueProtectionObservation(KeyholderProvider owner) {
+        if (pendingProtection != null && pendingProtection.matches(owner, workspaceRevision)) return;
+        ProtectionObservation request = new ProtectionObservation(owner, workspaceRevision);
+        pendingProtection = request;
+        ProtectionWorker.EXECUTOR.execute(() -> observeProtection(request));
+    }
+
+    private static void retireProtectionObservation() {
+        localProtection = null;
+        pendingProtection = null;
+        scheduledProtection = null;
+        if (protectionRefresh != null) {
+            protectionRefresh.cancel(false);
+            protectionRefresh = null;
+        }
+    }
+
+    private static void scheduleProtectionRefresh(ProtectionObservation observation) {
+        if (protectionRefresh != null) protectionRefresh.cancel(false);
+        scheduledProtection = observation;
+        protectionRefresh = ProtectionWorker.EXECUTOR.schedule(() -> {
+            synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+                if (scheduledProtection != observation) return;
+                scheduledProtection = null;
+                protectionRefresh = null;
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (now - lastProtectionUse < PROTECTION_REFRESH_MS && localProtection == observation
+                        && observation.matches(com.subhub.app.people.People.keyholder(), workspaceRevision)
+                        && isLocalDomWorkspaceUnlocked()) queueProtectionObservation(observation.owner);
+            }
+        }, Math.max(0, observation.refreshAt - android.os.SystemClock.elapsedRealtime()),
+                java.util.concurrent.TimeUnit.MILLISECONDS);
     }
 
     private static void observeProtection(ProtectionObservation request) {
@@ -464,7 +520,11 @@ public final class ControllerPinManager {
         boolean allowed = false;
         boolean stable = false;
         try {
-            allowed = request.owner.withLocalAuthority(com.subhub.app.people.People::isLocalConfigurationAllowed);
+            allowed = request.owner.withLocalAuthority(() -> {
+                boolean local = com.subhub.app.people.People.isLocalConfigurationAllowed();
+                if (local) request.observedAt = android.os.SystemClock.elapsedRealtime();
+                return local;
+            });
             stable = allowed || request.owner.state() == KeyholderProvider.State.READY;
         } catch (RuntimeException unavailable) {
             // Temporary denial is refreshed after the retry period.
@@ -474,12 +534,17 @@ public final class ControllerPinManager {
             pendingProtection = null;
             if (!request.matches(com.subhub.app.people.People.keyholder(), workspaceRevision)
                     || !isLocalDomWorkspaceUnlocked()) return;
-            request.allowed = allowed;
             long now = android.os.SystemClock.elapsedRealtime();
-            request.expires = now + (stable ? PROTECTION_REFRESH_MS : PROTECTION_RETRY_MS);
-            request.refreshAt = stable ? request.expires - PROTECTION_RETRY_MS : request.expires;
+            request.allowed = allowed && now - request.observedAt < PROTECTION_REFRESH_MS;
+            request.conclusive = request.allowed || stable && !allowed;
+            request.expires = request.allowed ? request.observedAt + PROTECTION_REFRESH_MS
+                    : now + (stable && !allowed ? PROTECTION_REFRESH_MS : PROTECTION_RETRY_MS);
+            request.refreshAt = request.allowed ? request.expires - PROTECTION_RETRY_MS : request.expires;
+            ProtectionObservation previous = localProtection;
             localProtection = request;
-            sessionChanged();
+            if (request.allowed || !request.conclusive) scheduleProtectionRefresh(request);
+            if (previous == null || previous.allowed != request.allowed
+                    || previous.conclusive != request.conclusive || previous.expires <= now) sessionChanged();
         }
     }
 
@@ -490,6 +555,7 @@ public final class ControllerPinManager {
             pairedAuthorization = provider;
             workspaceRevision++;
             retireInternalStarts();
+            retireProtectionObservation();
             sessionChanged();
         }
     }
@@ -509,6 +575,7 @@ public final class ControllerPinManager {
         workspaceWriteUncertain = true;
         workspaceRevision++;
         retireInternalStarts();
+        retireProtectionObservation();
         boolean saved = preferences.edit().putBoolean(KEY_DOM_WORKSPACE, selectDom).commit();
         workspaceWriteUncertain = !saved;
         if (saved && selectDom) isDomModeActive();
