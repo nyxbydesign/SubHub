@@ -5185,8 +5185,8 @@ final class AccessibilityLegacyPipeline {
         cancelPendingTextConfirmation();
         textRefreshRequested.set(false);
         long epoch = captureEpoch.token();
-        int captureWidth = latestCaptureWidth;
-        int captureHeight = latestCaptureHeight;
+        int captureWidthAtRequest = latestCaptureWidth;
+        int captureHeightAtRequest = latestCaptureHeight;
         textWorker.execute(() -> {
             long scanStartedUptime = SystemClock.uptimeMillis();
             long scanMotionGeneration = motionGeneration.get();
@@ -5203,6 +5203,9 @@ final class AccessibilityLegacyPipeline {
                 long rootReadyUptime = SystemClock.uptimeMillis();
                 if (root == null || !isCurrentCapture(epoch)) return;
                 Rect screen = screenBounds();
+                TextDetectionCoordinateMapper.CaptureBasis basis = TextDetectionCoordinateMapper.captureOrScreen(
+                        captureWidthAtRequest, captureHeightAtRequest, screen.width(), screen.height());
+                int captureWidth = basis.width(), captureHeight = basis.height();
                 scan = accessibilityText.detectWithMetrics(
                         root, config, screen.width(), screen.height(),
                         usesSemanticTextModel(detectorConfig),
@@ -5628,8 +5631,14 @@ final class AccessibilityLegacyPipeline {
                 CensorLabLog.i(TAG, "TEXT_PUBLISH skipped=stale source=" + source);
                 return;
             }
-            int width = Math.max(1, latestCaptureWidth);
-            int height = Math.max(1, latestCaptureHeight);
+            int width = latestCaptureWidth;
+            int height = latestCaptureHeight;
+            Rect viewport = null;
+            if (!TextDetectionCoordinateMapper.hasCaptureBasis(width, height)) {
+                viewport = screenBounds();
+                width = viewport.width();
+                height = viewport.height();
+            }
             ScrollPosition current = currentScrollPosition();
             List<Detection> detections = cachedTextForFrame(
                     width, height, current.scrollX, current.scrollY);
@@ -5641,7 +5650,7 @@ final class AccessibilityLegacyPipeline {
                 return;
             }
             lastPublishedTextFingerprint = fingerprint;
-            Rect viewport = screenBounds();
+            if (viewport == null) viewport = screenBounds();
             overlay.setTapSource(CensorLabCensorSession.isActive(), sourceTapScope);
             overlay.updateWorldText(detections, width, height,
                     current.scrollX, current.scrollY,
