@@ -166,6 +166,9 @@ final class AccessibilityLegacyPipeline {
         values.put("fastSequence", selected.fastSubmissionSequence.get());
         values.put("legacyFastNativeRuns", selected.legacyFastNativeRuns.get());
         values.put("legacyFastReuses", selected.legacyFastReuses.get());
+        values.put("sharedSrgbHardwareCopies", selected.sharedSrgbHardwareCopies.get());
+        values.put("sharedSrgbReuses", selected.sharedSrgbReuses.get());
+        values.put("sharedSrgbAliasCopies", selected.sharedSrgbAliasCopies.get());
         values.put("retiredVisual", selected.nativeImageRetiredVisual.get());
         int visual = 0, text = 0;
         List<Integer> textTrackIds = new ArrayList<>();
@@ -205,10 +208,12 @@ final class AccessibilityLegacyPipeline {
                 SystemClock.uptimeMillis() + NativeImageSizeSnapshotReader.MAXIMUM_READ_MS);
     }
 
-    private static NativeImageRasterWitness.Raster nativeImageRaster(Bitmap source) {
+    private static NativeImageRasterWitness.Raster nativeImageRaster(
+            Bitmap source, InferenceBitmapPreparer.SharedSrgbReadback shared) {
         InferenceBitmapPreparer.Prepared prepared = null;
         try {
-            prepared = InferenceBitmapPreparer.prepare(source, NativeImageRasterWitness.MAXIMUM_SIDE, false);
+            prepared = InferenceBitmapPreparer.prepare(
+                    source, NativeImageRasterWitness.MAXIMUM_SIDE, false, shared);
             if (prepared == null) return null;
             Bitmap bitmap = prepared.bitmap;
             int[] pixels = new int[bitmap.getWidth() * bitmap.getHeight()];
@@ -516,6 +521,9 @@ final class AccessibilityLegacyPipeline {
     private final AtomicInteger nativeScreenshotRequests = new AtomicInteger();
     private final AtomicLong legacyFastNativeRuns = new AtomicLong();
     private final AtomicLong legacyFastReuses = new AtomicLong();
+    private final AtomicLong sharedSrgbHardwareCopies = new AtomicLong();
+    private final AtomicLong sharedSrgbReuses = new AtomicLong();
+    private final AtomicLong sharedSrgbAliasCopies = new AtomicLong();
     private final PipelineMain main = new PipelineMain();
     private final class PipelineMain {
         boolean post(Runnable action) { return post(action, () -> {}); }
@@ -1681,6 +1689,7 @@ final class AccessibilityLegacyPipeline {
         Bitmap wrapped = null;
         Bitmap frame = null;
         Bitmap textOnlyFrame = null;
+        InferenceBitmapPreparer.SharedSrgbReadback sharedReadback = null;
         HardwareBuffer buffer = result.getHardwareBuffer();
         boolean releaseLocally = true;
         try {
@@ -1720,7 +1729,11 @@ final class AccessibilityLegacyPipeline {
                                 captureWindow, nativeImageSourceCurrent(imageSource, requestedWindowId)),
                         imageAfter, 1000L);
                 if (imageAdmission.reason == NativeImageSizePolicy.Reason.RASTER_UNKNOWN) {
-                    NativeImageRasterWitness.Raster raster = nativeImageRaster(wrapped);
+                    if (captureWindow && captureTime.valid && !requestedLabCensor
+                            && mayShareCpuReadback(imageSource, requestedWindowId)) {
+                        sharedReadback = InferenceBitmapPreparer.shareSrgbReadback(wrapped);
+                    }
+                    NativeImageRasterWitness.Raster raster = nativeImageRaster(wrapped, sharedReadback);
                     imageAdmission = NativeImageSizePolicy.evaluate(imageBefore,
                             new NativeImageSizePolicy.Capture(imageBefore == null ? null : imageBefore.scope, screenshotRequestId,
                                     imageDispatchMs, imageCallbackMs, wrapped.getWidth(), wrapped.getHeight(),
@@ -1741,12 +1754,15 @@ final class AccessibilityLegacyPipeline {
                 if (!imageAdmission.requiresImageAnalysis()) {
                     if (overlayNeedsSourceFrame) {
                         InferenceBitmapPreparer.Prepared textPrepared = InferenceBitmapPreparer.prepare(wrapped,
-                                fastInferenceFrameResolution(currentConfig, fastDetector != null, true), true);
+                                fastInferenceFrameResolution(currentConfig, fastDetector != null, true), true,
+                                sharedReadback != null && mayShareCpuReadback(imageSource, requestedWindowId)
+                                        ? sharedReadback : null);
                         if (textPrepared != null) textOnlyFrame = textPrepared.bitmap;
                     }
                     long textDocument = !overlayNeedsSourceFrame || textOnlyFrame != null
                             ? retireBelowMinimumVisuals(imageSource, requestedWindowId) : -1L;
                     if (textDocument >= 0L) {
+                        if (sharedReadback != null) sharedReadback.close();
                         if (!updateBelowMinimumTextTracks(imageSource, requestedWindowId, textDocument,
                                 wrapped.getWidth(), wrapped.getHeight(), sourceScrollX, sourceScrollY,
                                 requestedLabCensor)) return;
@@ -1865,7 +1881,9 @@ final class AccessibilityLegacyPipeline {
                 }
             }
             if (prepared == null) prepared = InferenceBitmapPreparer.prepare(
-                    wrapped, fastFrameResolution, overlayNeedsSourceFrame);
+                    wrapped, fastFrameResolution, overlayNeedsSourceFrame,
+                    sharedReadback != null && mayShareCpuReadback(imageSource, requestedWindowId)
+                            ? sharedReadback : null);
             if (prepared == null) return;
             if (BuildConfig.DEBUG) {
                 CensorLabLog.i(TAG, "CAPTURE_PREPARE id=" + requestedAtUptimeMillis
@@ -1878,6 +1896,7 @@ final class AccessibilityLegacyPipeline {
             }
             traceCaptureStage(requestedAtUptimeMillis, "prepare-end");
             frame = prepared.bitmap;
+            if (sharedReadback != null) sharedReadback.close();
             SpatialRegionCache.Frame spatialFrame = null;
             if (spatialCacheExperiment || spatialTrackingExperiment) {
                 long started = android.os.Debug.threadCpuTimeNanos();
@@ -1998,12 +2017,27 @@ final class AccessibilityLegacyPipeline {
             DiagnosticsRepository.fail(DIAGNOSTICS_MODE, error);
             Log.w(TAG, "Could not process accessibility screenshot", error);
         } finally {
-            if (textOnlyFrame != null && !textOnlyFrame.isRecycled()) textOnlyFrame.recycle();
-            if (frame != null && !frame.isRecycled()) frame.recycle();
-            if (wrapped != null && !wrapped.isRecycled()) wrapped.recycle();
-            if (releaseLocally && buffer != null) releaseBuffer.accept(buffer);
-            finishScreenshotRequest(screenshotRequestId);
+            try {
+                if (sharedReadback != null) {
+                    sharedSrgbHardwareCopies.addAndGet(sharedReadback.hardwareCopies());
+                    sharedSrgbReuses.addAndGet(sharedReadback.reuses());
+                    sharedSrgbAliasCopies.addAndGet(sharedReadback.aliasCopies());
+                    sharedReadback.close();
+                }
+            } finally {
+                if (textOnlyFrame != null && !textOnlyFrame.isRecycled()) textOnlyFrame.recycle();
+                if (frame != null && !frame.isRecycled()) frame.recycle();
+                if (wrapped != null && !wrapped.isRecycled()) wrapped.recycle();
+                if (releaseLocally && buffer != null) releaseBuffer.accept(buffer);
+                finishScreenshotRequest(screenshotRequestId);
+            }
         }
+    }
+
+    private boolean mayShareCpuReadback(NativeImageSizeSnapshot.Source source, int windowId) {
+        DetectionEngine realtime = fastDetector;
+        return !gpuPreparationExperiment && realtime != null && "CPU".equals(realtime.getActiveProvider())
+                && nativeImageSourceCurrent(source, windowId);
     }
 
     private long enqueueInference(InferenceFrame candidate) {
