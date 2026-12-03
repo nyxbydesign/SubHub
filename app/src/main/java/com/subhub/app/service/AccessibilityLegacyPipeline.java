@@ -528,6 +528,9 @@ final class AccessibilityLegacyPipeline {
                     exact == null ? action : () -> exact.postNormal(action, discarded));
         }
         void removeCallbacks(Runnable action) { pipelineCallbacks.removeCallbacks(action); }
+        void removeMainThreadCallbacks(Runnable action) {
+            pipelineCallbacks.removeCallbacks(action, osMain::removeCallbacks);
+        }
         android.os.Looper getLooper() { return osMain.getLooper(); }
     }
 
@@ -546,20 +549,23 @@ final class AccessibilityLegacyPipeline {
     private volatile boolean screenRetirementFailed;
     private final android.content.BroadcastReceiver powerReceiver = new android.content.BroadcastReceiver() {
         @Override public void onReceive(android.content.Context context, android.content.Intent intent) {
-            if (legacyParked) return;
-            if (android.content.Intent.ACTION_SCREEN_OFF.equals(intent.getAction())
-                    || android.content.Intent.ACTION_SCREEN_ON.equals(intent.getAction())
-                    || android.content.Intent.ACTION_USER_PRESENT.equals(intent.getAction())) {
-                usageSession.reset();
-                usageForegroundPackage = "";
-                refreshCensorScreen(intent.getAction());
+            String action = intent.getAction();
+            if (android.content.Intent.ACTION_SCREEN_OFF.equals(action)
+                    || android.content.Intent.ACTION_SCREEN_ON.equals(action)
+                    || android.content.Intent.ACTION_USER_PRESENT.equals(action)) {
+                if (legacyParked) {
+                    // Track the real power signal across a Demo handoff without resuming effects.
+                    censorScreen.refresh(action);
+                    return;
+                }
+                refreshCensorScreen(action);
                 if (running) {
                     if (!productQualificationRoute && censorScreen.eligible()) syncForegroundFromActiveRoot(System.currentTimeMillis());
                     reevaluateRecognition();
                 }
                 return;
             }
-            if (!android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED.equals(intent.getAction()) || !running) return;
+            if (!android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED.equals(action) || !running) return;
             if (productQualificationRoute && Build.VERSION.SDK_INT >= 34) {
                 if (productSession != null) productSession.powerPolicyChanged();
             } else {
@@ -734,25 +740,63 @@ final class AccessibilityLegacyPipeline {
                     + " durationMs=" + (now - scrollTraceStartedUptime));
         }
     };
-    private final Runnable timerTick = new Runnable() {
-        @Override public void run() {
-            if (!running) return;
-            try {
-                long now = System.currentTimeMillis();
-                if (!productQualificationRoute) syncForegroundFromActiveRoot(now);
-                accountForegroundUsage(now);
-                boolean limited = enforceForegroundLimit(now);
-                if (!productQualificationRoute || !limited) reevaluateRecognition();
-                reevaluateSubliminals();
-                refreshHardcoreSettingsGuard();
-            } catch (RuntimeException error) {
-                DiagnosticsRepository.fail(DIAGNOSTICS_MODE, error);
-                Log.e(TAG, "Accessibility service tick failed", error);
-            } finally {
-                if (running) main.postDelayed(this, 1_000L);
+    // Main-confined. A managed continuation can outlive cancellation of its original Handler
+    // relay, so a callback must still be the current one before it can touch the pipeline.
+    private Runnable pendingTimerTick;
+    private boolean timerTickExecuting, timerScreenEligible;
+    private long timerTickRuns;
+
+    private boolean timerTickEligible() {
+        DeviceAccessibilityAttachment exact = managedAttachment;
+        return running && !legacyParked && (exact == null || exact.active())
+                && (timerScreenEligible || censorScreen.needsReconciliation());
+    }
+
+    private void scheduleTimerTick(long delayMillis) {
+        if (pendingTimerTick != null || timerTickExecuting || !timerTickEligible()) return;
+        Runnable callback = new Runnable() {
+            @Override public void run() {
+                if (BuildConfig.DEBUG) timerTickRuns++;
+                if (pendingTimerTick != this) return;
+                pendingTimerTick = null;
+                timerTick();
             }
+        };
+        pendingTimerTick = callback;
+        if (!main.postDelayed(callback, delayMillis)) pendingTimerTick = null;
+    }
+
+    private void cancelTimerTick() {
+        Runnable callback = pendingTimerTick;
+        pendingTimerTick = null;
+        if (callback != null) main.removeMainThreadCallbacks(callback);
+    }
+
+    private void timerTick() {
+        timerTickExecuting = true;
+        try {
+            if (!timerTickEligible()) return;
+            if (!timerScreenEligible || !censorScreen.eligible()) {
+                // The lock can change before its broadcast is handled. Retire the existing
+                // screen effects at the observed boundary as well.
+                refreshCensorScreen(null);
+                if (!timerScreenEligible) return;
+            }
+            long now = System.currentTimeMillis();
+            if (!productQualificationRoute) syncForegroundFromActiveRoot(now);
+            accountForegroundUsage(now);
+            boolean limited = enforceForegroundLimit(now);
+            if (!productQualificationRoute || !limited) reevaluateRecognition();
+            reevaluateSubliminals();
+            refreshHardcoreSettingsGuard();
+        } catch (RuntimeException error) {
+            DiagnosticsRepository.fail(DIAGNOSTICS_MODE, error);
+            Log.e(TAG, "Accessibility service tick failed", error);
+        } finally {
+            timerTickExecuting = false;
+            scheduleTimerTick(1_000L);
         }
-    };
+    }
 
     public static boolean isRunning() { AccessibilityLegacyPipeline p = censorInstance; return p != null && p.running; }
     public static boolean isRecognitionActive() { AccessibilityLegacyPipeline p = censorInstance; return p != null && p.recognitionActive; }
@@ -774,12 +818,18 @@ final class AccessibilityLegacyPipeline {
         if (censorScreen == null) return;
         censorScreen.refresh(action);
         boolean eligible = censorScreen.eligible();
+        timerScreenEligible = eligible;
         long generation = censorScreen.generation();
         boolean changed = censorScreenGeneration != generation;
         censorScreenGeneration = generation;
+        if (!eligible || changed || action != null) {
+            usageSession.reset();
+            usageForegroundPackage = "";
+        }
         // Capture the observed boundary before cancellation or native retirement can delay it.
         if (changed || action != null) durationChanged();
         if (!eligible) {
+            if (!censorScreen.needsReconciliation()) cancelTimerTick();
             syncPopupParticipation( false);
             if (subliminalOverlay != null) subliminalOverlay.setEligible(false);
         }
@@ -789,7 +839,12 @@ final class AccessibilityLegacyPipeline {
             deactivateRecognition();
             retireScreenWorkers();
         }
-        if (eligible) screenSuspended = false;
+        if (eligible) {
+            screenSuspended = false;
+            scheduleTimerTick(0L);
+        } else if (censorScreen.needsReconciliation()) {
+            scheduleTimerTick(1_000L);
+        }
     }
     private void durationChanged() {
         long wall = System.currentTimeMillis(), elapsed = SystemClock.elapsedRealtime();
@@ -957,7 +1012,7 @@ final class AccessibilityLegacyPipeline {
         managedCloseStarted = true;
         if (censorInstance == this) censorInstance = null;
         screenshotScheduler.stop();
-        main.removeCallbacks(timerTick); main.removeCallbacks(anchorTelemetry);
+        cancelTimerTick(); main.removeCallbacks(anchorTelemetry);
         main.removeCallbacks(settledHardcoreGuardRefresh); main.removeCallbacks(settledTextRefresh);
         main.removeCallbacks(contentTextRefresh); main.removeCallbacks(staleAccessibilityTextExpiry);
         main.removeCallbacks(settledScrollTrace);
@@ -1048,6 +1103,7 @@ final class AccessibilityLegacyPipeline {
         MainThreadSampler.startIfArmed(host);
         settings = new SettingsRepository(host);
         censorScreen = new com.subhub.app.censor.android.CensorScreenState(host);
+        timerScreenEligible = censorScreen.eligible();
         censorScreenGeneration = censorScreen.generation();
         censorInstance = this;
         android.content.IntentFilter powerFilter = new android.content.IntentFilter(
@@ -1097,7 +1153,7 @@ final class AccessibilityLegacyPipeline {
         configureAccessibilityCadence(settings.loadDetectorConfig());
         if (managedModulesOnly) {
             registerRuntimePreferences();
-            running = true; durationChanged(); main.post(timerTick);
+            running = true; durationChanged(); scheduleTimerTick(0L);
             return; // API26+ source modules only: no pixel/model/OCR/capture worker construction.
         }
         if (productQualificationRoute && Build.VERSION.SDK_INT >= 34) {
@@ -1106,7 +1162,7 @@ final class AccessibilityLegacyPipeline {
             running = true;
             connectProductQualification();
             durationChanged();
-            main.post(timerTick);
+            scheduleTimerTick(0L);
             return; // No legacy model, text, motion, capture or lookup worker is initialized.
         }
         smutTextClassifier = new SmutTextClassifier(host);
@@ -1174,7 +1230,7 @@ final class AccessibilityLegacyPipeline {
             dwellTracker.clear();
             tapTracker.clear();
         });
-        main.post(timerTick);
+        scheduleTimerTick(0L);
         chromeGeometryProbe = ChromeGeometryProbe.startIfArmed(host);
     }
 
@@ -7841,10 +7897,10 @@ final class AccessibilityLegacyPipeline {
                 || subliminalOverlay == null || !subliminalOverlay.canParkLegacy()
                 || PopupStormManager.physicalResourcesOccupied())
             return ScreenshotAccessibilityService.LegacyParking.BLOCKED;
-        main.removeCallbacks(timerTick);
+        cancelTimerTick();
         if (idleRetirement != null) main.removeCallbacks(idleRetirement);
         if (nativeScreenshotRequests.get() != 0 || pipelineCallbacks.outstanding() != 0 || hasPendingScrollLookup()) {
-            main.postDelayed(timerTick, 1000L);
+            scheduleTimerTick(1_000L);
             return ScreenshotAccessibilityService.LegacyParking.BUSY;
         }
         detachLaunchBlocks();
@@ -7861,7 +7917,7 @@ final class AccessibilityLegacyPipeline {
             legacySettingsChangedWhileParked = false;
             reloadSettings();
         }
-        main.post(timerTick);
+        refreshCensorScreen(null);
     }
 
     void destroyLegacy() {
@@ -7887,7 +7943,7 @@ final class AccessibilityLegacyPipeline {
         if (Build.VERSION.SDK_INT >= 34) closeNativeImageSizeReader();
         if (scrollLookup != null) scrollLookup.close();
         if (scrollLookupWorker != null) scrollLookupWorker.shutdown();
-        main.removeCallbacks(timerTick);
+        cancelTimerTick();
         deactivateRecognition();
         popupManager().stop();
         if (settings != null) {

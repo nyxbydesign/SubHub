@@ -16,6 +16,25 @@ public final class AccessibilityTaskQueuesTest {
         assertTrue(owner.drained()); assertEquals(1, closed.get()); assertEquals(1, q.callbacks.size());
         q.run(); assertEquals(0, ran.get()); assertTrue(owner.drained());
     }
+    @Test public void handlerRemovalRemovesOnlyTheDetachedRelay() {
+        AccessibilityTaskQueues owner = new AccessibilityTaskQueues();
+        Queue q = new Queue();
+        Runnable idle = () -> fail("Detached heartbeat must never run");
+        AtomicInteger active = new AtomicInteger();
+        owner.post(q, idle);
+        owner.post(q, active::incrementAndGet);
+        Runnable detached = q.callbacks.peekFirst();
+        owner.removeCallbacks(idle, relay -> {
+            assertSame(detached, relay);
+            assertTrue(q.callbacks.removeFirstOccurrence(relay));
+        });
+        assertEquals(1, q.callbacks.size());
+        detached.run();
+        q.run();
+        assertEquals(1, active.get());
+        owner.seal(() -> {});
+        assertTrue(owner.drained());
+    }
     @Test public void canceledWhileRunningWaitsActualBodyReturn() throws Exception {
         AccessibilityTaskQueues owner = new AccessibilityTaskQueues(); Queue q = new Queue();
         CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
