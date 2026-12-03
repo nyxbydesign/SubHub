@@ -16,6 +16,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
@@ -215,6 +216,7 @@ public final class PointsUiAndroidTest {
                         .findFirst().orElseThrow();
                 try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
                     awaitTag(scenario, "points_recent_activity");
+                    expectReason(scenario, context.getString(R.string.points_used));
                     onView(withText(R.string.view_activity)).perform(NativeUiActions.revealAboveNavigation(), click());
                     String returnTag = "points_return_use:" + used.id();
                     awaitTag(scenario, returnTag);
@@ -222,6 +224,12 @@ public final class PointsUiAndroidTest {
                     capture(scenario, "points-history-native.png");
                     onView(withTagValue(is((Object) returnTag))).perform(click());
                     await(() -> author.state(fixture.subPerson).returnedUses().contains(used.id()));
+                    expectReason(scenario, context.getString(R.string.points_returned));
+                    scenario.onActivity(activity ->
+                            assertNull(activity.findViewById(R.id.role_page_body).findViewWithTag(returnTag)));
+                    onView(withId(R.id.button_back)).perform(click());
+                    awaitTag(scenario, "points_recent_activity");
+                    expectReason(scenario, context.getString(R.string.points_returned));
                 }
                 transfer(fixture, dom, domPeer, sub, subPeer);
                 assertEquals(3, buyer.state(PersonId.LOCAL).inventory().size());

@@ -9,6 +9,7 @@ import java.util.*;
 
 /** A recurring task keeps its wall clock and IANA zone, independently of either device's zone. */
 public final class TaskDefinition {
+    public static final int MAX_TITLE_LENGTH = 160;
     public static final long MAX_DURATION_MILLIS = 30L * 24 * 60 * 60 * 1000;
     public final String id, title, text;
     public final LocalDateTime firstStart;
@@ -30,7 +31,7 @@ public final class TaskDefinition {
             TaskAttachment attachment, int pointsReward) {
         this.id = RemoteProtocol.identifier(id);
         if (pointsReward < 0) throw new IllegalArgumentException("Invalid task points reward");
-        if (title == null || title.trim().isEmpty() || title.length() > 160 || text == null
+        if (title == null || title.trim().isEmpty() || title.length() > MAX_TITLE_LENGTH || text == null
                 || text.length() > 8000 || firstStart == null || zone == null || weekdays == null
                 || firstStart.getYear() < 2000 || firstStart.getYear() > 2100
                 || firstStart.getSecond() != 0 || firstStart.getNano() != 0
@@ -95,7 +96,7 @@ public final class TaskDefinition {
             DayOfWeek day = DayOfWeek.of((int) number);
             if (!days.add(day)) throw new JSONException("Duplicate weekday");
         }
-        return new TaskDefinition(TaskJson.text(value, "id", 128), TaskJson.text(value, "title", 160),
+        return new TaskDefinition(TaskJson.text(value, "id", 128), TaskJson.text(value, "title", MAX_TITLE_LENGTH),
                 TaskJson.text(value, "text", 8000), LocalDateTime.parse(TaskJson.text(value, "start", 32)),
                 ZoneId.of(TaskJson.text(value, "zone", 80)), RemoteProtocol.integer(value, "duration"), days,
                 TaskJson.bool(value, "allowRefusal"), TaskJson.bool(value, "failureTribute"),
