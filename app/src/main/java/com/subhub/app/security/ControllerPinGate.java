@@ -112,7 +112,8 @@ public final class ControllerPinGate {
                                     ControllerPinManager.enrollPairedBothPin(app, witness, value, freshCode);
                             if (result == ControllerAuthenticator.Result.INVALID
                                     && ControllerPinManager.isPairedBothPinRecoveryCurrent(app, witness)) {
-                                TamperTributeReporter.record(app);
+                                // Ledger work must neither hold the PIN form nor depend on its lifecycle.
+                                java.util.concurrent.CompletableFuture.runAsync(() -> TamperTributeReporter.record(app));
                             }
                             return result;
                         },

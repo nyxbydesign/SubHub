@@ -175,6 +175,7 @@ public final class DeviceRoleAndroidTest {
             onView(withTagValue(is("device_role:SUB_ONLY"))).check(matches(org.hamcrest.Matchers.not(isEnabled())));
             onView(withTagValue(is("device_role:BOTH"))).perform(scrollTo(), click());
             onView(withHint(R.string.authenticator_code)).inRoot(isDialog()).check(matches(isDisplayed()));
+            waitForControllerKeyboard();
             onView(withText(android.R.string.cancel)).inRoot(isDialog()).perform(click());
             assertEquals(0, verifications.get());
             assertFalse(ControllerPinManager.isConfigured(context));
@@ -183,6 +184,7 @@ public final class DeviceRoleAndroidTest {
             onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).perform(replaceText("5729"));
             onView(withHint(R.string.controller_pin_confirm_label)).inRoot(isDialog())
                     .perform(replaceText("5729"), closeSoftKeyboard());
+            waitForControllerKeyboard();
             onView(withText(R.string.controller_pin_set)).inRoot(isDialog()).perform(click());
             assertEquals(0, verifications.get());
             assertFalse(ControllerPinManager.isConfigured(context));
@@ -202,6 +204,7 @@ public final class DeviceRoleAndroidTest {
             onView(withId(R.id.button_edit_lock)).perform(click());
             onView(withHint(R.string.controller_pin_label)).inRoot(isDialog())
                     .perform(replaceText("5729"), closeSoftKeyboard());
+            waitForControllerKeyboard();
             onView(withText(R.string.controller_pin_unlock)).inRoot(isDialog()).perform(click());
             assertTrue(DeviceRolePreferences.isDomWorkspace(context));
             assertTrue(new AppModeManager(context).isArmed());
@@ -212,7 +215,12 @@ public final class DeviceRoleAndroidTest {
     private static void submitKeyholderCode(String value) {
         onView(withHint(R.string.authenticator_code)).inRoot(isDialog())
                 .perform(replaceText(value), closeSoftKeyboard());
+        waitForControllerKeyboard();
         onView(withText(R.string.controller_pin_set)).inRoot(isDialog()).perform(click());
+    }
+
+    private static void waitForControllerKeyboard() {
+        androidx.test.uiautomator.UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).waitForIdle();
     }
 
     private static void awaitView(org.hamcrest.Matcher<View> view, org.hamcrest.Matcher<View> state) {
