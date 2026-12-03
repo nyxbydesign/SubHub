@@ -19,8 +19,11 @@ import android.widget.TextView;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.filters.SdkSuppress;
 import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.work.Constraints;
+import androidx.work.ExistingPeriodicWorkPolicy;
 import androidx.work.ListenableWorker;
 import androidx.work.NetworkType;
+import androidx.work.PeriodicWorkRequest;
 import androidx.work.WorkInfo;
 import androidx.work.WorkManager;
 import androidx.work.Worker;
@@ -210,6 +213,41 @@ public final class DevelopmentUpdateScheduleAndroidTest {
         assertEquals(1, workerRuns.get());
         write("result.json", new JSONObject().put("stableThirtySecondsStillFresh", true)
                 .put("devSixtyOneSecondsStale", true).put("fakeWorkerRuns", 1));
+    }
+
+    @Test public void coldRestoreMigratesPeriodicJobWithoutQueueingImmediateCheck() throws Exception {
+        state.setAutomaticChecks(true);
+        state.setLastCheck(0L);
+        PeriodicWorkRequest legacy = new PeriodicWorkRequest.Builder(UpdateCheckWorker.class, 6, TimeUnit.HOURS)
+                .setConstraints(new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .build();
+        manager.enqueueUniquePeriodicWork(UpdateScheduler.PERIODIC_NAME, ExistingPeriodicWorkPolicy.KEEP, legacy)
+                .getResult().get(5, TimeUnit.SECONDS);
+        assertInterval(periodic(), TimeUnit.HOURS.toMillis(6));
+
+        UpdateScheduler.restoreBackgroundSchedule(context);
+        WorkInfo restored = periodic();
+        assertEquals(legacy.getId(), restored.getId());
+        assertInterval(restored, TimeUnit.MINUTES.toMillis(15));
+        assertFalse(restored.getTags().contains(UpdateScheduler.VISIBLE_CHECK_TAG));
+        assertTrue(manager.getWorkInfosForUniqueWork(UpdateScheduler.IMMEDIATE_NAME).get(5, TimeUnit.SECONDS).isEmpty());
+        assertEquals(0, workerRuns.get());
+
+        try (ActivityScenario<UpdatesActivity> scenario = ActivityScenario.launch(UpdatesActivity.class)) {
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            List<WorkInfo> immediate = manager.getWorkInfosForUniqueWork(UpdateScheduler.IMMEDIATE_NAME)
+                    .get(5, TimeUnit.SECONDS);
+            assertEquals(1, immediate.size());
+            WorkInfo visible = immediate.get(0);
+            assertTrue(visible.getTags().contains(UpdateScheduler.VISIBLE_CHECK_TAG));
+            assertEquals(NetworkType.CONNECTED, visible.getConstraints().getRequiredNetworkType());
+            assertEquals(0, workerRuns.get());
+            WorkManagerTestInitHelper.getTestDriver(context).setAllConstraintsMet(visible.getId());
+            awaitState(visible.getId(), WorkInfo.State.SUCCEEDED);
+            assertEquals(1, workerRuns.get());
+        }
+        write("result.json", new JSONObject().put("migratedOriginalPeriodic", true)
+                .put("coldHasNoImmediateJob", true).put("visibleFakeWorkerRuns", workerRuns.get()));
     }
 
     @Test public void nativeHistoryShowsPreviewTimeAndPreservesStableAndLegacyDates() throws Exception {

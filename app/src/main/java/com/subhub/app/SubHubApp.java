@@ -83,7 +83,7 @@ public final class SubHubApp extends Application {
         com.subhub.app.tasks.InternalTaskRuntime.install(this);
         new UpdateStateStore(this).cleanupInstalled(BuildConfig.VERSION_CODE);
         UpdateScheduler.install(this);
-        UpdateScheduler.synchronize(this);
+        UpdateScheduler.restoreBackgroundSchedule(this);
         HardcoreReadinessNotificationManager.refresh(this);
     }
 }
