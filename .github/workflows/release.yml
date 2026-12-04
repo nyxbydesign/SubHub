@@ -71,8 +71,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          resolved_rc="$(python3 scripts/require_active_rc.py --repository "$GITHUB_REPOSITORY" \
+            --resolve-dev-candidate --previous-revision "$PUSH_BEFORE")"
           dev_sequence="$(python3 scripts/dev_release_cycle.py \
             --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-number "$CI_RUN_NUMBER")"
+          echo "RESOLVED_RC=$resolved_rc" >> "$GITHUB_ENV"
           echo "DEV_SEQUENCE=$dev_sequence" >> "$GITHUB_ENV"
       - name: Verify tag and version metadata
         id: version
@@ -88,7 +91,7 @@ jobs:
           if [[ "$DEV_BUILD" == "true" ]]; then
             python3 scripts/release_version.py \
               --ci-run-number "$CI_RUN_NUMBER" --dev-build --dev-sequence "$DEV_SEQUENCE" \
-              --previous-revision "$PUSH_BEFORE" \
+              --resolved-release-candidate "$RESOLVED_RC" \
               --github-output "${GITHUB_OUTPUT}"
           elif [[ "$PUBLISH_RELEASE" == "true" ]]; then
             # A stable tag must identify the tested source on master, never an arbitrary branch.
@@ -113,6 +116,11 @@ jobs:
           if [[ "$DEV_BUILD" == "true" ]]; then
             echo "RELEASE_TAG=$EFFECTIVE_TAG" >> "$GITHUB_ENV"
           fi
+      - name: Enforce the active release candidate series
+        if: env.PUBLISH_RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/require_active_rc.py --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG"
       - name: Require a published release candidate before stable signing
         if: env.PUBLISH_RELEASE == 'true' && env.DEV_BUILD != 'true'
         env:
@@ -337,6 +345,7 @@ jobs:
               raise SystemExit(f"Release asset mismatch: expected {expected}, got {actual}")
           PY
 
+          python3 scripts/require_active_rc.py --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG"
           gh release edit "${RELEASE_TAG}" --draft=false
 
       - name: Record private signed-build provenance

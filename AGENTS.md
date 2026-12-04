@@ -344,10 +344,13 @@ To cut an RC, add or change `RELEASE_CANDIDATE` in `version.properties` in the s
 as the candidate code. For example, `RELEASE_CANDIDATE=0.9-rc1` sets the APK version name
 and release title to `0.9-rc1`. The update manifest and tag use `0.9.0-rc1` so existing
 updaters can read them. The RC keeps the same Android code sequence. Leave `VERSION_NAME`
-and `VERSION_CODE` at their development values until preparing the stable version. A later
-push with the same RC designation uses the ordinary dev name. Change it to `0.9-rc2` to
-cut another RC. Include the patch number for a patch release, for example `0.9.1-rc1`.
-Published RC tags are immutable.
+and `VERSION_CODE` at their development values until preparing the stable version. While a
+published RC series is open, a dev PR must select its next numbered RC, for example
+`RELEASE_CANDIDATE=0.9-rc2`. Signing and publication admit the next RC or the matching
+stable version. The stable publication closes the series and ordinary dev releases resume.
+Retry a candidate that failed before publication using the same expected RC number.
+Include the patch number for a patch release, for example `0.9.1-rc1`. Published RC tags are
+immutable.
 
 Dev release notes cover the pushed commit range. For a first or rewritten branch push, describe
 the new snapshot's last commit instead of replaying unrelated legacy history. Stable changelogs

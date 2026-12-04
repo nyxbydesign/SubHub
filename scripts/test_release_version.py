@@ -105,6 +105,27 @@ class ReleaseCandidateVersionTest(unittest.TestCase):
         self.assertEqual("v0.9.0-rc2", selected["release_tag"])
         self.assertEqual("2400104", selected["version_code"])
 
+    def test_resolved_label_controls_public_tag_and_display_name(self):
+        build = ("--dev-build", "--ci-run-number", "102", "--dev-sequence", "62")
+        selected = self.invoke(self.candidate, self.candidate, *build,
+                               "--resolved-release-candidate", "0.9-rc1", no_lookup=True)
+        self.assertEqual("v0.9.0-rc1", selected["release_tag"])
+        self.assertEqual("0.9-rc1", selected["display_version_name"])
+        ordinary = self.invoke(self.candidate, self.candidate, *build,
+                               "--resolved-release-candidate", "", no_lookup=True)
+        self.assertEqual("v0.8.0-dev.62", ordinary["release_tag"])
+        self.assertEqual("", ordinary["release_candidate"])
+
+    def test_resolved_label_rejects_mismatch_and_non_dev_modes(self):
+        build = ("--dev-build", "--ci-run-number", "102", "--dev-sequence", "62")
+        cases = [(*build, "--resolved-release-candidate", "0.9-rc2"),
+                 (*build, "--resolved-release-candidate", "0.9.0-rc1"),
+                 (*build, "--resolved-release-candidate", "", "--previous-revision", self.revision),
+                 ("--ci-run-number", "102", "--resolved-release-candidate", "0.9-rc1")]
+        for args in cases:
+            with self.subTest(args=args), self.assertRaises(SystemExit), redirect_stderr(StringIO()):
+                self.invoke(self.candidate, self.candidate, *args, no_lookup=True)
+
     def test_patch_release_candidate_uses_the_same_canonical_and_displayed_version(self):
         configured = self.source + "RELEASE_CANDIDATE=0.9.1-rc1\n"
         selected = self.development(configured, self.candidate, run=104, sequence=64)
