@@ -368,4 +368,26 @@ public final class TaskRepository {
             return (internal != null ? internal.assets(internalGeneration, internalController) : runtime().assets(target.scope)).finish(attachment.hash);
         }
     }
+
+    TaskMediaDemand mediaDemand() { return runtime().mediaDemand; }
+
+    long retainedPeerMedia(Target target, TaskAttachment attachment) throws Exception {
+        return runtime().assets(target.scope).retainedOffset(attachment.hash, attachment.length);
+    }
+
+    /** Called only for a missing attachment from the peer's published history. */
+    void prioritizePeerMedia(Target expected, String hash, boolean dom) {
+        boolean wake;
+        synchronized (SubFeaturePolicy.LOCK) {
+            synchronized (authority) {
+                Target current = target();
+                if (current.peer == null || !expected.scope.equals(current.scope) || dom != domView() || !allowed())
+                    throw new SecurityException("Attachment access changed");
+                runtime().requireActive(current);
+                wake = runtime().mediaDemand.view(current.scope, hash, android.os.SystemClock.elapsedRealtime());
+            }
+        }
+        // The network runtime checks the same generation at admission and keeps its normal backoff.
+        if (wake && remote != null) remote.requestTaskMedia(expected.peer);
+    }
 }

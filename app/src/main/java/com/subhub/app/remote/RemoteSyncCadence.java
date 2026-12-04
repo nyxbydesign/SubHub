@@ -5,6 +5,7 @@ final class RemoteSyncCadence {
     static final long BACKGROUND_IDLE_MILLIS = 15 * 60_000L;
     static final long BACKGROUND_RETRY_MAX_MILLIS = 15 * 60_000L;
     static final int FAST_CONTINUATIONS = 4;
+    private static final long FOREGROUND_IDLE_MILLIS = 30_000L;
     private RemoteSyncCadence() { }
 
     static long continuationDelay(boolean backgroundConnection, RemoteProtocol.Role role, int fastTurns) {
@@ -14,7 +15,7 @@ final class RemoteSyncCadence {
     }
 
     static long delay(boolean backgroundConnection, boolean urgent, boolean success, int failures) {
-        if (success) return urgent ? 2_000L : backgroundConnection ? BACKGROUND_IDLE_MILLIS : 30_000L;
+        if (success) return urgent ? 2_000L : backgroundConnection ? BACKGROUND_IDLE_MILLIS : FOREGROUND_IDLE_MILLIS;
         // A bounded job needs another opportunity within its listening window; pairing and visible
         // work and revocation delivery also retain quick retries. Only the persistent background owner backs off.
         long base = backgroundConnection && !urgent ? 30_000L : 2_000L;
@@ -26,5 +27,10 @@ final class RemoteSyncCadence {
         long retry = delay(false, false, false, failures);
         // Prefer the Dom on a crossed retry. The offset exceeds a 2s poll and 1s jitter.
         return localRole == RemoteProtocol.Role.SUB ? Math.min(60_000L, retry + 3500L) : retry;
+    }
+
+    static long foregroundIdleDelay(RemoteProtocol.Role localRole) {
+        // A successful duplex exchange refreshes both deadlines. Leave time for the Dom's poll first.
+        return localRole == RemoteProtocol.Role.SUB ? FOREGROUND_IDLE_MILLIS + 5_000L : FOREGROUND_IDLE_MILLIS;
     }
 }

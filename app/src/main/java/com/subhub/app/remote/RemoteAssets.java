@@ -76,6 +76,16 @@ public final class RemoteAssets {
         }
     }
 
+    /** Read a resumable offset without reserving space for a file the peer may no longer have. */
+    public long retainedOffset(String hash, long length) throws IOException {
+        synchronized (lock) {
+            if (Files.notExists(file(hash, "size")) && Files.notExists(file(hash, "part"))
+                    && Files.notExists(file(hash, "blob"))) return 0;
+            if (expected(hash) != length) throw new IOException("Conflicting asset length");
+            return offset(hash);
+        }
+    }
+
     public long length(String hash) throws IOException {
         synchronized(lock) { return expected(hash); }
     }

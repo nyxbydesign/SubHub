@@ -18,8 +18,9 @@ public final class PeerSyncDiagnostics {
 
     public record Lane(Progress progress, Waiting waiting, long retryAfterMillis) { }
 
+    /** Task media counts locally observed incomplete downloads; a negative count means unknown. */
     public record Peer(RemoteProtocol.Role remoteRole, long pendingInteractiveRows, long pendingHistoryRows,
-            long pendingTaskActions, boolean localEditQueued, Lane interactive, Lane bulk,
+            long pendingTaskActions, long pendingTaskMedia, boolean localEditQueued, Lane interactive, Lane bulk,
             long lastInteractiveAt, long lastBulkAt) { }
 
     private final ConcurrentHashMap<String, Scope> scopes = new ConcurrentHashMap<>();

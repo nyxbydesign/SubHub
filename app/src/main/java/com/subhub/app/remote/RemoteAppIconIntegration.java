@@ -116,9 +116,9 @@ final class RemoteAppIconIntegration implements RemoteAppIcons.Provider, AppIcon
         catch(java.util.concurrent.RejectedExecutionException stopped){/* Published authority already refuses every delivery. */}
     }
 
-    void exchange(PeerTransport.Connection connection,RemoteStore.Peer peer,long deadline) throws Exception {
+    boolean exchange(PeerTransport.Connection connection,RemoteStore.Peer peer,long deadline) throws Exception {
         refresh();
-        exchange.exchange(connection,peer,deadline,true);
+        return exchange.exchange(connection,peer,deadline,true);
     }
 
     /** Prepare the first icon-bearing projection on its existing worker. */
@@ -212,10 +212,12 @@ final class RemoteAppIconIntegration implements RemoteAppIcons.Provider, AppIcon
         return result;
     }
 
-    @Override public void settled(RemoteStore.Peer peer, String packageName) {
+    @Override public boolean settled(RemoteStore.Peer peer, String packageName) {
+        if (peer.localRole != RemoteProtocol.Role.DOM || !viewerAllowed()) return false;
         String key = peer.identity + "\n" + peer.generation + "\n" + packageName;
         synchronized (demand) {
-            if (demand.containsKey(key)) settled.add(key);
+            RemoteAppIcon icon = demand.get(key);
+            return icon != null && references.contains(icon) && settled.add(key);
         }
     }
 

@@ -16,6 +16,7 @@ import org.junit.Test;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -110,10 +111,125 @@ public final class PointsPeerTest {
         assertFalse(exchange(endpoint, wire, RemoteProtocol.Role.SUB, PEER, ACTIVE));
     }
 
+    @Test public void matchingSettledProjectionUsesOneSmallReferenceAndConfirmsDurableHead() throws Exception {
+        JSONObject projection = settledProjection();
+        JSONArray purchases = new JSONArray();
+        Random ids = new Random(41);
+        for (int i = 0; i < 30; i++) {
+            purchases.put(new JSONObject().put("id", new UUID(ids.nextLong(), ids.nextLong()).toString())
+                    .put("status", "APPROVED")
+                    .put("title", "Movie night").put("detail", "Synthetic reward request"));
+        }
+        projection.getJSONObject("ledger").put("requests", purchases);
+        String head = PointsPeer.settledProjectionHead(projection);
+        JSONObject page = page().put(PointsPeer.PROJECTION_HEAD, head);
+        PointsPeer.Endpoint author = new Endpoint() {
+            @Override public JSONObject acceptPage(JSONObject received) { return projection; }
+        };
+        Wire ordinary = new Wire(frame("points_operations", page), frame("points_complete", more(false)));
+        assertFalse(exchange(author, ordinary, RemoteProtocol.Role.DOM, PEER, ACTIVE));
+        Wire compact = new Wire(frame("points_operations", page), frame("points_complete", more(false)));
+        assertFalse(exchange(author, compact, RemoteProtocol.Role.DOM, PEER, ACTIVE, true));
+        JSONObject reference = RemoteProtocol.read(compact.sent());
+        assertEquals(head, reference.getJSONObject("payload").getString(PointsPeer.PROJECTION_HEAD));
+        assertEquals(1, reference.getJSONObject("payload").length());
+        assertTrue("Unchanged projection should be materially smaller", compact.output.size() < ordinary.output.size() / 2);
+
+        Wire sub = new Wire(reference);
+        boolean[] confirmed = { false };
+        assertFalse(exchange(new Endpoint() {
+            @Override public JSONObject outgoingPage() { return page; }
+            @Override public void confirmProjectionHead(String retained) {
+                assertEquals(head, retained);
+                confirmed[0] = true;
+            }
+        }, sub, RemoteProtocol.Role.SUB, PEER, ACTIVE, true));
+        assertTrue(confirmed[0]);
+        ByteArrayInputStream sent = sub.sent();
+        assertEquals("points_operations", RemoteProtocol.read(sent).getString("type"));
+        assertFalse(RemoteProtocol.read(sent).getJSONObject("payload").getBoolean("more"));
+
+        Wire ordinarySub = new Wire(RemoteProtocol.read(ordinary.sent()));
+        assertFalse(exchange(new Endpoint() {
+            @Override public JSONObject outgoingPage() throws JSONException { return page(); }
+            @Override public boolean acceptProjection(JSONObject received) { return false; }
+        }, ordinarySub, RemoteProtocol.Role.SUB, PEER, ACTIVE));
+        int baseline = ordinary.output.size() + ordinarySub.output.size();
+        int candidate = compact.output.size() + sub.output.size();
+        assertTrue("The extra head should still reduce total Points phase traffic", candidate < baseline / 2);
+        System.out.println("POINTS_SETTLED_WIRE_BYTES baseline=" + baseline + " candidate=" + candidate
+                + " responseBaseline=" + ordinary.output.size() + " responseCandidate=" + compact.output.size());
+    }
+
+    @Test public void absentOrOldHeadsAndPendingWorkUseFullProjection() throws Exception {
+        JSONObject previous = settledProjection();
+        String head = PointsPeer.settledProjectionHead(previous);
+        JSONObject changed = settledProjection();
+        changed.getJSONObject("ledger").put("total", 12);
+        assertFullProjection(page(), previous);
+        assertFullProjection(page().put(PointsPeer.PROJECTION_HEAD, head), changed);
+
+        JSONObject history = settledProjection().put("historyPage", new JSONArray().put(new JSONObject().put("id", "event")));
+        assertFullProjection(page().put(PointsPeer.PROJECTION_HEAD, head), history);
+
+        JSONObject acknowledged = settledProjection().put("acknowledged", new JSONArray().put(REQUEST));
+        assertFullProjection(page(REQUEST).put(PointsPeer.PROJECTION_HEAD, head), acknowledged);
+    }
+
+    @Test public void compactResponseCannotAcknowledgeAChangedOrUnretainedState() throws Exception {
+        String head = PointsPeer.settledProjectionHead(settledProjection());
+        JSONObject retained = page().put(PointsPeer.PROJECTION_HEAD, head);
+        JSONObject reference = new JSONObject().put(PointsPeer.PROJECTION_HEAD, head);
+        Endpoint endpoint = new Endpoint() {
+            @Override public JSONObject outgoingPage() { return retained; }
+        };
+        // Confirmation rejects the head after the receiver lost or replaced the durable projection.
+        Wire lost = new Wire(frame("points_projection", reference));
+        assertThrows(SecurityException.class, () -> exchange(endpoint, lost, RemoteProtocol.Role.SUB, PEER, ACTIVE, true));
+        assertOperationsOnly(lost);
+
+        Wire legacy = new Wire(frame("points_projection", reference));
+        assertThrows(SecurityException.class, () -> exchange(endpoint, legacy, RemoteProtocol.Role.SUB, PEER, ACTIVE));
+        assertOperationsOnly(legacy);
+
+        Wire changed = new Wire(frame("points_projection", new JSONObject().put(PointsPeer.PROJECTION_HEAD, "f".repeat(64))));
+        assertThrows(SecurityException.class, () -> exchange(endpoint, changed, RemoteProtocol.Role.SUB, PEER, ACTIVE, true));
+        assertOperationsOnly(changed);
+
+        Wire forged = new Wire(frame("points_projection", reference.put("acknowledged", new JSONArray().put(REQUEST))));
+        assertThrows(SecurityException.class, () -> exchange(endpoint, forged, RemoteProtocol.Role.SUB, PEER, ACTIVE, true));
+        assertOperationsOnly(forged);
+    }
+
+    private static void assertFullProjection(JSONObject page, JSONObject projection) throws Exception {
+        Wire wire = new Wire(frame("points_operations", page), frame("points_complete", more(false)));
+        assertFalse(exchange(new Endpoint() {
+            @Override public JSONObject acceptPage(JSONObject received) { return projection; }
+        }, wire, RemoteProtocol.Role.DOM, PEER, ACTIVE, true));
+        assertEquals(RemoteProtocol.canonical(projection),
+                RemoteProtocol.canonical(RemoteProtocol.read(wire.sent()).getJSONObject("payload")));
+    }
+
+    private static void assertOperationsOnly(Wire wire) throws Exception {
+        ByteArrayInputStream sent = wire.sent();
+        assertEquals("points_operations", RemoteProtocol.read(sent).getString("type"));
+        assertEquals(0, sent.available());
+    }
+
+    private static JSONObject settledProjection() throws JSONException {
+        return projection().put("historyFrom", 10).put("historyPage", new JSONArray())
+                .put("historyMore", false).put("ledger", new JSONObject().put("total", 10));
+    }
+
     private static boolean exchange(PointsPeer.Endpoint endpoint, Wire wire, RemoteProtocol.Role role,
             String peer, Runnable requireActive) throws Exception {
+        return exchange(endpoint, wire, role, peer, requireActive, false);
+    }
+
+    private static boolean exchange(PointsPeer.Endpoint endpoint, Wire wire, RemoteProtocol.Role role,
+            String peer, Runnable requireActive, boolean projectionDelta) throws Exception {
         return PointsPeer.exchange(endpoint, wire, peer, GENERATION, role,
-                System.nanoTime() + TimeUnit.SECONDS.toNanos(10), requireActive);
+                System.nanoTime() + TimeUnit.SECONDS.toNanos(10), requireActive, projectionDelta);
     }
 
     private static JSONObject frame(String type, JSONObject payload) throws JSONException {

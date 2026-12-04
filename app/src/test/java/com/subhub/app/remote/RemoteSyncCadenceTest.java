@@ -8,6 +8,11 @@ public final class RemoteSyncCadenceTest {
         assertEquals(900_000, RemoteSyncCadence.delay(true, false, true, 0));
         assertEquals(30_000, RemoteSyncCadence.delay(false, false, true, 0));
     }
+    @Test public void healthyForegroundDuplexPeersDoNotRedialAtTheSameDeadline() {
+        assertEquals(30_000, RemoteSyncCadence.foregroundIdleDelay(RemoteProtocol.Role.DOM));
+        assertEquals(35_000, RemoteSyncCadence.foregroundIdleDelay(RemoteProtocol.Role.SUB));
+        assertTrue(RemoteSyncCadence.foregroundIdleDelay(RemoteProtocol.Role.SUB) < PeerPresence.RECENT_CONTACT_MILLIS);
+    }
     @Test public void unreachableBackgroundPeerBacksOffToFifteenMinutes() {
         long[] expected = {30_000,60_000,120_000,240_000,480_000,900_000,900_000};
         for (int i=0;i<expected.length;i++) assertEquals(expected[i],RemoteSyncCadence.delay(true,false,false,i+1));

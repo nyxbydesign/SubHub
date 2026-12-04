@@ -1,21 +1,28 @@
 package com.subhub.app.tasks;
 
 import android.content.Context;
+import android.os.SystemClock;
 import com.subhub.app.remote.*;
 import com.subhub.app.security.SubFeaturePolicy;
 import org.json.*;
 import java.io.IOException;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 
 /** Capability-negotiated task actions and private media share the authenticated pairing connection. */
 public final class TaskPeer {
     private static final int MAX_WANTS = 16, MAX_CHUNKS = 64;
+    private static final long EXTENDED_BULK_BYTES = RemoteAssets.MAX_ASSET_BYTES;
+    private static final int EXTENDED_BULK_CHUNKS = (int) (EXTENDED_BULK_BYTES / RemoteAssets.CHUNK_BYTES) + MAX_WANTS;
+    private static final long SEND_SLICE_NANOS = TimeUnit.SECONDS.toNanos(12);
+    private static final long LEASE_TAIL_NANOS = TimeUnit.SECONDS.toNanos(8);
     private final TaskRuntime runtime;
     private final TaskRepository.Target target;
     private final PeerTransport.Connection connection;
     private final long deadline;
     private PeerSyncLane lane = PeerSyncLane.COMBINED;
     private Runnable mediaPending = () -> {};
+    private boolean extendedMediaBurst;
     private TaskPeer(Context context, PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) {
         this(TaskRuntime.get(context), connection, peer, deadline);
     }
@@ -29,11 +36,23 @@ public final class TaskPeer {
     }
     public static boolean exchange(Context context, PeerTransport.Connection connection, RemoteStore.Peer peer,
             long deadline, PeerSyncLane lane, Runnable mediaPending) throws Exception {
+        return exchange(context, connection, peer, deadline, lane, mediaPending, false);
+    }
+
+    public static boolean exchange(Context context, PeerTransport.Connection connection, RemoteStore.Peer peer,
+            long deadline, PeerSyncLane lane, Runnable mediaPending, boolean extendedMediaBurst) throws Exception {
         TaskPeer session = new TaskPeer(context, connection, peer, deadline);
         session.lane = lane;
         session.mediaPending = mediaPending;
+        session.extendedMediaBurst = extendedMediaBurst;
         return session.exchange();
     }
+
+    private int chunkLimit() {
+        return extendedBulk() ? EXTENDED_BULK_CHUNKS : lane.chunkLimit(MAX_CHUNKS);
+    }
+
+    private boolean extendedBulk() { return lane == PeerSyncLane.BULK && extendedMediaBurst; }
     private boolean exchange() throws Exception {
         if (lane.updates) runtime.sweep(target);
         TaskEngine projection = runtime.enabled(target) ? runtime.store.load(target.scope) : null;
@@ -72,7 +91,10 @@ public final class TaskPeer {
                 runtime.store.changed();
         }
         boolean enabled = remoteAllowed && localAllowed && runtime.enabled(target);
-        if (!enabled) return false; // Neither side reads, writes or acknowledges the private journal while disabled.
+        if (!enabled) {
+            runtime.mediaDemand.invalidateInventory(target.scope);
+            return false; // Neither side reads, writes or acknowledges the private journal while disabled.
+        }
         long remoteThrough = RemoteProtocol.integer(remote, "received");
         boolean outgoing, incoming;
         if (dom) { outgoing = push(remoteThrough); incoming = pull(projection); }
@@ -99,6 +121,8 @@ public final class TaskPeer {
         Map<String, TaskAttachment> references = wants.length() == 0 ? Map.of()
                 : TaskMedia.published(runtime.store.load(target.scope), target.peer.localRole == RemoteProtocol.Role.DOM);
         Set<String> selected = new HashSet<>(); int chunks = 0;
+        long sentBytes = 0;
+        long sendUntil = Math.min(System.nanoTime() + SEND_SLICE_NANOS, deadline - LEASE_TAIL_NANOS);
         boolean assetsRemaining = false;
         for (int i = 0; i < wants.length(); i++) {
             JSONObject request = wants.getJSONObject(i);
@@ -109,14 +133,18 @@ public final class TaskPeer {
                     || offset < 0 || offset >= reference.length) throw new SecurityException("Unreferenced task media request");
             RemoteAssets assets = runtime.assets(target.scope);
             if (!assets.isComplete(hash)) continue;
-            while (offset < reference.length && chunks < lane.chunkLimit(MAX_CHUNKS) && remaining() > 1500) {
+            while (offset < reference.length && chunks < chunkLimit() && remaining() > 1500) {
+                long nextBytes = Math.min(RemoteAssets.CHUNK_BYTES, reference.length - offset);
+                if (extendedBulk() && (System.nanoTime() >= sendUntil || nextBytes > EXTENDED_BULK_BYTES - sentBytes)) break;
                 byte[] bytes;
                 synchronized (SubFeaturePolicy.LOCK) { check(); bytes = assets.chunk(hash, offset); }
+                if (extendedBulk() && bytes.length != nextBytes) throw new IOException("Stored task attachment length changed");
                 check();
                 connection.setReadTimeoutMillis(Math.min(10_000, remaining()));
                 PeerMediaFrame.write(connection, frame("tasks_chunk").put("hash", hash).put("offset", offset),
                         bytes, lane == PeerSyncLane.BULK);
                 offset += bytes.length;
+                sentBytes += bytes.length;
                 chunks++;
                 if (lane != PeerSyncLane.BULK || PeerMediaFrame.checkpoint(chunks, offset, reference.length)) {
                     JSONObject ack = read("tasks_chunk_receipt");
@@ -138,63 +166,133 @@ public final class TaskPeer {
         JSONArray actions = lane.updates ? read("tasks_actions").getJSONArray("actions") : new JSONArray();
         if (lane == PeerSyncLane.INTERACTIVE) return pullInteractive(projection, actions);
         long before, through;
-        Map<String, TaskAttachment> needs = new LinkedHashMap<>(); JSONArray wants = new JSONArray();
+        String lastOrdinaryWant = null;
+        var demand = lane == PeerSyncLane.BULK ? runtime.mediaDemand.select(target.scope, SystemClock.elapsedRealtime())
+                : new TaskMediaDemand.Selection(List.of(), null);
+        Map<String, TaskAttachment> needs = new LinkedHashMap<>();
+        Map<String, Long> retained = new HashMap<>();
+        JSONArray wants = new JSONArray();
+        Map<String, TaskAttachment> published;
         synchronized (SubFeaturePolicy.LOCK) {
             synchronized (runtime.authorityLock()) {
                 check();
                 before = runtime.store.received(target.scope);
                 through = lane.updates ? runtime.store.receive(target.scope, actions,
                         target.peer.localRole == RemoteProtocol.Role.SUB, target.peer.localRole == RemoteProtocol.Role.DOM) : before;
-                for (TaskAttachment attachment : TaskMedia.published(runtime.store.load(target.scope),
-                        target.peer.localRole == RemoteProtocol.Role.SUB).values()) {
-                    if (needs.size() == MAX_WANTS) break;
-                    RemoteAssets assets = runtime.assets(target.scope);
-                    assets.reserve(attachment.hash, attachment.length);
-                    if (assets.isComplete(attachment.hash)) continue;
-                    long offset = assets.offset(attachment.hash);
-                    // A process may have stopped after the last chunk, before finish().
-                    if (offset == attachment.length) {
-                        TaskMedia.requireHeader(assets.finish(attachment.hash), attachment.mime);
-                        runtime.store.changed();
-                        continue;
-                    }
-                    needs.put(attachment.hash, attachment);
-                    wants.put(new JSONObject().put("hash", attachment.hash).put("length", attachment.length).put("offset", offset));
-                }
+                published = TaskMedia.published(runtime.store.load(target.scope),
+                        target.peer.localRole == RemoteProtocol.Role.SUB);
             }
+        }
+        RemoteAssets assets = published.isEmpty() ? null : runtime.assets(target.scope);
+        for (TaskAttachment attachment : requestOrder(published, demand)) {
+            if (needs.size() == MAX_WANTS) break;
+            long offset;
+            try {
+                if (assets.isComplete(attachment.hash)) continue;
+                offset = assets.retainedOffset(attachment.hash, attachment.length);
+                // A process may have stopped after the last chunk, before finish().
+                if (offset == attachment.length) {
+                    synchronized (SubFeaturePolicy.LOCK) {
+                        synchronized (runtime.authorityLock()) {
+                            check();
+                            TaskMedia.requireHeader(assets.finish(attachment.hash), attachment.mime);
+                            runtime.mediaDemand.complete(target.scope, attachment.hash);
+                            runtime.store.changed();
+                        }
+                    }
+                    continue;
+                }
+            } catch (IOException unavailable) {
+                // One broken local entry cannot block unrelated downloads in this pairing.
+                continue;
+            }
+            if (!demand.preferred().contains(attachment.hash)) lastOrdinaryWant = attachment.hash;
+            needs.put(attachment.hash, attachment);
+            retained.put(attachment.hash, offset);
+            wants.put(new JSONObject().put("hash", attachment.hash).put("length", attachment.length).put("offset", offset));
         }
         send(frame("tasks_receipt").put("received", through).put("assets", wants));
         if (lane == PeerSyncLane.BULK && needs.isEmpty()) return false;
         int chunks = 0, completed = 0;
-        while (true) {
-            JSONObject message = read(null);
-            if ("tasks_assets_complete".equals(message.getString("type"))) break;
-            if (!"tasks_chunk".equals(message.getString("type")) || ++chunks > lane.chunkLimit(MAX_CHUNKS)) throw new IOException("Invalid Tasks media phase");
-            String hash = TaskJson.text(message, "hash", 64);
-            TaskAttachment attachment = needs.get(hash);
-            if (attachment == null) throw new SecurityException("Unrequested task attachment");
-            byte[] bytes = PeerMediaFrame.read(connection, message, lane == PeerSyncLane.BULK);
-            long offset;
-            synchronized (SubFeaturePolicy.LOCK) {
-                synchronized (runtime.authorityLock()) {
-                    check(); RemoteAssets assets = runtime.assets(target.scope);
-                    long actual = assets.offset(hash);
-                    if (RemoteProtocol.integer(message, "offset") != actual) throw new IOException("Unexpected task media offset");
-                    offset = assets.append(hash, actual, bytes);
-                    if (offset == attachment.length) {
-                        TaskMedia.requireHeader(assets.finish(hash), attachment.mime);
-                        completed++;
-                        runtime.store.changed();
+        long receivedBytes = 0;
+        Set<String> advanced = new HashSet<>();
+        boolean finishedPage = false;
+        try {
+            while (true) {
+                JSONObject message = read(null);
+                if ("tasks_assets_complete".equals(message.getString("type"))) break;
+                if (!"tasks_chunk".equals(message.getString("type")) || ++chunks > chunkLimit()) throw new IOException("Invalid Tasks media phase");
+                String hash = TaskJson.text(message, "hash", 64);
+                TaskAttachment attachment = needs.get(hash);
+                if (attachment == null) throw new SecurityException("Unrequested task attachment");
+                byte[] bytes = PeerMediaFrame.read(connection, message, lane == PeerSyncLane.BULK);
+                receivedBytes += bytes.length;
+                if (extendedBulk() && receivedBytes > EXTENDED_BULK_BYTES) throw new IOException("Tasks media byte budget exceeded");
+                long offset;
+                synchronized (SubFeaturePolicy.LOCK) {
+                    synchronized (runtime.authorityLock()) {
+                        check();
+                        long actual = assets.retainedOffset(hash, attachment.length);
+                        if (RemoteProtocol.integer(message, "offset") != actual) throw new IOException("Unexpected task media offset");
+                        if (actual == 0) assets.reserve(hash, attachment.length);
+                        offset = assets.append(hash, actual, bytes);
+                        if (offset == attachment.length) {
+                            TaskMedia.requireHeader(assets.finish(hash), attachment.mime);
+                            runtime.mediaDemand.complete(target.scope, hash);
+                            completed++;
+                            retained.remove(hash);
+                            runtime.store.changed();
+                        } else {
+                            retained.put(hash, offset);
+                            advanced.add(hash);
+                            observeProgress(attachment, offset, TaskMediaDemand.Phase.RECEIVING);
+                        }
                     }
                 }
+                if (lane != PeerSyncLane.BULK || PeerMediaFrame.checkpoint(chunks, offset, attachment.length))
+                    send(frame("tasks_chunk_receipt").put("hash", hash).put("offset", offset));
             }
-            if (lane != PeerSyncLane.BULK || PeerMediaFrame.checkpoint(chunks, offset, attachment.length))
-                send(frame("tasks_chunk_receipt").put("hash", hash).put("offset", offset));
+            finishedPage = true;
+            send(frame("tasks_phase_complete"));
+        } finally {
+            TaskMediaDemand.Phase finalPhase = finishedPage && chunks == 0 ? TaskMediaDemand.Phase.STALLED
+                    : TaskMediaDemand.Phase.WAITING;
+            for (var entry : retained.entrySet()) {
+                // A productive burst yields to other work before continuing. Keep the recent
+                // receiving indication until the view's inactivity deadline for that prefix.
+                if (!finishedPage || !advanced.contains(entry.getKey()))
+                    observeProgress(needs.get(entry.getKey()), entry.getValue(), finalPhase);
+            }
         }
-        send(frame("tasks_phase_complete"));
+        if (lane == PeerSyncLane.BULK && chunks == 0)
+            runtime.mediaDemand.pageStalled(target.scope, needs.size() == MAX_WANTS ? lastOrdinaryWant : null,
+                    SystemClock.elapsedRealtime());
         // A full legacy page warrants one probe. An empty or replayed page cannot extend the burst.
         return (through > before && actions.length() == TaskStore.PAGE_SIZE)
                 || (chunks > 0 && (completed < needs.size() || needs.size() == MAX_WANTS));
+    }
+
+    private void observeProgress(TaskAttachment attachment, long offset, TaskMediaDemand.Phase phase) {
+        runtime.mediaDemand.progress(target.scope, attachment.hash,
+                new TaskMediaDemand.Progress(offset, attachment.length, phase, SystemClock.elapsedRealtime()));
+    }
+
+    private static List<TaskAttachment> requestOrder(Map<String, TaskAttachment> published,
+            TaskMediaDemand.Selection demand) {
+        var order = new ArrayList<>(published.values());
+        if (demand.after() != null) {
+            int after = order.indexOf(published.get(demand.after()));
+            if (after >= 0) Collections.rotate(order, -(after + 1));
+        }
+        if (demand.preferred().isEmpty()) return order;
+        var prioritized = new ArrayList<TaskAttachment>(published.size());
+        for (String hash : demand.preferred()) {
+            TaskAttachment attachment = published.get(hash);
+            if (attachment != null) prioritized.add(attachment);
+        }
+        for (TaskAttachment attachment : order)
+            if (!demand.preferred().contains(attachment.hash)) prioritized.add(attachment);
+        return prioritized;
     }
 
     private boolean pullInteractive(TaskEngine projection, JSONArray actions) throws Exception {
@@ -207,11 +305,16 @@ public final class TaskPeer {
                     before = runtime.store.received(target.scope);
                     through = runtime.store.receive(target.scope, actions,
                             target.peer.localRole == RemoteProtocol.Role.SUB, target.peer.localRole == RemoteProtocol.Role.DOM);
+                    if (through > before) {
+                        projection = runtime.store.load(target.scope);
+                        runtime.mediaDemand.invalidateInventory(target.scope);
+                    }
                 }
             }
         }
         // A receipt can survive a lost bulk request. Searching retained files must not hold either authority lock.
-        if (through > before || missingPeerMedia(projection)) {
+        if ((through > before || runtime.mediaDemand.probeAllowed(target.scope, SystemClock.elapsedRealtime()))
+                && missingPeerMedia(projection)) {
             synchronized (SubFeaturePolicy.LOCK) {
                 synchronized (runtime.authorityLock()) {
                     check();
@@ -227,7 +330,11 @@ public final class TaskPeer {
     private boolean missingPeerMedia(TaskEngine projection) throws Exception {
         var attachments = TaskMedia.published(projection,
                 target.peer.localRole == RemoteProtocol.Role.SUB);
-        if (attachments.isEmpty()) return false;
+        long version = runtime.mediaDemand.inventoryVersion(target.scope);
+        if (attachments.isEmpty()) {
+            runtime.mediaDemand.observeInventory(target.scope, version, Set.of());
+            return false;
+        }
         try {
             RemoteAssets assets;
             synchronized (SubFeaturePolicy.LOCK) {
@@ -236,10 +343,11 @@ public final class TaskPeer {
                     assets = runtime.assets(target.scope);
                 }
             }
-            for (TaskAttachment attachment : attachments.values()) {
-                if (!assets.isComplete(attachment.hash)) return true;
-            }
-            return false;
+            Set<String> missing = new HashSet<>();
+            for (TaskAttachment attachment : attachments.values())
+                if (!assets.isComplete(attachment.hash)) missing.add(attachment.hash);
+            runtime.mediaDemand.observeInventory(target.scope, version, missing);
+            return !missing.isEmpty();
         } catch (IOException unavailable) {
             // Let the bulk lane handle unavailable storage while metadata still syncs.
             return true;

@@ -29,16 +29,119 @@ import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Uses the real repositories and pairing guards. Wire negotiation is covered separately. */
 @RunWith(AndroidJUnit4.class)
 public final class PointsRepositoryAndroidTest {
     private final Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+
+    @Test public void settledProjectionReferenceRequiresDurableAcceptedStateAndRecoversAfterReset() throws Exception {
+        SharedPreferences points = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
+        List<String> ownedKeys = new ArrayList<>();
+        try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context)) {
+            RemoteStore sub = RemoteFeature.get(context).store;
+            RemoteStore.Peer subPeer = sub.peers(false).stream().findFirst().orElseThrow();
+            enable(sub, subPeer, points, ownedKeys);
+            fixture.switchDom();
+            RemoteStore dom = RemoteFeature.get(context).store;
+            RemoteStore.Peer domPeer = dom.peers(false).stream().findFirst().orElseThrow();
+            enable(dom, domPeer, points, ownedKeys);
+            PointsRepository author = new PointsRepository(context);
+            author.grant(fixture.subPerson, 25, "Projection reference credit");
+            author.saveItem(fixture.subPerson, new Item("", "Choose a film", "", 7,
+                    "movie", Effect.CUSTOM, List.of(), 0));
+            transfer(fixture, dom, domPeer, sub, subPeer, false);
+
+            JSONObject initialPage = PointsRepository.outgoingPage(context, sub, subPeer);
+            fixture.switchDom();
+            JSONObject settled = PointsRepository.acceptPage(context, dom, domPeer, initialPage);
+            assertEquals(0, settled.getJSONArray("historyPage").length());
+            String head = RemoteProtocol.sha256(RemoteProtocol.canonical(settled).getBytes(StandardCharsets.UTF_8));
+            fixture.switchSub();
+            PointsWire full = new PointsWire(subPeer, "points_projection", settled);
+            assertFalse(full.exchange(context, sub, subPeer));
+            assertFalse(full.sentPayload().has("projectionHead"));
+            String subKey = ownedKeys.get(0);
+            assertEquals(head, new JSONObject(points.getString(subKey, "")).getString("projectionHead"));
+
+            JSONObject reference = new JSONObject().put("projectionHead", head);
+            PointsWire confirmed = new PointsWire(subPeer, "points_projection", reference);
+            assertFalse(confirmed.exchange(context, sub, subPeer));
+            JSONObject retained = confirmed.sentPayload();
+            assertEquals(head, retained.getString("projectionHead"));
+            fixture.switchDom();
+            PointsWire compact = new PointsWire(domPeer, "points_operations", retained);
+            assertFalse(compact.exchange(context, dom, domPeer));
+            assertEquals(RemoteProtocol.canonical(reference), RemoteProtocol.canonical(compact.sentPayload()));
+
+            fixture.switchSub();
+            assertTrue(points.edit().remove(subKey).commit());
+            PointsWire stale = new PointsWire(subPeer, "points_projection", reference);
+            assertThrows(SecurityException.class, () -> stale.exchange(context, sub, subPeer));
+            JSONObject reset = stale.sentPayload();
+            assertFalse(reset.has("projectionHead"));
+            assertEquals(0, reset.getInt("historyThrough"));
+            fixture.switchDom();
+            PointsWire restoredProjection = new PointsWire(domPeer, "points_operations", reset);
+            assertFalse(restoredProjection.exchange(context, dom, domPeer));
+            JSONObject restored = restoredProjection.sentPayload();
+            assertFalse(restored.has("projectionHead"));
+            assertEquals(1, restored.getJSONArray("historyPage").length());
+            fixture.switchSub();
+            assertFalse(new PointsWire(subPeer, "points_projection", restored).exchange(context, sub, subPeer));
+            assertBalances(new PointsRepository(context).state(PersonId.LOCAL), 25, 0);
+        } finally {
+            SharedPreferences.Editor cleanup = points.edit();
+            for (String key : ownedKeys) cleanup.remove(key);
+            assertTrue(cleanup.commit());
+        }
+    }
+
+    private static final class PointsWire implements PeerTransport.Connection {
+        private final String peerIdentity;
+        private final ByteArrayInputStream input;
+        private final ByteArrayOutputStream output = new ByteArrayOutputStream();
+
+        PointsWire(RemoteStore.Peer peer, String type, JSONObject payload) throws Exception {
+            peerIdentity = peer.identity;
+            ByteArrayOutputStream frames = new ByteArrayOutputStream();
+            RemoteProtocol.write(frames, frame(peer, type, payload));
+            if (peer.localRole == RemoteProtocol.Role.DOM)
+                RemoteProtocol.write(frames, frame(peer, "points_complete", new JSONObject().put("more", false)));
+            input = new ByteArrayInputStream(frames.toByteArray());
+        }
+
+        private static JSONObject frame(RemoteStore.Peer peer, String type, JSONObject payload) throws Exception {
+            return new JSONObject().put("version", RemoteProtocol.VERSION).put("pointsVersion", PointsPeer.VERSION)
+                    .put("generation", peer.generation).put("type", type).put("payload", payload);
+        }
+
+        boolean exchange(Context context, RemoteStore store, RemoteStore.Peer peer) throws Exception {
+            return PointsPeer.exchange(context, store, this, peer,
+                    System.nanoTime() + TimeUnit.SECONDS.toNanos(10), () -> {
+                        assertEquals(RemoteStore.State.ACTIVE, store.peer(peer.identity, peer.generation).state);
+                    }, true);
+        }
+
+        JSONObject sentPayload() throws Exception {
+            return RemoteProtocol.read(new ByteArrayInputStream(output.toByteArray())).getJSONObject("payload");
+        }
+
+        @Override public String authenticatedPeerIdentity() { return peerIdentity; }
+        @Override public ByteArrayInputStream input() { return input; }
+        @Override public ByteArrayOutputStream output() { return output; }
+        @Override public void setReadTimeoutMillis(long timeoutMillis) { }
+        @Override public boolean isDirect() { return true; }
+        @Override public void close() { }
+    }
 
     @Test public void purchaseReplayWaitsForDurablePointsAcrossRepositories() throws Exception {
         SharedPreferences points = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);

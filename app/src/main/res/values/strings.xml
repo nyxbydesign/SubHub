@@ -247,6 +247,8 @@
     <string name="diagnostics_sync_bulk">History and media · %1$s</string>
     <string name="diagnostics_sync_queue">Settings and runtime rows queued · %1$d\nHistory rows queued · %2$d</string>
     <string name="diagnostics_sync_task_queue">Task actions awaiting receipt · %1$s</string>
+    <string name="diagnostics_sync_task_media_queue">Task media downloads queued · %1$s</string>
+    <string name="diagnostics_sync_queue_unknown">Unknown</string>
     <string name="diagnostics_sync_edit">Local edit waiting to sync</string>
     <string name="diagnostics_sync_last_update">Last update exchange · %1$s</string>
     <string name="diagnostics_sync_last_bulk">Last history or media exchange · %1$s</string>

@@ -3,6 +3,8 @@ package com.subhub.app.remote;
 import static org.junit.Assert.*;
 
 import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.SharedPreferences;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import java.io.ByteArrayInputStream;
@@ -10,7 +12,11 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -21,6 +27,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
@@ -37,7 +46,9 @@ public final class ExtraTimeWireAndroidTest {
     private ExecutorService server;
     private Hooks dh, sh;
     private final List<String> frames = Collections.synchronizedList(new ArrayList<>());
-    private volatile boolean dropReceipt, revokeBeforeSubReceive;
+    private final AtomicLong extraTimeBytes = new AtomicLong();
+    private final AtomicInteger references = new AtomicInteger(), retainedOffers = new AtomicInteger();
+    private volatile boolean dropReceipt, revokeBeforeSubReceive, corruptReference;
     private volatile String dropHandshake;
     private volatile boolean malformedHello, omitControlPlan;
 
@@ -261,21 +272,173 @@ public final class ExtraTimeWireAndroidTest {
     }
 
     @Test public void subDisabledAvailabilityExchangesNoPrivateRequestState() throws Exception {
+        configureReferenceFixture();
+        exchange(true).success();
+        resetWire();
         sh.endpoint.allowed = false;
         exchange(false).success();
         assertFalse(frames.contains("extra_time_state"));
-        assertTrue(dh.endpoint.applied.isEmpty()); assertTrue(sh.endpoint.applied.isEmpty());
+        assertEquals(0, retainedOffers.get());
+        assertEquals(1, dh.endpoint.applications);
+        assertEquals(1, sh.endpoint.applications);
+
+        resetWire();
+        sh.endpoint.allowed = true;
+        dh.endpoint.allowed = false;
+        exchange(true).success();
+        assertFalse(frames.contains("extra_time_state"));
+        assertEquals(0, retainedOffers.get());
+        assertEquals(1, dh.endpoint.applications);
+        assertEquals(1, sh.endpoint.applications);
+    }
+
+    @Test public void retainedStateCutsIdleBytesAndKeepsChangedOrLegacySnapshots() throws Exception {
+        configureReferenceFixture();
+        exchange(true).success(); // Neither endpoint has retained the other's exact snapshot.
+        long fullBytes = extraTimeBytes.get();
+        assertEquals(0, references.get());
+        assertEquals(2, Collections.frequency(frames, "extra_time_receipt"));
+
+        resetWire();
+        exchange(false).success();
+        long unchangedBytes = extraTimeBytes.get();
+        assertEquals(2, references.get());
+        assertEquals(2, retainedOffers.get());
+        assertEquals(2, Collections.frequency(frames, "extra_time_receipt"));
+        assertTrue("Actual framed Extra Time bytes " + unchangedBytes + " vs " + fullBytes, unchangedBytes * 3 < fullBytes * 2);
+        android.util.Log.i("ExtraTimeWire", "fullBytes=" + fullBytes + " unchangedBytes=" + unchangedBytes);
+
+        resetWire();
+        dh.endpoint.record = "approved-request-edited";
+        exchange(true).success();
+        assertEquals(1, references.get()); // Only the unchanged Sub state can be a reference.
+        assertEquals(Set.of("approved-request", "approved-request-edited"), sh.endpoint.applied);
+
+        resetWire();
+        sh.endpoint.retained = null; // No reproducible local basis after reset or pruning.
+        exchange(false).success();
+        assertEquals(1, references.get());
+        assertEquals(2, sh.endpoint.applications);
+
+        for (boolean domInitiates : new boolean[]{true, false}) {
+            resetWire();
+            sh.referenceVersion = 0;
+            exchange(domInitiates).success();
+            assertEquals(0, retainedOffers.get());
+            assertEquals(0, references.get());
+            assertEquals(2, Collections.frequency(frames, "extra_time_receipt"));
+        }
+    }
+
+    @Test public void referenceStillRequiresValidationAndDurableReceipt() throws Exception {
+        configureReferenceFixture();
+        exchange(true).success();
+        resetWire();
+        corruptReference = true;
+        Outcome unknown = exchange(true);
+        assertNotNull(unknown.client);
+        assertNotNull(unknown.server);
+        assertFalse(frames.contains("extra_time_receipt"));
+        assertEquals(1, sh.endpoint.receives);
+
+        resetWire();
+        corruptReference = false;
+        sh.endpoint.failCommit = true;
+        Outcome failed = exchange(false);
+        assertNotNull(failed.client);
+        assertNotNull(failed.server);
+        assertFalse(frames.contains("extra_time_receipt"));
+        assertEquals(2, sh.endpoint.receives);
+
+        resetWire();
+        sh.endpoint.failCommit = false;
+        dropReceipt = true;
+        Outcome lost = exchange(true);
+        assertNotNull(lost.client);
+        assertNotNull(lost.server);
+        assertEquals(1, sh.endpoint.applications);
+
+        resetWire();
+        dropReceipt = false;
+        exchange(false).success();
+        assertEquals(2, references.get());
+        assertEquals(1, sh.endpoint.applications);
+        assertEquals(1, dh.endpoint.applications);
+    }
+
+    @Test public void retainedProjectionReadsCurrentDayAndSkipsUnchangedPreferenceCommits() throws Exception {
+        String scope = ExtraTimeRequests.scope(dom.peer(st.localIdentity(), generation));
+        SharedPreferences stored = context.getSharedPreferences(ExtraTimeStore.PREFS, 0);
+        try {
+            long now = System.currentTimeMillis();
+            int utcHour = Instant.ofEpochMilli(now).atOffset(ZoneOffset.UTC).getHour();
+            ZoneOffset zone = ZoneOffset.ofHours(utcHour < 12 ? 8 : -8);
+            ExtraTimeStore.Row old = pendingRow("old", now - 86_400_000L, zone);
+            ExtraTimeStore.Row current = pendingRow("current", now, zone);
+            new ExtraTimeStore(context).save(scope, List.of(old, current));
+
+            AtomicInteger edits = new AtomicInteger();
+            SharedPreferences observed = (SharedPreferences) Proxy.newProxyInstance(SharedPreferences.class.getClassLoader(),
+                    new Class<?>[]{SharedPreferences.class}, (proxy, method, args) -> {
+                        if ("edit".equals(method.getName())) edits.incrementAndGet();
+                        return method.invoke(stored, args);
+                    });
+            Context observingContext = new ContextWrapper(context) {
+                @Override public Context getApplicationContext() { return this; }
+                @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+                    return ExtraTimeStore.PREFS.equals(name) ? observed : super.getSharedPreferences(name, mode);
+                }
+            };
+            ExtraTimePeer.Endpoint endpoint = ExtraTimeRequests.endpoint(observingContext, dom, dt.localIdentity(),
+                    dom.peer(st.localIdentity(), generation));
+            JSONObject retained = endpoint.retainedSnapshot();
+            assertEquals(1, retained.getJSONArray("rows").length());
+            assertEquals("current", retained.getJSONArray("rows").getJSONObject(0).getString("id"));
+            assertEquals(RemoteProtocol.canonical(endpoint.snapshot()), RemoteProtocol.canonical(retained));
+            endpoint.receive(retained);
+            assertEquals(0, edits.get());
+
+            JSONObject expired = new JSONObject().put("schema", 1).put("rows",
+                    new JSONArray().put(current.state("EXPIRED", 0, 0).json(false)));
+            endpoint.receive(expired);
+            endpoint.receive(expired);
+            assertEquals(1, edits.get());
+            assertEquals("EXPIRED", new ExtraTimeStore(context).load(scope).get(1).state);
+        } finally {
+            assertTrue(stored.edit().remove(scope).commit());
+        }
+    }
+
+    private static ExtraTimeStore.Row pendingRow(String id, long at, ZoneOffset zone) {
+        return new ExtraTimeStore.Row(id, "com.example.reader", "Reader",
+                Instant.ofEpochMilli(at).atOffset(zone).toLocalDate().toString(), zone.getId(), "a".repeat(64),
+                at, 60_000L, 15, "PENDING", 0, 0, 100, "EUR");
+    }
+
+    private void configureReferenceFixture() {
+        dh.referenceVersion = sh.referenceVersion = ExtraTimePeer.STATE_REFERENCE_VERSION;
+        dh.splitLanes = sh.splitLanes = true;
+        dh.endpoint.largeSnapshot = sh.endpoint.largeSnapshot = true;
+    }
+
+    private void resetWire() {
+        frames.clear();
+        extraTimeBytes.set(0);
+        references.set(0);
+        retainedOffers.set(0);
     }
 
     private final class Hooks implements RemoteSession.Hooks {
         final Endpoint endpoint;
-        int version = 1, earlyVersion, calls, pointsVersion;
-        boolean priority, missingReadinessAsset;
+        int version = 1, earlyVersion, referenceVersion, calls, pointsVersion;
+        boolean priority, missingReadinessAsset, splitLanes;
         Hooks(RemoteStore store, String remote, RemoteProtocol.Role role, String record) {
             endpoint = new Endpoint(store, remote, role, record);
         }
         public int extraTimeVersion() { return version; }
         public int extraTimePriorityVersion() { return earlyVersion; }
+        public int extraTimeStateReferenceVersion() { return referenceVersion; }
+        public boolean splitLanes() { return splitLanes; }
         public int sessionControlVersion() { return priority ? 1 : 0; }
         public void sessionControl(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline, boolean ready) {
             sessionControl(connection, peer, deadline);
@@ -283,8 +446,9 @@ public final class ExtraTimeWireAndroidTest {
         public void sessionControl(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) {
             frames.add("control:" + peer.localRole.name());
         }
-        public void extraTime(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception {
-            calls++; ExtraTimePeer.exchange(endpoint, connection, peer, deadline);
+        public void extraTime(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
+                boolean stateReferences) throws Exception {
+            calls++; ExtraTimePeer.exchange(endpoint, connection, peer, deadline, stateReferences);
         }
         public int pointsVersion() { return pointsVersion; }
         public boolean points(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) {
@@ -304,18 +468,36 @@ public final class ExtraTimeWireAndroidTest {
 
     private final class Endpoint implements ExtraTimePeer.Endpoint {
         final RemoteStore authority;
-        final String remote, record;
+        final String remote;
+        String record;
         final RemoteProtocol.Role role;
         final Set<String> applied = new HashSet<>();
-        int applications;
-        boolean allowed = true, failCommit;
+        JSONObject retained;
+        int applications, receives;
+        boolean allowed = true, failCommit, largeSnapshot;
         Endpoint(RemoteStore authority, String remote, RemoteProtocol.Role role, String record) {
             this.authority = authority; this.remote = remote; this.role = role; this.record = record;
         }
-        public JSONObject snapshot() throws Exception { requireActive(); return new JSONObject().put("id", record); }
+        public JSONObject snapshot() throws Exception {
+            requireActive();
+            JSONObject snapshot = new JSONObject().put("id", record);
+            if (largeSnapshot) {
+                JSONArray rows = new JSONArray();
+                for (int i = 0; i < 12; i++) {
+                    String identity = RemoteProtocol.sha256((record + i).getBytes(StandardCharsets.UTF_8));
+                    rows.put(new JSONObject().put("id", identity.substring(0, 32)).put("config", identity)
+                            .put("package", "com.example.fixture" + i).put("state", "APPROVED").put("minutes", 15));
+                }
+                snapshot.put("rows", rows);
+            }
+            return snapshot;
+        }
+        public JSONObject retainedSnapshot() { return retained; }
         public void receive(JSONObject value) throws Exception {
             requireActive();
+            receives++;
             if (failCommit) throw new IOException("Synthetic failed durable write");
+            retained = value;
             if (applied.add(value.getString("id"))) applications++;
         }
         public boolean enabled() { return allowed; }
@@ -365,6 +547,15 @@ public final class ExtraTimeWireAndroidTest {
                     JSONObject value = RemoteProtocol.read(new ByteArrayInputStream(buffer.toByteArray()));
                     String type = value.optString("type");
                     frames.add("batch".equals(type) ? "batch:" + value.optString("stream") : type);
+                    if (type.startsWith("extra_time_")) {
+                        extraTimeBytes.addAndGet(buffer.size());
+                        if (value.has("retainedState")) retainedOffers.incrementAndGet();
+                        if (value.has("stateReference")) {
+                            references.incrementAndGet();
+                            if (corruptReference) try { value.put("stateReference", "0".repeat(64)); }
+                            catch (org.json.JSONException invalid) { throw new IOException(invalid); }
+                        }
+                    }
                     if (type.equals(dropHandshake)) throw new IOException("Synthetic lost handshake");
                     if (omitControlPlan && "hello".equals(type)) value.remove("phasePlanVersion");
                     if (malformedHello && "hello".equals(type)) {

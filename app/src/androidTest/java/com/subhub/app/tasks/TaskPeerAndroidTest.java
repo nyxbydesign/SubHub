@@ -19,6 +19,7 @@ import java.net.*;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.Assert.*;
 
@@ -159,9 +160,13 @@ public class TaskPeerAndroidTest {
         ownedScopes.add(domScope); ownedScopes.add(subScope);
     }
     private TaskRepository repository() throws Exception {
+        return repository(RemotePersonRepository.id(domPeer));
+    }
+
+    private TaskRepository repository(com.subhub.app.people.PersonId person) throws Exception {
         java.lang.reflect.Constructor<TaskRepository> constructor = TaskRepository.class.getDeclaredConstructor(
                 Context.class, com.subhub.app.people.PersonId.class, RemoteStore.class, TaskRuntime.class);
-        constructor.setAccessible(true); return constructor.newInstance(context, RemotePersonRepository.id(domPeer), store, runtime);
+        constructor.setAccessible(true); return constructor.newInstance(context, person, store, runtime);
     }
 
     @Test public void settledRecurringSweepMeasuresProjectionCostWithoutChangingTheLedger() throws Exception {
@@ -309,6 +314,11 @@ public class TaskPeerAndroidTest {
 
     private boolean exchangeTasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
             PeerSyncLane lane, Runnable requestMedia) throws Exception {
+        return exchangeTasks(connection, peer, deadline, lane, requestMedia, false);
+    }
+
+    private boolean exchangeTasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
+            PeerSyncLane lane, Runnable requestMedia, boolean extendedMediaBurst) throws Exception {
         java.lang.reflect.Constructor<TaskPeer> constructor = TaskPeer.class.getDeclaredConstructor(
                 TaskRuntime.class, PeerTransport.Connection.class, RemoteStore.Peer.class, long.class);
         constructor.setAccessible(true);
@@ -319,6 +329,9 @@ public class TaskPeerAndroidTest {
         java.lang.reflect.Field mediaPending = TaskPeer.class.getDeclaredField("mediaPending");
         mediaPending.setAccessible(true);
         mediaPending.set(selected, requestMedia);
+        java.lang.reflect.Field extended = TaskPeer.class.getDeclaredField("extendedMediaBurst");
+        extended.setAccessible(true);
+        extended.set(selected, extendedMediaBurst);
         java.lang.reflect.Method exchange = TaskPeer.class.getDeclaredMethod("exchange"); exchange.setAccessible(true);
         return (boolean) invoke(selected, exchange);
     }
@@ -571,7 +584,10 @@ public class TaskPeerAndroidTest {
     }
     @Test public void splitTaskProofResumesAfterMetadataAndLeavesAnIdleLaneClean() throws Exception {
         create();
-        taskLane(PeerSyncLane.INTERACTIVE);
+        AtomicInteger textOnlyDom = new AtomicInteger(), textOnlySub = new AtomicInteger();
+        taskLane(PeerSyncLane.INTERACTIVE, textOnlyDom, textOnlySub);
+        assertEquals(0, textOnlyDom.get());
+        assertEquals(0, textOnlySub.get());
         // Keep the accepted file header and make the payload longer than one bulk burst.
         byte[] image = new byte[9 * RemoteAssets.CHUNK_BYTES];
         new Random(9).nextBytes(image);
@@ -617,7 +633,8 @@ public class TaskPeerAndroidTest {
         java.nio.file.Files.move(sourceFile, unavailable);
         try {
             assertArrayEquals(new boolean[]{false, false}, taskLane(PeerSyncLane.BULK));
-            assertEquals(0L, retained.offset(proof.hash));
+            assertEquals(0L, retained.retainedOffset(proof.hash, proof.length));
+            assertThrows(IOException.class, () -> retained.length(proof.hash));
         } finally {
             java.nio.file.Files.move(unavailable, sourceFile);
         }
@@ -638,6 +655,206 @@ public class TaskPeerAndroidTest {
         assertArrayEquals(new boolean[]{false, false}, taskLane(PeerSyncLane.INTERACTIVE, domMedia, subMedia));
         assertEquals(0, domMedia.get());
         assertEquals(0, subMedia.get());
+    }
+
+    @Test public void visibleTaskImageBypassesAnUnavailablePageAndLaterPagesAdvance() throws Exception {
+        byte[] gif = android.util.Base64.decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", 0);
+        for (int i = 0; i < 16; i++) {
+            String hash = RemoteProtocol.sha256(("retired-attachment-" + i).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            assignmentAttachment("retired-" + i, new TaskAttachment(hash, "image/gif", gif.length));
+        }
+        byte[] secondGif = Arrays.copyOf(gif, gif.length + 1);
+        TaskAttachment next = stageAttachment(gif, "image/gif");
+        TaskAttachment visible = stageAttachment(secondGif, "image/gif");
+        assignmentAttachment("after-retired", next);
+        assignmentAttachment("opened-by-sub", visible);
+        taskLane(PeerSyncLane.INTERACTIVE);
+        long receipt = runtime.store.received(subScope);
+        assertEquals(18, runtime.mediaDemand.pending(subScope));
+
+        boolean wasDom = com.subhub.app.security.ControllerPinManager.isDomModeActive();
+        try {
+            com.subhub.app.security.ControllerPinManager.enterSubMode();
+            TaskRepository repo = repository(com.subhub.app.people.PersonId.LOCAL);
+            assertThrows(SecurityException.class, () -> TaskMediaActivity.resolve(repo, visible, domScope, false, true));
+            assertTrue(runtime.mediaDemand.select(subScope, android.os.SystemClock.elapsedRealtime()).preferred().isEmpty());
+            TaskMediaActivity.PendingSyncException waiting = assertThrows(TaskMediaActivity.PendingSyncException.class,
+                    () -> TaskMediaActivity.resolve(repo, visible, subScope, false, true));
+            assertEquals(0, waiting.retained);
+            assertEquals(List.of(visible.hash), runtime.mediaDemand.select(subScope, android.os.SystemClock.elapsedRealtime()).preferred());
+            RemoteAssets receiver = runtime.assets(subScope);
+            taskLane(PeerSyncLane.BULK);
+            assertTrue(receiver.isComplete(visible.hash));
+            assertFalse(receiver.isComplete(next.hash));
+            assertEquals(17, runtime.mediaDemand.pending(subScope));
+            assertEquals(0, runtime.store.pendingPeerActions(subScope));
+            assertArrayEquals(secondGif, java.nio.file.Files.readAllBytes(TaskMediaActivity.resolve(repo, visible, subScope, false).toPath()));
+
+            assertArrayEquals(new boolean[]{false, false}, taskLane(PeerSyncLane.BULK));
+            assertFalse(receiver.isComplete(next.hash));
+            AtomicInteger passiveDom = new AtomicInteger(), passiveSub = new AtomicInteger();
+            taskLane(PeerSyncLane.INTERACTIVE, passiveDom, passiveSub);
+            assertEquals(0, passiveSub.get());
+            taskLane(PeerSyncLane.BULK);
+            assertTrue(receiver.isComplete(next.hash));
+            assertEquals(16, runtime.mediaDemand.pending(subScope));
+            assertEquals(receipt, runtime.store.received(subScope));
+        } finally {
+            if (wasDom) ControllerWorkspaceTestFixture.selectDom();
+        }
+    }
+
+    @Test public void nearLimitTaskVideoResumesAfterDisconnectAndUsesNegotiatedBurst() throws Exception {
+        long length = 24 * 1024 * 1024 + 123;
+        File video = new File(fixtureFiles, "large-task-video.mp4");
+        // Keep a playable MP4 and append a valid ISO free box with noncompressible bytes.
+        byte[] buffer = new byte[RemoteAssets.CHUNK_BYTES];
+        try (InputStream sample = InstrumentationRegistry.getInstrumentation().getContext().getAssets().open("tasks/sample.mp4");
+                DataOutputStream output = new DataOutputStream(new BufferedOutputStream(new FileOutputStream(video)))) {
+            int count;
+            while ((count = sample.read(buffer)) != -1) output.write(buffer, 0, count);
+            int padding = (int) length - output.size();
+            output.writeInt(padding);
+            output.writeBytes("free");
+            Random random = new Random(23);
+            for (int left = padding - 8; left > 0; left -= Math.min(left, buffer.length)) {
+                random.nextBytes(buffer);
+                output.write(buffer, 0, Math.min(left, buffer.length));
+            }
+        }
+        assertEquals(length, video.length());
+        TaskMedia.requireHeader(video, "video/mp4");
+        TaskAttachment attachment = new TaskAttachment(RemoteAssets.digest(video), "video/mp4", length);
+        RemoteAssets sender = runtime.assets(domScope);
+        sender.reserve(attachment.hash, length);
+        try (DataInputStream input = new DataInputStream(new BufferedInputStream(new FileInputStream(video)))) {
+            long offset = 0;
+            while (offset < length) {
+                int count = (int) Math.min(buffer.length, length - offset);
+                input.readFully(buffer, 0, count);
+                offset = sender.append(attachment.hash, offset, count == buffer.length ? buffer : Arrays.copyOf(buffer, count));
+            }
+        }
+        sender.finish(attachment.hash);
+        assignmentAttachment("near-limit-video", attachment);
+        taskLane(PeerSyncLane.INTERACTIVE);
+        long acknowledged = runtime.store.received(subScope);
+        RemoteAssets receiver = runtime.assets(subScope);
+        assertArrayEquals(new boolean[]{true, true}, taskLane(PeerSyncLane.BULK));
+        assertEquals(8L * RemoteAssets.CHUNK_BYTES, receiver.offset(attachment.hash));
+
+        long interruptedAt = 19L * RemoteAssets.CHUNK_BYTES;
+        interruptDuringVideo(attachment, interruptedAt);
+        assertEquals(interruptedAt, receiver.offset(attachment.hash));
+        assertFalse(receiver.isComplete(attachment.hash));
+        assertEquals(interruptedAt, runtime.mediaDemand.progress(subScope, attachment.hash).retained());
+        rebootTaskRuntime();
+        assertNull(runtime.mediaDemand.progress(subScope, attachment.hash));
+        assertEquals(acknowledged, runtime.store.received(subScope));
+
+        boolean wasDom = com.subhub.app.security.ControllerPinManager.isDomModeActive();
+        try {
+            com.subhub.app.security.ControllerPinManager.enterSubMode();
+            TaskRepository repo = repository(com.subhub.app.people.PersonId.LOCAL);
+            TaskMediaActivity.PendingSyncException pending = assertThrows(TaskMediaActivity.PendingSyncException.class,
+                    () -> TaskMediaActivity.resolve(repo, attachment, subScope, false, true));
+            assertEquals(interruptedAt, pending.retained);
+            long retained = interruptedAt;
+            int lanes = 0;
+            while (retained < length) {
+                assertTrue("Only a bounded number of productive resumptions is needed", ++lanes <= 24);
+                long started = android.os.SystemClock.elapsedRealtime();
+                boolean[] continuation = taskLane(PeerSyncLane.BULK, new AtomicInteger(), new AtomicInteger(), true);
+                long elapsed = android.os.SystemClock.elapsedRealtime() - started;
+                long resumed = receiver.offset(attachment.hash);
+                assertTrue("Every admitted resumption must commit more of the retained file", resumed > retained);
+                if (resumed < length) {
+                    // A loaded host may use the sender's 12-second slice before completing a transfer.
+                    // An available slice must not stop at an obsolete fixed chunk count.
+                    assertTrue("The soft send slice can yield only after spending its budget", elapsed >= 12_000);
+                    assertArrayEquals(new boolean[]{true, true}, continuation);
+                }
+                retained = resumed;
+            }
+            System.out.println("TASK_VIDEO_RESUME lanes=" + lanes + " retainedBefore=" + interruptedAt + " verified=" + length);
+            assertTrue(receiver.isComplete(attachment.hash));
+            File received = TaskMediaActivity.resolve(repo, attachment, subScope, false);
+            assertEquals(length, received.length());
+            assertEquals(attachment.hash, RemoteAssets.digest(received));
+            android.media.MediaMetadataRetriever media = new android.media.MediaMetadataRetriever();
+            try {
+                media.setDataSource(received.getAbsolutePath());
+                assertEquals("yes", media.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO));
+            } finally { media.release(); }
+            assertEquals(acknowledged, runtime.store.received(subScope));
+            assertArrayEquals(new boolean[]{false, false}, taskLane(PeerSyncLane.BULK, new AtomicInteger(), new AtomicInteger(), true));
+        } finally {
+            if (wasDom) ControllerWorkspaceTestFixture.selectDom();
+        }
+    }
+
+    private void assignmentAttachment(String id, TaskAttachment attachment) throws Exception {
+        TaskDefinition assigned = new TaskDefinition(id, "Synthetic task", "Read", task.firstStart,
+                ZoneId.of("UTC"), 3_600_000, Set.of(), false, false, attachment);
+        assertTrue(runtime.store.append(domScope, new TaskAction("assign-" + id, id, TaskAction.Kind.CREATE, null,
+                start - 1000, "", "", List.of(), assigned), true, false));
+    }
+
+    private TaskAttachment stageAttachment(byte[] bytes, String mime) throws Exception {
+        TaskAttachment asset = new TaskAttachment(RemoteProtocol.sha256(bytes), mime, bytes.length);
+        RemoteAssets sender = runtime.assets(domScope);
+        sender.reserve(asset.hash, asset.length);
+        sender.append(asset.hash, 0, bytes);
+        sender.finish(asset.hash);
+        return asset;
+    }
+
+    private void rebootTaskRuntime() throws Exception {
+        java.lang.reflect.Field executor = TaskRuntime.class.getDeclaredField("executor");
+        executor.setAccessible(true);
+        ScheduledExecutorService worker = (ScheduledExecutorService) executor.get(runtime);
+        worker.shutdown();
+        assertTrue(worker.awaitTermination(10, TimeUnit.SECONDS));
+        runtime.store.close();
+        java.lang.reflect.Constructor<TaskRuntime> constructor = TaskRuntime.class.getDeclaredConstructor(Context.class, RemoteStore.class);
+        constructor.setAccessible(true);
+        runtime = constructor.newInstance(context, store);
+    }
+
+    private void interruptDuringVideo(TaskAttachment attachment, long interruptedAt) throws Exception {
+        var worker = Executors.newSingleThreadExecutor();
+        AtomicBoolean disconnected = new AtomicBoolean();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(35);
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+                Socket domSocket = new Socket(InetAddress.getLoopbackAddress(), server.getLocalPort());
+                Socket subSocket = server.accept();
+                var observation = runtime.mediaDemand.observe(subScope, attachment.hash, () -> {
+                    TaskMediaDemand.Progress progress = runtime.mediaDemand.progress(subScope, attachment.hash);
+                    if (progress.retained() != interruptedAt || progress.phase() != TaskMediaDemand.Phase.RECEIVING) return;
+                    // Fail the next network frame, not the fixture's timeout setter on a closed socket.
+                    try {
+                        subSocket.shutdownInput();
+                        subSocket.shutdownOutput();
+                        disconnected.set(true);
+                    }
+                    catch (IOException failure) { throw new UncheckedIOException(failure); }
+                })) {
+            Future<Boolean> sub = worker.submit(() -> exchangeTasks(connection(subSocket, domId), subPeer,
+                    deadline, PeerSyncLane.BULK, () -> {}, true));
+            IOException senderFailure = assertThrows(IOException.class, () -> exchangeTasks(connection(domSocket, subId), domPeer,
+                    deadline, PeerSyncLane.BULK, () -> {}, true));
+            Throwable receiverFailure = assertThrows(ExecutionException.class, () -> sub.get(40, TimeUnit.SECONDS)).getCause();
+            assertTrue("Both socket directions must have closed at the intended retained offset", disconnected.get());
+            assertTrue("Unexpected sender failure: " + senderFailure,
+                    senderFailure instanceof EOFException || senderFailure instanceof SocketException);
+            assertTrue("Unexpected receiver failure: " + receiverFailure,
+                    receiverFailure instanceof EOFException || receiverFailure instanceof SocketException);
+            System.out.println("TASK_VIDEO_DISCONNECT retained=" + interruptedAt + " sender=" + senderFailure.getClass().getSimpleName()
+                    + " receiver=" + receiverFailure.getClass().getSimpleName());
+        } finally {
+            worker.shutdownNow();
+            assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS));
+        }
     }
 
     private boolean[] taskLane(PeerSyncLane lane) throws Exception {
@@ -705,15 +922,20 @@ public class TaskPeerAndroidTest {
     }
 
     private boolean[] taskLane(PeerSyncLane lane, AtomicInteger domMedia, AtomicInteger subMedia) throws Exception {
+        return taskLane(lane, domMedia, subMedia, false);
+    }
+
+    private boolean[] taskLane(PeerSyncLane lane, AtomicInteger domMedia, AtomicInteger subMedia,
+            boolean extendedMediaBurst) throws Exception {
         var worker = Executors.newSingleThreadExecutor();
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(extendedMediaBurst ? 35 : 15);
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
                 Socket domSocket = new Socket(InetAddress.getLoopbackAddress(), server.getLocalPort());
                 Socket subSocket = server.accept()) {
             Future<Boolean> sub = worker.submit(() -> exchangeTasks(connection(subSocket, domId), subPeer,
-                    deadline, lane, subMedia::incrementAndGet));
-            boolean dom = exchangeTasks(connection(domSocket, subId), domPeer, deadline, lane, domMedia::incrementAndGet);
-            return new boolean[]{dom, sub.get(18, TimeUnit.SECONDS)};
+                    deadline, lane, subMedia::incrementAndGet, extendedMediaBurst));
+            boolean dom = exchangeTasks(connection(domSocket, subId), domPeer, deadline, lane, domMedia::incrementAndGet, extendedMediaBurst);
+            return new boolean[]{dom, sub.get(extendedMediaBurst ? 40 : 18, TimeUnit.SECONDS)};
         } finally {
             worker.shutdownNow();
             worker.awaitTermination(5, TimeUnit.SECONDS);

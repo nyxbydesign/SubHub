@@ -57,6 +57,8 @@ public final class RemoteSessionControlNegotiationAndroidTest {
     private final class Hooks implements RemoteSession.Hooks {
         int version, calls;
         int pointsPriority;
+        int pointsProjectionDeltaVersion;
+        boolean observedPointsProjectionDelta;
         boolean pointsEnabled;
         final List<String> phases = new ArrayList<>();
         final RemoteSessionControlPeer wire;
@@ -66,6 +68,7 @@ public final class RemoteSessionControlNegotiationAndroidTest {
         public int journalVersion() { return pointsEnabled ? 1 : 0; }
         public int pointsVersion() { return pointsEnabled ? com.subhub.app.points.PointsPeer.VERSION : 0; }
         public int pointsPriorityVersion() { return pointsPriority; }
+        public int pointsProjectionDeltaVersion() { return pointsProjectionDeltaVersion; }
         public boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) {
             phases.add("tasks"); return false;
         }
@@ -74,6 +77,10 @@ public final class RemoteSessionControlNegotiationAndroidTest {
         }
         public boolean points(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) {
             phases.add("points"); return false;
+        }
+        public boolean points(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline, boolean projectionDelta) {
+            observedPointsProjectionDelta = projectionDelta;
+            return points(connection, peer, deadline);
         }
         public void sessionControl(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception {
             calls++; wire.exchange(connection, peer, deadline);
@@ -195,6 +202,23 @@ public final class RemoteSessionControlNegotiationAndroidTest {
                         : List.of("tasks", "journal", "points");
                 assertEquals(expected, dh.phases);
                 assertEquals(expected, sh.phases);
+            }
+        }
+    }
+
+    @Test public void pointsProjectionReferenceRequiresBothPeersWithoutChangingPhaseOrder() throws Exception {
+        dh.pointsEnabled = sh.pointsEnabled = true;
+        dh.pointsPriority = sh.pointsPriority = 1;
+        dh.pointsProjectionDeltaVersion = com.subhub.app.points.PointsPeer.PROJECTION_DELTA_VERSION;
+        for (boolean domInitiates : new boolean[]{true, false}) {
+            for (int subDelta : new int[]{com.subhub.app.points.PointsPeer.PROJECTION_DELTA_VERSION, 0}) {
+                dh.phases.clear(); sh.phases.clear();
+                sh.pointsProjectionDeltaVersion = subDelta;
+                exchange(domInitiates, null, null).success();
+                assertEquals(subDelta != 0, dh.observedPointsProjectionDelta);
+                assertEquals(subDelta != 0, sh.observedPointsProjectionDelta);
+                assertEquals(List.of("tasks", "points", "journal"), dh.phases);
+                assertEquals(List.of("tasks", "points", "journal"), sh.phases);
             }
         }
     }
