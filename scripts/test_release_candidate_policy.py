@@ -65,6 +65,25 @@ class ReleaseCandidatePolicyTest(unittest.TestCase):
         for immediate, replacement in itertools.product((False, True), repeat=2):
             policy.validate('workflow_dispatch', False, immediate, replacement)
 
+    def test_active_rc_gate_checks_dev_pr_and_public_release_boundaries(self):
+        root = Path(__file__).resolve().parents[1]
+        ci = (root / '.github/workflows/android-ci.yml').read_text(encoding='utf-8')
+        release = (root / '.github/workflows/release.yml').read_text(encoding='utf-8')
+        guard = 'scripts/require_active_rc.py --repository "$GITHUB_REPOSITORY" --tag '
+        preview = ci.split('      - name: Check the release tag for a dev merge\n', 1)[1].split('      - name:', 1)[0]
+        self.assertIn("if: github.event_name == 'pull_request' && github.base_ref == 'dev'", preview)
+        self.assertIn('BASE_REVISION: ${{ github.event.pull_request.base.sha }}', preview)
+        self.assertIn('scripts/require_active_rc.py --repository "$GITHUB_REPOSITORY"', preview)
+        self.assertIn('--resolve-dev-candidate --previous-revision "$BASE_REVISION"', preview)
+        self.assertIn('--resolve-dev-candidate --previous-revision "$PUSH_BEFORE"', release)
+        self.assertIn('--resolved-release-candidate "$RESOLVED_RC"', release)
+        self.assertLess(release.index('      - name: Resolve publication identity'), release.index(guard))
+        self.assertLess(release.index(guard), release.index('      - name: Restore release signing key'))
+        signing = release.split('      - name: Enforce the active release candidate series\n', 1)[1].split('      - name:', 1)[0]
+        self.assertIn("if: env.PUBLISH_RELEASE == 'true'", signing)
+        self.assertIn(guard + '"$RELEASE_TAG"', signing)
+        self.assertIn(guard + '"$RELEASE_TAG"\n          gh release edit "${RELEASE_TAG}" --draft=false', release)
+
     def test_every_public_experimental_combination_is_rejected(self):
         for event in ('push', 'workflow_dispatch'):
             for flags in ((True, False), (False, True), (True, True)):
@@ -139,14 +158,16 @@ class ReleaseCandidatePolicyTest(unittest.TestCase):
                 environment = dict(os.environ, DEV_BUILD=str(dev).lower(), PUBLISH_RELEASE=str(publish).lower(),
                     REPLACEMENT_LAB_CANDIDATE=str(replacement).lower(), CI_RUN_NUMBER='128', DEV_SEQUENCE='2',
                     RELEASE_TAG='v0.6.5', GITHUB_OUTPUT='unused', IMMEDIATE_QUALITY_EXPERIMENT='false',
-                    PUSH_BEFORE='a' * 40, RELEASE_CANDIDATE=release_candidate)
+                    RESOLVED_RC=release_candidate, RELEASE_CANDIDATE=release_candidate)
                 code = 'set -euo pipefail\npython3() { printf "%s\\n" "$*"; }\ngit() { return 0; }\n' + version
                 actual = subprocess.run([str(bash), '--noprofile', '--norc', '-c', code], env=environment, capture_output=True, text=True)
                 self.assertEqual(actual.returncode, 0, actual.stderr)
                 self.assertEqual('--ci-run-number 128' in actual.stdout, expected_ci)
                 self.assertEqual('--dev-build' in actual.stdout, dev)
                 self.assertEqual('--dev-sequence 2' in actual.stdout, dev)
-                self.assertEqual('--previous-revision ' + 'a' * 40 in actual.stdout, dev)
+                self.assertEqual('--resolved-release-candidate' in actual.stdout, dev)
+                if dev and release_candidate:
+                    self.assertIn('--resolved-release-candidate ' + release_candidate, actual.stdout)
                 actual = subprocess.run([str(bash), '--noprofile', '--norc', '-c',
                     'set -euo pipefail\n' + build + '\nprintf "%s\\n" "${build_args[@]}" "$bundled_candidate"'],
                     env=environment, capture_output=True, text=True)

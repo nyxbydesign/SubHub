@@ -132,13 +132,16 @@ def main() -> None:
     parser.add_argument("--dev-build", action="store_true", help="Append the unique development suffix")
     parser.add_argument("--dev-sequence", type=int, help="Display number within the published stable cycle")
     parser.add_argument("--previous-revision", help="Previous revision of a trusted development push")
+    parser.add_argument("--resolved-release-candidate", help="RC label selected by the public release gate, or empty for a dev tag")
     args = parser.parse_args()
 
     try:
-        if args.previous_revision is not None and (
+        if (args.previous_revision is not None or args.resolved_release_candidate is not None) and (
             not args.dev_build or args.ci_run_number is None or args.tag or args.set_version
         ):
-            raise ValueError("--previous-revision requires a development CI build")
+            raise ValueError("Release candidate selection requires a development CI build")
+        if args.previous_revision is not None and args.resolved_release_candidate is not None:
+            raise ValueError("Use either the previous-revision preview or the resolved RC label")
 
         contents = VERSION_FILE.read_text(encoding="utf-8")
         code, name = parse_version(contents)
@@ -156,13 +159,17 @@ def main() -> None:
             raise ValueError(f"Tag {args.tag!r} does not match VERSION_NAME {name!r}; expected v{name}")
         code, name = build_version(code, name, args.ci_run_number, args.dev_build, args.dev_sequence)
         display_name = name
-        selected_candidate = ""
+        selected_candidate = args.resolved_release_candidate or ""
+        if selected_candidate and selected_candidate != candidate:
+            raise ValueError("The resolved RC label does not match version.properties")
         if candidate and args.previous_revision is not None:
             previous = previous_release_candidate(args.previous_revision)
             canonical_candidate = canonical_release_candidate(candidate)
             if canonical_candidate != canonical_release_candidate(previous):
-                selected_candidate = display_name = candidate
-                name = canonical_candidate
+                selected_candidate = candidate
+        if selected_candidate:
+            display_name = selected_candidate
+            name = canonical_release_candidate(selected_candidate)
     except ValueError as exception:
         parser.error(str(exception))
 
