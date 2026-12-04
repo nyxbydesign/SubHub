@@ -677,7 +677,11 @@ public final class PointsRepository {
     }
 
     public static JSONObject outgoingPage(Context context, RemoteStore authority, Peer peer) throws Exception {
-        return new PointsRepository(context, authority).outgoing(peer);
+        return outgoingPage(context, authority, peer, false);
+    }
+
+    static JSONObject outgoingPage(Context context, RemoteStore authority, Peer peer, boolean projectionDelta) throws Exception {
+        return new PointsRepository(context, authority).outgoing(peer, projectionDelta);
     }
 
     private static final String CATALOG_HEAD = "catalogHead";
@@ -687,7 +691,7 @@ public final class PointsRepository {
         return RemoteProtocol.sha256(catalog.getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
-    private JSONObject outgoing(Peer peer) throws Exception {
+    private JSONObject outgoing(Peer peer, boolean projectionDelta) throws Exception {
         Map<String, String> apps = PointsEffects.appOptions(context, peer);
         Map<String, String> features = PointsFeaturePauses.options(context, peer);
         synchronized (authority) {
@@ -700,10 +704,14 @@ public final class PointsRepository {
                 if (!cancel && isCancel(row)) continue;
                 if (++sendable <= PAGE_SIZE) ops.put(row);
             }
-            return new JSONObject().put("operations", ops).put("more", sendable > PAGE_SIZE).put("historyThrough", state.historyThrough)
+            JSONObject page = new JSONObject().put("operations", ops).put("more", sendable > PAGE_SIZE).put("historyThrough", state.historyThrough)
                     .put("apps", new JSONObject(apps)).put("features", new JSONObject(features))
                     .put("sessionPauses", true).put(CATALOG_HEAD, catalogDigest(state.ledger.catalog(),
                             new JSONObject(state.taskRewards)));
+            if (projectionDelta && !state.projectionHead.isEmpty() && quiescentProjection(state)
+                    && state.ledger.apps.equals(apps) && state.ledger.features.equals(features))
+                page.put(PointsPeer.PROJECTION_HEAD, state.projectionHead);
+            return page;
         }
     }
 
@@ -831,10 +839,35 @@ public final class PointsRepository {
     }
 
     public static boolean acceptProjection(Context context, RemoteStore authority, Peer peer, JSONObject projection) throws Exception {
-        return new PointsRepository(context, authority).receive(peer, projection);
+        return acceptProjection(context, authority, peer, projection, false);
     }
 
-    private boolean receive(Peer peer, JSONObject projection) throws Exception {
+    static boolean acceptProjection(Context context, RemoteStore authority, Peer peer, JSONObject projection,
+            boolean projectionDelta) throws Exception {
+        return new PointsRepository(context, authority).receive(peer, projection, projectionDelta);
+    }
+
+    static void confirmProjectionHead(Context context, RemoteStore authority, Peer peer, String head) throws JSONException {
+        PointsRepository repository = new PointsRepository(context, authority);
+        Map<String, String> appOptions = PointsEffects.appOptions(context, peer);
+        Map<String, String> featureOptions = PointsFeaturePauses.options(context, peer);
+        synchronized (authority) {
+            repository.requireActive(peer, Role.SUB);
+            State state = repository.read(peer);
+            if (!head.equals(state.projectionHead) || !quiescentProjection(state)
+                    || !state.ledger.apps.equals(appOptions) || !state.ledger.features.equals(featureOptions))
+                throw new SecurityException("Points projection changed during sync");
+        }
+    }
+
+    private static boolean quiescentProjection(State state) {
+        return state.outbox.isEmpty() && state.ledger.purchases.values().stream()
+                .noneMatch(purchase -> purchase.status() == Status.APPLYING);
+    }
+
+    private boolean receive(Peer peer, JSONObject projection, boolean projectionDelta) throws Exception {
+        // The catalog reference can be expanded during decoding. Keep the digest of the wire object.
+        String offeredHead = projectionDelta ? PointsPeer.settledProjectionHead(projection) : "";
         Map<String, String> appOptions = PointsEffects.appOptions(context, peer);
         Map<String, String> featureOptions = PointsFeaturePauses.options(context, peer);
         PointsLedger ledger;
@@ -884,7 +917,8 @@ public final class PointsRepository {
             JSONArray acknowledgements = PointsLedger.array(projection, "acknowledged", PAGE_SIZE);
             for (int i = 0; i < acknowledgements.length(); i++)
                 changed |= state.outbox.remove(acknowledgements.getString(i)) != null;
-            if (changed) write(peer, state);
+            String acceptedHead = quiescentProjection(state) ? offeredHead : "";
+            if (changed || !acceptedHead.equals(state.projectionHead)) write(peer, state, acceptedHead);
             boolean cancel = cancellationSupported(peer);
             pending = state.outbox.values().stream().anyMatch(op -> cancel || !isCancel(op));
         }
@@ -1114,6 +1148,7 @@ public final class PointsRepository {
         final Map<String, JSONObject> outbox = new LinkedHashMap<>();
         boolean sessionPauses;
         int historyThrough;
+        String projectionHead = "";
 
         JSONObject encode(boolean projection) throws JSONException {
             return encode(projection, true, true);
@@ -1148,6 +1183,8 @@ public final class PointsRepository {
         state.sessionPauses = data.getBoolean("sessionPauses");
         state.ledger = PointsLedger.decode(data.getJSONObject("ledger"), projection, false);
         state.historyThrough = data.optInt("historyThrough");
+        if (data.opt(PointsPeer.PROJECTION_HEAD) instanceof String head && head.matches("[0-9a-f]{64}"))
+            state.projectionHead = head;
         state.taskRewards.putAll(decodeTaskRewards(data.optJSONObject("taskRewards")));
         JSONArray ops = PointsLedger.array(data, "outbox", MAX_OUTBOX);
         for (int i = 0; i < ops.length(); i++) {
@@ -1158,7 +1195,14 @@ public final class PointsRepository {
     }
 
     private void write(Peer peer, State state) throws JSONException {
-        String encoded = state.encode(false).toString();
+        write(peer, state, "");
+    }
+
+    private void write(Peer peer, State state, String projectionHead) throws JSONException {
+        JSONObject data = state.encode(false);
+        // Publish the head in the same commit as the exact accepted ledger. Other mutations omit it.
+        if (!projectionHead.isEmpty()) data.put(PointsPeer.PROJECTION_HEAD, projectionHead);
+        String encoded = data.toString();
         SharedPreferences store = preferences();
         synchronized (UNCERTAIN_STORES) {
             requireDurable(store);

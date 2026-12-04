@@ -34,7 +34,8 @@ public final class AppIconExchange {
         boolean mirrored(RemoteStore.Peer peer, String packageName);
         /** Bounded prioritized DOM projection requests (maximum 8), not package inventory. */
         List<String> wanted(RemoteStore.Peer peer);
-        default void settled(RemoteStore.Peer peer, String packageName) { }
+        /** True only when this outcome settles a new, still-authorized demand. */
+        default boolean settled(RemoteStore.Peer peer, String packageName) { return false; }
     }
 
     public interface Source {
@@ -58,21 +59,23 @@ public final class AppIconExchange {
 
     /**
      * Worker-only. Invoke AFTER controls/Tasks/Journal, BEFORE done, only when both advertise v1.
-     * Any failure aborts the phase: caller closes this connection instead of continuing outer frames.
+     * The receiving Dom reports whether this completed page settled any new demand. Any failure
+     * aborts the phase: caller closes this connection instead of continuing outer frames.
      */
-    public void exchange(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadlineNanos) throws Exception {
-        exchange(connection, peer, deadlineNanos, false);
+    public boolean exchange(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadlineNanos) throws Exception {
+        return exchange(connection, peer, deadlineNanos, false);
     }
 
-    public void exchange(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadlineNanos, boolean binary)
+    public boolean exchange(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadlineNanos, boolean binary)
             throws Exception {
         Session session = new Session(connection, peer, deadlineNanos, binary);
         active.add(session);
         try {
             session.check();
-            if (peer.localRole == RemoteProtocol.Role.DOM) receive(session);
-            else if (peer.localRole == RemoteProtocol.Role.SUB) serve(session);
-            else throw new SecurityException("Missing icon role");
+            if (peer.localRole == RemoteProtocol.Role.DOM) return receive(session);
+            if (peer.localRole != RemoteProtocol.Role.SUB) throw new SecurityException("Missing icon role");
+            serve(session);
+            return false;
         } finally {
             synchronized (session) { session.finished = true; }
             active.remove(session);
@@ -91,7 +94,7 @@ public final class AppIconExchange {
         }
     }
 
-    private void receive(Session s) throws Exception {
+    private boolean receive(Session s) throws Exception {
         List<String> prioritized = Objects.requireNonNull(authority.wanted(s.peer));
         if (prioritized.size() > MAX_REQUESTS) throw bad("Too many icon requests");
         List<String> wanted = new ArrayList<>(prioritized);
@@ -106,6 +109,7 @@ public final class AppIconExchange {
             packages.put(name);
         }
         s.send(s.message("icon_wants").put("packages", packages));
+        boolean progressed = false;
         for (String name : wanted) {
             s.mirror(name);
             if (!cache.containsReference(token, icon(s, name, null))) throw new SecurityException("Icon projection changed");
@@ -115,7 +119,7 @@ public final class AppIconExchange {
             if ("icon_unavailable".equals(offer.getString("type"))) {
                 // Remove a stale descriptor only while this exact reference epoch is still current.
                 if (!cache.offered(token, icon(s, name, null))) throw new SecurityException("Icon projection changed");
-                authority.settled(s.peer, name);
+                progressed |= authority.settled(s.peer, name);
                 continue;
             }
             requireType(offer, "icon_offer");
@@ -139,7 +143,7 @@ public final class AppIconExchange {
                                 || bytes.length != identity.descriptor.byteLength) throw bad("Incomplete icon end");
                         cache.complete(token, identity, bytes, () -> s.mirror(name));
                         s.send(described(s, "icon_ack", identity).put("offset", bytes.length));
-                        authority.settled(s.peer, name);
+                        progressed |= authority.settled(s.peer, name);
                         break;
                     }
                     requireType(frame, "icon_chunk");
@@ -169,6 +173,7 @@ public final class AppIconExchange {
         }
         requireType(s.read(), "icons_complete");
         s.send(s.message("icons_ack"));
+        return progressed;
     }
 
     private void serve(Session s) throws Exception {

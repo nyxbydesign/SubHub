@@ -218,6 +218,62 @@ public class TaskPlaybackAndroidTest {
         }
     }
 
+    @Test public void pendingTaskPanelRendersOnlyRetainedProgressAndHidesOnRevocation() throws Exception {
+        byte[] gif = android.util.Base64.decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", 0);
+        byte[] bytes = Arrays.copyOf(gif, 9_000);
+        seed(bytes, "image/gif");
+        RemoteAssets assets = runtime.assets("local");
+        assertTrue(assets.finish(attachment.hash).delete());
+        long prefix = assets.append(attachment.hash, 0, Arrays.copyOf(bytes, 2_000));
+        assertEquals(2_000, prefix);
+        AtomicBoolean authorized = new AtomicBoolean(true);
+        AtomicReference<TaskAttachmentProgress> progress = new AtomicReference<>();
+        try (ActivityScenario<TasksActivity> page = inline()) {
+            try {
+                page.onActivity(activity -> {
+                    var panel = new android.widget.LinearLayout(activity);
+                    panel.setOrientation(android.widget.LinearLayout.VERTICAL);
+                    activity.addContentView(panel, new android.widget.FrameLayout.LayoutParams(-1, -2));
+                    var missing = new TaskMediaActivity.PendingSyncException(new IOException("Test media pending"), "local", prefix);
+                    progress.set(new TaskAttachmentProgress(panel, new TaskRepository(context, PersonId.LOCAL), attachment,
+                            missing, "observed_pending", authorized::get, () -> {}));
+                    var bar = (android.widget.ProgressBar) panel.findViewWithTag("task_attachment_progress");
+                    assertFalse(bar.isIndeterminate());
+                    assertEquals(bytes.length, bar.getMax());
+                    assertEquals(prefix, bar.getProgress());
+                });
+                long updated = assets.append(attachment.hash, prefix, Arrays.copyOfRange(bytes, 2_000, 5_000));
+                runtime.mediaDemand.progress("local", attachment.hash,
+                        new TaskMediaDemand.Progress(updated, bytes.length, TaskMediaDemand.Phase.RECEIVING, SystemClock.elapsedRealtime()));
+                awaitPanel(page, (bar, label) -> bar.getProgress() == updated
+                        && label.getText().toString().equals(context.getString(com.subhub.app.R.string.tasks_media_download_receiving)));
+                runtime.mediaDemand.progress("local", attachment.hash,
+                        new TaskMediaDemand.Progress(updated, bytes.length, TaskMediaDemand.Phase.STALLED, SystemClock.elapsedRealtime()));
+                awaitPanel(page, (bar, label) -> bar.getProgress() == updated
+                        && label.getText().toString().equals(context.getString(com.subhub.app.R.string.tasks_media_download_stalled)));
+                authorized.set(false);
+                runtime.mediaDemand.progress("local", attachment.hash,
+                        new TaskMediaDemand.Progress(updated, bytes.length, TaskMediaDemand.Phase.WAITING, SystemClock.elapsedRealtime()));
+                awaitPanel(page, (bar, label) -> bar.getVisibility() == android.view.View.GONE
+                        && label.getVisibility() == android.view.View.GONE);
+            } finally {
+                page.onActivity(activity -> { if (progress.get() != null) progress.get().close(); });
+            }
+        }
+    }
+
+    private static void awaitPanel(ActivityScenario<TasksActivity> page,
+            java.util.function.BiPredicate<android.widget.ProgressBar, android.widget.TextView> ready) throws Exception {
+        await(() -> {
+            AtomicBoolean result = new AtomicBoolean();
+            page.onActivity(activity -> {
+                android.view.View content = activity.findViewById(android.R.id.content);
+                result.set(ready.test(content.findViewWithTag("task_attachment_progress"), content.findViewWithTag("observed_pending")));
+            });
+            return result.get();
+        });
+    }
+
     private static boolean hasHeldMissingRead(AsyncUiScope scope) {
         try {
             var jobs = AsyncUiScope.class.getDeclaredField("jobs");

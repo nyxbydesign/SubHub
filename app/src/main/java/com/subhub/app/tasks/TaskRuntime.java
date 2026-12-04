@@ -27,6 +27,7 @@ public final class TaskRuntime {
     private final Context context;
     private final RemoteStore scopedAuthority;
     public final TaskStore store;
+    final TaskMediaDemand mediaDemand = new TaskMediaDemand();
     private final ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor(r -> new Thread(r, "subhub-tasks"));
     private final TaskForegroundTicker foregroundTicker = new TaskForegroundTicker((tick, delay) -> {
         ScheduledFuture<?> scheduled = executor.scheduleWithFixedDelay(tick, 0, delay, TimeUnit.MILLISECONDS);
@@ -55,6 +56,12 @@ public final class TaskRuntime {
         } catch (android.database.sqlite.SQLiteException | IllegalStateException unavailable) {
             return -1;
         }
+    }
+
+    /** The last observed incoming attachment queue, with each durable completion removed. */
+    public static long pendingPeerMedia(String scope) {
+        TaskRuntime runtime = instance;
+        return runtime == null ? -1 : runtime.mediaDemand.pending(scope);
     }
     public synchronized void install(Application application) {
         if (installed) return; installed = true;

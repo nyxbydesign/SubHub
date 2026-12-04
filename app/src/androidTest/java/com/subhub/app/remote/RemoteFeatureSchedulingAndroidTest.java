@@ -86,10 +86,33 @@ public final class RemoteFeatureSchedulingAndroidTest {
     private Object invoke(String name,Class<?>[] types,Object... args)throws Exception{
         Method m=RemoteFeature.class.getDeclaredMethod(name,types);m.setAccessible(true);return m.invoke(feature,args);
     }
+    private void finishAttempt(String key, long generation, boolean success, boolean pending) throws Exception {
+        invoke("finishAttempt", new Class<?>[]{String.class, long.class, boolean.class, boolean.class,
+                        RemoteProtocol.Role.class, RemoteProtocol.Role.class, RemoteProtocol.Role.class},
+                key, generation, success, pending, RemoteProtocol.Role.DOM, null, null);
+    }
     private static void until(java.util.function.BooleanSupplier ready)throws Exception{
         long end=SystemClock.uptimeMillis()+5000;while(!ready.getAsBoolean()&&SystemClock.uptimeMillis()<end)Thread.sleep(10);assertTrue(ready.getAsBoolean());
     }
     private void blockIgnoringInterrupts(){boolean interrupted=false;for(;;)try{release.await();break;}catch(InterruptedException e){interrupted=true;}if(interrupted)Thread.currentThread().interrupt();}
+
+    @Test public void saturatedSessionWorkersDeferAnAlreadyExpiredPeerDeadline() throws Exception {
+        ThreadPoolExecutor executor = (ThreadPoolExecutor) field("sessions");
+        CountDownLatch started = new CountDownLatch(2);
+        for (int i = 0; i < 2; i++) executor.execute(() -> { started.countDown(); blockIgnoringInterrupts(); });
+        assertTrue(started.await(3, TimeUnit.SECONDS));
+        @SuppressWarnings("unchecked") Map<String, Long> due = (Map<String, Long>) field("nextAttempt");
+        @SuppressWarnings("unchecked") Set<String> busy = (Set<String>) field("busy");
+        RemoteStore.Peer peer = store.peer(identity(87), generation(87));
+        String key = keyForTest(peer);
+        long now = SystemClock.elapsedRealtime();
+        due.put(key, now - 1);
+        assertTrue(busy.add(key));
+        assertNull(invoke("schedulePeer", new Class<?>[]{RemoteStore.Peer.class, long.class},
+                peer, System.nanoTime() + TimeUnit.SECONDS.toNanos(5)));
+        assertFalse(busy.contains(key));
+        assertTrue(due.get(key) >= now + 2_000);
+    }
     private final class BlockingTransport implements PeerTransport {
         final CountDownLatch revokedEntered=new CountDownLatch(1),activeEntered=new CountDownLatch(1);
         final AtomicInteger revokedCalls=new AtomicInteger(),activeCalls=new AtomicInteger();
@@ -182,8 +205,7 @@ public final class RemoteFeatureSchedulingAndroidTest {
         assertEquals(Long.valueOf(retryAt), next.get(secondKey));
         assertEquals(Integer.valueOf(3), failures.get(secondKey));
 
-        Class<?>[] args = {String.class, long.class, boolean.class, boolean.class, RemoteProtocol.Role.class, RemoteProtocol.Role.class};
-        invoke("finishAttempt", args, firstKey, oldGeneration, false, false, null, null);
+        finishAttempt(firstKey, oldGeneration, false, false);
         assertFalse(next.containsKey(firstKey));
         assertFalse(failures.containsKey(firstKey));
         long newGeneration = (Long) invoke("attemptGeneration", new Class<?>[0]);
@@ -201,7 +223,7 @@ public final class RemoteFeatureSchedulingAndroidTest {
             set("endpoint", transport);
             set("nextEndpointAttempt", 0L);
         }
-        invoke("finishAttempt", args, firstKey, newGeneration, false, false, null, null);
+        finishAttempt(firstKey, newGeneration, false, false);
         assertEquals(Integer.valueOf(1), failures.get(firstKey));
         assertTrue(next.get(firstKey) > SystemClock.elapsedRealtime());
         assertEquals(Long.valueOf(retryAt), next.get(secondKey));
@@ -376,18 +398,18 @@ public final class RemoteFeatureSchedulingAndroidTest {
         String key=identity(87)+":"+generation(87);Map<String,Long> due=(Map<String,Long>)field("nextAttempt");
         long old=(Long)invoke("attemptGeneration",new Class<?>[0]);
         invoke("invalidateAttempts",new Class<?>[0]);
-        invoke("finishAttempt",new Class<?>[]{String.class,long.class,boolean.class,boolean.class},key,old,true,false);
+        finishAttempt(key,old,true,false);
         assertFalse("An old successful snapshot cannot delay new local data",due.containsKey(key));
         long generation=(Long)invoke("attemptGeneration",new Class<?>[0]);
         long prior=0;
         for(int failure=0;failure<8;failure++){
             long before=SystemClock.elapsedRealtime();
-            invoke("finishAttempt",new Class<?>[]{String.class,long.class,boolean.class,boolean.class},key,generation,false,false);
+            finishAttempt(key,generation,false,false);
             long delay=due.get(key)-before;
             assertTrue(delay>=Math.min(60_000,2_000L<<Math.min(5,failure)));assertTrue(delay<62_000);
             if(failure<4)assertTrue(delay>prior);prior=delay;
         }
-        invoke("finishAttempt",new Class<?>[]{String.class,long.class,boolean.class,boolean.class},key,generation,true,false);
+        finishAttempt(key,generation,true,false);
         assertFalse(((Map<?,?>)field("consecutiveFailures")).containsKey(key));
     }
     @Test public void connectedServiceLeaseIsSeparateFromPairingAndOldCloseCannotRetireANewOwner()throws Exception{
@@ -528,29 +550,29 @@ public final class RemoteFeatureSchedulingAndroidTest {
         try(RemoteFeature.ConnectedServiceLease owner=quietOwner()){
             String key=identity(87)+":"+generation(87);Map<String,Long> due=(Map<String,Long>)field("nextAttempt");
             long generation=(Long)invoke("attemptGeneration",new Class<?>[0]),before=SystemClock.elapsedRealtime();
-            invoke("finishAttempt",new Class<?>[]{String.class,long.class,boolean.class,boolean.class},key,generation,true,false);
+            finishAttempt(key,generation,true,false);
             assertTrue(due.get(key)>=before+900_000);assertTrue(due.get(key)<SystemClock.elapsedRealtime()+901_000);
             invoke("invalidateChangedAttempts",new Class<?>[0]);assertFalse("New data to a healthy peer stays immediately due",due.containsKey(key));
             generation=(Long)invoke("attemptGeneration",new Class<?>[0]);
-            invoke("finishAttempt",new Class<?>[]{String.class,long.class,boolean.class,boolean.class},key,generation,false,false);
+            finishAttempt(key,generation,false,false);
             long failedDue=due.get(key);assertTrue(failedDue>=SystemClock.elapsedRealtime()+29_000);
             for(int i=0;i<10;i++)feature.changed();
             ((ScheduledExecutorService)field("timer")).submit(()->{}).get(5,TimeUnit.SECONDS);
             assertEquals(failedDue,due.get(key).longValue());assertEquals(0,transport.activeCalls.get());
             assertEquals(1,((Map<String,Integer>)field("consecutiveFailures")).get(key).intValue());
             // New data during an authenticated successful duplex snapshot still needs another exchange.
-            invoke("finishAttempt",new Class<?>[]{String.class,long.class,boolean.class,boolean.class},key,generation,true,false);
+            finishAttempt(key,generation,true,false);
             assertFalse(due.containsKey(key));assertFalse(((Map<?,?>)field("consecutiveFailures")).containsKey(key));
             generation=(Long)invoke("attemptGeneration",new Class<?>[0]);set("foreground",true);before=SystemClock.elapsedRealtime();
-            invoke("finishAttempt",new Class<?>[]{String.class,long.class,boolean.class,boolean.class},key,generation,true,false);
+            finishAttempt(key,generation,true,false);
             assertTrue(due.get(key)>=before+30_000);assertTrue(due.get(key)<SystemClock.elapsedRealtime()+31_000);
             set("foreground",false);before=SystemClock.elapsedRealtime();
-            invoke("finishAttempt",new Class<?>[]{String.class,long.class,boolean.class,boolean.class},key,generation,false,true);
+            finishAttempt(key,generation,false,true);
             assertTrue("Pairing/revocation remains fast in background",due.get(key)<before+3_100);
             ((AtomicInteger)field("backgroundWindows")).incrementAndGet();
             try{
                 ((Map<?,?>)field("consecutiveFailures")).clear();before=SystemClock.elapsedRealtime();
-                invoke("finishAttempt",new Class<?>[]{String.class,long.class,boolean.class,boolean.class},key,generation,false,false);
+                finishAttempt(key,generation,false,false);
                 assertTrue("A bounded window sharing the service retains its short retry",due.get(key)<before+3_100);
             }finally{((AtomicInteger)field("backgroundWindows")).decrementAndGet();}
             due.put(key,SystemClock.elapsedRealtime()+900_000);
@@ -560,7 +582,7 @@ public final class RemoteFeatureSchedulingAndroidTest {
             store.getWritableDatabase().execSQL("UPDATE peers SET state='REVOKED' WHERE peer=?",new Object[]{identity(87)});
             store.revoke(identity(87),generation(87));
             assertFalse(due.containsKey(key));assertFalse(((Map<?,?>)field("consecutiveFailures")).containsKey(key));
-            invoke("finishAttempt",new Class<?>[]{String.class,long.class,boolean.class,boolean.class},key,generation,false,false);
+            finishAttempt(key,generation,false,false);
             assertFalse("A late old ACTIVE failure cannot delay revocation",due.containsKey(key));
         }
     }
@@ -574,7 +596,7 @@ public final class RemoteFeatureSchedulingAndroidTest {
             Map<String,Long> due=(Map<String,Long>)field("nextAttempt");
             assertTrue("A new source event cannot bypass the failed background attempt",due.get(key)>SystemClock.elapsedRealtime()+28_000);
             long old=(Long)invoke("attemptGeneration",new Class<?>[0]);invoke("invalidateAttempts",new Class<?>[0]);
-            invoke("finishAttempt",new Class<?>[]{String.class,long.class,boolean.class,boolean.class},key,old,false,false);
+            finishAttempt(key,old,false,false);
             assertFalse("A late offline failure cannot undo explicit network recovery",due.containsKey(key));
             assertTrue(((Map<?,?>)field("consecutiveFailures")).isEmpty());
         }
@@ -583,7 +605,7 @@ public final class RemoteFeatureSchedulingAndroidTest {
         try(RemoteFeature.ConnectedServiceLease owner=quietOwner()){
             String key=identity(87)+":"+generation(87);Map<String,Long> due=(Map<String,Long>)field("nextAttempt");
             long generation=(Long)invoke("attemptGeneration",new Class<?>[0]);
-            invoke("finishAttempt",new Class<?>[]{String.class,long.class,boolean.class,boolean.class},key,generation,false,false);
+            finishAttempt(key,generation,false,false);
             long failedDue=due.get(key);
             invoke("requestAutomaticSync",new Class<?>[]{boolean.class},false);
             ((ScheduledExecutorService)field("timer")).submit(()->{}).get(5,TimeUnit.SECONDS);
@@ -655,7 +677,7 @@ public final class RemoteFeatureSchedulingAndroidTest {
             invoke("synchronizeDeviceData",new Class<?>[0]);
             assertEquals("Dom-only local data cannot request a source exchange",generation,invoke("attemptGeneration",new Class<?>[0]));
             store.getWritableDatabase().execSQL("UPDATE peers SET local_role='SUB' WHERE peer=?",new Object[]{identity(87)});
-            invoke("finishAttempt",new Class<?>[]{String.class,long.class,boolean.class,boolean.class},key,generation,false,false);
+            finishAttempt(key,generation,false,false);
             long failedDue=due.get(key);invoke("synchronizeDeviceData",new Class<?>[0]);
             ((ScheduledExecutorService)field("timer")).submit(()->{}).get(5,TimeUnit.SECONDS);
             assertEquals(failedDue,due.get(key).longValue());assertEquals(0,transport.activeCalls.get());

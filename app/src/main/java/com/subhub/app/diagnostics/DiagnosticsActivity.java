@@ -332,11 +332,14 @@ public final class DiagnosticsActivity extends AppCompatActivity {
                     : clock.format(new Date(peer.lastBulkAt()));
             String tasks = peer.pendingTaskActions() < 0 ? getString(R.string.diagnostics_sync_unavailable)
                     : String.format(Locale.getDefault(), "%d", peer.pendingTaskActions());
+            String taskMedia = peer.pendingTaskMedia() < 0 ? getString(R.string.diagnostics_sync_queue_unknown)
+                    : String.format(Locale.getDefault(), "%d", peer.pendingTaskMedia());
             rows.add(String.join("\n", title,
                     getString(R.string.diagnostics_sync_updates, formatPeerLane(peer.interactive())),
                     getString(R.string.diagnostics_sync_bulk, formatPeerLane(peer.bulk())),
                     getString(R.string.diagnostics_sync_queue, peer.pendingInteractiveRows(), peer.pendingHistoryRows()),
                     getString(R.string.diagnostics_sync_task_queue, tasks),
+                    getString(R.string.diagnostics_sync_task_media_queue, taskMedia),
                     getString(R.string.diagnostics_sync_last_update, lastInteractive),
                     getString(R.string.diagnostics_sync_last_bulk, lastBulk))
                     + (peer.localEditQueued() ? "\n" + getString(R.string.diagnostics_sync_edit) : ""));

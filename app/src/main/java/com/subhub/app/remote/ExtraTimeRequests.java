@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.json.JSONArray;
+import org.json.JSONException;
 import org.json.JSONObject;
 
 /** Role-aware app-time requests. Displayed facts never substitute for live action authority. */
@@ -413,10 +414,19 @@ public final class ExtraTimeRequests {
         }
         public void requireActive() { ExtraTimeRequests.requireActive(authority, peer); }
         public boolean enabled() { return locallyEnabled(context, peer); }
+        @Override public JSONObject retainedSnapshot() throws Exception {
+            return authority.authorityAccess(() -> {
+                synchronized (SubFeaturePolicy.LOCK) { synchronized (authority) { synchronized (ExtraTimeStore.LOCK) {
+                    requireActive();
+                    if (!enabled()) throw new SecurityException("App-time requests disabled");
+                    return wireSnapshot(journal.load(scope(peer)), System.currentTimeMillis());
+                } } }
+            });
+        }
         public JSONObject snapshot() throws Exception {
             return authority.authorityAccess(() -> {
                 synchronized (SubFeaturePolicy.LOCK) { synchronized (authority) { synchronized (ExtraTimeStore.LOCK) {
-                    requireActive(); JSONArray outgoing = new JSONArray(); long now = System.currentTimeMillis();
+                    requireActive(); long now = System.currentTimeMillis();
                     List<ExtraTimeStore.Row> rows = journal.load(scope(peer));
                     if (peer.localRole == RemoteProtocol.Role.SUB && expireObsolete(context,peer,rows,now))
                         journal.save(scope(peer),rows);
@@ -424,10 +434,15 @@ public final class ExtraTimeRequests {
                         for (ExtraTimeStore.Row row : new ArrayList<>(rows)) if (row.state.equals("SUBMITTING"))
                             finishSubmission(context, authority, peer, journal, rows, row, now);
                     }
-                    for (ExtraTimeStore.Row row : rows) if (!row.state.equals("SUBMITTING") && row.today(now)) outgoing.put(row.json(false));
-                    return new JSONObject().put("schema", 1).put("rows", outgoing);
+                    return wireSnapshot(rows, now);
                 } } }
             });
+        }
+        private static JSONObject wireSnapshot(List<ExtraTimeStore.Row> rows, long now) throws JSONException {
+            JSONArray outgoing = new JSONArray();
+            for (ExtraTimeStore.Row row : rows)
+                if (!row.state.equals("SUBMITTING") && row.today(now)) outgoing.put(row.json(false));
+            return new JSONObject().put("schema", 1).put("rows", outgoing);
         }
         public void receive(JSONObject value) throws Exception {
             authority.authorityAccess(() -> {
@@ -440,6 +455,7 @@ public final class ExtraTimeRequests {
                     List<ExtraTimeStore.Row> rows = journal.load(scope(peer)); long now = System.currentTimeMillis();
                     List<ExtraTimeStore.Row> notices = new ArrayList<>();
                     Set<String> ids = new java.util.HashSet<>();
+                    boolean changed = false;
                     for (int i = 0; i < incoming.length(); i++) {
                         ExtraTimeStore.Row offered = ExtraTimeStore.Row.parse(incoming.getJSONObject(i), false);
                         if (!ids.add(offered.id) || offered.state.equals("SUBMITTING")) throw new SecurityException("Invalid app-time submission");
@@ -456,10 +472,14 @@ public final class ExtraTimeRequests {
                                         && other.day.equals(offered.day) && other.state.equals("PENDING"))
                                     throw new SecurityException("Duplicate pending app-time request");
                                 rows.add(offered.today(now) ? offered : offered.state("EXPIRED", 0, 0));
+                                changed = true;
                                 if (offered.today(now)) notices.add(offered);
-                            } else if (offered.state.equals("EXPIRED"))
-                                ExtraTimeStore.replace(rows, saved.state("EXPIRED", 0, 0));
-                            else if (!offered.state.equals("PENDING") && !offered.state.equals(saved.state))
+                            } else if (offered.state.equals("EXPIRED")) {
+                                if (!saved.state.equals("EXPIRED") || saved.ceiling != 0) {
+                                    ExtraTimeStore.replace(rows, saved.state("EXPIRED", 0, 0));
+                                    changed = true;
+                                }
+                            } else if (!offered.state.equals("PENDING") && !offered.state.equals(saved.state))
                                 throw new SecurityException("Sub cannot change a decision");
                         } else {
                             if (saved == null) throw new SecurityException("Unrequested app-time decision");
@@ -480,10 +500,12 @@ public final class ExtraTimeRequests {
                                     ? Math.min(86_400_000L, used + offered.minutes * 60_000L) : 0;
                             ExtraTimeStore.Row outcome = current ? saved.state(offered.state, offered.minutes, ceiling) : saved.state("EXPIRED", 0, 0);
                             ExtraTimeStore.replace(rows,outcome);
+                            changed = true;
                             if (!outcome.state.equals("EXPIRED")) notices.add(outcome);
                         }
                     }
-                    requireActive(); journal.save(scope(peer), rows);
+                    requireActive();
+                    if (changed) journal.save(scope(peer), rows);
                     for (ExtraTimeStore.Row notice : notices) {
                         requireActive();
                         if (peer.localRole == RemoteProtocol.Role.DOM) ExtraTimeNotifications.request(context,peer,notice);

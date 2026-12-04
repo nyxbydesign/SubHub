@@ -379,7 +379,8 @@ public final class RemoteAppIconIntegrationAndroidTest extends LinkingFixture {
             }else replies.add(iconFrame("icon_unavailable").put("package",name));
         }
         replies.add(iconFrame("icons_complete"));ByteArrayOutputStream output=new ByteArrayOutputStream();
-        icons.exchange(connection(SUB,iconFrames(replies.toArray(new JSONObject[0])),output),peer,System.nanoTime()+TimeUnit.SECONDS.toNanos(20));
+        assertTrue(icons.exchange(connection(SUB,iconFrames(replies.toArray(new JSONObject[0])),output),
+                peer,System.nanoTime()+TimeUnit.SECONDS.toNanos(20)));
         JSONObject requested=RemoteProtocol.read(new ByteArrayInputStream(output.toByteArray()));
         assertEquals(8,requested.getJSONArray("packages").length());
         for(int i=0;i<8;i++)assertEquals(first.get(i),requested.getJSONArray("packages").getString(i));
@@ -387,17 +388,23 @@ public final class RemoteAppIconIntegrationAndroidTest extends LinkingFixture {
         assertTrue("The four unattempted authorized icons should request another pass", icons.pendingDemand(peer));
         List<String> second=icons.wanted(peer);assertEquals(4,second.size());Set<String> covered=new HashSet<>(first);covered.addAll(second);assertEquals(new HashSet<>(names),covered);
         assertTrue("Sending a request does not settle it if the connection ends early", icons.pendingDemand(peer));
-        second.forEach(name -> icons.settled(peer, name));
+        for (String name : second) {
+            assertTrue(icons.settled(peer, name));
+            assertFalse(icons.settled(peer, name));
+        }
         assertFalse("Settled icons need no urgent repeat", icons.pendingDemand(peer));
         RemoteAppIcon removed=icons.identity(SUB,generation,first.get(0));
         store.receive(SUB,new RemoteProtocol.Batch(generation,RemoteProtocol.Stream.APP_CATALOG,13,14,
                 Collections.singletonList(new RemoteProtocol.Change(14,removed.packageName,"{}",true,System.currentTimeMillis()))));
         icons.refresh();assertFalse(icons.currentAuthority().permits(removed));assertNull(icons.load(removed));assertFalse(icons.wanted(peer).contains(removed.packageName));
+        assertFalse("A withdrawn reference cannot report progress", icons.settled(peer, removed.packageName));
         for(int i=0;i<300;i++)icons.identity(SUB,generation,"com.example.unrecorded"+i);
         Field demand=RemoteAppIconIntegration.class.getDeclaredField("demand"),attempts=RemoteAppIconIntegration.class.getDeclaredField("lastAttempt");demand.setAccessible(true);attempts.setAccessible(true);
         Map<?,?> pending=(Map<?,?>)demand.get(icons),history=(Map<?,?>)attempts.get(icons);
         assertEquals(256,pending.size());assertTrue(pending.keySet().containsAll(history.keySet()));assertTrue(icons.wanted(peer).isEmpty());
         assertFalse("Unauthorized requests cannot keep a bulk worker busy", icons.pendingDemand(peer));
+        assertFalse(icons.exchange(connection(SUB,iconFrames(iconFrame("icons_complete")),new ByteArrayOutputStream()),
+                peer,System.nanoTime()+TimeUnit.SECONDS.toNanos(20)));
     }
 
     private static byte[] iconFrames(JSONObject... frames) throws Exception {

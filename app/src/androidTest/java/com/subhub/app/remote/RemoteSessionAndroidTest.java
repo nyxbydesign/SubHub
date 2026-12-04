@@ -452,6 +452,55 @@ public class RemoteSessionAndroidTest {
         System.out.println("PAIR_SYNC_IDLE frames=" + wireTrace.frames + " bytes=" + wireTrace.bytes);
     }
 
+    @Test public void settledPairSendsNoRowsUntilEitherPeerChanges() throws Exception {
+        dh.splitLanes = sh.splitLanes = true;
+        String domId = dt.localIdentity();
+        String subId = st.localIdentity();
+        RemoteProtocol.Stream configuration = RemoteProtocol.Stream.CONFIGURATION;
+        RemoteProtocol.Stream runtime = RemoteProtocol.Stream.RUNTIME;
+        String fixture = "wire-fixture";
+        JSONObject unchanged = new JSONObject().put("armed", true).put("observedAt", 1000);
+        long sequence = sub.publish(domId, generation, runtime, "current", unchanged, false, 1000);
+        dom.publish(subId, generation, configuration, fixture, new JSONObject().put("value", 1), false, 1000);
+        assertFalse(exchange(true, false));
+        assertFalse(dom.hasPendingBatch(subId, generation, configuration));
+        assertFalse(sub.hasPendingBatch(domId, generation, runtime));
+
+        for (int attempt = 0; attempt < 4; attempt++) {
+            long sampledAt = 2000L + attempt * 1000;
+            unchanged.put("observedAt", sampledAt);
+            assertEquals(sequence, sub.publish(domId, generation, runtime, "current", unchanged, false, sampledAt));
+            boolean domInitiates = attempt % 2 == 0;
+            wireTrace = new WireTrace();
+            long started = System.nanoTime();
+            assertFalse("A settled pairing must not request a continuation", exchange(domInitiates, false));
+            assertEquals(0, wireTrace.dataBatches);
+            assertFalse(dh.bulkRequested);
+            assertTrue("Expect an observed, bounded checkpoint", wireTrace.bytes > 0 && wireTrace.bytes < 1400);
+            android.util.Log.i("PeerWireFixture", "PAIR_SYNC_SETTLED " + new JSONObject()
+                    .put("initiator", domInitiates ? "dom" : "sub").put("sample", attempt + 1)
+                    .put("frames", wireTrace.frames).put("bytes", wireTrace.bytes)
+                    .put("dataBatches", wireTrace.dataBatches)
+                    .put("elapsedMillis", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)));
+        }
+
+        dom.publish(subId, generation, configuration, fixture, new JSONObject().put("value", 2), false, 6000);
+        sub.publish(domId, generation, runtime, "current",
+                new JSONObject().put("armed", false).put("observedAt", 6000), false, 6000);
+        wireTrace = new WireTrace();
+        long started = System.nanoTime();
+        assertFalse(exchange(false, false));
+        assertEquals(2, wireTrace.dataBatches);
+        assertTrue(wireTrace.streams.containsAll(List.of(configuration.name(), runtime.name())));
+        assertEquals(2, sub.mirrored(domId, generation, configuration, fixture).getInt("value"));
+        assertFalse(dom.mirrored(subId, generation, runtime, "current").getBoolean("armed"));
+        assertFalse(dom.hasPendingBatch(subId, generation, configuration));
+        assertFalse(sub.hasPendingBatch(domId, generation, runtime));
+        android.util.Log.i("PeerWireFixture", "PAIR_SYNC_BIDIRECTIONAL_EDIT " + new JSONObject().put("frames", wireTrace.frames)
+                .put("dataBatches", wireTrace.dataBatches).put("bytes", wireTrace.bytes)
+                .put("elapsedMillis", TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)));
+    }
+
     @Test public void diagnosticsQueueTracksOnlyUnacknowledgedRowsForActivePairing() throws Exception {
         dh.splitLanes = sh.splitLanes = true;
         String authority = dt.localIdentity();
@@ -566,6 +615,7 @@ public class RemoteSessionAndroidTest {
     @Test public void moreIconsRequeueBulkWithoutAnInteractiveExchange() throws Exception {
         dh.splitLanes = sh.splitLanes = true;
         dh.iconVersion = sh.iconVersion = 1;
+        dh.iconProgress = true;
         dh.moreBulk = () -> dh.iconCalls == 1;
         ExecutorService bulk = Executors.newFixedThreadPool(2);
         try {
@@ -573,6 +623,57 @@ public class RemoteSessionAndroidTest {
             assertFalse(beginBulk(bulk, sh, dt, st, new WireTrace()).get(15, TimeUnit.SECONDS));
             assertEquals(2, dh.iconCalls);
             assertEquals(2, sh.iconCalls);
+            assertEquals(0, dom.peer(st.localIdentity(), generation).lastSyncedAt);
+        } finally {
+            bulk.shutdownNow();
+            bulk.awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test public void iconDemandWithoutBulkProgressDoesNotContinue() throws Exception {
+        dh.splitLanes = sh.splitLanes = true;
+        dh.iconVersion = sh.iconVersion = 1;
+        dh.moreBulk = () -> true;
+        ExecutorService bulk = Executors.newFixedThreadPool(2);
+        try {
+            assertFalse(beginBulk(bulk, sh, dt, st, new WireTrace()).get(15, TimeUnit.SECONDS));
+            assertEquals(1, dh.iconCalls);
+            assertEquals(1, sh.iconCalls);
+            assertEquals(0, dom.peer(st.localIdentity(), generation).lastSyncedAt);
+        } finally {
+            bulk.shutdownNow();
+            bulk.awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test public void taskMediaMovesAheadOfHistoryOnlyWhenBothPeersAgree() throws Exception {
+        dh.splitLanes = sh.splitLanes = true;
+        dh.bulkTasks = sh.bulkTasks = true;
+        dh.bulkJournal = sh.bulkJournal = true;
+        dh.iconVersion = sh.iconVersion = 1;
+        List<String> legacyOrder = List.of("HISTORY", "MEDIA", "tasks", "journal", "icons", "CONFIRMING");
+        List<String> mediaFirst = List.of("MEDIA", "tasks", "HISTORY", "MEDIA", "journal", "icons", "CONFIRMING");
+        ExecutorService bulk = Executors.newFixedThreadPool(2);
+        try {
+            for (boolean domBurst : new boolean[]{false, true}) {
+                for (boolean subBurst : new boolean[]{false, true}) {
+                    dh.offerTaskMediaBurst = domBurst;
+                    sh.offerTaskMediaBurst = subBurst;
+                    dh.bulkOrder = new java.util.ArrayList<>();
+                    sh.bulkOrder = new java.util.ArrayList<>();
+                    WireTrace trace = new WireTrace();
+                    assertFalse(beginBulk(bulk, sh, dt, st, trace).get(15, TimeUnit.SECONDS));
+                    boolean agreed = domBurst && subBurst;
+                    assertEquals(Boolean.valueOf(domBurst), trace.taskMediaBurstOffer);
+                    assertEquals(Boolean.valueOf(agreed), trace.taskMediaBurstReply);
+                    assertEquals(15, trace.bulkOfferFeatures);
+                    assertEquals(trace.bulkOfferFeatures, trace.bulkAcceptedFeatures);
+                    assertEquals(agreed, dh.negotiatedTaskMediaBurst);
+                    assertEquals(agreed, sh.negotiatedTaskMediaBurst);
+                    assertEquals(agreed ? mediaFirst : legacyOrder, dh.bulkOrder);
+                    assertEquals(agreed ? mediaFirst : legacyOrder, sh.bulkOrder);
+                }
+            }
             assertEquals(0, dom.peer(st.localIdentity(), generation).lastSyncedAt);
         } finally {
             bulk.shutdownNow();
@@ -1025,17 +1126,17 @@ public class RemoteSessionAndroidTest {
         assertThrows(SecurityException.class, () -> RemoteProfiles.receive(dom, peer, profile));
         assertEquals("", RemoteProfiles.read(dom, peer).about);
     }
-    private void exchange(boolean domInitiates,boolean dropAck) throws Exception { exchange(domInitiates,dropAck,true); }
-    private void exchange(boolean domInitiates,boolean dropAck,boolean activity) throws Exception {
-        exchange(domInitiates,dropAck,activity,true);
+    private boolean exchange(boolean domInitiates,boolean dropAck) throws Exception { return exchange(domInitiates,dropAck,true); }
+    private boolean exchange(boolean domInitiates,boolean dropAck,boolean activity) throws Exception {
+        return exchange(domInitiates,dropAck,activity,true);
     }
-    private void exchange(boolean domInitiates,boolean dropAck,boolean activity,boolean priority) throws Exception {
+    private boolean exchange(boolean domInitiates,boolean dropAck,boolean activity,boolean priority) throws Exception {
         dh.probed=sh.probed=false;dh.priority=sh.priority=priority;
         PeerTransport source=domInitiates?dt:st,target=domInitiates?st:dt;
         RemoteStore sourceStore=domInitiates?dom:sub,targetStore=domInitiates?sub:dom;
         FixtureHooks sourceHooks=domInitiates?dh:sh,targetHooks=domInitiates?sh:dh;
         RemoteSession outgoing=new RemoteSession(sourceStore,source,sourceHooks),incoming=new RemoteSession(targetStore,target,targetHooks);
-        Future<Void> serving=server.submit(() -> {
+        Future<Boolean> serving=server.submit(() -> {
             try(PeerTransport.Connection connection=target.accept(10_000)) {
                 PeerTransport.Connection measured=wireTrace==null?connection:new WireFrames(connection,wireTrace);
                 PeerTransport.Connection observed=dropAck?new DropAck(measured):measured;
@@ -1043,14 +1144,14 @@ public class RemoteSessionAndroidTest {
                 if(activityOverride!=null)hello.put("activityVersion",activityOverride);
                 if(!priority)hello.remove("phasePlanVersion");
                 if(phaseOverride!=null)hello.put("phasePlanVersion",phaseOverride);
-                incoming.incoming(observed,hello,System.nanoTime()+60_000_000_000L);
+                return incoming.incoming(observed,hello,System.nanoTime()+60_000_000_000L);
             }
-            return null;
         });
         try(PeerTransport.Connection connection=source.connect(target.localIdentity(),target.inviteRoute(),10_000)) {
             try {
-                outgoing.outgoing(wireTrace==null?connection:new WireFrames(connection,wireTrace),sourceStore.peer(target.localIdentity(),generation),System.nanoTime()+60_000_000_000L);
-                serving.get(60,TimeUnit.SECONDS);
+                boolean localMore = outgoing.outgoing(wireTrace==null?connection:new WireFrames(connection,wireTrace),sourceStore.peer(target.localIdentity(),generation),System.nanoTime()+60_000_000_000L);
+                boolean remoteMore = serving.get(60,TimeUnit.SECONDS);
+                return localMore || remoteMore;
             } catch(IOException failure) {
                 if(dropAck) {
                     try{serving.get(10,TimeUnit.SECONDS);}catch(java.util.concurrent.ExecutionException expected){assertTrue(expected.getCause() instanceof IOException);}
@@ -1101,14 +1202,52 @@ public class RemoteSessionAndroidTest {
         }
         int iconVersion,iconCalls;
         int iconChunks,iconsAck;long iconResumeOffset=-1;
+        boolean iconProgress, bulkTasks, bulkJournal, offerTaskMediaBurst, negotiatedTaskMediaBurst;
+        List<String> bulkOrder;
         com.subhub.app.remote.icons.AppIconExchange realIcons;Runnable beforeIcons=()->{};
+        @Override public int tasksVersion() { return bulkTasks ? 1 : 0; }
+        @Override public int journalVersion() { return bulkJournal ? 1 : 0; }
+        @Override public boolean taskMediaBurstSupported() { return offerTaskMediaBurst; }
+        @Override public void phase(PeerSyncDiagnostics.Phase phase) {
+            if (bulkOrder != null) bulkOrder.add(phase.name());
+        }
+        @Override public boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
+                PeerSyncLane lane, Runnable mediaPending, boolean taskMediaBurst) throws Exception {
+            assertEquals(PeerSyncLane.BULK, lane);
+            negotiatedTaskMediaBurst = taskMediaBurst;
+            bulkOrder.add("tasks");
+            exchangeFixturePhase(connection, peer, "fixture_tasks");
+            return false;
+        }
+        @Override public boolean journal(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
+                PeerSyncLane lane, Runnable mediaPending) throws Exception {
+            assertEquals(PeerSyncLane.BULK, lane);
+            bulkOrder.add("journal");
+            exchangeFixturePhase(connection, peer, "fixture_journal");
+            return false;
+        }
         public int appIconsVersion(){return iconVersion;}
+        @Override public boolean exchangeBulkIcons(PeerTransport.Connection connection, RemoteStore.Peer peer,
+                long deadline) throws Exception {
+            if (bulkOrder != null) bulkOrder.add("icons");
+            appIcons(connection, peer, deadline);
+            return iconProgress;
+        }
         public void appIcons(PeerTransport.Connection connection,RemoteStore.Peer peer,long deadline)throws Exception{
             iconCalls++;
             if(realIcons!=null){beforeIcons.run();realIcons.exchange(new IconFrames(connection,this),peer,deadline);return;}
-            JSONObject frame=new JSONObject().put("version",1).put("type","fixture_icons").put("generation",peer.generation);
-            if(peer.localRole==RemoteProtocol.Role.DOM){RemoteProtocol.write(connection.output(),frame);assertEquals("fixture_icons",RemoteProtocol.read(connection.input()).getString("type"));}
-            else {assertEquals("fixture_icons",RemoteProtocol.read(connection.input()).getString("type"));RemoteProtocol.write(connection.output(),frame);}
+            exchangeFixturePhase(connection, peer, "fixture_icons");
+        }
+        private static void exchangeFixturePhase(PeerTransport.Connection connection, RemoteStore.Peer peer,
+                String type) throws Exception {
+            JSONObject frame = new JSONObject().put("version", 1).put("type", type).put("generation", peer.generation);
+            if (peer.localRole == RemoteProtocol.Role.DOM) {
+                RemoteProtocol.write(connection.output(), frame);
+                assertEquals(type, RemoteProtocol.read(connection.input()).getString("type"));
+            } else {
+                assertEquals(type, RemoteProtocol.read(connection.input()).getString("type"));
+                RemoteProtocol.write(connection.output(), frame);
+            }
         }
         boolean profiles, details, roleIdentity; int profileCalls, lastSentFields;
         com.subhub.app.people.ProfileData profile = com.subhub.app.people.ProfileData.empty("Fixture");
@@ -1157,10 +1296,19 @@ public class RemoteSessionAndroidTest {
         long bytes,frames,acks,controlsAt,sectionBatches,sectionFallbacks,dataBatches,presenceFrames,fullProfiles,profileReferences;
         long assetAcks, dataBytes, largeDataBatches;
         final java.util.List<String> streams = new java.util.ArrayList<>();
+        Boolean taskMediaBurstOffer, taskMediaBurstReply;
+        int bulkOfferFeatures, bulkAcceptedFeatures;
         boolean legacyProfileOffers;
         synchronized byte[] sent(byte[] encoded)throws IOException {
             JSONObject frame=RemoteProtocol.read(new ByteArrayInputStream(encoded));
             String kind = frame.optString("type");
+            if (RemoteSession.BULK_HELLO.equals(kind)) {
+                taskMediaBurstOffer = frame.optInt("taskMediaBurstVersion") == 1;
+                bulkOfferFeatures = frame.optInt("features");
+            } else if ("bulk_ack".equals(kind)) {
+                taskMediaBurstReply = frame.optInt("taskMediaBurstVersion") == 1;
+                bulkAcceptedFeatures = frame.optInt("features");
+            }
             if (legacyProfileOffers && ("hello".equals(kind) || "hello_ack".equals(kind))
                     && frame.remove("profileDigestV1") != null) {
                 ByteArrayOutputStream legacy = new ByteArrayOutputStream();
