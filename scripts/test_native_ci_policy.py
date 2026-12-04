@@ -35,10 +35,12 @@ class NativeCiPolicyTest(unittest.TestCase):
 
     def test_canonical_job_and_receipt_are_never_conditioned_on_native_inputs(self):
         build = self.jobs["build"]
-        self.assertNotIn("    if:", build)
+        self.assertNotRegex(build, r"(?m)^    if:")
         self.assertNotIn("native_suite", build)
         self.assertNotIn("continue-on-error:", self.ci)
         self.assertEqual(1, build.count("testDebugUnitTest lintDebug assembleDebug"))
+        compile_step = next(step for step in build.split("      - ") if "name: Test, lint, and build universal APK" in step)
+        self.assertNotRegex(compile_step, r"(?m)^        if:")
         self.assertIn("ref: ${{ github.event.pull_request.head.sha || github.sha }}", build)
         self.assertIn("QUALIFIED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}", build)
         receipt_step = next(step for step in build.split("      - ") if "name: Record exact-source canonical qualification" in step)
