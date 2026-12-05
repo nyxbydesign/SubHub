@@ -140,14 +140,17 @@ def resolve(repository: str, tag: str) -> str:
 
 def resolve_dev_candidate(repository: str, previous_revision: str) -> str:
     """Use published history to distinguish a retained marker from an unpublished retry."""
+    if previous_revision and not SHA.fullmatch(previous_revision):
+        raise ValueError("--previous-revision must be empty or a full Git commit SHA")
     configured = release_candidate(VERSION_FILE.read_text(encoding="utf-8"))
-    previous = canonical_release_candidate(previous_release_candidate(previous_revision))
     requested = parse_tag("v" + canonical_release_candidate(configured)) if configured else None
     canonical, prefix, stable_family, active = release_history(repository)
-    if (active is None and requested is not None and requested.name == "v" + previous
-            and stable_family is not None and requested.family <= stable_family):
-        # A previous RC marker may remain in source after the stable release closes its family.
-        requested = None
+    if (active is None and requested is not None and stable_family is not None
+            and requested.family <= stable_family):
+        # A marker for a closed family is harmless only if it was retained from the previous source.
+        previous = canonical_release_candidate(previous_release_candidate(previous_revision))
+        if requested.name == "v" + previous:
+            requested = None
     require_transition(requested, canonical, prefix, stable_family, active)
     return configured if requested is not None else ""
 

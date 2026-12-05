@@ -1,9 +1,10 @@
 from contextlib import redirect_stdout
 from io import StringIO
+import subprocess
 import unittest
 from unittest.mock import DEFAULT, patch
 
-from scripts import dev_release_cycle, require_active_rc as guard
+from scripts import dev_release_cycle, release_version, require_active_rc as guard
 
 
 REPO = "nyxbydesign/SubHub"
@@ -126,7 +127,7 @@ class ActiveReleaseCandidateTest(unittest.TestCase):
     def test_unpublished_required_candidate_survives_an_unchanged_source_marker(self):
         self.configure("0.9-rc2", "0.9.0-rc2")
         self.assertEqual("0.9-rc2", guard.resolve_dev_candidate(REPO, PREVIOUS))
-        self.mocks["previous_release_candidate"].assert_called_once_with(PREVIOUS)
+        self.mocks["previous_release_candidate"].assert_not_called()
         self.releases.append(publication(NEXT, 102))
         with self.assertRaisesRegex(ValueError, "v0.9.0-rc3"):
             guard.resolve_dev_candidate(REPO, PREVIOUS)
@@ -136,6 +137,7 @@ class ActiveReleaseCandidateTest(unittest.TestCase):
             self.configure(current, "0.9-rc1")
             with self.subTest(current=current), self.assertRaisesRegex(ValueError, "v0.9.0-rc2"):
                 guard.resolve_dev_candidate(REPO, PREVIOUS)
+        self.mocks["previous_release_candidate"].assert_not_called()
 
     def test_failed_first_rc_can_retry_before_it_is_published(self):
         self.releases.remove(self.rc)
@@ -143,26 +145,56 @@ class ActiveReleaseCandidateTest(unittest.TestCase):
         self.assertEqual("0.9-rc1", guard.resolve_dev_candidate(REPO, PREVIOUS))
         self.mocks["verify_manifest"].assert_not_called()
 
-    def test_closed_family_allows_plain_dev_with_removed_or_unchanged_alias_marker(self):
+    def test_closed_family_allows_plain_dev_with_an_unchanged_alias_marker(self):
         self.releases.append(publication("v0.9.0", 102))
-        for current in ("", "0.9.0-rc1"):
-            self.configure(current, "0.9-rc1")
-            self.assertEqual("", guard.resolve_dev_candidate(REPO, PREVIOUS))
+        self.configure("0.9.0-rc1", "0.9-rc1")
+        self.assertEqual("", guard.resolve_dev_candidate(REPO, PREVIOUS))
+        self.mocks["previous_release_candidate"].assert_called_once_with(PREVIOUS)
         self.configure("0.9.0-rc1", "")
         with self.assertRaisesRegex(ValueError, "above the latest published stable version"):
             guard.resolve_dev_candidate(REPO, PREVIOUS)
 
-    def test_dev_mode_stdout_is_empty_for_ordinary_dev_or_has_only_the_candidate_label(self):
-        args = ["require_active_rc.py", "--repository", REPO, "--resolve-dev-candidate", "--previous-revision", PREVIOUS]
-        self.configure("0.9-rc2", "0.9-rc1")
-        with patch("sys.argv", args), redirect_stdout(StringIO()) as output:
-            guard.main()
-        self.assertEqual("0.9-rc2\n", output.getvalue())
-        self.releases.remove(self.rc)
+    def test_closed_marker_requires_a_readable_push_predecessor(self):
+        self.releases.append(publication("v0.9.0", 102))
+        self.configure("0.9-rc1", "")
+        git_failure = subprocess.CalledProcessError(1, ["git", "cat-file"])
+        with patch.object(guard, "previous_release_candidate", release_version.previous_release_candidate):
+            with patch.object(release_version.subprocess, "check_output", side_effect=git_failure) as read_git:
+                for revision in ("", "0" * 40):
+                    with self.subTest(revision=revision), self.assertRaisesRegex(ValueError, "full Git commit SHA"):
+                        guard.resolve_dev_candidate(REPO, revision)
+                read_git.assert_not_called()
+                with self.assertRaisesRegex(ValueError, "Could not read version.properties"):
+                    guard.resolve_dev_candidate(REPO, PREVIOUS)
+                read_git.assert_called_once()
+
+    def test_malformed_push_predecessor_is_refused_even_when_unneeded(self):
         self.configure("", "")
-        with patch("sys.argv", args), redirect_stdout(StringIO()) as output:
-            guard.main()
-        self.assertEqual("", output.getvalue())
+        for revision in ("HEAD", PREVIOUS[:7], PREVIOUS[:-1] + "/"):
+            with self.subTest(revision=revision), self.assertRaisesRegex(ValueError, "full Git commit SHA"):
+                guard.resolve_dev_candidate(REPO, revision)
+        self.mocks["api"].assert_not_called()
+        self.mocks["previous_release_candidate"].assert_not_called()
+
+    def test_dev_mode_stdout_with_unavailable_unneeded_push_predecessors(self):
+        # A push can have no before commit, or the GitHub before object can be absent locally.
+        def verify_output(current, expected):
+            self.configure(current, "")
+            for revision in ("", "0" * 40, PREVIOUS):
+                args = ["require_active_rc.py", "--repository", REPO, "--resolve-dev-candidate",
+                        "--previous-revision", revision]
+                with self.subTest(current=current, revision=revision):
+                    with patch("sys.argv", args), redirect_stdout(StringIO()) as output:
+                        guard.main()
+                    self.assertEqual(expected, output.getvalue())
+
+        self.mocks["previous_release_candidate"].side_effect = ValueError("Missing push predecessor")
+        verify_output("0.9-rc2", "0.9-rc2\n")
+        self.releases.remove(self.rc)
+        verify_output("0.9-rc1", "0.9-rc1\n")
+        self.releases.append(publication("v0.9.0", 102))
+        verify_output("", "")
+        self.mocks["previous_release_candidate"].assert_not_called()
 
 
 if __name__ == "__main__":
