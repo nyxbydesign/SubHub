@@ -1,5 +1,8 @@
 package com.subhub.app.remote;
 
+import com.subhub.app.points.PointsRepository;
+import com.subhub.app.points.PointsShopIconPeer;
+
 import android.app.*;
 import android.content.Context;
 import android.os.Bundle;
@@ -248,6 +251,8 @@ public final class RemoteFeature {
             invalidateAttempts();
             retirePresence(identity + ":" + generation);
             appIcons.revoked(identity, generation);
+            try { PointsRepository.retireShopIcons(this.context, identity, generation); }
+            catch (RuntimeException unavailable) { /* The inactive generation cannot expose or transfer these images. */ }
             cleanupRevokedSecrets(identity, generation);
             activity.revoked(revoked);
             scheduleConnectedSync(0);
@@ -2130,6 +2135,17 @@ public final class RemoteFeature {
             @Override public int pointsPriorityVersion() { return 1; }
             @Override public int pointsCancelVersion() { return 1; }
             @Override public int pointsProjectionDeltaVersion() { return com.subhub.app.points.PointsPeer.PROJECTION_DELTA_VERSION; }
+            @Override public boolean pointsShopIconsSupported() { return true; }
+            @Override public String pointsShopIconsHead(RemoteStore.Peer peer) {
+                return PointsShopIconPeer.head(context, store, peer);
+            }
+            @Override public void clearLegacyPointsShopIcons(RemoteStore.Peer peer) {
+                PointsShopIconPeer.clearLegacyPreview(context, store, peer);
+            }
+            @Override public boolean pointsShopIcons(PeerTransport.Connection connection, RemoteStore.Peer peer,
+                    long deadline) throws Exception {
+                return PointsShopIconPeer.exchange(context, store, connection, peer, deadline, () -> requireActive(peer));
+            }
             @Override public boolean points(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception {
                 return points(connection, peer, deadline, false);
             }

@@ -75,7 +75,10 @@ public final class PointsRepository {
     public record ViewState(String name, boolean supported, long available, long held, long spent,
                             List<Item> items, List<Request> requests, List<Entry> history,
                             Map<String, String> apps, Map<String, String> features, boolean sessionPauseSupported,
-                            boolean internalSub, List<InventoryRow> inventory, Set<String> returnedUses) {}
+                            boolean internalSub, List<InventoryRow> inventory, Set<String> returnedUses,
+                            Map<String, String> shopIcons) {
+        public ViewState { shopIcons = Map.copyOf(shopIcons); }
+    }
     record Roster(List<PersonId> people, Map<PersonId, Peer> peers, String demoGeneration) {
         String demoGeneration(PersonId id) {
             return PersonId.INTERNAL.equals(id) ? demoGeneration : "";
@@ -93,6 +96,8 @@ public final class PointsRepository {
     private static final int MAX_OUTBOX = 2 * PointsLedger.MAX_OPEN;
     private static final CopyOnWriteArrayList<Runnable> OBSERVERS = new CopyOnWriteArrayList<>();
     private static final String PERSISTENCE_CONFIRMATION = "persistence_confirmation";
+    private static final String SHOP_ICONS_SUFFIX = ":shop_icons";
+    private static final int MAX_STORED_SHOP_ICONS = 16 * 1024 * 1024;
     private static final Set<SharedPreferences> UNCERTAIN_STORES =
             Collections.newSetFromMap(new WeakHashMap<>());
     private final Context context;
@@ -190,7 +195,7 @@ public final class PointsRepository {
         if (!supported(peer))
             return unavailable(peer.name);
         try {
-            PeerState read = readActive(peer);
+            PeerState read = readActive(peer, !home || peer.localRole == Role.SUB);
             return view(read.peer().name, read.state(), false, read.canCancel(), home, peer.localRole == Role.DOM);
         } catch (Exception failure) {
             throw failure(failure);
@@ -206,7 +211,7 @@ public final class PointsRepository {
         if (peer == null) return new RosterSummary("", false, 0, 0, List.of());
         if (!supported(peer)) return new RosterSummary(peer.name, false, 0, 0, List.of());
         try {
-            PeerState read = readActive(peer);
+            PeerState read = readActive(peer, false);
             return rosterSummary(read.peer().name, read.state());
         } catch (Exception failure) {
             throw failure(failure);
@@ -225,20 +230,21 @@ public final class PointsRepository {
 
     private record PeerState(Peer peer, State state, boolean canCancel) {}
 
-    private PeerState readActive(Peer peer) throws Exception {
+    private PeerState readActive(Peer peer, boolean includeShopIcons) throws Exception {
         List<TaskRuntime.PointsCredit> credits = peer.localRole == Role.DOM
                 ? TaskRuntime.get(context).approvedPoints(peer) : List.of();
         synchronized (authority) {
             Peer current = requireActive(peer, peer.localRole);
             State state = read(current);
             if (mergeCredits(state.ledger, credits)) write(current, state);
+            if (includeShopIcons) state.shopIcons = readPackedIcons(current);
             return new PeerState(current, state, peer.localRole == Role.SUB && cancellationSupported(current));
         }
     }
 
     private static ViewState unavailable(String name) {
         return new ViewState(name, false, 0, 0, 0, List.of(), List.of(), List.of(),
-                Map.of(), Map.of(), false, false, List.of(), Set.of());
+                Map.of(), Map.of(), false, false, List.of(), Set.of(), Map.of());
     }
 
     public void grant(PersonId person, int points, String reason) { adjust(person, points, reason, false); }
@@ -253,11 +259,18 @@ public final class PointsRepository {
     }
 
     public void saveItem(PersonId person, Item selected) {
+        saveItem(person, selected, null);
+    }
+
+    /** A null preview preserves the current icon, and an empty string selects the built-in icon. */
+    public void saveItem(PersonId person, Item selected, String encodedIcon) {
+        if (encodedIcon != null && !encodedIcon.isEmpty() && !PointsIconImage.isValid(encodedIcon))
+            throw new IllegalArgumentException("Invalid Points shop icon.");
         String id = selected.id().isEmpty() ? newId() : PointsLedger.id(selected.id());
         Item item = PointsLedger.validate(new Item(id, selected.title().trim(), selected.description().trim(),
                 selected.price(), selected.icon(), selected.effect(), selected.targets(), selected.minutes(),
                 selected.approvalRequired()));
-        change(person, Role.DOM, state -> {
+        change(person, Role.DOM, encodedIcon != null, state -> {
             if (PersonId.INTERNAL.equals(person)) requireDemoEffect(item.effect());
             PointsLedger ledger = state.ledger;
             if (!selected.id().isEmpty() && !ledger.items.containsKey(id))
@@ -270,11 +283,24 @@ public final class PointsRepository {
             if (item.effect() == Effect.SESSION_PAUSE && !state.sessionPauses)
                 throw new IllegalStateException("Session pause is unavailable for this Sub.");
             ledger.items.put(id, item);
+            if (encodedIcon != null) state.setShopIcon(id, encodedIcon);
+            return true;
         });
     }
 
     public void archiveItem(PersonId person, String itemId) {
-        change(person, Role.DOM, state -> state.ledger.items.remove(PointsLedger.id(itemId)));
+        String id = PointsLedger.id(itemId);
+        change(person, Role.DOM, true, state -> {
+            boolean changed = state.ledger.items.remove(id) != null;
+            if (changed) state.setShopIcon(id, "");
+            return changed;
+        });
+    }
+
+    public void reorderItems(PersonId person, List<String> expectedOrder, List<String> orderedIds) {
+        List<String> expected = List.copyOf(expectedOrder);
+        List<String> order = List.copyOf(orderedIds);
+        change(person, Role.DOM, false, state -> state.ledger.reorderItems(expected, order));
     }
 
     public void buy(PersonId person, Item quotedItem) {
@@ -534,10 +560,10 @@ public final class PointsRepository {
                 storage.file(InternalStorageScope.Area.POINTS, "ledger.json.new");
                 AtomicFile file = new AtomicFile(base);
                 byte[] before = readDemo(file, base, backup);
-                State state = decode(new String(before, StandardCharsets.UTF_8), false);
-                String original = state.encode(false).toString();
+                State state = decode(new String(before, StandardCharsets.UTF_8), false, true);
+                String original = state.encodeDemo();
                 T value = work.apply(state, access);
-                String updated = state.encode(false).toString();
+                String updated = state.encodeDemo();
                 if (!original.equals(updated)) writeDemo(file, updated.getBytes(StandardCharsets.UTF_8), access);
                 access.requireCurrent();
                 return value;
@@ -595,12 +621,16 @@ public final class PointsRepository {
     }
 
     private interface Change { void apply(State state) throws JSONException; }
+    private interface CheckedChange { boolean apply(State state) throws JSONException; }
 
     private void change(PersonId person, Role role, Change change) {
+        change(person, role, false, state -> { change.apply(state); return true; });
+    }
+
+    private void change(PersonId person, Role role, boolean changeShopIcons, CheckedChange change) {
         if (PersonId.INTERNAL.equals(person)) {
             DemoTarget demo = requireDemo(role);
-            withDemo(demo, (state, access) -> { change.apply(state); return null; });
-            notifyChanged();
+            if (withDemo(demo, (state, access) -> change.apply(state))) notifyChanged();
             return;
         }
         Peer updated;
@@ -608,7 +638,8 @@ public final class PointsRepository {
             synchronized (authority) {
                 updated = requirePerson(person, role);
                 State state = read(updated);
-                change.apply(state);
+                if (changeShopIcons) state.shopIcons = readPackedIcons(updated);
+                if (!change.apply(state)) return;
                 write(updated, state);
             }
         } catch (Exception exception) {
@@ -1078,7 +1109,8 @@ public final class PointsRepository {
         return new ViewState(name, true, Math.max(0, state.ledger.available() - provisional),
                 state.ledger.held + provisional, state.ledger.spent, List.copyOf(state.ledger.items.values()),
                 List.copyOf(requests), List.copyOf(entries), Map.copyOf(state.ledger.apps),
-                Map.copyOf(state.ledger.features), state.sessionPauses, internal, inventory, Set.copyOf(returned));
+                Map.copyOf(state.ledger.features), state.sessionPauses, internal, inventory, Set.copyOf(returned),
+                home && dom ? Map.of() : state.visibleShopIcons());
     }
 
     static boolean visibleHistoryEntry(Entry entry) {
@@ -1149,6 +1181,23 @@ public final class PointsRepository {
         boolean sessionPauses;
         int historyThrough;
         String projectionHead = "";
+        String shopIcons;
+
+        void setShopIcon(String id, String icon) throws JSONException {
+            shopIcons = PointsShopIcons.unpack(shopIcons == null ? "" : shopIcons).set(id, icon).pack();
+        }
+
+        Map<String, String> visibleShopIcons() {
+            if (shopIcons == null || shopIcons.isEmpty()) return Map.of();
+            try { return PointsShopIcons.unpack(shopIcons).previews(ledger.items.keySet()); }
+            catch (JSONException | IllegalArgumentException invalid) { return Map.of(); }
+        }
+
+        String encodeDemo() throws JSONException {
+            JSONObject data = encode(false);
+            if (shopIcons != null && !shopIcons.isEmpty()) data.put("shopIcons", shopIcons);
+            return data.toString();
+        }
 
         JSONObject encode(boolean projection) throws JSONException {
             return encode(projection, true, true);
@@ -1169,17 +1218,18 @@ public final class PointsRepository {
             requireDurable(store);
             stored = store.getString(key(peer), "");
         }
-        return decode(stored, peer.localRole == Role.SUB);
+        return decode(stored, peer.localRole == Role.SUB, false);
     }
 
     private SharedPreferences preferences() {
         return context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
     }
 
-    private static State decode(String stored, boolean projection) throws JSONException {
+    private static State decode(String stored, boolean projection, boolean demo) throws JSONException {
         State state = new State();
         if (stored.isEmpty()) return state;
         JSONObject data = new JSONObject(stored);
+        if (demo) state.shopIcons = data.optString("shopIcons", "");
         state.sessionPauses = data.getBoolean("sessionPauses");
         state.ledger = PointsLedger.decode(data.getJSONObject("ledger"), projection, false);
         state.historyThrough = data.optInt("historyThrough");
@@ -1206,11 +1256,93 @@ public final class PointsRepository {
         SharedPreferences store = preferences();
         synchronized (UNCERTAIN_STORES) {
             requireDurable(store);
-            UNCERTAIN_STORES.add(store);
-            if (!store.edit().putString(key(peer), encoded).commit())
-                throw new IllegalStateException("Could not save Points.");
-            UNCERTAIN_STORES.remove(store);
+            SharedPreferences.Editor editor = store.edit().putString(key(peer), encoded);
+            if (state.shopIcons != null) putPackedIcons(store, editor, shopIconsKey(peer), state.shopIcons);
+            commit(store, editor);
         }
+    }
+
+    private String readPackedIcons(Peer peer) {
+        SharedPreferences store = preferences();
+        synchronized (UNCERTAIN_STORES) {
+            requireDurable(store);
+            return store.getString(shopIconsKey(peer), "");
+        }
+    }
+
+    static String shopIconsHead(Context context, RemoteStore authority, Peer peer) {
+        var repository = new PointsRepository(context, authority);
+        synchronized (authority) {
+            Peer current = repository.requireActive(peer, peer.localRole);
+            return PointsShopIcons.packedHead(repository.readPackedIcons(current));
+        }
+    }
+
+    static String shopIconsSnapshot(Context context, RemoteStore authority, Peer peer) {
+        var repository = new PointsRepository(context, authority);
+        synchronized (authority) {
+            return repository.readPackedIcons(repository.requireActive(peer, peer.localRole));
+        }
+    }
+
+    static void acceptShopIcons(Context context, RemoteStore authority, Peer peer, String expected, String packed) {
+        var repository = new PointsRepository(context, authority);
+        boolean changed;
+        synchronized (authority) {
+            Peer current = repository.requireActive(peer, Role.SUB);
+            changed = repository.replaceShopIcons(current, expected, packed);
+        }
+        if (changed) notifyChanged();
+    }
+
+    private boolean replaceShopIcons(Peer peer, String expected, String packed) {
+        SharedPreferences store = preferences();
+        String key = shopIconsKey(peer);
+        synchronized (UNCERTAIN_STORES) {
+            requireDurable(store);
+            String previous = store.getString(key, "");
+            if (!expected.equals(previous)) throw new IllegalStateException("Points shop icons changed during sync.");
+            if (previous.equals(packed)) return false;
+            SharedPreferences.Editor editor = store.edit();
+            putPackedIcons(store, editor, key, packed);
+            commit(store, editor);
+            return true;
+        }
+    }
+
+    public static void retireShopIcons(Context context, String identity, String generation) {
+        SharedPreferences store = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
+        String prefix = identity + ":" + generation + ":";
+        String dom = prefix + Role.DOM + SHOP_ICONS_SUFFIX;
+        String sub = prefix + Role.SUB + SHOP_ICONS_SUFFIX;
+        synchronized (UNCERTAIN_STORES) {
+            if (!store.contains(dom) && !store.contains(sub)) return;
+            requireDurable(store);
+            commit(store, store.edit().remove(dom).remove(sub));
+        }
+    }
+
+    private static void putPackedIcons(SharedPreferences store, SharedPreferences.Editor editor,
+            String key, String packed) {
+        if (packed.isEmpty()) {
+            editor.remove(key);
+            return;
+        }
+        if (packed.length() > store.getString(key, "").length()) {
+            long total = packed.length();
+            for (var entry : store.getAll().entrySet()) {
+                if (entry.getKey().endsWith(SHOP_ICONS_SUFFIX) && !entry.getKey().equals(key)
+                        && entry.getValue() instanceof String other) total += other.length();
+            }
+            if (total > MAX_STORED_SHOP_ICONS) throw new IllegalStateException("Points shop icon storage is full.");
+        }
+        editor.putString(key, packed);
+    }
+
+    private static void commit(SharedPreferences store, SharedPreferences.Editor editor) {
+        UNCERTAIN_STORES.add(store);
+        if (!editor.commit()) throw new IllegalStateException("Could not save Points.");
+        UNCERTAIN_STORES.remove(store);
     }
 
     private static void requireDurable(SharedPreferences store) {
@@ -1223,6 +1355,7 @@ public final class PointsRepository {
     }
 
     private static String key(Peer peer) { return peer.identity + ":" + peer.generation + ":" + peer.localRole; }
+    private static String shopIconsKey(Peer peer) { return key(peer) + SHOP_ICONS_SUFFIX; }
     private static String newId() { return UUID.randomUUID().toString(); }
     private static long now() { return System.currentTimeMillis(); }
     private static RuntimeException failure(Exception exception) {
