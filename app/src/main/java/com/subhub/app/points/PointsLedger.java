@@ -256,6 +256,7 @@ final class PointsLedger {
 
     boolean sameBalanceAndContent(PointsLedger other) {
         return total == other.total && held == other.held && spent == other.spent && debt == other.debt && items.equals(other.items)
+                && List.copyOf(items.keySet()).equals(List.copyOf(other.items.keySet()))
                 && purchases.equals(other.purchases) && entries.equals(other.entries)
                 && apps.equals(other.apps) && features.equals(other.features);
     }

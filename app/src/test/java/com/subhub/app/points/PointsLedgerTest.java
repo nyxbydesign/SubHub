@@ -29,12 +29,15 @@ public final class PointsLedgerTest {
         ledger.items.put(third.id(), third);
         List<String> original = List.of(first.id(), second.id(), third.id());
         List<String> desired = List.of(third.id(), first.id(), second.id());
+        PointsLedger previous = PointsLedger.decode(ledger.encode(true), true, true);
+        assertTrue(previous.sameBalanceAndContent(ledger));
         assertFalse(ledger.reorderItems(original, original));
         assertThrows(IllegalArgumentException.class,
                 () -> ledger.reorderItems(original, List.of(first.id(), second.id(), second.id())));
         assertThrows(IllegalArgumentException.class,
                 () -> ledger.reorderItems(original, List.of(first.id(), second.id(), id())));
         assertTrue(ledger.reorderItems(original, desired));
+        assertFalse(previous.sameBalanceAndContent(ledger));
         assertThrows(IllegalStateException.class, () -> ledger.reorderItems(original, original));
         for (boolean projection : new boolean[]{false, true}) {
             PointsLedger decoded = PointsLedger.decode(ledger.encode(projection), projection, projection);
