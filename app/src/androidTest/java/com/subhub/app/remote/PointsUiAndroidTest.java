@@ -97,7 +97,13 @@ public final class PointsUiAndroidTest {
                 });
                 assertPointsReselectionRedrawsBalance(scenario);
 
-                adjust(R.string.points_add_points, "25", "Helped prepare dinner");
+                adjust(R.string.points_remove_points, "5", "Corrected the opening balance");
+                await(() -> repository.state(fixture.subPerson).available() == -5);
+                expectReason(scenario, "Corrected the opening balance");
+                onView(withText(context.getString(R.string.points_balance_number, -5)))
+                        .perform(NativeUiActions.revealAboveNavigation()).check(matches(isDisplayed()));
+
+                adjust(R.string.points_add_points, "30", "Helped prepare dinner");
                 await(() -> repository.state(fixture.subPerson).available() == 25);
                 expectReason(scenario, "Helped prepare dinner");
 

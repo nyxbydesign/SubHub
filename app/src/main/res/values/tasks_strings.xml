@@ -57,6 +57,17 @@
     <string name="tasks_deny">Deny</string>
     <string name="tasks_refuse_once">Refuse this occurrence</string>
     <string name="tasks_refuse_series">Refuse entire series</string>
+    <string name="tasks_refusal_cost">Refusal cost in points (optional)</string>
+    <string name="tasks_refusal_cost_error">Enter a whole number from 0 to %1$,d.</string>
+    <string name="tasks_refusal_cost_unavailable">Update both devices to set a refusal cost.</string>
+    <string name="tasks_refusal_cost_summary">Refusal cost · %1$s</string>
+    <string name="tasks_refuse_paid_message">Your balance can go below zero.</string>
+    <string name="tasks_refuse_paid_series_message">Only this occurrence is charged. Your balance can go below zero.</string>
+    <string name="tasks_refuse_for">Refuse for %1$s</string>
+    <plurals name="tasks_refusal_amount">
+        <item quantity="one">%1$,d point</item>
+        <item quantity="other">%1$,d points</item>
+    </plurals>
     <string name="tasks_allowed">Allow Tasks on this device</string>
     <string name="tasks_disabled">Tasks are disabled for this profile.</string>
     <string name="tasks_update_devices">Update both paired devices to use Tasks.</string>

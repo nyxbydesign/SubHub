@@ -24,6 +24,7 @@ import com.subhub.app.points.PointsRepository.Item;
 import com.subhub.app.points.PointsRepository.Request;
 import com.subhub.app.points.PointsRepository.Status;
 import com.subhub.app.points.PointsRepository.ViewState;
+import com.subhub.app.tasks.TaskPeer;
 
 import org.json.JSONObject;
 import org.junit.Test;
@@ -42,6 +43,55 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @RunWith(AndroidJUnit4.class)
 public final class PointsRepositoryAndroidTest {
     private final Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+
+    @Test public void manualDebtProjectsToCompatibleSubAndLegacyPeerSeesNoSpendablePoints() throws Exception {
+        SharedPreferences points = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
+        List<String> ownedKeys = new ArrayList<>();
+        try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context)) {
+            RemoteStore sub = RemoteFeature.get(context).store;
+            RemoteStore.Peer subPeer = sub.peers(false).stream().findFirst().orElseThrow();
+            enable(sub, subPeer, points, ownedKeys);
+            fixture.switchDom();
+            RemoteStore dom = RemoteFeature.get(context).store;
+            RemoteStore.Peer domPeer = dom.peers(false).stream().findFirst().orElseThrow();
+            enable(dom, domPeer, points, ownedKeys);
+            PointsRepository author = new PointsRepository(context);
+            author.remove(fixture.subPerson, 7, "Corrected the opening balance");
+            assertBalances(author.state(fixture.subPerson), -7, 0);
+
+            PointsRepository legacy = transfer(fixture, dom, domPeer, sub, subPeer, true);
+            assertBalances(legacy.state(PersonId.LOCAL), 0, 0);
+            assertHistory(legacy.state(PersonId.LOCAL), -7, "Corrected the opening balance");
+
+            JSONObject legacyPage = PointsRepository.outgoingPage(context, sub, subPeer);
+            fixture.switchDom();
+            enableRefusalCosts(dom, domPeer);
+            JSONObject debt = PointsRepository.acceptPage(context, dom, domPeer, legacyPage);
+            assertEquals(7, debt.getJSONObject("ledger").getLong("pointsDebt"));
+            String debtWire = debt.toString();
+            fixture.switchSub();
+            assertEquals("Invalid Points debt", assertThrows(org.json.JSONException.class,
+                    () -> PointsRepository.acceptProjection(context, sub, subPeer, new JSONObject(debtWire))).getMessage());
+            assertBalances(new PointsRepository(context).state(PersonId.LOCAL), 0, 0);
+
+            enableRefusalCosts(sub, subPeer);
+            assertFalse(PointsRepository.acceptProjection(context, sub, subPeer, new JSONObject(debtWire)));
+            ViewState modern = new PointsRepository(context).state(PersonId.LOCAL);
+            assertBalances(modern, -7, 0);
+            assertEquals(1, modern.history().size());
+            assertEquals(0, modern.spent());
+
+            fixture.switchDom();
+            author = new PointsRepository(context);
+            author.grant(fixture.subPerson, 10, "Grant after correction");
+            PointsRepository settled = transfer(fixture, dom, domPeer, sub, subPeer, true);
+            assertBalances(settled.state(PersonId.LOCAL), 3, 0);
+        } finally {
+            SharedPreferences.Editor cleanup = points.edit();
+            for (String key : ownedKeys) cleanup.remove(key);
+            assertTrue(cleanup.commit());
+        }
+    }
 
     @Test public void settledProjectionReferenceRequiresDurableAcceptedStateAndRecoversAfterReset() throws Exception {
         SharedPreferences points = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
@@ -546,6 +596,12 @@ public final class PointsRepositoryAndroidTest {
         assertFalse("Only retire Points data created by this fixture", points.contains(key));
         ownedKeys.add(key);
         store.putMetadata(peer.identity, peer.generation, PointsPeer.CAPABILITY, "1");
+    }
+
+    private static void enableRefusalCosts(RemoteStore store, RemoteStore.Peer peer) {
+        store.putMetadata(peer.identity, peer.generation, "tasks_version", "1");
+        store.putMetadata(peer.identity, peer.generation, TaskPeer.REFUSAL_COST_CAPABILITY,
+                Integer.toString(TaskPeer.REFUSAL_COST_VERSION));
     }
 
     private PointsRepository transfer(RemoteExtraTimeUiFixture fixture, RemoteStore dom, RemoteStore.Peer domPeer,

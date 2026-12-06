@@ -39,6 +39,36 @@ public class TaskPersistenceAndroidTest {
         assertEquals(1, store.receive(sub, store.outgoing(dom, 0), true, false));
     }
 
+    @Test public void pricedRefusalRowsRequireCapabilityAndOnlyProduceOneDurableCharge() throws Exception {
+        TaskDefinition priced = new TaskDefinition(task.id, task.title, task.text, task.firstStart, task.zone,
+                task.durationMillis, task.weekdays, true, true, null, 25, 17);
+        TaskAction assign = new TaskAction("priced-create", priced.id, TaskAction.Kind.CREATE, null,
+                start - 1000, "", "", List.of(), priced);
+        assertTrue(store.append(dom, assign, true, false));
+        assertThrows(SecurityException.class, () -> store.outgoing(dom, 0));
+        JSONArray definitions = store.outgoing(dom, 0, true);
+        JSONObject wireTask = definitions.getJSONObject(0).getJSONObject("action").getJSONObject("definition");
+        assertEquals(17, wireTask.getInt("pointsRefusalCost"));
+        assertFalse(wireTask.has("pointsReward"));
+        assertThrows(SecurityException.class, () -> store.receive(sub, definitions, true, false));
+        assertEquals(0, store.received(sub));
+        assertEquals(1, store.receive(sub, definitions, true, false, false, true));
+
+        TaskAction refusal = action("series-refusal", TaskAction.Kind.REFUSE_SERIES, "", "");
+        assertTrue(store.append(sub, refusal, false, false));
+        JSONArray actions = store.outgoing(sub, 0, true);
+        assertThrows(SecurityException.class, () -> store.receive(dom, actions, false, true));
+        assertEquals(0, store.received(dom));
+        assertEquals(1, store.receive(dom, actions, false, true, false, true));
+        assertEquals(1, store.receive(dom, actions, false, true, false, true));
+
+        store.close(); store = new TaskStore(context);
+        List<TaskRuntime.PointsRefusal> charges = TaskRuntime.refusedPoints(store.load(dom));
+        assertEquals(1, charges.size());
+        assertEquals(new TaskRuntime.PointsRefusal(task.occurrenceId(date), 17, refusal.at, task.title), charges.get(0));
+        assertTrue(store.pending(dom).isEmpty());
+    }
+
     @Test public void revisionPagesAreDurableNegotiatedAndKeepTheOlderOfflineProof() throws Exception {
         definitionDelivered();
         LocalDate soon = LocalDate.now(ZoneOffset.UTC).plusDays(2);

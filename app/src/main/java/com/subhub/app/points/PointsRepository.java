@@ -24,6 +24,7 @@ import com.subhub.app.remote.RemoteStore.Peer;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.SubFeaturePolicy;
+import com.subhub.app.tasks.TaskPeer;
 import com.subhub.app.tasks.TaskRuntime;
 
 import org.json.JSONArray;
@@ -224,19 +225,20 @@ public final class PointsRepository {
             if (purchase.status() == Status.PENDING) pending.add(viewRequest(purchase, false, Set.of()));
         pending.sort(Comparator.comparingLong(Request::at).reversed());
         long provisional = provisionalHold(state);
-        return new RosterSummary(name, true, Math.max(0, state.ledger.available() - provisional),
+        return new RosterSummary(name, true, availableAfterProvisional(state.ledger, provisional),
                 state.ledger.held + provisional, List.copyOf(pending));
     }
 
     private record PeerState(Peer peer, State state, boolean canCancel) {}
 
     private PeerState readActive(Peer peer, boolean includeShopIcons) throws Exception {
-        List<TaskRuntime.PointsCredit> credits = peer.localRole == Role.DOM
-                ? TaskRuntime.get(context).approvedPoints(peer) : List.of();
+        TaskRuntime.PointsProjection taskPoints = peer.localRole == Role.DOM
+                ? TaskRuntime.get(context).pointsProjection(peer) : null;
         synchronized (authority) {
             Peer current = requireActive(peer, peer.localRole);
             State state = read(current);
-            if (mergeCredits(state.ledger, credits)) write(current, state);
+            if (taskPoints != null && mergeTaskPoints(state.ledger, taskPoints.credits(), taskPoints.refusals()))
+                write(current, state);
             if (includeShopIcons) state.shopIcons = readPackedIcons(current);
             return new PeerState(current, state, peer.localRole == Role.SUB && cancellationSupported(current));
         }
@@ -453,8 +455,9 @@ public final class PointsRepository {
         try {
             TaskRepository tasks = demoTasks(demo);
             List<TaskRuntime.PointsCredit> credits = tasks.approvedPoints();
+            List<TaskRuntime.PointsRefusal> refusals = tasks.refusedPoints();
             DemoRead<T> read = withDemo(demo, (state, access) -> {
-                mergeCredits(state.ledger, credits);
+                mergeTaskPoints(state.ledger, credits, refusals);
                 List<Purchase> pending = new ArrayList<>();
                 for (Purchase purchase : state.ledger.purchases.values()) {
                     if (purchase.status() == Status.APPLYING) pending.add(purchase);
@@ -765,7 +768,7 @@ public final class PointsRepository {
             synchronized (authority) {
                 requireActive(peer, Role.DOM);
                 State state = read(peer);
-                changed = mergeCredits(state.ledger, projection.credits());
+                changed = mergeTaskPoints(state.ledger, projection.credits(), projection.refusals());
                 changed |= replaceIfChanged(state.ledger.apps, apps);
                 changed |= replaceIfChanged(state.ledger.features, features);
                 changed |= replaceIfChanged(state.taskRewards, projection.rewards());
@@ -820,7 +823,8 @@ public final class PointsRepository {
                 int next = through + history.length();
                 boolean historyMore = next < state.ledger.entries.size();
                 // Only a backlog needs a separate preview of entries later than this page.
-                result = state.encode(true, cancellationSupported(peer), historyMore).put("acknowledged", acknowledged)
+                result = state.encode(true, cancellationSupported(peer), historyMore,
+                        TaskPeer.refusalCostsSupported(authority, peer)).put("acknowledged", acknowledged)
                         .put("historyFrom", through).put("historyPage", history).put("historyMore", historyMore);
                 JSONObject ledger = result.getJSONObject("ledger");
                 String catalog = catalogDigest(ledger.getJSONArray("items"), result.getJSONObject("taskRewards"));
@@ -921,7 +925,7 @@ public final class PointsRepository {
                 wireLedger.put("items", items);
                 wireRewards = cachedRewards;
             }
-            ledger = PointsLedger.decode(wireLedger, true, true);
+            ledger = PointsLedger.decode(wireLedger, true, true, TaskPeer.refusalCostsSupported(authority, peer));
             Map<String, Integer> rewards = decodeTaskRewards(wireRewards);
             if (state.historyThrough != PointsLedger.integer(projection, "historyFrom"))
                 throw new JSONException("Unexpected Points history position");
@@ -1019,10 +1023,14 @@ public final class PointsRepository {
                 ? PointsEffects.Result.APPLIED : PointsEffects.Result.UNAVAILABLE;
     }
 
-    private static boolean mergeCredits(PointsLedger ledger, List<TaskRuntime.PointsCredit> credits) {
+    private static boolean mergeTaskPoints(PointsLedger ledger, List<TaskRuntime.PointsCredit> credits,
+                                           List<TaskRuntime.PointsRefusal> refusals) {
         int before = ledger.entries.size();
         for (var credit : credits) {
             ledger.credit("task:" + credit.occurrenceId(), credit.amount(), credit.at(), credit.title(), "");
+        }
+        for (var refusal : refusals) {
+            ledger.chargeTaskRefusal(refusal.occurrenceId(), refusal.amount(), refusal.at(), refusal.title());
         }
         return before != ledger.entries.size();
     }
@@ -1106,11 +1114,16 @@ public final class PointsRepository {
             inventory = inventory(entries, reserved);
         }
         entries.replaceAll(entry -> decorateHistory(state.ledger, entry));
-        return new ViewState(name, true, Math.max(0, state.ledger.available() - provisional),
+        return new ViewState(name, true, availableAfterProvisional(state.ledger, provisional),
                 state.ledger.held + provisional, state.ledger.spent, List.copyOf(state.ledger.items.values()),
                 List.copyOf(requests), List.copyOf(entries), Map.copyOf(state.ledger.apps),
                 Map.copyOf(state.ledger.features), state.sessionPauses, internal, inventory, Set.copyOf(returned),
                 home && dom ? Map.of() : state.visibleShopIcons());
+    }
+
+    private static long availableAfterProvisional(PointsLedger ledger, long provisional) {
+        long balance = ledger.available();
+        return balance < 0 ? balance : Math.max(0, balance - provisional);
     }
 
     static boolean visibleHistoryEntry(Entry entry) {
@@ -1200,11 +1213,12 @@ public final class PointsRepository {
         }
 
         JSONObject encode(boolean projection) throws JSONException {
-            return encode(projection, true, true);
+            return encode(projection, true, true, false);
         }
 
-        JSONObject encode(boolean projection, boolean canCancel, boolean previewHistory) throws JSONException {
-            JSONObject data = new JSONObject().put("ledger", ledger.encode(projection, canCancel, previewHistory)).put("sessionPauses", sessionPauses)
+        JSONObject encode(boolean projection, boolean canCancel, boolean previewHistory, boolean debtSupported) throws JSONException {
+            JSONObject data = new JSONObject().put("ledger", ledger.encode(projection, canCancel, previewHistory, debtSupported))
+                    .put("sessionPauses", sessionPauses)
                     .put("taskRewards", new JSONObject(taskRewards));
             if (!projection) data.put("outbox", new JSONArray(outbox.values())).put("historyThrough", historyThrough);
             return data;

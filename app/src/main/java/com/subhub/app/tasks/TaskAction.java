@@ -50,20 +50,21 @@ public final class TaskAction {
     }
     public boolean domAction() { return kind == Kind.CREATE || kind == Kind.EDIT || kind == Kind.ACCEPT || kind == Kind.DENY || cancellation(); }
     public boolean cancellation() { return kind == Kind.CANCEL_ONCE || kind == Kind.CANCEL_SERIES; }
+    boolean refusal() { return kind == Kind.REFUSE_ONCE || kind == Kind.REFUSE_SERIES; }
     static boolean bindsSubRevision(Kind kind) {
         return kind == Kind.SUBMIT || kind == Kind.OUTSIDE || kind == Kind.REFUSE_ONCE || kind == Kind.REFUSE_SERIES
                 || kind == Kind.TIMEOUT || kind == Kind.SKIP;
     }
     boolean editWire() { return kind == Kind.EDIT || !revisionId.isEmpty(); }
     public JSONObject json() throws JSONException { return json(true); }
-    // Points rewards belong to the Dom's ledger; keep the version 1 Tasks wire unchanged.
+    // Keep author grants on the Dom. The negotiated refusal price is disclosed to the Sub.
     JSONObject wireJson() throws JSONException { return json(false); }
-    private JSONObject json(boolean includePoints) throws JSONException {
+    private JSONObject json(boolean includeReward) throws JSONException {
         JSONArray media = new JSONArray(); for (TaskAttachment attachment : attachments) media.put(attachment.json());
         JSONObject value = new JSONObject().put("id", id).put("task", taskId).put("kind", kind.name())
                 .put("date", date == null ? JSONObject.NULL : date.toString()).put("at", at).put("text", text)
                 .put("submission", submissionId).put("attachments", media)
-                .put("definition", definition == null ? JSONObject.NULL : definition.json(includePoints));
+                .put("definition", definition == null ? JSONObject.NULL : definition.json(includeReward));
         if (!revisionId.isEmpty()) value.put("revision", revisionId);
         return value;
     }

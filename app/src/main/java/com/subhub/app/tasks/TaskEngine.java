@@ -44,7 +44,7 @@ public final class TaskEngine {
     private final Map<String, TaskAction> seen = new LinkedHashMap<>();
     private final Map<String, List<TaskAction>> revisions = new HashMap<>();
     private final Map<String, TaskAction> recordedRevisions = new HashMap<>(), cancelledRevisions = new HashMap<>();
-    private boolean hasEdits;
+    private boolean hasEdits, hasPricedRefusals;
     private final Map<String, Status> states = new HashMap<>();
     private final Map<String, Long> historyEntries = new HashMap<>();
     private final Map<String, TaskAction> submissions = new HashMap<>();
@@ -53,6 +53,7 @@ public final class TaskEngine {
     private final Map<String, Long> cancelledOccurrences = new HashMap<>(), cancelledSeries = new HashMap<>();
     private final Map<String, TaskAttachment> media = new HashMap<>();
     private final List<TaskAction> pointsApprovals = new ArrayList<>();
+    private final List<TaskAction> pointsRefusals = new ArrayList<>();
     private final Set<String> failedOccurrences = new HashSet<>();
     private final Map<String, PointsForgiveness> pointsForgiveness = new LinkedHashMap<>();
     private final Set<String> forgivenessRequests = new HashSet<>();
@@ -82,6 +83,7 @@ public final class TaskEngine {
     }
     public boolean hasCancellations() { return !cancelledSeries.isEmpty() || !cancelledOccurrences.isEmpty(); }
     boolean hasEdits() { return hasEdits; }
+    boolean hasPricedRefusals() { return hasPricedRefusals; }
     public TaskAction action(String id) { return seen.get(id); }
     public Occurrence occurrence(String id, LocalDate date, long now) {
         TaskAction revision = revisionAt(id, date);
@@ -163,6 +165,7 @@ public final class TaskEngine {
             if (tasks.size() >= 250) throw new IllegalStateException("Task limit reached");
             tasks.put(action.taskId, action.definition);
             revisions.put(action.taskId, new ArrayList<>(List.of(action)));
+            hasPricedRefusals |= action.definition.pointsRefusalCost > 0;
         } else if (action.kind == TaskAction.Kind.EDIT) {
             TaskAction preceding = revisionAt(action.taskId, action.date);
             if (!preceding.id.equals(action.revisionId) || !preceding.definition.sameTerms(action.definition)
@@ -209,6 +212,7 @@ public final class TaskEngine {
                         throw new IllegalStateException("Task can no longer be refused");
                     if (action.at >= task.end(action.date).toEpochMilli()) throw new IllegalStateException("Task has expired");
                     recordState(key, Status.REFUSED, action.at);
+                    if (observed.definition.pointsRefusalCost > 0) pointsRefusals.add(action);
                     if (action.kind == TaskAction.Kind.REFUSE_SERIES) {
                         refusedSeries.add(task.id);
                         // Already submitted work still gets its explicit review; future days cannot reopen.
@@ -250,6 +254,7 @@ public final class TaskEngine {
         return result;
     }
     List<TaskAction> pointsApprovals() { return Collections.unmodifiableList(pointsApprovals); }
+    List<TaskAction> pointsRefusals() { return Collections.unmodifiableList(pointsRefusals); }
     java.util.Collection<TaskAction> actions() { return Collections.unmodifiableCollection(seen.values()); }
 
     private Occurrence pointsOccurrence(String occurrenceId, long now) {

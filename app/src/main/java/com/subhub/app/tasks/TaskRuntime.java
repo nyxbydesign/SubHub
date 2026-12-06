@@ -38,11 +38,12 @@ public final class TaskRuntime {
     private TaskRuntime(Context context, RemoteStore authority) {
         this.context = context; scopedAuthority = authority; store = new TaskStore(context);
     }
-    boolean journalSupported(String scope, boolean cancellation, boolean edit) {
-        if (cancellation && edit) return true;
+    boolean journalSupported(String scope, boolean cancellation, boolean edit, boolean refusalCosts) {
+        if (cancellation && edit && refusalCosts) return true;
         try {
             TaskEngine engine = store.load(scope);
-            return (cancellation || !engine.hasCancellations()) && (edit || !engine.hasEdits());
+            return (cancellation || !engine.hasCancellations()) && (edit || !engine.hasEdits())
+                    && (refusalCosts || !engine.hasPricedRefusals());
         }
         catch (org.json.JSONException invalid) { throw new IllegalStateException("Task history unavailable", invalid); }
     }
@@ -113,6 +114,7 @@ public final class TaskRuntime {
     public RemoteStore authorityLock() { return scopedAuthority == null ? RemoteFeature.get(context).store : scopedAuthority; }
 
     public record PointsCredit(String occurrenceId, int amount, long at, String title) { }
+    public record PointsRefusal(String occurrenceId, int amount, long at, String title) { }
 
     /** Read reward amounts only from the Dom's immutable task definitions and applied reviews. */
     public List<PointsCredit> approvedPoints(RemoteStore.Peer peer) throws Exception {
@@ -132,9 +134,18 @@ public final class TaskRuntime {
         return List.copyOf(credits);
     }
 
-    public record PointsProjection(List<PointsCredit> credits, Map<String, Integer> rewards) {}
+    static List<PointsRefusal> refusedPoints(TaskEngine engine) {
+        List<PointsRefusal> refusals = new ArrayList<>();
+        for (TaskAction refusal : engine.pointsRefusals()) {
+            TaskEngine.Occurrence occurrence = engine.occurrence(refusal.taskId, refusal.date, refusal.at);
+            refusals.add(new PointsRefusal(occurrence.id, occurrence.task.pointsRefusalCost, refusal.at, occurrence.task.title));
+        }
+        return List.copyOf(refusals);
+    }
 
-    /** One task snapshot supplies both credits and the Sub's permitted reward labels. */
+    public record PointsProjection(List<PointsCredit> credits, Map<String, Integer> rewards, List<PointsRefusal> refusals) {}
+
+    /** One task snapshot supplies credits, accepted refusal charges and permitted reward labels. */
     public PointsProjection pointsProjection(RemoteStore.Peer peer) throws Exception {
         TaskEngine engine;
         boolean allowed;
@@ -148,13 +159,13 @@ public final class TaskRuntime {
         if (allowed)
             for (TaskDefinition task : engine.definitions())
                 if (task.pointsReward > 0) rewards.put(task.id, task.pointsReward);
-        return new PointsProjection(approvedPoints(engine), Collections.unmodifiableMap(rewards));
+        return new PointsProjection(approvedPoints(engine), Collections.unmodifiableMap(rewards), refusedPoints(engine));
     }
 
     /** Invalidate an open Tasks page when its paired reward projection changes. */
     public void pointsRewardsChanged() { store.changed(); }
 
-    public void editCapabilityChanged() { store.changed(); }
+    public void authoringCapabilityChanged() { store.changed(); }
 
     public String latestFailedPointsTask(RemoteStore.Peer peer) throws Exception {
         synchronized (authorityLock()) {

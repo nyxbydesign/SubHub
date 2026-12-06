@@ -197,6 +197,24 @@ public class TaskJsonTest {
         assertEquals(60_000, TaskDefinition.parse(new JSONObject(original.toString()).put("duration", 60_000L)).durationMillis);
     }
 
+    @Test public void refusalPriceIsExactBoundedAndDisclosedWithoutThePrivateReward() throws Exception {
+        TaskDefinition free = definition(null);
+        TaskDefinition priced = new TaskDefinition(free.id, free.title, free.text, free.firstStart, free.zone,
+                free.durationMillis, free.weekdays, true, free.failureTribute, null, 50, 25);
+        TaskAction assign = new TaskAction("priced-create", priced.id, TaskAction.Kind.CREATE, null,
+                priced.start(DATE).toEpochMilli() - 1, "", "", List.of(), priced);
+        assertEquals(25, TaskDefinition.parse(priced.json()).pointsRefusalCost);
+        assertEquals(50, TaskAction.parse(assign.json()).definition.pointsReward);
+        assertEquals(25, TaskAction.parse(assign.wireJson()).definition.pointsRefusalCost);
+        assertEquals(0, TaskAction.parse(assign.wireJson()).definition.pointsReward);
+        assertFalse(free.json().has("pointsRefusalCost"));
+        assertEquals(0, TaskDefinition.parse(free.json()).pointsRefusalCost);
+
+        for (Object invalid : List.of(0, -1, TaskDefinition.MAX_POINTS_REFUSAL_COST + 1L, 3.0, "3", true))
+            assertThrows(JSONException.class, () -> TaskDefinition.parse(free.json().put("pointsRefusalCost", invalid)));
+        assertThrows(IllegalArgumentException.class, () -> TaskDefinition.parse(priced.json().put("allowRefusal", false)));
+    }
+
     @Test public void actionAndAttachmentParsersRequireExactScalarTypes() throws Exception {
         JSONObject original = submit("Done", Collections.emptyList()).json();
         for (String field : Arrays.asList("id", "task", "kind", "date", "text", "submission")) {

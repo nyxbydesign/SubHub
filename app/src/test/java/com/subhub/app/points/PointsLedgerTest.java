@@ -44,19 +44,86 @@ public final class PointsLedgerTest {
     }
 
     @Test
-    public void adjustmentsRequireAvailablePointsAndPersistTheirReasons() throws Exception {
+    public void manualRemovalCanCreateAndIncreaseDebtWhileKeepingHoldsAndReasons() throws Exception {
         PointsLedger ledger = new PointsLedger();
         ledger.adjust(120, "Helped with errands", 1);
         Item item = reward(50, Effect.CUSTOM);
         ledger.items.put(item.id(), item);
-        ledger.request(id(), item, Quote.EMPTY, 2);
-        assertThrows(IllegalStateException.class, () -> ledger.adjust(-71, "Correction", 3));
-        ledger.adjust(-70, "Corrected duplicate grant", 4);
+        String purchase = id();
+        ledger.request(purchase, item, Quote.EMPTY, 2);
+        ledger.adjust(-71, "Correction", 3);
+        ledger.adjust(-4, "Corrected duplicate grant", 4);
         PointsLedger restored = PointsLedger.decode(ledger.encode(false), false, false);
-        assertEquals(0, restored.available());
+        assertEquals(-5, restored.available());
         assertEquals(50, restored.held);
-        assertEquals(List.of("Helped with errands", "Corrected duplicate grant"),
+        assertEquals(0, restored.spent);
+        assertEquals(List.of("Helped with errands", "Correction", "Corrected duplicate grant"),
                 restored.entries.values().stream().map(PointsRepository.Entry::detail).collect(java.util.stream.Collectors.toList()));
+        restored.adjust(3, "New grant", 5);
+        assertEquals(-2, restored.available());
+        restored.decide(purchase, false, 6);
+        assertEquals(48, restored.available());
+        assertEquals(0, restored.held);
+        assertEquals(0, restored.spent);
+    }
+
+    @Test
+    public void refusalDebtIsDurableAndDoesNotSpendAnApprovedHold() throws Exception {
+        PointsLedger ledger = new PointsLedger();
+        ledger.adjust(-10, "Initial correction", 1);
+        String occurrence = "refusal:2026-12-06";
+        String longTitle = "a".repeat(119) + "\uD83C\uDF19" + "b".repeat(39);
+        ledger.chargeTaskRefusal(occurrence, 75, 2, longTitle);
+        assertEquals(-85, ledger.available());
+        PointsLedger restored = PointsLedger.decode(ledger.encode(false), false, false);
+        restored.chargeTaskRefusal(occurrence, 75, 2, longTitle);
+        assertEquals(-85, restored.available());
+        assertEquals(2, restored.entries.size());
+        assertEquals(-75, restored.entries.get("task-refusal:" + occurrence).points());
+        assertEquals("a".repeat(119), restored.entries.get("task-refusal:" + occurrence).label());
+
+        restored.credit("task:approved", 100, 3, "Task reward", "");
+        assertEquals(15, restored.available());
+        Item item = reward(10, Effect.CUSTOM);
+        restored.items.put(item.id(), item);
+        String purchase = id(), denied = id();
+        restored.request(purchase, item, Quote.EMPTY, 4);
+        restored.chargeTaskRefusal("second:2026-12-06", 20, 5, "Another task");
+        assertEquals(-15, restored.available());
+        assertEquals(10, restored.held);
+        assertTrue(restored.buy(denied, item, 6));
+        assertEquals(PointsRepository.ActivityKind.PURCHASE_FAILED, restored.entries.get("buy:" + denied).inventory().kind());
+        restored.decide(purchase, true, 7);
+        assertEquals(-15, restored.available());
+        assertEquals(0, restored.held);
+        assertEquals(10, restored.spent);
+        restored.adjust(20, "New grant", 8);
+        assertEquals(5, restored.available());
+    }
+
+    @Test
+    public void debtProjectionRequiresNegotiatedSupportAndKeepsLegacyHolds() throws Exception {
+        PointsLedger ledger = new PointsLedger();
+        ledger.adjust(10, "Initial grant", 1);
+        Item item = reward(10, Effect.CUSTOM);
+        ledger.items.put(item.id(), item);
+        ledger.request(id(), item, Quote.EMPTY, 2);
+        ledger.chargeTaskRefusal("priced:2026-12-06", 20, 3, "Paid refusal");
+
+        var wire = ledger.encode(true, true, true, true);
+        var modern = PointsLedger.decode(wire, true, true, true);
+        assertTrue(ledger.sameBalanceAndContent(modern));
+        assertEquals(-20, modern.available());
+        assertThrows(org.json.JSONException.class, () -> PointsLedger.decode(wire, true, true));
+        wire.put("total", 11);
+        assertThrows(org.json.JSONException.class, () -> PointsLedger.decode(wire, true, true, true));
+
+        var plain = ledger.encode(true);
+        assertFalse(plain.has("pointsDebt"));
+        var legacy = PointsLedger.decode(plain, true, true);
+        assertEquals(0, legacy.available());
+        assertEquals(10, legacy.held);
+        assertEquals(-20, legacy.entries.get("task-refusal:priced:2026-12-06").points());
     }
 
     @Test

@@ -1811,14 +1811,22 @@ public final class TasksAndroidTest {
             LocalDate next = task.nextDate(task.firstStart.toLocalDate().plusDays(1));
             assertNotNull(next);
             assertEquals(changedTitle, store.load(scope).occurrence(task.id, next, System.currentTimeMillis()).task.title);
+        }
 
-            switchRole(page, false);
+        ControllerPinManager.enterSubMode();
+        try (ActivityScenario<TasksActivity> page = launch()) {
+            // A cached task row can be enabled while its open action is still waiting for a refresh.
+            awaitTag(page, "tasks_history_open");
             openTask(page, task);
             awaitTag(page, "outside:" + occurrence);
             onView(withTagValue(is(editAction))).check(doesNotExist());
             tap("outside:" + occurrence);
             await(() -> row(task).status == TaskEngine.Status.PENDING);
-            switchRole(page, true);
+        }
+
+        ControllerWorkspaceTestFixture.selectDom();
+        try (ActivityScenario<TasksActivity> page = launch()) {
+            awaitTag(page, "tasks_history_open");
             openTask(page, task);
             awaitTag(page, "accept:" + occurrence);
             onView(withTagValue(is(editAction))).check(doesNotExist());

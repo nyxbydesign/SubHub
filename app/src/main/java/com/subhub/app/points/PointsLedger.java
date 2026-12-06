@@ -26,6 +26,8 @@ final class PointsLedger {
     static final int MAX_OPEN = 20;
     static final int MAX_HISTORY = 24;
     static final int MAX_ENTRIES = 20_000;
+    private static final long MAX_DEBT = (long) MAX_ENTRIES * TaskDefinition.MAX_POINTS_REFUSAL_COST;
+    private static final String DEBT = "pointsDebt";
     private static final int MAX_HISTORY_LABEL = 120;
     private static final Set<String> ICONS = Set.of("coins", "clock", "pause", "task", "movie", "gift", "star", "shield");
 
@@ -74,15 +76,45 @@ final class PointsLedger {
     long total;
     long held;
     long spent;
+    private long debt;
 
-    long available() { return total - held; }
+    long available() { return total - held - debt; }
 
     private long openCount() { return purchases.values().stream().filter(Purchase::held).count(); }
 
     void credit(String id, int amount, long at, String label, String reason) {
-        if (entries.containsKey(id)) return;
+        if (amount < 0) throw new IllegalArgumentException("Invalid Points credit.");
+        if (canPost(id)) addEntry(id, amount, at, label, reason);
+    }
+
+    void chargeTaskRefusal(String occurrenceId, int amount, long at, String title) {
+        debit("task-refusal:" + occurrenceId, amount, at,
+                title.length() > MAX_HISTORY_LABEL ? shortHistoryLabel(title) : title, "Task refused");
+    }
+
+    private void debit(String id, int amount, long at, String label, String reason) {
+        if (amount <= 0 || amount > TaskDefinition.MAX_POINTS_REFUSAL_COST)
+            throw new IllegalArgumentException("Invalid Points debit.");
+        if (!canPost(id)) return;
+        long fromAvailable = Math.min(amount, total - held);
+        long nextDebt = debt + amount - fromAvailable;
+        if (nextDebt > MAX_DEBT) throw new IllegalStateException("Points debt exceeds its limit.");
+        total -= fromAvailable;
+        debt = nextDebt;
+        entries.put(id, new Entry(at, label, -amount, reason));
+    }
+
+    private boolean canPost(String id) {
+        if (entries.containsKey(id)) return false;
         if (entries.size() + openCount() >= MAX_ENTRIES) throw new IllegalStateException("Points history is full.");
-        addEntry(id, amount, at, label, reason);
+        return true;
+    }
+
+    /** Settle only free funds, after a reserved purchase has been charged or released. */
+    private void settleDebt() {
+        long payment = Math.min(debt, total - held);
+        debt -= payment;
+        total -= payment;
     }
 
     private void addEntry(String id, int amount, long at, String label, String reason) {
@@ -91,6 +123,7 @@ final class PointsLedger {
 
     private void addEntry(String id, int amount, long at, String label, String reason, InventoryEvent event) {
         total = Math.addExact(total, amount);
+        if (amount > 0) settleDebt();
         if (amount < 0 && (id.startsWith("purchase:") || id.startsWith("buy:")))
             spent = Math.subtractExact(spent, amount);
         entries.put(id, new Entry(at, label, amount, reason, event));
@@ -177,10 +210,9 @@ final class PointsLedger {
     }
 
     void adjust(int amount, String reason, long now) {
-        if (amount < 0 && available() < -(long) amount)
-            throw new IllegalStateException("There are not enough available points.");
-        credit(UUID.randomUUID().toString(), amount, now,
-                amount > 0 ? "Points added" : "Points removed", reason);
+        String id = UUID.randomUUID().toString();
+        if (amount < 0) debit(id, Math.negateExact(amount), now, "Points removed", reason);
+        else credit(id, amount, now, "Points added", reason);
     }
 
     void request(String id, Item quoted, Quote quote, long now) {
@@ -223,7 +255,7 @@ final class PointsLedger {
     }
 
     boolean sameBalanceAndContent(PointsLedger other) {
-        return total == other.total && held == other.held && spent == other.spent && items.equals(other.items)
+        return total == other.total && held == other.held && spent == other.spent && debt == other.debt && items.equals(other.items)
                 && purchases.equals(other.purchases) && entries.equals(other.entries)
                 && apps.equals(other.apps) && features.equals(other.features);
     }
@@ -242,6 +274,7 @@ final class PointsLedger {
         } else {
             if (status == Status.APPROVED) addEntry("purchase:" + request.id, -request.item.price(), now, request.item.title(), "");
             held -= request.item.price();
+            settleDebt();
         }
         purchases.put(request.id, request.change(status, reason));
     }
@@ -270,6 +303,10 @@ final class PointsLedger {
     }
 
     JSONObject encode(boolean projection, boolean canCancel, boolean previewHistory) throws JSONException {
+        return encode(projection, canCancel, previewHistory, false);
+    }
+
+    JSONObject encode(boolean projection, boolean canCancel, boolean previewHistory, boolean debtSupported) throws JSONException {
         JSONArray requests = new JSONArray();
 
         List<Purchase> sortedPurchases = new ArrayList<>(purchases.values());
@@ -282,10 +319,13 @@ final class PointsLedger {
         }
         int offset = projection ? Math.max(0, entries.size() - MAX_HISTORY) : 0;
         JSONArray history = !projection || previewHistory ? history(offset, projection ? MAX_HISTORY : MAX_ENTRIES) : new JSONArray();
-        return new JSONObject().put("total", total).put("held", held).put("spent", spent).put("items", catalog())
+        JSONObject data = new JSONObject().put("total", total).put("held", held).put("spent", spent).put("items", catalog())
                 .put("requests", requests).put("history", history)
                 .put("apps", projection ? new JSONObject() : new JSONObject(apps))
                 .put("features", projection ? new JSONObject() : new JSONObject(features));
+        // While debt is outstanding, total equals held, so legacy peers see zero spendable points.
+        if (debt != 0 && (!projection || debtSupported)) data.put(DEBT, debt);
+        return data;
     }
 
     JSONArray history(int offset, int count) throws JSONException {
@@ -361,11 +401,20 @@ final class PointsLedger {
     }
 
     static PointsLedger decode(JSONObject data, boolean projection, boolean wire) throws JSONException {
+        return decode(data, projection, wire, false);
+    }
+
+    static PointsLedger decode(JSONObject data, boolean projection, boolean wire, boolean debtSupported) throws JSONException {
         PointsLedger ledger = new PointsLedger();
         if (data.length() == 0) return ledger;
         ledger.total = integer(data, "total");
         ledger.held = integer(data, "held");
         if (ledger.held < 0 || ledger.total < ledger.held) throw new JSONException("Invalid points balance");
+        if (data.has(DEBT)) {
+            ledger.debt = integer(data, DEBT);
+            if ((wire && !debtSupported) || ledger.debt <= 0 || ledger.debt > MAX_DEBT || ledger.total != ledger.held)
+                throw new JSONException("Invalid Points debt");
+        }
         JSONArray items = array(data, "items", MAX_ITEMS);
         for (int i = 0; i < items.length(); i++) {
             Item item = item(items.getJSONObject(i));

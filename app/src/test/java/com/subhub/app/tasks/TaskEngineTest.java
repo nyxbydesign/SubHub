@@ -52,7 +52,8 @@ public class TaskEngineTest {
 
     private static TaskDefinition retitle(TaskDefinition task, String title, TaskAttachment attachment) {
         return new TaskDefinition(task.id, title, "Revised instructions", task.firstStart, task.zone,
-                task.durationMillis, task.weekdays, task.allowRefusal, task.failureTribute, attachment, task.pointsReward);
+                task.durationMillis, task.weekdays, task.allowRefusal, task.failureTribute, attachment,
+                task.pointsReward, task.pointsRefusalCost);
     }
 
     private static TaskAction edit(String id, TaskDefinition replacement, LocalDate date, long at, String preceding) {
@@ -155,6 +156,51 @@ public class TaskEngineTest {
         assertThrows(SecurityException.class, () -> engine.apply(forgedProof, false));
         assertEquals(back.id, engine.occurrence(task.id, DATE, start + 2).revisionId);
         assertEquals(ACTIVE, engine.occurrence(task.id, DATE, start + 2).status);
+    }
+
+    @Test public void pricedSeriesRefusalDebitsOnlyTheSelectedOccurrenceOnEitherReplayOrder() throws Exception {
+        TaskDefinition base = definition(true, true);
+        TaskDefinition priced = new TaskDefinition(base.id, base.title, base.text, base.firstStart, base.zone,
+                base.durationMillis, base.weekdays, true, true, null, 40, 17);
+        LocalDate anchor = DATE.plusDays(1), next = anchor.plusDays(1);
+        long start = priced.start(anchor).toEpochMilli();
+        TaskAction changed = edit("new-wording", retitle(priced, "New wording", null), anchor, start - 60_000, "create-a");
+        TaskAction refusal = action("series-refusal", priced, REFUSE_SERIES, anchor, start + 1, "");
+        for (boolean editFirst : Arrays.asList(true, false)) {
+            TaskEngine engine = engine(priced);
+            assertTrue(engine.apply(editFirst ? changed : refusal, editFirst));
+            assertTrue(engine.apply(editFirst ? refusal : changed, !editFirst));
+            assertFalse(engine.apply(refusal, false));
+            assertEquals(REFUSED, engine.occurrence(priced.id, next, start).status);
+            assertTrue(engine.apply(action("later-sweep", priced, TIMEOUT, next, priced.end(next).toEpochMilli(), ""), false));
+            engine.apply(action("cancel-refused", priced, CANCEL_ONCE, anchor, start + 2, ""), true);
+            TaskEngine restored = replay(engine);
+            assertEquals(1, restored.pointsRefusals().size());
+            assertEquals(refusal.id, restored.pointsRefusals().get(0).id);
+            assertEquals("Task", restored.occurrence(priced.id, anchor, start).task.title);
+            assertEquals(17, restored.occurrence(priced.id, anchor, start).task.pointsRefusalCost);
+            assertEquals(CANCELLED, restored.occurrence(priced.id, anchor, start).status);
+        }
+    }
+
+    @Test public void freeTimeoutAndCancelledRefusalsDoNotCreateAPointsDebit() throws Exception {
+        TaskDefinition free = definition(true, false);
+        long start = free.start(DATE).toEpochMilli();
+        TaskEngine freeEngine = engine(free);
+        assertTrue(freeEngine.apply(action("free", free, REFUSE_ONCE, start), false));
+        assertTrue(freeEngine.pointsRefusals().isEmpty());
+
+        TaskDefinition priced = new TaskDefinition(free.id, free.title, free.text, free.firstStart, free.zone,
+                free.durationMillis, free.weekdays, true, false, null, 0, 9);
+        TaskEngine pricedEngine = engine(priced);
+        long end = priced.end(DATE).toEpochMilli();
+        TaskAction changeCost = edit("change-cost", free, DATE, start - 1, "create-a");
+        assertThrows(SecurityException.class, () -> pricedEngine.apply(changeCost, true));
+        assertTrue(pricedEngine.apply(action("timeout", priced, TIMEOUT, end), false));
+        LocalDate next = DATE.plusDays(1);
+        assertTrue(pricedEngine.apply(action("cancel", priced, CANCEL_ONCE, next, end + 1, ""), true));
+        assertTrue(pricedEngine.apply(action("cancelled-refusal", priced, REFUSE_ONCE, next, end + 2, ""), false));
+        assertTrue(replay(pricedEngine).pointsRefusals().isEmpty());
     }
 
     @Test public void reviewsStayWithTheirOwnSubmissionAcrossOccurrencesAndReplay() throws Exception {

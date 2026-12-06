@@ -538,6 +538,9 @@ public final class TasksActivity extends RolePage {
         LinearLayout card = PersonUi.card(body);
         card.setTag("task_detail:" + occurrence.id);
         details(card, occurrence);
+        if (occurrence.task.pointsRefusalCost > 0 && occurrence.canEdit(System.currentTimeMillis()))
+            PersonUi.text(card, getString(R.string.tasks_refusal_cost_summary,
+                    refusalAmount(occurrence.task.pointsRefusalCost)), false).setTag("task_refusal_cost:" + occurrence.id);
         if (state.refused.contains(occurrence.task.id))
             PersonUi.text(card, getString(R.string.tasks_series_refused), false);
         if (state.allowed && occurrence.task.attachment != null && inlineAuthorized()) {
@@ -594,12 +597,11 @@ public final class TasksActivity extends RolePage {
                         () -> act(occurrence, TaskAction.Kind.OUTSIDE), false);
                 PersonUi.text(actions, getString(R.string.tasks_outside_help), false);
             }
-            if (occurrence.task.allowRefusal && (occurrence.status == TaskEngine.Status.ACTIVE
-                    || occurrence.status == TaskEngine.Status.SCHEDULED)) {
+            if (canRefuse(state, occurrence)) {
                 action(actions, R.string.tasks_refuse_once, "refuse:" + occurrence.id,
-                        () -> act(occurrence, TaskAction.Kind.REFUSE_ONCE), false);
+                        () -> refuse(occurrence, false), false);
                 if (occurrence.task.recurring()) action(actions, R.string.tasks_refuse_series,
-                        "refuse_series:" + occurrence.id, () -> act(occurrence, TaskAction.Kind.REFUSE_SERIES), false);
+                        "refuse_series:" + occurrence.id, () -> refuse(occurrence, true), false);
             }
         }
         if (openForEdit(state, occurrence))
@@ -611,6 +613,43 @@ public final class TasksActivity extends RolePage {
             else PersonUi.text(actions, getString(R.string.tasks_cancel_update), false);
         }
         if (actions.getChildCount() == 0) body.removeView(actions);
+    }
+
+    private static boolean canRefuse(Snapshot state, TaskEngine.Occurrence occurrence) {
+        return state != null && !state.dom && state.allowed && occurrence != null && occurrence.task.allowRefusal
+                && occurrence.canEdit(System.currentTimeMillis()) && !state.refused.contains(occurrence.task.id);
+    }
+
+    private String refusalAmount(int cost) {
+        return getResources().getQuantityString(R.plurals.tasks_refusal_amount, cost, cost);
+    }
+
+    private void refuse(TaskEngine.Occurrence occurrence, boolean series) {
+        Snapshot state = model.snapshot;
+        if (!samePerson() || !model.selected.equals(occurrence.id) || !canRefuse(state, occurrence)) return;
+        TaskAction.Kind kind = series ? TaskAction.Kind.REFUSE_SERIES : TaskAction.Kind.REFUSE_ONCE;
+        int cost = occurrence.task.pointsRefusalCost;
+        if (cost == 0) {
+            act(occurrence, kind);
+            return;
+        }
+        for (TaskAttachmentView media : inlineMedia) media.pause();
+        String scope = state.scope;
+        new androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle(series ? R.string.tasks_refuse_series : R.string.tasks_refuse_once)
+                .setMessage(series ? R.string.tasks_refuse_paid_series_message : R.string.tasks_refuse_paid_message)
+                .setNegativeButton(R.string.tasks_cancel, null)
+                .setPositiveButton(getString(R.string.tasks_refuse_for, refusalAmount(cost)), (dialog, which) -> {
+                    Snapshot latest = model.snapshot;
+                    TaskEngine.Occurrence current = latest == null ? null : latest.find(model.selected);
+                    if (!resumed || !samePerson() || !occurrence.id.equals(model.selected)
+                            || !canRefuse(latest, current) || !scope.equals(latest.scope)
+                            || current.task.pointsRefusalCost != cost) {
+                        refresh();
+                        return;
+                    }
+                    act(occurrence, kind);
+                }).show();
     }
 
     private static boolean openForEdit(Snapshot state, TaskEngine.Occurrence occurrence) {
@@ -796,13 +835,24 @@ public final class TasksActivity extends RolePage {
         CheckBox refusal = check(completionOptions, R.string.tasks_allow_refusal, "tasks_refusal", model.draft.getBoolean("refusal"));
         refusal.setSingleLine(false);
         refusal.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
-        refusal.setOnCheckedChangeListener((button, checked) -> model.draft.putBoolean("refusal", checked));
         CheckBox tribute = check(completionOptions, R.string.tasks_failure_tribute, "tasks_tribute", model.draft.getBoolean("tribute"));
         tribute.setSingleLine(false);
         LinearLayout.LayoutParams tributeCell = new LinearLayout.LayoutParams(0, -2, 1);
         tributeCell.setMarginStart(PersonUi.dp(this, 8));
         tribute.setLayoutParams(tributeCell);
         tribute.setOnCheckedChangeListener((button, checked) -> model.draft.putBoolean("tribute", checked));
+        LinearLayout refusalCostField = PersonUi.column(this);
+        EditText refusalCost = model.snapshot.canPriceRefusal
+                ? field(refusalCostField, R.string.tasks_refusal_cost, "refusal_cost", 7, false) : null;
+        if (refusalCost != null) {
+            refusalCost.setInputType(InputType.TYPE_CLASS_NUMBER);
+            refusalCostField.setVisibility(refusal.isChecked() ? View.VISIBLE : View.GONE);
+            card.addView(refusalCostField, new LinearLayout.LayoutParams(-1, -2));
+        }
+        refusal.setOnCheckedChangeListener((button, checked) -> {
+            model.draft.putBoolean("refusal", checked);
+            if (refusalCost != null) refusalCostField.setVisibility(checked ? View.VISIBLE : View.GONE);
+        });
         EditText reward = model.snapshot.canAwardPoints
                 ? field(card, R.string.tasks_points_reward, "pointsReward", 10, false) : null;
         if (reward != null) reward.setInputType(InputType.TYPE_CLASS_NUMBER);
@@ -840,12 +890,32 @@ public final class TasksActivity extends RolePage {
                     return;
                 }
             }
+            int cost = 0;
+            if (refusal.isChecked()) {
+                String amount = model.draft.getString("refusal_cost", "");
+                if (!amount.isEmpty()) {
+                    if (refusalCost == null) {
+                        model.message = R.string.tasks_refusal_cost_unavailable;
+                        render();
+                        return;
+                    }
+                    refusalCost.setError(null);
+                    try {
+                        cost = Integer.parseInt(amount);
+                        if (cost < 0 || cost > TaskDefinition.MAX_POINTS_REFUSAL_COST) throw new NumberFormatException();
+                    } catch (NumberFormatException invalid) {
+                        InputFocusPolicy.showError(refusalCost, getString(R.string.tasks_refusal_cost_error,
+                                TaskDefinition.MAX_POINTS_REFUSAL_COST));
+                        return;
+                    }
+                }
+            }
             Set<DayOfWeek> days = EnumSet.noneOf(DayOfWeek.class);
             for (int day = 1; day <= 7; day++) if (model.draft.getBoolean("day" + day)) days.add(DayOfWeek.of(day));
             List<TaskAttachment> attachments = attachments(model.draft);
             TaskDefinition definition = new TaskDefinition(model.draft.getString("id"), title.getText().toString(),
                     instructions.getText().toString(), at, timezone, minutes * 60_000L, days,
-                    refusal.isChecked(), tribute.isChecked(), attachments.isEmpty() ? null : attachments.get(0), points);
+                    refusal.isChecked(), tribute.isChecked(), attachments.isEmpty() ? null : attachments.get(0), points, cost);
             TaskRepository repo = repository;
             mutate(() -> { repo.create(definition); return null; }, true);
         }, true);
@@ -891,7 +961,7 @@ public final class TasksActivity extends RolePage {
         }
         TaskDefinition replacement = new TaskDefinition(original.id, newTitle, text,
                 original.firstStart, original.zone, original.durationMillis, original.weekdays, original.allowRefusal,
-                original.failureTribute, attachment, original.pointsReward);
+                original.failureTribute, attachment, original.pointsReward, original.pointsRefusalCost);
         TaskRepository repo = repository;
         String expectedRevision = model.draft.getString("revision");
         mutate(() -> { repo.edit(existing.id, expectedRevision, replacement); return null; }, true);
@@ -1085,6 +1155,7 @@ public final class TasksActivity extends RolePage {
         String scope, name;
         ZoneId zone;
         boolean valid = true, dom, allowed, chosen, canCreate, canEdit, canOptOut, supported, canCancel, canAwardPoints, internal;
+        boolean canPriceRefusal;
         List<TaskEngine.Occurrence> rows = List.of();
         Map<String, Integer> pointsRewards = Map.of();
         final Set<String> refused = new HashSet<>();
@@ -1119,6 +1190,7 @@ public final class TasksActivity extends RolePage {
             value.canCreate = value.supported && value.allowed && value.dom
                     && (!repo.person.isLocal() || PersonRoutes.canEditLocal(app, repo.person));
             value.canEdit = value.canCreate && repo.editsSupported();
+            value.canPriceRefusal = value.canCreate && repo.refusalCostsSupported();
             try { value.zone = repo.schedulingZone(); }
             catch (IllegalStateException unavailable) { value.zone = null; }
             long now = System.currentTimeMillis();
@@ -1127,7 +1199,7 @@ public final class TasksActivity extends RolePage {
             for (TaskDefinition definition : engine.definitions()) if (engine.seriesRefused(definition.id)) value.refused.add(definition.id);
             List<Object> content = new ArrayList<>(java.util.Arrays.asList(value.scope, value.name, value.zone,
                     value.valid, value.dom, value.allowed, value.chosen, value.canCreate, value.canEdit, value.canOptOut,
-                    value.supported, value.canCancel, value.canAwardPoints, new java.util.TreeSet<>(value.refused)));
+                    value.supported, value.canCancel, value.canAwardPoints, value.canPriceRefusal, new java.util.TreeSet<>(value.refused)));
             value.contextSignature = new ArrayList<>(content);
             for (TaskEngine.Occurrence row : value.rows) {
                 List<Object> fields = java.util.Arrays.asList(row.id, row.revisionId, row.status, row.historyEnteredAt, row.task.json().toString(),

@@ -665,7 +665,7 @@ public final class PointsActivity extends RolePage {
         boolean enabled = !data.isPending("points-write");
         LinearLayout adjustments = PointsViews.twoActions(body, R.string.points_add_points,
                 enabled ? () -> adjustment(false) : null, R.string.points_remove_points,
-                enabled && state.available() > 0 ? () -> adjustment(true) : null, false);
+                enabled ? () -> adjustment(true) : null, false);
         adjustments.setTag("points_add_adjustment");
         PointsViews.action(body, R.string.points_manage_shop, () -> move(Page.SHOP), false);
         if (PersonId.INTERNAL.equals(selected)) {
@@ -952,10 +952,6 @@ public final class PointsActivity extends RolePage {
             }
             if (reasonCopy.isEmpty()) {
                 reason.setError(getString(R.string.points_reason_required));
-                return;
-            }
-            if (remove && displayed != null && value > displayed.available()) {
-                amount.setError(getString(R.string.points_remove_limit));
                 return;
             }
             dismissDialog();

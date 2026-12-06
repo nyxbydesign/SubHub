@@ -818,7 +818,7 @@ public class RemoteSessionAndroidTest {
 
     @Test public void taskEditCapabilityIsMutualAndClearsWhenAnOlderPeerReconnects() throws Exception {
         dh.splitLanes = sh.splitLanes = true;
-        dh.taskEditFixture = sh.taskEditFixture = true;
+        dh.taskCapabilityFixture = sh.taskCapabilityFixture = true;
         dh.taskEditVersion = com.subhub.app.tasks.TaskPeer.EDIT_VERSION;
         String metadata = com.subhub.app.tasks.TaskPeer.EDIT_CAPABILITY;
         exchange(true, false);
@@ -840,6 +840,28 @@ public class RemoteSessionAndroidTest {
         assertEquals(2, sh.taskEditCapabilityChanges);
         assertEquals("1", dom.metadata(st.localIdentity(), generation, "tasks_version", "0"));
         assertEquals("1", sub.metadata(dt.localIdentity(), generation, "tasks_version", "0"));
+    }
+
+    @Test public void taskRefusalCostCapabilityRequiresBothTasksAndPointsAndClearsOnDowngrade() throws Exception {
+        dh.splitLanes = sh.splitLanes = true;
+        dh.taskCapabilityFixture = sh.taskCapabilityFixture = true;
+        dh.refusalCostVersion = sh.refusalCostVersion = com.subhub.app.tasks.TaskPeer.REFUSAL_COST_VERSION;
+        dh.pointsFixture = true;
+        exchange(true, false);
+        assertFalse(com.subhub.app.tasks.TaskPeer.refusalCostsSupported(dom, dom.peer(st.localIdentity(), generation)));
+        assertFalse(com.subhub.app.tasks.TaskPeer.refusalCostsSupported(sub, sub.peer(dt.localIdentity(), generation)));
+
+        sh.pointsFixture = true;
+        exchange(false, false);
+        assertTrue(com.subhub.app.tasks.TaskPeer.refusalCostsSupported(dom, dom.peer(st.localIdentity(), generation)));
+        assertTrue(com.subhub.app.tasks.TaskPeer.refusalCostsSupported(sub, sub.peer(dt.localIdentity(), generation)));
+
+        sh.refusalCostVersion = 0;
+        exchange(true, false);
+        assertFalse(com.subhub.app.tasks.TaskPeer.refusalCostsSupported(dom, dom.peer(st.localIdentity(), generation)));
+        assertFalse(com.subhub.app.tasks.TaskPeer.refusalCostsSupported(sub, sub.peer(dt.localIdentity(), generation)));
+        assertEquals("1", dom.metadata(st.localIdentity(), generation, "tasks_version", "0"));
+        assertEquals("1", sub.metadata(dt.localIdentity(), generation, com.subhub.app.points.PointsPeer.CAPABILITY, "0"));
     }
 
     @Test public void olderLanesV2PeerWithholdsScopedRowsButContinuesCompatibleSync() throws Exception {
@@ -1287,13 +1309,15 @@ public class RemoteSessionAndroidTest {
         int iconVersion,iconCalls;
         int iconChunks,iconsAck;long iconResumeOffset=-1;
         boolean iconProgress, bulkTasks, bulkJournal, offerTaskMediaBurst, negotiatedTaskMediaBurst;
-        boolean taskEditFixture;
-        int taskEditVersion, taskEditCapabilityChanges;
+        boolean taskCapabilityFixture, pointsFixture;
+        int taskEditVersion, taskEditCapabilityChanges, refusalCostVersion;
         List<String> bulkOrder;
         com.subhub.app.remote.icons.AppIconExchange realIcons;Runnable beforeIcons=()->{};
-        @Override public int tasksVersion() { return bulkTasks || taskEditFixture ? 1 : 0; }
+        @Override public int tasksVersion() { return bulkTasks || taskCapabilityFixture ? 1 : 0; }
         @Override public int taskEditVersion() { return taskEditVersion; }
         @Override public void taskEditCapabilityChanged() { taskEditCapabilityChanges++; }
+        @Override public int taskRefusalCostVersion() { return refusalCostVersion; }
+        @Override public int pointsVersion() { return pointsFixture ? com.subhub.app.points.PointsPeer.VERSION : 0; }
         @Override public int journalVersion() { return bulkJournal ? 1 : 0; }
         @Override public boolean taskMediaBurstSupported() { return offerTaskMediaBurst; }
         @Override public void phase(PeerSyncDiagnostics.Phase phase) {
@@ -1301,7 +1325,7 @@ public class RemoteSessionAndroidTest {
         }
         @Override public boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
                 PeerSyncLane lane, Runnable mediaPending, boolean taskMediaBurst) throws Exception {
-            if (taskEditFixture && lane == PeerSyncLane.INTERACTIVE) return false;
+            if (taskCapabilityFixture && lane == PeerSyncLane.INTERACTIVE) return false;
             assertEquals(PeerSyncLane.BULK, lane);
             negotiatedTaskMediaBurst = taskMediaBurst;
             bulkOrder.add("tasks");

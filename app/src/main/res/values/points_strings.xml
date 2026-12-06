@@ -119,7 +119,6 @@
     <string name="points_remove_amount">Points to remove</string>
     <string name="points_adjust_reason">Reason</string>
     <string name="points_reason_required">Enter a reason for this adjustment.</string>
-    <string name="points_remove_limit">Enter an amount within the available balance.</string>
     <string name="points_item_archived">This item is no longer in the shop.</string>
     <string name="points_balance_number">%1$,d</string>
     <string name="points_purchase_history">Purchase requests</string>
