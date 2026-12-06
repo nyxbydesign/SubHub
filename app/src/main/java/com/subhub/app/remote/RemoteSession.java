@@ -76,6 +76,7 @@ public final class RemoteSession {
         default int pointsPriorityVersion() { return 0; }
         default int pointsCancelVersion() { return 0; }
         default int pointsProjectionDeltaVersion() { return 0; }
+        default boolean pointsTimedEffectsSupported() { return false; }
         default boolean points(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception { return false; }
         default boolean points(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
                 boolean projectionDelta) throws Exception { return points(connection, peer, deadline); }
@@ -240,6 +241,7 @@ public final class RemoteSession {
         }
         if (hooks.pointsVersion() == PointsPeer.VERSION) {
             hello.put("pointsVersion", PointsPeer.VERSION);
+            if (hooks.pointsTimedEffectsSupported()) hello.put(PointsPeer.TIMED_EFFECTS, 1);
             if (hooks.tasksVersion() == 1 && hooks.taskRefusalCostVersion() == TaskPeer.REFUSAL_COST_VERSION)
                 hello.put("taskRefusalCostVersion", TaskPeer.REFUSAL_COST_VERSION);
             if (hooks.pointsPriorityVersion() == 1) hello.put(POINTS_PRIORITY, 1);
@@ -388,6 +390,7 @@ public final class RemoteSession {
         pointsShopIcons = points != PointsOrder.UNSUPPORTED && supportsPointsShopIcons(hello);
         if (points != PointsOrder.UNSUPPORTED) {
             ready.put("pointsVersion", PointsPeer.VERSION);
+            if (PointsPeer.timedEffectsSupported(store, peer)) ready.put(PointsPeer.TIMED_EFFECTS, 1);
             if (pointsCancellation(hello)) ready.put("pointsCancelVersion", 1);
             if (pointsProjectionDelta) ready.put(POINTS_PROJECTION_DELTA, PointsPeer.PROJECTION_DELTA_VERSION);
             if (pointsShopIcons) ready.put(PointsShopIconPeer.CAPABILITY, PointsShopIconPeer.VERSION);
@@ -1012,6 +1015,8 @@ public final class RemoteSession {
         if (frame.has("pointsVersion") && remoteVersion <= 0) throw new JSONException("Invalid Points capability");
         boolean supported = hooks.pointsVersion() == PointsPeer.VERSION && remoteVersion == PointsPeer.VERSION;
         boolean cancellation = supported && pointsCancellation(frame);
+        boolean timedEffects = supported && hooks.pointsTimedEffectsSupported() && frame.has(PointsPeer.TIMED_EFFECTS)
+                && RemoteProtocol.integer(frame, PointsPeer.TIMED_EFFECTS) == 1;
         boolean changed = store.authorityAccess(() -> {
             synchronized (store) {
                 RemoteStore.Peer current = store.peer(peer.identity, peer.generation);
@@ -1019,7 +1024,9 @@ public final class RemoteSession {
                     throw new SecurityException("Pairing revoked");
                 String value = supported ? "1" : "0";
                 boolean pointsChanged = rememberCapability(peer, PointsPeer.CAPABILITY, value);
-                return rememberCapability(peer, PointsPeer.CANCELLATION, cancellation ? "1" : "0") || pointsChanged;
+                boolean cancelChanged = rememberCapability(peer, PointsPeer.CANCELLATION, cancellation ? "1" : "0");
+                boolean effectsChanged = rememberCapability(peer, PointsPeer.TIMED_EFFECTS, timedEffects ? "1" : "0");
+                return pointsChanged || cancelChanged || effectsChanged;
             }
         });
         if (changed) RemoteUi.configurationChanged();

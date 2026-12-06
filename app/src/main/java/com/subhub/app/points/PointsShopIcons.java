@@ -44,6 +44,13 @@ final class PointsShopIcons {
         return retain(next, contents);
     }
 
+    PointsShopIcons omit(Set<String> hidden) {
+        if (java.util.Collections.disjoint(refs.keySet(), hidden)) return this;
+        var visible = new LinkedHashMap<>(refs);
+        visible.keySet().removeAll(hidden);
+        return retain(visible, images);
+    }
+
     Map<String, String> previews(Set<String> shopItems) {
         Map<String, String> result = new LinkedHashMap<>();
         for (String id : shopItems) {

@@ -7,6 +7,7 @@ import android.content.ContextWrapper;
 import android.content.SharedPreferences;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import com.subhub.app.points.PointsPeer;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -90,16 +91,13 @@ public final class ExtraTimeWireAndroidTest {
     }
 
     @Test public void pointsFollowsExtraTimeAndLegacyPeerSkipsThePhase() throws Exception {
-        dh.pointsVersion = sh.pointsVersion = com.subhub.app.points.PointsPeer.VERSION;
+        dh.pointsVersion = sh.pointsVersion = PointsPeer.VERSION;
+        dh.timedEffects = true;
         for (boolean domInitiates : new boolean[]{true, false}) {
-            frames.clear();
-            exchange(domInitiates).success();
-            assertEquals("1", dom.metadata(st.localIdentity(), generation, "points_version", "0"));
-            assertEquals("1", sub.metadata(dt.localIdentity(), generation, "points_version", "0"));
-            assertTrue(frames.indexOf("extra_time_complete_ack") < frames.indexOf("points:DOM"));
-            assertTrue(frames.indexOf("extra_time_complete_ack") < frames.indexOf("points:SUB"));
-            assertTrue(frames.indexOf("points:DOM") < frames.indexOf("done"));
-            assertTrue(frames.indexOf("points:SUB") < frames.indexOf("done_ack"));
+            sh.timedEffects = true;
+            assertPointsPhase(domInitiates, "1");
+            sh.timedEffects = false;
+            assertPointsPhase(domInitiates, "0");
         }
 
         sh.pointsVersion = 0;
@@ -112,6 +110,21 @@ public final class ExtraTimeWireAndroidTest {
             assertFalse(frames.contains("points:SUB"));
             assertTrue(frames.contains("done_ack"));
         }
+    }
+
+    private void assertPointsPhase(boolean domInitiates, String timedEffects) throws Exception {
+        frames.clear();
+        exchange(domInitiates).success();
+        assertEquals("1", dom.metadata(st.localIdentity(), generation, PointsPeer.CAPABILITY, "missing"));
+        assertEquals("1", sub.metadata(dt.localIdentity(), generation, PointsPeer.CAPABILITY, "missing"));
+        assertEquals(timedEffects, dom.metadata(st.localIdentity(), generation, PointsPeer.TIMED_EFFECTS, "missing"));
+        assertEquals(timedEffects, sub.metadata(dt.localIdentity(), generation, PointsPeer.TIMED_EFFECTS, "missing"));
+        int extraTime = frames.indexOf("extra_time_complete_ack");
+        assertTrue(extraTime >= 0);
+        assertTrue(extraTime < frames.indexOf("points:DOM"));
+        assertTrue(extraTime < frames.indexOf("points:SUB"));
+        assertTrue(frames.indexOf("points:DOM") < frames.indexOf("done"));
+        assertTrue(frames.indexOf("points:SUB") < frames.indexOf("done_ack"));
     }
 
     @Test public void earlyPhaseKeepsCoreFirstAndPreservesLegacyOrderForEitherInitiator() throws Exception {
@@ -431,7 +444,7 @@ public final class ExtraTimeWireAndroidTest {
     private final class Hooks implements RemoteSession.Hooks {
         final Endpoint endpoint;
         int version = 1, earlyVersion, referenceVersion, calls, pointsVersion;
-        boolean priority, missingReadinessAsset, splitLanes;
+        boolean priority, missingReadinessAsset, splitLanes, timedEffects;
         Hooks(RemoteStore store, String remote, RemoteProtocol.Role role, String record) {
             endpoint = new Endpoint(store, remote, role, record);
         }
@@ -451,6 +464,7 @@ public final class ExtraTimeWireAndroidTest {
             calls++; ExtraTimePeer.exchange(endpoint, connection, peer, deadline, stateReferences);
         }
         public int pointsVersion() { return pointsVersion; }
+        @Override public boolean pointsTimedEffectsSupported() { return timedEffects; }
         public boolean points(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) {
             frames.add("points:" + peer.localRole.name());
             return false;

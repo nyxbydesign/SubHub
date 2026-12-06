@@ -10,6 +10,7 @@ import org.junit.Test;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.Assert.assertEquals;
@@ -18,6 +19,113 @@ import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
 public final class PointsLedgerTest {
+    @Test
+    public void effectsStackAcrossEditsWithIndependentDurableExpiryAndNoUse() throws Exception {
+        PointsLedger ledger = new PointsLedger();
+        ledger.adjust(100, "Initial grant", 1);
+        String itemId = id(), first = id(), second = id(), other = id();
+        Item original = timed(itemId, 20, 2, false);
+        Item edited = timed(itemId, 30, 5, false);
+        Item different = timed(id(), 10, 5, false);
+        ledger.items.put(itemId, original);
+        assertTrue(ledger.buy(first, original, 1_000));
+        ledger.items.put(itemId, edited);
+        ledger.items.put(different.id(), different);
+        assertTrue(ledger.buy(second, edited, 2_000));
+        assertTrue(ledger.buy(other, different, 2_000));
+        ledger.items.remove(itemId);
+
+        PointsLedger restored = PointsLedger.decode(ledger.encode(false), false, false);
+        assertFalse(restored.buy(first, original, 90_000));
+        assertFalse(restored.request(first, edited, Quote.EMPTY, 90_000));
+        assertFalse(restored.use(id(), first, Quote.EMPTY, 60_000));
+        assertEquals(40, restored.available());
+        assertEquals(60, restored.spent);
+        assertEquals(original, restored.boughtItem(first));
+        assertEquals(121_000, restored.entries.get("buy:" + first).inventory().expiresAt());
+        assertEquals(302_000, restored.entries.get("buy:" + second).inventory().expiresAt());
+        var purchases = List.of(restored.entries.get("buy:" + second), restored.entries.get("buy:" + other),
+                restored.entries.get("buy:" + first));
+        var active = PointsRepository.inventory(purchases, Set.of(), 120_999);
+        assertEquals(2, active.size());
+        assertEquals(edited, active.get(0).item());
+        assertEquals(2, active.get(0).count());
+        assertEquals(List.of(121_000L, 302_000L), active.get(0).expiresAt());
+        assertEquals(List.of(302_000L), active.get(1).expiresAt());
+        assertEquals(1, PointsRepository.inventory(purchases, Set.of(), 121_000).get(0).count());
+        assertTrue(PointsRepository.inventory(purchases, Set.of(), 302_000).isEmpty());
+        assertEquals(4, restored.entries.size());
+    }
+
+    @Test
+    public void approvalStartsEffectAtAcquisitionAndHonorsOriginalQuote() throws Exception {
+        PointsLedger ledger = new PointsLedger();
+        ledger.adjust(100, "Initial grant", 1);
+        String listing = id(), approved = id(), denied = id(), direct = id();
+        Item requiresApproval = timed(listing, 20, 10, true);
+        ledger.items.put(listing, requiresApproval);
+        assertTrue(ledger.buy(direct, requiresApproval, 2));
+        assertEquals(PointsRepository.ActivityKind.PURCHASE_FAILED, ledger.entries.get("buy:" + direct).inventory().kind());
+        assertTrue(ledger.request(approved, requiresApproval, Quote.EMPTY, 1_000));
+        assertTrue(ledger.request(denied, requiresApproval, Quote.EMPTY, 2_000));
+        assertEquals(40, ledger.held);
+        assertFalse(ledger.entries.containsKey("buy:" + approved));
+        ledger.items.put(listing, timed(listing, 70, 1, true));
+        PointsLedger reopened = PointsLedger.decode(ledger.encode(false), false, false);
+        reopened.decide(approved, true, 80_000);
+        reopened.decide(denied, false, 90_000);
+        assertEquals(Status.APPROVED, reopened.purchases.get(approved).status());
+        assertEquals(0, reopened.held);
+        assertEquals(80, reopened.available());
+        assertEquals(20, reopened.spent);
+        assertEquals(680_000, reopened.entries.get("buy:" + approved).inventory().expiresAt());
+        assertEquals(requiresApproval, reopened.boughtItem(approved));
+        assertFalse(reopened.entries.containsKey("buy:" + denied));
+        assertThrows(IllegalStateException.class, () -> reopened.decide(approved, true, 100_000));
+        assertFalse(reopened.buy(approved, requiresApproval, 100_000));
+        assertTrue(reopened.sameBalanceAndContent(PointsLedger.decode(reopened.encode(false), false, false)));
+    }
+
+    @Test
+    public void legacyProjectionRedactsEffectsAndCurrentBackfillHydratesSameHistoryRow() throws Exception {
+        PointsLedger ledger = new PointsLedger();
+        ledger.adjust(100, "Initial grant", 1);
+        String copy = id();
+        Item effect = timed(id(), 20, 2, false);
+        Item ordinary = reward(15, Effect.CUSTOM);
+        ledger.items.put(effect.id(), effect);
+        ledger.items.put(ordinary.id(), ordinary);
+        assertTrue(ledger.buy(copy, effect, 1_000));
+        assertTrue(ledger.buy(id(), ordinary, 2_000));
+
+        var redacted = ledger.encode(true, true, true, false, false);
+        PointsLedger legacy = PointsLedger.decode(redacted, true, true, false, false);
+        assertEquals(List.of(ordinary.id()), List.copyOf(legacy.items.keySet()));
+        assertEquals(65, legacy.available());
+        assertEquals(35, legacy.spent);
+        assertEquals(3, legacy.entries.size());
+        assertEquals(-20, legacy.entries.get("buy:" + copy).points());
+        assertEquals(null, legacy.boughtItem(copy));
+        assertEquals(0, PointsRepository.historyThroughForMode(3, false, true));
+        legacy.readHistory(ledger.history(0, 3, true), 3, true);
+        assertEquals(3, legacy.entries.size());
+        assertEquals(effect, legacy.boughtItem(copy));
+        assertEquals(121_000, legacy.entries.get("buy:" + copy).inventory().expiresAt());
+        assertEquals(0, PointsRepository.historyThroughForMode(3, true, false));
+        assertEquals(3, PointsRepository.historyThroughForMode(3, true, true));
+        assertThrows(org.json.JSONException.class,
+                () -> PointsLedger.decode(ledger.encode(true, true, true, false, true), true, true, false, false));
+
+        var malformed = ledger.history(0, 3);
+        malformed.getJSONObject(1).put("expiresAt", 121_001);
+        assertThrows(org.json.JSONException.class, () -> new PointsLedger().readHistory(malformed, 3, true));
+    }
+
+    private static Item timed(String id, int price, int minutes, boolean approval) {
+        return PointsLedger.validate(new Item(id, "Timed effect", "", price, "clock", Effect.TIMED_EFFECT,
+                List.of(), minutes, approval));
+    }
+
     @Test
     public void completeCurrentShopOrderSurvivesPersistenceAndSubProjection() throws Exception {
         PointsLedger ledger = new PointsLedger();
