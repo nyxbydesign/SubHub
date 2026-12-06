@@ -89,7 +89,7 @@ public class OnboardingAndroidTest {
     @Test @SdkSuppress(minSdkVersion = 29)
     public void selectedAppsAndSavedStyleSurviveRecreationAndFinishWithoutStartingService() throws Exception {
         new FeatureModuleManager(context).save(true, true, true, false);
-        new SettingsRepository(context).saveAppearance(CensorAppearance.Type.BLUR, 71, false, false);
+        new SettingsRepository(context).saveAppearance(CensorAppearance.Type.BLUR, 71, false);
         AppModeManager mode = new AppModeManager(context);
         mode.setAllAppsEnabled(false);
         Set<String> selected = Set.of("com.android.chrome", "com.android.camera2");
@@ -153,7 +153,7 @@ public class OnboardingAndroidTest {
     @Test public void replayDoesNotResetSavedChoices() {
         new FeatureModuleManager(context).save(false, true, false, true);
         OnboardingState.complete(context);
-        new SettingsRepository(context).saveAppearance(CensorAppearance.Type.GLITCH, 71, false, false);
+        new SettingsRepository(context).saveAppearance(CensorAppearance.Type.GLITCH, 71, false);
         Map<String, ?> onboarding = new LinkedHashMap<>(context.getSharedPreferences("subhub_onboarding", 0).getAll());
         DeviceRolePreferences.Mode role = DeviceRolePreferences.get(context);
         try (ActivityScenario<OnboardingActivity> tour = ActivityScenario.launch(
@@ -173,7 +173,7 @@ public class OnboardingAndroidTest {
 
     @Test public void incompleteSubSetupResumesWithoutCreatingCredentials() {
         new FeatureModuleManager(context).save(true, true, true, false);
-        new SettingsRepository(context).saveAppearance(CensorAppearance.Type.BLUR, 71, false, false);
+        new SettingsRepository(context).saveAppearance(CensorAppearance.Type.BLUR, 71, false);
         try (ActivityScenario<OnboardingActivity> tour = ActivityScenario.launch(OnboardingActivity.class)) {
             OnboardingTestSupport.goTo(tour, "sub_allowed_features", DeviceRolePreferences.Mode.SUB_ONLY);
         }

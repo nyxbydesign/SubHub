@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import com.subhub.app.appmode.AppFeatureScopes;
 import com.subhub.app.configuration.ConfigurationSchema;
 import com.subhub.app.security.SubFeaturePolicy;
+import com.subhub.app.settings.SettingsRepository;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.util.ArrayList;
@@ -16,12 +17,18 @@ public final class RemoteFeaturePolicy {
     private RemoteFeaturePolicy() { }
     public static void requireAllowed(Context context, JSONObject proposed, JSONObject previous) throws Exception {
         JSONObject sections = proposed.getJSONObject("contract").getJSONObject("sections");
-        SharedPreferences main = context.getSharedPreferences(
-                com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME, Context.MODE_PRIVATE);
+        SharedPreferences main = context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, Context.MODE_PRIVATE);
         for (String feature : SubFeaturePolicy.FEATURES) {
             if (SubFeaturePolicy.chosen(context, feature)) continue;
             JSONObject current = ConfigurationSchema.captureSection(context, feature);
-            if (!RemoteProtocol.canonical(current).equals(RemoteProtocol.canonical(sections.getJSONObject(feature))))
+            JSONObject requested = sections.getJSONObject(feature);
+            if ("censor".equals(feature)) {
+                // Older peers can echo a stale flag. Phrase collections remain fully consent-checked.
+                current.remove(SettingsRepository.KEY_SHOW_TEXT);
+                requested = new JSONObject(requested.toString());
+                requested.remove(SettingsRepository.KEY_SHOW_TEXT);
+            }
+            if (!RemoteProtocol.canonical(current).equals(RemoteProtocol.canonical(requested)))
                 throw new SecurityException("Feature disabled by Sub");
             if ("censor".equals(feature) || "subliminal".equals(feature)) {
                 String key = "censor".equals(feature) ? "module_censor_enabled" : "module_subliminal_enabled";

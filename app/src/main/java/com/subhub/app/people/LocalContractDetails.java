@@ -129,17 +129,14 @@ public final class LocalContractDetails extends ContextWrapper {
                         text.isEnabled()
                                 ? friendlyTextFilter(text)
                                 : getString(R.string.popup_off)));
-        Set<String> phraseGroups =
-                repository
-                        .preferences()
-                        .getStringSet(
-                                SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES,
-                                CensorPhrases.DEFAULT_ENABLED);
+        Set<String> phraseGroups = new java.util.LinkedHashSet<>(repository.phraseCategories());
+        phraseGroups.retainAll(CensorPhrases.categoryNames());
+        boolean hasCustomPhrases = !CensorPhrases.build(Set.of(), repository.customPhrases()).isEmpty();
         lines.add(
                 detailLine(
                         R.string.arrangement_censor_phrases,
                         appearance.isShowText()
-                                ? friendlyPhraseNames(phraseGroups)
+                                ? friendlyPhraseNames(phraseGroups, hasCustomPhrases)
                                 : getString(R.string.popup_off)));
         return lines;
     }
@@ -270,9 +267,7 @@ public final class LocalContractDetails extends ContextWrapper {
         return false;
     }
 
-    private String friendlyPhraseNames(Set<String> values) {
-        if (values == null || values.isEmpty())
-            return getString(R.string.arrangement_none_selected);
+    private String friendlyPhraseNames(Set<String> values, boolean hasCustomPhrases) {
         List<String> labels = new ArrayList<>();
         for (String value : values) {
             if (value == null) continue;
@@ -308,6 +303,7 @@ public final class LocalContractDetails extends ContextWrapper {
             }
         }
         Collections.sort(labels, String.CASE_INSENSITIVE_ORDER);
+        if (hasCustomPhrases) labels.add(getString(R.string.custom_phrases_label));
         return labels.isEmpty()
                 ? getString(R.string.arrangement_none_selected)
                 : android.text.TextUtils.join(", ", labels);

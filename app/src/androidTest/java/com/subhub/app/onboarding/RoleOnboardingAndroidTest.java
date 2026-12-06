@@ -110,7 +110,7 @@ public final class RoleOnboardingAndroidTest {
 
     @Test public void existingCompletedInstallDoesNotRestartSetupOrResetSettings() {
         assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468")); OnboardingState.complete(context);
-        new SettingsRepository(context).saveAppearance(com.subhub.app.settings.CensorAppearance.Type.GLITCH, 71, false, false);
+        new SettingsRepository(context).saveAppearance(com.subhub.app.settings.CensorAppearance.Type.GLITCH, 71, false);
         Map<String, ?> settings = new LinkedHashMap<>(context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).getAll());
         assertFalse(OnboardingState.shouldStart(context)); assertFalse(OnboardingState.inProgress(context));
         assertEquals(settings, context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).getAll());

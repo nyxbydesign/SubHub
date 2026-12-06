@@ -45,7 +45,7 @@ public final class KeyholderFlowAndroidTest {
         SettingsRepository settings = new SettingsRepository(context);
         settings.preferences().edit()
                 .putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.SUB_ONLY.name()).commit();
-        settings.saveAppearance(CensorAppearance.Type.GLITCH, 71, false, false);
+        settings.saveAppearance(CensorAppearance.Type.GLITCH, 71, false);
         context.getSharedPreferences("subhub_onboarding", 0).edit().clear()
                 .putBoolean("in_progress", true).putInt("draft_flow_version", 2)
                 .putInt("draft_step", 4).putBoolean("draft_appearance_changed", true)

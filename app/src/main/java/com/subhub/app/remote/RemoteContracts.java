@@ -47,8 +47,9 @@ public final class RemoteContracts {
             wire = GagContractFields.forPeer(wire, gagCapability, false);
             wire = AppScopeContractFields.forPeer(wire, AppScopeContractFields.capability(store, peer), false);
             // Legacy captures and old receipts remain intact, but a retired rule must never be advertised as active.
-            ConfigurationSettingCatalog.retireWatchedAppRule(
-                    wire.getJSONObject("contract").getJSONObject("sections").getJSONObject("wallet"));
+            JSONObject sections = wire.getJSONObject("contract").getJSONObject("sections");
+            ConfigurationSettingCatalog.retireWatchedAppRule(sections.getJSONObject("wallet"));
+            ConfigurationSettingCatalog.projectLegacyCensorPhraseToggle(sections.getJSONObject("censor"));
             store.publish(peer.identity,peer.generation,RemoteProtocol.Stream.BASELINE,"active",wire,false,System.currentTimeMillis());
         }
         process(peer);writer.prunePrepared();

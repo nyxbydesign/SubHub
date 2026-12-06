@@ -310,7 +310,7 @@ public final class DeviceRoleAndroidTest {
         pristine();
         assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.DOM_ONLY));
         SettingsRepository settings = new SettingsRepository(context);
-        settings.saveAppearance(CensorAppearance.Type.GLITCH, 71, false, false);
+        settings.saveAppearance(CensorAppearance.Type.GLITCH, 71, false);
         context.getSharedPreferences("subhub_onboarding", 0).edit().putBoolean("in_progress", true)
                 .putInt("draft_step", 2).putInt("draft_flow_version", 2)
                 .putBoolean("draft_appearance_changed", true).putString("draft_style", CensorAppearance.Type.BLUR.getPreferenceValue()).commit();
