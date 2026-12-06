@@ -257,6 +257,7 @@ public final class LimitsUiAndroidTest {
                     invoke(a, "renderPerAppAllowances", new Class<?>[0]);
                     assertTrue(com.subhub.app.util.AsyncUiScope.forPage(a).isPending("limits-apps"));
                     assertEquals("33", field(a, third).getText().toString());
+                    assertFalse(field(a, third).getContentDescription().toString().contains(third));
                     assertTrue(field(a, FIRST).isEnabled());
                     field(a, FIRST).requestFocus(); field(a, FIRST).setText("25");
                     field(a, third).requestFocus(); // Blur must save before package metadata arrives.
@@ -282,6 +283,12 @@ public final class LimitsUiAndroidTest {
                     assertEquals(33, timers.allowanceMinutes(third));
                 });
             } finally { release.countDown(); }
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED);
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED);
+            awaitMetadata(scenario);
+            scenario.onActivity(a -> assertNull(field(a, third)));
+            assertEquals(requested, apps.getTimeLimitPackages());
+            assertEquals(33, timers.allowanceMinutes(third));
         }
     }
 

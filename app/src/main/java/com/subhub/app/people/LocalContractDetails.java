@@ -159,13 +159,10 @@ public final class LocalContractDetails extends ContextWrapper {
 
     private String appAllowances(AppTimerManager timers) {
         List<String> apps = new ArrayList<>();
-        android.content.pm.PackageManager packages = getPackageManager();
         Set<String> included = new AppModeManager(this).getTimeLimitPackages();
         for (String name : included) {
-            String label = name;
-            try { label = packages.getApplicationLabel(packages.getApplicationInfo(name, 0)).toString(); }
-            catch (android.content.pm.PackageManager.NameNotFoundException absent) { /* Keep saved assignments. */ }
-            apps.add(getString(R.string.arrangement_app_allowance, label, timers.allowanceMinutes(name)));
+            String label = com.subhub.app.settings.InstalledAppCatalog.installedLabel(this, name);
+            if (label != null) apps.add(getString(R.string.arrangement_app_allowance, label, timers.allowanceMinutes(name)));
         }
         Collections.sort(apps, String.CASE_INSENSITIVE_ORDER);
         return apps.isEmpty() ? getString(R.string.arrangement_no_apps) : String.join("\n", apps);

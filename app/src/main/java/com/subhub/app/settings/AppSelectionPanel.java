@@ -24,6 +24,7 @@ public final class AppSelectionPanel extends LinearLayout implements androidx.li
     private final TextView count, allHelp;
     private final AppList list;
     private final Set<String> included = new LinkedHashSet<>();
+    private Set<String> catalogPackages = Set.of();
     private List<InstalledAppCatalog.Entry> entries;
     private IncludedAppsAdapter adapter;
     private AppModeManager apps;
@@ -35,6 +36,7 @@ public final class AppSelectionPanel extends LinearLayout implements androidx.li
     private boolean rendering, countOnlyForOverride, catalogLoaded, compactDropdown;
     private AppCompatActivity host;
     private AutoCloseable iconObserver;
+    private Runnable stopCatalogObservation;
     private long iconEpoch;
 
     public AppSelectionPanel(Context context) { this(context, null); }
@@ -99,9 +101,10 @@ public final class AppSelectionPanel extends LinearLayout implements androidx.li
     public void bind(AppCompatActivity activity, Context source, Scope scope,
             BooleanSupplier editable, Runnable changed) {
         if (host != null) host.getLifecycle().removeObserver(this);
+        stopCatalogObservation();
         if (jobs != null) jobs.cancel("included-app-selector");
-        entries = null; adapter = null; catalogLoaded = false; list.setAdapter(null);
-        stopIcons(); host = activity; host.getLifecycle().addObserver(this);
+        entries = null; adapter = null; catalogLoaded = false; catalogPackages = Set.of(); list.setAdapter(null);
+        stopIcons(); host = activity;
         this.source = source.getApplicationContext();
         this.scope = scope;
         this.editable = editable;
@@ -109,6 +112,7 @@ public final class AppSelectionPanel extends LinearLayout implements androidx.li
         apps = new AppModeManager(source);
         jobs = AsyncUiScope.forPage(activity);
         refresh();
+        host.getLifecycle().addObserver(this);
     }
 
     /** Re-query metadata when returning from Android or another selector. */
@@ -122,17 +126,18 @@ public final class AppSelectionPanel extends LinearLayout implements androidx.li
 
     public void load() {
         if (jobs == null || catalogLoaded || jobs.isPending("included-app-selector")) return;
-        if (entries == null) {
-            // Selected package identities are already stored. Metadata enriches these rows later.
-            List<InstalledAppCatalog.Entry> stored = new java.util.ArrayList<>();
-            for (String name : included) stored.add(new InstalledAppCatalog.Entry(name, name, null));
-            showEntries(stored);
-        }
         Context app = source;
         jobs.load("included-app-selector", () -> InstalledAppCatalog.load(app), loaded -> {
             catalogLoaded = true;
-            showEntries(loaded);
-            refresh();
+            Set<String> packages = new LinkedHashSet<>();
+            List<InstalledAppCatalog.Entry> labeled = new java.util.ArrayList<>();
+            for (InstalledAppCatalog.Entry entry : loaded) {
+                packages.add(entry.packageName);
+                if (InstalledAppCatalog.displayLabel(entry.packageName, entry.label) != null) labeled.add(entry);
+            }
+            catalogPackages = packages;
+            showEntries(labeled);
+            changed.run();
         }, failure -> {
             count.setText(R.string.settings_apps_unavailable);
             if (compactDropdown) count.setVisibility(VISIBLE);
@@ -169,9 +174,7 @@ public final class AppSelectionPanel extends LinearLayout implements androidx.li
         else apps.setCensorAllAppsEnabled(selected);
         if (selected && !com.subhub.app.configuration.FeatureEditorSession.remote(host)) {
             long revision = apps.scopeRevision();
-            Set<String> packages = new LinkedHashSet<>();
-            for (InstalledAppCatalog.Entry entry : entries) packages.add(entry.packageName);
-            apps.refreshAppCatalog(revision, packages);
+            apps.refreshAppCatalog(revision, catalogPackages);
         }
         refresh();
         changed.run();
@@ -188,8 +191,7 @@ public final class AppSelectionPanel extends LinearLayout implements androidx.li
         all.setEnabled(catalogLoaded && editable.getAsBoolean());
         allHelp.setVisibility(allApps ? VISIBLE : GONE);
         count.setVisibility(!compactDropdown && (!countOnlyForOverride || allApps) ? VISIBLE : GONE);
-        count.setText(getResources().getQuantityString(R.plurals.apps_selected_count,
-                included.size(), included.size()));
+        count.setText(selectedCount());
         rendering = false;
         if (adapter != null) {
             adapter.setEditing(editable.getAsBoolean());
@@ -199,7 +201,15 @@ public final class AppSelectionPanel extends LinearLayout implements androidx.li
 
     public String selectionSummary() {
         return apps != null && isAllApps() ? getContext().getString(R.string.app_selection_all)
-                : getResources().getQuantityString(R.plurals.apps_selected_count, included.size(), included.size());
+                : selectedCount();
+    }
+
+    private String selectedCount() {
+        if (entries == null && !included.isEmpty()) return getContext().getString(R.string.role_unknown_data);
+        int known = 0;
+        if (entries != null)
+            for (InstalledAppCatalog.Entry entry : entries) if (included.contains(entry.packageName)) known++;
+        return getResources().getQuantityString(R.plurals.apps_selected_count, known, known);
     }
 
     private boolean isAllApps() {
@@ -224,14 +234,37 @@ public final class AppSelectionPanel extends LinearLayout implements androidx.li
         ++iconEpoch; AutoCloseable old = iconObserver; iconObserver = null;
         if (old != null) try { old.close(); } catch (Exception ignored) { /* Epoch fences callbacks. */ }
     }
-    @Override public void onResume(androidx.lifecycle.LifecycleOwner owner) { observeIcons(); }
-    @Override public void onPause(androidx.lifecycle.LifecycleOwner owner) { stopIcons(); }
-    @Override public void onDestroy(androidx.lifecycle.LifecycleOwner owner) {
-        stopIcons(); owner.getLifecycle().removeObserver(this); host = null;
+    private void stopCatalogObservation() {
+        if (stopCatalogObservation == null) return;
+        stopCatalogObservation.run();
+        stopCatalogObservation = null;
     }
-    @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); observeIcons(); }
+    private void observeCatalog() {
+        if (stopCatalogObservation != null || host == null || !isAttachedToWindow()
+                || !host.getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                || com.subhub.app.configuration.FeatureEditorSession.remote(host)) return;
+        stopCatalogObservation = InstalledAppCatalog.observeChanges(() -> {
+            if (stopCatalogObservation == null) return;
+            jobs.cancel("included-app-selector");
+            reload();
+        });
+    }
+    @Override public void onResume(androidx.lifecycle.LifecycleOwner owner) {
+        observeIcons();
+        observeCatalog();
+        reload();
+    }
+    @Override public void onPause(androidx.lifecycle.LifecycleOwner owner) {
+        stopIcons();
+        stopCatalogObservation();
+    }
+    @Override public void onDestroy(androidx.lifecycle.LifecycleOwner owner) {
+        stopIcons(); stopCatalogObservation(); owner.getLifecycle().removeObserver(this); host = null;
+    }
+    @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); observeIcons(); observeCatalog(); }
     @Override protected void onDetachedFromWindow() {
         stopIcons();
+        stopCatalogObservation();
         if (jobs != null) jobs.cancel("included-app-selector");
         super.onDetachedFromWindow();
     }

@@ -96,6 +96,9 @@ public class ArrangementDetailsAndroidTest {
     }
 
     @Test public void censorContractShowsMediaAndTextBeforePlainAppScope() {
+        com.subhub.app.appmode.AppModeManager scope = new com.subhub.app.appmode.AppModeManager(context);
+        java.util.Set<String> retained = java.util.Set.of(CHROME, SETTINGS, "com.example.subhub.uninstalled");
+        scope.saveCensorSelectedPackages(retained);
         assertTrue(settings.edit().putBoolean(FeatureModuleManager.KEY_CENSOR_ENABLED, true)
                 .putStringSet(SettingsRepository.KEY_ENABLED_CATEGORIES, java.util.Set.of())
                 .putBoolean(SettingsRepository.KEY_TEXT_SMUT_ENABLED, true)
@@ -132,7 +135,7 @@ public class ArrangementDetailsAndroidTest {
                 assertTrue(text(textBlock).contains(activity.getString(R.string.arrangement_censor_text)));
                 assertFalse(text(textBlock).contains(activity.getString(R.string.control_state_off)));
             });
-            com.subhub.app.appmode.AppModeManager scope = new com.subhub.app.appmode.AppModeManager(context);
+            assertEquals(retained, scope.getCensorSelectedPackages());
             scope.setCensorAllAppsEnabled(true);
             page.recreate();
             awaitContract(page);
