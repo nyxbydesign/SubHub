@@ -420,7 +420,7 @@ public final class TasksActivity extends RolePage {
             TaskEngine.Status status = occurrence.status;
             if ((status == TaskEngine.Status.ACTIVE || status == TaskEngine.Status.SCHEDULED)
                     && state.refused.contains(occurrence.task.id)) continue;
-            if (occurrence.completed()) completed.add(occurrence.id);
+            if (state.displayOccurrence(occurrence).completed()) completed.add(occurrence.id);
             switch (status) {
                 case ACTIVE -> active.add(occurrence);
                 case PENDING -> pending.add(occurrence);
