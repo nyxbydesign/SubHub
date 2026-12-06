@@ -41,6 +41,7 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.ResolverStyle;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -530,9 +531,9 @@ public final class TasksActivity extends RolePage {
                 model.proofAttachments = false;
                 render(); scrollTop();
             };
-            View row = PersonUi.row(cell, R.drawable.ic_nav_tasks, occurrence.task.title, "", open,
+            View taskRow = PersonUi.row(cell, R.drawable.ic_nav_tasks, occurrence.task.title, "", open,
                     copy -> TasksUi.previewTiming(copy, occurrence.id, status, timing));
-            if (!preview) row.setTag("task_open:" + occurrence.id);
+            if (!preview) taskRow.setTag("task_open:" + occurrence.id);
         }
     }
 
