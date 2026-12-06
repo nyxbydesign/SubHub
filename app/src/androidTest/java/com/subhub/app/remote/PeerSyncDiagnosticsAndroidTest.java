@@ -2,10 +2,13 @@ package com.subhub.app.remote;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
 import android.os.SystemClock;
+import android.util.TypedValue;
+import android.view.View;
 import android.widget.TextView;
 
 import androidx.test.core.app.ActivityScenario;
@@ -17,6 +20,7 @@ import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.SubFeaturePolicy;
+import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.tasks.TaskAction;
 import com.subhub.app.tasks.TaskAttachment;
 import com.subhub.app.tasks.TaskDefinition;
@@ -33,8 +37,10 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.text.DateFormat;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.Date;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -56,6 +62,7 @@ public final class PeerSyncDiagnosticsAndroidTest {
         String sensitiveValue = "fixture-payload-222138";
         PairingInvite first = PairingInvite.create(ourIdentity, "fixture-private-route", 1000);
         PairingInvite second = PairingInvite.create(ourIdentity, "fixture-private-route", 1000);
+        long completedAt = 1796289000000L;
         TimedPairingFixture.activeDom(store, first, firstIdentity, firstName);
         TimedPairingFixture.activeDom(store, second, secondIdentity, secondName);
         try {
@@ -65,7 +72,8 @@ public final class PeerSyncDiagnosticsAndroidTest {
                     new JSONObject().put("setting", sensitiveValue), false, 1);
             store.publish(secondIdentity, second.id, RemoteProtocol.Stream.CONFIGURATION, "fixture-three",
                     new JSONObject().put("setting", sensitiveValue), false, 2);
-            store.synced(firstIdentity, first.id, 1796289000000L);
+            store.putMetadata(firstIdentity, first.id, RemoteSession.MEDIA_LANE_VERSION, "1");
+            store.synced(firstIdentity, first.id, completedAt);
             TaskDefinition task = new TaskDefinition("diagnostics-task", sensitiveValue, "",
                     LocalDateTime.of(2026, 12, 4, 12, 0), ZoneOffset.UTC, 60000, Set.of(), false, false, null);
             assertTrue(TaskRuntime.get(context).store.append(firstIdentity + "_" + first.id,
@@ -76,15 +84,30 @@ public final class PeerSyncDiagnosticsAndroidTest {
                 String text = awaitStatus(page, context.getString(R.string.diagnostics_sync_sub, 2));
                 assertTrue(text.contains(context.getString(R.string.diagnostics_sync_sub, 1)));
                 assertTrue(text.contains(context.getString(R.string.diagnostics_sync_sub, 2)));
-                assertTrue(text.contains(context.getString(R.string.diagnostics_sync_queue, 1, 0)));
-                assertTrue(text.contains(context.getString(R.string.diagnostics_sync_queue, 2, 0)));
+                assertTrue(text.contains("\n\n" + context.getString(R.string.diagnostics_sync_lane_updates) + "\n"));
+                assertTrue(text.contains("\n\n" + context.getString(R.string.diagnostics_sync_lane_history) + "\n"));
+                assertTrue(text.contains("\n\n" + context.getString(R.string.diagnostics_sync_lane_media) + "\n"));
+                assertTrue(text.contains("\n\n" + context.getString(R.string.diagnostics_sync_lane_combined) + "\n"));
+                assertTrue(text.contains(context.getString(R.string.diagnostics_sync_settings_rows, 1)));
+                assertTrue(text.contains(context.getString(R.string.diagnostics_sync_settings_rows, 2)));
+                assertTrue(text.contains(context.getString(R.string.diagnostics_sync_history_rows, 0)));
                 assertTrue(text.contains(context.getString(R.string.diagnostics_sync_task_queue, "1")));
+                String completed = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                        .format(new Date(completedAt));
+                assertTrue(text.contains(context.getString(R.string.diagnostics_sync_completed, completed)));
                 assertFalse(text.contains(firstName));
                 assertFalse(text.contains(secondName));
                 assertFalse(text.contains(sensitiveValue));
                 assertFalse(text.contains(firstIdentity));
                 assertFalse(text.contains(secondIdentity));
                 assertFalse(text.contains("fixture-private-route"));
+
+                page.onActivity(activity -> {
+                    int resolution = new SettingsRepository(activity).loadDetectorConfig().getInferenceResolution();
+                    TextView configuration = activity.findViewById(R.id.configuration_status);
+                    assertTrue(configuration.getText().toString().contains("Input: " + resolution + " \u00D7 " + resolution));
+                    assertQueueTextWrapsAtNarrowWidth(activity.findViewById(R.id.peer_sync_status));
+                });
 
                 ControllerPinManager.enterSubMode();
                 String sub = awaitStatus(page, context.getString(R.string.diagnostics_sync_empty));
@@ -183,6 +206,22 @@ public final class PeerSyncDiagnosticsAndroidTest {
 
     private static String mediaQueue(Context context, String count) {
         return context.getString(R.string.diagnostics_sync_task_media_queue, count);
+    }
+
+    private static void assertQueueTextWrapsAtNarrowWidth(TextView displayed) {
+        TextView narrow = new TextView(displayed.getContext());
+        narrow.setText(displayed.getText());
+        narrow.setTypeface(displayed.getTypeface());
+        narrow.setTextSize(TypedValue.COMPLEX_UNIT_PX, displayed.getTextSize() * 1.3f);
+        int width = Math.round(260 * narrow.getResources().getDisplayMetrics().density);
+        narrow.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        android.text.Layout layout = narrow.getLayout();
+        assertNotNull(layout);
+        for (int line = 0; line < layout.getLineCount(); line++) {
+            assertEquals(0, layout.getEllipsisCount(line));
+            assertTrue(layout.getLineRight(line) - layout.getLineLeft(line) <= layout.getWidth() + 1);
+        }
     }
 
     private static JSONObject taskFrame(RemoteStore.Peer peer, String type) throws JSONException {
