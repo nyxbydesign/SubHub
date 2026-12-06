@@ -618,6 +618,163 @@ public class RemoteSessionAndroidTest {
         }
     }
 
+    @Test public void separatedMediaCompletesWhileHistoryIsHeld() throws Exception {
+        dh.separateMedia = sh.separateMedia = true;
+        dh.splitLanes = sh.splitLanes = true;
+        dh.controls = sh.controls = true;
+        String hash = queueHistoryAndContractAsset(41);
+        exchange(true, false);
+        assertSeparatedBulkRequested();
+        assertFalse("Start must wait for its configuration asset", sh.startsReady);
+        assertFalse(sh.assets.isComplete(hash));
+
+        FixtureHooks historyDom = new FixtureHooks(dom, dh.assets);
+        FixtureHooks historySub = new FixtureHooks(sub, sh.assets);
+        historyDom.splitLanes = historySub.splitLanes = true;
+        historyDom.separateMedia = historySub.separateMedia = true;
+        CountDownLatch held = new CountDownLatch(2);
+        CountDownLatch release = new CountDownLatch(1);
+        historyDom.onPrepareBulk = historySub.onPrepareBulk = () -> holdLane(held, release);
+        WireTrace historyTrace = new WireTrace();
+        WireTrace mediaTrace = new WireTrace();
+        ExecutorService workers = Executors.newFixedThreadPool(4);
+        try {
+            Future<Boolean> history = beginBulk(workers, historyDom, historySub, dt, st,
+                    historyTrace, RemoteSession.BulkLane.HISTORY);
+            assertTrue("The history socket never reached the hold", held.await(10, TimeUnit.SECONDS));
+            assertFalse(beginBulk(workers, dh, sh, dt, st, mediaTrace, RemoteSession.BulkLane.MEDIA)
+                    .get(15, TimeUnit.SECONDS));
+            assertTrue("Media must finish before the history hold is released", sh.assets.isComplete(hash));
+            assertEquals(hash, RemoteAssets.digest(sh.assets.finish(hash)));
+            assertNull(dom.mirrored(st.localIdentity(), generation, RemoteProtocol.Stream.STATS, "history-41"));
+            assertFalse(history.isDone());
+            assertEquals(0, mediaTrace.dataBatches);
+            assertTrue(mediaTrace.assetAcks > 0);
+
+            release.countDown();
+            assertFalse(history.get(15, TimeUnit.SECONDS));
+            assertHistoryAcknowledged(41);
+            assertEquals(0, historyTrace.assetAcks);
+            exchange(false, false);
+            assertTrue("Start can proceed after its configuration asset arrives", sh.startsReady);
+        } finally {
+            release.countDown();
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test public void separatedHistoryCompletesWhileMediaIsHeld() throws Exception {
+        dh.separateMedia = sh.separateMedia = true;
+        dh.splitLanes = sh.splitLanes = true;
+        String hash = queueHistoryAndContractAsset(42);
+        exchange(false, false);
+        assertSeparatedBulkRequested();
+
+        FixtureHooks mediaDom = new FixtureHooks(dom, dh.assets);
+        FixtureHooks mediaSub = new FixtureHooks(sub, sh.assets);
+        mediaDom.splitLanes = mediaSub.splitLanes = true;
+        mediaDom.separateMedia = mediaSub.separateMedia = true;
+        CountDownLatch held = new CountDownLatch(2);
+        CountDownLatch release = new CountDownLatch(1);
+        mediaDom.onMediaPhase = mediaSub.onMediaPhase = () -> holdLane(held, release);
+        WireTrace mediaTrace = new WireTrace();
+        WireTrace historyTrace = new WireTrace();
+        ExecutorService workers = Executors.newFixedThreadPool(4);
+        try {
+            Future<Boolean> media = beginBulk(workers, mediaDom, mediaSub, dt, st,
+                    mediaTrace, RemoteSession.BulkLane.MEDIA);
+            assertTrue("The media socket never reached the hold", held.await(10, TimeUnit.SECONDS));
+            assertFalse(beginBulk(workers, dh, sh, dt, st, historyTrace, RemoteSession.BulkLane.HISTORY)
+                    .get(15, TimeUnit.SECONDS));
+            assertHistoryAcknowledged(42);
+            assertFalse(sh.assets.isComplete(hash));
+            assertFalse(media.isDone());
+            assertEquals(0, historyTrace.assetAcks);
+
+            release.countDown();
+            assertFalse(media.get(15, TimeUnit.SECONDS));
+            assertTrue(sh.assets.isComplete(hash));
+            assertEquals(hash, RemoteAssets.digest(sh.assets.finish(hash)));
+            assertEquals(0, mediaTrace.dataBatches);
+        } finally {
+            release.countDown();
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test public void mixedMediaLaneVersionsKeepCombinedBulkForEitherInteractiveInitiator() throws Exception {
+        dh.splitLanes = sh.splitLanes = true;
+        ExecutorService workers = Executors.newFixedThreadPool(2);
+        try {
+            for (boolean domUpgraded : new boolean[]{true, false}) {
+                dh.separateMedia = domUpgraded;
+                sh.separateMedia = !domUpgraded;
+                int sample = domUpgraded ? 43 : 44;
+                String hash = queueHistoryAndContractAsset(sample);
+                for (boolean domInitiates : new boolean[]{true, false}) {
+                    dh.bulkRequested = dh.mediaRequested = false;
+                    wireTrace = new WireTrace();
+                    exchange(domInitiates, false);
+                    assertEquals(domInitiates == domUpgraded, wireTrace.separateMediaOffer);
+                    assertFalse(wireTrace.separateMediaReply);
+                    assertFalse(RemoteSession.separateMediaNegotiated(dom, dom.peer(st.localIdentity(), generation)));
+                    assertFalse(RemoteSession.separateMediaNegotiated(sub, sub.peer(dt.localIdentity(), generation)));
+                    assertTrue("Mixed peer must schedule RC4 combined bulk", dh.bulkRequested);
+                    assertFalse("Mixed peer must not schedule an independent media socket", dh.mediaRequested);
+                }
+                WireTrace combined = new WireTrace();
+                assertFalse(beginBulk(workers, sh, dt, st, combined).get(15, TimeUnit.SECONDS));
+                assertHistoryAcknowledged(sample);
+                assertEquals(hash, RemoteAssets.digest(sh.assets.finish(hash)));
+                assertTrue(combined.streams.contains(RemoteProtocol.Stream.STATS.name()));
+                assertTrue(combined.assetAcks > 0);
+            }
+        } finally {
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    private String queueHistoryAndContractAsset(int sample) throws Exception {
+        byte[] asset = new byte[1024];
+        new Random(sample).nextBytes(asset);
+        String hash = RemoteProtocol.sha256(asset);
+        dh.assets.reserve(hash, asset.length);
+        dh.assets.append(hash, 0, asset);
+        dh.assets.finish(hash);
+        dom.publish(st.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION, "fixture",
+                new JSONObject().put("hash", hash).put("length", asset.length), false, sample);
+        sub.publish(dt.localIdentity(), generation, RemoteProtocol.Stream.STATS, "history-" + sample,
+                new JSONObject().put("count", sample), false, sample);
+        return hash;
+    }
+
+    private void assertSeparatedBulkRequested() {
+        assertTrue(RemoteSession.separateMediaNegotiated(dom, dom.peer(st.localIdentity(), generation)));
+        assertTrue(RemoteSession.separateMediaNegotiated(sub, sub.peer(dt.localIdentity(), generation)));
+        assertTrue("The Dom should schedule queued history", dh.bulkRequested);
+        assertTrue("The Dom should separately schedule the missing configuration asset", dh.mediaRequested);
+    }
+
+    private void assertHistoryAcknowledged(int sample) throws Exception {
+        assertEquals(sample, dom.mirrored(st.localIdentity(), generation, RemoteProtocol.Stream.STATS,
+                "history-" + sample).getInt("count"));
+        assertFalse("The Sub should durably mark the row acknowledged",
+                sub.hasPendingBatch(dt.localIdentity(), generation, RemoteProtocol.Stream.STATS));
+    }
+
+    private static void holdLane(CountDownLatch held, CountDownLatch release) {
+        held.countDown();
+        try {
+            assertTrue("Fixture did not release the held lane", release.await(25, TimeUnit.SECONDS));
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError(stopped);
+        }
+    }
+
     @Test public void moreIconsRequeueBulkWithoutAnInteractiveExchange() throws Exception {
         dh.splitLanes = sh.splitLanes = true;
         dh.iconVersion = sh.iconVersion = 1;
@@ -1003,21 +1160,28 @@ public class RemoteSessionAndroidTest {
 
     private Future<Boolean> beginBulk(ExecutorService executor, FixtureHooks receiver,
             PeerTransport source, PeerTransport destination, WireTrace trace) {
+        return beginBulk(executor, dh, receiver, source, destination, trace, RemoteSession.BulkLane.COMBINED);
+    }
+
+    private Future<Boolean> beginBulk(ExecutorService executor, FixtureHooks sender, FixtureHooks receiver,
+            PeerTransport source, PeerTransport destination, WireTrace trace, RemoteSession.BulkLane lane) {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(35);
         Future<?> served = executor.submit(() -> {
             try (PeerTransport.Connection connection = destination.accept(5_000)) {
                 PeerTransport.Connection observed = new WireFrames(connection, trace);
                 JSONObject hello = RemoteProtocol.read(observed.input());
-                new RemoteSession(sub, destination, receiver).incomingBulk(observed,
-                        sub.peer(source.localIdentity(), generation), hello, deadline);
+                assertEquals(lane.greeting, hello.getString("type"));
+                RemoteSession session = new RemoteSession(sub, destination, receiver);
+                session.incomingBulk(observed, sub.peer(source.localIdentity(), generation), hello, deadline, lane);
             }
             return null;
         });
         return executor.submit(() -> {
             try (PeerTransport.Connection connection = source.connect(destination.localIdentity(), destination.inviteRoute(), 5_000)) {
                 PeerTransport.Connection observed = new WireFrames(connection, trace);
-                boolean more = new RemoteSession(dom, source, dh).outgoingBulk(observed,
-                        dom.peer(destination.localIdentity(), generation), deadline);
+                RemoteSession session = new RemoteSession(dom, source, sender);
+                boolean more = session.outgoingBulk(observed, dom.peer(destination.localIdentity(), generation),
+                        deadline, lane);
                 served.get(25, TimeUnit.SECONDS);
                 return more;
             }
@@ -1346,7 +1510,7 @@ public class RemoteSessionAndroidTest {
         final RemoteStore store;final RemoteAssets assets;int prepares;
         final java.util.List<String> events=new java.util.ArrayList<>();
         boolean controls,probed,priority;int controlCalls;CheckedAction beforeControls=()->{};WireTrace trace;
-        boolean splitLanes, bulkRequested, startsReady;
+        boolean splitLanes, separateMedia, bulkRequested, mediaRequested, startsReady;
         boolean pointsFixture, shopIcons, shopIconsFirst;
         Context realShopIcons;
         int shopIconCalls;
@@ -1355,6 +1519,7 @@ public class RemoteSessionAndroidTest {
         boolean appScopes;
         @Override public boolean appScopesSupported() { return appScopes; }
         @Override public boolean splitLanes() { return splitLanes; }
+        @Override public boolean separateMediaLane() { return separateMedia; }
         @Override public int pointsVersion() { return pointsFixture ? com.subhub.app.points.PointsPeer.VERSION : 0; }
         @Override public boolean pointsShopIconsSupported() { return shopIcons; }
         @Override public boolean pointsShopIconsFirstSupported() { return shopIconsFirst; }
@@ -1372,6 +1537,7 @@ public class RemoteSessionAndroidTest {
         }
         @Override public boolean bulkNeeded(RemoteStore.Peer peer) { return moreBulk.getAsBoolean(); }
         @Override public void requestBulk(RemoteStore.Peer peer) { bulkRequested = true; }
+        @Override public void requestMedia(RemoteStore.Peer peer) { mediaRequested = true; }
         @Override public void sessionControl(PeerTransport.Connection connection, RemoteStore.Peer peer,
                 long deadline, boolean ready) throws Exception {
             startsReady = ready;
@@ -1391,6 +1557,7 @@ public class RemoteSessionAndroidTest {
         boolean taskCapabilityFixture;
         int taskEditVersion, taskEditCapabilityChanges, refusalCostVersion;
         List<String> bulkOrder;
+        Runnable onMediaPhase = () -> {};
         com.subhub.app.remote.icons.AppIconExchange realIcons;Runnable beforeIcons=()->{};
         @Override public int tasksVersion() { return bulkTasks || taskCapabilityFixture ? 1 : 0; }
         @Override public int taskEditVersion() { return taskEditVersion; }
@@ -1400,6 +1567,7 @@ public class RemoteSessionAndroidTest {
         @Override public boolean taskMediaBurstSupported() { return offerTaskMediaBurst; }
         @Override public void phase(PeerSyncDiagnostics.Phase phase) {
             if (bulkOrder != null) bulkOrder.add(phase.name());
+            if (phase == PeerSyncDiagnostics.Phase.MEDIA) onMediaPhase.run();
         }
         @Override public boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
                 PeerSyncLane lane, Runnable mediaPending, boolean taskMediaBurst) throws Exception {
@@ -1489,11 +1657,14 @@ public class RemoteSessionAndroidTest {
         final java.util.List<String> streams = new java.util.ArrayList<>();
         Boolean taskMediaBurstOffer, taskMediaBurstReply;
         Boolean shopIconsFirstOffer, shopIconsFirstReply;
+        boolean separateMediaOffer, separateMediaReply;
         int bulkOfferFeatures, bulkAcceptedFeatures;
         boolean legacyProfileOffers;
         synchronized byte[] sent(byte[] encoded)throws IOException {
             JSONObject frame=RemoteProtocol.read(new ByteArrayInputStream(encoded));
             String kind = frame.optString("type");
+            if ("hello".equals(kind)) separateMediaOffer = frame.optInt("mediaLaneVersion") == 1;
+            if ("hello_ack".equals(kind)) separateMediaReply = frame.optInt("mediaLaneVersion") == 1;
             if (RemoteSession.BULK_HELLO.equals(kind)) {
                 taskMediaBurstOffer = frame.optInt("taskMediaBurstVersion") == 1;
                 shopIconsFirstOffer = frame.optInt("pointsShopIconsFirstVersion") == 1;

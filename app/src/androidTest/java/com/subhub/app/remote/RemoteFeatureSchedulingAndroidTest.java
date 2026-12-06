@@ -229,6 +229,62 @@ public final class RemoteFeatureSchedulingAndroidTest {
         assertEquals(Long.valueOf(retryAt), next.get(secondKey));
         assertEquals(Integer.valueOf(3), failures.get(secondKey));
     }
+
+    @Test public void mediaPromotesQueuedDemandAndRunsWhileHistoryWorkersAreOccupied() throws Exception {
+        ThreadPoolExecutor history = (ThreadPoolExecutor) field("bulkOutgoing");
+        ThreadPoolExecutor media = (ThreadPoolExecutor) field("mediaOutgoing");
+        RemoteFeature.BulkAdmissions claims = (RemoteFeature.BulkAdmissions) field("bulkAdmissions");
+        CountDownLatch historyOccupied = new CountDownLatch(2);
+        CountDownLatch mediaOccupied = new CountDownLatch(2);
+        CountDownLatch letMediaRun = new CountDownLatch(1);
+        for (int i = 0; i < 2; i++) {
+            history.execute(() -> { historyOccupied.countDown(); blockIgnoringInterrupts(); });
+            media.execute(() -> {
+                mediaOccupied.countDown();
+                try { letMediaRun.await(); }
+                catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
+            });
+        }
+        Class<?>[] historyRequest = {RemoteStore.Peer.class};
+        Class<?>[] mediaRequest = {RemoteStore.Peer.class, boolean.class};
+        RemoteStore.Peer first = store.peer(identity(87), generation(87));
+        RemoteStore.Peer second = store.peer(identity(88), generation(88));
+        RemoteStore.Peer legacy = store.peer(identity(89), generation(89));
+        try {
+            assertTrue(historyOccupied.await(5, TimeUnit.SECONDS));
+            assertTrue(mediaOccupied.await(5, TimeUnit.SECONDS));
+            set("foreground", true);
+            store.putMetadata(first.identity, first.generation, RemoteSession.MEDIA_LANE_VERSION, "1");
+            store.putMetadata(second.identity, second.generation, RemoteSession.MEDIA_LANE_VERSION, "1");
+
+            invoke("requestBulk", historyRequest, first);
+            invoke("requestMedia", mediaRequest, first, false);
+            assertTrue(claims.admitted(keyForTest(first), RemoteSession.BulkLane.HISTORY));
+            assertTrue(claims.admitted(keyForTest(first), RemoteSession.BulkLane.MEDIA));
+            assertFalse(claims.acquire(keyForTest(first), RemoteSession.BulkLane.COMBINED));
+            Runnable firstMedia = media.getQueue().peek();
+            assertNotNull(firstMedia);
+            invoke("requestMedia", mediaRequest, second, false);
+            assertSame(firstMedia, media.getQueue().peek());
+            invoke("requestMedia", mediaRequest, second, true);
+            assertNotSame(firstMedia, media.getQueue().peek());
+            assertEquals(2, media.getQueue().size());
+
+            invoke("requestBulk", historyRequest, legacy);
+            invoke("requestMedia", mediaRequest, legacy, true);
+            assertEquals(2, history.getQueue().size());
+            assertEquals(2, media.getQueue().size());
+            assertFalse(claims.acquire(keyForTest(legacy), RemoteSession.BulkLane.HISTORY));
+            assertFalse(claims.acquire(keyForTest(legacy), RemoteSession.BulkLane.MEDIA));
+
+            letMediaRun.countDown();
+            assertTrue(transport.activeEntered.await(5, TimeUnit.SECONDS));
+            assertEquals(2, history.getQueue().size());
+        } finally {
+            set("foreground", false);
+            letMediaRun.countDown();
+        }
+    }
     private Object unchecked(String name){try{return field(name);}catch(Exception e){throw new AssertionError(e);}}
     @Test public void cancellationRetainsRunningAdmissionAndRejectedQueuedWorkReleasesOwnership()throws Exception{
         Set<String> busy=(Set<String>)field("busy");RemoteStore.Peer first=store.peer(identity(0),generation(0)),second=store.peer(identity(1),generation(1));
