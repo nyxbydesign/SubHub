@@ -7,12 +7,14 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 /** Current shop previews, kept outside item quotes, inventory and history. */
 final class PointsShopIcons {
@@ -64,8 +66,9 @@ final class PointsShopIcons {
     }
 
     List<String> wanted(Map<String, String> offered) {
-        return offered.values().stream().distinct().sorted().filter(hash -> !images.containsKey(hash))
-                .limit(MAX_PAGE).toList();
+        List<String> missing = offered.values().stream().distinct().sorted().filter(hash -> !images.containsKey(hash))
+                .limit(MAX_PAGE).collect(Collectors.toList());
+        return Collections.unmodifiableList(missing);
     }
 
     JSONObject page(JSONArray requested) throws JSONException {
