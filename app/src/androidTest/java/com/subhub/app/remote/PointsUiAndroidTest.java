@@ -31,6 +31,10 @@ import android.graphics.Color;
 import android.graphics.drawable.BitmapDrawable;
 import android.net.Uri;
 import android.os.SystemClock;
+import android.text.Layout;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
@@ -38,6 +42,7 @@ import android.widget.TextView;
 
 import androidx.core.content.FileProvider;
 import androidx.test.core.app.ActivityScenario;
+import androidx.test.espresso.ViewInteraction;
 import androidx.test.espresso.intent.Intents;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -296,10 +301,10 @@ public final class PointsUiAndroidTest {
                     });
                     onView(withTagValue(is((Object) first))).perform(NativeUiActions.revealAboveNavigation(), click());
                     onView(withText(firstEffect)).inRoot(isDialog()).check(matches(isDisplayed()));
-                    assertPointsInfoBelowBuy(context.getString(R.string.points_purchase_balance, 15), true);
+                    assertPointsInfoInsideBuy(context.getString(R.string.points_purchase_balance, 15), true);
                     pressBack();
                     onView(withTagValue(is((Object) second))).perform(NativeUiActions.revealAboveNavigation(), click());
-                    assertPointsInfoBelowBuy(context.getString(R.string.points_insufficient, 15), false);
+                    assertPointsInfoInsideBuy(context.getString(R.string.points_insufficient, 15), false);
                 }
             } finally {
                 assertTrue(points.edit().remove(domKey).remove(subKey).commit());
@@ -307,18 +312,43 @@ public final class PointsUiAndroidTest {
         }
     }
 
-    private void assertPointsInfoBelowBuy(String expected, boolean enabled) {
-        onView(withText(expected)).inRoot(isDialog()).check(matches(isDisplayed())).check((view, missing) -> {
+    private static ViewInteraction purchaseButton() {
+        return onView(withTagValue(is((Object) "points_purchase_action"))).inRoot(isDialog());
+    }
+
+    private void assertPointsInfoInsideBuy(String expected, boolean enabled) {
+        purchaseButton().check(matches(isDisplayed())).check((view, missing) -> {
             if (missing != null) throw missing;
-            TextView info = (TextView) view;
-            assertEquals(context.getColor(R.color.text_muted), info.getCurrentTextColor());
-            ViewGroup parent = (ViewGroup) info.getParent();
-            int position = parent.indexOfChild(info);
-            assertTrue(position > 0);
-            TextView buy = (TextView) parent.getChildAt(position - 1);
-            assertEquals(context.getString(R.string.points_buy), buy.getText().toString());
+            assertTrue(view instanceof android.widget.Button);
+            TextView buy = (TextView) view;
+            String label = context.getString(R.string.points_buy);
+            assertEquals(label + "\n" + expected, buy.getText().toString());
             assertEquals(enabled, buy.isEnabled());
-            assertTrue(info.getTop() >= buy.getBottom());
+            assertEquals(1f, buy.getAlpha(), 0f);
+            assertFalse(hasReason((View) buy.getParent(), expected));
+            assertTrue(buy.getMaxLines() > 2);
+            assertNull(buy.getEllipsize());
+
+            Spanned copy = (Spanned) buy.getText();
+            int noteStart = label.length() + 1;
+            ForegroundColorSpan[] colors = copy.getSpans(0, copy.length(), ForegroundColorSpan.class);
+            assertEquals(1, colors.length);
+            assertEquals(context.getColor(R.color.text_muted), colors[0].getForegroundColor());
+            assertEquals(noteStart, copy.getSpanStart(colors[0]));
+            assertEquals(copy.length(), copy.getSpanEnd(colors[0]));
+            RelativeSizeSpan[] sizes = copy.getSpans(0, copy.length(), RelativeSizeSpan.class);
+            assertEquals(1, sizes.length);
+            assertTrue(sizes[0].getSizeChange() < 1f);
+            assertEquals(noteStart, copy.getSpanStart(sizes[0]));
+            assertEquals(copy.length(), copy.getSpanEnd(sizes[0]));
+
+            Layout layout = buy.getLayout();
+            assertNotNull(layout);
+            assertTrue(layout.getLineForOffset(noteStart) > 0);
+            int lastLine = layout.getLineCount() - 1;
+            assertEquals(copy.length(), layout.getLineEnd(lastLine));
+            assertEquals(0, layout.getEllipsisCount(lastLine));
+            assertTrue(layout.getHeight() + buy.getCompoundPaddingTop() + buy.getCompoundPaddingBottom() <= buy.getHeight());
         });
     }
 
@@ -357,7 +387,7 @@ public final class PointsUiAndroidTest {
                     assertPointsReselectionRedrawsBalance(scenario);
                     onView(withTagValue(is((Object) ("points_item:" + items.get(2).id()))))
                             .perform(NativeUiActions.revealAboveNavigation(), click());
-                    onView(withText(R.string.points_buy)).inRoot(isDialog()).perform(click());
+                    purchaseButton().perform(click());
                     await(() -> buyer.state(PersonId.LOCAL).requests().stream()
                             .filter(PointsRepository.Request::waitingPurchase).count() == 3);
                 }
@@ -564,7 +594,8 @@ public final class PointsUiAndroidTest {
             String offerTag = "points_item:" + itemId;
             awaitTag(scenario, offerTag);
             onView(withTagValue(is((Object) offerTag))).perform(NativeUiActions.revealAboveNavigation(), click());
-            onView(withText(action)).inRoot(isDialog()).perform(click());
+            String label = InstrumentationRegistry.getInstrumentation().getTargetContext().getString(action);
+            purchaseButton().check(matches(withText(org.hamcrest.Matchers.startsWith(label + "\n")))).perform(click());
             await(() -> buyer.state(PersonId.LOCAL).requests().stream().anyMatch(request ->
                     request.item().id().equals(itemId) && request.status() == PointsRepository.Status.QUEUED));
         }

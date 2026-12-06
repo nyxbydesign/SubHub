@@ -193,9 +193,26 @@ public final class PrimaryPageHeaderAndroidTest {
             assertEquals(record.toString(),a.getResources().getDimensionPixelSize(R.dimen.primary_header_content_gap),actual);
             assertTrue(record.toString(),actual>0);assertEquals(View.VISIBLE,symbol.getVisibility());assertTrue(record.toString(),painted);
             assertEquals(a.getString(title),label.getText().toString());textFits(label);textFits(a.findViewById(R.id.primary_header_brand));
-            TextView control=PrimaryHeader.editLockButton(a.findViewById(android.R.id.content));
-            if(control.getVisibility()==View.VISIBLE)textFits(control);
-            else textFits(a.findViewById(R.id.header_role_badge));
+            View root = a.findViewById(android.R.id.content);
+            TextView control = PrimaryHeader.editLockButton(root);
+            TextView badge = a.findViewById(R.id.header_role_badge);
+            View settings = a.findViewById(R.id.primary_header_settings);
+            if (a instanceof MainActivity || a instanceof GlobalSettingsActivity) {
+                assertEquals(View.VISIBLE, settings.getVisibility());
+                assertTrue(settings.isClickable());
+                assertEquals(View.GONE, badge.getVisibility());
+            }
+            if (DeviceRolePreferences.get(a) != Mode.BOTH && settings.getVisibility() == View.VISIBLE
+                    && PrimaryHeader.backButton(root).getVisibility() == View.GONE) {
+                assertEquals(View.GONE, control.getVisibility());
+                assertEquals(View.GONE, badge.getVisibility());
+            }
+            if (a instanceof MainActivity && DeviceRolePreferences.get(a) == Mode.BOTH) {
+                assertEquals(View.VISIBLE, control.getVisibility());
+                assertTrue(control.hasOnClickListeners());
+            }
+            if (control.getVisibility() == View.VISIBLE) textFits(control);
+            if (badge.getVisibility() == View.VISIBLE) textFits(badge);
         });
         return gap.get();
     }

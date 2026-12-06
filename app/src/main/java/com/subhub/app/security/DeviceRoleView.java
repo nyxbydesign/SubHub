@@ -30,7 +30,6 @@ public final class DeviceRoleView extends LinearLayout {
         work = AsyncUiScope.forContext(activity);
         setOrientation(VERTICAL);
         setTag("device_role_selector");
-        PersonUi.text(this, activity.getString(R.string.device_role_title), true);
         choices = new DeviceRoleTiles(activity, this::request);
         LinearLayout.LayoutParams tileLayout = new LinearLayout.LayoutParams(-1, -2);
         tileLayout.topMargin = getResources().getDimensionPixelSize(R.dimen.ui_gap_control);

@@ -4,7 +4,6 @@ import android.content.Context;
 import android.widget.LinearLayout;
 import android.widget.Toast;
 import com.subhub.app.R;
-import com.subhub.app.people.PersonUi;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.util.StateToggle;
 import static com.subhub.app.notifications.NotificationPreferences.*;
@@ -17,7 +16,6 @@ public final class NotificationControls {
         group(context, container, DeviceRolePreferences.isDomWorkspace(context) ? Role.DOM : Role.SUB);
     }
     private static void group(Context context, LinearLayout container, Role role) {
-        PersonUi.text(container, context.getString(role == Role.DOM ? R.string.role_dom : R.string.role_sub), true);
         if (role == Role.DOM) {
             toggle(context, container, role, Event.TRACKED_APP_OPENED, R.string.notification_tracked_app_opened);
             toggle(context, container, role, Event.APP_LIMIT_REACHED, R.string.notification_app_limit_reached);

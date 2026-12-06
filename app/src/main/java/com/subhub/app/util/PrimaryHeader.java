@@ -59,6 +59,7 @@ public final class PrimaryHeader {
         ImageView settings = root.findViewById(R.id.primary_header_settings);
         if (settings == null) return;
         settings.setVisibility(View.VISIBLE);
+        updateRoleVisibility(root);
         settings.setSelected(selected);
         ViewCompat.setAccessibilityDelegate(settings, new androidx.core.view.AccessibilityDelegateCompat() {
             @Override public void onInitializeAccessibilityNodeInfo(View host,
@@ -74,9 +75,20 @@ public final class PrimaryHeader {
         });
     }
 
+    private static void updateRoleVisibility(View root) {
+        View control = editLockButton(root);
+        boolean canSwitch = ControllerEditMode.canSwitchWorkspace(root.getContext());
+        if (!canSwitch) control.setVisibility(View.GONE);
+        View settings = root.findViewById(R.id.primary_header_settings);
+        boolean singleRoleShell = !canSwitch && backButton(root).getVisibility() == View.GONE
+                && settings != null && settings.getVisibility() == View.VISIBLE;
+        View badge = root.findViewById(R.id.header_role_badge);
+        badge.setVisibility(control.getVisibility() == View.GONE && !singleRoleShell ? View.VISIBLE : View.GONE);
+    }
+
     private static void fitHeader(View root, ImageView icon, TextView title, boolean hasIcon, boolean keepIcon) {
+        updateRoleVisibility(root);
         TextView control = editLockButton(root);
-        if (!ControllerEditMode.canSwitchWorkspace(root.getContext())) control.setVisibility(View.GONE);
         ViewGroup header = (ViewGroup) view(root);
         float density = root.getResources().getDisplayMetrics().density;
         int widthDp = root.getResources().getConfiguration().screenWidthDp;
@@ -86,7 +98,6 @@ public final class PrimaryHeader {
         control.setSingleLine(false);
         control.setEllipsize(null);
         TextView badge = root.findViewById(R.id.header_role_badge);
-        badge.setVisibility(control.getVisibility() == View.GONE ? View.VISIBLE : View.GONE);
         TextView back = backButton(root);
         back.setText("");
         back.setContentDescription(root.getResources().getString(R.string.back));
