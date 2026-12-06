@@ -158,7 +158,8 @@ final class InternalTaskBackend {
                 if(task.end(date).toEpochMilli()>now){owned.started(DATA_SCOPE,row,now);continue;}
                 String id="timeout_"+UUID.nameUUIDFromBytes((DATA_SCOPE+":"+row.id).getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 TaskAction.Kind kind=task.end(date).toEpochMilli()<=resumeAfter?TaskAction.Kind.SKIP:TaskAction.Kind.TIMEOUT;
-                TaskAction action=new TaskAction(id,task.id,kind,date,now,"","",List.of(),null);
+                TaskAction action=new TaskAction(id,task.id,kind,date,now,"","",List.of(),null,
+                        engine.subActionRevision(task.id,date,row.revisionId,now));
                 owned.append(DATA_SCOPE,action,false,false);engine.apply(action,false);
                 if(++count==64)return;
             }

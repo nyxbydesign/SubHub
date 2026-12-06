@@ -11,6 +11,8 @@ import java.util.concurrent.TimeUnit;
 
 /** Capability-negotiated task actions and private media share the authenticated pairing connection. */
 public final class TaskPeer {
+    public static final int EDIT_VERSION = 1;
+    public static final String EDIT_CAPABILITY = "tasks_edit_version";
     private static final int MAX_WANTS = 16, MAX_CHUNKS = 64;
     private static final long EXTENDED_BULK_BYTES = RemoteAssets.MAX_ASSET_BYTES;
     private static final int EXTENDED_BULK_CHUNKS = (int) (EXTENDED_BULK_BYTES / RemoteAssets.CHUNK_BYTES) + MAX_WANTS;
@@ -23,6 +25,7 @@ public final class TaskPeer {
     private PeerSyncLane lane = PeerSyncLane.COMBINED;
     private Runnable mediaPending = () -> {};
     private boolean extendedMediaBurst;
+    private boolean edits;
     private TaskPeer(Context context, PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) {
         this(TaskRuntime.get(context), connection, peer, deadline);
     }
@@ -53,11 +56,16 @@ public final class TaskPeer {
     }
 
     private boolean extendedBulk() { return lane == PeerSyncLane.BULK && extendedMediaBurst; }
+    static boolean editsSupported(RemoteStore store, RemoteStore.Peer peer) {
+        return Integer.toString(EDIT_VERSION).equals(store.metadata(peer.identity, peer.generation, EDIT_CAPABILITY, "0"));
+    }
     private boolean exchange() throws Exception {
         if (lane.updates) runtime.sweep(target);
         TaskEngine projection = runtime.enabled(target) ? runtime.store.load(target.scope) : null;
+        edits = editsSupported(runtime.authorityLock(), target.peer);
         boolean localAllowed = projection != null && (!projection.hasCancellations()
-                || "1".equals(runtime.authorityLock().metadata(target.peer.identity, target.peer.generation, "tasks_cancel_version", "0")));
+                || "1".equals(runtime.authorityLock().metadata(target.peer.identity, target.peer.generation, "tasks_cancel_version", "0")))
+                && (edits || !projection.hasEdits());
         JSONObject status = frame("tasks_status").put("allowed", localAllowed)
                 .put("received", localAllowed ? runtime.store.received(target.scope) : 0);
         JSONObject remote;
@@ -178,7 +186,8 @@ public final class TaskPeer {
                 check();
                 before = runtime.store.received(target.scope);
                 through = lane.updates ? runtime.store.receive(target.scope, actions,
-                        target.peer.localRole == RemoteProtocol.Role.SUB, target.peer.localRole == RemoteProtocol.Role.DOM) : before;
+                        target.peer.localRole == RemoteProtocol.Role.SUB, target.peer.localRole == RemoteProtocol.Role.DOM,
+                        edits) : before;
                 published = TaskMedia.published(runtime.store.load(target.scope),
                         target.peer.localRole == RemoteProtocol.Role.SUB);
             }
@@ -304,7 +313,8 @@ public final class TaskPeer {
                 if (actions.length() != 0) {
                     before = runtime.store.received(target.scope);
                     through = runtime.store.receive(target.scope, actions,
-                            target.peer.localRole == RemoteProtocol.Role.SUB, target.peer.localRole == RemoteProtocol.Role.DOM);
+                            target.peer.localRole == RemoteProtocol.Role.SUB, target.peer.localRole == RemoteProtocol.Role.DOM,
+                            edits);
                     if (through > before) {
                         projection = runtime.store.load(target.scope);
                         runtime.mediaDemand.invalidateInventory(target.scope);

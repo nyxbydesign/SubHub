@@ -1074,7 +1074,7 @@ public final class TasksAndroidTest {
         Locale.setDefault(Locale.Category.FORMAT, Locale.US);
         try {
             android.widget.LinearLayout frame = PersonUi.column(german);
-            TasksUi.occurrenceHeader(PersonUi.card(frame), occurrence, R.string.tasks_active);
+            TasksUi.occurrenceHeader(PersonUi.card(frame), occurrence, occurrence.task, R.string.tasks_active);
             frame.measure(View.MeasureSpec.makeMeasureSpec(PersonUi.dp(german, 320), View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
             frame.layout(0, 0, frame.getMeasuredWidth(), frame.getMeasuredHeight());
@@ -1756,6 +1756,73 @@ public final class TasksAndroidTest {
                     context.getResources().getQuantityString(R.plurals.tasks_active_count, count, count))));
             return found.get();
         });
+    }
+
+    @Test public void domEditsOpenTaskWithNativeControlsButCannotEditSubmittedTask() throws Exception {
+        TaskDefinition task = seed("editable", true);
+        String occurrence = occurrenceId(task);
+        String editAction = "edit_task:" + occurrence;
+        String detail = "task_detail:" + occurrence;
+        String changedTitle = titlePrefix + "revised";
+        String changedInstructions = "Revised synthetic instructions";
+        int originalActions = store.load(scope).json().getJSONArray("actions").length();
+        try (ActivityScenario<TasksActivity> page = launch()) {
+            openTask(page, task);
+            awaitTag(page, editAction);
+            tap(editAction);
+            awaitTag(page, "tasks_save_edit");
+            onView(withTagValue(is("tasks_title"))).check(matches(withText(task.title)));
+            onView(withTagValue(is("tasks_text"))).check(matches(withText(task.text)));
+            onView(withText(R.string.tasks_edit_recurring)).check(matches(isDisplayed()));
+            for (String fixedField : List.of("tasks_start", "tasks_duration", "tasks_refusal", "tasks_tribute"))
+                onView(withTagValue(is(fixedField))).check(doesNotExist());
+            tap("tasks_save_edit");
+            awaitTag(page, detail);
+            assertEquals(originalActions, store.load(scope).json().getJSONArray("actions").length());
+
+            tap(editAction);
+            edit("tasks_title", titlePrefix + "discarded");
+            tap("tasks_cancel");
+            awaitTag(page, detail);
+            assertEquals(task.title, row(task).task.title);
+            assertEquals(originalActions, store.load(scope).json().getJSONArray("actions").length());
+
+            tap(editAction);
+            edit("tasks_title", changedTitle);
+            edit("tasks_text", changedInstructions);
+            page.recreate();
+            awaitTag(page, "tasks_save_edit");
+            onView(withTagValue(is("tasks_title"))).check(matches(withText(changedTitle)));
+            onView(withTagValue(is("tasks_text"))).check(matches(withText(changedInstructions)));
+            tap("tasks_save_edit");
+            await(() -> changedTitle.equals(row(task).task.title));
+            awaitTag(page, detail);
+            assertEquals(originalActions + 1, store.load(scope).json().getJSONArray("actions").length());
+            TaskEngine.Occurrence edited = row(task);
+            assertEquals(occurrence, edited.id);
+            assertEquals(changedInstructions, edited.task.text);
+            assertEquals(task.firstStart, edited.task.firstStart);
+            assertEquals(task.zone, edited.task.zone);
+            assertEquals(task.durationMillis, edited.task.durationMillis);
+            assertEquals(task.weekdays, edited.task.weekdays);
+            assertEquals(task.allowRefusal, edited.task.allowRefusal);
+            assertEquals(task.failureTribute, edited.task.failureTribute);
+            assertEquals(task.pointsReward, edited.task.pointsReward);
+            LocalDate next = task.nextDate(task.firstStart.toLocalDate().plusDays(1));
+            assertNotNull(next);
+            assertEquals(changedTitle, store.load(scope).occurrence(task.id, next, System.currentTimeMillis()).task.title);
+
+            switchRole(page, false);
+            openTask(page, task);
+            awaitTag(page, "outside:" + occurrence);
+            onView(withTagValue(is(editAction))).check(doesNotExist());
+            tap("outside:" + occurrence);
+            await(() -> row(task).status == TaskEngine.Status.PENDING);
+            switchRole(page, true);
+            openTask(page, task);
+            awaitTag(page, "accept:" + occurrence);
+            onView(withTagValue(is(editAction))).check(doesNotExist());
+        }
     }
 
     @Test public void domCancellationRequiresConfirmationRetainsAuditAndStopsPendingEffects() throws Exception {

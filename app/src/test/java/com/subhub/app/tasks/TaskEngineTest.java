@@ -50,6 +50,113 @@ public class TaskEngineTest {
         return TaskEngine.parse(new JSONObject(engine.json().toString()));
     }
 
+    private static TaskDefinition retitle(TaskDefinition task, String title, TaskAttachment attachment) {
+        return new TaskDefinition(task.id, title, "Revised instructions", task.firstStart, task.zone,
+                task.durationMillis, task.weekdays, task.allowRefusal, task.failureTribute, attachment, task.pointsReward);
+    }
+
+    private static TaskAction edit(String id, TaskDefinition replacement, LocalDate date, long at, String preceding) {
+        return new TaskAction(id, replacement.id, EDIT, date, at, "", "", Collections.emptyList(), replacement, preceding);
+    }
+
+    @Test public void recurringEditAppliesFromTheSelectedDateAndKeepsTheRevisionShownWithProof() throws Exception {
+        TaskDefinition task = definition(true, true);
+        TaskEngine engine = engine(task);
+        LocalDate anchor = DATE.plusDays(1), after = anchor.plusDays(1);
+        long start = task.start(anchor).toEpochMilli();
+        TaskAttachment revised = new TaskAttachment("a".repeat(64), "image/png", 100);
+        TaskAction changed = edit("edit-first", retitle(task, "Updated task", revised), anchor, start - 60_000, "create-a");
+        engine.requireEditable(changed, start - 60_000);
+        assertTrue(engine.apply(changed, true));
+        assertFalse(engine.apply(TaskAction.parse(changed.json()), true));
+        assertEquals("Task", engine.occurrence(task.id, DATE, start).task.title);
+        assertEquals("Updated task", engine.occurrence(task.id, anchor, start).task.title);
+        assertEquals("Updated task", engine.occurrence(task.id, after, start).task.title);
+        assertEquals(revised.hash, TaskMedia.published(engine, true).get(revised.hash).hash);
+        assertEquals(revised.hash, TaskMedia.references(engine).get(revised.hash).hash);
+
+        String viewed = engine.subActionRevision(task.id, anchor, changed.id, start);
+        TaskAction proof = new TaskAction("proof-edited", task.id, SUBMIT, anchor, start, "Done", "",
+                Collections.emptyList(), null, viewed);
+        assertEquals(changed.id, TaskAction.parse(proof.wireJson()).revisionId);
+        assertTrue(engine.apply(proof, false));
+        assertTrue(engine.apply(action("approved", task, ACCEPT, anchor, start + 1, proof.id), true));
+
+        TaskAction later = edit("edit-later", retitle(task, "New next task", null), after, start + 2, changed.id);
+        engine.requireEditable(later, start + 2);
+        assertTrue(engine.apply(later, true));
+        TaskEngine restored = replay(engine);
+        TaskEngine.Occurrence history = restored.occurrence(task.id, anchor, start);
+        assertEquals(ACCEPTED, history.status);
+        assertEquals(changed.id, history.revisionId);
+        assertEquals("Updated task", history.task.title);
+        assertEquals(revised.hash, history.task.attachment.hash);
+        assertEquals("New next task", restored.occurrence(task.id, after, start).task.title);
+        assertEquals(task.end(anchor), history.task.end(anchor));
+        assertTrue(history.task.failureTribute);
+    }
+
+    @Test public void offlineOriginalProofAndTimeoutConvergeWithAnEditInEitherArrivalOrder() throws Exception {
+        TaskDefinition base = definition(true, true);
+        TaskDefinition task = new TaskDefinition(base.id, base.title, base.text, base.firstStart, base.zone,
+                base.durationMillis, base.weekdays, base.allowRefusal, base.failureTribute, null, 25);
+        long start = task.start(DATE).toEpochMilli(), end = task.end(DATE).toEpochMilli();
+        TaskAction revised = edit("edit-offline", retitle(task, "Ahead on the Dom", null), DATE, start - 1, "create-a");
+        for (TaskAction.Kind subKind : Arrays.asList(SUBMIT, TIMEOUT)) {
+            long at = subKind == SUBMIT ? start : end;
+            TaskAction old = action("old-action", task, subKind, at);
+            assertFalse(old.wireJson().has("revision"));
+            for (boolean editFirst : Arrays.asList(true, false)) {
+                TaskEngine engine = engine(task);
+                if (editFirst) {
+                    assertTrue(engine.apply(revised, true));
+                    assertEquals(revised.id, engine.occurrence(task.id, DATE, at).revisionId);
+                    assertTrue(engine.apply(old, false));
+                } else {
+                    assertTrue(engine.apply(old, false));
+                    assertTrue(engine.apply(revised, true));
+                }
+                if (subKind == SUBMIT)
+                    assertTrue(engine.apply(action("approved", task, ACCEPT, DATE, start + 1, old.id), true));
+                TaskEngine restored = replay(engine);
+                TaskEngine.Occurrence original = restored.occurrence(task.id, DATE, at);
+                assertEquals("create-a", original.revisionId);
+                assertEquals("Task", original.task.title);
+                assertEquals(25, original.task.pointsReward);
+                assertEquals(subKind == SUBMIT ? ACCEPTED : TIMED_OUT, original.status);
+                assertEquals(subKind == SUBMIT ? 1 : 0, restored.pointsApprovals().size());
+                assertEquals(revised.id, restored.occurrence(task.id, DATE.plusDays(1), at).revisionId);
+                assertEquals(0, TaskAction.parse(revised.wireJson()).definition.pointsReward);
+            }
+        }
+    }
+
+    @Test public void staleWrongRoleAndChangedTermsCannotEditTheTask() throws Exception {
+        TaskDefinition task = definition(true, true);
+        TaskEngine engine = engine(task);
+        long start = task.start(DATE).toEpochMilli(), end = task.end(DATE).toEpochMilli();
+        TaskAction first = edit("edit-first", retitle(task, "Another title", null), DATE, start, "create-a");
+        assertThrows(SecurityException.class, () -> engine.apply(first, false));
+        assertTrue(engine.apply(first, true));
+        TaskAction back = edit("edit-back", task, DATE, start + 1, first.id);
+        assertTrue(engine.apply(back, true));
+        TaskAction stale = edit("edit-stale", retitle(task, "Stale editor", null), DATE, start + 1, "create-a");
+        assertThrows(IllegalStateException.class, () -> engine.requireEditable(stale, start + 1));
+        assertThrows(SecurityException.class, () -> engine.apply(stale, true));
+        TaskAction expired = edit("edit-expired", task, DATE, end, back.id);
+        assertThrows(IllegalStateException.class, () -> engine.requireEditable(expired, end));
+        assertThrows(SecurityException.class, () -> engine.apply(expired, true));
+        TaskDefinition changedTerms = new TaskDefinition(task.id, task.title, task.text, task.firstStart, task.zone,
+                task.durationMillis + 60_000, task.weekdays, task.allowRefusal, task.failureTribute, null);
+        TaskAction different = edit("changed-deadline", changedTerms, DATE, start + 2, back.id);
+        assertThrows(SecurityException.class, () -> engine.apply(different, true));
+        TaskAction forgedProof = new TaskAction("false-proof", task.id, SUBMIT, DATE, start + 3, "Done", "",
+                Collections.emptyList(), null, "unseen-revision");
+        assertThrows(SecurityException.class, () -> engine.apply(forgedProof, false));
+        assertEquals(back.id, engine.occurrence(task.id, DATE, start + 2).revisionId);
+        assertEquals(ACTIVE, engine.occurrence(task.id, DATE, start + 2).status);
+    }
+
     @Test public void reviewsStayWithTheirOwnSubmissionAcrossOccurrencesAndReplay() throws Exception {
         TaskDefinition task = definition(true, false);
         TaskEngine engine = engine(task);
@@ -304,9 +411,12 @@ public class TaskEngineTest {
             TaskDefinition task = definition(true, true);
             TaskEngine engine = engine(task);
             long at = task.start(DATE).toEpochMilli();
-            TaskAction attempt = kind == CREATE ? create(task)
-                    : action("wrong-writer", task, kind, DATE, at,
-                            kind == ACCEPT || kind == DENY ? "request" : "");
+            TaskAction attempt = switch (kind) {
+                case CREATE -> create(task);
+                case EDIT -> edit("wrong-writer", task, DATE, at, "create-a");
+                default -> action("wrong-writer", task, kind, DATE, at,
+                        kind == ACCEPT || kind == DENY ? "request" : "");
+            };
             String before = RemoteProtocol.canonical(engine.json());
             assertThrows(kind.name(), SecurityException.class,
                     () -> engine.apply(attempt, !attempt.domAction()));

@@ -88,6 +88,8 @@ public final class TaskStore extends SQLiteOpenHelper {
             boolean committed = false;
             try {
                 TaskEngine engine = load(db, scope);
+                if (action.kind == TaskAction.Kind.EDIT && engine.action(action.id) == null)
+                    engine.requireEditable(action, System.currentTimeMillis());
                 if (!engine.apply(action, actorDom)) { db.setTransactionSuccessful(); return false; }
                 long seq = 1;
                 try (Cursor c = db.rawQuery("SELECT MAX(seq) FROM journal WHERE scope=?", new String[]{scope})) {
@@ -121,6 +123,10 @@ public final class TaskStore extends SQLiteOpenHelper {
 
     /** Strict sequence and retry-content checks apply before acknowledging a peer page. */
     public long receive(String scope, JSONArray rows, boolean actorDom, boolean notifyDom) throws JSONException {
+        return receive(scope, rows, actorDom, notifyDom, false);
+    }
+
+    long receive(String scope, JSONArray rows, boolean actorDom, boolean notifyDom, boolean edits) throws JSONException {
         if (rows.length() > PAGE_SIZE) throw new JSONException("Too many task actions");
         synchronized (lock) {
             SQLiteDatabase db = getWritableDatabase(); db.beginTransaction();
@@ -141,6 +147,7 @@ public final class TaskStore extends SQLiteOpenHelper {
                     }
                     if (seq != through + 1) throw new SecurityException("Task sequence gap or unrequested replay");
                     TaskAction action = TaskAction.parse(row.getJSONObject("action"));
+                    if (action.editWire() && !edits) throw new SecurityException("Task edits were not negotiated");
                     if (action.definition != null && action.definition.pointsReward != 0)
                         throw new SecurityException("Unexpected task points metadata");
                     if (engine.apply(action, actorDom)) effects(db, scope, action, engine, notifyDom);
@@ -161,6 +168,7 @@ public final class TaskStore extends SQLiteOpenHelper {
         db.replaceOrThrow("projections", null, row);
     }
     private static void effects(SQLiteDatabase db, String scope, TaskAction action, TaskEngine engine, boolean notifyDom) throws JSONException {
+        if (action.kind == TaskAction.Kind.EDIT) return;
         if (action.cancellation()) {
             List<String> retired = new ArrayList<>();
             try (Cursor rows = db.rawQuery("SELECT id,body FROM effects WHERE scope=? AND done=0", new String[]{scope})) {

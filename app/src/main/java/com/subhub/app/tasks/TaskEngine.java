@@ -11,7 +11,7 @@ public final class TaskEngine {
     public static final class Occurrence {
         public final TaskDefinition task;
         public final LocalDate date;
-        public final String id;
+        public final String id, revisionId;
         public final Status status;
         public final TaskAction submission, review;
         /** First recorded transition into History, or zero while not recorded there. */
@@ -20,9 +20,17 @@ public final class TaskEngine {
         public final long outcomeAt;
         Occurrence(TaskDefinition task, LocalDate date, Status status, TaskAction submission, TaskAction review,
                 long historyEnteredAt, long outcomeAt) {
+            this(task, date, status, submission, review, historyEnteredAt, outcomeAt, "");
+        }
+        Occurrence(TaskDefinition task, LocalDate date, Status status, TaskAction submission, TaskAction review,
+                long historyEnteredAt, long outcomeAt, String revisionId) {
             this.task = task; this.date = date; id = task.occurrenceId(date); this.status = status;
+            this.revisionId = revisionId;
             this.submission = submission; this.review = review;
             this.historyEnteredAt = historyEnteredAt; this.outcomeAt = outcomeAt;
+        }
+        public boolean canEdit(long now) {
+            return (status == Status.SCHEDULED || status == Status.ACTIVE) && now < task.end(date).toEpochMilli();
         }
         public boolean failed() { return status == Status.DENIED || status == Status.TIMED_OUT; }
         public boolean completed() { return status == Status.ACCEPTED || status == Status.FORGIVEN; }
@@ -34,6 +42,9 @@ public final class TaskEngine {
             .reversed().thenComparing(row -> row.id);
     private final Map<String, TaskDefinition> tasks = new LinkedHashMap<>();
     private final Map<String, TaskAction> seen = new LinkedHashMap<>();
+    private final Map<String, List<TaskAction>> revisions = new HashMap<>();
+    private final Map<String, TaskAction> recordedRevisions = new HashMap<>(), cancelledRevisions = new HashMap<>();
+    private boolean hasEdits;
     private final Map<String, Status> states = new HashMap<>();
     private final Map<String, Long> historyEntries = new HashMap<>();
     private final Map<String, TaskAction> submissions = new HashMap<>();
@@ -70,11 +81,13 @@ public final class TaskEngine {
         return seriesCancelled(id) || date != null && cancelledOccurrences.containsKey(id + ":" + date);
     }
     public boolean hasCancellations() { return !cancelledSeries.isEmpty() || !cancelledOccurrences.isEmpty(); }
+    boolean hasEdits() { return hasEdits; }
     public TaskAction action(String id) { return seen.get(id); }
     public Occurrence occurrence(String id, LocalDate date, long now) {
-        TaskDefinition task = tasks.get(id);
-        if (task == null) throw new IllegalArgumentException("Task unavailable");
-        String key = task.occurrenceId(date);
+        TaskAction revision = revisionAt(id, date);
+        String key = revision.definition.occurrenceId(date);
+        revision = recordedRevisions.getOrDefault(key, cancelledRevisions.getOrDefault(key, revision));
+        TaskDefinition task = revision.definition;
         Status state = states.get(key);
         PointsForgiveness forgiveness = pointsForgiveness.get(key);
         if (cancelled(id, date)) state = Status.CANCELLED;
@@ -87,7 +100,41 @@ public final class TaskEngine {
                 ? cancelledOccurrences.getOrDefault(key, cancelledSeries.get(id))
                 : state == Status.FORGIVEN ? forgiveness.appliedAt : historyEnteredAt;
         return new Occurrence(task, date, state, submission,
-                submission == null ? null : reviews.get(submission.id), historyEnteredAt, outcomeAt);
+                submission == null ? null : reviews.get(submission.id), historyEnteredAt, outcomeAt, revision.id);
+    }
+
+    private TaskAction revisionAt(String taskId, LocalDate date) {
+        List<TaskAction> versions = revisions.get(taskId);
+        if (versions == null) throw new IllegalArgumentException("Task unavailable");
+        for (int i = versions.size() - 1; i > 0; i--) {
+            TaskAction edit = versions.get(i);
+            if (!date.isBefore(edit.date)) return edit;
+        }
+        return versions.get(0);
+    }
+
+    private TaskAction observedRevision(String taskId, LocalDate date, String revisionId) {
+        List<TaskAction> versions = revisions.get(taskId);
+        if (versions == null) throw new IllegalArgumentException("Task unavailable");
+        if (revisionId.isEmpty()) return versions.get(0);
+        TaskAction observed = seen.get(revisionId);
+        if (observed == null || !taskId.equals(observed.taskId) || observed.definition == null
+                || !observed.definition.occursOn(date) || observed.date != null && date.isBefore(observed.date))
+            throw new SecurityException("Unknown task revision");
+        return observed;
+    }
+
+    /** The original definition is implicit on the v1 wire. */
+    String subActionRevision(String taskId, LocalDate date, String displayedRevision, long now) {
+        TaskAction revision = observedRevision(taskId, date, displayedRevision == null
+                ? occurrence(taskId, date, now).revisionId : displayedRevision);
+        return revision.kind == TaskAction.Kind.CREATE ? "" : revision.id;
+    }
+
+    void requireEditable(TaskAction edit, long now) {
+        Occurrence current = occurrence(edit.taskId, edit.date, now);
+        if (!current.canEdit(now) || !current.revisionId.equals(edit.revisionId))
+            throw new IllegalStateException("Task changed; open it again to edit");
     }
     private void recordState(String key, Status status, long at) {
         states.put(key, status);
@@ -115,10 +162,22 @@ public final class TaskEngine {
             if (tasks.containsKey(action.taskId)) throw new SecurityException("Task identity already exists");
             if (tasks.size() >= 250) throw new IllegalStateException("Task limit reached");
             tasks.put(action.taskId, action.definition);
+            revisions.put(action.taskId, new ArrayList<>(List.of(action)));
+        } else if (action.kind == TaskAction.Kind.EDIT) {
+            TaskAction preceding = revisionAt(action.taskId, action.date);
+            if (!preceding.id.equals(action.revisionId) || !preceding.definition.sameTerms(action.definition)
+                    || cancelled(action.taskId, action.date) || action.at >= preceding.definition.end(action.date).toEpochMilli())
+                throw new SecurityException("Invalid task edit");
+            // A prior Sub action may have crossed this edit in transit. Retain the edit so
+            // both peers use the same author revision on later, unrecorded occurrences.
+            revisions.get(action.taskId).add(action);
+            hasEdits = true;
         } else {
             Occurrence occurrence = occurrence(action.taskId, action.date, action.at);
             TaskDefinition task = occurrence.task;
             String key = occurrence.id;
+            TaskAction observed = TaskAction.bindsSubRevision(action.kind)
+                    ? observedRevision(action.taskId, action.date, action.revisionId) : null;
             if (action.cancellation()) {
                 if (action.kind == TaskAction.Kind.CANCEL_SERIES) {
                     cancelledSeries.putIfAbsent(task.id, action.at);
@@ -126,7 +185,10 @@ public final class TaskEngine {
                     for (String recorded : states.keySet()) if (recorded.startsWith(task.id + ":"))
                         historyEntries.putIfAbsent(recorded, action.at);
                 }
-                else if (!seriesCancelled(task.id)) cancelledOccurrences.putIfAbsent(key, action.at);
+                else if (!seriesCancelled(task.id)) {
+                    cancelledOccurrences.putIfAbsent(key, action.at);
+                    cancelledRevisions.putIfAbsent(key, revisionAt(action.taskId, action.date));
+                }
                 recordState(key, Status.CANCELLED, action.at);
             } else if (!cancelled(task.id, action.date)) switch (action.kind) {
                 case SUBMIT: case OUTSIDE:
@@ -160,10 +222,24 @@ public final class TaskEngine {
                     break;
                 default: throw new IllegalArgumentException("Invalid task action");
             }
+            if (observed != null && canRecordRevision(action, observed.definition))
+                recordedRevisions.putIfAbsent(key, observed);
         }
         seen.put(action.id, action);
         for (TaskAttachment attachment : attachments) media.putIfAbsent(attachment.hash, attachment);
         return true;
+    }
+
+    private static boolean canRecordRevision(TaskAction action, TaskDefinition task) {
+        long end = task.end(action.date).toEpochMilli();
+        // A valid earlier Sub action can arrive after a Dom cancellation. Preserve its
+        // descriptive revision without changing the existing cancellation or its effects.
+        return switch (action.kind) {
+            case SUBMIT, OUTSIDE -> action.at >= task.start(action.date).toEpochMilli() && action.at < end;
+            case REFUSE_ONCE, REFUSE_SERIES -> task.allowRefusal && action.at < end;
+            case TIMEOUT, SKIP -> action.at >= end;
+            default -> false;
+        };
     }
     public List<Occurrence> recorded(long now) {
         List<Occurrence> result = new ArrayList<>();

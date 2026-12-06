@@ -38,8 +38,12 @@ public final class TaskRuntime {
     private TaskRuntime(Context context, RemoteStore authority) {
         this.context = context; scopedAuthority = authority; store = new TaskStore(context);
     }
-    boolean hasCancellations(String scope) {
-        try { return store.load(scope).hasCancellations(); }
+    boolean journalSupported(String scope, boolean cancellation, boolean edit) {
+        if (cancellation && edit) return true;
+        try {
+            TaskEngine engine = store.load(scope);
+            return (cancellation || !engine.hasCancellations()) && (edit || !engine.hasEdits());
+        }
         catch (org.json.JSONException invalid) { throw new IllegalStateException("Task history unavailable", invalid); }
     }
     public RemoteAssets assets(String scope) throws Exception {
@@ -150,6 +154,8 @@ public final class TaskRuntime {
     /** Invalidate an open Tasks page when its paired reward projection changes. */
     public void pointsRewardsChanged() { store.changed(); }
 
+    public void editCapabilityChanged() { store.changed(); }
+
     public String latestFailedPointsTask(RemoteStore.Peer peer) throws Exception {
         synchronized (authorityLock()) {
             TaskRepository.Target target = pointsTarget(peer);
@@ -224,7 +230,8 @@ public final class TaskRuntime {
                             requireActive(target);
                             String id = "timeout_" + UUID.nameUUIDFromBytes((target.scope + ":" + row.id).getBytes(StandardCharsets.UTF_8));
                             TaskAction.Kind kind = task.end(date).toEpochMilli() <= resumeAfter ? TaskAction.Kind.SKIP : TaskAction.Kind.TIMEOUT;
-                            TaskAction action = new TaskAction(id, task.id, kind, date, now, "", "", List.of(), null);
+                            TaskAction action = new TaskAction(id, task.id, kind, date, now, "", "", List.of(), null,
+                                    engine.subActionRevision(task.id, date, row.revisionId, now));
                             if (store.append(target.scope, action, false, false)) engine.apply(action, false);
                             else engine = store.load(target.scope);
                             if (++count == 64) break;

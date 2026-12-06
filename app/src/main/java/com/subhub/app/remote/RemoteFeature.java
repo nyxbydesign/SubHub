@@ -2116,6 +2116,8 @@ public final class RemoteFeature {
                 ExtraTimePeer.exchange(context, store, active.localIdentity(), connection, peer, deadline, stateReferences);
             }
             @Override public int taskCancelVersion() { return 1; }
+            @Override public int taskEditVersion() { return com.subhub.app.tasks.TaskPeer.EDIT_VERSION; }
+            @Override public void taskEditCapabilityChanged() { com.subhub.app.tasks.TaskRuntime.get(context).editCapabilityChanged(); }
             @Override public boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception {
                 requireActive(peer);
                 return com.subhub.app.tasks.TaskPeer.exchange(context, connection, peer, deadline);

@@ -97,7 +97,7 @@ public final class TaskRepository {
     public boolean supported() {
         Target target = target();
         return target.peer == null || "1".equals(authority.metadata(target.peer.identity, target.peer.generation, "tasks_version", "0"))
-                && (cancellationSupported() || !runtime().hasCancellations(target.scope));
+                && runtime().journalSupported(target.scope, cancellationSupported(), editsSupported(target));
     }
     public boolean allowed() {
         if (internal != null) { target(); return true; }
@@ -209,15 +209,48 @@ public final class TaskRepository {
     }
     public void act(String taskId, LocalDate date, TaskAction.Kind kind, String text,
             List<TaskAttachment> media, String submissionId) throws Exception {
+        act(taskId, date, kind, text, media, submissionId, null);
+    }
+
+    public void act(String taskId, LocalDate date, TaskAction.Kind kind, String text,
+            List<TaskAttachment> media, String submissionId, String observedRevisionId) throws Exception {
         Target target = target();
         boolean dom = kind == TaskAction.Kind.ACCEPT || kind == TaskAction.Kind.DENY;
         if (kind == TaskAction.Kind.CANCEL_ONCE || kind == TaskAction.Kind.CANCEL_SERIES) throw new SecurityException("Use task cancellation");
-        if (dom) requireDom(target); else requireSub(target);
-        if (kind == TaskAction.Kind.CREATE || kind == TaskAction.Kind.TIMEOUT || kind == TaskAction.Kind.SKIP)
+        if (kind == TaskAction.Kind.CREATE || kind == TaskAction.Kind.EDIT || kind == TaskAction.Kind.TIMEOUT || kind == TaskAction.Kind.SKIP)
             throw new SecurityException("Invalid user action");
+        if (dom) requireDom(target); else requireSub(target);
         requireMedia(target, media);
+        long now = System.currentTimeMillis();
+        String revision = TaskAction.bindsSubRevision(kind)
+                ? engine().subActionRevision(taskId, date, observedRevisionId, now) : "";
         append(target, new TaskAction(UUID.randomUUID().toString(), taskId, kind, date,
-                System.currentTimeMillis(), text, submissionId, media, null), dom);
+                now, text, submissionId, media, null, revision), dom);
+    }
+
+    public boolean editsSupported() { return editsSupported(target()); }
+
+    private boolean editsSupported(Target target) {
+        return target.peer == null || TaskPeer.editsSupported(authority, target.peer);
+    }
+
+    public void edit(String occurrenceId, String expectedRevisionId, TaskDefinition replacement) throws Exception {
+        Target target = target(); requireDom(target);
+        if (!editsSupported(target)) throw new IllegalStateException("Update both devices to edit tasks");
+        int separator = occurrenceId.lastIndexOf(':');
+        if (separator <= 0 || !replacement.id.equals(occurrenceId.substring(0, separator)))
+            throw new IllegalArgumentException("Invalid task occurrence");
+        LocalDate date = LocalDate.parse(occurrenceId.substring(separator + 1));
+        if (!occurrenceId.equals(replacement.occurrenceId(date))) throw new IllegalArgumentException("Invalid task occurrence");
+        requireMedia(target, replacement.attachment == null ? List.of() : List.of(replacement.attachment));
+        TaskAction action = new TaskAction(UUID.randomUUID().toString(), replacement.id, TaskAction.Kind.EDIT,
+                date, System.currentTimeMillis(), "", "", List.of(), replacement, expectedRevisionId);
+        try {
+            append(target, action, true);
+        } catch (Exception failure) {
+            // SQLite can commit before the post-commit effects or wake returns.
+            if (!reconcileEdit(target, action, failure)) throw failure;
+        }
     }
     public boolean cancellationSupported() {
         Target target = target();
@@ -273,10 +306,41 @@ public final class TaskRepository {
                     if (!schedulingZone().equals(action.definition.zone))
                         throw new IllegalStateException("Sub timezone changed; reload the schedule");
                 }
+                if (action.kind == TaskAction.Kind.EDIT && !editsSupported(live))
+                    throw new IllegalStateException("Update both devices to edit tasks");
                 runtime.store.append(target.scope, action, dom, target.peer == null && !dom);
                 runtime.effects(target); runtime.changed(target.peer);
             }
         }
+    }
+
+    private boolean reconcileEdit(Target expected, TaskAction action, Exception failure) {
+        try {
+            if (internal != null) {
+                requireDom(target());
+                return containsExactEdit(engine(), action);
+            }
+            synchronized (SubFeaturePolicy.LOCK) {
+                synchronized (authority) {
+                    Target current = target();
+                    if (!expected.scope.equals(current.scope) || !allowed()) return false;
+                    requireDom(current);
+                    TaskRuntime taskRuntime = runtime();
+                    if (!containsExactEdit(taskRuntime.store.load(current.scope), action)) return false;
+                    try { taskRuntime.changed(current.peer); }
+                    catch (RuntimeException unavailable) { android.util.Log.w("Tasks", "Edited task saved; post-commit work deferred"); }
+                    return true;
+                }
+            }
+        } catch (Exception unavailable) {
+            if (unavailable != failure) failure.addSuppressed(unavailable);
+            return false;
+        }
+    }
+
+    private static boolean containsExactEdit(TaskEngine engine, TaskAction action) throws org.json.JSONException {
+        TaskAction saved = engine.action(action.id);
+        return saved != null && RemoteProtocol.canonical(saved.json()).equals(RemoteProtocol.canonical(action.json()));
     }
 
     private boolean reconcileCreate(Target expected, TaskDefinition definition) throws Exception {

@@ -74,6 +74,8 @@ public final class TaskMedia {
         Map<String, TaskAttachment> result = new LinkedHashMap<>();
         for (TaskDefinition task : engine.definitions()) if (task.attachment != null) put(result, task.attachment);
         for (TaskAction action : engine.actions()) {
+            if (action.kind == TaskAction.Kind.EDIT && action.definition.attachment != null)
+                put(result, action.definition.attachment);
             for (TaskAttachment attachment : action.attachments) put(result, attachment);
         }
         return result;

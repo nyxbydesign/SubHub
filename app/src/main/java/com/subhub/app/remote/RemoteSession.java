@@ -2,6 +2,7 @@ package com.subhub.app.remote;
 
 import com.subhub.app.points.PointsPeer;
 import com.subhub.app.points.PointsShopIconPeer;
+import com.subhub.app.tasks.TaskPeer;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -59,6 +60,8 @@ public final class RemoteSession {
         default void extraTime(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
                 boolean stateReferences) throws Exception { extraTime(connection, peer, deadline); }
         default int taskCancelVersion() { return 0; }
+        default int taskEditVersion() { return 0; }
+        default void taskEditCapabilityChanged() { }
         default boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception { return false; }
         default boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
                 PeerSyncLane lane, Runnable mediaPending) throws Exception { return tasks(connection, peer, deadline); }
@@ -194,6 +197,7 @@ public final class RemoteSession {
         if (hooks.tasksVersion() == 1) {
             hello.put("tasksVersion", 1);
             if (hooks.taskCancelVersion() == 1) hello.put("taskCancelVersion", 1);
+            if (hooks.taskEditVersion() == TaskPeer.EDIT_VERSION) hello.put("taskEditVersion", TaskPeer.EDIT_VERSION);
         }
         if (hooks.pointsVersion() == PointsPeer.VERSION) {
             hello.put("pointsVersion", PointsPeer.VERSION);
@@ -234,6 +238,7 @@ public final class RemoteSession {
         store.putMetadata(peer.identity,peer.generation,"tasks_version",tasks ? "1" : "0");
         store.putMetadata(peer.identity,peer.generation,"tasks_cancel_version",
                 tasks && cancelVersion(response)==1 && hooks.taskCancelVersion()==1 ? "1" : "0");
+        rememberTaskEdits(peer, response, tasks);
         PointsOrder points = rememberPoints(peer, response);
         pointsProjectionDelta = points != PointsOrder.UNSUPPORTED && supportsPointsProjectionDelta(response);
         pointsShopIcons = points != PointsOrder.UNSUPPORTED && supportsPointsShopIcons(response);
@@ -329,6 +334,7 @@ public final class RemoteSession {
         boolean cancellation = tasks && cancelVersion(hello)==1 && hooks.taskCancelVersion()==1;
         store.putMetadata(peer.identity,peer.generation,"tasks_cancel_version",cancellation ? "1" : "0");
         if (cancellation) ready.put("taskCancelVersion",1);
+        if (rememberTaskEdits(peer, hello, tasks)) ready.put("taskEditVersion", TaskPeer.EDIT_VERSION);
         PointsOrder points = rememberPoints(peer, hello);
         pointsProjectionDelta = points != PointsOrder.UNSUPPORTED && supportsPointsProjectionDelta(hello);
         pointsShopIcons = points != PointsOrder.UNSUPPORTED && supportsPointsShopIcons(hello);
@@ -764,6 +770,19 @@ public final class RemoteSession {
         long value = RemoteProtocol.integer(frame,"tasksVersion");
         if (value <= 0) throw new SecurityException("Invalid Tasks capability");
         return value;
+    }
+
+    private boolean rememberTaskEdits(RemoteStore.Peer peer, JSONObject frame, boolean tasks) throws JSONException {
+        long remote = frame.has("taskEditVersion") ? RemoteProtocol.integer(frame, "taskEditVersion") : 0;
+        if (frame.has("taskEditVersion") && remote <= 0) throw new SecurityException("Invalid task edit capability");
+        boolean edits = tasks && remote == TaskPeer.EDIT_VERSION && hooks.taskEditVersion() == TaskPeer.EDIT_VERSION;
+        String version = edits ? Integer.toString(TaskPeer.EDIT_VERSION) : "0";
+        synchronized (store) {
+            if (version.equals(store.metadata(peer.identity, peer.generation, TaskPeer.EDIT_CAPABILITY, "0"))) return edits;
+            store.putMetadata(peer.identity, peer.generation, TaskPeer.EDIT_CAPABILITY, version);
+        }
+        hooks.taskEditCapabilityChanged();
+        return edits;
     }
 
     private PointsOrder rememberPoints(RemoteStore.Peer peer, JSONObject frame) throws JSONException {

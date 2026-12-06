@@ -45,6 +45,12 @@ public final class TaskDefinition {
         this.pointsReward = pointsReward;
     }
     public boolean recurring() { return !weekdays.isEmpty(); }
+    boolean sameTerms(TaskDefinition other) {
+        return id.equals(other.id) && firstStart.equals(other.firstStart) && zone.equals(other.zone)
+                && durationMillis == other.durationMillis && weekdays.equals(other.weekdays)
+                && allowRefusal == other.allowRefusal && failureTribute == other.failureTribute
+                && pointsReward == other.pointsReward;
+    }
     public boolean occursOn(LocalDate date) {
         return !date.isBefore(firstStart.toLocalDate()) && date.getYear() <= 2100
                 && (recurring() ? weekdays.contains(date.getDayOfWeek()) : date.equals(firstStart.toLocalDate()));

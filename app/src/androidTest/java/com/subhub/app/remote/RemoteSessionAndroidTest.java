@@ -816,6 +816,32 @@ public class RemoteSessionAndroidTest {
         assertFalse(dom.hasPendingBatch(st.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION));
     }
 
+    @Test public void taskEditCapabilityIsMutualAndClearsWhenAnOlderPeerReconnects() throws Exception {
+        dh.splitLanes = sh.splitLanes = true;
+        dh.taskEditFixture = sh.taskEditFixture = true;
+        dh.taskEditVersion = com.subhub.app.tasks.TaskPeer.EDIT_VERSION;
+        String metadata = com.subhub.app.tasks.TaskPeer.EDIT_CAPABILITY;
+        exchange(true, false);
+        assertEquals("0", dom.metadata(st.localIdentity(), generation, metadata, "0"));
+        assertEquals("0", sub.metadata(dt.localIdentity(), generation, metadata, "0"));
+
+        sh.taskEditVersion = com.subhub.app.tasks.TaskPeer.EDIT_VERSION;
+        exchange(false, false);
+        assertEquals("1", dom.metadata(st.localIdentity(), generation, metadata, "0"));
+        assertEquals("1", sub.metadata(dt.localIdentity(), generation, metadata, "0"));
+        assertEquals(1, dh.taskEditCapabilityChanges);
+        assertEquals(1, sh.taskEditCapabilityChanges);
+
+        dh.taskEditVersion = 0;
+        exchange(true, false);
+        assertEquals("0", dom.metadata(st.localIdentity(), generation, metadata, "0"));
+        assertEquals("0", sub.metadata(dt.localIdentity(), generation, metadata, "0"));
+        assertEquals(2, dh.taskEditCapabilityChanges);
+        assertEquals(2, sh.taskEditCapabilityChanges);
+        assertEquals("1", dom.metadata(st.localIdentity(), generation, "tasks_version", "0"));
+        assertEquals("1", sub.metadata(dt.localIdentity(), generation, "tasks_version", "0"));
+    }
+
     @Test public void olderLanesV2PeerWithholdsScopedRowsButContinuesCompatibleSync() throws Exception {
         dh.splitLanes = sh.splitLanes = true;
         sh.appScopes = true;
@@ -1261,9 +1287,13 @@ public class RemoteSessionAndroidTest {
         int iconVersion,iconCalls;
         int iconChunks,iconsAck;long iconResumeOffset=-1;
         boolean iconProgress, bulkTasks, bulkJournal, offerTaskMediaBurst, negotiatedTaskMediaBurst;
+        boolean taskEditFixture;
+        int taskEditVersion, taskEditCapabilityChanges;
         List<String> bulkOrder;
         com.subhub.app.remote.icons.AppIconExchange realIcons;Runnable beforeIcons=()->{};
-        @Override public int tasksVersion() { return bulkTasks ? 1 : 0; }
+        @Override public int tasksVersion() { return bulkTasks || taskEditFixture ? 1 : 0; }
+        @Override public int taskEditVersion() { return taskEditVersion; }
+        @Override public void taskEditCapabilityChanged() { taskEditCapabilityChanges++; }
         @Override public int journalVersion() { return bulkJournal ? 1 : 0; }
         @Override public boolean taskMediaBurstSupported() { return offerTaskMediaBurst; }
         @Override public void phase(PeerSyncDiagnostics.Phase phase) {
@@ -1271,6 +1301,7 @@ public class RemoteSessionAndroidTest {
         }
         @Override public boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
                 PeerSyncLane lane, Runnable mediaPending, boolean taskMediaBurst) throws Exception {
+            if (taskEditFixture && lane == PeerSyncLane.INTERACTIVE) return false;
             assertEquals(PeerSyncLane.BULK, lane);
             negotiatedTaskMediaBurst = taskMediaBurst;
             bulkOrder.add("tasks");

@@ -20,9 +20,8 @@ import java.util.Set;
 final class TasksUi {
     private TasksUi() { }
 
-    static void occurrenceHeader(LinearLayout card, TaskEngine.Occurrence occurrence, int statusLabel) {
+    static void occurrenceHeader(LinearLayout card, TaskEngine.Occurrence occurrence, TaskDefinition task, int statusLabel) {
         Context context = card.getContext();
-        TaskDefinition task = occurrence.task;
         TextView title = PersonUi.text(card, task.title, true);
         title.setTextSize(24);
         ViewCompat.setAccessibilityHeading(title, true);

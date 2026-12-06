@@ -3,6 +3,10 @@
     <string name="tasks_title">Tasks</string>
     <string name="tasks_create">Create task</string>
     <string name="tasks_new">New task</string>
+    <string name="tasks_edit">Edit task</string>
+    <string name="tasks_save_changes">Save changes</string>
+    <string name="tasks_edit_changed">Task changed. Reopen it to edit.</string>
+    <string name="tasks_edit_recurring">Changes apply to this and future occurrences.</string>
     <string name="tasks_task_title">Title</string>
     <string name="tasks_body">Instructions</string>
     <string name="tasks_start">Start (yyyy-MM-dd HH:mm)</string>

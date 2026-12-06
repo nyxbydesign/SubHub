@@ -259,16 +259,18 @@ public class TaskJsonTest {
         TaskDefinition definition = definition(attachment('a'));
         for (TaskAction.Kind kind : TaskAction.Kind.values()) {
             boolean create = kind == TaskAction.Kind.CREATE;
+            boolean edit = kind == TaskAction.Kind.EDIT;
             boolean review = kind == TaskAction.Kind.ACCEPT || kind == TaskAction.Kind.DENY;
             TaskAction original = new TaskAction("action-" + kind, definition.id, kind,
                     create ? null : DATE, definition.start(DATE).toEpochMilli(),
                     kind == TaskAction.Kind.SUBMIT ? "Done" : "", review ? "proof-a" : "",
-                    Collections.emptyList(), create ? definition : null);
+                    Collections.emptyList(), create || edit ? definition : null, edit ? "original" : "");
             TaskAction parsed = TaskAction.parse(new JSONObject(original.json().toString()));
             assertEquals(RemoteProtocol.canonical(original.json()), RemoteProtocol.canonical(parsed.json()));
             assertEquals(original.domAction(), parsed.domAction());
             JSONObject wrongShape = new JSONObject(original.json().toString());
             if (create) wrongShape.put("date", DATE.toString());
+            else if (edit) wrongShape.remove("revision");
             else wrongShape.put("definition", definition.json());
             assertThrows(IllegalArgumentException.class, () -> TaskAction.parse(wrongShape));
         }
