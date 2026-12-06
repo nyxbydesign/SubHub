@@ -400,9 +400,12 @@ public final class TasksActivity extends RolePage {
             if (selected == null) {
                 model.selected = "";
                 render();
-            } else if (model.proofAttachments && state.allowed && selected.submission != null
-                    && selected.submission.attachments.size() > 1) proofAttachments(selected);
-            else { model.proofAttachments = false; detail(state, selected); }
+            } else {
+                TaskEngine.Occurrence displayed = state.displayOccurrence(selected);
+                if (model.proofAttachments && state.allowed && displayed.submission != null
+                        && displayed.submission.attachments.size() > 1) proofAttachments(displayed);
+                else { model.proofAttachments = false; detail(state, selected, displayed); }
+            }
             return;
         }
         if (model.historyPage) {
@@ -496,7 +499,8 @@ public final class TasksActivity extends RolePage {
     private void appendTaskRows(LinearLayout group, Snapshot state, List<TaskEngine.Occurrence> visible, boolean preview) {
         DateTimeFormatter dateTime = TasksUi.shortDateTime(this);
         boolean needsDivider = group.getChildCount() > 0 && !preview;
-        for (TaskEngine.Occurrence occurrence : visible) {
+        for (TaskEngine.Occurrence row : visible) {
+            TaskEngine.Occurrence occurrence = state.displayOccurrence(row);
             DateTimeFormatter display = dateTime.withZone(occurrence.task.zone);
             String timing = switch (occurrence.status) {
                 case SCHEDULED -> getString(R.string.tasks_starts, display.format(occurrence.task.start(occurrence.date)));
@@ -534,10 +538,10 @@ public final class TasksActivity extends RolePage {
 
     private record TaskRow(LinearLayout view, List<Object> signature) { }
 
-    private void detail(Snapshot state, TaskEngine.Occurrence occurrence) {
+    private void detail(Snapshot state, TaskEngine.Occurrence occurrence, TaskEngine.Occurrence displayed) {
         LinearLayout card = PersonUi.card(body);
         card.setTag("task_detail:" + occurrence.id);
-        details(card, occurrence);
+        details(card, displayed);
         if (occurrence.task.pointsRefusalCost > 0 && occurrence.canEdit(System.currentTimeMillis()))
             PersonUi.text(card, getString(R.string.tasks_refusal_cost_summary,
                     refusalAmount(occurrence.task.pointsRefusalCost)), false).setTag("task_refusal_cost:" + occurrence.id);
@@ -549,25 +553,27 @@ public final class TasksActivity extends RolePage {
             media.setTag("task_definition_media:" + occurrence.id);
             embed(media, occurrence.task.attachment, state.dom);
         }
-        if (occurrence.submission != null) {
+        TaskAction proof = displayed.submission;
+        TaskAction review = displayed.review;
+        if (proof != null) {
             LinearLayout submission = PersonUi.card(body);
             submission.setTag("task_submission:" + occurrence.id);
             LinearLayout heading = TasksUi.requestHeading(submission);
-            if (occurrence.review != null && occurrence.submission.id.equals(occurrence.review.submissionId)
-                    && (occurrence.review.kind == TaskAction.Kind.ACCEPT || occurrence.review.kind == TaskAction.Kind.DENY))
-                TasksUi.inlineBadge(heading, getString(statusLabel(occurrence.review.kind == TaskAction.Kind.ACCEPT
+            if (review != null && proof.id.equals(review.submissionId)
+                    && (review.kind == TaskAction.Kind.ACCEPT || review.kind == TaskAction.Kind.DENY))
+                TasksUi.inlineBadge(heading, getString(statusLabel(review.kind == TaskAction.Kind.ACCEPT
                         ? TaskEngine.Status.ACCEPTED : TaskEngine.Status.DENIED)))
-                        .setTag("task_submission_verdict:" + occurrence.submission.id);
+                        .setTag("task_submission_verdict:" + proof.id);
             else if (occurrence.status == TaskEngine.Status.PENDING)
                 TasksUi.inlineBadge(heading, getString(R.string.tasks_pending));
-            completionTime(submission, occurrence);
+            completionTime(submission, displayed);
             int headerChildren = submission.getChildCount();
             TasksUi.divider(submission);
-            if (occurrence.submission.kind == TaskAction.Kind.OUTSIDE)
+            if (proof.kind == TaskAction.Kind.OUTSIDE)
                 PersonUi.text(submission, getString(R.string.tasks_outside_pending), false);
             else {
-                if (!occurrence.submission.text.isEmpty()) PersonUi.text(submission, occurrence.submission.text, false);
-                List<TaskAttachment> attachments = occurrence.submission.attachments;
+                if (!proof.text.isEmpty()) PersonUi.text(submission, proof.text, false);
+                List<TaskAttachment> attachments = proof.attachments;
                 if (state.allowed && attachments.size() == 1 && inlineAuthorized())
                     embed(submission, attachments.get(0), state.dom);
                 else if (state.allowed && attachments.size() > 1)
@@ -772,9 +778,12 @@ public final class TasksActivity extends RolePage {
                 || occurrence.status == TaskEngine.Status.DENIED) ? 0 : statusLabel(occurrence.status);
         TasksUi.occurrenceHeader(card, occurrence, task, status);
         int reward = model.snapshot.pointsReward(task);
-        if (reward > 0 && !occurrence.inHistory())
-            PersonUi.text(card, getResources().getQuantityString(R.plurals.tasks_points_reward_amount, reward, reward), false)
-                    .setTag("task_points_reward:" + occurrence.id);
+        if (reward > 0 && !occurrence.inHistory()) {
+            TextView rewardNote = PersonUi.text(card,
+                    getResources().getQuantityString(R.plurals.tasks_points_reward_amount, reward, reward), false);
+            rewardNote.setTextColor(getColor(R.color.text_muted));
+            rewardNote.setTag("task_points_reward:" + occurrence.id);
+        }
     }
 
     private void completionTime(LinearLayout card, TaskEngine.Occurrence occurrence) {
@@ -1157,6 +1166,7 @@ public final class TasksActivity extends RolePage {
         boolean valid = true, dom, allowed, chosen, canCreate, canEdit, canOptOut, supported, canCancel, canAwardPoints, internal;
         boolean canPriceRefusal;
         List<TaskEngine.Occurrence> rows = List.of();
+        final Map<String, TaskEngine.Occurrence> historyDisplay = new HashMap<>();
         Map<String, Integer> pointsRewards = Map.of();
         final Set<String> refused = new HashSet<>();
         List<Object> contentSignature, contextSignature;
@@ -1168,6 +1178,9 @@ public final class TasksActivity extends RolePage {
         TaskEngine.Occurrence find(String id) {
             for (TaskEngine.Occurrence row : rows) if (row.id.equals(id)) return row;
             return null;
+        }
+        TaskEngine.Occurrence displayOccurrence(TaskEngine.Occurrence row) {
+            return historyDisplay.getOrDefault(row.id, row);
         }
         static Snapshot read(TaskRepository repo, Context app, TasksMainTarget mainTarget) throws Exception {
             if (mainTarget != null) mainTarget.requireCurrent(app);
@@ -1202,9 +1215,12 @@ public final class TasksActivity extends RolePage {
                     value.supported, value.canCancel, value.canAwardPoints, value.canPriceRefusal, new java.util.TreeSet<>(value.refused)));
             value.contextSignature = new ArrayList<>(content);
             for (TaskEngine.Occurrence row : value.rows) {
-                List<Object> fields = java.util.Arrays.asList(row.id, row.revisionId, row.status, row.historyEnteredAt, row.task.json().toString(),
-                        value.pointsReward(row.task), row.submission == null ? null : row.submission.json().toString(),
-                        row.review == null ? null : row.review.json().toString());
+                TaskEngine.Occurrence displayed = engine.historyOccurrence(row);
+                if (displayed != row) value.historyDisplay.put(row.id, displayed);
+                List<Object> fields = java.util.Arrays.asList(row.id, row.revisionId, row.status, row.historyEnteredAt,
+                        displayed.status, displayed.outcomeAt, row.task.json().toString(), value.pointsReward(row.task),
+                        displayed.submission == null ? null : displayed.submission.json().toString(),
+                        displayed.review == null ? null : displayed.review.json().toString());
                 value.rowSignatures.put(row.id, fields);
                 content.add(fields);
             }

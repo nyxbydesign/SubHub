@@ -866,7 +866,7 @@ public final class TasksAndroidTest {
         TaskDefinition approved, declined, cancelled, refused, skipped, scheduled, running, expired;
         TaskAction approvedProof, declinedProof;
         synchronized (SubFeaturePolicy.LOCK) {
-            approved = historyTask("old schedule approved", at - 8 * 3_600_000L, zone, 86_400_000L);
+            approved = historyTask("old schedule approved", at - 8 * 3_600_000L, zone, 86_400_000L, true, 1);
             declined = historyTask("new schedule declined", at - 3_600_000L, zone, 86_400_000L);
             cancelled = historyTask("cancelled pending request", at - 4 * 3_600_000L, zone, 86_400_000L);
             refused = historyTask("refused without completion", at - 2 * 3_600_000L, zone, 86_400_000L);
@@ -925,6 +925,11 @@ public final class TasksAndroidTest {
                 assertNotNull(submission);
                 assertFalse(containsText(detail, pending));
                 assertTrue(containsText(submission, pending));
+                android.widget.TextView reward = detail.findViewWithTag("task_points_reward:" + id);
+                assertNotNull(reward);
+                assertEquals(activity.getResources().getQuantityString(R.plurals.tasks_points_reward_amount, 1, 1),
+                        reward.getText().toString());
+                assertEquals(activity.getColor(R.color.text_muted), reward.getCurrentTextColor());
             });
             androidx.test.espresso.Espresso.pressBack();
             awaitTag(page, "tasks_history"); tap("tasks_history");
@@ -937,18 +942,22 @@ public final class TasksAndroidTest {
             assertPreviewTiming(page, cancelled, R.string.tasks_cancelled, 0, Instant.ofEpochMilli(at));
             assertPreviewTiming(page, expired, R.string.tasks_timed_out, 0, Instant.ofEpochMilli(at - 3_600_000L));
             captureHistoryView(page, "history-dom", null);
+            store.append(scope, historyAction(approved, TaskAction.Kind.CANCEL_SERIES, at + 120_000L, ""), true, false);
             page.recreate();
             assertHistoryPreviews(page, expected, approved, declined, cancelled, refused, skipped, expired);
             assertPreviewTiming(page, approved, R.string.tasks_approved, 0, Instant.ofEpochMilli(at + 20_000L));
             try (TaskStore reopened = new TaskStore(context)) {
                 TaskEngine.Occurrence saved = reopened.load(scope).occurrence(approved.id,
                         approved.firstStart.toLocalDate(), System.currentTimeMillis());
-                assertEquals(approvedProof.at, saved.submission.at);
+                assertEquals(TaskEngine.Status.CANCELLED, saved.status);
+                assertNull(saved.submission);
                 assertEquals(at + 20_000L, saved.historyEnteredAt);
             }
             openTask(page, approved);
             assertCompletionText(page, approved, requested);
             assertSubmissionVerdict(page, occurrenceId(approved), approvedProof.id, R.string.tasks_approved);
+            onView(withTagValue(is("cancel_task:" + occurrenceId(approved)))).check(doesNotExist());
+            onView(withTagValue(is("task_points_reward:" + occurrenceId(approved)))).check(doesNotExist());
             page.recreate();
             assertCompletionText(page, approved, requested);
             captureHistoryView(page, "approved-detail", "task_submission:" + occurrenceId(approved));
@@ -970,6 +979,7 @@ public final class TasksAndroidTest {
             }
             androidx.test.espresso.Espresso.pressBack();
             assertHistoryPreview(page, expected.subList(0, 3));
+            assertPreviewTiming(page, approved, R.string.tasks_approved, 0, Instant.ofEpochMilli(at + 20_000L));
             tap("tasks_history_open");
             assertHistoryPreviews(page, expected, approved, declined, cancelled, refused, skipped, expired);
             switchRole(page, false);
@@ -1088,9 +1098,15 @@ public final class TasksAndroidTest {
     }
 
     private TaskDefinition historyTask(String suffix, long at, ZoneId zone, long duration) throws Exception {
+        return historyTask(suffix, at, zone, duration, false, 0);
+    }
+
+    private TaskDefinition historyTask(String suffix, long at, ZoneId zone, long duration,
+            boolean recurring, int reward) throws Exception {
         LocalDateTime start = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(at), zone).withSecond(0).withNano(0);
         TaskDefinition task = new TaskDefinition(UUID.randomUUID().toString(), titlePrefix + suffix,
-                "Synthetic History instructions", start, zone, duration, Set.of(), true, false, null);
+                "Synthetic History instructions", start, zone, duration,
+                recurring ? Set.of(start.getDayOfWeek()) : Set.of(), true, false, null, reward);
         store.append(scope, new TaskAction(UUID.randomUUID().toString(), task.id, TaskAction.Kind.CREATE, null,
                 Math.min(System.currentTimeMillis(), task.start(start.toLocalDate()).toEpochMilli() - 60_000L),
                 "", "", List.of(), task), true, false);
