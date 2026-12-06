@@ -8,6 +8,9 @@ import android.widget.TextView;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.test.uiautomator.By;
+import androidx.test.uiautomator.UiDevice;
+import androidx.test.uiautomator.Until;
 import com.subhub.app.R;
 import com.subhub.app.UiAutomationStateRule;
 import com.subhub.app.appmode.AppModeManager;
@@ -174,14 +177,12 @@ public final class DeviceRoleAndroidTest {
             onView(withHint(R.string.controller_pin_label)).check(doesNotExist());
 
             onView(dom).perform(revealAboveNavigation(), click());
-            onView(withHint(R.string.authenticator_code)).check(doesNotExist());
+            onView(withHint(R.string.authenticator_code)).inRoot(isDialog()).check(doesNotExist());
             enterRemovalPin("0000");
             awaitView(withHint(R.string.controller_pin_label), hasErrorText(context.getString(R.string.controller_pin_wrong)));
-            onView(withText(R.string.device_role_remove_dom_confirm_body)).check(doesNotExist());
+            onView(withText(R.string.device_role_remove_dom_confirm_body)).inRoot(isDialog()).check(doesNotExist());
             enterRemovalPin("5729");
-            awaitView(withText(R.string.device_role_remove_dom_confirm_body), isDisplayed());
-            onView(withText(R.string.device_role_remove_dom_confirm_body)).inRoot(isDialog())
-                    .check(matches(isDisplayed()));
+            awaitRemovalConfirmation();
             onView(withText(android.R.string.cancel)).inRoot(isDialog()).perform(click());
             awaitSettingsWithoutPrompt(page, R.string.controller_pin_label);
             assertEquals(DeviceRolePreferences.Mode.BOTH, DeviceRolePreferences.get(context));
@@ -190,8 +191,9 @@ public final class DeviceRoleAndroidTest {
 
             onView(dom).perform(revealAboveNavigation(), click());
             enterRemovalPin("5729");
-            awaitView(withText(R.string.device_role_remove_dom_confirm), isDisplayed());
+            awaitRemovalConfirmation();
             onView(withText(R.string.device_role_remove_dom_confirm)).inRoot(isDialog()).perform(click());
+            awaitSettingsWithoutPrompt(page, R.string.controller_pin_label);
             awaitView(dom, org.hamcrest.Matchers.allOf(org.hamcrest.Matchers.not(isChecked()), isEnabled()));
             assertEquals(DeviceRolePreferences.Mode.SUB_ONLY, DeviceRolePreferences.get(context));
             assertTrue(new AppModeManager(context).isArmed());
@@ -204,6 +206,15 @@ public final class DeviceRoleAndroidTest {
         } finally {
             com.subhub.app.settings.SharedPreferenceTestRestore.restore(profiles, originalProfiles);
         }
+    }
+
+    private void awaitRemovalConfirmation() {
+        UiDevice device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
+        int body = R.string.device_role_remove_dom_confirm_body;
+        // The PIN prompt is dismissed before the confirmation dialog receives window focus.
+        assertTrue("The deletion confirmation did not appear",
+                device.wait(Until.hasObject(By.text(context.getString(body)).pkg(context.getPackageName())), 10_000));
+        onView(withText(body)).inRoot(isDialog()).check(matches(isDisplayed()));
     }
 
     private static void enterRemovalPin(String value) {
