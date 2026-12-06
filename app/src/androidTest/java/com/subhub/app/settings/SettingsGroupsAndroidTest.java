@@ -119,9 +119,9 @@ public class SettingsGroupsAndroidTest {
                 assertTrue(a.findViewById(R.id.button_accessibility_settings).isEnabled());
                 assertNotNull(a.findViewById(R.id.switch_hardcore_mode));
                 assertTrue(a.findViewById(R.id.switch_hardcore_mode).isEnabled());
-                View hardcore = a.findViewById(R.id.hardcore_card);
-                assertTrue(hardcore.findViewWithTag("home_card_header") instanceof com.subhub.app.people.OverviewUi.HomeHeader);
-                assertNotNull(hardcore.findViewWithTag("home_card_underline"));
+                View hardcoreCard = a.findViewById(R.id.hardcore_card);
+                assertTrue(hardcoreCard.findViewWithTag("home_card_header") instanceof com.subhub.app.people.OverviewUi.HomeHeader);
+                assertNotNull(hardcoreCard.findViewWithTag("home_card_underline"));
             });
             page.onActivity(a -> {
                 View root = a.findViewById(android.R.id.content);
