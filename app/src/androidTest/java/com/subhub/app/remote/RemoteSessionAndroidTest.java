@@ -648,7 +648,7 @@ public class RemoteSessionAndroidTest {
 
     @Test public void pointsShopPreviewsUseBulkOnlyForNegotiatedMissingCatalogs() throws Exception {
         dh.splitLanes = sh.splitLanes = true;
-        dh.shopPoints = sh.shopPoints = true;
+        dh.pointsFixture = sh.pointsFixture = true;
         dh.shopIconHead = "a".repeat(64);
         dh.shopIcons = true;
         ExecutorService bulk = Executors.newFixedThreadPool(2);
@@ -1274,14 +1274,14 @@ public class RemoteSessionAndroidTest {
         final java.util.List<String> events=new java.util.ArrayList<>();
         boolean controls,probed,priority;int controlCalls;CheckedAction beforeControls=()->{};WireTrace trace;
         boolean splitLanes, bulkRequested, startsReady;
-        boolean shopPoints, shopIcons;
+        boolean pointsFixture, shopIcons;
         int shopIconCalls;
         String shopIconHead = "";
         java.util.function.BooleanSupplier moreBulk = () -> false;
         boolean appScopes;
         @Override public boolean appScopesSupported() { return appScopes; }
         @Override public boolean splitLanes() { return splitLanes; }
-        @Override public int pointsVersion() { return shopPoints ? com.subhub.app.points.PointsPeer.VERSION : 0; }
+        @Override public int pointsVersion() { return pointsFixture ? com.subhub.app.points.PointsPeer.VERSION : 0; }
         @Override public boolean pointsShopIconsSupported() { return shopIcons; }
         @Override public String pointsShopIconsHead(RemoteStore.Peer peer) { return shopIconHead; }
         @Override public void clearLegacyPointsShopIcons(RemoteStore.Peer peer) { shopIconHead = ""; }
@@ -1309,7 +1309,7 @@ public class RemoteSessionAndroidTest {
         int iconVersion,iconCalls;
         int iconChunks,iconsAck;long iconResumeOffset=-1;
         boolean iconProgress, bulkTasks, bulkJournal, offerTaskMediaBurst, negotiatedTaskMediaBurst;
-        boolean taskCapabilityFixture, pointsFixture;
+        boolean taskCapabilityFixture;
         int taskEditVersion, taskEditCapabilityChanges, refusalCostVersion;
         List<String> bulkOrder;
         com.subhub.app.remote.icons.AppIconExchange realIcons;Runnable beforeIcons=()->{};
@@ -1317,7 +1317,6 @@ public class RemoteSessionAndroidTest {
         @Override public int taskEditVersion() { return taskEditVersion; }
         @Override public void taskEditCapabilityChanged() { taskEditCapabilityChanges++; }
         @Override public int taskRefusalCostVersion() { return refusalCostVersion; }
-        @Override public int pointsVersion() { return pointsFixture ? com.subhub.app.points.PointsPeer.VERSION : 0; }
         @Override public int journalVersion() { return bulkJournal ? 1 : 0; }
         @Override public boolean taskMediaBurstSupported() { return offerTaskMediaBurst; }
         @Override public void phase(PeerSyncDiagnostics.Phase phase) {
