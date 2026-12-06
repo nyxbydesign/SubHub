@@ -54,7 +54,7 @@ public final class RoleOnboardingAndroidTest {
         context.getSharedPreferences("subhub_controller_auth", 0).edit().clear().commit();
         context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
                 .remove("controller_pin_salt").remove("controller_pin_hash").remove("controller_keyholder_optional")
-                .remove("has_seen_onboarding").putString(DeviceRolePreferences.KEY_MODE, Mode.BOTH.name()).commit();
+                .remove("has_seen_onboarding").remove(DeviceRolePreferences.KEY_MODE).commit();
         ControllerPinManager.enterSubMode();
     }
     @After public void restore() {
@@ -67,7 +67,16 @@ public final class RoleOnboardingAndroidTest {
             assertEquals(OnboardingFlow.ROLE, OnboardingTestSupport.pageId(page));
             page.onActivity(activity -> {
                 assertEquals(2, ((ViewGroup) activity.findViewById(R.id.tour_content)).getChildCount());
-                assertEquals(3, ((ViewGroup) activity.findViewById(R.id.onboarding_role_choice)).getChildCount());
+                ViewGroup choices = activity.findViewById(R.id.onboarding_role_choice);
+                assertEquals(2, choices.getChildCount());
+                CheckBox sub = choices.findViewWithTag("device_role:sub");
+                CheckBox dom = choices.findViewWithTag("device_role:dom");
+                assertEquals(activity.getString(R.string.onboarding_role_sub), sub.getText().toString());
+                assertEquals(activity.getString(R.string.onboarding_role_dom), dom.getText().toString());
+                assertNotNull(sub.getCompoundDrawablesRelative()[1]);
+                assertNotNull(dom.getCompoundDrawablesRelative()[1]);
+                assertFalse(sub.isChecked());
+                assertFalse(dom.isChecked());
                 assertNull(activity.findViewById(R.id.onboarding_graphic));
                 assertFalse(activity.findViewById(R.id.tour_next).isEnabled());
                 assertEquals(View.GONE, activity.findViewById(R.id.tour_skip).getVisibility());
@@ -120,9 +129,14 @@ public final class RoleOnboardingAndroidTest {
 
     @Test public void bothRequiresMatchingSwitchPinBeforeChangingRoleAndSurvivesRecreation() {
         try (ActivityScenario<OnboardingActivity> page = ActivityScenario.launch(OnboardingActivity.class)) {
-            OnboardingTestSupport.choose(page, Mode.SUB_ONLY);
+            onView(withTagValue(is("device_role:sub"))).perform(scrollTo(), click()).check(matches(isChecked()));
+            assertEquals(Mode.BOTH, DeviceRolePreferences.get(context));
+            onView(withId(R.id.tour_next)).perform(click());
             pressBack();
-            OnboardingTestSupport.choose(page, Mode.BOTH);
+            onView(withTagValue(is("device_role:dom"))).perform(scrollTo(), click()).check(matches(isChecked()));
+            onView(withTagValue(is("device_role:sub"))).check(matches(isChecked()));
+            assertEquals(Mode.SUB_ONLY, DeviceRolePreferences.get(context));
+            onView(withId(R.id.tour_next)).perform(click());
             assertEquals(OnboardingFlow.BOTH_SWITCH_PIN, OnboardingTestSupport.pageId(page));
             assertEquals(Mode.SUB_ONLY, DeviceRolePreferences.get(context));
             assertFalse(ControllerPinManager.isConfigured(context));
@@ -277,7 +291,7 @@ public final class RoleOnboardingAndroidTest {
         if (view.getVisibility() != View.VISIBLE) return;
         if (view instanceof TextView && ("onboarding_copy".equals(view.getTag())
                 || view.getId() == R.id.tour_step_title || view.getId() == R.id.tour_next
-                || view.getId() == R.id.tour_skip || view instanceof RadioButton)) {
+                || view.getId() == R.id.tour_skip || view instanceof CheckBox)) {
             TextView text = (TextView) view;
             assertNotNull("Native text is laid out", text.getLayout());
             int width = text.getWidth() - text.getCompoundPaddingLeft() - text.getCompoundPaddingRight();
@@ -314,6 +328,8 @@ public final class RoleOnboardingAndroidTest {
 
     @Test public void managedSetupCanResumeItsExistingRoleWithoutGrantingDomInvitations() {
         final List<Boolean> opened = new ArrayList<>();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
+        ControllerPinManager.enterSubMode();
         People.installConnectionUi(new ConnectionUi() {
             @Override public void openPairing(android.app.Activity activity) { fail("Direction is required"); }
             @Override public void openPairing(android.app.Activity activity, boolean dom) { opened.add(dom); }
@@ -328,7 +344,9 @@ public final class RoleOnboardingAndroidTest {
             });
             People.installRemoteAuthority(() -> true);
             try (ActivityScenario<OnboardingActivity> page = ActivityScenario.launch(OnboardingActivity.class)) {
-                onView(withTagValue(is("device_role:DOM_ONLY"))).perform(scrollTo(), click());
+                onView(withTagValue(is("device_role:sub"))).perform(scrollTo(), click())
+                        .check(matches(org.hamcrest.Matchers.not(isChecked())));
+                onView(withId(R.id.tour_next)).perform(click());
                 assertEquals(Mode.BOTH, DeviceRolePreferences.get(context));
                 assertEquals(OnboardingFlow.ROLE, OnboardingTestSupport.pageId(page));
                 OnboardingTestSupport.choose(page, Mode.BOTH);
@@ -344,28 +362,29 @@ public final class RoleOnboardingAndroidTest {
 
     @Test public void replayingAnotherRoleKeepsDeviceCapabilitiesAndPermissionScope() {
         assertTrue(DeviceRolePreferences.set(context, Mode.DOM_ONLY));
-        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468")); ControllerPinManager.enterSubMode();
         OnboardingState.complete(context);
         Map<String, ?> completed = new LinkedHashMap<>(context.getSharedPreferences("subhub_onboarding", 0).getAll());
+        Map<String, ?> settings = new LinkedHashMap<>(new SettingsRepository(context).preferences().getAll());
         try (ActivityScenario<OnboardingActivity> page = ActivityScenario.launch(
                 new Intent(context, OnboardingActivity.class).putExtra(OnboardingActivity.REPLAY, true))) {
             OnboardingTestSupport.goTo(page, "device_permissions", Mode.SUB_ONLY);
             assertEquals(Mode.DOM_ONLY, DeviceRolePreferences.get(context));
             onView(withText(R.string.tour_accessibility_title)).check(doesNotExist());
             onView(withText(R.string.tour_overlay_title)).check(doesNotExist());
-            assertFalse(ControllerPinManager.isDomModeActive());
+            assertTrue(DeviceRolePreferences.isDomWorkspace(context));
             onView(withId(R.id.tour_skip)).perform(click());
         }
         assertEquals(completed, context.getSharedPreferences("subhub_onboarding", 0).getAll());
         assertEquals(Mode.DOM_ONLY, DeviceRolePreferences.get(context));
-        assertTrue(ControllerPinManager.isConfigured(context));
+        assertEquals(settings, new SettingsRepository(context).preferences().getAll());
+        assertFalse(ControllerPinManager.isConfigured(context));
     }
 
     private void appendTextWitness(View view, org.json.JSONArray measured) {
         if (view.getVisibility() != View.VISIBLE) return;
         if (view instanceof TextView && ("onboarding_copy".equals(view.getTag())
                 || view.getId() == R.id.tour_step_title || view.getId() == R.id.tour_next
-                || view.getId() == R.id.tour_skip || view instanceof RadioButton)) {
+                || view.getId() == R.id.tour_skip || view instanceof CheckBox)) {
             TextView text = (TextView) view;
             try {
                 org.json.JSONObject item = new org.json.JSONObject().put("text", text.getText().toString())

@@ -81,6 +81,32 @@ public final class InternalTaskRuntime {
         InternalTaskRuntime runtime = peek(physical);
         if (runtime != null && runtime.data == data) runtime.request(generation);
     }
+
+    public static void retireForLocalDomRemoval(Context physical, InternalSubData data) {
+        InternalTaskRuntime runtime = peek(physical);
+        if (runtime == null) {
+            awaitSchedule(WorkManager.getInstance(physical).cancelUniqueWork(InternalTaskScheduler.UNIQUE_WORK_NAME));
+            return;
+        }
+        if (runtime.data != data) throw new SecurityException("Different internal Tasks host");
+        runtime.retired = true;
+        CompletableFuture<Void> stopped = new CompletableFuture<>();
+        data.execute(() -> {
+            try {
+                runtime.scheduler.close();
+                stopped.complete(null);
+            } catch (RuntimeException failure) { stopped.completeExceptionally(failure); }
+        });
+        data.await(stopped);
+        synchronized (INSTALLATIONS) {
+            Installation installation = INSTALLATIONS.get(physical.getApplicationContext());
+            if (installation != null && installation.runtime == runtime) installation.runtime = null;
+        }
+    }
+
+    public static void closeLocalDomTaskStore(InternalSubData data) {
+        InternalTaskBackend.closeRetired(data);
+    }
     private static InternalTaskRuntime peek(Context physical) {
         synchronized (INSTALLATIONS) {
             Installation installation = INSTALLATIONS.get(physical.getApplicationContext());
@@ -107,6 +133,7 @@ public final class InternalTaskRuntime {
     private CompletableFuture<Void> pending;
     private String pendingGeneration;
     private boolean retryScheduled;
+    private volatile boolean retired;
     private InternalTaskRuntime(Context physical, InternalSubData data, int started) {
         this.physical = physical; this.data = data; notifications = new InternalTaskNotifications(physical);
         scheduler = new InternalTaskScheduler(this::requireOwner, new InternalTaskScheduler.Scheduling() {
@@ -147,9 +174,10 @@ public final class InternalTaskRuntime {
     }
     private boolean current(String generation) {
         InternalSubRecord record = data.acknowledged();
-        return data.ownerDataReady() && record.visible && record.tasksResumeAfterMillis > 0 && record.generation.equals(generation);
+        return !retired && data.ownerDataReady() && record.visible && record.tasksResumeAfterMillis > 0 && record.generation.equals(generation);
     }
     private void lifecycle(boolean started) {
+        if (retired) return;
         data.execute(() -> {
             try { if (started) scheduler.activityStarted(); else scheduler.activityStopped(); }
             catch (RuntimeException unavailable) { retry(); }
@@ -157,6 +185,7 @@ public final class InternalTaskRuntime {
     }
     private void reconcile() {
         requireOwner();
+        if (retired) return;
         try {
             InternalSubRecord record = data.acknowledged();
             if (record.visible && record.tasksResumeAfterMillis <= 0)
@@ -204,12 +233,13 @@ public final class InternalTaskRuntime {
         return result;
     }
     private synchronized void retry() {
+        if (retired) return;
         deferred();
         if (retryScheduled) return;
         retryScheduled = true;
         CLOCK.schedule(() -> {
             synchronized (InternalTaskRuntime.this) { retryScheduled = false; }
-            data.execute(this::reconcile);
+            if (!retired) data.execute(this::reconcile);
         }, InternalTaskScheduler.FOREGROUND_INTERVAL_MILLIS, TimeUnit.MILLISECONDS);
     }
     private static void awaitSchedule(androidx.work.Operation operation) {

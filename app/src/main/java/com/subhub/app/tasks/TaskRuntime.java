@@ -52,6 +52,19 @@ public final class TaskRuntime {
         return new RemoteAssets(new File(context.getFilesDir(), "tasks-media/" + scope));
     }
 
+    public void removeLocalDomScopes(Set<String> scopes) {
+        if (!DeviceRolePreferences.isLocalDomCleanupAuthorized(context))
+            throw new SecurityException("Local Dom removal is not admitted");
+        for (String scope : scopes) mediaDemand.invalidate(scope);
+        store.removeLocalDomScopes(scopes);
+        android.app.NotificationManager notifications = context.getSystemService(android.app.NotificationManager.class);
+        for (android.service.notification.StatusBarNotification notice : notifications.getActiveNotifications()) {
+            String tag = notice.getTag();
+            if (tag != null && scopes.stream().anyMatch(scope -> tag.startsWith("tasks:" + scope + ":")))
+                notifications.cancel(tag, notice.getId());
+        }
+    }
+
     /** Observes the existing journal without preparing offers or waking Tasks. */
     public static long pendingPeerActions(String scope) {
         TaskRuntime runtime = instance;

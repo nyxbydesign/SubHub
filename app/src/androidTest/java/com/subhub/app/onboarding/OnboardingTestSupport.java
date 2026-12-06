@@ -5,6 +5,7 @@ import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.action.ViewActions.closeSoftKeyboard;
 import static androidx.test.espresso.action.ViewActions.replaceText;
 import static androidx.test.espresso.action.ViewActions.scrollTo;
+import static androidx.test.espresso.matcher.ViewMatchers.isChecked;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withTagValue;
 import static org.hamcrest.Matchers.is;
@@ -29,8 +30,24 @@ public final class OnboardingTestSupport {
     }
     public static void choose(ActivityScenario<OnboardingActivity> page, Mode role) {
         assertEquals(OnboardingFlow.ROLE, pageId(page));
-        onView(withTagValue(is("device_role:" + role.name()))).perform(scrollTo(), click());
+        boolean sub = role != Mode.DOM_ONLY;
+        boolean dom = role != Mode.SUB_ONLY;
+        if (sub) selectTile("device_role:sub", true);
+        if (dom) selectTile("device_role:dom", true);
+        if (!sub) selectTile("device_role:sub", false);
+        if (!dom) selectTile("device_role:dom", false);
         onView(withId(R.id.tour_next)).perform(click());
+    }
+
+    private static void selectTile(String tag, boolean checked) {
+        var tile = onView(withTagValue(is(tag)));
+        var desired = checked ? isChecked() : org.hamcrest.Matchers.not(isChecked());
+        try {
+            tile.check(androidx.test.espresso.assertion.ViewAssertions.matches(desired));
+            return;
+        } catch (AssertionError mismatch) {
+            tile.perform(scrollTo(), click()).check(androidx.test.espresso.assertion.ViewAssertions.matches(desired));
+        }
     }
     private static boolean showsSwitchPin(ActivityScenario<OnboardingActivity> page) {
         java.util.concurrent.atomic.AtomicBoolean present = new java.util.concurrent.atomic.AtomicBoolean();

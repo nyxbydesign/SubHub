@@ -26,8 +26,16 @@ public final class ControllerPinGate {
 
     /** Selecting Both creates its workspace switch PIN before changing the device role. */
     public static void setupBothPin(Activity activity, Runnable changed) {
+        setupBothPin(activity, null, false, changed);
+    }
+
+    private static void setupBothPin(Activity activity, ControllerPinManager.FirstLocalPinWitness firstLocal,
+            boolean enterWorkspace, Runnable changed) {
+        Context app = activity.getApplicationContext();
         KeyholderProvider provider = com.subhub.app.people.People.keyholder();
-        if (!allowsLocalSetup(provider)) { notifyLocked(activity); return; }
+        java.util.function.BooleanSupplier current = firstLocal == null ? () -> allowsLocalSetup(provider)
+                : () -> ControllerPinManager.isFirstLocalPinCurrent(app, firstLocal);
+        if (!current.getAsBoolean()) { notifyLocked(activity); return; }
         LinearLayout panel = ThemedDialogs.formPanel(activity);
         panel.addView(ThemedDialogs.formTitle(activity, activity.getString(R.string.controller_pin_setup_title)));
         panel.addView(explainer(activity, activity.getString(R.string.controller_pin_setup_body)));
@@ -35,6 +43,8 @@ public final class ControllerPinGate {
         EditText confirmation = pinInput(activity, R.string.controller_pin_confirm_label);
         panel.addView(pin);
         panel.addView(confirmation);
+        AsyncUiScope work = AsyncUiScope.forContext(activity);
+        String job = "first-local-dom-pin:" + android.view.View.generateViewId();
         AlertDialog dialog = ThemedDialogs.builder(activity).setView(panel)
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton(R.string.controller_pin_set, null).create();
@@ -43,12 +53,25 @@ public final class ControllerPinGate {
             bindSubmit(dialog, pin, confirmation);
             com.subhub.app.util.InputFocusPolicy.focusController(dialog, pin);
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-                if (!allowsLocalSetup(provider)) { dialog.dismiss(); return; }
+                if (work.isPending(job)) return;
+                if (!current.getAsBoolean()) { dialog.dismiss(); return; }
                 String value = pin.getText().toString();
                 if (!value.matches("[0-9]{4,12}")) {
                     pin.setError(activity.getString(R.string.controller_pin_invalid));
                 } else if (!value.contentEquals(confirmation.getText())) {
                     confirmation.setError(activity.getString(R.string.controller_pin_mismatch));
+                } else if (firstLocal != null) {
+                    setRecoveryFormEnabled(dialog, false, pin, confirmation);
+                    work.loadSerial(job, () -> ControllerPinManager.enrollFirstLocalPin(app, firstLocal, value)
+                                    && (!enterWorkspace || ControllerPinManager.verifyLocalDomWorkspace(app, value)),
+                            saved -> {
+                                dialog.dismiss();
+                                if (saved) changed.run();
+                                else showLocalPinSaveUnavailable(activity);
+                            }, failure -> {
+                                dialog.dismiss();
+                                showLocalPinSaveUnavailable(activity);
+                            });
                 } else if (!DeviceRolePreferences.enableBoth(activity, value)) {
                     pin.setError(activity.getString(R.string.device_role_pin_save_unavailable));
                 } else {
@@ -58,7 +81,12 @@ public final class ControllerPinGate {
             });
         });
         dialog.show();
-        watchAuthority(activity, dialog, () -> allowsLocalSetup(provider), () -> {});
+        watchAuthority(activity, dialog, () -> work.isPending(job) || current.getAsBoolean(), () -> {});
+    }
+
+    private static void showLocalPinSaveUnavailable(Activity activity) {
+        android.widget.Toast.makeText(activity, R.string.device_role_pin_save_unavailable,
+                android.widget.Toast.LENGTH_LONG).show();
     }
 
     /** A paired legacy Both device can enroll only its missing workspace switch PIN. */
@@ -201,14 +229,127 @@ public final class ControllerPinGate {
 
     /** Explicit Sub-to-Dom navigation on a Both device uses its local workspace PIN. */
     public static void unlockDomWorkspace(Activity activity, Runnable authorized, boolean finishOnCancel) {
+        ControllerPinManager.FirstLocalPinWitness firstLocal = ControllerPinManager.captureFirstLocalPin(activity);
         if (DeviceRolePreferences.supportsDom(activity) && ControllerPinManager.isDomWorkspaceUnlocked()) {
             authorized.run();
+        } else if (firstLocal != null) {
+            setupBothPin(activity, firstLocal, true, authorized);
         } else if (ControllerPinManager.canUnlockLocalDomWorkspace(activity)) {
             showCredentialPrompt(activity, authorized, finishOnCancel, true);
         } else {
             notifyLocked(activity);
             if (finishOnCancel) activity.finish();
         }
+    }
+
+    /** A local PIN proof for deletion never switches workspace or borrows the paired authorization. */
+    public static void confirmLocalDomRemoval(Activity activity, Runnable applied, Runnable refresh) {
+        Context app = activity.getApplicationContext();
+        ControllerPinManager.LocalDomRemovalWitness witness = ControllerPinManager.captureLocalDomRemoval(app);
+        if (witness == null) {
+            ControllerPinManager.FirstLocalPinWitness first = ControllerPinManager.captureFirstLocalPin(app);
+            Runnable retry = () -> confirmLocalDomRemoval(activity, applied, refresh);
+            if (first != null) {
+                setupBothPin(activity, first, false, retry);
+            } else {
+                AsyncUiScope work = AsyncUiScope.forContext(activity);
+                String job = "local-dom-removal-pin-recovery";
+                if (!work.isPending(job)) {
+                    work.load(job, () -> ControllerPinManager.capturePairedBothPinRecovery(app), paired -> {
+                        if (paired != null) recoverPairedBothPin(activity, paired, retry, refresh);
+                        else if (ControllerPinManager.canEnrollUnconfiguredLocalBoth(app)
+                                && allowsLocalSetup(com.subhub.app.people.People.keyholder())) setupBothPin(activity, retry);
+                        else showLocalDomRemovalUnavailable(activity);
+                    }, failure -> showLocalDomRemovalUnavailable(activity));
+                }
+            }
+            return;
+        }
+        LinearLayout panel = ThemedDialogs.formPanel(activity);
+        panel.addView(ThemedDialogs.formTitle(activity, activity.getString(R.string.device_role_remove_dom_title)));
+        panel.addView(explainer(activity, activity.getString(R.string.device_role_remove_dom_pin_body)));
+        EditText pin = pinInput(activity, R.string.controller_pin_label);
+        panel.addView(pin);
+        AsyncUiScope work = AsyncUiScope.forContext(activity);
+        String job = "verify-local-dom-removal:" + android.view.View.generateViewId();
+        AlertDialog dialog = ThemedDialogs.builder(activity).setView(panel)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.device_role_remove_dom_continue, null).create();
+        dialog.setOnShowListener(ignored -> {
+            styleSecureDialog(dialog);
+            bindSubmit(dialog, pin);
+            com.subhub.app.util.InputFocusPolicy.focusController(dialog, pin);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                if (work.isPending(job)) return;
+                String value = pin.getText().toString();
+                if (!value.matches("[0-9]{4,12}")) {
+                    pin.setError(activity.getString(R.string.controller_pin_invalid));
+                    return;
+                }
+                setRecoveryFormEnabled(dialog, false, pin);
+                work.load(job, () -> ControllerPinManager.verifyLocalDomRemoval(app, witness, value), authorization -> {
+                    if (!dialog.isShowing()) return;
+                    if (authorization != null) {
+                        dialog.dismiss();
+                        showLocalDomRemovalConfirmation(activity, authorization, applied, refresh);
+                    } else if (ControllerPinManager.isLocalDomRemovalCurrent(app, witness)) {
+                        setRecoveryFormEnabled(dialog, true, pin);
+                        pin.setError(activity.getString(R.string.controller_pin_wrong));
+                    } else {
+                        dialog.dismiss();
+                        refresh.run();
+                        showLocalDomRemovalUnavailable(activity);
+                    }
+                }, failure -> {
+                    dialog.dismiss();
+                    refresh.run();
+                    showLocalDomRemovalUnavailable(activity);
+                });
+            });
+        });
+        dialog.show();
+        watchAuthority(activity, dialog, () -> work.isPending(job)
+                || ControllerPinManager.isLocalDomRemovalCurrent(app, witness), refresh);
+    }
+
+    private static void showLocalDomRemovalConfirmation(Activity activity,
+            ControllerPinManager.LocalDomRemovalAuthorization authorization, Runnable applied, Runnable refresh) {
+        Context app = activity.getApplicationContext();
+        AsyncUiScope work = AsyncUiScope.forContext(activity);
+        String job = "remove-local-dom:" + android.view.View.generateViewId();
+        LinearLayout panel = ThemedDialogs.formPanel(activity);
+        panel.addView(ThemedDialogs.formTitle(activity, activity.getString(R.string.device_role_remove_dom_title)));
+        panel.addView(explainer(activity, activity.getString(R.string.device_role_remove_dom_confirm_body)));
+        AlertDialog dialog = ThemedDialogs.builder(activity).setView(panel)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.device_role_remove_dom_confirm, null).create();
+        dialog.setOnShowListener(ignored -> {
+            styleSecureDialog(dialog);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                if (work.isPending(job)) return;
+                setRecoveryFormEnabled(dialog, false);
+                work.loadSerial(job, () -> DeviceRolePreferences.beginLocalDomRemoval(app, authorization), saved -> {
+                    dialog.dismiss();
+                    if (saved) applied.run();
+                    else {
+                        refresh.run();
+                        showLocalDomRemovalUnavailable(activity);
+                    }
+                }, failure -> {
+                    dialog.dismiss();
+                    refresh.run();
+                    showLocalDomRemovalUnavailable(activity);
+                });
+            });
+        });
+        dialog.show();
+        watchAuthority(activity, dialog, () -> work.isPending(job)
+                || ControllerPinManager.isLocalDomRemovalAuthorized(app, authorization), refresh);
+    }
+
+    private static void showLocalDomRemovalUnavailable(Activity activity) {
+        android.widget.Toast.makeText(activity, R.string.device_role_remove_dom_unavailable,
+                android.widget.Toast.LENGTH_LONG).show();
     }
 
     public static void requireDomWorkspace(Activity activity, Runnable authorized, boolean finishIfLocked) {

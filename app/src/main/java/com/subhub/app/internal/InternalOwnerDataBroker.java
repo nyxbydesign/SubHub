@@ -69,6 +69,11 @@ public final class InternalOwnerDataBroker {
             return value;
         }
     }
+
+    /** The caller already has an acknowledged closeAfterDrain result. */
+    public static void detachClosed(InternalSubData host) {
+        synchronized (OPEN) { OPEN.remove(host); }
+    }
     private InternalOwnerDataBroker(Context physical, InternalSubData host,
             OwnerDataProvisioning.Decision decision, Predicate<InternalSubRecord> taskPolicy) {
         this.host = host; this.physical = physical; this.taskPolicy = taskPolicy;

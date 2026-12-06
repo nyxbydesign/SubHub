@@ -286,13 +286,16 @@ public final class RemoteAppIconIntegrationAndroidTest extends LinkingFixture {
             awaitImage(view,true);
             page.onActivity(activity->{
                 int before=notices.get();
-                assertTrue(com.subhub.app.security.DeviceRolePreferences.set(context,com.subhub.app.security.DeviceRolePreferences.Mode.SUB_ONLY));
+                ControllerWorkspaceTestFixture.seedSubOnly(context);
                 assertEquals(before,notices.get());
-                assertTrue(ControllerPinManager.isDomModeActive());assertFalse(icons.currentAuthority().permits(restored));
+                assertFalse(com.subhub.app.security.DeviceRolePreferences.supportsDom(context));
+                assertFalse(icons.currentAuthority().permits(restored));
             });
             awaitImage(view,false);assertNull(callbackFailure.get());assertNull(icons.load(restored));assertZeroProtectedReadsWhileViewerAbsent();
         }
-        context.getSharedPreferences(com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME,0).edit().putString(com.subhub.app.security.DeviceRolePreferences.KEY_MODE,"BOTH").commit();
+        assertTrue(context.getSharedPreferences(com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME,0)
+                .edit().putString(com.subhub.app.security.DeviceRolePreferences.KEY_MODE,"BOTH").commit());
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,"624871"));
         catalog(2,true);icons.refresh();
         assertFalse(icons.currentAuthority().permits(complete));assertFalse(icons.mirrored(peer,PACKAGE));assertNull(icons.load(complete));
         assertTrue(icons.wanted(peer).isEmpty());assertNull(icons.identity(SUB,generation,PACKAGE).descriptor);

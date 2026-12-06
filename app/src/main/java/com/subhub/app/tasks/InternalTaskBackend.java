@@ -25,6 +25,14 @@ final class InternalTaskBackend {
             return value;
         }
     }
+
+    static synchronized void closeRetired(InternalSubData data) {
+        InternalTaskBackend backend = OPEN.get(data);
+        if (backend == null) return;
+        TaskStore opened = backend.store;
+        if (opened != null) opened.close();
+        OPEN.remove(data);
+    }
     private void open(InternalStorageScope storage, Runnable admission) {
         if (!data.isOwnerThread()) throw new IllegalStateException("Internal Tasks require the sole owner worker");
         admission.run();

@@ -76,8 +76,7 @@ public final class ControllerEnterAndroidTest {
 
     @Test public void hardwareEnterSubmitsTheNewBothPinOnceOnRelease() {
         AtomicInteger changed = new AtomicInteger();
-        assertTrue(ControllerPinManager.verifyLocalDomWorkspace(context, "2468"));
-        assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.SUB_ONLY));
+        ControllerWorkspaceTestFixture.seedSubOnly(context);
         try (ActivityScenario<HelpActivity> page = ActivityScenario.launch(HelpActivity.class)) {
             page.onActivity(a -> ControllerPinGate.setupBothPin(a, changed::incrementAndGet));
             onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).perform(replaceText("1357"));

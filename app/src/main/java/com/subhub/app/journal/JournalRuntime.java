@@ -58,6 +58,13 @@ public final class JournalRuntime {
 
     public static String scope(RemoteStore.Peer peer) { return JournalStore.scope(peer.identity + "_" + peer.generation); }
     private static String own(boolean dom) { return dom ? "own-dom" : "own-sub"; }
+    public synchronized void removeLocalDomScopes(Set<String> scopes) {
+        if (!DeviceRolePreferences.isLocalDomCleanupAuthorized(context))
+            throw new SecurityException("Local Dom removal is not admitted");
+        entries.removeLocalDomScopes(scopes);
+        drafts.keySet().removeIf(key -> key.startsWith(own(true) + ":"));
+        draftReferences.keySet().removeIf(key -> key.startsWith(own(true) + ":"));
+    }
     public static boolean localShared(PersonId id) {
         return "journal_local_dom".equals(id.value()) || "journal_local_sub".equals(id.value());
     }

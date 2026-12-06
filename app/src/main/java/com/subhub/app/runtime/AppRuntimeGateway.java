@@ -140,6 +140,9 @@ public final class AppRuntimeGateway {
             refused.completeExceptionally(new InternalVisibilityBarrier.UnavailableException());
             return refused;
         }
+        default CompletableFuture<Boolean> retireDemoForLocalDomRemoval(com.subhub.app.people.InternalSubData expected) {
+            return CompletableFuture.completedFuture(false);
+        }
         /**
          * expected is actual immutable component evidence, not authority or a caller-trusted string.
          * Verify current exact DEVICE lease + actual component identities. Hold counted authority
@@ -237,6 +240,33 @@ public final class AppRuntimeGateway {
         AppRuntimeGateway gateway = physical == null ? null : current(physical);
         return gateway == null ? prepareInitialDemoVisibility(physical)
                 : gateway.backend.internalVisibility(physical, request);
+    }
+
+    public static CompletableFuture<Boolean> retireDemoForLocalDomRemoval(Context source,
+            com.subhub.app.people.InternalSubData expected) {
+        Context physical = source.getApplicationContext();
+        if (!(physical instanceof Application application)
+                || !com.subhub.app.security.DeviceRolePreferences.isLocalDomCleanupAuthorized(physical))
+            return CompletableFuture.completedFuture(false);
+        AppRuntimeGateway gateway = current(physical);
+        if (gateway != null) return gateway.backend.retireDemoForLocalDomRemoval(expected);
+        try {
+            return CompletableFuture.completedFuture(PHYSICAL_MUTEX.runtime(() -> {
+                if (current(physical) != null || !BOOTSTRAP.legacyAdmissionOpen()) return false;
+                var registry = physical.getSharedPreferences(RuntimeJournalMigration.REGISTRY, 0);
+                String original = registry.getString(RuntimeJournalMigration.ORIGINAL_GENERATION, "");
+                String receipt = registry.getString(RuntimeJournalMigration.RECEIPT, "");
+                if (RuntimeJournalMigration.matchesEstablishedReceipt(receipt, original)) {
+                    try (SQLiteRuntimeOwnerBackend journal = new SQLiteRuntimeOwnerBackend(physical)) {
+                        RuntimeOwnerStore.Record record = journal.read();
+                        return record.owner == null || record.owner.target.kind == RuntimeTarget.Kind.DEVICE;
+                    }
+                }
+                if (!receipt.isEmpty() && !RuntimeJournalMigration.firstCreationReceipt(original).equals(receipt)) return false;
+                try { SQLiteRuntimeOwnerBackend.requireNoOwnerEvidence(application); return true; }
+                catch (android.system.ErrnoException unavailable) { return false; }
+            }));
+        } catch (RuntimeException unavailable) { return CompletableFuture.completedFuture(false); }
     }
     private static synchronized void bindPhysicalApplication(Application application) {
         Objects.requireNonNull(application);

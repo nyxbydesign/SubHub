@@ -272,6 +272,35 @@ public final class RemoteFeature {
             return null;
         });
     }
+
+    /** Retire only local Dom relationships. No revocation or Journal frame is dispatched. */
+    public List<RemoteStore.Peer> removeLocalDomData() {
+        RemoteStore.LocalDomRemoval removal = store.removeLocalDomData();
+        for (String invitation : removal.invitations()) {
+            PairingOperationLease lease = pairingLeases.get(pairingKey(invitation, invitation, true));
+            if (lease != null) lease.close();
+        }
+        for (RemoteStore.Peer peer : removal.peers()) {
+            String retired = key(peer);
+            for (Map.Entry<PeerTransport.Connection, String> entry : connections.entrySet())
+                if (retired.equals(entry.getValue())) close(entry.getKey());
+            syncDiagnostics.retire(retired);
+            retireFullAccessPairing(peer.identity, peer.generation);
+            retirePresence(retired);
+            appIcons.revoked(peer.identity, peer.generation);
+            cleanupRevokedSecrets(peer.identity, peer.generation);
+            new ExtraTimeStore(context).removeLocalDomScope(peer);
+            activity.removeLocalDomPeer(peer);
+        }
+        for (RemoteStore.Peer peer : removal.peers()) {
+            String retired = key(peer);
+            if (busy.contains(retired) || activeBulk.contains(retired) || connections.containsValue(retired))
+                throw new IllegalStateException("Local Dom connections are still draining");
+        }
+        // These are installation-created invites. Never select pending secrets from a Sub row.
+        for (String invitation : removal.invitations()) secrets.removePending(invitation);
+        return removal.peers();
+    }
     public boolean recoveryReady(){return recovered&&com.subhub.app.configuration.LegacyPackMigration.isReady(context);}
     public boolean controlsLocal(){try{return !recoveryReady()||store.authorityObservation(store::isRemotelyControlled);}catch(RuntimeException unavailable){return true;}}
 
@@ -962,7 +991,7 @@ public final class RemoteFeature {
     }
     private boolean needsBackground() {
         if(!recoveryReady())return false;
-        for(RemoteStore.Peer peer:store.peers(true))if(peer.state!=RemoteStore.State.REVOKED || !"true".equals(store.metadata(peer.identity,peer.generation,"revocation_delivered","")))return true;
+        for(RemoteStore.Peer peer:store.peers(true))if(store.canExchange(peer) && (peer.state!=RemoteStore.State.REVOKED || !"true".equals(store.metadata(peer.identity,peer.generation,"revocation_delivered",""))))return true;
         try {
             return liveInvitation();
         } catch (IllegalStateException unavailable) {
@@ -971,6 +1000,7 @@ public final class RemoteFeature {
         }
     }
     private boolean liveInvitation(){
+        if (!DeviceRolePreferences.supportsDom(context)) return false;
         FormalRelationshipClock.Sample observed=pairingClock.observe();observed.requireValid();
         PairingLifecycleLedger.Operation current=store.currentPairingOperation(PairingLifecycleClock.Direction.CREATE);
         return current!=null&&current.verdict(pairingClock.transition(observed))==PairingLifecycleClock.Verdict.LIVE;
@@ -982,7 +1012,7 @@ public final class RemoteFeature {
             if (needsBackground() && warming.compareAndSet(false, true)) warmTransport();
         }
         for(RemoteStore.Peer peer:outgoingPeers()) {
-            if(peer.state==RemoteStore.State.PENDING && peer.localRole==RemoteProtocol.Role.DOM)continue;
+            if(!store.canExchange(peer) || peer.state==RemoteStore.State.PENDING && peer.localRole==RemoteProtocol.Role.DOM)continue;
             if(peer.state==RemoteStore.State.REVOKED && "true".equals(store.metadata(peer.identity,peer.generation,"revocation_delivered","")))continue;
             String key=key(peer);if(now<nextAttempt.getOrDefault(key,0L) || !busy.add(key))continue;
             schedulePeer(peer,System.nanoTime()+TimeUnit.SECONDS.toNanos(55));
@@ -1111,7 +1141,7 @@ public final class RemoteFeature {
         OutboundHello hello=null;
         try (NetworkWake wake=hasConnectedService()?new NetworkWake(context,deadline):null) {
             RemoteStore.Peer requested=peer;
-            peer=store.authorityAccess(()->{RemoteStore.Peer current=store.peer(requested.identity,requested.generation);if(current==null||current.localRole!=requested.localRole)throw new SecurityException("Retained peer changed");return current;});
+            peer=store.authorityAccess(()->{RemoteStore.Peer current=store.peer(requested.identity,requested.generation);if(current==null||current.localRole!=requested.localRole||!store.canExchange(current))throw new SecurityException("Retained peer changed");return current;});
             remaining(deadline);PeerTransport active=transport();PeerTransport.Connection connection;
             if (foregroundDial && foreground && peer.state==RemoteStore.State.ACTIVE) {
                 hello=new OutboundHello(active,peer.localRole);
@@ -1946,7 +1976,7 @@ public final class RemoteFeature {
                 pairing(active).handle(selected,first,System.currentTimeMillis());synchronizeBackground();return;
             }
             String generation=RemoteProtocol.identifier(first.getString("generation"));RemoteStore.Peer peer=store.authorityAccess(()->store.peer(selected.authenticatedPeerIdentity(),generation));
-            if(peer==null)throw new SecurityException("Unknown peer");
+            if(peer==null || !store.canExchange(peer))throw new SecurityException("Unknown peer");
             reservation=key(peer);
             // Capture the possible owner before checking busy so a late collision cannot mark a successor.
             OutboundHello outgoing=outboundHellos.get(reservation);
@@ -2237,7 +2267,7 @@ public final class RemoteFeature {
     private <T>T withActivePeer(RemoteStore.Peer peer,LinkingWitness.CheckedWork<T> work){
         return store.authorityAccess(()->{
             RemoteStore.Peer current=store.peer(peer.identity,peer.generation);
-            if(current==null||current.state!=RemoteStore.State.ACTIVE||current.localRole!=peer.localRole)throw new SecurityException("Pairing is not active");return work.run();
+            if(current==null||current.state!=RemoteStore.State.ACTIVE||current.localRole!=peer.localRole||!store.canExchange(current))throw new SecurityException("Pairing is not active");return work.run();
         });
     }
     private void requireActive(RemoteStore.Peer peer){withActivePeer(peer,()->null);}
@@ -2274,7 +2304,7 @@ public final class RemoteFeature {
                     if(!needsBackground())break;
                     nextRefresh=now+1000;observedGeneration=generation;
                     for(RemoteStore.Peer peer:outgoingPeers()) {
-                        if(peer.state==RemoteStore.State.PENDING&&peer.localRole==RemoteProtocol.Role.DOM)continue;
+                        if(!store.canExchange(peer)||peer.state==RemoteStore.State.PENDING&&peer.localRole==RemoteProtocol.Role.DOM)continue;
                         if(peer.state==RemoteStore.State.REVOKED&&"true".equals(store.metadata(peer.identity,peer.generation,"revocation_delivered","")))continue;
                         String key=key(peer);
                         long[] observed=observedSync.get(key);

@@ -13,6 +13,13 @@
     <string name="device_role_paired_pin_setup_unavailable">Could not save your PIN. Try again with a fresh keyholder code.</string>
     <string name="device_role_pin_save_unavailable">Could not save your PIN. Try again.</string>
     <string name="device_role_change_unavailable">The device role could not be changed.</string>
+    <string name="device_role_remove_dom_title">Turn off Dom</string>
+    <string name="device_role_remove_dom_pin_body">Enter your local Dom PIN.</string>
+    <string name="device_role_remove_dom_continue">Continue</string>
+    <string name="device_role_remove_dom_confirm_body">This deletes Dom data from this device. Your Sub section stays active.</string>
+    <string name="device_role_remove_dom_confirm">Delete Dom data</string>
+    <string name="device_role_remove_dom_retry">Retry Dom data deletion</string>
+    <string name="device_role_remove_dom_unavailable">Could not complete Dom data deletion.</string>
     <string name="device_role_unlock">Unlock</string>
     <string name="device_role_lock">Lock</string>
     <string name="device_settings_connections">Connections</string>

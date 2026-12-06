@@ -1066,7 +1066,12 @@ public final class ProfileAndroidTest {
     @Test @SdkSuppress(minSdkVersion = 29)
     public void bothRoleProfileCardsUseSwitchAndSingleRolesKeepTheirIdentity() throws Exception {
         for(DeviceRolePreferences.Mode mode:new DeviceRolePreferences.Mode[]{DeviceRolePreferences.Mode.BOTH,DeviceRolePreferences.Mode.DOM_ONLY,DeviceRolePreferences.Mode.SUB_ONLY}) {
-            ControllerWorkspaceTestFixture.selectDom();assertTrue(DeviceRolePreferences.set(context,mode));
+            if (mode == DeviceRolePreferences.Mode.SUB_ONLY) {
+                ControllerWorkspaceTestFixture.seedSubOnly(context);
+            } else {
+                ControllerWorkspaceTestFixture.selectDom();
+                assertTrue(DeviceRolePreferences.set(context, mode));
+            }
             for(boolean dom:new boolean[]{false,true}) {
                 if(dom&&mode==DeviceRolePreferences.Mode.SUB_ONLY || !dom&&mode==DeviceRolePreferences.Mode.DOM_ONLY)continue;
                 if(dom)ControllerWorkspaceTestFixture.selectDom();else ControllerPinManager.enterSubMode();

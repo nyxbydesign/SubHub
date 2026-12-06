@@ -49,8 +49,7 @@ public final class RoleActionAndroidTest {
         }
     }
     @Test public void subOnlyKeepsProtectedActionsUnavailableAndHidesWorkspaceSwitch() {
-        assertTrue(ControllerPinManager.verifyLocalDomWorkspace(context, "2468"));
-        assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.SUB_ONLY));
+        ControllerWorkspaceTestFixture.seedSubOnly(context);
         AtomicBoolean called = new AtomicBoolean();
         try (ActivityScenario<MainActivity> page = ActivityScenario.launch(new Intent(context, MainActivity.class)
                 .setAction(Intent.ACTION_MAIN).putExtra(MainActivity.EXTRA_SUPPRESS_PERMISSION_READINESS, true))) {

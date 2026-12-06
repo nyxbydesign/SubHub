@@ -27,6 +27,19 @@ final class ExtraTimeStore {
     private static final java.util.Set<SharedPreferences> uncertain =
             Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     ExtraTimeStore(Context context) { preferences = context.getSharedPreferences(PREFS, 0); }
+
+    void removeLocalDomScope(RemoteStore.Peer peer) {
+        if (peer.localRole != RemoteProtocol.Role.DOM) throw new SecurityException("Dom Extra Time scope required");
+        String scope = ExtraTimeRequests.scope(peer);
+        synchronized (LOCK) {
+            android.content.SharedPreferences.Editor change = preferences.edit().remove(scope).remove(pointsScope(scope));
+            for (String key : preferences.getAll().keySet()) {
+                if (key.startsWith(pointsScope(scope) + ":")) change.remove(key);
+            }
+            if (!change.commit()) throw new IllegalStateException("Could not remove Dom Extra Time data");
+            cache.remove(preferences);
+        }
+    }
     List<Row> load(String scope) throws JSONException {
         synchronized (LOCK) {
             requireDurable();

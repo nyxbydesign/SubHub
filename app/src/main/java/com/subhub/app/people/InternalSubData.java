@@ -148,6 +148,7 @@ public final class InternalSubData {
     }
     public static boolean provisioned(Context source) {
         Context app = physical(source);
+        if (com.subhub.app.security.DeviceRolePreferences.isLocalDomRemovalPending(app)) return false;
         synchronized (InternalSubData.class) { if (FAILED.contains(app)) return false; }
         return "ready".equals(app.getSharedPreferences(REGISTRY, 0).getString(STATE, ""));
     }
@@ -157,6 +158,8 @@ public final class InternalSubData {
     }
     public static InternalSubData get(Context source) {
         Context app = physical(source);
+        if (com.subhub.app.security.DeviceRolePreferences.isLocalDomRemovalPending(app))
+            throw new SecurityException("Internal Sub retirement is pending");
         InternalSubData cached = peek(app); if (cached != null) return cached;
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
             throw new IllegalStateException("Load internal data on the page worker first");
@@ -206,6 +209,7 @@ public final class InternalSubData {
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper())
             throw new IllegalStateException("Read internal data on the page worker");
         Context app = physical(source);
+        if (com.subhub.app.security.DeviceRolePreferences.isLocalDomRemovalPending(app)) return false;
         String state = app.getSharedPreferences(REGISTRY, 0).getString(STATE, "");
         if (state.isEmpty()) {
             Boolean legacy = legacyVisibility(app);
@@ -245,7 +249,7 @@ public final class InternalSubData {
         String state = registry.getString(STATE, "");
         if ("ready".equals(state)) return get(app);
         if (!state.isEmpty()) throw new IllegalStateException("Internal Sub provisioning needs recovery");
-        com.subhub.app.runtime.RuntimeJournalMigration.requirePristineRegistries(registry.getAll(),
+        com.subhub.app.runtime.RuntimeJournalMigration.requireNewDemoRegistries(registry.getAll(),
                 app.getSharedPreferences("subhub_internal_owner_data_registry", 0).getAll());
         Boolean legacy = legacyVisibility(app);
         // Admission orders this data-only migration before any later controller revocation.
@@ -257,7 +261,7 @@ public final class InternalSubData {
             if (FAILED.contains(app)) throw new IllegalStateException("Internal Sub provisioning needs recovery");
             // A caller may have observed empty metadata before another first-create finished.
             // Revalidate at the in-process claim boundary; never overwrite its READY/receipt.
-            com.subhub.app.runtime.RuntimeJournalMigration.requirePristineRegistries(registry.getAll(),
+            com.subhub.app.runtime.RuntimeJournalMigration.requireNewDemoRegistries(registry.getAll(),
                     app.getSharedPreferences("subhub_internal_owner_data_registry", 0).getAll());
             // Claim once before any disk work. No global monitor spans fsync or callbacks.
             FAILED.add(app);
@@ -279,11 +283,12 @@ public final class InternalSubData {
             // Exact historical read-only visibility migration (or explicit first toggle) is the
             // only producer. This receipt and profile READY share one acknowledged commit. Never
             // add a missing receipt in get/load/open: newer partial/corrupt data needs recovery.
-            String ownerCreation = com.subhub.app.runtime.RuntimeJournalMigration.firstCreationReceipt(
-                    originalGeneration);
+            String retainedGeneration = registry.getString(com.subhub.app.runtime.RuntimeJournalMigration.ORIGINAL_GENERATION, originalGeneration);
+            String ownerCreation = registry.getString(com.subhub.app.runtime.RuntimeJournalMigration.RECEIPT,
+                    com.subhub.app.runtime.RuntimeJournalMigration.firstCreationReceipt(originalGeneration));
             if (!registry.edit().putString(STATE, "ready")
                     .putString(com.subhub.app.runtime.RuntimeJournalMigration.RECEIPT, ownerCreation)
-                    .putString(com.subhub.app.runtime.RuntimeJournalMigration.ORIGINAL_GENERATION, originalGeneration).commit()) {
+                    .putString(com.subhub.app.runtime.RuntimeJournalMigration.ORIGINAL_GENERATION, retainedGeneration).commit()) {
                 throw new IllegalStateException("Internal Sub provisioning was not acknowledged");
             }
             synchronized (InternalSubData.class) { OPEN.put(app, value); FAILED.remove(app); }
@@ -302,6 +307,47 @@ public final class InternalSubData {
         if (!Thread.currentThread().isInterrupted()) {
             try { await(closing); } catch (RuntimeException closedUnavailable) { /* Original provision failure remains authoritative. */ }
         }
+    }
+
+    public static boolean removeLocalDomData(Context source) throws java.io.IOException {
+        Context app = physical(source);
+        if (!com.subhub.app.security.DeviceRolePreferences.isLocalDomCleanupAuthorized(app)) return false;
+        InternalSubData opened;
+        synchronized (InternalSubData.class) {
+            if (FAILED.contains(app) || OPENING.containsKey(app)) return false;
+            opened = OPEN.get(app);
+        }
+        SharedPreferences profile = app.getSharedPreferences(REGISTRY, 0);
+        if (!profile.getAll().keySet().stream().allMatch(key -> key.equals(STATE)
+                || key.equals(com.subhub.app.runtime.RuntimeJournalMigration.RECEIPT)
+                || key.equals(com.subhub.app.runtime.RuntimeJournalMigration.ORIGINAL_GENERATION))) return false;
+        try {
+            if (!Boolean.TRUE.equals(com.subhub.app.runtime.AppRuntimeGateway.retireDemoForLocalDomRemoval(app, opened)
+                    .get(30, java.util.concurrent.TimeUnit.SECONDS))) return false;
+            com.subhub.app.tasks.InternalTaskRuntime.retireForLocalDomRemoval(app, opened);
+            if (opened != null) {
+                opened.await(InternalOwnerDataBroker.attached(opened).closeAfterDrain());
+                opened.ownerDataReady = false;
+                com.subhub.app.tasks.InternalTaskRuntime.closeLocalDomTaskStore(opened);
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException unavailable) { return false; }
+
+        if (!com.subhub.app.fullaccess.DemoFullAccess.removeLocalDomData(app)) return false;
+        com.subhub.app.security.LocalDomDataCleanup.removeOwnedPath(app.getNoBackupFilesDir(), "internal_subs",
+                com.subhub.app.internal.InternalStorageScope.TARGET_ID);
+        if (!app.getSharedPreferences(DummySubPreview.PREFERENCES_NAME, 0).edit().clear().commit()
+                || !app.getSharedPreferences("subhub_internal_owner_data_registry", 0).edit().clear().commit()
+                || !app.getSharedPreferences("subhub_internal_tasks_registry", 0).edit().clear().commit()
+                || !profile.edit().remove(STATE).commit()) return false;
+        synchronized (InternalSubData.class) { if (opened != null) OPEN.remove(app, opened); }
+        if (opened != null) {
+            InternalOwnerDataBroker.detachClosed(opened);
+            opened.writes.shutdown();
+        }
+        return true;
     }
     private static Boolean legacyVisibility(Context app) {
         Map<String, ?> old = app.getSharedPreferences(DummySubPreview.PREFERENCES_NAME, 0).getAll();

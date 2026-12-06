@@ -276,6 +276,7 @@ public final class RemoteSession {
         String identity=RemoteProtocol.peerId(connection.authenticatedPeerIdentity());
         String generation=RemoteProtocol.identifier(hello.getString("generation"));
         RemoteStore.Peer peer=store.peer(identity,generation);
+        if (peer != null && !store.canExchange(peer)) throw new SecurityException("Relationship unavailable");
         if(peer!=null && peer.state==RemoteStore.State.REVOKED) {
             send(connection,message("revoked",peer),deadlineNanos);
             terminalDrain(connection,"revoked_ack",peer,deadlineNanos);return false;
@@ -698,7 +699,7 @@ public final class RemoteSession {
     }
 
     public void sendRevocation(PeerTransport.Connection connection,RemoteStore.Peer peer,long deadline) throws Exception {
-        store.authorityAccess(()->{RemoteStore.Peer current=store.peer(peer.identity,peer.generation);if(current==null||current.state!=RemoteStore.State.REVOKED||current.localRole!=peer.localRole)throw new SecurityException("Current revocation required");return null;});
+        store.authorityAccess(()->{RemoteStore.Peer current=store.peer(peer.identity,peer.generation);if(current==null||current.state!=RemoteStore.State.REVOKED||current.localRole!=peer.localRole||!store.canExchange(current))throw new SecurityException("Current revocation required");return null;});
         if(peer.state!=RemoteStore.State.REVOKED || !peer.identity.equals(connection.authenticatedPeerIdentity()))throw new SecurityException("Invalid revocation target");
         send(connection,message("revoke",peer),deadline);requireType(read(connection,deadline),"revoke_ack",peer);
         store.putMetadata(peer.identity,peer.generation,"revocation_delivered","true");
@@ -706,7 +707,7 @@ public final class RemoteSession {
     }
     public void receiveRevocation(PeerTransport.Connection connection,JSONObject frame,long deadline) throws Exception {
         RemoteStore.Peer peer=store.peer(connection.authenticatedPeerIdentity(),RemoteProtocol.identifier(frame.getString("generation")));
-        if(peer==null)throw new SecurityException("Unknown relationship");requireType(frame,"revoke",peer);
+        if(peer==null||!store.canExchange(peer))throw new SecurityException("Unknown relationship");requireType(frame,"revoke",peer);
         store.revokeAuthenticatedPeer(connection,peer);store.putMetadata(peer.identity,peer.generation,"revocation_delivered","true");
         send(connection,message("revoke_ack",peer),deadline);terminalDrain(connection,"revoke_complete",peer,deadline);
     }
@@ -1338,7 +1339,8 @@ public final class RemoteSession {
     private void checkActive(RemoteStore.Peer peer) {
         store.authorityAccess(()->{
             RemoteStore.Peer current=store.peer(peer.identity,peer.generation);
-            if(current==null||current.state!=RemoteStore.State.ACTIVE||current.localRole!=peer.localRole)throw new SecurityException("Pairing revoked");return null;
+            if(current==null||current.state!=RemoteStore.State.ACTIVE||current.localRole!=peer.localRole
+                    || !store.canExchange(current))throw new SecurityException("Pairing revoked");return null;
         });
     }
     private void requirePeer(PeerTransport.Connection connection,RemoteStore.Peer peer) {

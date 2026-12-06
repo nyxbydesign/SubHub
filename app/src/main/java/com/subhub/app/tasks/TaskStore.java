@@ -61,6 +61,24 @@ public final class TaskStore extends SQLiteOpenHelper {
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
         throw new IllegalStateException("Unsupported Tasks database version");
     }
+
+    void removeLocalDomScopes(Set<String> scopes) {
+        if (internalDatabase != null) throw new IllegalStateException("Physical Tasks store required");
+        synchronized (lock) {
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                for (String scope : scopes) {
+                    if (!scope.matches("[0-9a-f]{64}_[A-Za-z0-9_-]{1,128}"))
+                        throw new SecurityException("Invalid retired Tasks scope");
+                    for (String table : new String[]{"projections", "journal", "receipts", "cursors", "effects"})
+                        db.delete(table, "scope=?", new String[]{scope});
+                }
+                db.setTransactionSuccessful();
+            } finally { db.endTransaction(); }
+        }
+        changed();
+    }
     public TaskEngine load(String scope) throws JSONException {
         synchronized (lock) { return load(getReadableDatabase(), scope); }
     }

@@ -38,6 +38,22 @@ public final class JournalStore extends SQLiteOpenHelper {
         throw new IllegalStateException("Unsupported journal database version");
     }
 
+    synchronized void removeLocalDomScopes(Set<String> scopes) {
+        SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try {
+            db.delete("audiences", "id IN (SELECT id FROM entries WHERE role='DOM')", null);
+            db.delete("outgoing", "id IN (SELECT id FROM entries WHERE role='DOM')", null);
+            db.delete("entries", "role='DOM'", null);
+            for (String relationship : scopes) {
+                String[] args = {scope(relationship)};
+                for (String table : new String[]{"audiences", "outgoing", "incoming", "cursors", "receipts"})
+                    db.delete(table, "scope=?", args);
+            }
+            db.setTransactionSuccessful();
+        } finally { db.endTransaction(); }
+    }
+
     private static String role(boolean dom) { return dom ? "DOM" : "SUB"; }
     static String scope(String value) {
         if (value == null || !(value.equals("local-dom") || value.equals("local-sub")

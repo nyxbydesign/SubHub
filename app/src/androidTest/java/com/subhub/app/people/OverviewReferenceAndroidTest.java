@@ -716,7 +716,9 @@ public final class OverviewReferenceAndroidTest {
             await(() -> tagged(activity, "profile_journal") != null && tagged(activity, "profile_journal").isEnabled());
             assertFalse("Sub cannot change device capabilities", DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.SUB_ONLY));
             assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
-            assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.SUB_ONLY));
+            assertFalse("An unlocked workspace cannot bypass confirmed data removal",
+                    DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.SUB_ONLY));
+            ControllerWorkspaceTestFixture.seedSubOnly(context);
             ControllerPinManager.enterSubMode();
             await(() -> !tagged(activity, "profile_journal").isEnabled());
             capture(activity, "contract-sub-journal-unavailable", "person_contract_identity");

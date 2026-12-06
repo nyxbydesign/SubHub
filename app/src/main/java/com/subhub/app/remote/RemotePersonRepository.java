@@ -13,10 +13,12 @@ public final class RemotePersonRepository implements PersonRepository {
     public static PersonId id(RemoteStore.Peer peer){return new PersonId("remote_"+peer.identity+"_"+peer.generation);}
     public RemoteStore.Peer peer(PersonId id) {
         String raw=id.value();if(!raw.startsWith("remote_") || raw.length()<73 || raw.charAt(71)!='_')throw new IllegalArgumentException("Invalid peer selection");
-        RemoteStore.Peer peer=store.peer(raw.substring(7,71),raw.substring(72));if(peer==null || !id(peer).equals(id))throw new IllegalArgumentException("Peer unavailable");return peer;
+        RemoteStore.Peer peer=store.peer(raw.substring(7,71),raw.substring(72));if(peer==null || !id(peer).equals(id)
+                || peer.localRole==RemoteProtocol.Role.DOM && store.localDomRemoved(peer))throw new IllegalArgumentException("Peer unavailable");return peer;
     }
     @Override public List<PersonId> people() {
-        List<PersonId> result=new ArrayList<>();for(RemoteStore.Peer peer:store.peers(true))if(peer.localRole==RemoteProtocol.Role.DOM)result.add(id(peer));return result;
+        List<PersonId> result=new ArrayList<>();for(RemoteStore.Peer peer:store.peers(true))
+            if(peer.localRole==RemoteProtocol.Role.DOM && !store.localDomRemoved(peer))result.add(id(peer));return result;
     }
     @Override public PersonSnapshot load(PersonId id) throws Exception {
         return load(id, Read.FULL);

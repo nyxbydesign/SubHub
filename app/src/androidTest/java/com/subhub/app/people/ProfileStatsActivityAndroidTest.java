@@ -525,8 +525,8 @@ public final class ProfileStatsActivityAndroidTest {
             View viewAll = tag(profile, "activity_preview_view_all:local");
             assertNotNull(preview);
             assertNotNull(viewAll);
-            assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.SUB_ONLY));
-            assertTrue(ControllerPinManager.isDomModeActive());
+            ControllerWorkspaceTestFixture.seedSubOnly(context);
+            assertFalse(DeviceRolePreferences.supportsDom(context));
             source.release.countDown();
             await(() -> onMainValue(() -> preview.getVisibility() == View.GONE));
             onMain(viewAll::performClick);
@@ -538,7 +538,7 @@ public final class ProfileStatsActivityAndroidTest {
             InstrumentationRegistry.getInstrumentation().waitForIdleSync();
             assertEquals(reads, source.reads.get());
             assertEquals(0, source.marked.get());
-            assertTrue(ControllerPinManager.isDomModeActive());
+            assertFalse(DeviceRolePreferences.supportsDom(context));
         }
     }
 
@@ -566,6 +566,8 @@ public final class ProfileStatsActivityAndroidTest {
 
     @Test public void switchingToSubOnlyRejectsAnInFlightRemoteProfileWithoutClearingLocalAuthentication() throws Exception {
         PersonId peer = new PersonId("peer:pending-profile-fixture");
+        String pinHash = new SettingsRepository(context).preferences().getString("controller_pin_hash", null);
+        assertNotNull(pinHash);
         CountDownLatch started = new CountDownLatch(1), release = new CountDownLatch(1);
         AtomicInteger loads = new AtomicInteger();
         People.installRemoteRepository(new PersonRepository() {
@@ -584,11 +586,12 @@ public final class ProfileStatsActivityAndroidTest {
         });
         try (ActivityScenario<PersonActivity> page = ActivityScenario.launch(profile(peer))) {
             assertTrue(started.await(5, TimeUnit.SECONDS));
-            assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.SUB_ONLY));
-            assertTrue(ControllerPinManager.isDomModeActive());
+            ControllerWorkspaceTestFixture.seedSubOnly(context);
+            assertFalse(ControllerPinManager.isDomWorkspaceUnlocked());
             release.countDown();
             await(() -> page.getState() == Lifecycle.State.DESTROYED);
-            assertTrue(ControllerPinManager.isDomModeActive());
+            assertFalse(DeviceRolePreferences.supportsDom(context));
+            assertEquals(pinHash, new SettingsRepository(context).preferences().getString("controller_pin_hash", null));
             assertEquals(1, loads.get());
             assertEquals(0, source.reads.get());
         } finally {

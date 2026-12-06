@@ -25,6 +25,8 @@ public final class RemoteStore extends SQLiteOpenHelper {
     static final int DATABASE_VERSION = 9;
     static final int MAX_SESSION_PENDING = 16, MAX_SESSION_RECORDS = 128, MAX_SESSION_GLOBAL = 4096;
     private static final String SESSION_NATIVE_PREFIX = "session_native_prepared:";
+    private static final String LOCAL_DOM_TOMBSTONE = " FROM formal_relationships WHERE remote_peer=?1"
+            + " AND remote_generation=?2 AND local_role='DOM' AND state='REVOKED' AND claimed_endpoint IS NULL";
     private final Context context;
     private volatile SQLiteDatabase openedDatabase;
     private volatile long pointsPresentationRevision;
@@ -737,8 +739,9 @@ public final class RemoteStore extends SQLiteOpenHelper {
         name = com.subhub.app.people.ProfileNames.clean(name);
         if (name.isEmpty()) return;
         active(getWritableDatabase(), identity, generation);
-        getWritableDatabase().execSQL("UPDATE peers SET name=? WHERE peer=? AND generation=?",
-                new Object[]{name, identity, generation});
+        getWritableDatabase().execSQL("UPDATE peers SET name=?3 WHERE peer=?1 AND generation=?2"
+                        + " AND NOT EXISTS (SELECT 1" + LOCAL_DOM_TOMBSTONE + ")",
+                new Object[]{identity, generation, name});
     }
 
     synchronized boolean updateProfile(String identity, String generation, JSONObject value, String name)
@@ -1198,7 +1201,8 @@ public final class RemoteStore extends SQLiteOpenHelper {
 
     synchronized void setRoute(String identity,String generation,String route) {
         if (route == null || route.length()>4096) throw new IllegalArgumentException("Invalid peer route");
-        getWritableDatabase().execSQL("UPDATE peers SET route=? WHERE peer=? AND generation=?",new Object[]{route,identity,generation});
+        getWritableDatabase().execSQL("UPDATE peers SET route=?3 WHERE peer=?1 AND generation=?2"
+                + " AND NOT EXISTS (SELECT 1" + LOCAL_DOM_TOMBSTONE + ")",new Object[]{identity,generation,route});
     }
 
     public synchronized String metadata(String identity,String generation,String name,String fallback) {
@@ -1213,7 +1217,8 @@ public final class RemoteStore extends SQLiteOpenHelper {
         getWritableDatabase().execSQL(
                 "INSERT OR REPLACE INTO remote_metadata(peer,generation,name,value)"
                         + " SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (SELECT 1 FROM remote_metadata"
-                        + " WHERE peer=?1 AND generation=?2 AND name=?3 AND value=?4)",
+                        + " WHERE peer=?1 AND generation=?2 AND name=?3 AND value=?4)"
+                        + " AND NOT EXISTS (SELECT 1" + LOCAL_DOM_TOMBSTONE + ")",
                 new Object[]{identity,generation,name,value});
     }
 
@@ -1262,6 +1267,68 @@ public final class RemoteStore extends SQLiteOpenHelper {
         db.delete("outbox","peer=? AND generation=?",new String[]{identity,generation});
         db.execSQL("UPDATE outgoing SET offered=0,digest=NULL WHERE peer=? AND generation=?",new Object[]{identity,generation});
         db.execSQL("UPDATE commands SET status='REJECTED' WHERE peer=? AND generation=? AND status IN ('QUEUED','SENT','APPLYING')",new Object[]{identity,generation});
+    }
+
+    record LocalDomRemoval(List<Peer> peers, List<String> invitations) {}
+
+    LocalDomRemoval removeLocalDomData() {
+        if (!com.subhub.app.security.DeviceRolePreferences.isLocalDomCleanupAuthorized(context))
+            throw new SecurityException("Local Dom removal is not pending");
+        return pairingOperation(() -> authorityTransition("local-dom-removal", "device-role", db -> {
+            List<Peer> selected = new ArrayList<>();
+            try (Cursor rows = db.rawQuery("SELECT peer,generation,name,local_role,state,last_sync,route"
+                    + " FROM peers WHERE local_role='DOM' ORDER BY peer,generation", null)) {
+                while (rows.moveToNext()) selected.add(readPeer(rows));
+            }
+            List<String> invitations = new ArrayList<>();
+            try (Cursor rows = db.rawQuery("SELECT id FROM invites ORDER BY id", null)) {
+                while (rows.moveToNext()) invitations.add(RemoteProtocol.identifier(rows.getString(0)));
+            }
+            // Cancel unpublished invitations without using a paired controller or sending a pairing frame.
+            FormalRelationshipClock.Sample now = FormalRelationshipClock.source(context).observe();
+            for (String invitation : invitations) {
+                PairingLifecycleLedger.Operation operation = PairingLifecycleLedger.find(db, invitation,
+                        invitation, PairingLifecycleClock.Direction.CREATE);
+                if (operation != null) PairingLifecycleLedger.cancel(db, operation, now);
+            }
+            db.execSQL("UPDATE invites SET consumed=1,approved=0,candidate=NULL,candidate_name=''"
+                    + " WHERE consumed<>1 OR approved<>0 OR candidate IS NOT NULL OR candidate_name<>''");
+            for (Peer peer : selected) {
+                String[] scope = {RemoteProtocol.peerId(peer.identity), RemoteProtocol.identifier(peer.generation)};
+                if (!localDomRemoved(db, peer)) {
+                    revokeRows(db, scope[0], scope[1]);
+                    db.execSQL("UPDATE formal_relationships SET claimed_endpoint=NULL,sub_ref=NULL"
+                            + " WHERE remote_peer=? AND remote_generation=? AND local_role='DOM'", scope);
+                }
+                db.execSQL("UPDATE peers SET name='',last_sync=0,route='' WHERE peer=? AND generation=?", scope);
+                for (String table : new String[]{"local_objects", "outbox", "remote_objects", "outgoing",
+                        "incoming", "commands", "remote_metadata", "session_controls", "session_control_journal",
+                        "activity_receipts"}) db.delete(table, "peer=? AND generation=?", scope);
+            }
+            db.execSQL("DELETE FROM formal_participants WHERE local=0 AND role='SUB'"
+                    + " AND NOT EXISTS(SELECT 1 FROM formal_relationships WHERE sub_ref=formal_participants.ref)"
+                    + " AND NOT EXISTS(SELECT 1 FROM formal_governing_slots WHERE sub_ref=formal_participants.ref)"
+                    + " AND NOT EXISTS(SELECT 1 FROM formal_operations WHERE sub_ref=formal_participants.ref)");
+            pointsPresentationRevision++;
+            return new LocalDomRemoval(List.copyOf(selected), List.copyOf(invitations));
+        }));
+    }
+
+    boolean canExchange(Peer peer) {
+        return peer.localRole != RemoteProtocol.Role.DOM
+                || (com.subhub.app.security.DeviceRolePreferences.supportsDom(context)
+                        && (peer.state != State.REVOKED || !localDomRemoved(peer)));
+    }
+
+    synchronized boolean localDomRemoved(Peer peer) {
+        return localDomRemoved(getReadableDatabase(), peer);
+    }
+
+    private static boolean localDomRemoved(SQLiteDatabase db, Peer peer) {
+        try (Cursor row = db.rawQuery("SELECT 1" + LOCAL_DOM_TOMBSTONE,
+                new String[]{peer.identity, peer.generation})) {
+            return row.moveToFirst();
+        }
     }
 
     public synchronized long publish(String identity, String generation, RemoteProtocol.Stream stream,

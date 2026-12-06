@@ -1239,6 +1239,23 @@ public final class PointsRepository {
         return context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
     }
 
+    public static boolean removeLocalDomScopes(Context context, List<Peer> retired) {
+        if (!DeviceRolePreferences.isLocalDomCleanupAuthorized(context)) return false;
+        SharedPreferences store = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
+        synchronized (UNCERTAIN_STORES) {
+            SharedPreferences.Editor change = store.edit();
+            for (Peer peer : retired) {
+                if (peer.localRole != Role.DOM) throw new SecurityException("Dom Points scope required");
+                change.remove(key(peer)).remove(shopIconsKey(peer));
+            }
+            // A retry forces persistence even when a failed commit already removed the cached keys.
+            UNCERTAIN_STORES.add(store);
+            if (!change.putString(PERSISTENCE_CONFIRMATION, newId()).commit()) return false;
+            UNCERTAIN_STORES.remove(store);
+            return true;
+        }
+    }
+
     private static State decode(String stored, boolean projection, boolean demo) throws JSONException {
         State state = new State();
         if (stored.isEmpty()) return state;

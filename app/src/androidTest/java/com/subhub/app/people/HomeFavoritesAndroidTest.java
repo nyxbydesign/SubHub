@@ -548,7 +548,7 @@ public final class HomeFavoritesAndroidTest {
     }
 
     @Test public void subOnlyDoesNotExposeRemoteManagement() {
-        assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.SUB_ONLY));
+        ControllerWorkspaceTestFixture.seedSubOnly(context);
         assertFalse(ControllerPinManager.isDomModeActive());
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
             awaitTag(scenario, "achievement_preview");

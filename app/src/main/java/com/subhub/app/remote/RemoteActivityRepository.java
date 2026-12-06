@@ -96,6 +96,11 @@ public final class RemoteActivityRepository implements ActivityRepository, Remot
         refreshSource();notifications.cancelPeer(context, RemotePersonRepository.id(peer));changed();
     }
 
+    void removeLocalDomPeer(RemoteStore.Peer peer) {
+        notifications.cancelPeer(context, RemotePersonRepository.id(peer));
+        changed();
+    }
+
     @Override public RemoteActivityRecorder.PaymentAudience paymentAudience(Context origin) {
         if (origin.getApplicationContext() != context || !DeviceRolePreferences.supportsSub(context)) return RemoteActivityRecorder.PaymentAudience.NONE;
         synchronized (store) {
