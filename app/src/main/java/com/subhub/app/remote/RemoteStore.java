@@ -709,16 +709,22 @@ public final class RemoteStore extends SQLiteOpenHelper {
     }
 
     record SyncQueue(String scope, String taskScope, long lastSyncAt, long pendingInteractiveRows,
-            long pendingHistoryRows) { }
+            long pendingHistoryRows, boolean separateMedia) {
+        SyncQueue(String scope, String taskScope, long lastSyncAt, long pendingInteractiveRows, long pendingHistoryRows) {
+            this(scope, taskScope, lastSyncAt, pendingInteractiveRows, pendingHistoryRows, false);
+        }
+    }
 
     synchronized List<SyncQueue> syncQueues(RemoteProtocol.Role role) {
         Map<String, SyncQueue> queues = new LinkedHashMap<>();
         try (Cursor rows = getReadableDatabase().rawQuery(
-                "SELECT p.peer,p.generation,p.last_sync,t.stream,COUNT(o.seq)"
+                "SELECT p.peer,p.generation,p.last_sync,t.stream,COUNT(o.seq),COALESCE(m.value,'0')"
                         + " FROM peers p LEFT JOIN outgoing t ON t.peer=p.peer AND t.generation=p.generation"
+                        + " LEFT JOIN remote_metadata m ON m.peer=p.peer AND m.generation=p.generation AND m.name=?"
                         + " LEFT JOIN outbox o ON o.peer=t.peer AND o.generation=t.generation AND o.stream=t.stream"
                         + " AND o.seq>t.acked WHERE p.state='ACTIVE' AND p.local_role=?"
-                        + " GROUP BY p.peer,p.generation,t.stream ORDER BY p.name,p.peer", new String[]{role.name()})) {
+                        + " GROUP BY p.peer,p.generation,t.stream ORDER BY p.name,p.peer",
+                        new String[]{RemoteSession.MEDIA_LANE_VERSION, role.name()})) {
             while (rows.moveToNext()) {
                 String scope = rows.getString(0) + ":" + rows.getString(1);
                 SyncQueue previous = queues.get(scope);
@@ -729,7 +735,7 @@ public final class RemoteStore extends SQLiteOpenHelper {
                     else history += rows.getLong(4);
                 }
                 queues.put(scope, new SyncQueue(scope, rows.getString(0) + "_" + rows.getString(1),
-                        rows.getLong(2), interactive, history));
+                        rows.getLong(2), interactive, history, "1".equals(rows.getString(5))));
             }
         }
         return new ArrayList<>(queues.values());

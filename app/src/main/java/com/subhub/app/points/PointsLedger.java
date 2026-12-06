@@ -131,16 +131,26 @@ final class PointsLedger {
 
     boolean buy(String id, Item quoted, long now) {
         String key = "buy:" + id;
-        if (entries.containsKey(key)) return false;
+        if (entries.containsKey(key) || purchases.containsKey(id)) return false;
         if (entries.size() + openCount() >= MAX_ENTRIES) throw new IllegalStateException("Points history is full.");
         String reason = "";
         if (!quoted.equals(items.get(quoted.id()))) reason = "This item changed. Open the shop to try again.";
+        else if (quoted.effect() == Effect.TIMED_EFFECT && quoted.approvalRequired()) reason = "This effect needs approval.";
         else if (available() < quoted.price()) reason = "There are not enough available points.";
         boolean purchased = reason.isEmpty();
-        InventoryEvent event = new InventoryEvent(purchased ? ActivityKind.PURCHASED : ActivityKind.PURCHASE_FAILED,
-                id, "", purchased ? quoted : null);
+        InventoryEvent event = purchased ? acquired(id, quoted, now)
+                : new InventoryEvent(ActivityKind.PURCHASE_FAILED, id, "", null);
         addEntry(key, purchased ? -quoted.price() : 0, now, quoted.title(), reason, event);
         return true;
+    }
+
+    private static InventoryEvent acquired(String id, Item item, long at) {
+        long expiry = item.effect() == Effect.TIMED_EFFECT ? expiresAt(item, at) : 0;
+        return new InventoryEvent(ActivityKind.PURCHASED, id, "", item, expiry);
+    }
+
+    private static long expiresAt(Item item, long at) {
+        return Math.addExact(at, item.minutes() * 60_000L);
     }
 
     Item boughtItem(String copyId) {
@@ -178,7 +188,7 @@ final class PointsLedger {
     boolean use(String id, String copyId, Quote quote, long now) {
         if (purchases.containsKey(id)) return false;
         Item item = boughtItem(copyId);
-        if (item == null) return false;
+        if (item == null || item.effect() == Effect.TIMED_EFFECT) return false;
         if (purchases.size() >= MAX_ENTRIES) throw new IllegalStateException("Request history is full.");
         String reason = "";
         if (unavailableCopies(returnedUses()).contains(copyId)) reason = "This copy is no longer available.";
@@ -215,12 +225,14 @@ final class PointsLedger {
         else credit(id, amount, now, "Points added", reason);
     }
 
-    void request(String id, Item quoted, Quote quote, long now) {
-        if (purchases.containsKey(id)) return;
+    boolean request(String id, Item quoted, Quote quote, long now) {
+        if (purchases.containsKey(id) || entries.containsKey("buy:" + id)) return false;
         if (purchases.size() >= MAX_ENTRIES) throw new IllegalStateException("Request history is full.");
         Item current = items.get(quoted.id());
         String reason = "";
         if (!quoted.equals(current)) reason = "This item changed. Open the shop to try again.";
+        else if (quoted.effect() == Effect.TIMED_EFFECT && !quoted.approvalRequired())
+            reason = "This effect can be purchased immediately.";
         else if (available() < quoted.price()) reason = "There are not enough available points.";
         else if (openCount() >= MAX_OPEN)
             reason = "Too many requests are awaiting a decision.";
@@ -229,6 +241,7 @@ final class PointsLedger {
         if (reason.isEmpty()) held += quoted.price();
         purchases.put(id, new Purchase(id, quoted, quote,
                 reason.isEmpty() ? Status.PENDING : Status.FAILED, now, reason));
+        return true;
     }
 
     void decide(String id, boolean approve, long now) {
@@ -236,7 +249,7 @@ final class PointsLedger {
         if (request == null || request.status != Status.PENDING)
             throw new IllegalStateException("This request is no longer pending.");
         if (!approve) finish(request, Status.DENIED, now, "");
-        else if (request.item.effect() == PointsRepository.Effect.CUSTOM)
+        else if (request.item.effect() == Effect.CUSTOM || request.item.effect() == Effect.TIMED_EFFECT)
             finish(request, Status.APPROVED, now, "");
         else purchases.put(id, request.change(Status.APPLYING, ""));
     }
@@ -273,7 +286,12 @@ final class PointsLedger {
             addEntry("use:" + request.id, 0, now, request.item.title(), reason,
                     new InventoryEvent(event, request.copyId(), request.id(), null));
         } else {
-            if (status == Status.APPROVED) addEntry("purchase:" + request.id, -request.item.price(), now, request.item.title(), "");
+            if (status == Status.APPROVED) {
+                Item item = request.item();
+                if (item.effect() == Effect.TIMED_EFFECT)
+                    addEntry("buy:" + request.id(), -item.price(), now, item.title(), "", acquired(request.id(), item, now));
+                else addEntry("purchase:" + request.id(), -item.price(), now, item.title(), "");
+            }
             held -= request.item.price();
             settleDebt();
         }
@@ -285,8 +303,14 @@ final class PointsLedger {
     }
 
     JSONArray catalog() throws JSONException {
+        return catalog(true);
+    }
+
+    JSONArray catalog(boolean effects) throws JSONException {
         JSONArray catalog = new JSONArray();
-        for (Item item : items.values()) catalog.put(itemJson(item));
+        for (Item item : items.values()) {
+            if (effects || item.effect() != Effect.TIMED_EFFECT) catalog.put(itemJson(item));
+        }
         return catalog;
     }
 
@@ -308,19 +332,25 @@ final class PointsLedger {
     }
 
     JSONObject encode(boolean projection, boolean canCancel, boolean previewHistory, boolean debtSupported) throws JSONException {
+        return encode(projection, canCancel, previewHistory, debtSupported, true);
+    }
+
+    JSONObject encode(boolean projection, boolean canCancel, boolean previewHistory, boolean debtSupported,
+            boolean effects) throws JSONException {
         JSONArray requests = new JSONArray();
 
         List<Purchase> sortedPurchases = new ArrayList<>(purchases.values());
         for (int i = 0; i < sortedPurchases.size(); i++) {
             Purchase row = sortedPurchases.get(i);
+            if (!effects && row.item().effect() == Effect.TIMED_EFFECT) continue;
             if (!projection || row.held() || sortedPurchases.size() - i <= MAX_HISTORY) {
                 if (!canCancel && row.status() == Status.CANCELLED) row = row.change(Status.DENIED, "");
                 requests.put(row.json());
             }
         }
         int offset = projection ? Math.max(0, entries.size() - MAX_HISTORY) : 0;
-        JSONArray history = !projection || previewHistory ? history(offset, projection ? MAX_HISTORY : MAX_ENTRIES) : new JSONArray();
-        JSONObject data = new JSONObject().put("total", total).put("held", held).put("spent", spent).put("items", catalog())
+        JSONArray history = !projection || previewHistory ? history(offset, projection ? MAX_HISTORY : MAX_ENTRIES, effects) : new JSONArray();
+        JSONObject data = new JSONObject().put("total", total).put("held", held).put("spent", spent).put("items", catalog(effects))
                 .put("requests", requests).put("history", history)
                 .put("apps", projection ? new JSONObject() : new JSONObject(apps))
                 .put("features", projection ? new JSONObject() : new JSONObject(features));
@@ -330,6 +360,10 @@ final class PointsLedger {
     }
 
     JSONArray history(int offset, int count) throws JSONException {
+        return history(offset, count, true);
+    }
+
+    JSONArray history(int offset, int count, boolean effects) throws JSONException {
         if (offset < 0 || offset > entries.size()) throw new JSONException("Invalid Points history position");
         JSONArray history = new JSONArray();
         if (offset == entries.size()) return history;
@@ -344,10 +378,12 @@ final class PointsLedger {
                 // Older Points peers still read the bounded label and ignore the full title.
                 data.put("label", shortHistoryLabel(entry.label())).put("taskTitle", entry.label());
             }
-            if (event != null) {
+            // Legacy peers retain the debit and cursor position without interpreting the effect copy.
+            if (event != null && (effects || event.expiresAt() == 0)) {
                 data.put("event", event.kind().name()).put("copy", event.copyId());
                 if (!event.useId().isEmpty()) data.put("use", event.useId());
                 if (event.item() != null) data.put("item", itemJson(event.item()));
+                if (event.expiresAt() != 0) data.put("expiresAt", event.expiresAt());
             }
             history.put(data);
         }
@@ -355,12 +391,18 @@ final class PointsLedger {
     }
 
     void readHistory(JSONArray entries, int max) throws JSONException {
+        readHistory(entries, max, true);
+    }
+
+    void readHistory(JSONArray entries, int max, boolean effects) throws JSONException {
         if (entries.length() > max) throw new JSONException("Too many Points history records");
         for (int i = 0; i < entries.length(); i++) {
             JSONObject row = entries.getJSONObject(i);
             String key = string(row, "id", 300);
             long points = integer(row, "points");
-            InventoryEvent event = row.has("event") ? event(row, key, points) : null;
+            long at = integer(row, "at");
+            InventoryEvent event = row.has("event") ? event(row, key, points, at, effects) : null;
+            if (event == null && row.has("expiresAt")) throw new JSONException("Unexpected Points copy expiry");
             boolean taskCredit = isTaskCredit(key, points, event);
             // Existing local ledgers can contain a full title in the original label field.
             String label = string(row, "label", taskCredit ? TaskDefinition.MAX_TITLE_LENGTH : MAX_HISTORY_LABEL);
@@ -370,7 +412,7 @@ final class PointsLedger {
                     throw new JSONException("Invalid Points task title");
                 label = title;
             }
-            this.entries.put(key, new Entry(integer(row, "at"), label, points, string(row, "reason", 240), event));
+            this.entries.put(key, new Entry(at, label, points, string(row, "reason", 240), event));
         }
     }
 
@@ -384,11 +426,15 @@ final class PointsLedger {
         return title.substring(0, end);
     }
 
-    private static InventoryEvent event(JSONObject row, String key, long points) throws JSONException {
+    private static InventoryEvent event(JSONObject row, String key, long points, long at, boolean effects) throws JSONException {
         ActivityKind kind = ActivityKind.valueOf(row.getString("event"));
         String copy = id(row.getString("copy"));
         String use = row.has("use") ? id(row.getString("use")) : "";
-        Item snapshot = row.has("item") ? item(row.getJSONObject("item")) : null;
+        Item snapshot = row.has("item") ? item(row.getJSONObject("item"), effects) : null;
+        boolean timed = snapshot != null && snapshot.effect() == Effect.TIMED_EFFECT;
+        long expires = row.has("expiresAt") ? integer(row, "expiresAt") : 0;
+        if (timed ? expires <= 0 || expires != expiresAt(snapshot, at) : row.has("expiresAt"))
+            throw new JSONException("Invalid Points copy expiry");
         boolean valid = switch (kind) {
             case PURCHASED -> key.equals("buy:" + copy) && use.isEmpty() && snapshot != null
                     && points == -snapshot.price();
@@ -398,7 +444,7 @@ final class PointsLedger {
             case RETURNED -> !use.isEmpty() && key.equals("return:" + use) && snapshot == null && points == 0;
         };
         if (!valid) throw new JSONException("Invalid Points inventory event");
-        return new InventoryEvent(kind, copy, use, snapshot);
+        return new InventoryEvent(kind, copy, use, snapshot, expires);
     }
 
     static PointsLedger decode(JSONObject data, boolean projection, boolean wire) throws JSONException {
@@ -406,6 +452,11 @@ final class PointsLedger {
     }
 
     static PointsLedger decode(JSONObject data, boolean projection, boolean wire, boolean debtSupported) throws JSONException {
+        return decode(data, projection, wire, debtSupported, true);
+    }
+
+    static PointsLedger decode(JSONObject data, boolean projection, boolean wire, boolean debtSupported,
+            boolean effects) throws JSONException {
         PointsLedger ledger = new PointsLedger();
         if (data.length() == 0) return ledger;
         ledger.total = integer(data, "total");
@@ -418,15 +469,18 @@ final class PointsLedger {
         }
         JSONArray items = array(data, "items", MAX_ITEMS);
         for (int i = 0; i < items.length(); i++) {
-            Item item = item(items.getJSONObject(i));
+            Item item = item(items.getJSONObject(i), effects);
             ledger.items.put(item.id(), item);
         }
         JSONArray purchases = array(data, "requests", projection ? MAX_OPEN + MAX_HISTORY : MAX_ENTRIES);
         for (int i = 0; i < purchases.length(); i++) {
             Purchase purchase = Purchase.from(purchases.getJSONObject(i));
+            if (purchase.item().effect() == Effect.TIMED_EFFECT
+                    && (!effects || purchase.itemUse() || purchase.status() == Status.APPLYING))
+                throw new JSONException("Invalid Points effect request");
             ledger.purchases.put(purchase.id, purchase);
         }
-        ledger.readHistory(data.getJSONArray("history"), wire ? MAX_HISTORY : MAX_ENTRIES);
+        ledger.readHistory(data.getJSONArray("history"), wire ? MAX_HISTORY : MAX_ENTRIES, effects);
         ledger.spent = data.has("spent") ? integer(data, "spent") : ledger.entries.entrySet().stream()
                 .filter(row -> (row.getKey().startsWith("purchase:") || row.getKey().startsWith("buy:"))
                         && row.getValue().points() < 0)
@@ -455,14 +509,20 @@ final class PointsLedger {
     }
 
     static Item item(JSONObject data) throws JSONException {
+        return item(data, true);
+    }
+
+    static Item item(JSONObject data, boolean effects) throws JSONException {
         JSONArray targets = array(data, "targets", 8);
         List<String> keys = new ArrayList<>();
         for (int i = 0; i < targets.length(); i++) keys.add(targets.getString(i));
         Object approval = data.has("approvalRequired") ? data.get("approvalRequired") : Boolean.TRUE;
         if (!(approval instanceof Boolean required)) throw new JSONException("Invalid Points approval setting");
+        Effect effect = Effect.valueOf(data.getString("effect"));
+        if (effect == Effect.TIMED_EFFECT && !effects) throw new JSONException("Points effects were not negotiated");
         return validate(new Item(id(data.getString("id")), string(data, "title", 80),
                 string(data, "description", 240), Math.toIntExact(integer(data, "price")),
-                string(data, "icon", 16), PointsRepository.Effect.valueOf(data.getString("effect")), keys,
+                string(data, "icon", 16), effect, keys,
                 Math.toIntExact(integer(data, "minutes")), required));
     }
 
@@ -471,12 +531,14 @@ final class PointsLedger {
                 || invalidText(item.title()) || invalidText(item.description())
                 || item.price() <= 0 || item.price() > 1_000_000 || !ICONS.contains(item.icon()))
             throw new IllegalArgumentException("Enter a title, valid price and icon.");
-        boolean timed = item.effect() == PointsRepository.Effect.APP_TIME
-                || item.effect() == PointsRepository.Effect.FEATURE_PAUSE
-                || item.effect() == PointsRepository.Effect.SESSION_PAUSE;
+        int maxMinutes = switch (item.effect()) {
+            case APP_TIME, FEATURE_PAUSE, SESSION_PAUSE -> 1440;
+            case TIMED_EFFECT -> PointsRepository.MAX_TIMED_EFFECT_MINUTES;
+            default -> 0;
+        };
         boolean targeted = item.effect() == PointsRepository.Effect.APP_TIME
                 || item.effect() == PointsRepository.Effect.FEATURE_PAUSE;
-        if ((timed ? item.minutes() < 1 || item.minutes() > 1440 : item.minutes() != 0)
+        if ((maxMinutes > 0 ? item.minutes() < 1 || item.minutes() > maxMinutes : item.minutes() != 0)
                 || (targeted ? item.targets().isEmpty() || item.targets().size() > 8 : !item.targets().isEmpty())
                 || item.targets().stream().anyMatch(key -> !key.matches("[A-Za-z0-9._-]{1,150}"))
                 || item.targets().stream().distinct().count() != item.targets().size())

@@ -22,9 +22,14 @@ public final class PointsPeer {
     public static final int PROJECTION_DELTA_VERSION = 1;
     public static final String CAPABILITY = "points_version";
     public static final String CANCELLATION = "points_cancel_version";
+    public static final String TIMED_EFFECTS = "pointsTimedEffectsVersion";
     static final String PROJECTION_HEAD = "projectionHead";
     static final int MAX_OPERATIONS = 10;
     static final int MAX_FRAME_BYTES = 256 * 1024;
+
+    public static boolean timedEffectsSupported(RemoteStore store, RemoteStore.Peer peer) {
+        return "1".equals(store.metadata(peer.identity, peer.generation, TIMED_EFFECTS, "0"));
+    }
 
     interface Endpoint {
         JSONObject outgoingPage() throws Exception;

@@ -890,18 +890,104 @@ public class TaskEngineTest {
         TaskEngine restored = replay(engine);
         assertEquals(3, restored.recorded(cancelled + 1000).size());
         assertEquals(start + 10, restored.occurrence(task.id, DATE, cancelled).historyEnteredAt);
+        TaskEngine.Occurrence finished = restored.historyOccurrence(restored.occurrence(task.id, DATE, cancelled));
+        assertEquals(ACCEPTED, finished.status);
+        assertEquals(start + 10, finished.outcomeAt);
+        assertEquals("finished-proof", finished.submission.id);
+        assertEquals("finished-review", finished.review.id);
         for (LocalDate date : Arrays.asList(pending, cancelDate)) {
             TaskEngine.Occurrence row = restored.occurrence(task.id, date, cancelled);
             assertEquals(CANCELLED, row.status);
             assertEquals(cancelled, row.historyEnteredAt);
             assertEquals(cancelled, row.outcomeAt);
             assertNull(row.submission);
+            assertSame(row, restored.historyOccurrence(row));
         }
         // A suppressed future date has no History card until an action actually records that date.
         LocalDate unrecorded = cancelDate.plusDays(1);
         assertEquals(0, restored.occurrence(task.id, unrecorded, cancelled).historyEnteredAt);
         restored.apply(action("record-another-date", task, CANCEL_ONCE, unrecorded, cancelled + 200, ""), true);
         assertEquals(cancelled + 200, replay(restored).occurrence(task.id, unrecorded, cancelled).historyEnteredAt);
+    }
+
+    @Test public void seriesCancellationPreservesEarlierOutcomesAndTheSelectedApprovedDateInHistory() throws Exception {
+        TaskDefinition base = definition(true, true);
+        TaskDefinition task = new TaskDefinition(base.id, base.title, base.text, base.firstStart, base.zone,
+                base.durationMillis, base.weekdays, base.allowRefusal, base.failureTribute, null, 25);
+        TaskEngine engine = engine(task);
+        TaskAction.Kind[] outcomes = {DENY, TIMEOUT, SKIP, REFUSE_ONCE, ACCEPT, ACCEPT};
+        TaskEngine.Status[] displayed = {DENIED, TIMED_OUT, SKIPPED, REFUSED, CANCELLED, ACCEPTED};
+        TaskAction[] recorded = new TaskAction[outcomes.length];
+        LocalDate cancelledDate = DATE.plusDays(outcomes.length - 1);
+        TaskAttachment attachment = new TaskAttachment("a".repeat(64), "image/png", 100);
+        TaskDefinition revised = retitle(task, "Last revision", null);
+        String revisionId = "last-revision";
+        for (int i = 0; i < outcomes.length; i++) {
+            LocalDate date = DATE.plusDays(i);
+            long start = task.start(date).toEpochMilli();
+            long outcomeAt = outcomes[i] == TIMEOUT || outcomes[i] == SKIP ? task.end(date).toEpochMilli() : start + 10;
+            boolean reviewed = outcomes[i] == DENY || outcomes[i] == ACCEPT;
+            if (date.equals(cancelledDate)) engine.apply(edit(revisionId, revised, date, start - 1, "create-a"), true);
+            if (reviewed) engine.apply(new TaskAction("proof-" + i, task.id, SUBMIT, date, start, "Done", "",
+                    Collections.singletonList(attachment), null, date.equals(cancelledDate) ? revisionId : ""), false);
+            recorded[i] = action("outcome-" + i, task, outcomes[i], date, outcomeAt, reviewed ? "proof-" + i : "");
+            engine.apply(recorded[i], recorded[i].domAction());
+        }
+        long cancelled = recorded[recorded.length - 1].at + 100;
+        LocalDate explicitlyCancelled = cancelledDate.minusDays(1);
+        engine.apply(action("cancel-once", task, CANCEL_ONCE, explicitlyCancelled, cancelled - 1, ""), true);
+        engine.apply(action("cancel-series", task, CANCEL_SERIES, cancelledDate, cancelled, ""), true);
+        engine.apply(action("repeat-cancel-series", task, CANCEL_SERIES, DATE, cancelled + 100, ""), true);
+        engine.apply(action("late-cancel-once", task, CANCEL_ONCE, cancelledDate, cancelled + 200, ""), true);
+
+        TaskEngine restored = replay(engine);
+        assertEquals(0, TaskEngine.completedCount(restored.recorded(cancelled)));
+        assertEquals(2, restored.pointsApprovals().size());
+        assertTrue(restored.recorded(cancelled).stream().noneMatch(TaskEngine.Occurrence::failed));
+        for (int i = 0; i < outcomes.length; i++) {
+            TaskAction original = recorded[i];
+            TaskEngine.Occurrence canonical = restored.occurrence(task.id, original.date, cancelled);
+            assertEquals(CANCELLED, canonical.status);
+            assertFalse(canonical.canEdit(cancelled));
+            assertNull(canonical.submission);
+            TaskEngine.Occurrence history = restored.historyOccurrence(canonical);
+            assertEquals(displayed[i], history.status);
+            assertEquals(original.at, history.historyEnteredAt);
+            assertEquals(original.date.equals(explicitlyCancelled) ? cancelled - 1 : original.at, history.outcomeAt);
+            if (history.status == ACCEPTED || history.status == DENIED) {
+                assertEquals(original.id, history.review.id);
+                assertEquals(original.submissionId, history.submission.id);
+                assertEquals(attachment.hash, history.submission.attachments.get(0).hash);
+            } else assertNull(history.submission);
+            if (original.date.equals(cancelledDate)) {
+                assertEquals(revisionId, history.revisionId);
+                assertEquals(revised.title, history.task.title);
+            }
+        }
+        TaskEngine.Occurrence future = restored.occurrence(task.id, cancelledDate.plusDays(1), cancelled);
+        assertSame(future, restored.historyOccurrence(future));
+        assertEquals(0L, future.historyEnteredAt);
+    }
+
+    @Test public void seriesHistoryRetainsOnlyForgivenessAlreadyAppliedAtCancellation() throws Exception {
+        TaskDefinition task = definition(true, true);
+        long end = task.end(DATE).toEpochMilli();
+        for (boolean appliedBeforeCancellation : new boolean[]{true, false}) {
+            TaskEngine engine = engine(task);
+            engine.apply(action("timeout", task, TIMEOUT, end), false);
+            assertTrue(engine.recordPointsForgiveness(task.occurrenceId(DATE), "request", end + 1, false, false));
+            if (appliedBeforeCancellation)
+                assertTrue(engine.recordPointsForgiveness(task.occurrenceId(DATE), "request", end + 2, true, false));
+            engine.apply(action("cancel-series", task, CANCEL_SERIES, end + 3), true);
+            if (!appliedBeforeCancellation)
+                assertTrue(engine.recordPointsForgiveness(task.occurrenceId(DATE), "request", end + 4, true, false));
+            TaskEngine restored = replay(engine);
+            TaskEngine.Occurrence canonical = restored.occurrence(task.id, DATE, end + 5);
+            assertEquals(CANCELLED, canonical.status);
+            TaskEngine.Occurrence history = restored.historyOccurrence(canonical);
+            assertEquals(appliedBeforeCancellation ? FORGIVEN : TIMED_OUT, history.status);
+            assertEquals(appliedBeforeCancellation ? end + 2 : end, history.outcomeAt);
+        }
     }
 
     @Test public void seriesRefusalLeavesPendingWorkOutOfHistoryUntilItsOwnReview() throws Exception {
@@ -957,6 +1043,11 @@ public class TaskEngineTest {
             assertNull(row.submission);
             assertEquals(reviewFirst ? review.at : cancel.at, row.historyEnteredAt);
             assertEquals(cancel.at, row.outcomeAt);
+            TaskEngine.Occurrence history = restored.historyOccurrence(row);
+            assertEquals(reviewFirst ? ACCEPTED : CANCELLED, history.status);
+            assertEquals(reviewFirst ? review.at : cancel.at, history.outcomeAt);
+            if (reviewFirst) assertEquals(proof.id, history.submission.id);
+            else assertNull(history.submission);
             assertEquals(RemoteProtocol.canonical(engine.json()), RemoteProtocol.canonical(restored.json()));
         }
     }

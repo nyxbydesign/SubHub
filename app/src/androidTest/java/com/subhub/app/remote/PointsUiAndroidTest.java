@@ -1,6 +1,7 @@
 package com.subhub.app.remote;
 
 import static androidx.test.espresso.Espresso.onView;
+import static androidx.test.espresso.Espresso.pressBack;
 import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.action.ViewActions.closeSoftKeyboard;
 import static androidx.test.espresso.action.ViewActions.replaceText;
@@ -49,6 +50,7 @@ import com.subhub.app.points.PointsActivity;
 import com.subhub.app.points.PointsPeer;
 import com.subhub.app.points.PointsRepository;
 
+import org.json.JSONObject;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -245,6 +247,81 @@ public final class PointsUiAndroidTest {
         return source;
     }
 
+    @Test public void appTimeShopPreviewAndPurchasePointsDetailsUseTheRightCopy() throws Exception {
+        try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context)) {
+            RemoteStore sub = RemoteFeature.get(context).store;
+            RemoteStore.Peer subPeer = sub.peers(false).stream().findFirst().orElseThrow();
+            sub.putMetadata(subPeer.identity, subPeer.generation, PointsPeer.CAPABILITY, "1");
+            fixture.switchDom();
+            RemoteStore dom = RemoteFeature.get(context).store;
+            RemoteStore.Peer domPeer = dom.peers(false).stream().findFirst().orElseThrow();
+            dom.putMetadata(domPeer.identity, domPeer.generation, PointsPeer.CAPABILITY, "1");
+            SharedPreferences points = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
+            String domKey = domPeer.identity + ":" + domPeer.generation + ":DOM";
+            String subKey = subPeer.identity + ":" + subPeer.generation + ":SUB";
+            assertFalse(points.contains(domKey));
+            assertFalse(points.contains(subKey));
+            try {
+                transfer(fixture, dom, domPeer, sub, subPeer);
+                fixture.switchDom();
+                var author = new PointsRepository(context);
+                author.grant(fixture.subPerson, 25, "Shop fixture credit");
+                String description = "More time for your next video.";
+                author.saveItem(fixture.subPerson, new PointsRepository.Item("", "Video break", description, 10,
+                        "clock", PointsRepository.Effect.APP_TIME, List.of(fixture.firstPackage), 5, false));
+                author.saveItem(fixture.subPerson, new PointsRepository.Item("", "Extra time", "", 40,
+                        "clock", PointsRepository.Effect.APP_TIME, List.of(fixture.firstPackage), 15, false));
+                transfer(fixture, dom, domPeer, sub, subPeer);
+                var state = new PointsRepository(context).state(PersonId.LOCAL);
+                String app = state.apps().get(fixture.firstPackage);
+                assertNotNull(app);
+                String first = "points_item:" + state.items().get(0).id();
+                String second = "points_item:" + state.items().get(1).id();
+                String firstEffect = context.getString(R.string.points_effect_app_time_summary, app, 5);
+                String fallbackEffect = context.getString(R.string.points_effect_app_time_summary, app, 15);
+
+                try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
+                    awaitTag(scenario, second);
+                    scenario.onActivity(activity -> {
+                        View body = activity.findViewById(R.id.role_page_body);
+                        View preview = body.findViewWithTag("points_shop_preview");
+                        assertNotNull(preview);
+                        View described = preview.findViewWithTag(first);
+                        View fallback = preview.findViewWithTag(second);
+                        assertNotNull(described);
+                        assertNotNull(fallback);
+                        assertTrue(hasReason(described, description));
+                        assertFalse(hasReason(described, firstEffect));
+                        assertTrue(hasReason(fallback, fallbackEffect));
+                    });
+                    onView(withTagValue(is((Object) first))).perform(NativeUiActions.revealAboveNavigation(), click());
+                    onView(withText(firstEffect)).inRoot(isDialog()).check(matches(isDisplayed()));
+                    assertPointsInfoBelowBuy(context.getString(R.string.points_purchase_balance, 15), true);
+                    pressBack();
+                    onView(withTagValue(is((Object) second))).perform(NativeUiActions.revealAboveNavigation(), click());
+                    assertPointsInfoBelowBuy(context.getString(R.string.points_insufficient, 15), false);
+                }
+            } finally {
+                assertTrue(points.edit().remove(domKey).remove(subKey).commit());
+            }
+        }
+    }
+
+    private void assertPointsInfoBelowBuy(String expected, boolean enabled) {
+        onView(withText(expected)).inRoot(isDialog()).check(matches(isDisplayed())).check((view, missing) -> {
+            if (missing != null) throw missing;
+            TextView info = (TextView) view;
+            assertEquals(context.getColor(R.color.text_muted), info.getCurrentTextColor());
+            ViewGroup parent = (ViewGroup) info.getParent();
+            int position = parent.indexOfChild(info);
+            assertTrue(position > 0);
+            TextView buy = (TextView) parent.getChildAt(position - 1);
+            assertEquals(context.getString(R.string.points_buy), buy.getText().toString());
+            assertEquals(enabled, buy.isEnabled());
+            assertTrue(info.getTop() >= buy.getBottom());
+        });
+    }
+
     @Test
     @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
     public void subPreviewOpensFullInventoryAndDomReturnsCustomUseFromHistory() throws Exception {
@@ -345,6 +422,177 @@ public final class PointsUiAndroidTest {
                 assertTrue(points.edit().remove(domKey).remove(subKey).commit());
             }
         }
+    }
+
+    @Test
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    public void timedEffectsShowNearestExpiryInPreviewAndKeepIndependentInventoryTimers() throws Exception {
+        try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context)) {
+            RemoteStore sub = RemoteFeature.get(context).store;
+            RemoteStore.Peer subPeer = sub.peers(false).stream().findFirst().orElseThrow();
+            enableTimedEffects(sub, subPeer);
+            fixture.switchDom();
+            RemoteStore dom = RemoteFeature.get(context).store;
+            RemoteStore.Peer domPeer = dom.peers(false).stream().findFirst().orElseThrow();
+            enableTimedEffects(dom, domPeer);
+            SharedPreferences points = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
+            String domKey = domPeer.identity + ":" + domPeer.generation + ":DOM";
+            String subKey = subPeer.identity + ":" + subPeer.generation + ":SUB";
+            assertFalse(points.contains(domKey));
+            assertFalse(points.contains(subKey));
+            try {
+                PointsRepository author = new PointsRepository(context);
+                author.grant(fixture.subPerson, 100, "Fixture credit");
+                author.saveItem(fixture.subPerson, new PointsRepository.Item("", "Quiet hour", "Take a break.",
+                        20, "star", PointsRepository.Effect.TIMED_EFFECT, List.of(), 60, false));
+                author.saveItem(fixture.subPerson, new PointsRepository.Item("", "Pick dessert", "Choose dessert.",
+                        5, "gift", PointsRepository.Effect.CUSTOM, List.of(), 0, false));
+                transfer(fixture, dom, domPeer, sub, subPeer);
+                PointsRepository buyer = new PointsRepository(context);
+                var offers = buyer.state(PersonId.LOCAL).items();
+                var effect = offers.stream().filter(item -> item.effect() == PointsRepository.Effect.TIMED_EFFECT)
+                        .findFirst().orElseThrow();
+                var ordinary = offers.stream().filter(item -> item.effect() == PointsRepository.Effect.CUSTOM)
+                        .findFirst().orElseThrow();
+                purchaseEffect(buyer, effect.id(), R.string.points_buy);
+                buyer.buy(PersonId.LOCAL, ordinary);
+                transfer(fixture, dom, domPeer, sub, subPeer);
+                var first = inventoryRow(buyer, effect.id());
+                assertEquals(1, first.count());
+
+                fixture.switchDom();
+                author.saveItem(fixture.subPerson, new PointsRepository.Item(effect.id(), effect.title(),
+                        effect.description(), effect.price(), effect.icon(), effect.effect(), List.of(), 1_440, true));
+                transfer(fixture, dom, domPeer, sub, subPeer);
+                purchaseEffect(buyer, effect.id(), R.string.points_request_purchase);
+                transfer(fixture, dom, domPeer, sub, subPeer);
+                assertEquals(first.expiresAt(), inventoryRow(buyer, effect.id()).expiresAt());
+                assertEquals(20, buyer.state(PersonId.LOCAL).held());
+                fixture.switchDom();
+                var pending = author.state(fixture.subPerson).requests().stream()
+                        .filter(request -> request.item().id().equals(effect.id())
+                                && request.status() == PointsRepository.Status.PENDING).findFirst().orElseThrow();
+                author.decide(fixture.subPerson, pending.id(), true);
+                transfer(fixture, dom, domPeer, sub, subPeer);
+
+                var stacked = inventoryRow(buyer, effect.id());
+                var ordinaryCopy = inventoryRow(buyer, ordinary.id());
+                assertEquals(2, stacked.count());
+                assertEquals(2, stacked.expiresAt().size());
+                assertEquals(first.expiresAt().get(0), stacked.expiresAt().get(0));
+                assertTrue(stacked.expiresAt().get(1) > stacked.expiresAt().get(0));
+                assertEquals(0, buyer.state(PersonId.LOCAL).held());
+                assertEquals(45, buyer.state(PersonId.LOCAL).spent());
+
+                String rowTag = "points_inventory_effect:" + effect.id();
+                String expiryTag = "points_effect_expiry:" + effect.id() + ":";
+                String quantityTag = "points_effect_quantity:" + effect.id();
+                String ordinaryTag = "points_inventory_item:" + ordinaryCopy.copyId();
+                try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
+                    awaitTag(scenario, expiryTag + "0");
+                    scenario.onActivity(activity -> {
+                        ViewGroup body = activity.findViewById(R.id.role_page_body);
+                        ViewGroup preview = body.findViewWithTag("points_inventory_preview");
+                        View effectRow = preview.findViewWithTag(rowTag);
+                        View normalRow = preview.findViewWithTag(ordinaryTag);
+                        assertNotNull(effectRow);
+                        assertNotNull(normalRow);
+                        assertTrue(preview.indexOfChild(effectRow) < preview.indexOfChild(normalRow));
+                        TextView quantity = effectRow.findViewWithTag(quantityTag);
+                        assertEquals(context.getString(R.string.points_inventory_quantity, 2), quantity.getText());
+                        TextView nearest = effectRow.findViewWithTag(expiryTag + "0");
+                        assertFalse(nearest.getText().toString().isBlank());
+                        assertNull(effectRow.findViewWithTag(expiryTag + "1"));
+                        assertNull(preview.findViewWithTag("points_use:" + first.copyId()));
+                        assertNull(preview.findViewWithTag("points_use:" + pending.id()));
+                    });
+                    openInventory(scenario, expiryTag + "1");
+                    scenario.onActivity(activity -> {
+                        ViewGroup body = activity.findViewById(R.id.role_page_body);
+                        ViewGroup effects = body.findViewWithTag("points_inventory_effects");
+                        ViewGroup items = body.findViewWithTag("points_inventory");
+                        assertTrue(body.indexOfChild(effects) < body.indexOfChild(items));
+                        View row = effects.findViewWithTag(rowTag);
+                        TextView nearest = row.findViewWithTag(expiryTag + "0");
+                        TextView later = row.findViewWithTag(expiryTag + "1");
+                        assertFalse(nearest.getText().toString().isBlank());
+                        assertFalse(later.getText().toString().isBlank());
+                        assertFalse(nearest.getText().toString().contentEquals(later.getText()));
+                        assertNull(effects.findViewWithTag("points_use:" + first.copyId()));
+                        assertNull(effects.findViewWithTag("points_use:" + pending.id()));
+                        assertNotNull(items.findViewWithTag("points_use:" + ordinaryCopy.copyId()));
+                    });
+                }
+
+                long agedAt = ageTimedReceipt(points, subKey, first.copyId(), 60);
+                assertEquals(List.of(stacked.expiresAt().get(1)), inventoryRow(buyer, effect.id()).expiresAt());
+                var afterExpiry = buyer.state(PersonId.LOCAL);
+                assertEquals(45, afterExpiry.spent());
+                assertTrue(afterExpiry.history().stream().anyMatch(entry -> entry.at() == agedAt
+                        && entry.label().equals(effect.title()) && entry.points() == -20));
+                try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
+                    openInventory(scenario, expiryTag + "0");
+                    scenario.onActivity(activity -> {
+                        View body = activity.findViewById(R.id.role_page_body);
+                        View row = body.findViewWithTag(rowTag);
+                        assertNull(row.findViewWithTag(quantityTag));
+                        assertNull(row.findViewWithTag(expiryTag + "1"));
+                    });
+                    onView(withTagValue(is((Object) ("points_use:" + ordinaryCopy.copyId()))))
+                            .perform(NativeUiActions.revealAboveNavigation(), click());
+                    await(() -> buyer.state(PersonId.LOCAL).inventory().size() == 1);
+                    assertEquals(1, inventoryRow(buyer, effect.id()).count());
+                }
+            } finally {
+                assertTrue(points.edit().remove(domKey).remove(subKey).commit());
+            }
+        }
+    }
+
+    private static void enableTimedEffects(RemoteStore store, RemoteStore.Peer peer) {
+        store.putMetadata(peer.identity, peer.generation, PointsPeer.CAPABILITY, "1");
+        store.putMetadata(peer.identity, peer.generation, PointsPeer.TIMED_EFFECTS, "1");
+    }
+
+    private static PointsRepository.InventoryRow inventoryRow(PointsRepository buyer, String itemId) {
+        return buyer.state(PersonId.LOCAL).inventory().stream()
+                .filter(row -> row.item().id().equals(itemId)).findFirst().orElseThrow();
+    }
+
+    private static void purchaseEffect(PointsRepository buyer, String itemId, int action) {
+        try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
+            String offerTag = "points_item:" + itemId;
+            awaitTag(scenario, offerTag);
+            onView(withTagValue(is((Object) offerTag))).perform(NativeUiActions.revealAboveNavigation(), click());
+            onView(withText(action)).inRoot(isDialog()).perform(click());
+            await(() -> buyer.state(PersonId.LOCAL).requests().stream().anyMatch(request ->
+                    request.item().id().equals(itemId) && request.status() == PointsRepository.Status.QUEUED));
+        }
+    }
+
+    private static void openInventory(ActivityScenario<PointsActivity> scenario, String expectedTag) {
+        awaitTag(scenario, "points_open_inventory");
+        onView(withTagValue(is((Object) "points_open_inventory")))
+                .perform(NativeUiActions.revealAboveNavigation(), click());
+        awaitTag(scenario, expectedTag);
+    }
+
+    private static long ageTimedReceipt(SharedPreferences points, String ledgerKey, String copy, int duration)
+            throws Exception {
+        JSONObject stored = new JSONObject(points.getString(ledgerKey, ""));
+        var history = stored.getJSONObject("ledger").getJSONArray("history");
+        long expiredAt = System.currentTimeMillis() - 60_000L;
+        long acquiredAt = expiredAt - duration * 60_000L;
+        for (int i = 0; i < history.length(); i++) {
+            JSONObject row = history.getJSONObject(i);
+            if (!row.getString("id").equals("buy:" + copy)) continue;
+            assertEquals("PURCHASED", row.getString("event"));
+            assertEquals(duration * 60_000L, row.getLong("expiresAt") - row.getLong("at"));
+            row.put("at", acquiredAt).put("expiresAt", expiredAt);
+            assertTrue(points.edit().putString(ledgerKey, stored.toString()).commit());
+            return acquiredAt;
+        }
+        throw new AssertionError("The acquired effect is missing its durable receipt");
     }
 
     private void transfer(RemoteExtraTimeUiFixture fixture, RemoteStore dom, RemoteStore.Peer domPeer,

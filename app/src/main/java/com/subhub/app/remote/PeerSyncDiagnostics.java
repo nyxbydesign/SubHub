@@ -16,12 +16,14 @@ public final class PeerSyncDiagnostics {
 
     public record Progress(Phase phase, long sentBytes, long receivedBytes) { }
 
-    public record Lane(Progress progress, Waiting waiting, long retryAfterMillis) { }
+    /** A reservation can be queued before the worker records a phase. Zero timestamps are unobserved. */
+    public record Lane(Progress progress, Waiting waiting, long retryAfterMillis, boolean requested, boolean admitted,
+            long lastCompletedAt, long lastFailedAt, int consecutiveFailures, Progress lastAttempt) { }
 
     /** Task media counts locally observed incomplete downloads; a negative count means unknown. */
     public record Peer(RemoteProtocol.Role remoteRole, long pendingInteractiveRows, long pendingHistoryRows,
             long pendingTaskActions, long pendingTaskMedia, boolean localEditQueued, Lane interactive, Lane bulk,
-            long lastInteractiveAt, long lastBulkAt) { }
+            long lastInteractiveAt, long lastBulkAt, Lane media, boolean separateMedia) { }
 
     private final ConcurrentHashMap<String, Scope> scopes = new ConcurrentHashMap<>();
 
@@ -32,23 +34,54 @@ public final class PeerSyncDiagnostics {
     void retire(String key) { scopes.remove(key); }
 
     static final class Scope {
-        volatile Attempt interactive;
-        volatile Attempt bulk;
+        final LaneState interactive = new LaneState();
+        final LaneState bulk = new LaneState();
+        final LaneState media = new LaneState();
         volatile boolean updateRequired;
-        volatile long lastBulkAt;
         private final AtomicReference<BulkHint> hint = new AtomicReference<>(new BulkHint(false));
+        private final AtomicReference<BulkHint> mediaHint = new AtomicReference<>(new BulkHint(false));
 
         BulkHint bulkHint() { return hint.get(); }
+        BulkHint mediaHint() { return mediaHint.get(); }
 
         void expectBulk(boolean expected) { hint.set(new BulkHint(expected)); }
+        void expectMedia(boolean expected) { mediaHint.set(new BulkHint(expected)); }
 
         void bulkCompleted(BulkHint observed, boolean continuation) {
             // An interactive exchange can report new work before an older bulk exchange finishes.
             hint.compareAndSet(observed, new BulkHint(continuation));
         }
+
+        void mediaCompleted(BulkHint observed, boolean continuation) {
+            mediaHint.compareAndSet(observed, new BulkHint(continuation));
+        }
     }
 
     record BulkHint(boolean expected) { }
+
+    static final class LaneState {
+        volatile Attempt active;
+        volatile Progress last;
+        volatile long lastCompletedAt, lastFailedAt;
+        volatile int consecutiveFailures;
+
+        void finish(boolean success) {
+            Attempt attempt = active;
+            if (attempt == null) return;
+            long now = System.currentTimeMillis();
+            if (success) {
+                lastCompletedAt = now;
+                consecutiveFailures = 0;
+            } else {
+                lastFailedAt = now;
+                consecutiveFailures = Math.min(1_000, consecutiveFailures + 1);
+            }
+            last = attempt.snapshot();
+            active = null;
+        }
+
+        void defer() { active = null; }
+    }
 
     static final class Attempt {
         volatile Phase phase;

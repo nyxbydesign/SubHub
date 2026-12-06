@@ -36,6 +36,9 @@ import com.subhub.app.remote.RemoteExtraTimeUiFixture;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.time.ZonedDateTime;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
@@ -67,6 +70,7 @@ public final class ExtraTimeUiAndroidTest {
         assertTrue("Normal-font contract", context.getResources().getConfiguration().fontScale < 1.4f);
         try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context);
                 ExtraTimeOverviewUiFixture overview = new ExtraTimeOverviewUiFixture(context)) {
+            seedExpandedOverview(fixture);
             String firstId;
             fixture.setSubAppTimeSupport(false);
             try (UiPage<com.subhub.app.MainActivity> home = openHome(false, null)) {
@@ -479,9 +483,10 @@ public final class ExtraTimeUiAndroidTest {
                     .edit().putBoolean("rule_extra_time_request_enabled", false).commit());
             fixture.setSubAppTimeSupport(false);
             String tag = "extra_time_inline_submit:" + fixture.firstPackage;
-            try (UiPage<com.subhub.app.MainActivity> sub = openHome(true, fixture.firstPackage)) {
+            try (UiPage<com.subhub.app.MainActivity> sub = openHome(false, null)) {
                 await(sub, a -> tagged(a, tag) != null);
                 sub.onActivity(a -> {
+                    assertNull(tagged(a, "home_usage_all"));
                     TextView button = (TextView) tagged(a, tag);
                     assertFalse(button.isEnabled());
                     assertRequestLabel(button, R.string.extra_time_request_unavailable,
@@ -508,6 +513,21 @@ public final class ExtraTimeUiAndroidTest {
                         .snapshot(System.currentTimeMillis()).getEvents().isEmpty());
             }
         }
+    }
+
+    private void seedExpandedOverview(RemoteExtraTimeUiFixture fixture) {
+        var packages = new LinkedHashSet<>(List.of(fixture.firstPackage, fixture.secondPackage));
+        var manager = context.getPackageManager();
+        List<String> extra = manager.getInstalledApplications(0).stream()
+                .map(app -> app.packageName)
+                .filter(name -> !name.equals(context.getPackageName()) && !packages.contains(name))
+                .filter(name -> manager.getLaunchIntentForPackage(name) != null)
+                .sorted().limit(2).collect(java.util.stream.Collectors.toList());
+        assertEquals("Two extra launcher apps are required for expand and collapse", 2, extra.size());
+        packages.addAll(extra);
+        new AppModeManager(context).saveTimeLimitSelectedPackages(packages);
+        new AppTimerManager(context).saveAllowances(packages, Map.of(
+                fixture.firstPackage, 5, fixture.secondPackage, 10, extra.get(0), 30, extra.get(1), 45));
     }
 
     @Test @androidx.test.filters.SdkSuppress(minSdkVersion = 29)

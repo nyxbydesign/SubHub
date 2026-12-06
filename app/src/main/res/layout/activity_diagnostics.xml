@@ -196,6 +196,8 @@
             <TextView
                 android:id="@+id/peer_sync_status"
                 style="@style/Widget.SubHub.DiagnosticsText"
+                android:fontFamily="sans-serif"
+                android:textSize="@dimen/ui_text_body"
                 android:text="@string/diagnostics_sync_loading" />
         </LinearLayout>
 

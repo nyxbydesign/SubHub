@@ -97,7 +97,7 @@ final class PointsItemEditor {
         effectFields = addSlot(form);
         renderEffectFields();
         approval = new AppCompatCheckBox(context);
-        approval.setText(R.string.points_require_approval);
+        renderApprovalLabel();
         approval.setTextColor(context.getColor(R.color.text_primary));
         UiIdentity.textSize(approval, R.dimen.ui_text_body);
         approval.setMinHeight(PointsViews.dp(parent, 48));
@@ -247,6 +247,7 @@ final class PointsItemEditor {
                     effect = effects[index];
                     renderEffect();
                     renderEffectFields();
+                    renderApprovalLabel();
                     dismissChoice();
                 }).setNegativeButton(android.R.string.cancel, null).show();
     }
@@ -256,8 +257,13 @@ final class PointsItemEditor {
             case SESSION_PAUSE -> state.sessionPauseSupported();
             case APP_TIME -> !state.internalSub() || !state.apps().isEmpty();
             case FEATURE_PAUSE -> !state.internalSub() || !state.features().isEmpty();
-            case CUSTOM, TASK_FORGIVENESS -> true;
+            case CUSTOM, TASK_FORGIVENESS, TIMED_EFFECT -> true;
         };
+    }
+
+    private void renderApprovalLabel() {
+        approval.setText(effect == Effect.TIMED_EFFECT
+                ? R.string.points_require_purchase_approval : R.string.points_require_approval);
     }
 
     private void renderEffectFields() {
@@ -274,8 +280,11 @@ final class PointsItemEditor {
         }
         if (effect == Effect.SESSION_PAUSE && !state.sessionPauseSupported())
             PersonUi.text(effectFields, context.getString(R.string.points_no_session_pause), false);
-        if (timed()) minutes = input(effectFields, effect == Effect.APP_TIME
-                ? R.string.points_item_time_per_app : R.string.points_item_duration, NUMBER, 4, duration);
+        if (timed()) {
+            minutes = input(effectFields, effect == Effect.APP_TIME ? R.string.points_item_time_per_app
+                    : R.string.points_item_duration, NUMBER, effect == Effect.TIMED_EFFECT ? 6 : 4, duration);
+            if (effect == Effect.TIMED_EFFECT) minutes.setTag("points_effect_duration");
+        }
         if (effect == Effect.TASK_FORGIVENESS) PersonUi.text(effectFields,
                 context.getString(R.string.points_effect_forgive_summary), false);
     }
@@ -331,7 +340,8 @@ final class PointsItemEditor {
     }
 
     private boolean timed() {
-        return effect == Effect.APP_TIME || effect == Effect.FEATURE_PAUSE || effect == Effect.SESSION_PAUSE;
+        return effect == Effect.APP_TIME || effect == Effect.FEATURE_PAUSE || effect == Effect.SESSION_PAUSE
+                || effect == Effect.TIMED_EFFECT;
     }
 
     private void save() {
@@ -346,9 +356,10 @@ final class PointsItemEditor {
             showError(R.string.points_item_invalid);
             return;
         }
-        int itemMinutes = timed() ? positive(minutes.getText().toString(), MAX_MINUTES) : 0;
+        int maximumMinutes = effect == Effect.TIMED_EFFECT ? PointsRepository.MAX_TIMED_EFFECT_MINUTES : MAX_MINUTES;
+        int itemMinutes = timed() ? positive(minutes.getText().toString(), maximumMinutes) : 0;
         if (timed() && itemMinutes == 0) {
-            showError(R.string.points_item_duration_invalid, 1, MAX_MINUTES);
+            showError(R.string.points_item_duration_invalid, 1, maximumMinutes);
             return;
         }
         List<String> targets = List.of();
@@ -374,6 +385,7 @@ final class PointsItemEditor {
     private static int effectName(Effect effect) {
         return switch (effect) {
             case CUSTOM -> R.string.points_effect_custom;
+            case TIMED_EFFECT -> R.string.points_effect_timed;
             case APP_TIME -> R.string.points_effect_app_time;
             case FEATURE_PAUSE -> R.string.points_effect_features;
             case SESSION_PAUSE -> R.string.points_effect_session;

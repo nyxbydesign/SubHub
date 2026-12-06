@@ -16,7 +16,7 @@ public final class TaskEngine {
         public final TaskAction submission, review;
         /** First recorded transition into History, or zero while not recorded there. */
         public final long historyEnteredAt;
-        /** Recorded time of the displayed History outcome. Cancellation can supersede an earlier outcome. */
+        /** Recorded time of this outcome. */
         public final long outcomeAt;
         Occurrence(TaskDefinition task, LocalDate date, Status status, TaskAction submission, TaskAction review,
                 long historyEnteredAt, long outcomeAt) {
@@ -105,6 +105,23 @@ public final class TaskEngine {
                 submission == null ? null : reviews.get(submission.id), historyEnteredAt, outcomeAt, revision.id);
     }
 
+    /** A series cancellation closes the task without relabelling a settled History entry. */
+    Occurrence historyOccurrence(Occurrence row) {
+        if (row.status != Status.CANCELLED || !seriesCancelled(row.task.id)) return row;
+        Status settled = states.get(row.id);
+        if (settled == null || settled == Status.CANCELLED || settled == Status.PENDING) return row;
+        long outcomeAt = row.historyEnteredAt;
+        PointsForgiveness forgiveness = pointsForgiveness.get(row.id);
+        if ((settled == Status.DENIED || settled == Status.TIMED_OUT) && forgiveness != null
+                && forgiveness.appliedAt > 0 && forgiveness.appliedAt <= row.outcomeAt) {
+            settled = Status.FORGIVEN;
+            outcomeAt = forgiveness.appliedAt;
+        }
+        TaskAction submission = submissions.get(row.id);
+        return new Occurrence(row.task, row.date, settled, submission,
+                submission == null ? null : reviews.get(submission.id), row.historyEnteredAt, outcomeAt, row.revisionId);
+    }
+
     private TaskAction revisionAt(String taskId, LocalDate date) {
         List<TaskAction> versions = revisions.get(taskId);
         if (versions == null) throw new IllegalArgumentException("Task unavailable");
@@ -187,12 +204,15 @@ public final class TaskEngine {
                     // Pending work on other dates enters History too; finished entries keep their place.
                     for (String recorded : states.keySet()) if (recorded.startsWith(task.id + ":"))
                         historyEntries.putIfAbsent(recorded, action.at);
-                }
-                else if (!seriesCancelled(task.id)) {
+                    // The series flag supplies cancellation authority even when this date already has a state.
+                    if (!states.containsKey(key)) recordState(key, Status.CANCELLED, action.at);
+                } else if (!seriesCancelled(task.id)) {
                     cancelledOccurrences.putIfAbsent(key, action.at);
                     cancelledRevisions.putIfAbsent(key, revisionAt(action.taskId, action.date));
+                    recordState(key, Status.CANCELLED, action.at);
+                } else if (!states.containsKey(key)) {
+                    recordState(key, Status.CANCELLED, action.at);
                 }
-                recordState(key, Status.CANCELLED, action.at);
             } else if (!cancelled(task.id, action.date)) switch (action.kind) {
                 case SUBMIT: case OUTSIDE:
                     if (occurrence.status != Status.ACTIVE || action.at >= task.end(action.date).toEpochMilli())

@@ -56,6 +56,7 @@ import com.subhub.app.util.SubHubNavigation;
 
 import java.text.DateFormat;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.List;
 import java.util.Objects;
@@ -66,10 +67,12 @@ public final class PointsActivity extends RolePage {
     private static final int HISTORY_ROWS = 24;
     private static final int INVENTORY_PREVIEW_ROWS = 2;
     private static final int SHOP_PREVIEW_ROWS = 5;
+    private static final long MINUTE_MILLIS = 60_000;
     private static final String ICON_IMPORT = "points-icon-import";
     private enum Page { HOME, SUB, SHOP, EDITOR, HISTORY, INVENTORY, CATALOG }
     private record RosterRow(PersonId id, RosterSummary state, String demoGeneration) {}
     private record DomHome(PersonId sole, String demoGeneration, ViewState state, List<RosterRow> rows) {}
+    private record EffectClock(TextView line, long expiresAt) {}
     private record IconPick(PersonId person, String item, String generation, long workspace, long peers) {
         private Bundle save(Uri uri) {
             Bundle saved = new Bundle();
@@ -89,6 +92,9 @@ public final class PointsActivity extends RolePage {
     }
 
     private final Handler main = new Handler(Looper.getMainLooper());
+    private final List<EffectClock> effectClocks = new ArrayList<>();
+    private final Runnable refreshEffectClock = this::refreshEffectClock;
+    private long nextEffectExpiry = Long.MAX_VALUE;
     private final Runnable observeRefresh = () -> {
         if (data != null && data.isPending("points-read")) refreshAfterRead = true;
         else refresh();
@@ -189,6 +195,7 @@ public final class PointsActivity extends RolePage {
         }
         observations.clear();
         main.removeCallbacks(observeRefresh);
+        clearEffectClock();
         if (data != null) data.cancel("points-read");
         dismissDialog();
         preserveDraft();
@@ -246,6 +253,7 @@ public final class PointsActivity extends RolePage {
 
     private void clearSelection() {
         dismissDialog();
+        clearEffectClock();
         cancelIconPick();
         if (editor != null) editor.dismissChoice();
         editor = null;
@@ -272,6 +280,7 @@ public final class PointsActivity extends RolePage {
         refreshAfterRead = false;
         if (demoRoute && !DummySubPreview.isAllowed(this)) {
             dismissDialog();
+            clearEffectClock();
             body.removeAllViews();
             finish();
             return;
@@ -395,6 +404,7 @@ public final class PointsActivity extends RolePage {
         dismissDialog();
         cancelIconPick();
         preserveDraft();
+        clearEffectClock();
         displayed = null;
         displayedHome = null;
         displayedPeerRevision = -1;
@@ -417,6 +427,7 @@ public final class PointsActivity extends RolePage {
         displayed = null;
         displayedHome = null;
         displayedPeerRevision = -1;
+        clearEffectClock();
         preserveDraft();
         configureHeader();
         body.removeAllViews();
@@ -475,6 +486,7 @@ public final class PointsActivity extends RolePage {
 
     private void move(Page page) {
         Page previous = destination;
+        clearEffectClock();
         if (editor != null) editor.dismissChoice();
         dismissDialog();
         cancelIconPick();
@@ -528,6 +540,7 @@ public final class PointsActivity extends RolePage {
     }
 
     private void renderRoster(List<RosterRow> roster) {
+        clearEffectClock();
         body.removeAllViews();
         LinearLayout queue = null;
         for (RosterRow row : roster) {
@@ -574,6 +587,7 @@ public final class PointsActivity extends RolePage {
     }
 
     private void renderPerson(ViewState state) {
+        clearEffectClock();
         body.removeAllViews();
         if (!state.supported()) {
             cancelIconPick();
@@ -599,7 +613,7 @@ public final class PointsActivity extends RolePage {
 
     private void renderSub(ViewState state) {
         balance(state);
-        inventoryCard(state, true);
+        renderInventoryCards(state, true);
         shopCard(state, true);
         recentActivity(state);
     }
@@ -623,33 +637,74 @@ public final class PointsActivity extends RolePage {
 
     private void renderInventory(ViewState state) {
         if (dom) return;
-        if (!state.inventory().isEmpty()) {
-            inventoryPage = Math.min(inventoryPage, (state.inventory().size() - 1) / HISTORY_ROWS);
-            pageControls(Page.INVENTORY, inventoryPage, state.inventory().size(), page -> inventoryPage = page);
-        }
-        inventoryCard(state, false);
+        renderInventoryCards(state, false);
         pendingRequests(state, false);
     }
 
-    private void inventoryCard(ViewState state, boolean preview) {
-        LinearLayout card = PersonUi.card(body);
-        card.setTag(preview ? "points_inventory_preview" : "points_inventory");
-        if (preview) OverviewUi.homeHeader(card, R.string.points_inventory)
-                .action(R.string.points_open_inventory, () -> move(Page.INVENTORY))
-                .setTag("points_open_inventory");
-        List<InventoryRow> inventory = preview || state.inventory().isEmpty() ? state.inventory()
-                : historyPage(state.inventory(), inventoryPage);
-        int visible = preview ? Math.min(INVENTORY_PREVIEW_ROWS, inventory.size()) : inventory.size();
-        if (visible == 0) PersonUi.text(card, getString(R.string.points_inventory_empty), false);
-        for (int i = 0; i < visible; i++) {
+    private void renderInventoryCards(ViewState state, boolean preview) {
+        long now = System.currentTimeMillis();
+        List<InventoryRow> effects = new ArrayList<>(), items = new ArrayList<>();
+        for (InventoryRow row : state.inventory()) {
+            if (row.item().effect() != Effect.TIMED_EFFECT) {
+                items.add(row);
+                continue;
+            }
+            List<Long> active = row.expiresAt().stream().filter(expiry -> expiry > now).collect(Collectors.toList());
+            if (!active.isEmpty()) {
+                nextEffectExpiry = Math.min(nextEffectExpiry, active.get(0));
+                effects.add(new InventoryRow(row.copyId(), row.item(), active.size(), active));
+            }
+        }
+        effects.sort(Comparator.comparingLong(row -> row.expiresAt().get(0)));
+        List<InventoryRow> sorted = new ArrayList<>(effects);
+        sorted.addAll(items);
+        if (preview) {
+            LinearLayout card = PersonUi.card(body);
+            card.setTag("points_inventory_preview");
+            OverviewUi.homeHeader(card, R.string.points_inventory)
+                    .action(R.string.points_open_inventory, () -> move(Page.INVENTORY))
+                    .setTag("points_open_inventory");
+            appendInventoryRows(card, state, sorted.subList(0, Math.min(INVENTORY_PREVIEW_ROWS, sorted.size())), true);
+        } else if (sorted.isEmpty()) {
+            LinearLayout card = PersonUi.card(body);
+            card.setTag("points_inventory");
+            appendInventoryRows(card, state, List.of(), false);
+        } else {
+            inventoryPage = Math.min(inventoryPage, (sorted.size() - 1) / HISTORY_ROWS);
+            pageControls(Page.INVENTORY, inventoryPage, sorted.size(), page -> inventoryPage = page);
+            List<InventoryRow> page = historyPage(sorted, inventoryPage);
+            int effectRows = Math.max(0, Math.min(page.size(), effects.size() - inventoryPage * HISTORY_ROWS));
+            if (effectRows > 0) {
+                LinearLayout card = PersonUi.card(body);
+                card.setTag("points_inventory_effects");
+                OverviewUi.homeHeader(card, R.string.points_inventory_effects);
+                appendInventoryRows(card, state, page.subList(0, effectRows), false);
+            }
+            if (effectRows < page.size()) {
+                LinearLayout card = PersonUi.card(body);
+                card.setTag("points_inventory");
+                OverviewUi.homeHeader(card, R.string.points_inventory_items);
+                appendInventoryRows(card, state, page.subList(effectRows, page.size()), false);
+            }
+        }
+        updateEffectClock(now);
+    }
+
+    private void appendInventoryRows(LinearLayout card, ViewState state, List<InventoryRow> rows, boolean preview) {
+        if (rows.isEmpty()) PersonUi.text(card, getString(R.string.points_inventory_empty), false);
+        for (int i = 0; i < rows.size(); i++) {
             if (i > 0) OverviewUi.divider(card);
-            InventoryRow owned = inventory.get(i);
+            InventoryRow owned = rows.get(i);
             Item item = owned.item();
+            if (item.effect() == Effect.TIMED_EFFECT) {
+                appendEffectRow(card, owned, preview);
+                continue;
+            }
             String effect = PointsViews.effectSummary(this, item, state);
             String detail = effect.isEmpty() ? item.description() : effect;
             String count = getString(R.string.points_inventory_quantity, owned.count());
             LinearLayout row = PointsViews.row(card, PointsViews.tile(this, PointsViews.icon(item.icon()).drawable()),
-                    item.title(), getString(R.string.points_inventory_detail, detail, count), "", null);
+                    item.title(), detail, count, null);
             row.setTag("points_inventory_item:" + owned.copyId());
             PersonId target = targetPerson();
             PointsRepository source = repository;
@@ -658,6 +713,54 @@ public final class PointsActivity extends RolePage {
                     data.isPending("points-write") ? null : () -> write(() -> source.use(target, owned), null),
                     !item.approvalRequired()).setTag("points_use:" + owned.copyId());
         }
+    }
+
+    private void appendEffectRow(LinearLayout card, InventoryRow owned, boolean preview) {
+        Item item = owned.item();
+        String count = owned.count() > 1 ? getString(R.string.points_inventory_quantity, owned.count()) : "";
+        LinearLayout row = PointsViews.row(card, PointsViews.tile(this, PointsViews.icon(item.icon()).drawable()),
+                item.title(), item.description(), count, null, copy -> {
+                    int timers = preview ? 1 : owned.expiresAt().size();
+                    for (int i = 0; i < timers; i++) {
+                        TextView line = PointsViews.effectExpiryLine(copy);
+                        line.setTag("points_effect_expiry:" + item.id() + ":" + i);
+                        effectClocks.add(new EffectClock(line, owned.expiresAt().get(i)));
+                    }
+                });
+        row.setTag("points_inventory_effect:" + item.id());
+        row.setGravity(Gravity.TOP);
+        if (owned.count() > 1) row.getChildAt(row.getChildCount() - 1).setTag("points_effect_quantity:" + item.id());
+    }
+
+    private void clearEffectClock() {
+        main.removeCallbacks(refreshEffectClock);
+        effectClocks.clear();
+        nextEffectExpiry = Long.MAX_VALUE;
+    }
+
+    private void refreshEffectClock() {
+        if (displayed == null || repository == null || !current(false, repositoryRevision, selectedDemoGeneration)
+                || displayedPeerRevision != repository.peerRevision()) {
+            clearEffectClock();
+            return;
+        }
+        long now = System.currentTimeMillis();
+        if (now >= nextEffectExpiry) {
+            renderPage(() -> renderPerson(displayed));
+            observeRefresh.run();
+        } else updateEffectClock(now);
+    }
+
+    private void updateEffectClock(long now) {
+        if (nextEffectExpiry == Long.MAX_VALUE || !foreground) return;
+        long delay = nextEffectExpiry - now;
+        for (EffectClock timer : effectClocks) {
+            long remaining = timer.expiresAt() - now;
+            timer.line().setText(PointsViews.effectExpiry(this, remaining));
+            long untilNextMinute = remaining % MINUTE_MILLIS;
+            delay = Math.min(delay, untilNextMinute == 0 ? MINUTE_MILLIS : untilNextMinute);
+        }
+        main.postDelayed(refreshEffectClock, delay);
     }
 
     private void renderDomSub(ViewState state) {
@@ -761,10 +864,10 @@ public final class PointsActivity extends RolePage {
     }
 
     private LinearLayout itemRow(LinearLayout parent, Item item, ViewState state, Runnable action) {
-        String summary = PointsViews.effectSummary(this, item, state);
+        String description = item.description().trim().isEmpty()
+                ? PointsViews.effectSummary(this, item, state) : item.description();
         LinearLayout row = PointsViews.row(parent, PointsViews.iconTile(this, item.icon(), state.shopIcons().get(item.id())),
-                item.title(), summary.isEmpty() ? item.description() : summary,
-                getString(R.string.points_price_short, item.price()), action);
+                item.title(), description, getString(R.string.points_price_short, item.price()), action);
         row.setTag("points_item:" + item.id());
         return row;
     }
@@ -893,19 +996,21 @@ public final class PointsActivity extends RolePage {
         content.setPaddingRelative(padding, padding, padding, padding);
         PointsViews.row(content, PointsViews.iconTile(this, item.icon(), state.shopIcons().get(item.id())), item.title(),
                 getString(R.string.points_amount, item.price()), "", null);
-        PersonUi.text(content, item.description(), false);
+        if (!item.description().trim().isEmpty()) PersonUi.text(content, item.description(), false);
         String effect = PointsViews.effectSummary(this, item, state);
         if (!effect.isEmpty()) PersonUi.text(content, effect, false);
         long after = state.available() - item.price();
-        PersonUi.text(content, getString(after < 0 ? R.string.points_insufficient : R.string.points_purchase_balance,
-                Math.abs(after)), false);
         PointsRepository source = repository;
-        TextView purchase = PointsViews.action(content, R.string.points_buy, () -> {
+        boolean approval = item.effect() == Effect.TIMED_EFFECT && item.approvalRequired();
+        TextView purchase = PointsViews.action(content, approval ? R.string.points_request_purchase : R.string.points_buy, () -> {
             dismissDialog();
-            write(() -> source.buy(target, item), null);
+            write(approval ? () -> source.request(target, item, "") : () -> source.buy(target, item), null);
         }, true);
         purchase.setEnabled(after >= 0);
         purchase.setAlpha(after < 0 ? .55f : 1f);
+        TextView pointsInfo = PersonUi.text(content, getString(after < 0
+                ? R.string.points_insufficient : R.string.points_purchase_balance, Math.abs(after)), false);
+        pointsInfo.setTextColor(getColor(R.color.text_muted));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(content, new android.widget.FrameLayout.LayoutParams(-1, -2));
         Dialog dialog = new Dialog(this);

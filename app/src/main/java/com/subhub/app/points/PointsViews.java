@@ -3,6 +3,9 @@ package com.subhub.app.points;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
+import android.icu.text.MeasureFormat;
+import android.icu.util.Measure;
+import android.icu.util.MeasureUnit;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -55,6 +58,11 @@ final class PointsViews {
 
     static LinearLayout row(LinearLayout parent, View tile, CharSequence label,
             CharSequence detail, CharSequence end, Runnable open) {
+        return row(parent, tile, label, detail, end, open, null);
+    }
+
+    static LinearLayout row(LinearLayout parent, View tile, CharSequence label,
+            CharSequence detail, CharSequence end, Runnable open, java.util.function.Consumer<LinearLayout> belowCopy) {
         Context context = parent.getContext();
         LinearLayout row = new LinearLayout(context);
         row.setMinimumHeight(dp(parent, 48));
@@ -76,6 +84,7 @@ final class PointsViews {
             UiIdentity.textSize(subtitle, R.dimen.ui_text_label);
             subtitle.setPadding(0, dp(parent, 3), 0, 0);
         }
+        if (belowCopy != null) belowCopy.accept(copy);
         if (!TextUtils.isEmpty(end)) {
             TextView amount = new TextView(context);
             amount.setText(end);
@@ -196,6 +205,7 @@ final class PointsViews {
     static String effectSummary(Context context, Item item, ViewState state) {
         return switch (item.effect()) {
             case CUSTOM -> "";
+            case TIMED_EFFECT -> context.getString(R.string.points_effect_timed_summary, effectDuration(context, item.minutes()));
             case APP_TIME -> context.getString(R.string.points_effect_app_time_summary,
                     targetNames(context, item.targets(), state.apps()), item.minutes());
             case FEATURE_PAUSE -> context.getString(R.string.points_effect_features_summary,
@@ -203,6 +213,39 @@ final class PointsViews {
             case SESSION_PAUSE -> context.getString(R.string.points_effect_session_summary, item.minutes());
             case TASK_FORGIVENESS -> context.getString(R.string.points_effect_forgive_summary);
         };
+    }
+
+    static TextView effectExpiryLine(LinearLayout parent) {
+        Context context = parent.getContext();
+        TextView line = PersonUi.text(parent, "", false);
+        UiIdentity.textSize(line, R.dimen.ui_text_label);
+        line.setTextColor(context.getColor(R.color.text_muted));
+        line.setPadding(0, dp(parent, 3), 0, 0);
+        android.graphics.drawable.Drawable clock = context.getDrawable(R.drawable.ic_overview_clock).mutate();
+        clock.setTint(context.getColor(R.color.text_muted));
+        clock.setBounds(0, 0, dp(parent, 14), dp(parent, 14));
+        line.setCompoundDrawablesRelative(clock, null, null, null);
+        line.setCompoundDrawablePadding(dp(parent, 6));
+        return line;
+    }
+
+    static String effectExpiry(Context context, long remainingMillis) {
+        long minutes = 1 + (remainingMillis - 1) / 60_000;
+        return context.getString(R.string.points_effect_expires_in, effectDuration(context, minutes));
+    }
+
+    private static String effectDuration(Context context, long minutes) {
+        MeasureFormat format = MeasureFormat.getInstance(context.getResources().getConfiguration().getLocales().get(0),
+                MeasureFormat.FormatWidth.SHORT);
+        long hours = minutes / 60;
+        if (hours == 0) return format.formatMeasures(new Measure(minutes, MeasureUnit.MINUTE));
+        boolean days = hours >= 24;
+        String first = format.formatMeasures(new Measure(days ? hours / 24 : hours,
+                days ? MeasureUnit.DAY : MeasureUnit.HOUR));
+        long remainder = days ? hours % 24 : minutes % 60;
+        if (remainder == 0) return first;
+        String second = format.formatMeasures(new Measure(remainder, days ? MeasureUnit.HOUR : MeasureUnit.MINUTE));
+        return context.getString(R.string.points_effect_duration_parts, first, second);
     }
 
     static int dp(View view, int value) {

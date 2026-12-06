@@ -7,6 +7,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Typeface;
 import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
@@ -16,8 +17,12 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.text.Spannable;
+import android.text.SpannableStringBuilder;
 import android.text.TextUtils;
 import android.text.format.Formatter;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.StyleSpan;
 import android.view.View;
 import android.widget.Toast;
 
@@ -44,7 +49,6 @@ import com.subhub.app.settings.SettingsRepository;
 import java.io.File;
 import java.text.DateFormat;
 import java.text.SimpleDateFormat;
-import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
@@ -236,11 +240,11 @@ public final class DiagnosticsActivity extends AppCompatActivity {
         DiagnosticsRepository.Snapshot live = DiagnosticsRepository.snapshot();
         String state = live.isRunning() ? (live.isReady() ? "RUNNING" : "INITIALIZING") : "IDLE";
         binding.runtimeStatus.setText(String.format(Locale.ROOT,
-                "State: %s\nCapture: %s\nProvider: %s\nModel: %s\nModel input: %d Ã— %d\nUptime: %s",
+                "State: %s\nCapture: %s\nProvider: %s\nModel: %s\nModel input: %d × %d\nUptime: %s",
                 state, live.getMode(), live.getProvider(), live.getModel(), live.getResolution(),
                 live.getResolution(), duration(live.getUptimeMs())));
         binding.performanceStatus.setText(String.format(Locale.ROOT,
-                "Frames: %d processed / %d stale dropped\nRegions: %d total / %d latest\nInference: %d ms latest / %d ms average / %d ms peak\nStages: %d ms preprocess / %d ms runtime / %d ms postprocess\nFrame age before UI: %d ms\nEnd-to-end overlay publish: %d ms\nText: %d Accessibility candidates / %d stable / %d OCR stable\nOCR: %d runs / %d ms latest / %d ms average / %d ms peak / %d stale dropped\nLatest frame: %d Ã— %d\nLast sanitized failure: %s",
+                "Frames: %d processed / %d stale dropped\nRegions: %d total / %d latest\nInference: %d ms latest / %d ms average / %d ms peak\nStages: %d ms preprocess / %d ms runtime / %d ms postprocess\nFrame age before UI: %d ms\nEnd-to-end overlay publish: %d ms\nText: %d Accessibility candidates / %d stable / %d OCR stable\nOCR: %d runs / %d ms latest / %d ms average / %d ms peak / %d stale dropped\nLatest frame: %d × %d\nLast sanitized failure: %s",
                 live.getFrames(), live.getDroppedFrames(),
                 live.getTotalDetections(), live.getLastDetections(),
                 live.getLastInferenceMs(), live.getAverageInferenceMs(), live.getPeakInferenceMs(),
@@ -255,7 +259,7 @@ public final class DiagnosticsActivity extends AppCompatActivity {
 
         DetectorConfig config = settings.loadDetectorConfig();
         binding.configurationStatus.setText(String.format(Locale.ROOT,
-                "Preset: %s\nRequested model: %s\nInput: %d Ã— %d\nCapture scale: %.0f%%\nInterval: %d ms\nConfidence: %.0f%%\nEnabled detector categories: %d",
+                "Preset: %s\nRequested model: %s\nInput: %d × %d\nCapture scale: %.0f%%\nInterval: %d ms\nConfidence: %.0f%%\nEnabled detector categories: %d",
                 settings.loadDetectionPreset().preferenceValue(), config.getModelFilename(),
                 config.getInferenceResolution(), config.getInferenceResolution(),
                 config.getCaptureScale() * 100f, config.getDetectionIntervalMs(),
@@ -309,73 +313,112 @@ public final class DiagnosticsActivity extends AppCompatActivity {
             runOnUiThread(() -> {
                 peerDiagnosticsReading = false;
                 if (!peerDiagnosticsVisible || binding == null || role != RemoteFeature.syncDiagnosticsRole(this)) return;
-                String text = formatPeerDiagnostics(snapshot);
+                CharSequence text = formatPeerDiagnostics(snapshot);
                 if (!TextUtils.equals(binding.peerSyncStatus.getText(), text)) binding.peerSyncStatus.setText(text);
             });
         });
     }
 
-    private String formatPeerDiagnostics(List<PeerSyncDiagnostics.Peer> peers) {
+    private CharSequence formatPeerDiagnostics(List<PeerSyncDiagnostics.Peer> peers) {
         if (peers == null) return getString(R.string.diagnostics_sync_unavailable);
         if (peers.isEmpty()) return getString(R.string.diagnostics_sync_empty);
         DateFormat clock = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT);
-        List<String> rows = new ArrayList<>();
+        SpannableStringBuilder details = new SpannableStringBuilder();
         int subs = 0;
         int doms = 0;
         for (PeerSyncDiagnostics.Peer peer : peers) {
-            String title = peer.remoteRole() == RemoteProtocol.Role.SUB
+            if (details.length() > 0) details.append("\n\n");
+            appendPeerHeading(details, peer.remoteRole() == RemoteProtocol.Role.SUB
                     ? getString(R.string.diagnostics_sync_sub, ++subs)
-                    : getString(R.string.diagnostics_sync_dom, ++doms);
-            String lastInteractive = peer.lastInteractiveAt() == 0 ? getString(R.string.diagnostics_sync_never)
-                    : clock.format(new Date(peer.lastInteractiveAt()));
-            String lastBulk = peer.lastBulkAt() == 0 ? getString(R.string.diagnostics_sync_not_observed)
-                    : clock.format(new Date(peer.lastBulkAt()));
-            String tasks = peer.pendingTaskActions() < 0 ? getString(R.string.diagnostics_sync_unavailable)
-                    : String.format(Locale.getDefault(), "%d", peer.pendingTaskActions());
-            String taskMedia = peer.pendingTaskMedia() < 0 ? getString(R.string.diagnostics_sync_queue_unknown)
-                    : String.format(Locale.getDefault(), "%d", peer.pendingTaskMedia());
-            rows.add(String.join("\n", title,
-                    getString(R.string.diagnostics_sync_updates, formatPeerLane(peer.interactive())),
-                    getString(R.string.diagnostics_sync_bulk, formatPeerLane(peer.bulk())),
-                    getString(R.string.diagnostics_sync_queue, peer.pendingInteractiveRows(), peer.pendingHistoryRows()),
-                    getString(R.string.diagnostics_sync_task_queue, tasks),
-                    getString(R.string.diagnostics_sync_task_media_queue, taskMedia),
-                    getString(R.string.diagnostics_sync_last_update, lastInteractive),
-                    getString(R.string.diagnostics_sync_last_bulk, lastBulk))
-                    + (peer.localEditQueued() ? "\n" + getString(R.string.diagnostics_sync_edit) : ""));
+                    : getString(R.string.diagnostics_sync_dom, ++doms));
+            appendPeerLane(details, R.string.diagnostics_sync_lane_updates, peer.interactive(), clock,
+                    peer.lastInteractiveAt(),
+                    getString(R.string.diagnostics_sync_settings_rows, peer.pendingInteractiveRows()),
+                    getString(R.string.diagnostics_sync_task_queue, formatQueueDepth(peer.pendingTaskActions())),
+                    peer.localEditQueued() ? getString(R.string.diagnostics_sync_edit) : "");
+            String history = getString(R.string.diagnostics_sync_history_rows, peer.pendingHistoryRows());
+            String taskMedia = getString(R.string.diagnostics_sync_task_media_queue,
+                    formatQueueDepth(peer.pendingTaskMedia()));
+            if (peer.separateMedia()) {
+                appendPeerLane(details, R.string.diagnostics_sync_lane_history, peer.bulk(), clock, 0, history);
+                appendPeerLane(details, R.string.diagnostics_sync_lane_media, peer.media(), clock, 0, taskMedia);
+            } else {
+                appendPeerLane(details, R.string.diagnostics_sync_lane_combined, peer.bulk(), clock,
+                        peer.lastBulkAt(), history, taskMedia);
+            }
         }
-        return String.join("\n\n", rows);
+        return details;
+    }
+
+    private String formatQueueDepth(long count) {
+        return count < 0 ? getString(R.string.diagnostics_sync_queue_unknown)
+                : String.format(Locale.getDefault(), "%,d", count);
+    }
+
+    private void appendPeerHeading(SpannableStringBuilder details, String heading) {
+        int start = details.length();
+        details.append(heading);
+        details.setSpan(new StyleSpan(Typeface.BOLD), start, details.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+        details.setSpan(new ForegroundColorSpan(getColor(R.color.text_primary)), start,
+                details.length(), Spannable.SPAN_EXCLUSIVE_EXCLUSIVE);
+    }
+
+    private void appendPeerLane(SpannableStringBuilder details, int title, PeerSyncDiagnostics.Lane lane,
+            DateFormat clock, long previousCompletion, String... queueDetails) {
+        details.append("\n\n");
+        appendPeerHeading(details, getString(title));
+        details.append('\n').append(formatPeerLane(lane));
+        if (lane.requested() && lane.waiting() != PeerSyncDiagnostics.Waiting.QUEUED)
+            details.append('\n').append(getString(R.string.diagnostics_sync_work_requested));
+        if (lane.admitted() && lane.progress() == null)
+            details.append('\n').append(getString(R.string.diagnostics_sync_worker_reserved));
+        for (String line : queueDetails) {
+            if (!line.isEmpty()) details.append('\n').append(line);
+        }
+        long completed = Math.max(lane.lastCompletedAt(), previousCompletion);
+        String completion = completed == 0 ? getString(R.string.diagnostics_sync_no_completion)
+                : clock.format(new Date(completed));
+        details.append('\n').append(getString(R.string.diagnostics_sync_completed, completion));
+        if (lane.lastFailedAt() > 0)
+            details.append('\n').append(getString(R.string.diagnostics_sync_failed,
+                    clock.format(new Date(lane.lastFailedAt()))));
+        if (lane.consecutiveFailures() > 0)
+            details.append('\n').append(getString(R.string.diagnostics_sync_failures, lane.consecutiveFailures()));
+        if (lane.lastAttempt() != null)
+            details.append('\n').append(getString(R.string.diagnostics_sync_last_attempt,
+                    formatPeerProgress(lane.lastAttempt())));
     }
 
     private String formatPeerLane(PeerSyncDiagnostics.Lane lane) {
-        PeerSyncDiagnostics.Progress progress = lane.progress();
-        if (progress != null) {
-            int phase = switch (progress.phase()) {
-                case CONNECTING -> R.string.diagnostics_sync_connecting;
-                case NEGOTIATING -> R.string.diagnostics_sync_negotiating;
-                case SETTINGS -> R.string.diagnostics_sync_settings;
-                case ACTIONS -> R.string.diagnostics_sync_actions;
-                case HISTORY -> R.string.diagnostics_sync_history;
-                case MEDIA -> R.string.diagnostics_sync_media;
-                case CONFIRMING -> R.string.diagnostics_sync_confirming;
-            };
-            if (progress.sentBytes() == 0 && progress.receivedBytes() == 0) return getString(phase);
-            return getString(R.string.diagnostics_sync_transfer, getString(phase),
-                    Formatter.formatShortFileSize(this, progress.sentBytes()),
-                    Formatter.formatShortFileSize(this, progress.receivedBytes()));
-        }
+        if (lane.progress() != null) return formatPeerProgress(lane.progress());
         int state = switch (lane.waiting()) {
             case IDLE -> R.string.diagnostics_sync_idle;
             case QUEUED -> R.string.diagnostics_sync_queued;
             case WORKER -> R.string.diagnostics_sync_worker;
             case CONNECTION -> R.string.diagnostics_sync_connection;
-            case RETRY -> R.string.diagnostics_sync_retry;
+            case RETRY -> R.string.diagnostics_sync_waiting_retry;
             case PEER -> R.string.diagnostics_sync_peer;
             case PAUSED -> R.string.diagnostics_sync_paused;
             case UPDATE_REQUIRED -> R.string.remote_sync_update_required;
         };
         if (lane.retryAfterMillis() == 0) return getString(state);
         return getString(R.string.diagnostics_sync_retry_in, getString(state), (lane.retryAfterMillis() + 999) / 1000);
+    }
+
+    private String formatPeerProgress(PeerSyncDiagnostics.Progress progress) {
+        int phase = switch (progress.phase()) {
+            case CONNECTING -> R.string.diagnostics_sync_connecting;
+            case NEGOTIATING -> R.string.diagnostics_sync_negotiating;
+            case SETTINGS -> R.string.diagnostics_sync_settings;
+            case ACTIONS -> R.string.diagnostics_sync_actions;
+            case HISTORY -> R.string.diagnostics_sync_history;
+            case MEDIA -> R.string.diagnostics_sync_media;
+            case CONFIRMING -> R.string.diagnostics_sync_confirming;
+        };
+        if (progress.sentBytes() == 0 && progress.receivedBytes() == 0) return getString(phase);
+        return getString(R.string.diagnostics_sync_transfer, getString(phase),
+                Formatter.formatShortFileSize(this, progress.sentBytes()),
+                Formatter.formatShortFileSize(this, progress.receivedBytes()));
     }
 
     private void startLabSession() {

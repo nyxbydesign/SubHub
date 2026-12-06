@@ -157,11 +157,11 @@ public final class ExportAppearanceActivity extends PreferencePage {
                 }).show();
     }
     private void slider(LinearLayout parent, int label, int value, int max, java.util.function.IntConsumer change) {
-        TextView caption = fieldLabel(parent, getString(label) + " Â· " + value + "%");
+        TextView caption = fieldLabel(parent, getString(label) + " · " + value + "%");
         SeekBar slider = new SeekBar(this); slider.setMax(max); slider.setProgress(value); slider.setContentDescription(getString(label));
         parent.addView(slider, new LinearLayout.LayoutParams(-1, dp(48)));
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar s, int progress, boolean user) { caption.setText(getString(label) + " Â· " + progress + "%"); if (user && ControllerPinManager.isDomModeActive()) change.accept(progress); }
+            public void onProgressChanged(SeekBar s, int progress, boolean user) { caption.setText(getString(label) + " · " + progress + "%"); if (user && ControllerPinManager.isDomModeActive()) change.accept(progress); }
             public void onStartTrackingTouch(SeekBar s) { }
             public void onStopTrackingTouch(SeekBar s) { }
         });
