@@ -649,19 +649,24 @@ public final class OverviewReferenceAndroidTest {
         assertEquals(selected, mode.getTimeLimitPackages());
         timers.saveAllowances(selected, limits);
         usage.set(projected);
-        String last = projected.get(3).label;
+        List<PersonSnapshot.Allowance> ordered = PersonSnapshot.Allowance.ordered(projected);
+        String overflowTag = "home_app_time:" + ordered.get(3).packageName;
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
             MainActivity activity = resumed(MainActivity.class);
             await(() -> tagged(activity, "home_usage_all") != null);
-            onMain(() -> assertFalse(hasText(tagged(activity, "home_app_time"), last)));
+            onMain(() -> {
+                for (PersonSnapshot.Allowance visible : ordered.subList(0, 3))
+                    assertNotNull(tagged(activity, "home_app_time:" + visible.packageName));
+                assertNull(tagged(activity, overflowTag));
+            });
             capture(activity, "overview-sub-app-time-bounded", "home_app_time");
             tap("home_usage_all");
-            await(() -> hasText(tagged(activity, "home_app_time"), last));
+            await(() -> tagged(activity, overflowTag) != null);
             capture(activity, "overview-sub-app-time-all", "home_app_time");
             scenario.recreate(); MainActivity recreated = resumed(MainActivity.class);
-            await(() -> tagged(recreated, "home_usage_all") != null && hasText(tagged(recreated, "home_app_time"), last));
+            await(() -> tagged(recreated, "home_usage_all") != null && tagged(recreated, overflowTag) != null);
             tap("home_usage_all");
-            await(() -> !hasText(tagged(recreated, "home_app_time"), last));
+            await(() -> tagged(recreated, overflowTag) == null);
         }
     }
 
