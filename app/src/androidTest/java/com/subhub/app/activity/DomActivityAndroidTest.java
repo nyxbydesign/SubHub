@@ -402,8 +402,7 @@ public final class DomActivityAndroidTest {
     }
 
     @Test public void subOnlyDirectDomFeedClosesWithoutQueryingPrivateFacts() {
-        assertTrue(com.subhub.app.security.DeviceRolePreferences.set(context,
-                com.subhub.app.security.DeviceRolePreferences.Mode.SUB_ONLY));
+        ControllerWorkspaceTestFixture.seedSubOnly(context);
         repository.latest = fourKinds(true);
         ControllerPinManager.enterSubMode();
         try (ActivityScenario<DomActivityActivity> page = ActivityScenario.launch(intent("fixture-tribute"))) {

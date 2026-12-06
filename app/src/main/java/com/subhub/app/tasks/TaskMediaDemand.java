@@ -89,6 +89,11 @@ final class TaskMediaDemand {
         state.inventoryVersion = ++revision;
     }
 
+    synchronized void invalidate(String scope) {
+        scopes.remove(scope);
+        observers.keySet().removeIf(target -> target.scope().equals(scope));
+    }
+
     synchronized void observeInventory(String scope, long version, Set<String> missing) {
         Scope state = scope(scope);
         if (state.inventoryVersion == version) state.missing = new HashSet<>(missing);

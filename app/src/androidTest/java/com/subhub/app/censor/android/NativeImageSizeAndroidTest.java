@@ -893,6 +893,8 @@ public final class NativeImageSizeAndroidTest {
         android.content.SharedPreferences preferences = settings.preferences();
         String[] keys = {com.subhub.app.settings.SettingsRepository.KEY_CENSOR_TYPE, com.subhub.app.settings.SettingsRepository.KEY_CENSOR_INTENSITY,
                 com.subhub.app.settings.SettingsRepository.KEY_SHOW_BORDER, com.subhub.app.settings.SettingsRepository.KEY_SHOW_TEXT,
+                com.subhub.app.settings.SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES,
+                com.subhub.app.settings.SettingsRepository.KEY_CUSTOM_PHRASES,
                 com.subhub.app.settings.SettingsRepository.KEY_ANIMATE_BORDER, com.subhub.app.settings.SettingsRepository.KEY_REVERSE_MODE};
         java.util.Map<String, Object> prior = new java.util.LinkedHashMap<>();
         java.util.Map<String, ?> saved = preferences.getAll(); for (String key : keys) prior.put(key, saved.get(key));
@@ -903,6 +905,8 @@ public final class NativeImageSizeAndroidTest {
                     .putInt(com.subhub.app.settings.SettingsRepository.KEY_CENSOR_INTENSITY, 80)
                     .putBoolean(com.subhub.app.settings.SettingsRepository.KEY_SHOW_BORDER, false)
                     .putBoolean(com.subhub.app.settings.SettingsRepository.KEY_SHOW_TEXT, false)
+                    .putStringSet(com.subhub.app.settings.SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES, java.util.Set.of())
+                    .putStringSet(com.subhub.app.settings.SettingsRepository.KEY_CUSTOM_PHRASES, java.util.Set.of())
                     .putBoolean(com.subhub.app.settings.SettingsRepository.KEY_ANIMATE_BORDER, false)
                     .putBoolean(com.subhub.app.settings.SettingsRepository.KEY_REVERSE_MODE, false).commit()));
             assertEquals(com.subhub.app.settings.CensorAppearance.Type.PIXELATE, settings.loadAppearance().getType());
@@ -945,6 +949,11 @@ public final class NativeImageSizeAndroidTest {
                     if (item == null) edit.remove(value.getKey()); else if (item instanceof String) edit.putString(value.getKey(), (String) item);
                     else if (item instanceof Integer) edit.putInt(value.getKey(), (Integer) item);
                     else if (item instanceof Boolean) edit.putBoolean(value.getKey(), (Boolean) item);
+                    else if (item instanceof java.util.Set<?>) {
+                        java.util.Set<String> phrases = new java.util.LinkedHashSet<>();
+                        for (Object phrase : (java.util.Set<?>) item) phrases.add((String) phrase);
+                        edit.putStringSet(value.getKey(), phrases);
+                    }
                     else throw new IllegalStateException("Unexpected owned appearance preference type");
                 }
                 assertTrue(edit.commit());

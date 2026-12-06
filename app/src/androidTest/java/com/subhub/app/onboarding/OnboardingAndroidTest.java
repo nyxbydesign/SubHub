@@ -48,7 +48,7 @@ public class OnboardingAndroidTest {
         context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
                 .remove("controller_pin_salt").remove("controller_pin_hash")
                 .remove("controller_keyholder_optional").remove("has_seen_onboarding")
-                .putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.BOTH.name()).commit();
+                .remove(DeviceRolePreferences.KEY_MODE).commit();
         ControllerPinManager.enterSubMode();
     }
     @After public void restore() {
@@ -67,7 +67,7 @@ public class OnboardingAndroidTest {
             if (failure != null) throw failure;
             assertEquals(context.getColor(R.color.text_muted), ((TextView) view).getCurrentTextColor());
         });
-        onView(withTagValue(org.hamcrest.Matchers.is("device_role:SUB_ONLY"))).perform(scrollTo(), click());
+        onView(withTagValue(org.hamcrest.Matchers.is("device_role:sub"))).perform(scrollTo(), click());
         onView(withId(R.id.tour_next)).check((view, failure) -> {
             if (failure != null) throw failure;
             assertTrue(view.isEnabled());
@@ -89,7 +89,7 @@ public class OnboardingAndroidTest {
     @Test @SdkSuppress(minSdkVersion = 29)
     public void selectedAppsAndSavedStyleSurviveRecreationAndFinishWithoutStartingService() throws Exception {
         new FeatureModuleManager(context).save(true, true, true, false);
-        new SettingsRepository(context).saveAppearance(CensorAppearance.Type.BLUR, 71, false, false);
+        new SettingsRepository(context).saveAppearance(CensorAppearance.Type.BLUR, 71, false);
         AppModeManager mode = new AppModeManager(context);
         mode.setAllAppsEnabled(false);
         Set<String> selected = Set.of("com.android.chrome", "com.android.camera2");
@@ -153,7 +153,7 @@ public class OnboardingAndroidTest {
     @Test public void replayDoesNotResetSavedChoices() {
         new FeatureModuleManager(context).save(false, true, false, true);
         OnboardingState.complete(context);
-        new SettingsRepository(context).saveAppearance(CensorAppearance.Type.GLITCH, 71, false, false);
+        new SettingsRepository(context).saveAppearance(CensorAppearance.Type.GLITCH, 71, false);
         Map<String, ?> onboarding = new LinkedHashMap<>(context.getSharedPreferences("subhub_onboarding", 0).getAll());
         DeviceRolePreferences.Mode role = DeviceRolePreferences.get(context);
         try (ActivityScenario<OnboardingActivity> tour = ActivityScenario.launch(
@@ -173,7 +173,7 @@ public class OnboardingAndroidTest {
 
     @Test public void incompleteSubSetupResumesWithoutCreatingCredentials() {
         new FeatureModuleManager(context).save(true, true, true, false);
-        new SettingsRepository(context).saveAppearance(CensorAppearance.Type.BLUR, 71, false, false);
+        new SettingsRepository(context).saveAppearance(CensorAppearance.Type.BLUR, 71, false);
         try (ActivityScenario<OnboardingActivity> tour = ActivityScenario.launch(OnboardingActivity.class)) {
             OnboardingTestSupport.goTo(tour, "sub_allowed_features", DeviceRolePreferences.Mode.SUB_ONLY);
         }

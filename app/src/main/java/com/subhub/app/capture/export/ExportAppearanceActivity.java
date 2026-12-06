@@ -85,7 +85,7 @@ public final class ExportAppearanceActivity extends PreferencePage {
         settings = SettingsRepository.forPreferences(ExportSettings.preferences(this));
         page(R.string.export_appearance_title);
         fieldHelp(page, getString(R.string.export_independent_help));
-        CensorAppearance appearance = settings.loadAppearance();
+        CensorAppearance appearance = settings.loadExportAppearance();
         button(page, getString(R.string.censor_presets_title), () -> startActivity(
                 new android.content.Intent(this, com.subhub.app.settings.CensorPresetsActivity.class)
                         .putExtra(com.subhub.app.settings.CensorPresetsActivity.EXTRA_EXPORT, true)));
@@ -126,7 +126,7 @@ public final class ExportAppearanceActivity extends PreferencePage {
         if (ControllerPinManager.isDomModeActive()) settings.preferences().edit().putBoolean(key, value).apply();
     }
     private void colors() {
-        CensorAppearance appearance = settings.loadAppearance();
+        CensorAppearance appearance = settings.loadExportAppearance();
         String[] labels = {getString(R.string.export_color_one), getString(R.string.export_color_two), getString(R.string.export_color_three), getString(R.string.export_border_color)};
         int[] colors = {appearance.getEffectPalette().first(), appearance.getEffectPalette().second(), appearance.getEffectPalette().third(), appearance.getBorderColor()};
         ThemedDialogs.builder(this).setTitle(R.string.export_palette).setItems(labels, (dialog, which) ->

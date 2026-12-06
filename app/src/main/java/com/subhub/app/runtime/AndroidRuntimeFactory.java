@@ -740,6 +740,40 @@ final class AndroidRuntimeFactory implements RuntimeCaptureHost.Gateway, Interna
             return completion;
         }).thenCompose(answer -> answer);
     }
+
+    CompletableFuture<Boolean> retireDemoForLocalDomRemoval(InternalSubData expected) {
+        return submitDevice(() -> {
+            if (data != expected || visibility != null || temporaryDemoBackend == null
+                    || !com.subhub.app.security.DeviceRolePreferences.isLocalDomRemovalPending(physical))
+                return CompletableFuture.completedFuture(false);
+            InternalSubRecord profile = data.acknowledged();
+            RuntimeTarget target = RuntimeTarget.internal(profile.targetId);
+            authority.beginAvailability(target);
+            ActiveRuntimeCoordinator.Observation observed = coordinator.observe();
+            if (!observed.startupReconciled || observed.quarantined || observed.persisted == null)
+                return CompletableFuture.completedFuture(false);
+            RuntimeLease.Identity owner = observed.persisted.owner;
+            if (owner == null) {
+                // The normal temporary teardown restores the legacy DEVICE owner on main.
+                retireDemoWhenIdle = true;
+                return CompletableFuture.completedFuture(false);
+            }
+            Binding selected = current;
+            if (!target.equals(owner.target) || !profile.generation.equals(owner.profileGeneration)
+                    || selected == null || selected.internal == null || !owner.equals(selected.lease.identity))
+                return CompletableFuture.completedFuture(false);
+            CompletableFuture<Boolean> completion = selected.internalEnd;
+            if (completion == null) {
+                completion = new CompletableFuture<>();
+                selected.internalEnd = completion;
+                retireDemoWhenIdle = true;
+                selected.runtime.requestStop();
+                if (selected.runtime.lifecycleNeedsAttention())
+                    completion.completeExceptionally(new IllegalStateException("Demo retirement needs reconciliation"));
+            }
+            return completion;
+        }).thenCompose(answer -> answer);
+    }
     /** Same serial broker lane as editor saves. Competing starts cannot replace a pending witness. */
     private CompletableFuture<InternalStartAdmission> reserveInternal(InternalSubRecord expected, long controllerRevision) {
         requireUsable(); retireTerminalRouting();

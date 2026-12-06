@@ -44,7 +44,7 @@ public final class OnboardingScopeAndroidTest {
         settings().edit().remove("controller_pin_salt").remove("controller_pin_hash")
                 .remove("controller_keyholder_optional").remove("has_seen_onboarding")
                 .putString(DeviceRolePreferences.KEY_MODE, Mode.BOTH.name()).commit();
-        new SettingsRepository(context).saveAppearance(CensorAppearance.Type.GLITCH, 71, false, false);
+        new SettingsRepository(context).saveAppearance(CensorAppearance.Type.GLITCH, 71, false);
         new PenanceManager(context).configure(true, Map.of(PenanceInfraction.NEW_DETECTION, 125),
                 700, 2500, 17, 10, 1, 31);
         ControllerPinManager.enterSubMode();

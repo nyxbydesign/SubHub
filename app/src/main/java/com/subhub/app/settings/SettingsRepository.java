@@ -26,6 +26,7 @@ public final class SettingsRepository {
     public static final String KEY_CENSOR_COVERAGE = "censor_coverage";
     public static final String KEY_CENSOR_INTENSITY = "censor_intensity";
     public static final String KEY_SHOW_BORDER = "show_border";
+    /** Legacy paired flag and independent Export Labels preference. Live visibility uses phrase choices. */
     public static final String KEY_SHOW_TEXT = "show_text";
     public static final String KEY_BORDER_COLOR = "border_color";
     public static final String KEY_GRADIENT_START = "border_gradient_start";
@@ -139,6 +140,15 @@ public final class SettingsRepository {
     }
 
     public CensorAppearance loadAppearance() {
+        return loadAppearance(false);
+    }
+
+    /** Export stores its own Labels option and replays snapshots created before phrase-only visibility. */
+    public CensorAppearance loadExportAppearance() {
+        return loadAppearance(true);
+    }
+
+    private CensorAppearance loadAppearance(boolean export) {
         int borderColor;
         try {
             borderColor = Color.parseColor(preferences.getString(KEY_BORDER_COLOR, "#9860BE"));
@@ -147,6 +157,9 @@ public final class SettingsRepository {
         }
         CensorAppearance.Type type = CensorAppearance.Type.fromPreference(
                 preferences.getString(KEY_CENSOR_TYPE, "box"));
+        List<String> phrases = CensorPhrases.build(phraseCategories(), customPhrases());
+        boolean showText = export ? preferences.getBoolean(KEY_SHOW_TEXT, true) : !phrases.isEmpty();
+        if (export && phrases.isEmpty()) phrases = List.of("BLOCKED", "CENSORED", "DENIED");
         return new CensorAppearance(
                 type,
                 preferences.getInt(KEY_CENSOR_INTENSITY, 50),
@@ -155,13 +168,10 @@ public final class SettingsRepository {
                 preferences.getBoolean(KEY_ANIMATE_BORDER, false),
                 CensorAppearance.BorderEffect.fromPreference(
                         preferences.getString(KEY_BORDER_EFFECT, "classic")),
-                preferences.getBoolean(KEY_SHOW_TEXT, true),
+                showText,
                 borderColor,
                 loadEffectPalette(type),
-                CensorPhrases.build(
-                        preferences.getStringSet(
-                                KEY_ENABLED_PHRASE_CATEGORIES, CensorPhrases.DEFAULT_ENABLED),
-                        preferences.getStringSet(KEY_CUSTOM_PHRASES, Collections.emptySet())),
+                phrases,
                 preferences.getBoolean(KEY_REVERSE_MODE, false),
                 Math.round(preferences.getFloat(KEY_REVERSE_STRENGTH, 1f) * 100),
                 preferences.getString(KEY_REVERSE_CUTOUT_SHAPE, "rectangle"),
@@ -216,13 +226,33 @@ public final class SettingsRepository {
     public void saveAppearance(
             CensorAppearance.Type type,
             int intensity,
-            boolean showBorder,
-            boolean showText) {
+            boolean showBorder) {
         preferences.edit()
                 .putString(KEY_CENSOR_TYPE, type.getPreferenceValue())
                 .putInt(KEY_CENSOR_INTENSITY, intensity)
                 .putBoolean(KEY_SHOW_BORDER, showBorder)
-                .putBoolean(KEY_SHOW_TEXT, showText)
+                .apply();
+    }
+
+    public Set<String> phraseCategories() {
+        return preferences.getStringSet(KEY_ENABLED_PHRASE_CATEGORIES, CensorPhrases.DEFAULT_ENABLED);
+    }
+
+    public Set<String> customPhrases() {
+        return preferences.getStringSet(KEY_CUSTOM_PHRASES, Collections.emptySet());
+    }
+
+    public void savePhraseCategories(Set<String> categories) {
+        preferences.edit().putStringSet(KEY_ENABLED_PHRASE_CATEGORIES, categories)
+                .putBoolean(KEY_SHOW_TEXT, !CensorPhrases.build(categories, customPhrases()).isEmpty())
+                .apply();
+    }
+
+    public void saveCustomPhrases(Set<String> phrases) {
+        if (phrases.equals(customPhrases())) return;
+        // The flag is a compatibility projection for peers that still use a separate label toggle.
+        preferences.edit().putStringSet(KEY_CUSTOM_PHRASES, phrases)
+                .putBoolean(KEY_SHOW_TEXT, !CensorPhrases.build(phraseCategories(), phrases).isEmpty())
                 .apply();
     }
 

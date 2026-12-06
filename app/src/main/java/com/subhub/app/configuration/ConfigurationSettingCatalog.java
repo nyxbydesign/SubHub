@@ -1,6 +1,8 @@
 package com.subhub.app.configuration;
 
 import com.subhub.app.R;
+import com.subhub.app.overlay.CensorPhrases;
+import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.subliminal.SubliminalSettings;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -164,7 +166,23 @@ public final class ConfigurationSettingCatalog {
     }
 
     public static boolean isRetired(String key) {
-        return "rule_watched_app_open_enabled".equals(key) || "rule_watched_app_open_cents".equals(key);
+        return "rule_watched_app_open_enabled".equals(key) || "rule_watched_app_open_cents".equals(key)
+                || SettingsRepository.KEY_SHOW_TEXT.equals(key);
+    }
+
+    /** Translate derived phrase visibility to the old flag when advertising this device's baseline. */
+    public static void projectLegacyCensorPhraseToggle(JSONObject censor) throws org.json.JSONException {
+        Set<String> categories = phraseValues(censor.optJSONArray(SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES),
+                CensorPhrases.DEFAULT_ENABLED);
+        Set<String> custom = phraseValues(censor.optJSONArray(SettingsRepository.KEY_CUSTOM_PHRASES), Set.of());
+        censor.put(SettingsRepository.KEY_SHOW_TEXT, !CensorPhrases.build(categories, custom).isEmpty());
+    }
+
+    private static Set<String> phraseValues(JSONArray values, Set<String> fallback) throws org.json.JSONException {
+        if (values == null) return fallback;
+        Set<String> result = new LinkedHashSet<>();
+        for (int index = 0; index < values.length(); index++) result.add(values.getString(index));
+        return result;
     }
 
     /** Retain the old wire fields so older devices can safely receive an explicitly disabled rule. */

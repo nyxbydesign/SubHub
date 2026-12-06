@@ -97,7 +97,7 @@ public final class TaskRepository {
     public boolean supported() {
         Target target = target();
         return target.peer == null || "1".equals(authority.metadata(target.peer.identity, target.peer.generation, "tasks_version", "0"))
-                && (cancellationSupported() || !runtime().hasCancellations(target.scope));
+                && runtime().journalSupported(target.scope, cancellationSupported(), editsSupported(target), refusalCostsSupported(target));
     }
     public boolean allowed() {
         if (internal != null) { target(); return true; }
@@ -163,10 +163,22 @@ public final class TaskRepository {
                 && "1".equals(authority.metadata(target.peer.identity, target.peer.generation, PointsPeer.CAPABILITY, "0"));
     }
 
+    public boolean refusalCostsSupported() { return refusalCostsSupported(target()); }
+
+    private boolean refusalCostsSupported(Target target) {
+        return internal != null || target.peer != null && TaskPeer.refusalCostsSupported(authority, target.peer);
+    }
+
     public List<TaskRuntime.PointsCredit> approvedPoints() throws Exception {
         Target target = target(); requireDom(target);
         if (internal != null) return TaskRuntime.approvedPoints(engine());
         return target.peer == null ? List.of() : runtime().approvedPoints(target.peer);
+    }
+
+    public List<TaskRuntime.PointsRefusal> refusedPoints() throws Exception {
+        Target target = target(); requireDom(target);
+        if (internal == null) throw new SecurityException("Demo Tasks required");
+        return TaskRuntime.refusedPoints(engine());
     }
 
     public String latestFailedPointsTask() throws Exception {
@@ -186,8 +198,7 @@ public final class TaskRepository {
 
     public void create(TaskDefinition definition) throws Exception {
         Target target = target(); requireDom(target);
-        if (definition.pointsReward > 0 && !pointsRewardsSupported())
-            throw new SecurityException("Update both paired devices to use Points");
+        requirePointsTerms(target, definition);
         long now = System.currentTimeMillis();
         if (definition.start(definition.nextDate(definition.firstStart.toLocalDate())).toEpochMilli() < now - 60_000)
             throw new IllegalArgumentException("Choose a future start time");
@@ -209,15 +220,50 @@ public final class TaskRepository {
     }
     public void act(String taskId, LocalDate date, TaskAction.Kind kind, String text,
             List<TaskAttachment> media, String submissionId) throws Exception {
+        act(taskId, date, kind, text, media, submissionId, null);
+    }
+
+    public void act(String taskId, LocalDate date, TaskAction.Kind kind, String text,
+            List<TaskAttachment> media, String submissionId, String observedRevisionId) throws Exception {
         Target target = target();
         boolean dom = kind == TaskAction.Kind.ACCEPT || kind == TaskAction.Kind.DENY;
         if (kind == TaskAction.Kind.CANCEL_ONCE || kind == TaskAction.Kind.CANCEL_SERIES) throw new SecurityException("Use task cancellation");
-        if (dom) requireDom(target); else requireSub(target);
-        if (kind == TaskAction.Kind.CREATE || kind == TaskAction.Kind.TIMEOUT || kind == TaskAction.Kind.SKIP)
+        if (kind == TaskAction.Kind.CREATE || kind == TaskAction.Kind.EDIT || kind == TaskAction.Kind.TIMEOUT || kind == TaskAction.Kind.SKIP)
             throw new SecurityException("Invalid user action");
+        if (dom) requireDom(target); else requireSub(target);
         requireMedia(target, media);
+        long now = System.currentTimeMillis();
+        String revision = TaskAction.bindsSubRevision(kind)
+                ? engine().subActionRevision(taskId, date, observedRevisionId, now) : "";
         append(target, new TaskAction(UUID.randomUUID().toString(), taskId, kind, date,
-                System.currentTimeMillis(), text, submissionId, media, null), dom);
+                now, text, submissionId, media, null, revision), dom);
+    }
+
+    public boolean editsSupported() { return editsSupported(target()); }
+
+    private boolean editsSupported(Target target) {
+        return target.peer == null || TaskPeer.editsSupported(authority, target.peer);
+    }
+
+    public void edit(String occurrenceId, String expectedRevisionId, TaskDefinition replacement) throws Exception {
+        Target target = target(); requireDom(target);
+        if (!editsSupported(target)) throw new IllegalStateException("Update both devices to edit tasks");
+        if (replacement.pointsRefusalCost > 0 && !refusalCostsSupported(target))
+            throw new SecurityException("Update both devices to use task refusal points");
+        int separator = occurrenceId.lastIndexOf(':');
+        if (separator <= 0 || !replacement.id.equals(occurrenceId.substring(0, separator)))
+            throw new IllegalArgumentException("Invalid task occurrence");
+        LocalDate date = LocalDate.parse(occurrenceId.substring(separator + 1));
+        if (!occurrenceId.equals(replacement.occurrenceId(date))) throw new IllegalArgumentException("Invalid task occurrence");
+        requireMedia(target, replacement.attachment == null ? List.of() : List.of(replacement.attachment));
+        TaskAction action = new TaskAction(UUID.randomUUID().toString(), replacement.id, TaskAction.Kind.EDIT,
+                date, System.currentTimeMillis(), "", "", List.of(), replacement, expectedRevisionId);
+        try {
+            append(target, action, true);
+        } catch (Exception failure) {
+            // SQLite can commit before the post-commit effects or wake returns.
+            if (!reconcileEdit(target, action, failure)) throw failure;
+        }
     }
     public boolean cancellationSupported() {
         Target target = target();
@@ -267,16 +313,51 @@ public final class TaskRepository {
                 if (dom) requireDom(live); else requireSub(live);
                 TaskRuntime runtime = runtime();
                 if (action.kind == TaskAction.Kind.CREATE) {
-                    if (action.definition.pointsReward > 0 && !pointsRewardsSupported())
-                        throw new SecurityException("Update both paired devices to use Points");
+                    requirePointsTerms(live, action.definition);
                     if (containsExactCreate(runtime.store.load(target.scope), action.definition)) return;
                     if (!schedulingZone().equals(action.definition.zone))
                         throw new IllegalStateException("Sub timezone changed; reload the schedule");
                 }
+                if (action.kind == TaskAction.Kind.EDIT && !editsSupported(live))
+                    throw new IllegalStateException("Update both devices to edit tasks");
+                boolean pricedEdit = action.kind == TaskAction.Kind.EDIT && action.definition.pointsRefusalCost > 0;
+                if ((pricedEdit || action.refusal()) && !refusalCostsSupported(live)
+                        && (pricedEdit || runtime.store.load(live.scope)
+                                .occurrence(action.taskId, action.date, action.at).task.pointsRefusalCost > 0))
+                    throw new SecurityException("Update both devices to use task refusal points");
                 runtime.store.append(target.scope, action, dom, target.peer == null && !dom);
                 runtime.effects(target); runtime.changed(target.peer);
             }
         }
+    }
+
+    private boolean reconcileEdit(Target expected, TaskAction action, Exception failure) {
+        try {
+            if (internal != null) {
+                requireDom(target());
+                return containsExactEdit(engine(), action);
+            }
+            synchronized (SubFeaturePolicy.LOCK) {
+                synchronized (authority) {
+                    Target current = target();
+                    if (!expected.scope.equals(current.scope) || !allowed()) return false;
+                    requireDom(current);
+                    TaskRuntime taskRuntime = runtime();
+                    if (!containsExactEdit(taskRuntime.store.load(current.scope), action)) return false;
+                    try { taskRuntime.changed(current.peer); }
+                    catch (RuntimeException unavailable) { android.util.Log.w("Tasks", "Edited task saved; post-commit work deferred"); }
+                    return true;
+                }
+            }
+        } catch (Exception unavailable) {
+            if (unavailable != failure) failure.addSuppressed(unavailable);
+            return false;
+        }
+    }
+
+    private static boolean containsExactEdit(TaskEngine engine, TaskAction action) throws org.json.JSONException {
+        TaskAction saved = engine.action(action.id);
+        return saved != null && RemoteProtocol.canonical(saved.json()).equals(RemoteProtocol.canonical(action.json()));
     }
 
     private boolean reconcileCreate(Target expected, TaskDefinition definition) throws Exception {
@@ -304,9 +385,15 @@ public final class TaskRepository {
         Target current = target();
         if (!expected.scope.equals(current.scope) || !allowed()) throw new SecurityException("Tasks are unavailable");
         requireDom(current);
+        requirePointsTerms(current, definition);
+        return current;
+    }
+
+    private void requirePointsTerms(Target target, TaskDefinition definition) {
         if (definition.pointsReward > 0 && !pointsRewardsSupported())
             throw new SecurityException("Update both paired devices to use Points");
-        return current;
+        if (definition.pointsRefusalCost > 0 && !refusalCostsSupported(target))
+            throw new SecurityException("Update both devices to use task refusal points");
     }
 
     private static boolean containsExactCreate(TaskEngine engine, TaskDefinition expected) throws org.json.JSONException {

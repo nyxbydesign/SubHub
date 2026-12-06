@@ -58,6 +58,10 @@ import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.SubFeaturePolicy;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
+import com.subhub.app.tasks.TaskDefinition;
+import com.subhub.app.tasks.TaskEngine;
+import com.subhub.app.tasks.TaskRepository;
+import com.subhub.app.tasks.TasksActivity;
 import com.subhub.app.util.PrimaryHeader;
 import com.subhub.app.util.StateToggle;
 import java.util.*;
@@ -835,6 +839,73 @@ public final class DummySubPreviewAndroidTest {
             await(() -> "Owned internal name".equals(internalFixture.data.acknowledged().profile.name));
         }
         assertRealState(before, rows);
+    }
+
+    @Test public void recurringRefusalCostShowsExactChargeAndRequiresConfirmation() throws Exception {
+        assertTrue(DummySubPreview.toggle(context));
+        Intent profile = authorizedProfileIntent();
+        AtomicReference<Intent> route = new AtomicReference<>();
+        try (ActivityScenario<PersonActivity> scenario = ActivityScenario.launch(profile)) {
+            scenario.onActivity(page -> route.set(DummySubPreview.childIntent(page, TasksActivity.class)));
+        }
+        TaskRepository author = new TaskRepository(context, DummySubPreview.ID);
+        assertTrue(author.refusalCostsSupported());
+        final int cost = 37;
+        final String taskTitle = "Owned recurring task with refusal cost";
+        try (ActivityScenario<TasksActivity> scenario = ActivityScenario.launch(route.get())) {
+            AtomicReference<TasksActivity> page = new AtomicReference<>();
+            scenario.onActivity(page::set);
+            await(() -> tagged(page.get(), "tasks_create") != null && tagged(page.get(), "tasks_create").isEnabled());
+            tapTag("tasks_create");
+            onView(tag("tasks_title")).perform(revealAboveNavigation(), replaceText(taskTitle), closeSoftKeyboard());
+            onView(tag("tasks_refusal_cost")).check(matches(androidx.test.espresso.matcher.ViewMatchers.withEffectiveVisibility(
+                    androidx.test.espresso.matcher.ViewMatchers.Visibility.GONE)));
+            AtomicReference<java.time.DayOfWeek> startDay = new AtomicReference<>();
+            scenario.onActivity(activity -> {
+                EditText start = (EditText) tagged(activity, "tasks_start");
+                startDay.set(java.time.LocalDateTime.parse(start.getText().toString().replace(' ', 'T')).getDayOfWeek());
+            });
+            tapTag("tasks_day_" + startDay.get().getValue());
+            tapTag("tasks_refusal");
+            onView(tag("tasks_refusal_cost")).perform(revealAboveNavigation(), replaceText(Integer.toString(cost)), closeSoftKeyboard());
+            scenario.recreate();
+            scenario.onActivity(page::set);
+            await(() -> tagged(page.get(), "tasks_save") != null && tagged(page.get(), "tasks_save").isEnabled());
+            onView(tag("tasks_refusal_cost")).check(matches(withText(Integer.toString(cost))));
+            tapTag("tasks_save");
+            await(() -> tagged(page.get(), "tasks_create") != null && tagged(page.get(), "tasks_create").isEnabled());
+
+            TaskDefinition created = author.engine().definitions().stream().filter(task -> taskTitle.equals(task.title))
+                    .findFirst().orElseThrow();
+            assertTrue(created.allowRefusal && created.recurring());
+            assertEquals(cost, created.pointsRefusalCost);
+            java.time.LocalDate date = created.firstStart.toLocalDate();
+            String occurrence = created.occurrenceId(date);
+            tapTag("internal_tasks_switch_view");
+            await(() -> tagged(page.get(), "task_open:" + occurrence) != null);
+            tapTag("task_open:" + occurrence);
+            await(() -> tagged(page.get(), "refuse:" + occurrence) != null);
+            String amount = context.getResources().getQuantityString(R.plurals.tasks_refusal_amount, cost, cost);
+            onView(tag("task_refusal_cost:" + occurrence)).check(matches(withText(
+                    context.getString(R.string.tasks_refusal_cost_summary, amount))));
+
+            tapTag("refuse:" + occurrence);
+            onView(withText(R.string.tasks_refuse_paid_message)).inRoot(isDialog()).check(matches(isCompletelyDisplayed()));
+            onView(withId(android.R.id.button1)).inRoot(isDialog())
+                    .check(matches(withText(context.getString(R.string.tasks_refuse_for, amount))));
+            onView(withId(android.R.id.button2)).inRoot(isDialog()).perform(click());
+            await(() -> resumed(page.get()));
+            assertEquals(TaskEngine.Status.SCHEDULED, author.engine().occurrence(created.id, date, System.currentTimeMillis()).status);
+
+            tapTag("refuse_series:" + occurrence);
+            onView(withText(R.string.tasks_refuse_paid_series_message)).inRoot(isDialog()).check(matches(isCompletelyDisplayed()));
+            onView(withId(android.R.id.button1)).inRoot(isDialog())
+                    .check(matches(withText(context.getString(R.string.tasks_refuse_for, amount)))).perform(click());
+            await(() -> tagged(page.get(), "task_detail:" + occurrence) != null && tagged(page.get(), "refuse:" + occurrence) == null);
+            TaskEngine result = author.engine();
+            assertTrue(result.seriesRefused(created.id));
+            assertEquals(TaskEngine.Status.REFUSED, result.occurrence(created.id, date, System.currentTimeMillis()).status);
+        }
     }
 
     @Test public void internalTasksSubmitAndReviewWithoutChangingPhysicalRoleOrLedger() throws Exception {

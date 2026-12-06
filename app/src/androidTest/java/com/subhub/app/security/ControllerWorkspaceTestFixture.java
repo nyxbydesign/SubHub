@@ -4,6 +4,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
 import androidx.test.platform.app.InstrumentationRegistry;
+import com.subhub.app.appmode.RuntimeSessionIdentity;
 import com.subhub.app.people.People;
 import com.subhub.app.settings.SettingsRepository;
 
@@ -37,6 +38,15 @@ public final class ControllerWorkspaceTestFixture {
     public static boolean verifyUnpairedWorkspace(Context context, String pin) {
         return People.keyholder().state() == KeyholderProvider.State.NONE
                 && ControllerPinManager.verifyLocalDomWorkspace(context, pin);
+    }
+
+    /** Seed a synthetic role and invalidate live readers, even if the fixture has stored Dom credentials. */
+    public static void seedSubOnly(Context context) {
+        synchronized (RuntimeSessionIdentity.LOCK) {
+            assertTrue(context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, Context.MODE_PRIVATE)
+                    .edit().putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.SUB_ONLY.name()).commit());
+            ControllerPinManager.localDomRemovalChanged();
+        }
     }
 
     private static void selectStoredDom(Context context) {

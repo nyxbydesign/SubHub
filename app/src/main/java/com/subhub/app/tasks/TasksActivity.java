@@ -53,6 +53,7 @@ import org.json.JSONObject;
 /** Native, relationship-scoped task authoring and completion review. */
 public final class TasksActivity extends RolePage {
     private static final int HISTORY_PREVIEW_ROWS = 3;
+    private static final String EDIT_FORM = "edit";
     private static final DateTimeFormatter START = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
             .withResolverStyle(ResolverStyle.STRICT);
     private static final String[] MIME_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif",
@@ -339,6 +340,7 @@ public final class TasksActivity extends RolePage {
         findViewById(R.id.primary_header_settings).setVisibility(nested ? View.GONE : View.VISIBLE);
         // Fit after all controls are set: the role badge and icon depend on this page's state.
         title("create".equals(model.form) ? R.string.tasks_new
+                : EDIT_FORM.equals(model.form) ? R.string.tasks_edit
                 : !model.form.isEmpty() ? R.string.tasks_request
                 : model.historyPage && model.selected.isEmpty() ? R.string.tasks_history : R.string.tasks_title);
         if (state == null) return;
@@ -373,13 +375,19 @@ public final class TasksActivity extends RolePage {
             PersonUi.text(body, getString(R.string.tasks_update_devices), false);
         if (model.busy) PersonUi.text(body, getString(R.string.tasks_working), false);
         if (!model.form.isEmpty()) {
-            if ("create".equals(model.form) && state.canCreate && state.allowed) author();
-            else {
+            if ("create".equals(model.form) && state.canCreate && state.allowed) author(null);
+            else if (EDIT_FORM.equals(model.form)) {
+                TaskEngine.Occurrence occurrence = state.find(model.selected);
+                if (currentEdit(state, occurrence)) author(occurrence);
+                else closeChangedForm(R.string.tasks_edit_changed);
+            } else {
                 TaskEngine.Occurrence occurrence = state.find(model.form);
-                if (!state.dom && state.allowed && occurrence != null
+                TaskDefinition observed = proofDefinition();
+                if (!state.dom && state.allowed && occurrence != null && observed != null
+                        && occurrence.task.id.equals(observed.id)
                         && occurrence.status == TaskEngine.Status.ACTIVE && !state.refused.contains(occurrence.task.id))
-                    proof(occurrence);
-                else { model.closeForm(); render(); }
+                    proof(occurrence, observed);
+                else closeChangedForm(R.string.tasks_changed);
             }
             return;
         }
@@ -530,6 +538,9 @@ public final class TasksActivity extends RolePage {
         LinearLayout card = PersonUi.card(body);
         card.setTag("task_detail:" + occurrence.id);
         details(card, occurrence);
+        if (occurrence.task.pointsRefusalCost > 0 && occurrence.canEdit(System.currentTimeMillis()))
+            PersonUi.text(card, getString(R.string.tasks_refusal_cost_summary,
+                    refusalAmount(occurrence.task.pointsRefusalCost)), false).setTag("task_refusal_cost:" + occurrence.id);
         if (state.refused.contains(occurrence.task.id))
             PersonUi.text(card, getString(R.string.tasks_series_refused), false);
         if (state.allowed && occurrence.task.attachment != null && inlineAuthorized()) {
@@ -580,21 +591,21 @@ public final class TasksActivity extends RolePage {
         LinearLayout actions = PersonUi.card(body);
         if (!state.dom && !state.refused.contains(occurrence.task.id)) {
             if (occurrence.status == TaskEngine.Status.ACTIVE) {
-                action(actions, R.string.tasks_request, "request:" + occurrence.id, () -> {
-                    model.openForm(occurrence.id); render(); scrollTop(); InputFocusPolicy.openActivityForReading(this);
-                }, true);
+                action(actions, R.string.tasks_request, "request:" + occurrence.id,
+                        () -> openProof(occurrence), true);
                 action(actions, R.string.tasks_outside, "outside:" + occurrence.id,
                         () -> act(occurrence, TaskAction.Kind.OUTSIDE), false);
                 PersonUi.text(actions, getString(R.string.tasks_outside_help), false);
             }
-            if (occurrence.task.allowRefusal && (occurrence.status == TaskEngine.Status.ACTIVE
-                    || occurrence.status == TaskEngine.Status.SCHEDULED)) {
+            if (canRefuse(state, occurrence)) {
                 action(actions, R.string.tasks_refuse_once, "refuse:" + occurrence.id,
-                        () -> act(occurrence, TaskAction.Kind.REFUSE_ONCE), false);
+                        () -> refuse(occurrence, false), false);
                 if (occurrence.task.recurring()) action(actions, R.string.tasks_refuse_series,
-                        "refuse_series:" + occurrence.id, () -> act(occurrence, TaskAction.Kind.REFUSE_SERIES), false);
+                        "refuse_series:" + occurrence.id, () -> refuse(occurrence, true), false);
             }
         }
+        if (openForEdit(state, occurrence))
+            action(actions, R.string.tasks_edit, "edit_task:" + occurrence.id, () -> openEdit(occurrence), false);
         if (state.dom && occurrence.status != TaskEngine.Status.CANCELLED
                 && occurrence.status != TaskEngine.Status.DENIED) {
             if (state.canCancel) action(actions, R.string.tasks_cancel_task, "cancel_task:" + occurrence.id,
@@ -602,6 +613,106 @@ public final class TasksActivity extends RolePage {
             else PersonUi.text(actions, getString(R.string.tasks_cancel_update), false);
         }
         if (actions.getChildCount() == 0) body.removeView(actions);
+    }
+
+    private static boolean canRefuse(Snapshot state, TaskEngine.Occurrence occurrence) {
+        return state != null && !state.dom && state.allowed && occurrence != null && occurrence.task.allowRefusal
+                && occurrence.canEdit(System.currentTimeMillis()) && !state.refused.contains(occurrence.task.id);
+    }
+
+    private String refusalAmount(int cost) {
+        return getResources().getQuantityString(R.plurals.tasks_refusal_amount, cost, cost);
+    }
+
+    private void refuse(TaskEngine.Occurrence occurrence, boolean series) {
+        Snapshot state = model.snapshot;
+        if (!samePerson() || !model.selected.equals(occurrence.id) || !canRefuse(state, occurrence)) return;
+        TaskAction.Kind kind = series ? TaskAction.Kind.REFUSE_SERIES : TaskAction.Kind.REFUSE_ONCE;
+        int cost = occurrence.task.pointsRefusalCost;
+        if (cost == 0) {
+            act(occurrence, kind);
+            return;
+        }
+        for (TaskAttachmentView media : inlineMedia) media.pause();
+        String scope = state.scope;
+        new androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle(series ? R.string.tasks_refuse_series : R.string.tasks_refuse_once)
+                .setMessage(series ? R.string.tasks_refuse_paid_series_message : R.string.tasks_refuse_paid_message)
+                .setNegativeButton(R.string.tasks_cancel, null)
+                .setPositiveButton(getString(R.string.tasks_refuse_for, refusalAmount(cost)), (dialog, which) -> {
+                    Snapshot latest = model.snapshot;
+                    TaskEngine.Occurrence current = latest == null ? null : latest.find(model.selected);
+                    if (!resumed || !samePerson() || !occurrence.id.equals(model.selected)
+                            || !canRefuse(latest, current) || !scope.equals(latest.scope)
+                            || current.task.pointsRefusalCost != cost) {
+                        refresh();
+                        return;
+                    }
+                    act(occurrence, kind);
+                }).show();
+    }
+
+    private static boolean openForEdit(Snapshot state, TaskEngine.Occurrence occurrence) {
+        return state != null && state.canEdit && occurrence != null && occurrence.submission == null
+                && occurrence.canEdit(System.currentTimeMillis()) && !state.refused.contains(occurrence.task.id);
+    }
+
+    private void openEdit(TaskEngine.Occurrence occurrence) {
+        if (!samePerson() || !model.selected.equals(occurrence.id) || !openForEdit(model.snapshot, occurrence)) return;
+        model.openForm(EDIT_FORM);
+        model.draft.putString("occurrence", occurrence.id);
+        model.draft.putString("revision", occurrence.revisionId);
+        model.draft.putString("title", occurrence.task.title);
+        model.draft.putString("text", occurrence.task.text);
+        if (occurrence.task.attachment != null) {
+            try {
+                ArrayList<String> originalMedia = new ArrayList<>();
+                originalMedia.add(occurrence.task.attachment.json().toString());
+                model.draft.putStringArrayList("media", originalMedia);
+            } catch (org.json.JSONException invalid) {
+                closeChangedForm(R.string.tasks_media_unavailable);
+                return;
+            }
+        }
+        showForm();
+    }
+
+    private boolean currentEdit(Snapshot state, TaskEngine.Occurrence occurrence) {
+        return openForEdit(state, occurrence)
+                && occurrence.id.equals(model.draft.getString("occurrence"))
+                && occurrence.revisionId.equals(model.draft.getString("revision"));
+    }
+
+    private void openProof(TaskEngine.Occurrence occurrence) {
+        model.openForm(occurrence.id);
+        try {
+            model.draft.putString("proofTask", occurrence.task.json().toString());
+            model.draft.putString("revision", occurrence.revisionId);
+        } catch (org.json.JSONException invalid) {
+            closeChangedForm(R.string.tasks_changed);
+            return;
+        }
+        showForm();
+    }
+
+    private TaskDefinition proofDefinition() {
+        String encoded = model.draft.getString("proofTask");
+        if (encoded == null || !model.draft.containsKey("revision")) return null;
+        try { return TaskDefinition.parse(new JSONObject(encoded)); }
+        catch (org.json.JSONException | RuntimeException invalid) { return null; }
+    }
+
+    private void showForm() {
+        render();
+        scrollTop();
+        InputFocusPolicy.openActivityForReading(this);
+    }
+
+    private void closeChangedForm(int message) {
+        model.closeForm();
+        model.failure = null;
+        model.message = message;
+        render();
     }
 
     private void embed(LinearLayout parent, TaskAttachment attachment, boolean dom) {
@@ -651,12 +762,16 @@ public final class TasksActivity extends RolePage {
     }
 
     private void details(LinearLayout card, TaskEngine.Occurrence occurrence) {
+        details(card, occurrence, occurrence.task);
+    }
+
+    private void details(LinearLayout card, TaskEngine.Occurrence occurrence, TaskDefinition task) {
         int status = occurrence.status == TaskEngine.Status.FORGIVEN
                 ? R.string.tasks_forgiven : (occurrence.submission != null
                 || occurrence.status == TaskEngine.Status.ACCEPTED
                 || occurrence.status == TaskEngine.Status.DENIED) ? 0 : statusLabel(occurrence.status);
-        TasksUi.occurrenceHeader(card, occurrence, status);
-        int reward = model.snapshot.pointsReward(occurrence.task);
+        TasksUi.occurrenceHeader(card, occurrence, task, status);
+        int reward = model.snapshot.pointsReward(task);
         if (reward > 0 && !occurrence.inHistory())
             PersonUi.text(card, getResources().getQuantityString(R.plurals.tasks_points_reward_amount, reward, reward), false)
                     .setTag("task_points_reward:" + occurrence.id);
@@ -670,10 +785,19 @@ public final class TasksActivity extends RolePage {
                 .setTag("task_completion_time:" + occurrence.id);
     }
 
-    private void author() {
+    private void author(TaskEngine.Occurrence existing) {
         LinearLayout card = PersonUi.card(body);
-        EditText title = field(card, R.string.tasks_task_title, "title", 160, false);
+        if (existing != null && existing.task.recurring())
+            PersonUi.text(card, getString(R.string.tasks_edit_recurring), false);
+        EditText title = field(card, R.string.tasks_task_title, "title", TaskDefinition.MAX_TITLE_LENGTH, false);
         EditText instructions = field(card, R.string.tasks_body, "text", 8000, true);
+        if (existing != null) {
+            authorMedia();
+            action(body, R.string.tasks_save_changes, "tasks_save_edit",
+                    () -> saveEdit(existing, title, instructions), true);
+            action(body, R.string.tasks_cancel, "tasks_cancel", this::closeAuthor, false);
+            return;
+        }
         card = PersonUi.card(body);
         PersonUi.text(card, getString(R.string.tasks_schedule), true);
         EditText start = field(card, R.string.tasks_start, "start", 16, false);
@@ -711,19 +835,28 @@ public final class TasksActivity extends RolePage {
         CheckBox refusal = check(completionOptions, R.string.tasks_allow_refusal, "tasks_refusal", model.draft.getBoolean("refusal"));
         refusal.setSingleLine(false);
         refusal.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
-        refusal.setOnCheckedChangeListener((button, checked) -> model.draft.putBoolean("refusal", checked));
         CheckBox tribute = check(completionOptions, R.string.tasks_failure_tribute, "tasks_tribute", model.draft.getBoolean("tribute"));
         tribute.setSingleLine(false);
         LinearLayout.LayoutParams tributeCell = new LinearLayout.LayoutParams(0, -2, 1);
         tributeCell.setMarginStart(PersonUi.dp(this, 8));
         tribute.setLayoutParams(tributeCell);
         tribute.setOnCheckedChangeListener((button, checked) -> model.draft.putBoolean("tribute", checked));
+        LinearLayout refusalCostField = PersonUi.column(this);
+        EditText refusalCost = model.snapshot.canPriceRefusal
+                ? field(refusalCostField, R.string.tasks_refusal_cost, "refusal_cost", 7, false) : null;
+        if (refusalCost != null) {
+            refusalCost.setInputType(InputType.TYPE_CLASS_NUMBER);
+            refusalCostField.setVisibility(refusal.isChecked() ? View.VISIBLE : View.GONE);
+            card.addView(refusalCostField, new LinearLayout.LayoutParams(-1, -2));
+        }
+        refusal.setOnCheckedChangeListener((button, checked) -> {
+            model.draft.putBoolean("refusal", checked);
+            if (refusalCost != null) refusalCostField.setVisibility(checked ? View.VISIBLE : View.GONE);
+        });
         EditText reward = model.snapshot.canAwardPoints
                 ? field(card, R.string.tasks_points_reward, "pointsReward", 10, false) : null;
         if (reward != null) reward.setInputType(InputType.TYPE_CLASS_NUMBER);
-        LinearLayout media = PersonUi.card(body);
-        PersonUi.text(media, getString(R.string.tasks_attachment_heading), true);
-        mediaEditor(media, 1);
+        authorMedia();
         action(body, R.string.tasks_create, "tasks_save", () -> {
             title.setError(null); start.setError(null); duration.setError(null);
             if (title.getText().toString().trim().isEmpty()) { InputFocusPolicy.showError(title, getString(R.string.tasks_title_error)); return; }
@@ -757,20 +890,85 @@ public final class TasksActivity extends RolePage {
                     return;
                 }
             }
+            int cost = 0;
+            if (refusal.isChecked()) {
+                String amount = model.draft.getString("refusal_cost", "");
+                if (!amount.isEmpty()) {
+                    if (refusalCost == null) {
+                        model.message = R.string.tasks_refusal_cost_unavailable;
+                        render();
+                        return;
+                    }
+                    refusalCost.setError(null);
+                    try {
+                        cost = Integer.parseInt(amount);
+                        if (cost < 0 || cost > TaskDefinition.MAX_POINTS_REFUSAL_COST) throw new NumberFormatException();
+                    } catch (NumberFormatException invalid) {
+                        InputFocusPolicy.showError(refusalCost, getString(R.string.tasks_refusal_cost_error,
+                                TaskDefinition.MAX_POINTS_REFUSAL_COST));
+                        return;
+                    }
+                }
+            }
             Set<DayOfWeek> days = EnumSet.noneOf(DayOfWeek.class);
             for (int day = 1; day <= 7; day++) if (model.draft.getBoolean("day" + day)) days.add(DayOfWeek.of(day));
             List<TaskAttachment> attachments = attachments(model.draft);
             TaskDefinition definition = new TaskDefinition(model.draft.getString("id"), title.getText().toString(),
                     instructions.getText().toString(), at, timezone, minutes * 60_000L, days,
-                    refusal.isChecked(), tribute.isChecked(), attachments.isEmpty() ? null : attachments.get(0), points);
+                    refusal.isChecked(), tribute.isChecked(), attachments.isEmpty() ? null : attachments.get(0), points, cost);
             TaskRepository repo = repository;
             mutate(() -> { repo.create(definition); return null; }, true);
         }, true);
-        action(body, R.string.tasks_cancel, "tasks_cancel", () -> { model.closeForm(); render(); scrollTop(); }, false);
+        action(body, R.string.tasks_cancel, "tasks_cancel", this::closeAuthor, false);
     }
 
-    private void proof(TaskEngine.Occurrence occurrence) {
-        details(PersonUi.card(body), occurrence);
+    private void authorMedia() {
+        LinearLayout media = PersonUi.card(body);
+        PersonUi.text(media, getString(R.string.tasks_attachment_heading), true);
+        mediaEditor(media, 1);
+    }
+
+    private void closeAuthor() {
+        model.closeForm();
+        render();
+        scrollTop();
+    }
+
+    private void saveEdit(TaskEngine.Occurrence existing, EditText title, EditText instructions) {
+        Snapshot state = model.snapshot;
+        TaskEngine.Occurrence current = state == null ? null : state.find(model.selected);
+        if (!samePerson() || !model.selected.equals(existing.id) || !currentEdit(state, current)) {
+            closeChangedForm(R.string.tasks_edit_changed);
+            return;
+        }
+        title.setError(null);
+        String newTitle = title.getText().toString().trim();
+        if (newTitle.isEmpty()) {
+            InputFocusPolicy.showError(title, getString(R.string.tasks_title_error));
+            return;
+        }
+        List<TaskAttachment> media = attachments(model.draft);
+        TaskAttachment attachment = media.isEmpty() ? null : media.get(0);
+        TaskDefinition original = current.task;
+        TaskAttachment previous = original.attachment;
+        boolean sameAttachment = attachment == null ? previous == null : previous != null
+                && attachment.hash.equals(previous.hash) && attachment.mime.equals(previous.mime)
+                && attachment.length == previous.length;
+        String text = instructions.getText().toString();
+        if (original.title.equals(newTitle) && original.text.equals(text) && sameAttachment) {
+            closeAuthor();
+            return;
+        }
+        TaskDefinition replacement = new TaskDefinition(original.id, newTitle, text,
+                original.firstStart, original.zone, original.durationMillis, original.weekdays, original.allowRefusal,
+                original.failureTribute, attachment, original.pointsReward, original.pointsRefusalCost);
+        TaskRepository repo = repository;
+        String expectedRevision = model.draft.getString("revision");
+        mutate(() -> { repo.edit(existing.id, expectedRevision, replacement); return null; }, true);
+    }
+
+    private void proof(TaskEngine.Occurrence occurrence, TaskDefinition observed) {
+        details(PersonUi.card(body), occurrence, observed);
         LinearLayout card = PersonUi.card(body);
         PersonUi.text(card, getString(R.string.tasks_submission_heading), true);
         PersonUi.text(card, getString(R.string.tasks_proof_help), false);
@@ -783,7 +981,11 @@ public final class TasksActivity extends RolePage {
                 InputFocusPolicy.showError(text, getString(R.string.tasks_proof_error)); return;
             }
             TaskRepository repo = repository;
-            mutate(() -> { repo.act(occurrence.task.id, occurrence.date, TaskAction.Kind.SUBMIT, copy, media, ""); return null; }, true);
+            String observedRevision = model.draft.getString("revision");
+            mutate(() -> {
+                repo.act(occurrence.task.id, occurrence.date, TaskAction.Kind.SUBMIT, copy, media, "", observedRevision);
+                return null;
+            }, true);
         }, true);
         action(card, R.string.tasks_cancel, "tasks_cancel", () -> { model.closeForm(); render(); }, false);
     }
@@ -833,7 +1035,12 @@ public final class TasksActivity extends RolePage {
         TaskRepository repo = repository;
         String submission = (kind == TaskAction.Kind.ACCEPT || kind == TaskAction.Kind.DENY)
                 && occurrence.submission != null ? occurrence.submission.id : "";
-        mutate(() -> { repo.act(occurrence.task.id, occurrence.date, kind, "", List.of(), submission); return null; }, false);
+        mutate(() -> {
+            if (kind == TaskAction.Kind.ACCEPT || kind == TaskAction.Kind.DENY)
+                repo.act(occurrence.task.id, occurrence.date, kind, "", List.of(), submission);
+            else repo.act(occurrence.task.id, occurrence.date, kind, "", List.of(), "", occurrence.revisionId);
+            return null;
+        }, false);
     }
 
     private void mutate(Work<Void> work, boolean closeForm) {
@@ -947,7 +1154,8 @@ public final class TasksActivity extends RolePage {
     private static final class Snapshot {
         String scope, name;
         ZoneId zone;
-        boolean valid = true, dom, allowed, chosen, canCreate, canOptOut, supported, canCancel, canAwardPoints, internal;
+        boolean valid = true, dom, allowed, chosen, canCreate, canEdit, canOptOut, supported, canCancel, canAwardPoints, internal;
+        boolean canPriceRefusal;
         List<TaskEngine.Occurrence> rows = List.of();
         Map<String, Integer> pointsRewards = Map.of();
         final Set<String> refused = new HashSet<>();
@@ -981,6 +1189,8 @@ public final class TasksActivity extends RolePage {
             value.canAwardPoints = value.dom && repo.pointsRewardsSupported();
             value.canCreate = value.supported && value.allowed && value.dom
                     && (!repo.person.isLocal() || PersonRoutes.canEditLocal(app, repo.person));
+            value.canEdit = value.canCreate && repo.editsSupported();
+            value.canPriceRefusal = value.canCreate && repo.refusalCostsSupported();
             try { value.zone = repo.schedulingZone(); }
             catch (IllegalStateException unavailable) { value.zone = null; }
             long now = System.currentTimeMillis();
@@ -988,11 +1198,11 @@ public final class TasksActivity extends RolePage {
             value.rows = TaskRepository.occurrences(engine, now);
             for (TaskDefinition definition : engine.definitions()) if (engine.seriesRefused(definition.id)) value.refused.add(definition.id);
             List<Object> content = new ArrayList<>(java.util.Arrays.asList(value.scope, value.name, value.zone,
-                    value.valid, value.dom, value.allowed, value.chosen, value.canCreate, value.canOptOut,
-                    value.supported, value.canCancel, value.canAwardPoints, new java.util.TreeSet<>(value.refused)));
+                    value.valid, value.dom, value.allowed, value.chosen, value.canCreate, value.canEdit, value.canOptOut,
+                    value.supported, value.canCancel, value.canAwardPoints, value.canPriceRefusal, new java.util.TreeSet<>(value.refused)));
             value.contextSignature = new ArrayList<>(content);
             for (TaskEngine.Occurrence row : value.rows) {
-                List<Object> fields = java.util.Arrays.asList(row.id, row.status, row.historyEnteredAt, row.task.json().toString(),
+                List<Object> fields = java.util.Arrays.asList(row.id, row.revisionId, row.status, row.historyEnteredAt, row.task.json().toString(),
                         value.pointsReward(row.task), row.submission == null ? null : row.submission.json().toString(),
                         row.review == null ? null : row.review.json().toString());
                 value.rowSignatures.put(row.id, fields);

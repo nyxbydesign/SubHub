@@ -646,6 +646,51 @@ public class RemoteSessionAndroidTest {
         }
     }
 
+    @Test public void pointsShopPreviewsUseBulkOnlyForNegotiatedMissingCatalogs() throws Exception {
+        dh.splitLanes = sh.splitLanes = true;
+        dh.pointsFixture = sh.pointsFixture = true;
+        dh.shopIconHead = "a".repeat(64);
+        dh.shopIcons = true;
+        ExecutorService bulk = Executors.newFixedThreadPool(2);
+        try {
+            assertFalse(exchange(true, false)); // New Dom and old Sub.
+            assertFalse(dh.bulkRequested);
+            assertFalse(beginBulk(bulk, sh, dt, st, new WireTrace()).get(15, TimeUnit.SECONDS));
+            assertEquals(0, dh.shopIconCalls);
+            assertEquals(0, sh.shopIconCalls);
+
+            dh.shopIcons = false;
+            sh.shopIcons = true;
+            sh.shopIconHead = "b".repeat(64);
+            assertFalse(exchange(false, false)); // Old Dom and new Sub with stale cached previews.
+            assertEquals("", sh.shopIconHead);
+            assertFalse(dh.bulkRequested);
+            assertFalse(beginBulk(bulk, sh, dt, st, new WireTrace()).get(15, TimeUnit.SECONDS));
+            assertEquals(0, dh.shopIconCalls);
+            assertEquals(0, sh.shopIconCalls);
+
+            dh.shopIcons = true;
+            assertFalse(exchange(false, false));
+            assertTrue(dh.bulkRequested);
+            assertEquals(0, dh.shopIconCalls);
+            assertEquals(0, sh.shopIconCalls);
+            assertFalse(beginBulk(bulk, sh, dt, st, new WireTrace()).get(15, TimeUnit.SECONDS));
+            assertEquals(1, dh.shopIconCalls);
+            assertEquals(1, sh.shopIconCalls);
+
+            sh.shopIconHead = dh.shopIconHead;
+            dh.bulkRequested = false;
+            assertFalse(exchange(true, false));
+            assertFalse(dh.bulkRequested);
+            assertFalse(beginBulk(bulk, sh, dt, st, new WireTrace()).get(15, TimeUnit.SECONDS));
+            assertEquals(1, dh.shopIconCalls);
+            assertEquals(1, sh.shopIconCalls);
+        } finally {
+            bulk.shutdownNow();
+            bulk.awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
     @Test public void taskMediaMovesAheadOfHistoryOnlyWhenBothPeersAgree() throws Exception {
         dh.splitLanes = sh.splitLanes = true;
         dh.bulkTasks = sh.bulkTasks = true;
@@ -769,6 +814,54 @@ public class RemoteSessionAndroidTest {
                 .getJSONObject("configuration");
         assertTrue(AppScopeContractFields.sameScopes(desired, incoming));
         assertFalse(dom.hasPendingBatch(st.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION));
+    }
+
+    @Test public void taskEditCapabilityIsMutualAndClearsWhenAnOlderPeerReconnects() throws Exception {
+        dh.splitLanes = sh.splitLanes = true;
+        dh.taskCapabilityFixture = sh.taskCapabilityFixture = true;
+        dh.taskEditVersion = com.subhub.app.tasks.TaskPeer.EDIT_VERSION;
+        String metadata = com.subhub.app.tasks.TaskPeer.EDIT_CAPABILITY;
+        exchange(true, false);
+        assertEquals("0", dom.metadata(st.localIdentity(), generation, metadata, "0"));
+        assertEquals("0", sub.metadata(dt.localIdentity(), generation, metadata, "0"));
+
+        sh.taskEditVersion = com.subhub.app.tasks.TaskPeer.EDIT_VERSION;
+        exchange(false, false);
+        assertEquals("1", dom.metadata(st.localIdentity(), generation, metadata, "0"));
+        assertEquals("1", sub.metadata(dt.localIdentity(), generation, metadata, "0"));
+        assertEquals(1, dh.taskEditCapabilityChanges);
+        assertEquals(1, sh.taskEditCapabilityChanges);
+
+        dh.taskEditVersion = 0;
+        exchange(true, false);
+        assertEquals("0", dom.metadata(st.localIdentity(), generation, metadata, "0"));
+        assertEquals("0", sub.metadata(dt.localIdentity(), generation, metadata, "0"));
+        assertEquals(2, dh.taskEditCapabilityChanges);
+        assertEquals(2, sh.taskEditCapabilityChanges);
+        assertEquals("1", dom.metadata(st.localIdentity(), generation, "tasks_version", "0"));
+        assertEquals("1", sub.metadata(dt.localIdentity(), generation, "tasks_version", "0"));
+    }
+
+    @Test public void taskRefusalCostCapabilityRequiresBothTasksAndPointsAndClearsOnDowngrade() throws Exception {
+        dh.splitLanes = sh.splitLanes = true;
+        dh.taskCapabilityFixture = sh.taskCapabilityFixture = true;
+        dh.refusalCostVersion = sh.refusalCostVersion = com.subhub.app.tasks.TaskPeer.REFUSAL_COST_VERSION;
+        dh.pointsFixture = true;
+        exchange(true, false);
+        assertFalse(com.subhub.app.tasks.TaskPeer.refusalCostsSupported(dom, dom.peer(st.localIdentity(), generation)));
+        assertFalse(com.subhub.app.tasks.TaskPeer.refusalCostsSupported(sub, sub.peer(dt.localIdentity(), generation)));
+
+        sh.pointsFixture = true;
+        exchange(false, false);
+        assertTrue(com.subhub.app.tasks.TaskPeer.refusalCostsSupported(dom, dom.peer(st.localIdentity(), generation)));
+        assertTrue(com.subhub.app.tasks.TaskPeer.refusalCostsSupported(sub, sub.peer(dt.localIdentity(), generation)));
+
+        sh.refusalCostVersion = 0;
+        exchange(true, false);
+        assertFalse(com.subhub.app.tasks.TaskPeer.refusalCostsSupported(dom, dom.peer(st.localIdentity(), generation)));
+        assertFalse(com.subhub.app.tasks.TaskPeer.refusalCostsSupported(sub, sub.peer(dt.localIdentity(), generation)));
+        assertEquals("1", dom.metadata(st.localIdentity(), generation, "tasks_version", "0"));
+        assertEquals("1", sub.metadata(dt.localIdentity(), generation, com.subhub.app.points.PointsPeer.CAPABILITY, "0"));
     }
 
     @Test public void olderLanesV2PeerWithholdsScopedRowsButContinuesCompatibleSync() throws Exception {
@@ -1181,10 +1274,23 @@ public class RemoteSessionAndroidTest {
         final java.util.List<String> events=new java.util.ArrayList<>();
         boolean controls,probed,priority;int controlCalls;CheckedAction beforeControls=()->{};WireTrace trace;
         boolean splitLanes, bulkRequested, startsReady;
+        boolean pointsFixture, shopIcons;
+        int shopIconCalls;
+        String shopIconHead = "";
         java.util.function.BooleanSupplier moreBulk = () -> false;
         boolean appScopes;
         @Override public boolean appScopesSupported() { return appScopes; }
         @Override public boolean splitLanes() { return splitLanes; }
+        @Override public int pointsVersion() { return pointsFixture ? com.subhub.app.points.PointsPeer.VERSION : 0; }
+        @Override public boolean pointsShopIconsSupported() { return shopIcons; }
+        @Override public String pointsShopIconsHead(RemoteStore.Peer peer) { return shopIconHead; }
+        @Override public void clearLegacyPointsShopIcons(RemoteStore.Peer peer) { shopIconHead = ""; }
+        @Override public boolean pointsShopIcons(PeerTransport.Connection connection, RemoteStore.Peer peer,
+                long deadline) throws Exception {
+            shopIconCalls++;
+            exchangeFixturePhase(connection, peer, "fixture_shop_icons");
+            return false;
+        }
         @Override public boolean bulkNeeded(RemoteStore.Peer peer) { return moreBulk.getAsBoolean(); }
         @Override public void requestBulk(RemoteStore.Peer peer) { bulkRequested = true; }
         @Override public void sessionControl(PeerTransport.Connection connection, RemoteStore.Peer peer,
@@ -1203,9 +1309,14 @@ public class RemoteSessionAndroidTest {
         int iconVersion,iconCalls;
         int iconChunks,iconsAck;long iconResumeOffset=-1;
         boolean iconProgress, bulkTasks, bulkJournal, offerTaskMediaBurst, negotiatedTaskMediaBurst;
+        boolean taskCapabilityFixture;
+        int taskEditVersion, taskEditCapabilityChanges, refusalCostVersion;
         List<String> bulkOrder;
         com.subhub.app.remote.icons.AppIconExchange realIcons;Runnable beforeIcons=()->{};
-        @Override public int tasksVersion() { return bulkTasks ? 1 : 0; }
+        @Override public int tasksVersion() { return bulkTasks || taskCapabilityFixture ? 1 : 0; }
+        @Override public int taskEditVersion() { return taskEditVersion; }
+        @Override public void taskEditCapabilityChanged() { taskEditCapabilityChanges++; }
+        @Override public int taskRefusalCostVersion() { return refusalCostVersion; }
         @Override public int journalVersion() { return bulkJournal ? 1 : 0; }
         @Override public boolean taskMediaBurstSupported() { return offerTaskMediaBurst; }
         @Override public void phase(PeerSyncDiagnostics.Phase phase) {
@@ -1213,6 +1324,7 @@ public class RemoteSessionAndroidTest {
         }
         @Override public boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
                 PeerSyncLane lane, Runnable mediaPending, boolean taskMediaBurst) throws Exception {
+            if (taskCapabilityFixture && lane == PeerSyncLane.INTERACTIVE) return false;
             assertEquals(PeerSyncLane.BULK, lane);
             negotiatedTaskMediaBurst = taskMediaBurst;
             bulkOrder.add("tasks");

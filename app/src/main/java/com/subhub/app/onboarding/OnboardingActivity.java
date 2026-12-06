@@ -23,6 +23,7 @@ import java.util.List;
 public final class OnboardingActivity extends PreferencePage {
     public static final String REPLAY = "replay";
     private static final String AVATAR_IMPORT = "setup-profile-avatar";
+    private static final String ENABLE_LOCAL_DOM = "setup-enable-local-dom";
     private int step;
     private boolean replay, roleChosen, censor, limits, wallet;
     private DeviceRolePreferences.Mode selectedRole;
@@ -32,6 +33,7 @@ public final class OnboardingActivity extends PreferencePage {
     private EditText switchPin, switchPinConfirmation;
     private boolean securePinWindow;
     private boolean resumeRefresh;
+    private boolean retryingDomRemoval;
     private Bundle profileDraft;
     private EditText profileName, profileGender, profileAge, profileAbout;
     private LinearLayout profilePortrait;
@@ -52,6 +54,7 @@ public final class OnboardingActivity extends PreferencePage {
         censor = modules.isCensorEnabled(); limits = modules.isLimitsEnabled(); wallet = modules.isWalletEnabled();
         storedRole = DeviceRolePreferences.get(this);
         selectedRole = storedRole;
+        roleChosen = replay || storedRole != DeviceRolePreferences.Mode.BOTH || hasLiveDomSection();
         flow = OnboardingFlow.pages(selectedRole, !replay);
         SharedPreferences draft = getSharedPreferences("subhub_onboarding", 0);
         if (!replay && state == null && OnboardingState.inProgress(this)) {
@@ -172,7 +175,7 @@ public final class OnboardingActivity extends PreferencePage {
         Button next = findViewById(R.id.tour_next);
         next.setText(canEditProfile() ? R.string.onboarding_profile_save_finish
                 : step == flow.size() ? R.string.tour_finish : R.string.tour_next);
-        next.setEnabled((step > 0 || roleChosen) && !avatarPending());
+        next.setEnabled((step > 0 || roleChosen) && !avatarPending() && !roleChangePending());
         next.setOnClickListener(v -> next());
         TextView skip = findViewById(R.id.tour_skip);
         skip.setVisibility(step == 0 || needsBothPin() ? View.GONE : View.VISIBLE);
@@ -191,16 +194,40 @@ public final class OnboardingActivity extends PreferencePage {
         androidx.core.view.ViewCompat.setAccessibilityHeading(title, true);
         LinearLayout.LayoutParams heading = (LinearLayout.LayoutParams) title.getLayoutParams();
         heading.bottomMargin = dp(20); title.setLayoutParams(heading);
-        body.addView(new OnboardingRolePickerView(this, roleChosen ? selectedRole : null, this::requestRole),
-                new LinearLayout.LayoutParams(-1, -2));
+        DeviceRoleTiles choices = new DeviceRoleTiles(this, this::choose);
+        choices.setId(R.id.onboarding_role_choice);
+        boolean pending = roleChangePending();
+        choices.bind(roleChosen || pending ? selectedRole : null, !pending, !pending);
+        body.addView(choices, new LinearLayout.LayoutParams(-1, -2));
+        if (!replay && DeviceRolePreferences.isLocalDomRemovalPending(this)) {
+            button(body, getString(R.string.device_role_remove_dom_retry), this::retryDomRemoval)
+                    .setEnabled(!retryingDomRemoval);
+        }
     }
 
-    private void requestRole(DeviceRolePreferences.Mode role) {
+    private boolean roleChangePending() {
+        return !replay && (AsyncUiScope.forPage(this).isPending(ENABLE_LOCAL_DOM)
+                || DeviceRolePreferences.isLocalDomRemovalPending(this));
+    }
+
+    private void applyRoleSelection() {
+        DeviceRolePreferences.Mode role = selectedRole;
         DeviceRolePreferences.Mode current = DeviceRolePreferences.get(this);
-        if (replay || role == current && (role != DeviceRolePreferences.Mode.BOTH
-                || ControllerPinManager.isConfigured(this))) { choose(role); return; }
-        if (!localRoleAuthority()) { blockedRoleNotice(); return; }
-        if (role == DeviceRolePreferences.Mode.BOTH) { choose(role); return; }
+        if (replay || role == current) { advanceFromRole(); return; }
+        if (role == DeviceRolePreferences.Mode.SUB_ONLY && current == DeviceRolePreferences.Mode.DOM_ONLY) {
+            notice(getString(R.string.onboarding_enable_sub_before_removing_dom)); return;
+        }
+        boolean local = localRoleAuthority();
+        if (role == DeviceRolePreferences.Mode.SUB_ONLY && (hasLiveDomSection() || !local)) {
+            ControllerPinGate.confirmLocalDomRemoval(this, this::advanceFromRole, () -> render(true));
+            return;
+        }
+        if (role == DeviceRolePreferences.Mode.BOTH && current == DeviceRolePreferences.Mode.SUB_ONLY && !local) {
+            enableLocalDom();
+            return;
+        }
+        if (!local) { blockedRoleNotice(); return; }
+        if (role == DeviceRolePreferences.Mode.BOTH) { advanceFromRole(); return; }
         if (role == DeviceRolePreferences.Mode.DOM_ONLY && DeviceRolePreferences.hasSubProtection(this)) {
             notice(getString(R.string.device_role_end_session)); return;
         }
@@ -209,14 +236,56 @@ public final class OnboardingActivity extends PreferencePage {
             notice(getString(R.string.device_role_switch_to_dom_first));
             return;
         }
-        if (DeviceRolePreferences.set(this, role)) choose(role);
+        if (DeviceRolePreferences.set(this, role)) advanceFromRole();
         else notice(getString(R.string.device_role_change_unavailable));
     }
 
+    private boolean hasLiveDomSection() {
+        return OnboardingState.completed(this) || ControllerPinManager.isConfigured(this)
+                || new SettingsRepository(this).preferences().contains(DeviceRolePreferences.KEY_MODE);
+    }
+
+    private void enableLocalDom() {
+        Context app = getApplicationContext();
+        AsyncUiScope.forPage(this).loadSerial(ENABLE_LOCAL_DOM,
+                () -> DeviceRolePreferences.setSubLocalDomSectionEnabled(app, true),
+                saved -> {
+                    if (saved) advanceFromRole();
+                    else roleChangeUnavailable();
+                }, failure -> roleChangeUnavailable());
+        render(true);
+    }
+
+    private void roleChangeUnavailable() {
+        render(true);
+        notice(getString(R.string.device_role_change_unavailable));
+    }
+
+    private void retryDomRemoval() {
+        if (retryingDomRemoval) return;
+        retryingDomRemoval = true;
+        DeviceRolePreferences.resumeLocalDomRemoval(this, saved -> {
+            retryingDomRemoval = false;
+            if (isFinishing() || isDestroyed()) return;
+            if (saved && selectedRole == DeviceRolePreferences.Mode.SUB_ONLY) advanceFromRole();
+            else {
+                render(true);
+                if (!saved) notice(getString(R.string.device_role_remove_dom_unavailable));
+            }
+        });
+        render(true);
+    }
+
+    private void advanceFromRole() {
+        storedRole = DeviceRolePreferences.get(this);
+        step = 1;
+        render();
+    }
+
     private void choose(DeviceRolePreferences.Mode role) {
-        if (!roleMatchesCurrent(storedRole, role)) storedRole = DeviceRolePreferences.get(this);
         selectedRole = role; roleChosen = true;
-        flow = OnboardingFlow.pages(role, !replay); step = 0; render();
+        flow = OnboardingFlow.pages(role, !replay);
+        render(true);
     }
 
     private boolean localRoleAuthority() {
@@ -255,7 +324,10 @@ public final class OnboardingActivity extends PreferencePage {
     }
 
     private void next() {
-        if (step == 0 && !roleChosen) return;
+        if (step == 0) {
+            if (roleChosen && !roleChangePending()) applyRoleSelection();
+            return;
+        }
         if (switchPin != null && !saveSwitchPin()) return;
         if (step != flow.size()) {
             step++; render(); return;
@@ -302,7 +374,8 @@ public final class OnboardingActivity extends PreferencePage {
 
     private boolean needsBothPin() {
         return !replay && selectedRole == DeviceRolePreferences.Mode.BOTH
-                && (DeviceRolePreferences.get(this) != selectedRole || !ControllerPinManager.isConfigured(this));
+                && (DeviceRolePreferences.get(this) != selectedRole
+                    || !ControllerPinManager.isConfigured(this) && localRoleAuthority());
     }
 
     private void switchPinForm() {

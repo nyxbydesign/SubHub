@@ -31,11 +31,16 @@ import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
+import com.subhub.app.tasks.TaskAction;
+import com.subhub.app.tasks.TaskDefinition;
+import com.subhub.app.tasks.TaskRepository;
 
 import java.nio.charset.StandardCharsets;
+import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import org.junit.Test;
@@ -91,8 +96,11 @@ public final class DemoPointsRepositoryAndroidTest {
             buyer.request(person, item, "");
             Request first = pending(author.state(person));
             assertBalances(buyer.state(person), 60, 50);
-            assertThrows(IllegalStateException.class, () -> author.remove(person, 61, "Would spend the hold"));
+            author.remove(person, 61, "Correction while purchase is held");
+            assertBalances(buyer.state(person), -1, 50);
             author.decide(person, first.id(), false);
+            assertBalances(buyer.state(person), 49, 0);
+            author.grant(person, 61, "Reinstated the correction");
             assertBalances(buyer.state(person), 110, 0);
             assertEquals(Status.DENIED, request(buyer.state(person), first.id()).status());
 
@@ -103,16 +111,31 @@ public final class DemoPointsRepositoryAndroidTest {
             assertBalances(buyer.state(person), 60, 0);
             assertEquals(Status.APPROVED, request(buyer.state(person), second.id()).status());
 
+            TaskRepository taskAuthor = new TaskRepository(context, person);
+            var zone = taskAuthor.schedulingZone();
+            LocalDateTime start = LocalDateTime.now(zone).plusHours(1).withSecond(0).withNano(0);
+            TaskDefinition task = new TaskDefinition(UUID.randomUUID().toString(), "Optional paid refusal", "",
+                    start, zone, 60_000L, Set.of(start.getDayOfWeek()), true, false, null, 0, 80);
+            taskAuthor.create(task);
+            new TaskRepository(context, person, true).act(task.id, start.toLocalDate(),
+                    TaskAction.Kind.REFUSE_SERIES, "", List.of(), "");
+            assertBalances(author.state(person), -20, 0);
+            assertHistory(buyer.state(person), -80, "Task refused");
+
             assertFalse(DummySubPreview.toggle(context));
             assertFalse(new PointsRepository(context, false).people().contains(person));
             assertTrue(DummySubPreview.toggle(context));
             assertNotEquals(generation, demo.data.acknowledged().generation);
             ViewState restored = new PointsRepository(context, true).state(person);
-            assertBalances(restored, 60, 0);
+            assertBalances(restored, -20, 0);
             assertEquals(item, restored.items().get(0));
             assertEquals(Status.DENIED, request(restored, first.id()).status());
             assertEquals(Status.APPROVED, request(restored, second.id()).status());
             assertEquals(1L, restored.history().stream().filter(entry -> entry.points() == -50).count());
+            assertEquals(1L, restored.history().stream().filter(entry -> entry.points() == -80).count());
+            assertEquals(50, restored.spent());
+            new PointsRepository(context, false).grant(person, 25, "Points after refusal");
+            assertBalances(new PointsRepository(context, true).state(person), 5, 0);
             assertEquals(pairedBefore, pairedPoints.getAll());
             ViewState pairedAfter = pairedAuthor.state(paired);
             assertBalances(pairedAfter, 25, 0);

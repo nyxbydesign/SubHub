@@ -45,6 +45,14 @@ public final class RuntimeJournalMigration {
             throw new IllegalStateException("Established internal metadata needs recovery, not first creation");
     }
 
+    /** A removed Demo profile may leave only its independently owned physical-journal lineage. */
+    public static void requireNewDemoRegistries(java.util.Map<String, ?> profile, java.util.Map<String, ?> ownerData) {
+        if (profile.size() == 2 && ownerData.isEmpty() && profile.get(RECEIPT) instanceof String receipt
+                && profile.get(ORIGINAL_GENERATION) instanceof String original
+                && (matchesEstablishedReceipt(receipt, original) || firstCreationReceipt(original).equals(receipt))) return;
+        requirePristineRegistries(profile, ownerData);
+    }
+
     /** Append only during authorized FIRST create; original generation remains immutable evidence. */
     public static String firstCreationReceipt(String originalGeneration) {
         UUID generation = UUID.fromString(Objects.requireNonNull(originalGeneration));

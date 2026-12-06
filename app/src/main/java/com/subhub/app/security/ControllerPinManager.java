@@ -35,6 +35,7 @@ public final class ControllerPinManager {
     private static final int ITERATIONS = 150_000;
     private static final int KEY_BITS = 256;
     private static final String KEY_DOM_WORKSPACE = "both_dom_workspace";
+    private static final String KEY_FIRST_LOCAL_DOM_PIN = "first_local_dom_pin";
     private static final String KEY_OPTIONAL = "controller_keyholder_optional";
     private static KeyholderProvider pairedAuthorization;
     private static final long PROTECTION_REFRESH_MS = 30_000;
@@ -162,9 +163,11 @@ public final class ControllerPinManager {
             SharedPreferences retired = app.getSharedPreferences("subhub_controller_auth", Context.MODE_PRIVATE);
             boolean retiredSetup = retired.contains("encrypted_secret")
                     || preferences.contains(KEY_OPTIONAL) && Boolean.TRUE.equals(preferences.getAll().get(KEY_OPTIONAL));
-            boolean singleRole = DeviceRolePreferences.get(app) != DeviceRolePreferences.Mode.BOTH;
-            boolean obsoletePin = singleRole && (preferences.contains(KEY_SALT) || preferences.contains(KEY_HASH)
-                    || preferences.contains(KEY_DOM_WORKSPACE));
+            DeviceRolePreferences.Mode mode = DeviceRolePreferences.get(app);
+            boolean obsoletePin = mode != DeviceRolePreferences.Mode.BOTH
+                    && !DeviceRolePreferences.isLocalDomRemovalPending(app)
+                    && (hasPinMaterial(preferences) || preferences.contains(KEY_DOM_WORKSPACE)
+                        || preferences.contains(KEY_FIRST_LOCAL_DOM_PIN));
             if (retiredSetup || obsoletePin || preferences.contains(KEY_OPTIONAL)) {
                 SharedPreferences.Editor cleanup = preferences.edit();
                 // Preserve completed setup when the obsolete credential was its only marker.
@@ -209,39 +212,47 @@ public final class ControllerPinManager {
         final String salt;
         final String hash;
         final boolean credentialOnly;
+        final boolean firstLocal;
         final DeviceRolePreferences.Mode originalRole;
         private final BothPinWrite retryOf;
 
         private BothPinWrite(SharedPreferences preferences, KeyholderProvider owner, String salt, String hash,
-                boolean credentialOnly, DeviceRolePreferences.Mode originalRole, BothPinWrite retryOf) {
+                boolean credentialOnly, boolean firstLocal, DeviceRolePreferences.Mode originalRole, BothPinWrite retryOf) {
             this.preferences = preferences;
             this.owner = owner;
             this.salt = salt;
             this.hash = hash;
             this.credentialOnly = credentialOnly;
+            this.firstLocal = firstLocal;
             this.originalRole = originalRole;
             this.retryOf = retryOf;
         }
 
         void edit(SharedPreferences.Editor editor) {
             editor.putString(KEY_SALT, salt).putString(KEY_HASH, hash)
-                    .remove(KEY_OPTIONAL).remove(KEY_DOM_WORKSPACE);
+                    .remove(KEY_OPTIONAL).remove(KEY_DOM_WORKSPACE)
+                    .remove(KEY_FIRST_LOCAL_DOM_PIN);
         }
     }
 
     private static BothPinWrite prepareBothWrite(Context context, String pin, boolean credentialOnly)
             throws GeneralSecurityException {
+        return prepareBothWrite(context, pin, credentialOnly, false);
+    }
+
+    private static BothPinWrite prepareBothWrite(Context context, String pin, boolean credentialOnly, boolean firstLocal)
+            throws GeneralSecurityException {
         String value = normalize(pin);
         if (!value.matches("[0-9]{4,12}")) return null;
         SharedPreferences preferences = preferences(context);
-        KeyholderProvider owner = com.subhub.app.people.People.keyholder();
+        KeyholderProvider owner = firstLocal ? null : com.subhub.app.people.People.keyholder();
         BothPinWrite prior;
         DeviceRolePreferences.Mode originalRole;
         synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
             prior = pendingBothPin;
             originalRole = prior == null ? DeviceRolePreferences.get(context) : prior.originalRole;
             if (prior != null && (prior.preferences != preferences || prior.owner != owner
-                    || prior.credentialOnly != credentialOnly)) return null;
+                    || prior.credentialOnly != credentialOnly || prior.firstLocal != firstLocal)) return null;
         }
         byte[] salt;
         if (prior == null) {
@@ -253,7 +264,7 @@ public final class ControllerPinManager {
         byte[] hash = derive(value, salt);
         if (prior != null && !MessageDigest.isEqual(Base64.decode(prior.hash, Base64.NO_WRAP), hash)) return null;
         return new BothPinWrite(preferences, owner, Base64.encodeToString(salt, Base64.NO_WRAP),
-                Base64.encodeToString(hash, Base64.NO_WRAP), credentialOnly, originalRole, prior);
+                Base64.encodeToString(hash, Base64.NO_WRAP), credentialOnly, firstLocal, originalRole, prior);
     }
 
     static boolean hasPendingBothWrite() {
@@ -277,7 +288,7 @@ public final class ControllerPinManager {
 
     static boolean isCurrentBothWrite(Context context, BothPinWrite write) {
         return write.retryOf == pendingBothPin && write.preferences == preferences(context)
-                && write.owner == com.subhub.app.people.People.keyholder()
+                && (write.firstLocal || write.owner == com.subhub.app.people.People.keyholder())
                 && (write.retryOf == null ? write.originalRole == DeviceRolePreferences.get(context)
                     : !hasStoredPin(write.preferences)
                     || write.salt.equals(write.preferences.getString(KEY_SALT, ""))
@@ -286,7 +297,49 @@ public final class ControllerPinManager {
 
     static void bothWriteReturned(BothPinWrite write, boolean saved) {
         pendingBothPin = saved ? null : new BothPinWrite(write.preferences, write.owner, write.salt, write.hash,
-                write.credentialOnly, write.originalRole, null);
+                write.credentialOnly, write.firstLocal, write.originalRole, null);
+    }
+
+    static final class FirstLocalPinWitness {
+        private final long revision;
+        private final SharedPreferences preferences;
+
+        private FirstLocalPinWitness(long revision, SharedPreferences preferences) {
+            this.revision = revision;
+            this.preferences = preferences;
+        }
+    }
+
+    static FirstLocalPinWitness captureFirstLocalPin(Context context) {
+        synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+            FirstLocalPinWitness witness = new FirstLocalPinWitness(workspaceRevision, preferences(context));
+            return isFirstLocalPinCurrent(context, witness) ? witness : null;
+        }
+    }
+
+    static boolean isFirstLocalPinCurrent(Context context, FirstLocalPinWitness witness) {
+        synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+            if (witness == null || witness.revision != workspaceRevision
+                    || witness.preferences != preferences(context) || !DeviceRolePreferences.isStoredBoth(context)
+                    || DeviceRolePreferences.isLocalDomRemovalPending(context)
+                    || DeviceRolePreferences.get(context) != DeviceRolePreferences.Mode.BOTH) return false;
+            if (pendingBothPin != null)
+                return pendingBothPin.firstLocal && pendingBothPin.preferences == witness.preferences;
+            return !roleMutations.blocked() && firstLocalPinOffered(witness.preferences);
+        }
+    }
+
+    static boolean enrollFirstLocalPin(Context context, FirstLocalPinWitness witness, String pin) {
+        try {
+            if (!isFirstLocalPinCurrent(context, witness)) return false;
+            BothPinWrite write = prepareBothWrite(context, pin, true, true);
+            synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+                return write != null && isFirstLocalPinCurrent(context, witness) && isCurrentBothWrite(context, write)
+                        && DeviceRolePreferences.writePairedBothPin(context, write);
+            }
+        } catch (GeneralSecurityException | RuntimeException unavailable) {
+            return false;
+        }
     }
 
     public static final class RecoveryWitness {
@@ -318,12 +371,14 @@ public final class ControllerPinManager {
         synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
             if (witness == null || witness.provider != com.subhub.app.people.People.keyholder()
                     || witness.revision != workspaceRevision || witness.preferences != preferences(context)
-                    || !DeviceRolePreferences.isStoredBoth(context)) return false;
+                    || !DeviceRolePreferences.isStoredBoth(context)
+                    || DeviceRolePreferences.isLocalDomRemovalPending(context)) return false;
             if (pendingBothPin != null) {
-                return pendingBothPin.credentialOnly && pendingBothPin.owner == witness.provider
+                return pendingBothPin.credentialOnly && !pendingBothPin.firstLocal && pendingBothPin.owner == witness.provider
                         && pendingBothPin.preferences == witness.preferences;
             }
-            return !roleMutations.blocked() && !hasStoredPin(witness.preferences);
+            return !roleMutations.blocked() && !firstLocalPinOffered(witness.preferences)
+                    && !hasStoredPin(witness.preferences);
         }
     }
 
@@ -345,7 +400,33 @@ public final class ControllerPinManager {
     }
 
     static void clearLocalWorkspacePin(SharedPreferences.Editor editor) {
-        editor.remove(KEY_SALT).remove(KEY_HASH).remove(KEY_DOM_WORKSPACE).remove(KEY_OPTIONAL);
+        editor.remove(KEY_SALT).remove(KEY_HASH).remove(KEY_DOM_WORKSPACE).remove(KEY_OPTIONAL)
+                .remove(KEY_FIRST_LOCAL_DOM_PIN);
+    }
+
+    private static boolean hasPinMaterial(SharedPreferences preferences) {
+        return preferences.contains(KEY_SALT) || preferences.contains(KEY_HASH);
+    }
+
+    static boolean neverHadLocalDomPin(SharedPreferences preferences) {
+        return !hasPinMaterial(preferences) && !preferences.contains(KEY_FIRST_LOCAL_DOM_PIN)
+                && !preferences.contains(KEY_DOM_WORKSPACE);
+    }
+
+    private static boolean firstLocalPinOffered(SharedPreferences preferences) {
+        return Boolean.TRUE.equals(preferences.getAll().get(KEY_FIRST_LOCAL_DOM_PIN)) && !hasPinMaterial(preferences);
+    }
+
+    static boolean canEnrollUnconfiguredLocalBoth(Context context) {
+        synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+            return DeviceRolePreferences.isStoredBoth(context) && DeviceRolePreferences.get(context) == DeviceRolePreferences.Mode.BOTH
+                    && !roleMutations.blocked() && !hasPinMaterial(preferences(context));
+        }
+    }
+
+    static void enableSubLocalDomSection(SharedPreferences.Editor editor, boolean firstPin) {
+        editor.remove(KEY_DOM_WORKSPACE);
+        if (firstPin) editor.putBoolean(KEY_FIRST_LOCAL_DOM_PIN, true);
     }
 
     static void roleWriteReturned(Context context, boolean saved, boolean preservesPairedAuthorization) {
@@ -369,6 +450,77 @@ public final class ControllerPinManager {
         return !preferences.getString(KEY_SALT, "").isEmpty() && !preferences.getString(KEY_HASH, "").isEmpty();
     }
 
+    static final class LocalDomRemovalWitness {
+        private final long revision;
+        private final SharedPreferences preferences;
+        private final String salt;
+        private final String hash;
+
+        private LocalDomRemovalWitness(SharedPreferences preferences) {
+            this.revision = workspaceRevision;
+            this.preferences = preferences;
+            this.salt = preferences.getString(KEY_SALT, "");
+            this.hash = preferences.getString(KEY_HASH, "");
+        }
+    }
+
+    static final class LocalDomRemovalAuthorization {
+        private final LocalDomRemovalWitness witness;
+
+        private LocalDomRemovalAuthorization(LocalDomRemovalWitness witness) {
+            this.witness = witness;
+        }
+    }
+
+    static LocalDomRemovalWitness captureLocalDomRemoval(Context context) {
+        synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+            if (!DeviceRolePreferences.isStoredBoth(context) || !canUnlockLocalDomWorkspace(context)
+                    || workspaceWriteUncertain) return null;
+            return new LocalDomRemovalWitness(preferences(context));
+        }
+    }
+
+    static boolean isLocalDomRemovalCurrent(Context context, LocalDomRemovalWitness witness) {
+        synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+            return witness != null && witness.revision == workspaceRevision && !workspaceWriteUncertain
+                    && DeviceRolePreferences.isStoredBoth(context) && canUnlockLocalDomWorkspace(context)
+                    && witness.preferences == preferences(context)
+                    && witness.salt.equals(witness.preferences.getString(KEY_SALT, ""))
+                    && witness.hash.equals(witness.preferences.getString(KEY_HASH, ""));
+        }
+    }
+
+    static LocalDomRemovalAuthorization verifyLocalDomRemoval(Context context, LocalDomRemovalWitness witness,
+            String pin) {
+        String value = normalize(pin);
+        if (!value.matches("[0-9]{4,12}")) return null;
+        try {
+            return isLocalDomRemovalCurrent(context, witness) && matchesPin(value, witness.salt, witness.hash)
+                    && isLocalDomRemovalCurrent(context, witness) ? new LocalDomRemovalAuthorization(witness) : null;
+        } catch (RuntimeException | GeneralSecurityException unavailable) {
+            return null;
+        }
+    }
+
+    static boolean isLocalDomRemovalAuthorized(Context context, LocalDomRemovalAuthorization authorization) {
+        return authorization != null && isLocalDomRemovalCurrent(context, authorization.witness);
+    }
+
+    static void localDomRemovalChanged() {
+        synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+            workspaceRevision++;
+            retireInternalStarts();
+            retireProtectionObservation();
+            sessionChanged();
+        }
+    }
+
+    private static boolean matchesPin(String pin, String salt, String hash) throws GeneralSecurityException {
+        byte[] expected = Base64.decode(hash, Base64.NO_WRAP);
+        return expected.length == KEY_BITS / 8
+                && MessageDigest.isEqual(expected, derive(pin, Base64.decode(salt, Base64.NO_WRAP)));
+    }
+
     public static boolean verifyLocalDomWorkspace(Context context, String pin) {
         String value = normalize(pin);
         if (!value.matches("[0-9]{4,12}")) return false;
@@ -383,9 +535,7 @@ public final class ControllerPinManager {
                 hash = preferences.getString(KEY_HASH, "");
                 revision = workspaceRevision;
             }
-            byte[] expected = Base64.decode(hash, Base64.NO_WRAP);
-            byte[] actual = derive(value, Base64.decode(salt, Base64.NO_WRAP));
-            if (expected.length != KEY_BITS / 8 || !MessageDigest.isEqual(expected, actual)) return false;
+            if (!matchesPin(value, salt, hash)) return false;
             synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
                 if (revision != workspaceRevision || roleMutations.blocked()
                         || !canUnlockLocalDomWorkspace(context)

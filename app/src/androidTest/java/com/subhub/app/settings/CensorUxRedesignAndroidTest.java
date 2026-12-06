@@ -211,6 +211,55 @@ public final class CensorUxRedesignAndroidTest {
         }
     }
 
+    @Test public void phraseSelectionControlsLiveLabelsAndExportKeepsItsOwnToggle() throws Exception {
+        SettingsRepository repository = new SettingsRepository(context);
+        assertTrue(preferences.edit().remove(SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES)
+                .remove(SettingsRepository.KEY_CUSTOM_PHRASES)
+                .putBoolean(SettingsRepository.KEY_SHOW_TEXT, false).commit());
+        assertTrue(repository.loadAppearance().isShowText());
+        try (ActivityScenario<SettingsActivity> scenario = ActivityScenario.launch(SettingsActivity.class)) {
+            onView(withId(R.id.button_appearance_details)).perform(revealAboveNavigation(), click());
+            onView(withId(R.id.switch_phrase_short)).perform(revealAboveNavigation(), click());
+            onView(withId(R.id.switch_phrase_denial)).perform(revealAboveNavigation(), click());
+            assertFalse(repository.loadAppearance().isShowText());
+            assertTrue(repository.phraseCategories().isEmpty());
+            assertFalse(preferences.getBoolean(SettingsRepository.KEY_SHOW_TEXT, true));
+
+            scenario.onActivity(activity -> {
+                EditText custom = activity.findViewById(R.id.custom_phrases);
+                assertTrue(custom.isShown() && custom.isEnabled());
+                custom.setText("\t \u00A0\u2003");
+            });
+            assertFalse(repository.loadAppearance().isShowText());
+            scenario.onActivity(activity -> ((EditText) activity.findViewById(R.id.custom_phrases))
+                    .setText("  keep   waiting  "));
+            assertEquals(java.util.List.of("KEEP WAITING"), repository.loadAppearance().getPhrases());
+            assertTrue(repository.loadAppearance().isShowText());
+            assertTrue(preferences.getBoolean(SettingsRepository.KEY_SHOW_TEXT, false));
+            scenario.onActivity(activity -> ((EditText) activity.findViewById(R.id.custom_phrases)).setText(""));
+            assertFalse(repository.loadAppearance().isShowText());
+        }
+
+        SettingsRepository frozen = SettingsRepository.forPreferences(
+                com.subhub.app.capture.export.ExportSettings.frozen(
+                        com.subhub.app.capture.export.ExportSettings.encode(Map.of(
+                                SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES, Set.of(),
+                                SettingsRepository.KEY_SHOW_TEXT, true))));
+        assertTrue(frozen.loadExportAppearance().isShowText());
+        assertEquals(java.util.List.of("BLOCKED", "CENSORED", "DENIED"),
+                frozen.loadExportAppearance().getPhrases());
+        assertFalse(frozen.loadAppearance().isShowText());
+        assertFalse(repository.loadExportAppearance().isShowText());
+
+        CensorLook legacy = new CensorLook("legacy", "Legacy labels", Map.of(
+                SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES, Set.of(),
+                SettingsRepository.KEY_CUSTOM_PHRASES, Set.of("Saved custom phrase"),
+                SettingsRepository.KEY_SHOW_TEXT, false));
+        CensorLookStore.apply(CensorLook.decode(legacy.encode()), preferences);
+        assertEquals(java.util.List.of("SAVED CUSTOM PHRASE"), repository.loadAppearance().getPhrases());
+        assertTrue(repository.loadAppearance().isShowText());
+    }
+
     @Test public void nativeStatusPillsAndIndependentTilesReflowAtLargeFonts() {
         for (int width : new int[] {320, 360, 411}) for (float scale : new float[] {1f, 1.3f, 2f}) {
             Configuration configuration = new Configuration(context.getResources().getConfiguration());

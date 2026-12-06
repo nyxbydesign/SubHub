@@ -190,15 +190,19 @@ class NativeSuiteInventoryTest(unittest.TestCase):
                 self.assertEqual(count, len(selected))
                 self.assertEqual(set(native.suite_selectors(suite)), selected)
 
-    def test_scoped_censor_and_demo_regressions_do_not_expand_pr_subsets(self):
+    def test_scoped_regressions_do_not_expand_pr_subsets(self):
         remote_editor = "com.subhub.app.remote.RemoteEditorAndroidTest"
         censor_dropdown = "pairedCensorDropdownScrollsToAppsBelowItsHeightCapAndSavesTheSelection"
         cases = {
             "subhub-pass": ((remote_editor, censor_dropdown),),
+            "device-pass": (("com.subhub.app.tasks.TasksAndroidTest",
+                             "domEditsOpenTaskWithNativeControlsButCannotEditSubmittedTask"),),
             "dummy-preview": (
                 (remote_editor, censor_dropdown),
                 ("com.subhub.app.people.DummySubPreviewAndroidTest",
                  "approvedDemoUseSurvivesAnInterruptedProfileRead"),
+                ("com.subhub.app.people.DummySubPreviewAndroidTest",
+                 "recurringRefusalCostShowsExactChargeAndRequiresConfirmation"),
                 ("com.subhub.app.people.DummySubPreviewAndroidTest",
                  "soleDemoPrimaryPointsRefreshesAfterReauthAndMatchesProfile"),
                 ("com.subhub.app.people.InternalSubRegistryAndroidTest",

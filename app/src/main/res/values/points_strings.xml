@@ -83,6 +83,14 @@
     <string name="points_item_description">Description</string>
     <string name="points_item_price">Price in points</string>
     <string name="points_item_icon">Icon</string>
+    <string name="points_item_custom_icon">Custom image</string>
+    <string name="points_choose_icon_image">Choose image</string>
+    <string name="points_replace_icon_image">Replace image</string>
+    <string name="points_remove_icon_image">Remove custom image</string>
+    <string name="points_icon_image_failed">Could not open that image.</string>
+    <string name="points_reorder_item">Reorder %1$s</string>
+    <string name="points_move_item_up">Move up</string>
+    <string name="points_move_item_down">Move down</string>
     <string name="points_item_effect">Effect</string>
     <string name="points_item_apps">Apps</string>
     <string name="points_item_features">Features</string>
@@ -111,7 +119,6 @@
     <string name="points_remove_amount">Points to remove</string>
     <string name="points_adjust_reason">Reason</string>
     <string name="points_reason_required">Enter a reason for this adjustment.</string>
-    <string name="points_remove_limit">Enter an amount within the available balance.</string>
     <string name="points_item_archived">This item is no longer in the shop.</string>
     <string name="points_balance_number">%1$,d</string>
     <string name="points_purchase_history">Purchase requests</string>

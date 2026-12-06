@@ -61,6 +61,24 @@ public final class TaskStore extends SQLiteOpenHelper {
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
         throw new IllegalStateException("Unsupported Tasks database version");
     }
+
+    void removeLocalDomScopes(Set<String> scopes) {
+        if (internalDatabase != null) throw new IllegalStateException("Physical Tasks store required");
+        synchronized (lock) {
+            SQLiteDatabase db = getWritableDatabase();
+            db.beginTransaction();
+            try {
+                for (String scope : scopes) {
+                    if (!scope.matches("[0-9a-f]{64}_[A-Za-z0-9_-]{1,128}"))
+                        throw new SecurityException("Invalid retired Tasks scope");
+                    for (String table : new String[]{"projections", "journal", "receipts", "cursors", "effects"})
+                        db.delete(table, "scope=?", new String[]{scope});
+                }
+                db.setTransactionSuccessful();
+            } finally { db.endTransaction(); }
+        }
+        changed();
+    }
     public TaskEngine load(String scope) throws JSONException {
         synchronized (lock) { return load(getReadableDatabase(), scope); }
     }
@@ -88,6 +106,8 @@ public final class TaskStore extends SQLiteOpenHelper {
             boolean committed = false;
             try {
                 TaskEngine engine = load(db, scope);
+                if (action.kind == TaskAction.Kind.EDIT && engine.action(action.id) == null)
+                    engine.requireEditable(action, System.currentTimeMillis());
                 if (!engine.apply(action, actorDom)) { db.setTransactionSuccessful(); return false; }
                 long seq = 1;
                 try (Cursor c = db.rawQuery("SELECT MAX(seq) FROM journal WHERE scope=?", new String[]{scope})) {
@@ -121,6 +141,15 @@ public final class TaskStore extends SQLiteOpenHelper {
 
     /** Strict sequence and retry-content checks apply before acknowledging a peer page. */
     public long receive(String scope, JSONArray rows, boolean actorDom, boolean notifyDom) throws JSONException {
+        return receive(scope, rows, actorDom, notifyDom, false);
+    }
+
+    long receive(String scope, JSONArray rows, boolean actorDom, boolean notifyDom, boolean edits) throws JSONException {
+        return receive(scope, rows, actorDom, notifyDom, edits, false);
+    }
+
+    long receive(String scope, JSONArray rows, boolean actorDom, boolean notifyDom, boolean edits,
+            boolean refusalCosts) throws JSONException {
         if (rows.length() > PAGE_SIZE) throw new JSONException("Too many task actions");
         synchronized (lock) {
             SQLiteDatabase db = getWritableDatabase(); db.beginTransaction();
@@ -129,6 +158,8 @@ public final class TaskStore extends SQLiteOpenHelper {
                 long through = cursor(db, scope, "received");
                 long previous = through;
                 TaskEngine engine = load(db, scope);
+                if (!refusalCosts && engine.hasPricedRefusals())
+                    throw new SecurityException("Task refusal points were not negotiated");
                 for (int i = 0; i < rows.length(); i++) {
                     JSONObject row = rows.getJSONObject(i);
                     long seq = RemoteProtocol.integer(row, "seq");
@@ -141,8 +172,11 @@ public final class TaskStore extends SQLiteOpenHelper {
                     }
                     if (seq != through + 1) throw new SecurityException("Task sequence gap or unrequested replay");
                     TaskAction action = TaskAction.parse(row.getJSONObject("action"));
+                    if (action.editWire() && !edits) throw new SecurityException("Task edits were not negotiated");
                     if (action.definition != null && action.definition.pointsReward != 0)
                         throw new SecurityException("Unexpected task points metadata");
+                    if (!refusalCosts && action.definition != null && action.definition.pointsRefusalCost > 0)
+                        throw new SecurityException("Task refusal points were not negotiated");
                     if (engine.apply(action, actorDom)) effects(db, scope, action, engine, notifyDom);
                     db.execSQL("INSERT INTO receipts(scope,seq,body) VALUES(?,?,?)", new Object[]{scope, seq, canonical});
                     through = seq;
@@ -161,6 +195,7 @@ public final class TaskStore extends SQLiteOpenHelper {
         db.replaceOrThrow("projections", null, row);
     }
     private static void effects(SQLiteDatabase db, String scope, TaskAction action, TaskEngine engine, boolean notifyDom) throws JSONException {
+        if (action.kind == TaskAction.Kind.EDIT) return;
         if (action.cancellation()) {
             List<String> retired = new ArrayList<>();
             try (Cursor rows = db.rawQuery("SELECT id,body FROM effects WHERE scope=? AND done=0", new String[]{scope})) {
@@ -201,6 +236,10 @@ public final class TaskStore extends SQLiteOpenHelper {
         }
     }
     public JSONArray outgoing(String scope, long remoteThrough) throws JSONException {
+        return outgoing(scope, remoteThrough, false);
+    }
+
+    JSONArray outgoing(String scope, long remoteThrough, boolean refusalCosts) throws JSONException {
         synchronized (lock) {
             SQLiteDatabase db = getWritableDatabase();
             long max = 0;
@@ -216,7 +255,11 @@ public final class TaskStore extends SQLiteOpenHelper {
                     new String[]{scope, Long.toString(remoteThrough)})) {
                 while (c.moveToNext()) {
                     long seq = c.getLong(0);
-                    JSONObject row = new JSONObject().put("seq", seq).put("action", new JSONObject(c.getString(1)));
+                    JSONObject action = new JSONObject(c.getString(1));
+                    JSONObject definition = action.optJSONObject("definition");
+                    if (!refusalCosts && definition != null && definition.has("pointsRefusalCost"))
+                        throw new SecurityException("Task refusal points were not negotiated");
+                    JSONObject row = new JSONObject().put("seq", seq).put("action", action);
                     int size = RemoteProtocol.recordBytes(row);
                     if (rows.length() > 0 && bytes + size > RemoteProtocol.UPDATE_PAGE_BYTES) break;
                     if (size >= RemoteProtocol.MAX_FRAME_BYTES - RemoteProtocol.UPDATE_PAGE_BYTES)

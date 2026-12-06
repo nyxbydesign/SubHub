@@ -1,6 +1,8 @@
 package com.subhub.app.remote;
 
 import com.subhub.app.points.PointsPeer;
+import com.subhub.app.points.PointsShopIconPeer;
+import com.subhub.app.tasks.TaskPeer;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -58,6 +60,10 @@ public final class RemoteSession {
         default void extraTime(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
                 boolean stateReferences) throws Exception { extraTime(connection, peer, deadline); }
         default int taskCancelVersion() { return 0; }
+        default int taskEditVersion() { return 0; }
+        default void taskEditCapabilityChanged() { }
+        default int taskRefusalCostVersion() { return 0; }
+        default void taskRefusalCostCapabilityChanged() { }
         default boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception { return false; }
         default boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
                 PeerSyncLane lane, Runnable mediaPending) throws Exception { return tasks(connection, peer, deadline); }
@@ -73,6 +79,11 @@ public final class RemoteSession {
         default boolean points(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception { return false; }
         default boolean points(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
                 boolean projectionDelta) throws Exception { return points(connection, peer, deadline); }
+        default boolean pointsShopIconsSupported() { return false; }
+        default String pointsShopIconsHead(RemoteStore.Peer peer) { return ""; }
+        default void clearLegacyPointsShopIcons(RemoteStore.Peer peer) { }
+        default boolean pointsShopIcons(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline)
+                throws Exception { return false; }
         default boolean unpublishedActivity(RemoteStore.Peer peer) { return false; }
         default String displayName(RemoteStore.Peer peer) { return ""; }
         default void authenticate(PeerTransport.Connection connection,RemoteStore.Peer peer,long deadlineNanos)throws Exception {}
@@ -134,6 +145,7 @@ public final class RemoteSession {
     private boolean appScopesNegotiated;
     private boolean extraTimeStateReferences;
     private boolean pointsProjectionDelta;
+    private boolean pointsShopIcons;
 
     public RemoteSession(RemoteStore store,PeerTransport transport,Hooks hooks) {
         this.store=store;this.transport=transport;this.hooks=hooks;
@@ -187,13 +199,18 @@ public final class RemoteSession {
         if (hooks.tasksVersion() == 1) {
             hello.put("tasksVersion", 1);
             if (hooks.taskCancelVersion() == 1) hello.put("taskCancelVersion", 1);
+            if (hooks.taskEditVersion() == TaskPeer.EDIT_VERSION) hello.put("taskEditVersion", TaskPeer.EDIT_VERSION);
         }
         if (hooks.pointsVersion() == PointsPeer.VERSION) {
             hello.put("pointsVersion", PointsPeer.VERSION);
+            if (hooks.tasksVersion() == 1 && hooks.taskRefusalCostVersion() == TaskPeer.REFUSAL_COST_VERSION)
+                hello.put("taskRefusalCostVersion", TaskPeer.REFUSAL_COST_VERSION);
             if (hooks.pointsPriorityVersion() == 1) hello.put(POINTS_PRIORITY, 1);
             if (hooks.pointsCancelVersion() == 1) hello.put("pointsCancelVersion", 1);
             if (hooks.pointsProjectionDeltaVersion() == PointsPeer.PROJECTION_DELTA_VERSION)
                 hello.put(POINTS_PROJECTION_DELTA, PointsPeer.PROJECTION_DELTA_VERSION);
+            if (hooks.splitLanes() && hooks.pointsShopIconsSupported())
+                hello.put(PointsShopIconPeer.CAPABILITY, PointsShopIconPeer.VERSION);
         }
         send(connection,hello,deadlineNanos);
         JSONObject response=read(connection,deadlineNanos);
@@ -225,8 +242,11 @@ public final class RemoteSession {
         store.putMetadata(peer.identity,peer.generation,"tasks_version",tasks ? "1" : "0");
         store.putMetadata(peer.identity,peer.generation,"tasks_cancel_version",
                 tasks && cancelVersion(response)==1 && hooks.taskCancelVersion()==1 ? "1" : "0");
+        rememberTaskEdits(peer, response, tasks);
         PointsOrder points = rememberPoints(peer, response);
+        rememberTaskRefusalCosts(peer, response, tasks && points != PointsOrder.UNSUPPORTED);
         pointsProjectionDelta = points != PointsOrder.UNSUPPORTED && supportsPointsProjectionDelta(response);
+        pointsShopIcons = points != PointsOrder.UNSUPPORTED && supportsPointsShopIcons(response);
         receiveDisplayName(response, peer);
         boolean details = profileDetailsVersion(response) == 1 && hooks.profileDetailsVersion() == 1;
         boolean roleIdentity = profileRoleVersion(response) == 1 && hooks.profileRoleVersion() == 1;
@@ -256,6 +276,7 @@ public final class RemoteSession {
         String identity=RemoteProtocol.peerId(connection.authenticatedPeerIdentity());
         String generation=RemoteProtocol.identifier(hello.getString("generation"));
         RemoteStore.Peer peer=store.peer(identity,generation);
+        if (peer != null && !store.canExchange(peer)) throw new SecurityException("Relationship unavailable");
         if(peer!=null && peer.state==RemoteStore.State.REVOKED) {
             send(connection,message("revoked",peer),deadlineNanos);
             terminalDrain(connection,"revoked_ack",peer,deadlineNanos);return false;
@@ -319,12 +340,17 @@ public final class RemoteSession {
         boolean cancellation = tasks && cancelVersion(hello)==1 && hooks.taskCancelVersion()==1;
         store.putMetadata(peer.identity,peer.generation,"tasks_cancel_version",cancellation ? "1" : "0");
         if (cancellation) ready.put("taskCancelVersion",1);
+        if (rememberTaskEdits(peer, hello, tasks)) ready.put("taskEditVersion", TaskPeer.EDIT_VERSION);
         PointsOrder points = rememberPoints(peer, hello);
+        if (rememberTaskRefusalCosts(peer, hello, tasks && points != PointsOrder.UNSUPPORTED))
+            ready.put("taskRefusalCostVersion", TaskPeer.REFUSAL_COST_VERSION);
         pointsProjectionDelta = points != PointsOrder.UNSUPPORTED && supportsPointsProjectionDelta(hello);
+        pointsShopIcons = points != PointsOrder.UNSUPPORTED && supportsPointsShopIcons(hello);
         if (points != PointsOrder.UNSUPPORTED) {
             ready.put("pointsVersion", PointsPeer.VERSION);
             if (pointsCancellation(hello)) ready.put("pointsCancelVersion", 1);
             if (pointsProjectionDelta) ready.put(POINTS_PROJECTION_DELTA, PointsPeer.PROJECTION_DELTA_VERSION);
+            if (pointsShopIcons) ready.put(PointsShopIconPeer.CAPABILITY, PointsShopIconPeer.VERSION);
         }
         if (points == PointsOrder.AFTER_TASKS) ready.put(POINTS_PRIORITY, 1);
         receivePresence(connection, hello);
@@ -379,7 +405,9 @@ public final class RemoteSession {
         boolean observedBulk = bulk;
         hooks.phase(PeerSyncDiagnostics.Phase.CONFIRMING);
         if (dom) {
-            send(connection, message("done", peer).put("bulk", bulk), deadline);
+            JSONObject done = message("done", peer).put("bulk", bulk);
+            if (pointsShopIcons) done.put(PointsShopIconPeer.HEAD, hooks.pointsShopIconsHead(peer));
+            send(connection, done, deadline);
             JSONObject ack = read(connection, deadline);
             requireType(ack, "done_ack", peer);
             bulk |= booleanMember(ack, "bulk");
@@ -390,7 +418,10 @@ public final class RemoteSession {
         } else {
             JSONObject done = read(connection, deadline);
             requireType(done, "done", peer);
-            observedBulk |= booleanMember(done, "bulk");
+            if (pointsShopIcons) bulk |= !pointsShopIconsHead(done).equals(hooks.pointsShopIconsHead(peer));
+            else if (points != PointsOrder.UNSUPPORTED && hooks.pointsShopIconsSupported())
+                hooks.clearLegacyPointsShopIcons(peer);
+            observedBulk = booleanMember(done, "bulk") || bulk;
             receivePresence(connection, done);
             send(connection, message("done_ack", peer).put("bulk", bulk), deadline);
             terminalDrain(connection, "done_complete", peer, deadline);
@@ -415,6 +446,9 @@ public final class RemoteSession {
         JSONObject hello = message(BULK_HELLO, peer).put(LANES_VERSION, SPLIT_WIRE_VERSION).put("features", offer);
         boolean offeredTaskBurst = (offer & BULK_TASKS) != 0 && hooks.taskMediaBurstSupported();
         if (offeredTaskBurst) hello.put(TASK_MEDIA_BURST, 1);
+        boolean offeredShopIcons = canOfferPointsShopIcons(peer);
+        if (offeredShopIcons) hello.put(PointsShopIconPeer.CAPABILITY, PointsShopIconPeer.VERSION)
+                .put(PointsShopIconPeer.HEAD, hooks.pointsShopIconsHead(peer));
         String retained = (offer & BULK_PROFILE) != 0 ? advertiseBulkProfile(hello, peer) : "";
         send(connection, hello, deadline);
         JSONObject ack = read(connection, deadline);
@@ -424,7 +458,9 @@ public final class RemoteSession {
         boolean taskBurst = supportsTaskMediaBurst(ack);
         if (taskBurst && (!offeredTaskBurst || (accepted & BULK_TASKS) == 0))
             throw new SecurityException("Unexpected Task media capability");
-        return exchangeBulk(connection, peer, deadline, accepted, ack, retained, taskBurst);
+        boolean shopIcons = supportsPointsShopIcons(ack);
+        if (shopIcons && !offeredShopIcons) throw new SecurityException("Unexpected Points shop icon capability");
+        return exchangeBulk(connection, peer, deadline, accepted, ack, retained, taskBurst, shopIcons);
     }
 
     boolean incomingBulk(PeerTransport.Connection connection, RemoteStore.Peer peer, JSONObject hello,
@@ -436,9 +472,29 @@ public final class RemoteSession {
         JSONObject ack = message("bulk_ack", peer).put(LANES_VERSION, SPLIT_WIRE_VERSION).put("features", accepted);
         boolean taskBurst = (accepted & BULK_TASKS) != 0 && hooks.taskMediaBurstSupported() && supportsTaskMediaBurst(hello);
         if (taskBurst) ack.put(TASK_MEDIA_BURST, 1);
+        boolean shopIcons = canOfferPointsShopIcons(peer) && supportsPointsShopIcons(hello)
+                && !pointsShopIconsHead(hello).equals(hooks.pointsShopIconsHead(peer));
+        if (shopIcons) ack.put(PointsShopIconPeer.CAPABILITY, PointsShopIconPeer.VERSION);
         String retained = (accepted & BULK_PROFILE) != 0 ? advertiseBulkProfile(ack, peer) : "";
         send(connection, ack, deadline);
-        return exchangeBulk(connection, peer, deadline, accepted, hello, retained, taskBurst);
+        return exchangeBulk(connection, peer, deadline, accepted, hello, retained, taskBurst, shopIcons);
+    }
+
+    private boolean canOfferPointsShopIcons(RemoteStore.Peer peer) {
+        return hooks.pointsShopIconsSupported()
+                && "1".equals(store.metadata(peer.identity, peer.generation, PointsPeer.CAPABILITY, "0"));
+    }
+
+    private boolean supportsPointsShopIcons(JSONObject frame) throws JSONException {
+        return hooks.splitLanes() && hooks.pointsShopIconsSupported() && frame.has(PointsShopIconPeer.CAPABILITY)
+                && RemoteProtocol.integer(frame, PointsShopIconPeer.CAPABILITY) == PointsShopIconPeer.VERSION;
+    }
+
+    private static String pointsShopIconsHead(JSONObject frame) throws JSONException {
+        if (!(frame.get(PointsShopIconPeer.HEAD) instanceof String head)
+                || !head.isEmpty() && !head.matches("[0-9a-f]{64}"))
+            throw new JSONException("Invalid Points shop icon reference");
+        return head;
     }
 
     private static boolean supportsTaskMediaBurst(JSONObject frame) throws JSONException {
@@ -460,7 +516,7 @@ public final class RemoteSession {
     }
 
     private boolean exchangeBulk(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
-            int features, JSONObject remote, String retainedProfile, boolean taskMediaBurst) throws Exception {
+            int features, JSONObject remote, String retainedProfile, boolean taskMediaBurst, boolean shopIcons) throws Exception {
         boolean dom = peer.localRole == RemoteProtocol.Role.DOM;
         boolean activity = (features & BULK_ACTIVITY) != 0;
         bulkExchange = true;
@@ -497,6 +553,11 @@ public final class RemoteSession {
             checkActive(peer);
             boolean progressed = hooks.exchangeBulkIcons(connection, peer, deadline);
             if (dom && progressed && hooks.bulkNeeded(peer)) continuation = true;
+        }
+        if (shopIcons) {
+            hooks.phase(PeerSyncDiagnostics.Phase.MEDIA);
+            checkActive(peer);
+            continuation |= hooks.pointsShopIcons(connection, peer, deadline);
         }
         hooks.phase(PeerSyncDiagnostics.Phase.CONFIRMING);
         if (dom) {
@@ -638,7 +699,7 @@ public final class RemoteSession {
     }
 
     public void sendRevocation(PeerTransport.Connection connection,RemoteStore.Peer peer,long deadline) throws Exception {
-        store.authorityAccess(()->{RemoteStore.Peer current=store.peer(peer.identity,peer.generation);if(current==null||current.state!=RemoteStore.State.REVOKED||current.localRole!=peer.localRole)throw new SecurityException("Current revocation required");return null;});
+        store.authorityAccess(()->{RemoteStore.Peer current=store.peer(peer.identity,peer.generation);if(current==null||current.state!=RemoteStore.State.REVOKED||current.localRole!=peer.localRole||!store.canExchange(current))throw new SecurityException("Current revocation required");return null;});
         if(peer.state!=RemoteStore.State.REVOKED || !peer.identity.equals(connection.authenticatedPeerIdentity()))throw new SecurityException("Invalid revocation target");
         send(connection,message("revoke",peer),deadline);requireType(read(connection,deadline),"revoke_ack",peer);
         store.putMetadata(peer.identity,peer.generation,"revocation_delivered","true");
@@ -646,7 +707,7 @@ public final class RemoteSession {
     }
     public void receiveRevocation(PeerTransport.Connection connection,JSONObject frame,long deadline) throws Exception {
         RemoteStore.Peer peer=store.peer(connection.authenticatedPeerIdentity(),RemoteProtocol.identifier(frame.getString("generation")));
-        if(peer==null)throw new SecurityException("Unknown relationship");requireType(frame,"revoke",peer);
+        if(peer==null||!store.canExchange(peer))throw new SecurityException("Unknown relationship");requireType(frame,"revoke",peer);
         store.revokeAuthenticatedPeer(connection,peer);store.putMetadata(peer.identity,peer.generation,"revocation_delivered","true");
         send(connection,message("revoke_ack",peer),deadline);terminalDrain(connection,"revoke_complete",peer,deadline);
     }
@@ -719,6 +780,37 @@ public final class RemoteSession {
         return value;
     }
 
+    private boolean rememberTaskEdits(RemoteStore.Peer peer, JSONObject frame, boolean tasks) throws JSONException {
+        long remote = frame.has("taskEditVersion") ? RemoteProtocol.integer(frame, "taskEditVersion") : 0;
+        if (frame.has("taskEditVersion") && remote <= 0) throw new SecurityException("Invalid task edit capability");
+        boolean edits = tasks && remote == TaskPeer.EDIT_VERSION && hooks.taskEditVersion() == TaskPeer.EDIT_VERSION;
+        String version = edits ? Integer.toString(TaskPeer.EDIT_VERSION) : "0";
+        synchronized (store) {
+            if (version.equals(store.metadata(peer.identity, peer.generation, TaskPeer.EDIT_CAPABILITY, "0"))) return edits;
+            store.putMetadata(peer.identity, peer.generation, TaskPeer.EDIT_CAPABILITY, version);
+        }
+        hooks.taskEditCapabilityChanged();
+        return edits;
+    }
+
+    private boolean rememberTaskRefusalCosts(RemoteStore.Peer peer, JSONObject frame, boolean taskPoints) throws JSONException {
+        long remote = frame.has("taskRefusalCostVersion") ? RemoteProtocol.integer(frame, "taskRefusalCostVersion") : 0;
+        if (frame.has("taskRefusalCostVersion") && remote <= 0) throw new SecurityException("Invalid task refusal cost capability");
+        boolean support = taskPoints && remote == TaskPeer.REFUSAL_COST_VERSION
+                && hooks.taskRefusalCostVersion() == TaskPeer.REFUSAL_COST_VERSION;
+        boolean changed = store.authorityAccess(() -> {
+            synchronized (store) {
+                RemoteStore.Peer current = store.peer(peer.identity, peer.generation);
+                if (current == null || current.state != RemoteStore.State.ACTIVE || current.localRole != peer.localRole)
+                    throw new SecurityException("Pairing revoked");
+                return rememberCapability(peer, TaskPeer.REFUSAL_COST_CAPABILITY,
+                        support ? Integer.toString(TaskPeer.REFUSAL_COST_VERSION) : "0");
+            }
+        });
+        if (changed) hooks.taskRefusalCostCapabilityChanged();
+        return support;
+    }
+
     private PointsOrder rememberPoints(RemoteStore.Peer peer, JSONObject frame) throws JSONException {
         long remoteVersion = frame.has("pointsVersion") ? RemoteProtocol.integer(frame, "pointsVersion") : 0;
         if (frame.has("pointsVersion") && remoteVersion <= 0) throw new JSONException("Invalid Points capability");
@@ -730,8 +822,8 @@ public final class RemoteSession {
                 if (current == null || current.state != RemoteStore.State.ACTIVE || current.localRole != peer.localRole)
                     throw new SecurityException("Pairing revoked");
                 String value = supported ? "1" : "0";
-                boolean pointsChanged = rememberPointsCapability(peer, PointsPeer.CAPABILITY, value);
-                return rememberPointsCapability(peer, PointsPeer.CANCELLATION, cancellation ? "1" : "0") || pointsChanged;
+                boolean pointsChanged = rememberCapability(peer, PointsPeer.CAPABILITY, value);
+                return rememberCapability(peer, PointsPeer.CANCELLATION, cancellation ? "1" : "0") || pointsChanged;
             }
         });
         if (changed) RemoteUi.configurationChanged();
@@ -753,7 +845,7 @@ public final class RemoteSession {
                 && RemoteProtocol.integer(frame, POINTS_PROJECTION_DELTA) == PointsPeer.PROJECTION_DELTA_VERSION;
     }
 
-    private boolean rememberPointsCapability(RemoteStore.Peer peer, String key, String value) {
+    private boolean rememberCapability(RemoteStore.Peer peer, String key, String value) {
         if (value.equals(store.metadata(peer.identity, peer.generation, key, "0"))) return false;
         store.putMetadata(peer.identity, peer.generation, key, value);
         return true;
@@ -1247,7 +1339,8 @@ public final class RemoteSession {
     private void checkActive(RemoteStore.Peer peer) {
         store.authorityAccess(()->{
             RemoteStore.Peer current=store.peer(peer.identity,peer.generation);
-            if(current==null||current.state!=RemoteStore.State.ACTIVE||current.localRole!=peer.localRole)throw new SecurityException("Pairing revoked");return null;
+            if(current==null||current.state!=RemoteStore.State.ACTIVE||current.localRole!=peer.localRole
+                    || !store.canExchange(current))throw new SecurityException("Pairing revoked");return null;
         });
     }
     private void requirePeer(PeerTransport.Connection connection,RemoteStore.Peer peer) {

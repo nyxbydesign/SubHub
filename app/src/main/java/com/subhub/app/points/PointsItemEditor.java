@@ -25,12 +25,14 @@ import com.subhub.app.util.UiIdentity;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.function.Consumer;
+import java.util.Objects;
+import java.util.function.BiConsumer;
 
 /** The editor retains typed fields while the latest eligible targets refresh. */
 final class PointsItemEditor {
     static final int MAX_POINTS = 1_000_000;
     static final int MAX_REASON = 120;
+    static final String CUSTOM_ICON_EDIT = "custom_icon_edit";
     private static final int MAX_MINUTES = 1_440;
     private static final int NUMBER = InputType.TYPE_CLASS_NUMBER;
     private static final int TEXT = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;
@@ -42,21 +44,25 @@ final class PointsItemEditor {
     private final LinearLayout iconRow, effectRow, effectFields;
     private final TextView message, save, archive;
     private final List<String> apps = new ArrayList<>(), features = new ArrayList<>();
-    private final Consumer<Item> saveItem;
+    private final BiConsumer<Item, String> saveItem;
+    private final Runnable pickImage;
     private ViewState state;
     private EditText minutes;
     private TextView targetLabel;
-    private String icon, duration;
+    private String icon, customIconEdit, duration;
+    private boolean busy;
     private Effect effect;
     private AlertDialog choiceDialog;
 
     PointsItemEditor(LinearLayout parent, ViewState state, Item item, Bundle draft,
-            Consumer<Item> saveItem, Runnable archiveItem) {
+            BiConsumer<Item, String> saveItem, Runnable archiveItem, Runnable pickImage) {
         this.context = parent.getContext();
         this.state = state;
         this.saveItem = saveItem;
+        this.pickImage = pickImage;
         itemId = draft != null ? draft.getString("id", "") : item != null ? item.id() : "";
         icon = draft != null ? draft.getString("icon", "coins") : item != null ? item.icon() : "coins";
+        customIconEdit = draft == null ? null : draft.getString(CUSTOM_ICON_EDIT);
         effect = draft != null ? Effect.valueOf(draft.getString("effect", Effect.CUSTOM.name()))
                 : item != null ? item.effect() : Effect.CUSTOM;
         duration = draft != null ? draft.getString("duration", "")
@@ -144,13 +150,23 @@ final class PointsItemEditor {
     }
 
     void update(ViewState updated) {
+        String before = customIcon();
         state = updated;
+        if (!Objects.equals(before, customIcon())) renderIcon();
         renderTargetLabel();
     }
 
     void busy(boolean busy) {
+        if (this.busy == busy) return;
+        this.busy = busy;
         save.setEnabled(!busy);
         if (archive != null) archive.setEnabled(!busy);
+        renderIcon();
+    }
+
+    void setCustomIcon(String encoded) {
+        customIconEdit = encoded;
+        renderIcon();
     }
 
     void dismissChoice() {
@@ -165,6 +181,7 @@ final class PointsItemEditor {
         draft.putString("description", description.getText().toString());
         draft.putString("price", price.getText().toString());
         draft.putString("icon", icon);
+        draft.putString(CUSTOM_ICON_EDIT, customIconEdit);
         draft.putString("effect", effect.name());
         draft.putString("duration", minutes == null ? duration : minutes.getText().toString());
         draft.putBoolean("approval", approval.isChecked());
@@ -176,7 +193,14 @@ final class PointsItemEditor {
     private void renderIcon() {
         iconRow.removeAllViews();
         PointsViews.Icon current = PointsViews.icon(icon);
-        choiceRow(iconRow, current.drawable(), context.getString(current.label()), this::chooseIcon);
+        String custom = customIcon();
+        int label = custom.isEmpty() ? current.label() : R.string.points_item_custom_icon;
+        choiceRow(iconRow, PointsViews.iconTile(context, icon, custom), context.getString(label),
+                busy ? null : this::chooseIcon);
+    }
+
+    private String customIcon() {
+        return customIconEdit == null ? state.shopIcons().getOrDefault(itemId, "") : customIconEdit;
     }
 
     private void renderEffect() {
@@ -188,10 +212,20 @@ final class PointsItemEditor {
         LinearLayout choices = PersonUi.column(context);
         int padding = PersonUi.dp(context, 20);
         choices.setPaddingRelative(padding, 0, padding, 0);
+        boolean hasCustom = !customIcon().isEmpty();
+        choiceRow(choices, 0, context.getString(hasCustom ? R.string.points_replace_icon_image
+                : R.string.points_choose_icon_image), () -> {
+            dismissChoice();
+            pickImage.run();
+        });
+        if (hasCustom) choiceRow(choices, 0, context.getString(R.string.points_remove_icon_image), () -> {
+            setCustomIcon("");
+            dismissChoice();
+        });
         for (PointsViews.Icon option : PointsViews.ICONS) {
             choiceRow(choices, option.drawable(), context.getString(option.label()), () -> {
                 icon = option.key();
-                renderIcon();
+                setCustomIcon("");
                 dismissChoice();
             });
         }
@@ -286,6 +320,10 @@ final class PointsItemEditor {
 
     private void choiceRow(LinearLayout parent, int drawable, String label, Runnable open) {
         View tile = drawable == 0 ? null : PointsViews.tile(context, drawable);
+        choiceRow(parent, tile, label, open);
+    }
+
+    private void choiceRow(LinearLayout parent, View tile, String label, Runnable open) {
         LinearLayout row = PointsViews.row(parent, tile, label, "", "", open);
         row.setBackgroundResource(R.drawable.bg_input);
         int inset = PersonUi.dp(context, 12);
@@ -325,7 +363,7 @@ final class PointsItemEditor {
         }
         message.setVisibility(View.GONE);
         saveItem.accept(new Item(itemId, itemTitle, itemDescription, itemPrice, icon, effect, targets, itemMinutes,
-                approval.isChecked()));
+                approval.isChecked()), customIconEdit);
     }
 
     private void showError(@StringRes int resource, Object... args) {

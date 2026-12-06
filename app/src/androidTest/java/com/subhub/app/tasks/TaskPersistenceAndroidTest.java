@@ -38,6 +38,72 @@ public class TaskPersistenceAndroidTest {
         assertTrue(store.append(dom, create(), true, false));
         assertEquals(1, store.receive(sub, store.outgoing(dom, 0), true, false));
     }
+
+    @Test public void pricedRefusalRowsRequireCapabilityAndOnlyProduceOneDurableCharge() throws Exception {
+        TaskDefinition priced = new TaskDefinition(task.id, task.title, task.text, task.firstStart, task.zone,
+                task.durationMillis, task.weekdays, true, true, null, 25, 17);
+        TaskAction assign = new TaskAction("priced-create", priced.id, TaskAction.Kind.CREATE, null,
+                start - 1000, "", "", List.of(), priced);
+        assertTrue(store.append(dom, assign, true, false));
+        assertThrows(SecurityException.class, () -> store.outgoing(dom, 0));
+        JSONArray definitions = store.outgoing(dom, 0, true);
+        JSONObject wireTask = definitions.getJSONObject(0).getJSONObject("action").getJSONObject("definition");
+        assertEquals(17, wireTask.getInt("pointsRefusalCost"));
+        assertFalse(wireTask.has("pointsReward"));
+        assertThrows(SecurityException.class, () -> store.receive(sub, definitions, true, false));
+        assertEquals(0, store.received(sub));
+        assertEquals(1, store.receive(sub, definitions, true, false, false, true));
+
+        TaskAction refusal = action("series-refusal", TaskAction.Kind.REFUSE_SERIES, "", "");
+        assertTrue(store.append(sub, refusal, false, false));
+        JSONArray actions = store.outgoing(sub, 0, true);
+        assertThrows(SecurityException.class, () -> store.receive(dom, actions, false, true));
+        assertEquals(0, store.received(dom));
+        assertEquals(1, store.receive(dom, actions, false, true, false, true));
+        assertEquals(1, store.receive(dom, actions, false, true, false, true));
+
+        store.close(); store = new TaskStore(context);
+        List<TaskRuntime.PointsRefusal> charges = TaskRuntime.refusedPoints(store.load(dom));
+        assertEquals(1, charges.size());
+        assertEquals(new TaskRuntime.PointsRefusal(task.occurrenceId(date), 17, refusal.at, task.title), charges.get(0));
+        assertTrue(store.pending(dom).isEmpty());
+    }
+
+    @Test public void revisionPagesAreDurableNegotiatedAndKeepTheOlderOfflineProof() throws Exception {
+        definitionDelivered();
+        LocalDate soon = LocalDate.now(ZoneOffset.UTC).plusDays(2);
+        LocalDate anchor = soon.isBefore(date) ? date.plusDays(2) : soon;
+        long sessionStart = task.start(anchor).toEpochMilli();
+        TaskDefinition edited = new TaskDefinition(task.id, "Read the new chapter", "Updated instructions",
+                task.firstStart, task.zone, task.durationMillis, task.weekdays, task.allowRefusal, task.failureTribute, null);
+        TaskAction edit = new TaskAction("edit", task.id, TaskAction.Kind.EDIT, anchor,
+                System.currentTimeMillis(), "", "", List.of(), edited, "create");
+        TaskAction proof = new TaskAction("old-proof", task.id, TaskAction.Kind.SUBMIT, anchor,
+                sessionStart + 1, "Finished the original chapter", "", List.of(), null);
+        assertTrue(store.append(sub, proof, false, false));
+        assertTrue(store.append(dom, edit, true, false));
+        JSONArray page = store.outgoing(dom, 1);
+        assertThrows(SecurityException.class, () -> store.receive(sub, page, true, false));
+        assertEquals(1, store.received(sub));
+        assertEquals(2, store.receive(sub, page, true, false, true));
+        assertEquals(2, store.receive(sub, page, true, false, true));
+        assertEquals(1, store.receive(dom, store.outgoing(sub, 0), false, true, true));
+        assertThrows(IllegalStateException.class, () -> store.append(dom, new TaskAction("edit-pending",
+                task.id, TaskAction.Kind.EDIT, anchor, System.currentTimeMillis(), "", "", List.of(), edited, edit.id), true, false));
+        assertEquals(1, store.pendingNotices(sub).size());
+        assertEquals(1, store.pending(dom).size());
+
+        store.close(); store = new TaskStore(context);
+        for (String scope : List.of(dom, sub)) {
+            TaskEngine restored = store.load(scope);
+            TaskEngine.Occurrence original = restored.occurrence(task.id, anchor, sessionStart + 2);
+            assertEquals(TaskEngine.Status.PENDING, original.status);
+            assertEquals("create", original.revisionId);
+            assertEquals("Read", original.task.title);
+            assertEquals(proof.id, original.submission.id);
+            assertEquals(edit.id, restored.occurrence(task.id, anchor.plusDays(1), sessionStart).revisionId);
+        }
+    }
     @Test public void subNoticesCommitOnceAndTimelyProofCannotProduceOverdue() throws Exception {
         definitionDelivered();
         assertEquals(1, store.pendingNotices(sub).size());

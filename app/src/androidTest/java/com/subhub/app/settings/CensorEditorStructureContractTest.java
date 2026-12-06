@@ -102,10 +102,11 @@ public final class CensorEditorStructureContractTest {
                     assertInside(rules, activity.findViewById(id));
                 }
                 for (int id : new int[] {R.id.style_group, R.id.effect_palette_group,
-                        R.id.border_effect_group, R.id.switch_text, R.id.custom_phrases,
+                        R.id.border_effect_group, R.id.custom_phrases,
                         R.id.censor_images_section, R.id.button_add_censor_images, R.id.censor_images_list}) {
                     assertInside(appearance, activity.findViewById(id));
                 }
+                com.subhub.app.NativeUiActions.assertNoViewWithResourceId(activity, "switch_text");
                 int minimum = activity.getResources()
                         .getDimensionPixelSize(R.dimen.control_min_height);
                 for (int id : new int[] {R.id.button_add_censor_images}) {

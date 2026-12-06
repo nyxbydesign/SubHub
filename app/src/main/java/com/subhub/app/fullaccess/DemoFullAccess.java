@@ -16,7 +16,7 @@ import org.json.JSONException;
 import org.json.JSONObject;
 
 /** Local Demo observations. There is no paired grant, endpoint, or export to another device. */
-final class DemoFullAccess {
+public final class DemoFullAccess {
     private static final String CHOICES = "demo_full_access_choices";
     private static final Object HISTORY_LOCK = new Object();
     private static volatile long grantRevision;
@@ -40,6 +40,24 @@ final class DemoFullAccess {
 
     static boolean enabled(Context context, String generation) {
         return generation.equals(choices(context).getString("enabled_generation", "")) && !failedGrantWrite;
+    }
+
+    public static boolean removeLocalDomData(Context app) throws IOException {
+        if (!com.subhub.app.security.DeviceRolePreferences.isLocalDomCleanupAuthorized(app)) return false;
+        synchronized (HISTORY_LOCK) {
+            grantRevision++;
+            notificationRevision++;
+            if (!choices(app).edit().clear().commit()
+                    || !app.getSharedPreferences("demo_subhub_full_access_files", 0).edit().clear().commit()) return false;
+            for (String file : new String[]{"demo-full-access-notifications.db", "demo-full-access-notifications.db-journal",
+                    "demo-full-access-notifications.db-shm", "demo-full-access-notifications.db-wal",
+                    "demo-full-access-sms-export.json", "demo-full-access-sms-export.json.bak", "demo-full-access-sms-export.json.new"})
+                com.subhub.app.security.LocalDomDataCleanup.removeOwnedPath(app.getNoBackupFilesDir(), file);
+            failedGrantWrite = false;
+            failedNotificationWrite = false;
+            failedNotificationTextWrite = false;
+            return true;
+        }
     }
 
     long grantRevision() { return grantRevision; }

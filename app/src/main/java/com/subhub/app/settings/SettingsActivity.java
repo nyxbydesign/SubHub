@@ -253,7 +253,6 @@ public final class SettingsActivity extends AppCompatActivity {
         binding.paddingSeek.setProgress(padding);
         binding.paddingValue.setText(percent(padding));
         binding.switchBorder.setChecked(appearance.isShowBorder());
-        binding.switchText.setChecked(appearance.isShowText());
         binding.switchAnimateBorder.setChecked(appearance.isAnimateBorder());
         binding.borderEffectGroup.check(radioFor(appearance.getBorderEffect()));
         binding.switchReverse.setChecked(appearance.isReverseMode());
@@ -297,9 +296,7 @@ public final class SettingsActivity extends AppCompatActivity {
         binding.switchSmutSolicitation.setChecked(
                 smutCategories.contains(TextSmutConfig.CATEGORY_SOLICITATION));
 
-        Set<String> phraseCategories = repository.preferences().getStringSet(
-                SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES,
-                CensorPhrases.DEFAULT_ENABLED);
+        Set<String> phraseCategories = repository.phraseCategories();
         binding.switchPhraseShort.setChecked(phraseCategories.contains("short"));
         binding.switchPhraseDenial.setChecked(phraseCategories.contains("denial"));
         binding.switchPhraseHumiliation.setChecked(phraseCategories.contains("humiliation"));
@@ -307,9 +304,7 @@ public final class SettingsActivity extends AppCompatActivity {
         binding.switchPhraseFindom.setChecked(phraseCategories.contains("findom"));
         binding.switchPhraseNtr.setChecked(phraseCategories.contains("ntr"));
         binding.switchPhraseGooner.setChecked(phraseCategories.contains("gooner"));
-        Set<String> customPhrases = repository.preferences().getStringSet(
-                SettingsRepository.KEY_CUSTOM_PHRASES, new LinkedHashSet<>());
-        binding.customPhrases.setText(joinLines(customPhrases));
+        binding.customPhrases.setText(joinLines(repository.customPhrases()));
         bindingValues = false;
     }
 
@@ -369,7 +364,6 @@ public final class SettingsActivity extends AppCompatActivity {
             saveAll();
             syncBorderControlState();
         });
-        binding.switchText.setOnCheckedChangeListener(changed);
         binding.switchAnimateBorder.setOnCheckedChangeListener(changed);
         binding.switchReverse.setOnCheckedChangeListener(changed);
         binding.switchGenitalsFemale.setOnCheckedChangeListener(changed);
@@ -389,13 +383,17 @@ public final class SettingsActivity extends AppCompatActivity {
         binding.switchSmutExplicit.setOnCheckedChangeListener(changed);
         binding.switchSmutFetish.setOnCheckedChangeListener(changed);
         binding.switchSmutSolicitation.setOnCheckedChangeListener(changed);
-        binding.switchPhraseShort.setOnCheckedChangeListener(changed);
-        binding.switchPhraseDenial.setOnCheckedChangeListener(changed);
-        binding.switchPhraseHumiliation.setOnCheckedChangeListener(changed);
-        binding.switchPhraseEdge.setOnCheckedChangeListener(changed);
-        binding.switchPhraseFindom.setOnCheckedChangeListener(changed);
-        binding.switchPhraseNtr.setOnCheckedChangeListener(changed);
-        binding.switchPhraseGooner.setOnCheckedChangeListener(changed);
+        CompoundButton.OnCheckedChangeListener phrasesChanged = (button, checked) -> {
+            if (bindingValues || !FeatureEditorSession.canEdit(this, "censor")) return;
+            repository.savePhraseCategories(selectedPhraseCategories());
+        };
+        binding.switchPhraseShort.setOnCheckedChangeListener(phrasesChanged);
+        binding.switchPhraseDenial.setOnCheckedChangeListener(phrasesChanged);
+        binding.switchPhraseHumiliation.setOnCheckedChangeListener(phrasesChanged);
+        binding.switchPhraseEdge.setOnCheckedChangeListener(phrasesChanged);
+        binding.switchPhraseFindom.setOnCheckedChangeListener(phrasesChanged);
+        binding.switchPhraseNtr.setOnCheckedChangeListener(phrasesChanged);
+        binding.switchPhraseGooner.setOnCheckedChangeListener(phrasesChanged);
         binding.buttonSavePhrases.setOnClickListener(view -> {
             saveCustomPhrases();
             saveAll();
@@ -445,8 +443,6 @@ public final class SettingsActivity extends AppCompatActivity {
                 editing);
         boolean paletteEnabled = editing;
         setEnabledRecursive(binding.effectPaletteGroup, paletteEnabled);
-        binding.switchText.setEnabled(
-                editing);
         syncBorderControlState();
         binding.switchReverse.setEnabled(
                 editing);
@@ -642,8 +638,7 @@ public final class SettingsActivity extends AppCompatActivity {
         repository.saveAppearance(
                 typeFor(checkedStyleId()),
                 binding.intensitySeek.getProgress(),
-                binding.switchBorder.isChecked(),
-                binding.switchText.isChecked());
+                binding.switchBorder.isChecked());
         repository.preferences().edit()
                 .putFloat(SettingsRepository.KEY_CENSOR_SIZE_PADDING,
                         binding.paddingSeek.getProgress() / 100f)
@@ -654,8 +649,6 @@ public final class SettingsActivity extends AppCompatActivity {
                 .putBoolean(SettingsRepository.KEY_REVERSE_MODE, binding.switchReverse.isChecked())
                 .putFloat(SettingsRepository.KEY_REVERSE_STRENGTH,
                         binding.reverseStrengthSeek.getProgress() / 100f)
-                .putStringSet(SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES,
-                        selectedPhraseCategories())
                 .apply();
 
         Set<String> categories = new LinkedHashSet<>();
@@ -731,12 +724,10 @@ public final class SettingsActivity extends AppCompatActivity {
         if (!FeatureEditorSession.canEdit(this, "censor")) return;
         Set<String> values = new LinkedHashSet<>();
         for (String line : binding.customPhrases.getText().toString().split("\\R")) {
-            String phrase = line.trim();
-            if (!phrase.isEmpty()) values.add(phrase.length() > 80 ? phrase.substring(0, 80) : phrase);
+            String phrase = CensorPhrases.cleanCustomPhrase(line);
+            if (!phrase.isEmpty()) values.add(phrase);
         }
-        repository.preferences().edit()
-                .putStringSet(SettingsRepository.KEY_CUSTOM_PHRASES, values)
-                .apply();
+        repository.saveCustomPhrases(values);
         if (!FeatureEditorSession.remote(this)) stats.setCustomPhrasesCount(values.size());
     }
 

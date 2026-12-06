@@ -419,7 +419,7 @@ public class ExportWorkspaceActivity extends PreferencePage {
                      settings.loadDetectionPreset().getCustomImageDimension(), settings.loadDetectionPreset().getCustomImageCount()))) {
             engine.initialize(); Bitmap output = image.copy(Bitmap.Config.ARGB_8888, true);
             if (output == null) throw new IOException("Preview unavailable");
-            try { renderer.draw(output, image, engine.detect(image), settings.loadAppearance()); return output; }
+            try { renderer.draw(output, image, engine.detect(image), settings.loadExportAppearance()); return output; }
             catch (Exception e) { output.recycle(); throw e; }
         } finally { image.recycle(); }
     }

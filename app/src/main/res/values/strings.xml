@@ -169,7 +169,6 @@
     <string name="intensity">Intensity</string>
     <string name="censor_padding">Extra Coverage</string>
     <string name="show_border">Show border</string>
-    <string name="show_text">Show censor phrase</string>
     <string name="animate_border">Animate border</string>
     <string name="border_effect">Border Effect</string>
     <string name="border_effect_help">Choose an outline, glow, gradient, or animated border.</string>

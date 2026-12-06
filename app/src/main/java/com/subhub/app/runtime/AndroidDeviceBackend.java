@@ -92,6 +92,9 @@ final class AndroidDeviceBackend implements AppRuntimeGateway.Backend {
             android.content.Context context, com.subhub.app.people.InternalVisibilityBarrier.Request request) {
         return factory.prepare(context, request);
     }
+    @Override public CompletableFuture<Boolean> retireDemoForLocalDomRemoval(com.subhub.app.people.InternalSubData expected) {
+        return factory.retireDemoForLocalDomRemoval(expected);
+    }
     @Override public AppRuntimeGateway.DeviceMutationPermit admitManagedDeviceMutation(
             RuntimeLease.Identity expected, AppRuntimeGateway.Mutation mutation,
             AppRuntimeGateway.ManagedDevicePhase phase) {

@@ -1,10 +1,12 @@
 package com.subhub.app.points;
 
 import android.app.Dialog;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -21,6 +23,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.activity.OnBackPressedCallback;
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.StringRes;
 import androidx.appcompat.app.AlertDialog;
 
@@ -42,9 +46,11 @@ import com.subhub.app.points.PointsRepository.Request;
 import com.subhub.app.points.PointsRepository.RosterSummary;
 import com.subhub.app.points.PointsRepository.Status;
 import com.subhub.app.points.PointsRepository.ViewState;
+import com.subhub.app.remote.RemoteFeature;
 import com.subhub.app.remote.RemoteUi;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.DeviceRolePreferences;
+import com.subhub.app.util.PageScrollView;
 import com.subhub.app.util.PrimaryHeader;
 import com.subhub.app.util.SubHubNavigation;
 
@@ -60,9 +66,27 @@ public final class PointsActivity extends RolePage {
     private static final int HISTORY_ROWS = 24;
     private static final int INVENTORY_PREVIEW_ROWS = 2;
     private static final int SHOP_PREVIEW_ROWS = 5;
+    private static final String ICON_IMPORT = "points-icon-import";
     private enum Page { HOME, SUB, SHOP, EDITOR, HISTORY, INVENTORY, CATALOG }
     private record RosterRow(PersonId id, RosterSummary state, String demoGeneration) {}
     private record DomHome(PersonId sole, String demoGeneration, ViewState state, List<RosterRow> rows) {}
+    private record IconPick(PersonId person, String item, String generation, long workspace, long peers) {
+        private Bundle save(Uri uri) {
+            Bundle saved = new Bundle();
+            saved.putString("person", person.value());
+            saved.putString("item", item);
+            saved.putString("generation", generation);
+            saved.putLong("workspace", workspace);
+            saved.putLong("peers", peers);
+            if (uri != null) saved.putString("uri", uri.toString());
+            return saved;
+        }
+
+        private static IconPick load(Bundle saved) {
+            return new IconPick(new PersonId(saved.getString("person")), saved.getString("item"),
+                    saved.getString("generation", ""), saved.getLong("workspace"), saved.getLong("peers"));
+        }
+    }
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable observeRefresh = () -> {
@@ -72,6 +96,8 @@ public final class PointsActivity extends RolePage {
     private final OnBackPressedCallback back = new OnBackPressedCallback(false) {
         @Override public void handleOnBackPressed() { backPage(); }
     };
+    private final ActivityResultLauncher<String[]> iconPicker = registerForActivityResult(
+            new ActivityResultContracts.OpenDocument(), this::acceptIconPickerResult);
     private PointsRepository repository;
     private long repositoryRevision;
     private final List<AutoCloseable> observations = new ArrayList<>();
@@ -84,6 +110,8 @@ public final class PointsActivity extends RolePage {
     private String itemId;
     private Bundle restoredDraft;
     private PointsItemEditor editor;
+    private IconPick pendingIconPick;
+    private Uri pendingIconUri;
     private Dialog activeDialog;
     private boolean foreground;
     private boolean refreshAfterRead;
@@ -114,6 +142,12 @@ public final class PointsActivity extends RolePage {
             itemId = state.getString("points_item");
             singleSub = state.getBoolean("points_single_sub");
             restoredDraft = state.getBundle("points_editor");
+            Bundle savedPicker = state.getBundle("points_icon_picker");
+            if (savedPicker != null && dom && destination == Page.EDITOR && restoredDraft != null) {
+                pendingIconPick = IconPick.load(savedPicker);
+                String uri = savedPicker.getString("uri");
+                if (uri != null) pendingIconUri = Uri.parse(uri);
+            }
         }
         getOnBackPressedDispatcher().addCallback(this, back);
     }
@@ -127,6 +161,7 @@ public final class PointsActivity extends RolePage {
         if (itemId != null) state.putString("points_item", itemId);
         if (editor != null || restoredDraft != null)
             state.putBundle("points_editor", editor != null ? editor.draft() : restoredDraft);
+        if (pendingIconPick != null) state.putBundle("points_icon_picker", pendingIconPick.save(pendingIconUri));
         super.onSaveInstanceState(state);
     }
 
@@ -137,6 +172,8 @@ public final class PointsActivity extends RolePage {
         foreground = true;
         super.onResume();
         if (isFinishing()) return;
+        if (pendingIconPick != null && !isCurrentIconPick(pendingIconPick)) cancelIconPick();
+        else beginIconImport();
         observations.add(PointsRepository.observe(this::scheduleRefresh));
         observations.add(RemoteUi.observePresence(this::scheduleRefresh));
         observations.add(ControllerPinManager.observeSession(this::scheduleRefresh));
@@ -209,6 +246,7 @@ public final class PointsActivity extends RolePage {
 
     private void clearSelection() {
         dismissDialog();
+        cancelIconPick();
         if (editor != null) editor.dismissChoice();
         editor = null;
         restoredDraft = null;
@@ -331,7 +369,8 @@ public final class PointsActivity extends RolePage {
                     displayed = state;
                     displayedWritePending = pending;
                     configureHeader();
-                    boolean sameEditor = destination == Page.EDITOR && editor != null && state.supported();
+                    boolean sameEditor = destination == Page.EDITOR && editor != null && state.supported()
+                            && (itemId == null || editorItem(state) != null);
                     if (sameEditor) editor.update(state);
                     else renderPage(() -> renderPerson(state));
                 }
@@ -354,6 +393,7 @@ public final class PointsActivity extends RolePage {
 
     private void clearInvalidatedData() {
         dismissDialog();
+        cancelIconPick();
         preserveDraft();
         displayed = null;
         displayedHome = null;
@@ -437,6 +477,7 @@ public final class PointsActivity extends RolePage {
         Page previous = destination;
         if (editor != null) editor.dismissChoice();
         dismissDialog();
+        cancelIconPick();
         destination = page;
         displayedHome = null;
         purchaseHistoryPage = 0;
@@ -535,6 +576,7 @@ public final class PointsActivity extends RolePage {
     private void renderPerson(ViewState state) {
         body.removeAllViews();
         if (!state.supported()) {
+            cancelIconPick();
             preserveDraft();
             PersonUi.text(body, getString(!dom && state.name().isEmpty()
                     ? R.string.points_pair_to_start : R.string.points_update_peer), false);
@@ -623,7 +665,7 @@ public final class PointsActivity extends RolePage {
         boolean enabled = !data.isPending("points-write");
         LinearLayout adjustments = PointsViews.twoActions(body, R.string.points_add_points,
                 enabled ? () -> adjustment(false) : null, R.string.points_remove_points,
-                enabled && state.available() > 0 ? () -> adjustment(true) : null, false);
+                enabled ? () -> adjustment(true) : null, false);
         adjustments.setTag("points_add_adjustment");
         PointsViews.action(body, R.string.points_manage_shop, () -> move(Page.SHOP), false);
         if (PersonId.INTERNAL.equals(selected)) {
@@ -687,24 +729,44 @@ public final class PointsActivity extends RolePage {
 
     private void renderShop(ViewState state) {
         PointsViews.action(body, R.string.points_add_item, () -> edit(null), true);
-        if (state.items().isEmpty()) PersonUi.text(body, getString(R.string.points_no_items), false).setTag("points_empty_shop");
-        shopGroup(state, true, R.string.points_custom_items);
-        shopGroup(state, false, R.string.points_app_rewards);
+        List<Item> items = state.items();
+        if (items.isEmpty()) {
+            PersonUi.text(body, getString(R.string.points_no_items), false).setTag("points_empty_shop");
+            return;
+        }
+        LinearLayout list = PersonUi.column(this);
+        list.setTag("points_shop_order");
+        body.addView(list, new LinearLayout.LayoutParams(-1, -2));
+        PersonId target = selected;
+        long workspace = repositoryRevision;
+        String generation = selectedDemoGeneration;
+        PointsRepository source = repository;
+        List<String> expectedOrder = items.stream().map(Item::id).collect(Collectors.toList());
+        PageScrollView viewport = findViewById(R.id.role_page_scroll);
+        PointsShopOrder reorder = items.size() < 2 ? null : new PointsShopOrder(viewport, list, expectedOrder,
+                () -> destination == Page.SHOP && displayed == state && Objects.equals(selected, target)
+                        && source == repository && displayedPeerRevision == source.peerRevision()
+                        && current(true, workspace, generation) && !data.isPending("points-write"),
+                order -> {
+                    // Repaint real storage even if the move preview is rejected by a concurrent shop edit.
+                    displayed = null;
+                    write(() -> source.reorderItems(target, expectedOrder, order), null);
+                });
+        for (int i = 0; i < items.size(); i++) {
+            Item item = items.get(i);
+            LinearLayout card = PersonUi.card(list);
+            LinearLayout row = itemRow(card, item, state, () -> edit(item));
+            if (reorder != null) reorder.addHandle(card, row, item, i);
+        }
     }
 
-    private void shopGroup(ViewState state, boolean custom, @StringRes int label) {
-        List<Item> items = state.items().stream().filter(item -> (item.effect() == Effect.CUSTOM) == custom)
-                .collect(java.util.stream.Collectors.toList());
-        if (items.isEmpty()) return;
-        PointsViews.section(body, label);
-        for (Item item : items) itemRow(PersonUi.card(body), item, state, () -> edit(item));
-    }
-
-    private void itemRow(LinearLayout parent, Item item, ViewState state, Runnable action) {
+    private LinearLayout itemRow(LinearLayout parent, Item item, ViewState state, Runnable action) {
         String summary = PointsViews.effectSummary(this, item, state);
-        PointsViews.row(parent, PointsViews.tile(this, PointsViews.icon(item.icon()).drawable()),
+        LinearLayout row = PointsViews.row(parent, PointsViews.iconTile(this, item.icon(), state.shopIcons().get(item.id())),
                 item.title(), summary.isEmpty() ? item.description() : summary,
-                getString(R.string.points_price_short, item.price()), action).setTag("points_item:" + item.id());
+                getString(R.string.points_price_short, item.price()), action);
+        row.setTag("points_item:" + item.id());
+        return row;
     }
 
     private void renderHistory(ViewState state) {
@@ -829,7 +891,7 @@ public final class PointsActivity extends RolePage {
         content.setBackgroundResource(R.drawable.bg_arrangement_sheet);
         int padding = PersonUi.dp(this, 20);
         content.setPaddingRelative(padding, padding, padding, padding);
-        PointsViews.row(content, PointsViews.tile(this, PointsViews.icon(item.icon()).drawable()), item.title(),
+        PointsViews.row(content, PointsViews.iconTile(this, item.icon(), state.shopIcons().get(item.id())), item.title(),
                 getString(R.string.points_amount, item.price()), "", null);
         PersonUi.text(content, item.description(), false);
         String effect = PointsViews.effectSummary(this, item, state);
@@ -892,10 +954,6 @@ public final class PointsActivity extends RolePage {
                 reason.setError(getString(R.string.points_reason_required));
                 return;
             }
-            if (remove && displayed != null && value > displayed.available()) {
-                amount.setError(getString(R.string.points_remove_limit));
-                return;
-            }
             dismissDialog();
             PointsRepository source = repository;
             write(() -> {
@@ -911,21 +969,97 @@ public final class PointsActivity extends RolePage {
         move(Page.EDITOR);
     }
 
+    private Item editorItem(ViewState state) {
+        for (Item item : state.items()) if (item.id().equals(itemId)) return item;
+        return null;
+    }
+
     private void renderEditor(ViewState state) {
-        Item match = null;
-        if (itemId != null) {
-            for (Item item : state.items()) if (item.id().equals(itemId)) match = item;
-            if (match == null) {
-                PersonUi.text(body, getString(R.string.points_item_archived), false);
-                return;
-            }
+        Item match = itemId == null ? null : editorItem(state);
+        if (itemId != null && match == null) {
+            cancelIconPick();
+            if (editor != null) editor.dismissChoice();
+            editor = null;
+            restoredDraft = null;
+            PersonUi.text(body, getString(R.string.points_item_archived), false);
+            return;
         }
         PersonId target = selected;
         PointsRepository source = repository;
         editor = new PointsItemEditor(body, state, match, restoredDraft,
-                item -> write(() -> source.saveItem(target, item), Page.SHOP), this::archiveItem);
-        editor.busy(data.isPending("points-write"));
+                (item, image) -> write(image == null ? () -> source.saveItem(target, item)
+                        : () -> source.saveItem(target, item, image), Page.SHOP), this::archiveItem, this::pickIcon);
+        updateEditorBusy();
         restoredDraft = null;
+    }
+
+    private void pickIcon() {
+        if (!foreground || editor == null || selected == null || repository == null || pendingIconPick != null
+                || data.isPending("points-write")) return;
+        IconPick pick = new IconPick(selected, itemId, selectedDemoGeneration, repositoryRevision, displayedPeerRevision);
+        if (!isCurrentIconPick(pick)) return;
+        pendingIconPick = pick;
+        updateEditorBusy();
+        try {
+            iconPicker.launch(new String[]{ "image/*" });
+        } catch (ActivityNotFoundException unavailable) {
+            finishIconImport(pick, null);
+        }
+    }
+
+    private void acceptIconPickerResult(Uri uri) {
+        if (uri == null || !isCurrentIconPick(pendingIconPick)) {
+            cancelIconPick();
+            return;
+        }
+        pendingIconUri = uri;
+        beginIconImport();
+    }
+
+    private void beginIconImport() {
+        if (data == null || data.isPending(ICON_IMPORT) || pendingIconUri == null) return;
+        IconPick pick = pendingIconPick;
+        if (!isCurrentIconPick(pick)) {
+            cancelIconPick();
+            return;
+        }
+        Context app = getApplicationContext();
+        Uri source = pendingIconUri;
+        data.load(ICON_IMPORT, () -> {
+            requireRole(app, true, pick.workspace(), pick.generation());
+            return PointsIconImage.importImage(app, source);
+        }, image -> finishIconImport(pick, image), failure -> finishIconImport(pick, null));
+    }
+
+    private void finishIconImport(IconPick pick, String image) {
+        if (pendingIconPick != pick) return;
+        boolean current = isCurrentIconPick(pick);
+        cancelIconPick();
+        if (!current) return;
+        if (TextUtils.isEmpty(image)) Toast.makeText(this, R.string.points_icon_image_failed, Toast.LENGTH_SHORT).show();
+        else if (editor != null) editor.setCustomIcon(image);
+        else if (restoredDraft != null) restoredDraft.putString(PointsItemEditor.CUSTOM_ICON_EDIT, image);
+    }
+
+    private boolean isCurrentIconPick(IconPick pick) {
+        return pick != null && !isFinishing() && destination == Page.EDITOR && dom && actingAsDom()
+                && pick.person().equals(selected) && Objects.equals(pick.item(), itemId)
+                && pick.generation().equals(selectedDemoGeneration)
+                && pick.workspace() == ControllerPinManager.domWorkspaceRevision()
+                && (pick.generation().isEmpty() || DummySubPreview.current(this, pick.generation(), pick.workspace()))
+                && pick.peers() == RemoteFeature.get(this).store.pointsPresentationRevision();
+    }
+
+    private void cancelIconPick() {
+        if (pendingIconPick == null) return;
+        pendingIconPick = null;
+        pendingIconUri = null;
+        data.cancel(ICON_IMPORT);
+        updateEditorBusy();
+    }
+
+    private void updateEditorBusy() {
+        if (editor != null) editor.busy(pendingIconPick != null || data.isPending("points-write"));
     }
 
     private void archiveItem() {
@@ -955,12 +1089,12 @@ public final class PointsActivity extends RolePage {
             return null;
         }, result -> {
             if (!current(expectedDom, revision, demoGeneration)) return;
-            if (editor != null) editor.busy(false);
+            updateEditorBusy();
             if (after != null && destination == from && Objects.equals(target, selected)) move(after);
             else refresh();
         }, failure -> {
             if (!current(expectedDom, revision, demoGeneration)) return;
-            if (editor != null) editor.busy(false);
+            updateEditorBusy();
             Toast.makeText(this, R.string.points_action_failed, Toast.LENGTH_LONG).show();
             refresh();
         });

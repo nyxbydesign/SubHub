@@ -30,7 +30,6 @@ public final class InternalSubRegistryAndroidTest {
     private File root;
     private InternalVisibilityIdleFixture visibility;
     private boolean originalDom;
-    private DeviceRolePreferences.Mode originalMode;
     private SharedPreferences settings;
     private Map<String, ?> originalSettings;
     private Field tokenField, persistenceField;
@@ -40,7 +39,6 @@ public final class InternalSubRegistryAndroidTest {
     @Before public void prepare() throws Exception {
         physical = ApplicationProvider.getApplicationContext();
         originalDom = ControllerPinManager.isDomModeActive();
-        originalMode = DeviceRolePreferences.get(physical);
         settings = physical.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, Context.MODE_PRIVATE);
         originalSettings = new LinkedHashMap<>(settings.getAll());
         tokenField = DummySubPreview.class.getDeclaredField("token"); tokenField.setAccessible(true); originalToken = tokenField.get(null);
@@ -75,12 +73,6 @@ public final class InternalSubRegistryAndroidTest {
         if (persistenceCaptured)
             cleanup.attempt(() -> persistenceField.setBoolean(null, originalPersistenceFailure));
         if (originalSettings != null) {
-            cleanup.attempt(() -> {
-                if (DeviceRolePreferences.get(physical) == originalMode) return;
-                assertTrue("Authenticate before restoring the original device role",
-                        ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(physical, TEST_PIN));
-                assertTrue("Restore the original device role", DeviceRolePreferences.set(physical, originalMode));
-            });
             cleanup.attempt(() -> {
                 if (!originalSettings.equals(settings.getAll()))
                     SharedPreferenceTestRestore.restore(settings, originalSettings);

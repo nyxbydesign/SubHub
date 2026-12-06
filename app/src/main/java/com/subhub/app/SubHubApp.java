@@ -81,6 +81,9 @@ public final class SubHubApp extends Application {
         com.subhub.app.appmode.SessionPauses.restore(this);
         com.subhub.app.tasks.TaskRuntime.get(this).install(this);
         com.subhub.app.tasks.InternalTaskRuntime.install(this);
+        if (com.subhub.app.security.DeviceRolePreferences.isLocalDomRemovalPending(this)) {
+            com.subhub.app.security.DeviceRolePreferences.resumeLocalDomRemoval(this, saved -> { });
+        }
         new UpdateStateStore(this).cleanupInstalled(BuildConfig.VERSION_CODE);
         UpdateScheduler.install(this);
         UpdateScheduler.restoreBackgroundSchedule(this);

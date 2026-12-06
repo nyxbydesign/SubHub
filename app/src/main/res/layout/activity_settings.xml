@@ -96,7 +96,6 @@
                             </LinearLayout>
                             <com.subhub.app.util.StateToggle android:id="@+id/switch_animate_border" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="@dimen/ui_gap_inline" android:text="@string/animate_border" />
                         </LinearLayout>
-                        <com.subhub.app.util.StateToggle android:id="@+id/switch_text" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/show_text" />
                         <com.subhub.app.util.StateToggle android:id="@+id/switch_reverse" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/reverse_mode" />
                         <TextView style="@style/Widget.SubHub.FieldLabel" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/reverse_strength" />
                         <TextView style="@style/Widget.SubHub.FieldLabel" android:id="@+id/reverse_strength_value" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="@color/accent_text" />

@@ -4,145 +4,143 @@ import android.app.Activity;
 import android.content.Context;
 import android.view.View;
 import android.widget.LinearLayout;
-import android.widget.RadioButton;
-import android.widget.RadioGroup;
 import android.widget.TextView;
 import com.subhub.app.R;
 import com.subhub.app.people.People;
 import com.subhub.app.people.PersonUi;
+import com.subhub.app.security.DeviceRolePreferences.Mode;
+import com.subhub.app.util.AsyncUiScope;
 
 /** Device role selector for Settings. */
 public final class DeviceRoleView extends LinearLayout {
     private final Activity activity;
     private final Runnable changed;
-    private final RadioGroup choices;
+    private final DeviceRoleTiles choices;
     private final TextView status;
-    private final com.subhub.app.util.AsyncUiScope work;
+    private final TextView retry;
+    private final AsyncUiScope work;
     private final String authorityJob = "device-role-authority:" + View.generateViewId();
-    private ControllerPinManager.RecoveryWitness pairedPinRecovery;
+    private final String enableDomJob = "device-role-enable-dom:" + View.generateViewId();
+    private boolean retryingRemoval;
 
     public DeviceRoleView(Activity activity, Runnable changed) {
         super(activity);
         this.activity = activity;
         this.changed = changed;
-        work = com.subhub.app.util.AsyncUiScope.forContext(activity);
+        work = AsyncUiScope.forContext(activity);
         setOrientation(VERTICAL);
         setTag("device_role_selector");
         PersonUi.text(this, activity.getString(R.string.device_role_title), true);
-        choices = new RadioGroup(activity);
-        choices.setOrientation(VERTICAL);
-        addView(choices, new LinearLayout.LayoutParams(-1, -2));
-        int[] labels = {R.string.device_role_dom_only, R.string.device_role_sub_only, R.string.device_role_both};
-        int index = 0;
-        for (DeviceRolePreferences.Mode mode : DeviceRolePreferences.Mode.values()) {
-            RadioButton choice = new RadioButton(activity);
-            choice.setId(View.generateViewId());
-            choice.setTag("device_role:" + mode.name());
-            choice.setText(labels[index++]);
-            choice.setMinHeight(PersonUi.dp(activity, 48));
-            choice.setOnClickListener(view -> request(mode));
-            choices.addView(choice, new RadioGroup.LayoutParams(-1, -2));
-        }
+        choices = new DeviceRoleTiles(activity, this::request);
+        LinearLayout.LayoutParams tileLayout = new LinearLayout.LayoutParams(-1, -2);
+        tileLayout.topMargin = getResources().getDimensionPixelSize(R.dimen.ui_gap_control);
+        addView(choices, tileLayout);
         status = PersonUi.text(this, "", false);
         status.setId(R.id.device_role_status);
-        refresh();
+        status.setVisibility(GONE);
+        retry = PersonUi.action(this, R.string.device_role_remove_dom_retry, this::retryRemoval, false);
+        retry.setVisibility(GONE);
+        render(DeviceRolePreferences.get(activity), false);
     }
 
-    private void request(DeviceRolePreferences.Mode requested) {
-        DeviceRolePreferences.Mode current = DeviceRolePreferences.get(activity);
-        select(current);
-        if (requested == DeviceRolePreferences.Mode.BOTH && pairedPinRecovery != null) {
-            if (ControllerPinManager.isPairedBothPinRecoveryCurrent(activity, pairedPinRecovery))
-                ControllerPinGate.recoverPairedBothPin(activity, pairedPinRecovery, this::roleChanged, this::refresh);
-            else refresh();
+    private void request(Mode requested) {
+        Mode current = DeviceRolePreferences.get(activity);
+        if (requested == current || work.isPending(enableDomJob)
+                || DeviceRolePreferences.isLocalDomRemovalPending(activity)) return;
+        status.setVisibility(GONE);
+        if (current == Mode.SUB_ONLY && requested == Mode.BOTH) {
+            enableDomSection();
+            return;
+        }
+        if (current == Mode.BOTH && requested == Mode.SUB_ONLY) {
+            ControllerPinGate.confirmLocalDomRemoval(activity, this::roleChanged, this::refresh);
             return;
         }
         if (!localAuthority()) return;
-        if (requested == DeviceRolePreferences.Mode.BOTH) {
-            if (current != requested || !ControllerPinManager.isConfigured(activity))
-                ControllerPinGate.setupBothPin(activity, this::roleChanged);
+        if (requested == Mode.BOTH) {
+            ControllerPinGate.setupBothPin(activity, this::roleChanged);
             return;
         }
-        if (requested == current) return;
-        if (requested == DeviceRolePreferences.Mode.DOM_ONLY && DeviceRolePreferences.hasSubProtection(activity)) {
+        if (requested == Mode.DOM_ONLY && DeviceRolePreferences.hasSubProtection(activity)) {
             showStatus(R.string.device_role_end_session); return;
         }
-        if (current == DeviceRolePreferences.Mode.BOTH && ControllerPinManager.isConfigured(activity)
+        if (current == Mode.BOTH && ControllerPinManager.isConfigured(activity)
                 && !DeviceRolePreferences.isDomWorkspace(activity)) {
             showStatus(R.string.device_role_switch_to_dom_first);
             return;
         }
-        apply(requested);
+        if (DeviceRolePreferences.set(activity, requested)) roleChanged();
+        else changeUnavailable();
     }
 
-    private void select(DeviceRolePreferences.Mode mode) {
-        View choice = choices.findViewWithTag("device_role:" + mode.name());
-        choices.check(choice.getId());
+    private void enableDomSection() {
+        Context app = activity.getApplicationContext();
+        work.cancel(authorityJob);
+        choices.bind(Mode.SUB_ONLY, false, false);
+        work.loadSerial(enableDomJob, () -> DeviceRolePreferences.get(app) == Mode.SUB_ONLY
+                        && DeviceRolePreferences.setSubLocalDomSectionEnabled(app, true),
+                saved -> {
+                    if (!isAttachedToWindow()) return;
+                    if (saved) roleChanged();
+                    else changeUnavailable();
+                }, failure -> { if (isAttachedToWindow()) changeUnavailable(); });
     }
 
     public void refresh() {
-        // A witness read can decrypt credentials through Binder. Rendering must never wait for it.
-        if (work.isPending(authorityJob)) return;
-        DeviceRolePreferences.Mode selected = DeviceRolePreferences.get(activity);
+        if (work.isPending(authorityJob) || work.isPending(enableDomJob)) return;
+        Mode selected = DeviceRolePreferences.get(activity);
         KeyholderProvider provider = People.keyholder();
-        Context app = activity.getApplicationContext();
-        render(selected, false, true, null);
-        work.load(authorityJob, () -> {
-            KeyholderProvider.State state = provider.state();
-            boolean local = state == KeyholderProvider.State.NONE && People.isLocalConfigurationAllowed();
-            ControllerPinManager.RecoveryWitness recovery = selected == DeviceRolePreferences.Mode.BOTH
-                    && state == KeyholderProvider.State.READY
-                    ? ControllerPinManager.capturePairedBothPinRecovery(app) : null;
-            return new AuthorityDisplay(local, state == KeyholderProvider.State.UNAVAILABLE, recovery);
-        }, display -> {
+        render(selected, false);
+        work.load(authorityJob, () -> provider.state() == KeyholderProvider.State.NONE
+                && People.isLocalConfigurationAllowed(), local -> {
             if (!isAttachedToWindow()) return;
             if (People.keyholder() != provider || DeviceRolePreferences.get(activity) != selected) {
                 refresh(); return;
             }
-            render(selected, display.local, display.unavailable,
-                    display.recovery != null && ControllerPinManager.isPairedBothPinRecoveryCurrent(app, display.recovery)
-                            ? display.recovery : null);
-        }, failure -> { if (isAttachedToWindow()) render(DeviceRolePreferences.get(activity), false, true, null); });
+            render(selected, local);
+        }, failure -> { if (isAttachedToWindow()) render(DeviceRolePreferences.get(activity), false); });
     }
-    private void render(DeviceRolePreferences.Mode selected, boolean local, boolean unavailable,
-            ControllerPinManager.RecoveryWitness recovery) {
-        pairedPinRecovery = recovery;
-        select(selected);
-        for (int index = 0; index < choices.getChildCount(); index++) {
-            View choice = choices.getChildAt(index);
-            choice.setEnabled(local || recovery != null && choice.getTag().equals("device_role:BOTH"));
-        }
-        status.setText(local ? "" : activity.getString(recovery != null ? R.string.device_role_paired_pin_required
-                : unavailable ? R.string.device_role_unavailable : R.string.device_role_managed));
-        status.setVisibility(local ? GONE : VISIBLE);
+
+    private void render(Mode selected, boolean local) {
+        boolean removing = DeviceRolePreferences.isLocalDomRemovalPending(activity);
+        boolean pending = removing || work.isPending(enableDomJob);
+        choices.bind(selected, !pending && local, !pending && selected != Mode.DOM_ONLY);
+        retry.setVisibility(removing ? VISIBLE : GONE);
+        retry.setEnabled(!retryingRemoval);
     }
+
+    private void retryRemoval() {
+        if (retryingRemoval) return;
+        retryingRemoval = true;
+        status.setVisibility(GONE);
+        retry.setEnabled(false);
+        DeviceRolePreferences.resumeLocalDomRemoval(activity, saved -> {
+            retryingRemoval = false;
+            if (!isAttachedToWindow()) return;
+            if (saved) roleChanged();
+            else {
+                render(DeviceRolePreferences.get(activity), false);
+                showStatus(R.string.device_role_remove_dom_unavailable);
+            }
+        });
+    }
+
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         refresh();
     }
+
     @Override protected void onDetachedFromWindow() {
         work.cancel(authorityJob);
         super.onDetachedFromWindow();
     }
-    private static final class AuthorityDisplay {
-        final boolean local, unavailable;
-        final ControllerPinManager.RecoveryWitness recovery;
-        AuthorityDisplay(boolean local, boolean unavailable, ControllerPinManager.RecoveryWitness recovery) {
-            this.local = local; this.unavailable = unavailable;
-            this.recovery = recovery;
-        }
-    }
+
     private boolean localAuthority() {
         try { return People.keyholder().state() == KeyholderProvider.State.NONE && People.isLocalConfigurationAllowed(); }
         catch (RuntimeException unavailable) { return false; }
     }
-    private void apply(DeviceRolePreferences.Mode mode) {
-        if (DeviceRolePreferences.set(activity, mode)) {
-            roleChanged();
-        } else {
-            refresh(); showStatus(R.string.device_role_change_unavailable);
-        }
-    }
+
+    private void changeUnavailable() { refresh(); showStatus(R.string.device_role_change_unavailable); }
     private void roleChanged() { refresh(); changed.run(); }
     private void showStatus(int text) { status.setText(text); status.setVisibility(VISIBLE); }
 }

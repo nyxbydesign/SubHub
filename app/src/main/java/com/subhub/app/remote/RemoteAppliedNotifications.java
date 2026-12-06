@@ -27,6 +27,7 @@ final class RemoteAppliedNotifications {
         JSONObject result = AppScopeContractFields.normalized(RemoteConfiguration.active(document));
         JSONObject sections = result.getJSONObject("contract").getJSONObject("sections");
         sections.getJSONObject("wallet").remove("rule_watched_app_open_cents");
+        sections.getJSONObject("censor").remove(com.subhub.app.settings.SettingsRepository.KEY_SHOW_TEXT);
         for (String section : com.subhub.app.configuration.ConfigurationSchema.SECTIONS)
             for (com.subhub.app.configuration.ConfigurationSettingCatalog.Field field
                     : com.subhub.app.configuration.ConfigurationSettingCatalog.fields(section)) {

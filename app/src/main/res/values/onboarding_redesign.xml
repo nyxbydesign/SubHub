@@ -2,7 +2,7 @@
     <string name="onboarding_choose_role">How will you use SubHub?</string>
     <string name="onboarding_role_sub">Sub</string>
     <string name="onboarding_role_dom">Dom</string>
-    <string name="onboarding_role_both">Both</string>
+    <string name="onboarding_enable_sub_before_removing_dom">Enable Sub and set a PIN before removing Dom.</string>
     <string name="onboarding_sub_workspace">Sub setup</string>
     <string name="onboarding_dom_workspace">Dom setup</string>
     <string name="onboarding_device_workspace">Device setup</string>
