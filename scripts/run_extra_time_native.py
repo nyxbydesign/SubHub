@@ -390,6 +390,7 @@ DEVICE_PASS_SOURCE_ONLY = {
         "tasksTabRetainsListDetailAndSubmissionNavigation",
         "profileGroupsTasksImmediatelyAfterContractAndKeepsItsNativeRoute",
         "homeActiveCountTracksZeroSingularPluralAndReplayedTerminalOutcomes",
+        "domEditsOpenTaskWithNativeControlsButCannotEditSubmittedTask",
         "domCancellationRequiresConfirmationRetainsAuditAndStopsPendingEffects",
         "domCanArchiveOnlyOneOccurrenceAndArchiveWhileTasksAreDisabled",
     ],
@@ -723,6 +724,7 @@ DUMMY_PREVIEW_NATIVE = {
 DUMMY_PREVIEW_SOURCE_ONLY = {
     "com.subhub.app.people.DummySubPreviewAndroidTest": [
         "approvedDemoUseSurvivesAnInterruptedProfileRead",
+        "recurringRefusalCostShowsExactChargeAndRequiresConfirmation",
         "soleDemoPrimaryPointsRefreshesAfterReauthAndMatchesProfile",
     ],
     "com.subhub.app.people.InternalSubRegistryAndroidTest": [
