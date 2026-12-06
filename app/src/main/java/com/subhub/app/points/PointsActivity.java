@@ -761,10 +761,10 @@ public final class PointsActivity extends RolePage {
     }
 
     private LinearLayout itemRow(LinearLayout parent, Item item, ViewState state, Runnable action) {
-        String summary = PointsViews.effectSummary(this, item, state);
+        String description = item.description().trim().isEmpty()
+                ? PointsViews.effectSummary(this, item, state) : item.description();
         LinearLayout row = PointsViews.row(parent, PointsViews.iconTile(this, item.icon(), state.shopIcons().get(item.id())),
-                item.title(), summary.isEmpty() ? item.description() : summary,
-                getString(R.string.points_price_short, item.price()), action);
+                item.title(), description, getString(R.string.points_price_short, item.price()), action);
         row.setTag("points_item:" + item.id());
         return row;
     }
@@ -893,12 +893,10 @@ public final class PointsActivity extends RolePage {
         content.setPaddingRelative(padding, padding, padding, padding);
         PointsViews.row(content, PointsViews.iconTile(this, item.icon(), state.shopIcons().get(item.id())), item.title(),
                 getString(R.string.points_amount, item.price()), "", null);
-        PersonUi.text(content, item.description(), false);
+        if (!item.description().trim().isEmpty()) PersonUi.text(content, item.description(), false);
         String effect = PointsViews.effectSummary(this, item, state);
         if (!effect.isEmpty()) PersonUi.text(content, effect, false);
         long after = state.available() - item.price();
-        PersonUi.text(content, getString(after < 0 ? R.string.points_insufficient : R.string.points_purchase_balance,
-                Math.abs(after)), false);
         PointsRepository source = repository;
         TextView purchase = PointsViews.action(content, R.string.points_buy, () -> {
             dismissDialog();
@@ -906,6 +904,9 @@ public final class PointsActivity extends RolePage {
         }, true);
         purchase.setEnabled(after >= 0);
         purchase.setAlpha(after < 0 ? .55f : 1f);
+        TextView pointsInfo = PersonUi.text(content, getString(after < 0
+                ? R.string.points_insufficient : R.string.points_purchase_balance, Math.abs(after)), false);
+        pointsInfo.setTextColor(getColor(R.color.text_muted));
         ScrollView scroll = new ScrollView(this);
         scroll.addView(content, new android.widget.FrameLayout.LayoutParams(-1, -2));
         Dialog dialog = new Dialog(this);

@@ -1,6 +1,7 @@
 package com.subhub.app.remote;
 
 import static androidx.test.espresso.Espresso.onView;
+import static androidx.test.espresso.Espresso.pressBack;
 import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.action.ViewActions.closeSoftKeyboard;
 import static androidx.test.espresso.action.ViewActions.replaceText;
@@ -243,6 +244,81 @@ public final class PointsUiAndroidTest {
             assertTrue(raster.compress(Bitmap.CompressFormat.PNG, 100, stream));
         } finally { raster.recycle(); }
         return source;
+    }
+
+    @Test public void appTimeShopPreviewAndPurchasePointsDetailsUseTheRightCopy() throws Exception {
+        try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context)) {
+            RemoteStore sub = RemoteFeature.get(context).store;
+            RemoteStore.Peer subPeer = sub.peers(false).stream().findFirst().orElseThrow();
+            sub.putMetadata(subPeer.identity, subPeer.generation, PointsPeer.CAPABILITY, "1");
+            fixture.switchDom();
+            RemoteStore dom = RemoteFeature.get(context).store;
+            RemoteStore.Peer domPeer = dom.peers(false).stream().findFirst().orElseThrow();
+            dom.putMetadata(domPeer.identity, domPeer.generation, PointsPeer.CAPABILITY, "1");
+            SharedPreferences points = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
+            String domKey = domPeer.identity + ":" + domPeer.generation + ":DOM";
+            String subKey = subPeer.identity + ":" + subPeer.generation + ":SUB";
+            assertFalse(points.contains(domKey));
+            assertFalse(points.contains(subKey));
+            try {
+                transfer(fixture, dom, domPeer, sub, subPeer);
+                fixture.switchDom();
+                var author = new PointsRepository(context);
+                author.grant(fixture.subPerson, 25, "Shop fixture credit");
+                String description = "More time for your next video.";
+                author.saveItem(fixture.subPerson, new PointsRepository.Item("", "Video break", description, 10,
+                        "clock", PointsRepository.Effect.APP_TIME, List.of(fixture.firstPackage), 5, false));
+                author.saveItem(fixture.subPerson, new PointsRepository.Item("", "Extra time", "", 40,
+                        "clock", PointsRepository.Effect.APP_TIME, List.of(fixture.firstPackage), 15, false));
+                transfer(fixture, dom, domPeer, sub, subPeer);
+                var state = new PointsRepository(context).state(PersonId.LOCAL);
+                String app = state.apps().get(fixture.firstPackage);
+                assertNotNull(app);
+                String first = "points_item:" + state.items().get(0).id();
+                String second = "points_item:" + state.items().get(1).id();
+                String firstEffect = context.getString(R.string.points_effect_app_time_summary, app, 5);
+                String fallbackEffect = context.getString(R.string.points_effect_app_time_summary, app, 15);
+
+                try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
+                    awaitTag(scenario, second);
+                    scenario.onActivity(activity -> {
+                        View body = activity.findViewById(R.id.role_page_body);
+                        View preview = body.findViewWithTag("points_shop_preview");
+                        assertNotNull(preview);
+                        View described = preview.findViewWithTag(first);
+                        View fallback = preview.findViewWithTag(second);
+                        assertNotNull(described);
+                        assertNotNull(fallback);
+                        assertTrue(hasReason(described, description));
+                        assertFalse(hasReason(described, firstEffect));
+                        assertTrue(hasReason(fallback, fallbackEffect));
+                    });
+                    onView(withTagValue(is((Object) first))).perform(NativeUiActions.revealAboveNavigation(), click());
+                    onView(withText(firstEffect)).inRoot(isDialog()).check(matches(isDisplayed()));
+                    assertPointsInfoBelowBuy(context.getString(R.string.points_purchase_balance, 15), true);
+                    pressBack();
+                    onView(withTagValue(is((Object) second))).perform(NativeUiActions.revealAboveNavigation(), click());
+                    assertPointsInfoBelowBuy(context.getString(R.string.points_insufficient, 15), false);
+                }
+            } finally {
+                assertTrue(points.edit().remove(domKey).remove(subKey).commit());
+            }
+        }
+    }
+
+    private void assertPointsInfoBelowBuy(String expected, boolean enabled) {
+        onView(withText(expected)).inRoot(isDialog()).check(matches(isDisplayed())).check((view, missing) -> {
+            if (missing != null) throw missing;
+            TextView info = (TextView) view;
+            assertEquals(context.getColor(R.color.text_muted), info.getCurrentTextColor());
+            ViewGroup parent = (ViewGroup) info.getParent();
+            int position = parent.indexOfChild(info);
+            assertTrue(position > 0);
+            TextView buy = (TextView) parent.getChildAt(position - 1);
+            assertEquals(context.getString(R.string.points_buy), buy.getText().toString());
+            assertEquals(enabled, buy.isEnabled());
+            assertTrue(info.getTop() >= buy.getBottom());
+        });
     }
 
     @Test
