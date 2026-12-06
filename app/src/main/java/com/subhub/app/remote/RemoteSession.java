@@ -80,6 +80,7 @@ public final class RemoteSession {
         default boolean points(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
                 boolean projectionDelta) throws Exception { return points(connection, peer, deadline); }
         default boolean pointsShopIconsSupported() { return false; }
+        default boolean pointsShopIconsFirstSupported() { return false; }
         default String pointsShopIconsHead(RemoteStore.Peer peer) { return ""; }
         default void clearLegacyPointsShopIcons(RemoteStore.Peer peer) { }
         default boolean pointsShopIcons(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline)
@@ -124,6 +125,7 @@ public final class RemoteSession {
     private static final int SPLIT_WIRE_VERSION = 2;
     static final String BULK_HELLO = "bulk_hello";
     private static final String TASK_MEDIA_BURST = "taskMediaBurstVersion";
+    private static final String POINTS_SHOP_ICONS_FIRST = "pointsShopIconsFirstVersion";
     private static final int BULK_ACTIVITY = 1, BULK_TASKS = 2, BULK_JOURNAL = 4, BULK_ICONS = 8;
     private static final int BULK_PROFILE = 16;
     private static final int ALL_BULK_FEATURES = BULK_ACTIVITY | BULK_TASKS | BULK_JOURNAL | BULK_ICONS | BULK_PROFILE;
@@ -132,6 +134,7 @@ public final class RemoteSession {
     }
     private enum ExtraTimeOrder { UNSUPPORTED, LEGACY, EARLY }
     private enum PointsOrder { UNSUPPORTED, LEGACY, AFTER_TASKS }
+    private enum ShopIconsOrder { NONE, AFTER_MEDIA, FIRST }
     private static final String PROFILE_DIGEST = "profileDigestV1";
     private static final String PROFILE_HEAD = "profileHead";
     private static final int MIN_PROFILE_REFERENCE_CHARS = 1024;
@@ -447,8 +450,10 @@ public final class RemoteSession {
         boolean offeredTaskBurst = (offer & BULK_TASKS) != 0 && hooks.taskMediaBurstSupported();
         if (offeredTaskBurst) hello.put(TASK_MEDIA_BURST, 1);
         boolean offeredShopIcons = canOfferPointsShopIcons(peer);
+        boolean offeredShopIconsFirst = offeredShopIcons && hooks.pointsShopIconsFirstSupported();
         if (offeredShopIcons) hello.put(PointsShopIconPeer.CAPABILITY, PointsShopIconPeer.VERSION)
                 .put(PointsShopIconPeer.HEAD, hooks.pointsShopIconsHead(peer));
+        if (offeredShopIconsFirst) hello.put(POINTS_SHOP_ICONS_FIRST, 1);
         String retained = (offer & BULK_PROFILE) != 0 ? advertiseBulkProfile(hello, peer) : "";
         send(connection, hello, deadline);
         JSONObject ack = read(connection, deadline);
@@ -460,7 +465,11 @@ public final class RemoteSession {
             throw new SecurityException("Unexpected Task media capability");
         boolean shopIcons = supportsPointsShopIcons(ack);
         if (shopIcons && !offeredShopIcons) throw new SecurityException("Unexpected Points shop icon capability");
-        return exchangeBulk(connection, peer, deadline, accepted, ack, retained, taskBurst, shopIcons);
+        boolean shopIconsFirst = supportsPointsShopIconsFirst(ack);
+        if (shopIconsFirst && (!offeredShopIconsFirst || !shopIcons))
+            throw new SecurityException("Unexpected Points shop icon phase order");
+        return exchangeBulk(connection, peer, deadline, accepted, ack, retained, taskBurst,
+                shopIconsOrder(shopIcons, shopIconsFirst));
     }
 
     boolean incomingBulk(PeerTransport.Connection connection, RemoteStore.Peer peer, JSONObject hello,
@@ -474,10 +483,13 @@ public final class RemoteSession {
         if (taskBurst) ack.put(TASK_MEDIA_BURST, 1);
         boolean shopIcons = canOfferPointsShopIcons(peer) && supportsPointsShopIcons(hello)
                 && !pointsShopIconsHead(hello).equals(hooks.pointsShopIconsHead(peer));
+        boolean shopIconsFirst = shopIcons && hooks.pointsShopIconsFirstSupported() && supportsPointsShopIconsFirst(hello);
         if (shopIcons) ack.put(PointsShopIconPeer.CAPABILITY, PointsShopIconPeer.VERSION);
+        if (shopIconsFirst) ack.put(POINTS_SHOP_ICONS_FIRST, 1);
         String retained = (accepted & BULK_PROFILE) != 0 ? advertiseBulkProfile(ack, peer) : "";
         send(connection, ack, deadline);
-        return exchangeBulk(connection, peer, deadline, accepted, hello, retained, taskBurst, shopIcons);
+        return exchangeBulk(connection, peer, deadline, accepted, hello, retained, taskBurst,
+                shopIconsOrder(shopIcons, shopIconsFirst));
     }
 
     private boolean canOfferPointsShopIcons(RemoteStore.Peer peer) {
@@ -495,6 +507,15 @@ public final class RemoteSession {
                 || !head.isEmpty() && !head.matches("[0-9a-f]{64}"))
             throw new JSONException("Invalid Points shop icon reference");
         return head;
+    }
+
+    private static boolean supportsPointsShopIconsFirst(JSONObject frame) throws JSONException {
+        return frame.has(POINTS_SHOP_ICONS_FIRST) && RemoteProtocol.integer(frame, POINTS_SHOP_ICONS_FIRST) == 1;
+    }
+
+    private static ShopIconsOrder shopIconsOrder(boolean shopIcons, boolean first) {
+        if (!shopIcons) return ShopIconsOrder.NONE;
+        return first ? ShopIconsOrder.FIRST : ShopIconsOrder.AFTER_MEDIA;
     }
 
     private static boolean supportsTaskMediaBurst(JSONObject frame) throws JSONException {
@@ -516,10 +537,13 @@ public final class RemoteSession {
     }
 
     private boolean exchangeBulk(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
-            int features, JSONObject remote, String retainedProfile, boolean taskMediaBurst, boolean shopIcons) throws Exception {
+            int features, JSONObject remote, String retainedProfile, boolean taskMediaBurst,
+            ShopIconsOrder shopIcons) throws Exception {
         boolean dom = peer.localRole == RemoteProtocol.Role.DOM;
         boolean activity = (features & BULK_ACTIVITY) != 0;
         bulkExchange = true;
+        // One bounded preview page can complete even if the remaining bulk work uses the session budget.
+        if (shopIcons == ShopIconsOrder.FIRST) exchangeShopIcons(connection, peer, deadline);
         if (taskMediaBurst) {
             // Both peers agreed to prioritize Task downloads before optional history preparation.
             hooks.phase(PeerSyncDiagnostics.Phase.MEDIA);
@@ -554,11 +578,7 @@ public final class RemoteSession {
             boolean progressed = hooks.exchangeBulkIcons(connection, peer, deadline);
             if (dom && progressed && hooks.bulkNeeded(peer)) continuation = true;
         }
-        if (shopIcons) {
-            hooks.phase(PeerSyncDiagnostics.Phase.MEDIA);
-            checkActive(peer);
-            continuation |= hooks.pointsShopIcons(connection, peer, deadline);
-        }
+        if (shopIcons == ShopIconsOrder.AFTER_MEDIA) exchangeShopIcons(connection, peer, deadline);
         hooks.phase(PeerSyncDiagnostics.Phase.CONFIRMING);
         if (dom) {
             send(connection, message("bulk_done", peer), deadline);
@@ -573,6 +593,13 @@ public final class RemoteSession {
         send(connection, message("bulk_done_ack", peer).put("more", continuation), deadline);
         terminalDrain(connection, "bulk_done_complete", peer, deadline);
         return continuation;
+    }
+
+    private void exchangeShopIcons(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline)
+            throws Exception {
+        hooks.phase(PeerSyncDiagnostics.Phase.MEDIA);
+        checkActive(peer);
+        continuation |= hooks.pointsShopIcons(connection, peer, deadline);
     }
 
     private void advertiseProfileHead(JSONObject frame, RemoteStore.Peer peer) throws Exception {

@@ -2170,6 +2170,7 @@ public final class RemoteFeature {
             @Override public int pointsCancelVersion() { return 1; }
             @Override public int pointsProjectionDeltaVersion() { return com.subhub.app.points.PointsPeer.PROJECTION_DELTA_VERSION; }
             @Override public boolean pointsShopIconsSupported() { return true; }
+            @Override public boolean pointsShopIconsFirstSupported() { return true; }
             @Override public String pointsShopIconsHead(RemoteStore.Peer peer) {
                 return PointsShopIconPeer.head(context, store, peer);
             }

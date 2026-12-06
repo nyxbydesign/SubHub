@@ -3,7 +3,9 @@ package com.subhub.app.remote;
 import static org.junit.Assert.*;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import com.subhub.app.appmode.AppFeatureScopes;
+import com.subhub.app.points.PointsShopIconPeer;
 
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -22,6 +24,8 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.security.SecureRandom;
 import java.util.Collections;
@@ -29,6 +33,8 @@ import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -691,6 +697,73 @@ public class RemoteSessionAndroidTest {
         }
     }
 
+    @Test public void replacementShopPreviewCommitsBeforeBulkHistoryCanExhaustItsBudget() throws Exception {
+        dh.splitLanes = sh.splitLanes = true;
+        dh.pointsFixture = sh.pointsFixture = true;
+        dh.shopIcons = sh.shopIcons = true;
+        dh.realShopIcons = sh.realShopIcons = context;
+        SharedPreferences points = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
+        String domIcons = st.localIdentity() + ":" + generation + ":DOM:shop_icons";
+        String subIcons = dt.localIdentity() + ":" + generation + ":SUB:shop_icons";
+        assertFalse(points.contains(domIcons));
+        assertFalse(points.contains(subIcons));
+        String item = UUID.randomUUID().toString();
+        // Two still, opaque 420 px WebP tiles. The real receiver validates and decodes them.
+        String original = "UklGRioAAABXRUJQVlA4TB0AAAAvo8FoAAcQ/Y/+BwQkSf//hxH9z/jPf/7zn//fAwA=";
+        String replacement = "UklGRioAAABXRUJQVlA4TB0AAAAvo8FoAAcQ0f/+BwQkSf//hxH9z/jPf/7zn//fAwA=";
+        String oldCatalog = packedShopPreview(item, original);
+        String newCatalog = packedShopPreview(item, replacement);
+        ExecutorService bulk = Executors.newFixedThreadPool(2);
+        try {
+            for (boolean domFirst : new boolean[]{false, true}) {
+                for (boolean subFirst : new boolean[]{false, true}) {
+                    dh.shopIconsFirst = domFirst;
+                    sh.shopIconsFirst = subFirst;
+                    assertTrue(points.edit().putString(domIcons, newCatalog).putString(subIcons, oldCatalog).commit());
+                    dh.bulkRequested = false;
+                    assertFalse(exchange(true, false));
+                    assertTrue(dh.bulkRequested);
+
+                    // Fail at history entry with the same exception the exhausted session would raise.
+                    // Let both peers reach history before closing their transports.
+                    CountDownLatch receiverAtHistory = new CountDownLatch(1);
+                    CountDownLatch senderAtHistory = new CountDownLatch(1);
+                    sh.onPrepareBulk = () -> {
+                        receiverAtHistory.countDown();
+                        assertTrue(senderAtHistory.await(5, TimeUnit.SECONDS));
+                        throw new SocketTimeoutException("Fixture bulk history exhausted its budget");
+                    };
+                    dh.onPrepareBulk = () -> {
+                        senderAtHistory.countDown();
+                        assertTrue(receiverAtHistory.await(5, TimeUnit.SECONDS));
+                        throw new SocketTimeoutException("Fixture bulk history exhausted its budget");
+                    };
+                    WireTrace trace = new WireTrace();
+                    Future<Boolean> transfer = beginBulk(bulk, sh, dt, st, trace);
+                    Throwable failure = assertThrows(ExecutionException.class,
+                            () -> transfer.get(15, TimeUnit.SECONDS)).getCause();
+                    assertEquals(SocketTimeoutException.class, failure.getClass());
+                    assertEquals("Fixture bulk history exhausted its budget", failure.getMessage());
+                    boolean previewFirst = domFirst && subFirst;
+                    assertEquals(Boolean.valueOf(domFirst), trace.shopIconsFirstOffer);
+                    assertEquals(Boolean.valueOf(previewFirst), trace.shopIconsFirstReply);
+                    assertEquals(previewFirst ? newCatalog : oldCatalog, points.getString(subIcons, ""));
+                }
+            }
+        } finally {
+            bulk.shutdownNow();
+            bulk.awaitTermination(5, TimeUnit.SECONDS);
+            assertTrue(points.edit().remove(domIcons).remove(subIcons).commit());
+        }
+    }
+
+    private static String packedShopPreview(String item, String image) throws Exception {
+        String digest = RemoteProtocol.sha256(image.getBytes(StandardCharsets.UTF_8));
+        JSONObject items = new JSONObject().put(item, digest);
+        String head = RemoteProtocol.sha256(RemoteProtocol.canonical(items).getBytes(StandardCharsets.UTF_8));
+        return head + "\n" + new JSONObject().put("items", items).put("images", new JSONObject().put(digest, image));
+    }
+
     @Test public void taskMediaMovesAheadOfHistoryOnlyWhenBothPeersAgree() throws Exception {
         dh.splitLanes = sh.splitLanes = true;
         dh.bulkTasks = sh.bulkTasks = true;
@@ -1274,7 +1347,8 @@ public class RemoteSessionAndroidTest {
         final java.util.List<String> events=new java.util.ArrayList<>();
         boolean controls,probed,priority;int controlCalls;CheckedAction beforeControls=()->{};WireTrace trace;
         boolean splitLanes, bulkRequested, startsReady;
-        boolean pointsFixture, shopIcons;
+        boolean pointsFixture, shopIcons, shopIconsFirst;
+        Context realShopIcons;
         int shopIconCalls;
         String shopIconHead = "";
         java.util.function.BooleanSupplier moreBulk = () -> false;
@@ -1283,11 +1357,16 @@ public class RemoteSessionAndroidTest {
         @Override public boolean splitLanes() { return splitLanes; }
         @Override public int pointsVersion() { return pointsFixture ? com.subhub.app.points.PointsPeer.VERSION : 0; }
         @Override public boolean pointsShopIconsSupported() { return shopIcons; }
-        @Override public String pointsShopIconsHead(RemoteStore.Peer peer) { return shopIconHead; }
+        @Override public boolean pointsShopIconsFirstSupported() { return shopIconsFirst; }
+        @Override public String pointsShopIconsHead(RemoteStore.Peer peer) {
+            return realShopIcons == null ? shopIconHead : PointsShopIconPeer.head(realShopIcons, store, peer);
+        }
         @Override public void clearLegacyPointsShopIcons(RemoteStore.Peer peer) { shopIconHead = ""; }
         @Override public boolean pointsShopIcons(PeerTransport.Connection connection, RemoteStore.Peer peer,
                 long deadline) throws Exception {
             shopIconCalls++;
+            if (realShopIcons != null)
+                return PointsShopIconPeer.exchange(realShopIcons, store, connection, peer, deadline, () -> {});
             exchangeFixturePhase(connection, peer, "fixture_shop_icons");
             return false;
         }
@@ -1384,8 +1463,8 @@ public class RemoteSessionAndroidTest {
             return value;
         }
         Runnable onPrepare = () -> {};
-        Runnable onPrepareBulk = () -> {};
-        @Override public void prepareBulk(RemoteStore.Peer peer) { onPrepareBulk.run(); }
+        CheckedAction onPrepareBulk = () -> {};
+        @Override public void prepareBulk(RemoteStore.Peer peer) throws Exception { onPrepareBulk.run(); }
         public void prepare(RemoteStore.Peer peer){prepares++;onPrepare.run();}
         Runnable beforeReceived = () -> {};
         public void received(RemoteStore.Peer peer,RemoteProtocol.Stream stream) {
@@ -1409,6 +1488,7 @@ public class RemoteSessionAndroidTest {
         long assetAcks, dataBytes, largeDataBatches;
         final java.util.List<String> streams = new java.util.ArrayList<>();
         Boolean taskMediaBurstOffer, taskMediaBurstReply;
+        Boolean shopIconsFirstOffer, shopIconsFirstReply;
         int bulkOfferFeatures, bulkAcceptedFeatures;
         boolean legacyProfileOffers;
         synchronized byte[] sent(byte[] encoded)throws IOException {
@@ -1416,9 +1496,11 @@ public class RemoteSessionAndroidTest {
             String kind = frame.optString("type");
             if (RemoteSession.BULK_HELLO.equals(kind)) {
                 taskMediaBurstOffer = frame.optInt("taskMediaBurstVersion") == 1;
+                shopIconsFirstOffer = frame.optInt("pointsShopIconsFirstVersion") == 1;
                 bulkOfferFeatures = frame.optInt("features");
             } else if ("bulk_ack".equals(kind)) {
                 taskMediaBurstReply = frame.optInt("taskMediaBurstVersion") == 1;
+                shopIconsFirstReply = frame.optInt("pointsShopIconsFirstVersion") == 1;
                 bulkAcceptedFeatures = frame.optInt("features");
             }
             if (legacyProfileOffers && ("hello".equals(kind) || "hello_ack".equals(kind))
