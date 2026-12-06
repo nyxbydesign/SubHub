@@ -646,6 +646,51 @@ public class RemoteSessionAndroidTest {
         }
     }
 
+    @Test public void pointsShopPreviewsUseBulkOnlyForNegotiatedMissingCatalogs() throws Exception {
+        dh.splitLanes = sh.splitLanes = true;
+        dh.shopPoints = sh.shopPoints = true;
+        dh.shopIconHead = "a".repeat(64);
+        dh.shopIcons = true;
+        ExecutorService bulk = Executors.newFixedThreadPool(2);
+        try {
+            assertFalse(exchange(true, false)); // New Dom and old Sub.
+            assertFalse(dh.bulkRequested);
+            assertFalse(beginBulk(bulk, sh, dt, st, new WireTrace()).get(15, TimeUnit.SECONDS));
+            assertEquals(0, dh.shopIconCalls);
+            assertEquals(0, sh.shopIconCalls);
+
+            dh.shopIcons = false;
+            sh.shopIcons = true;
+            sh.shopIconHead = "b".repeat(64);
+            assertFalse(exchange(false, false)); // Old Dom and new Sub with stale cached previews.
+            assertEquals("", sh.shopIconHead);
+            assertFalse(dh.bulkRequested);
+            assertFalse(beginBulk(bulk, sh, dt, st, new WireTrace()).get(15, TimeUnit.SECONDS));
+            assertEquals(0, dh.shopIconCalls);
+            assertEquals(0, sh.shopIconCalls);
+
+            dh.shopIcons = true;
+            assertFalse(exchange(false, false));
+            assertTrue(dh.bulkRequested);
+            assertEquals(0, dh.shopIconCalls);
+            assertEquals(0, sh.shopIconCalls);
+            assertFalse(beginBulk(bulk, sh, dt, st, new WireTrace()).get(15, TimeUnit.SECONDS));
+            assertEquals(1, dh.shopIconCalls);
+            assertEquals(1, sh.shopIconCalls);
+
+            sh.shopIconHead = dh.shopIconHead;
+            dh.bulkRequested = false;
+            assertFalse(exchange(true, false));
+            assertFalse(dh.bulkRequested);
+            assertFalse(beginBulk(bulk, sh, dt, st, new WireTrace()).get(15, TimeUnit.SECONDS));
+            assertEquals(1, dh.shopIconCalls);
+            assertEquals(1, sh.shopIconCalls);
+        } finally {
+            bulk.shutdownNow();
+            bulk.awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
     @Test public void taskMediaMovesAheadOfHistoryOnlyWhenBothPeersAgree() throws Exception {
         dh.splitLanes = sh.splitLanes = true;
         dh.bulkTasks = sh.bulkTasks = true;
@@ -1181,10 +1226,23 @@ public class RemoteSessionAndroidTest {
         final java.util.List<String> events=new java.util.ArrayList<>();
         boolean controls,probed,priority;int controlCalls;CheckedAction beforeControls=()->{};WireTrace trace;
         boolean splitLanes, bulkRequested, startsReady;
+        boolean shopPoints, shopIcons;
+        int shopIconCalls;
+        String shopIconHead = "";
         java.util.function.BooleanSupplier moreBulk = () -> false;
         boolean appScopes;
         @Override public boolean appScopesSupported() { return appScopes; }
         @Override public boolean splitLanes() { return splitLanes; }
+        @Override public int pointsVersion() { return shopPoints ? com.subhub.app.points.PointsPeer.VERSION : 0; }
+        @Override public boolean pointsShopIconsSupported() { return shopIcons; }
+        @Override public String pointsShopIconsHead(RemoteStore.Peer peer) { return shopIconHead; }
+        @Override public void clearLegacyPointsShopIcons(RemoteStore.Peer peer) { shopIconHead = ""; }
+        @Override public boolean pointsShopIcons(PeerTransport.Connection connection, RemoteStore.Peer peer,
+                long deadline) throws Exception {
+            shopIconCalls++;
+            exchangeFixturePhase(connection, peer, "fixture_shop_icons");
+            return false;
+        }
         @Override public boolean bulkNeeded(RemoteStore.Peer peer) { return moreBulk.getAsBoolean(); }
         @Override public void requestBulk(RemoteStore.Peer peer) { bulkRequested = true; }
         @Override public void sessionControl(PeerTransport.Connection connection, RemoteStore.Peer peer,

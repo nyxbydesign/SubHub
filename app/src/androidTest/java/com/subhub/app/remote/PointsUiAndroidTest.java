@@ -5,6 +5,7 @@ import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.action.ViewActions.closeSoftKeyboard;
 import static androidx.test.espresso.action.ViewActions.replaceText;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
+import static androidx.test.espresso.intent.matcher.IntentMatchers.hasAction;
 import static androidx.test.espresso.matcher.RootMatchers.isDialog;
 import static androidx.test.espresso.matcher.ViewMatchers.hasErrorText;
 import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
@@ -19,14 +20,24 @@ import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import android.app.Activity;
+import android.app.Instrumentation;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.drawable.BitmapDrawable;
+import android.net.Uri;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.ImageView;
 import android.widget.TextView;
 
+import androidx.core.content.FileProvider;
 import androidx.test.core.app.ActivityScenario;
+import androidx.test.espresso.intent.Intents;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 
@@ -42,6 +53,8 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -137,6 +150,93 @@ public final class PointsUiAndroidTest {
                 assertTrue(points.edit().remove(key).commit());
             }
         }
+    }
+
+    @Test public void pickerDraftSurvivesRecreationAndShopCanRemoveTheSavedImage() throws Exception {
+        try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context)) {
+            fixture.switchDom();
+            RemoteStore store = RemoteFeature.get(context).store;
+            FormalRelationshipCoordinator.requireOwnedFixture(store);
+            RemoteStore.Peer peer = store.peers(false).stream().findFirst().orElseThrow();
+            store.putMetadata(peer.identity, peer.generation, PointsPeer.CAPABILITY, "1");
+            String key = peer.identity + ":" + peer.generation + ":" + peer.localRole;
+            SharedPreferences points = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
+            assertFalse("Fixture must start with a fresh ledger", points.contains(key));
+            PointsRepository repository = new PointsRepository(context);
+            File source = imageFixture();
+            try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
+                repository.saveItem(fixture.subPerson, new PointsRepository.Item("", "Choose a film", "Pick our next movie.", 20,
+                        "movie", PointsRepository.Effect.CUSTOM, List.of(), 0, true));
+                String id = repository.state(fixture.subPerson).items().get(0).id();
+                String rowTag = "points_item:" + id;
+                expectReason(scenario, context.getString(R.string.points_manage_shop));
+                onView(withText(R.string.points_manage_shop)).perform(NativeUiActions.revealAboveNavigation(), click());
+                awaitTag(scenario, rowTag);
+                onView(withTagValue(is((Object) rowTag))).perform(NativeUiActions.revealAboveNavigation(), click());
+                onView(withText("Choose a film")).perform(replaceText("Choose our next film"));
+                androidx.test.espresso.Espresso.closeSoftKeyboard();
+                onView(withText(R.string.points_icon_movie)).perform(NativeUiActions.revealAboveNavigation(), click());
+                Uri image = FileProvider.getUriForFile(context, context.getPackageName() + ".updates", source);
+                Intents.init();
+                try {
+                    Intents.intending(hasAction(Intent.ACTION_OPEN_DOCUMENT)).respondWith(
+                            new Instrumentation.ActivityResult(Activity.RESULT_OK, new Intent().setData(image)));
+                    onView(withText(R.string.points_choose_icon_image)).inRoot(isDialog()).perform(click());
+                    expectReason(scenario, context.getString(R.string.points_item_custom_icon));
+                } finally { Intents.release(); }
+                assertFalse(repository.state(fixture.subPerson).shopIcons().containsKey(id));
+
+                scenario.recreate();
+                expectReason(scenario, context.getString(R.string.points_item_custom_icon));
+                onView(withText("Choose our next film"))
+                        .perform(NativeUiActions.revealAboveNavigation()).check(matches(isDisplayed()));
+                onView(withText(R.string.points_save_item)).perform(NativeUiActions.revealAboveNavigation(), click());
+                await(() -> repository.state(fixture.subPerson).shopIcons().containsKey(id));
+                awaitTag(scenario, rowTag);
+                await(() -> {
+                    AtomicBoolean custom = new AtomicBoolean();
+                    scenario.onActivity(activity -> {
+                        ViewGroup row = activity.findViewById(R.id.role_page_body).findViewWithTag(rowTag);
+                        if (row != null && row.getChildAt(0) instanceof ImageView tile
+                                && tile.getDrawable() instanceof BitmapDrawable drawable) {
+                            Bitmap preview = drawable.getBitmap();
+                            int pixel = preview.getPixel(preview.getWidth() / 2, preview.getHeight() / 2);
+                            custom.set(tile.getImageTintList() == null && Color.red(pixel) > 200 && Color.blue(pixel) > 150);
+                        }
+                    });
+                    return custom.get();
+                });
+
+                onView(withTagValue(is((Object) rowTag))).perform(NativeUiActions.revealAboveNavigation(), click());
+                onView(withText(R.string.points_item_custom_icon)).perform(NativeUiActions.revealAboveNavigation(), click());
+                onView(withText(R.string.points_remove_icon_image)).inRoot(isDialog()).perform(click());
+                onView(withText(R.string.points_save_item)).perform(NativeUiActions.revealAboveNavigation(), click());
+                await(() -> !repository.state(fixture.subPerson).shopIcons().containsKey(id));
+                awaitTag(scenario, rowTag);
+                scenario.onActivity(activity -> {
+                    ViewGroup row = activity.findViewById(R.id.role_page_body).findViewWithTag(rowTag);
+                    assertNotNull(((ImageView) row.getChildAt(0)).getImageTintList());
+                });
+                assertEquals("Choose our next film", repository.state(fixture.subPerson).items().get(0).title());
+            } finally {
+                boolean imageRemoved = source.delete();
+                PointsRepository.retireShopIcons(context, peer.identity, peer.generation);
+                assertTrue(points.edit().remove(key).commit());
+                assertTrue(imageRemoved);
+            }
+        }
+    }
+
+    private File imageFixture() throws Exception {
+        File directory = new File(context.getFilesDir(), "updates");
+        assertTrue(directory.isDirectory() || directory.mkdirs());
+        File source = File.createTempFile("points-icon-", ".png", directory);
+        Bitmap raster = Bitmap.createBitmap(640, 320, Bitmap.Config.ARGB_8888);
+        raster.eraseColor(Color.rgb(241, 53, 192));
+        try (FileOutputStream stream = new FileOutputStream(source)) {
+            assertTrue(raster.compress(Bitmap.CompressFormat.PNG, 100, stream));
+        } finally { raster.recycle(); }
+        return source;
     }
 
     @Test

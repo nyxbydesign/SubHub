@@ -19,6 +19,31 @@ import static org.junit.Assert.assertTrue;
 
 public final class PointsLedgerTest {
     @Test
+    public void completeCurrentShopOrderSurvivesPersistenceAndSubProjection() throws Exception {
+        PointsLedger ledger = new PointsLedger();
+        Item first = reward(1, Effect.CUSTOM);
+        Item second = reward(2, Effect.CUSTOM);
+        Item third = reward(3, Effect.CUSTOM);
+        ledger.items.put(first.id(), first);
+        ledger.items.put(second.id(), second);
+        ledger.items.put(third.id(), third);
+        List<String> original = List.of(first.id(), second.id(), third.id());
+        List<String> desired = List.of(third.id(), first.id(), second.id());
+        assertFalse(ledger.reorderItems(original, original));
+        assertThrows(IllegalArgumentException.class,
+                () -> ledger.reorderItems(original, List.of(first.id(), second.id(), second.id())));
+        assertThrows(IllegalArgumentException.class,
+                () -> ledger.reorderItems(original, List.of(first.id(), second.id(), id())));
+        assertTrue(ledger.reorderItems(original, desired));
+        assertThrows(IllegalStateException.class, () -> ledger.reorderItems(original, original));
+        for (boolean projection : new boolean[]{false, true}) {
+            PointsLedger decoded = PointsLedger.decode(ledger.encode(projection), projection, projection);
+            assertEquals(desired, List.copyOf(decoded.items.keySet()));
+            assertEquals(first, decoded.items.get(first.id()));
+        }
+    }
+
+    @Test
     public void adjustmentsRequireAvailablePointsAndPersistTheirReasons() throws Exception {
         PointsLedger ledger = new PointsLedger();
         ledger.adjust(120, "Helped with errands", 1);

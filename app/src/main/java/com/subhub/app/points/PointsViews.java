@@ -20,6 +20,7 @@ import com.subhub.app.people.ProfileAvatarView;
 import com.subhub.app.people.ProfileData;
 import com.subhub.app.points.PointsRepository.Item;
 import com.subhub.app.points.PointsRepository.ViewState;
+import com.subhub.app.util.AsyncUiScope;
 import com.subhub.app.util.UiIdentity;
 
 import java.util.ArrayList;
@@ -105,6 +106,28 @@ final class PointsViews {
         view.setPadding(padding, padding, padding, padding);
         view.setBackgroundResource(R.drawable.bg_role_badge);
         view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        return view;
+    }
+
+    static ImageView iconTile(Context context, String fallback, String customIcon) {
+        ImageView view = tile(context, icon(fallback).drawable());
+        if (TextUtils.isEmpty(customIcon)) return view;
+        AsyncUiScope scope = AsyncUiScope.forContext(context);
+        String key = "points-icon-preview:" + View.generateViewId();
+        view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View attached) {
+                scope.load(key, () -> PointsIconImage.preview(customIcon), bitmap -> {
+                    if (bitmap == null) return;
+                    view.setImageTintList(null);
+                    int inset = dp(view, 2);
+                    view.setPadding(inset, inset, inset, inset);
+                    view.setImageBitmap(bitmap);
+                    view.removeOnAttachStateChangeListener(this);
+                }, failure -> view.removeOnAttachStateChangeListener(this));
+            }
+
+            @Override public void onViewDetachedFromWindow(View detached) { scope.cancel(key); }
+        });
         return view;
     }
 

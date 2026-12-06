@@ -256,6 +256,19 @@ final class PointsLedger {
         return catalog;
     }
 
+    boolean reorderItems(List<String> expected, List<String> order) {
+        if (!expected.equals(new ArrayList<>(items.keySet())))
+            throw new IllegalStateException("The shop changed. Open the shop to try again.");
+        if (order.size() != items.size() || !new HashSet<>(order).equals(items.keySet()))
+            throw new IllegalArgumentException("The shop order must include each item once.");
+        if (expected.equals(order)) return false;
+        Map<String, Item> reordered = new LinkedHashMap<>();
+        for (String id : order) reordered.put(id, items.get(id));
+        items.clear();
+        items.putAll(reordered);
+        return true;
+    }
+
     JSONObject encode(boolean projection, boolean canCancel, boolean previewHistory) throws JSONException {
         JSONArray requests = new JSONArray();
 
