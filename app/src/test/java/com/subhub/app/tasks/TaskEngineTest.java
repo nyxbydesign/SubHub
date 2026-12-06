@@ -11,6 +11,7 @@ import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
+import java.util.List;
 
 import static com.subhub.app.tasks.TaskAction.Kind.*;
 import static com.subhub.app.tasks.TaskEngine.Status.*;
@@ -750,28 +751,33 @@ public class TaskEngineTest {
         TaskDefinition task = definition(true, false);
         TaskEngine engine = engine(task);
         assertEquals(0, TaskEngine.completedCount(engine.recorded(task.start(DATE).toEpochMilli())));
-        for (int day = 0; day < 3; day++) {
+        int acceptedDays = 38;
+        for (int day = 0; day <= acceptedDays; day++) {
             LocalDate date = DATE.plusDays(day);
             long at = task.start(date).toEpochMilli();
             TaskAction proof = action("proof-" + day, task, SUBMIT, date, at, "");
             assertTrue(engine.apply(proof, false));
             assertFalse(engine.apply(proof, false));
-            if (day < 2) {
+            if (day < acceptedDays) {
                 TaskAction acceptance = action("accept-" + day, task, ACCEPT, date, at + 1, proof.id);
                 assertTrue(engine.apply(acceptance, true));
                 assertFalse(engine.apply(acceptance, true));
             }
         }
-        long now = task.start(DATE.plusDays(3)).toEpochMilli();
-        assertEquals(2, TaskEngine.completedCount(replay(engine).recorded(now)));
-        engine.apply(action("refuse-future", task, REFUSE_SERIES, DATE.plusDays(3), now, ""), false);
-        assertEquals(2, TaskEngine.completedCount(replay(engine).recorded(now)));
-        engine.apply(action("accept-pending", task, ACCEPT, DATE.plusDays(2), now + 1, "proof-2"), true);
-        assertEquals(3, TaskEngine.completedCount(replay(engine).recorded(now)));
+        LocalDate next = DATE.plusDays(acceptedDays + 1L);
+        long now = task.start(next).toEpochMilli();
+        assertEquals(acceptedDays, TaskEngine.completedCount(replay(engine).recorded(now)));
+        engine.apply(action("refuse-future", task, REFUSE_SERIES, next, now, ""), false);
+        assertEquals(acceptedDays, TaskEngine.completedCount(replay(engine).recorded(now)));
+        engine.apply(action("accept-pending", task, ACCEPT, next.minusDays(1), now + 1, "proof-" + acceptedDays), true);
+        assertEquals(acceptedDays + 1, TaskEngine.completedCount(replay(engine).recorded(now)));
         engine.apply(action("cancel-one", task, CANCEL_ONCE, DATE, now + 2, ""), true);
-        assertEquals(2, TaskEngine.completedCount(replay(engine).recorded(now)));
-        engine.apply(action("cancel-series", task, CANCEL_SERIES, DATE.plusDays(3), now + 3, ""), true);
-        assertEquals(0, TaskEngine.completedCount(replay(engine).recorded(now)));
+        assertEquals(acceptedDays, TaskEngine.completedCount(replay(engine).recorded(now)));
+        engine.apply(action("cancel-series", task, CANCEL_SERIES, next, now + 3, ""), true);
+        TaskEngine restored = replay(engine);
+        List<TaskEngine.Occurrence> canonical = restored.recorded(now + 3);
+        assertEquals(0, TaskEngine.completedCount(canonical));
+        assertEquals(acceptedDays, TaskEngine.completedCount(canonical.stream().map(restored::historyOccurrence).toList()));
     }
 
     @Test public void occurrenceAndSeriesCancellationRetainAuditAndSurviveReplay() throws Exception {

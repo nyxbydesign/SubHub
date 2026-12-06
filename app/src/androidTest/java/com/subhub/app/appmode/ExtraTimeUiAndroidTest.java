@@ -479,14 +479,17 @@ public final class ExtraTimeUiAndroidTest {
         assertTrue("Normal-font contract", context.getResources().getConfiguration().fontScale < 1.4f);
         try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context);
                 ExtraTimeOverviewUiFixture overview = new ExtraTimeOverviewUiFixture(context)) {
+            new AppTimerManager(context).updateAllowances(Map.of(fixture.secondPackage, 30));
             assertTrue(context.getSharedPreferences(com.subhub.app.penance.PenanceManager.PREFS_NAME, 0)
                     .edit().putBoolean("rule_extra_time_request_enabled", false).commit());
             fixture.setSubAppTimeSupport(false);
             String tag = "extra_time_inline_submit:" + fixture.firstPackage;
             try (UiPage<com.subhub.app.MainActivity> sub = openHome(false, null)) {
+                await(sub, a -> tagged(a, "home_usage_all") != null);
+                sub.onActivity(a -> assertNull(tagged(a, tag)));
+                tap("home_usage_all");
                 await(sub, a -> tagged(a, tag) != null);
                 sub.onActivity(a -> {
-                    assertNull(tagged(a, "home_usage_all"));
                     TextView button = (TextView) tagged(a, tag);
                     assertFalse(button.isEnabled());
                     assertRequestLabel(button, R.string.extra_time_request_unavailable,
@@ -505,7 +508,8 @@ public final class ExtraTimeUiAndroidTest {
                 sub.onActivity(a -> assertRequestLabel((TextView) tagged(a, tag), R.string.extra_time_request,
                         a.getString(R.string.extra_time_no_tribute)));
                 tap(tag);
-                await(sub, a -> hasText(a, a.getString(R.string.extra_time_pending)));
+                await(sub, a -> hasText(a, a.getString(R.string.extra_time_pending))
+                        && tagged(a, "home_usage_all") == null);
                 ExtraTimeRequests.Snapshot result = fixture.subRequests().snapshot(System.currentTimeMillis());
                 assertEquals(1, result.requests.size());
                 assertEquals(0, result.requests.get(0).tributeCents);

@@ -603,7 +603,8 @@ public final class DummySubPreviewAndroidTest {
                 tapTag("points_open_shop");
                 await(() -> tagged(buyer, "points_shop_catalog") != null && tagged(buyer, sixthItem) != null);
                 tapTag(sixthItem);
-                onView(withText(R.string.points_buy)).inRoot(isDialog()).check(matches(isCompletelyDisplayed()));
+                onView(withTagValue(is((Object) "points_purchase_action"))).inRoot(isDialog())
+                        .check(matches(isCompletelyDisplayed()));
                 androidx.test.espresso.Espresso.pressBack();
                 onView(withId(R.id.button_back)).perform(click());
                 await(() -> tagged(buyer, "points_shop_preview") != null && tagged(buyer, fifthItem) != null);

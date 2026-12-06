@@ -1600,28 +1600,61 @@ public final class TasksAndroidTest {
     }
 
     @Test public void completedCounterTracksAcceptedOnlyAcrossRolesAndRecreation() throws Exception {
-        try (ActivityScenario<TasksActivity> page = launch()) {
-            awaitCounterRow(page, 0, 0, 0, 0);
-            TaskDefinition pending = seedCounterOutcomes();
-            awaitCounterRow(page, 0, 1, 1, 1);
-            TaskAction accepted = acceptCounterTask(pending);
-            awaitCounterRow(page, 1, 1, 0, 1);
-            assertFalse(store.append(scope, accepted, true, false));
-            awaitCounterRow(page, 1, 1, 0, 1);
-            page.recreate();
-            awaitCounterRow(page, 1, 1, 0, 1);
-            switchRole(page, false);
-            awaitCounterRow(page, 1, 1, 0, 1);
-            page.recreate();
-            awaitCounterRow(page, 1, 1, 0, 1);
-            tap("tasks_history");
-            awaitTag(page, "tasks_history_page");
-            openTask(page, pending);
-            androidx.test.espresso.Espresso.pressBack();
-            awaitTag(page, "tasks_history_page");
-            androidx.test.espresso.Espresso.pressBack();
-            awaitCounterRow(page, 1, 1, 0, 1);
+        int closedSeriesCount = TaskStore.PAGE_SIZE + 2;
+        String otherScope = "e".repeat(64) + "_" + UUID.randomUUID();
+        try {
+            seedClosedCounterSeries(scope, closedSeriesCount);
+            seedClosedCounterSeries(otherScope, 1);
+            try (ActivityScenario<TasksActivity> page = launch()) {
+                awaitCounterRow(page, closedSeriesCount, 0, 0, 0);
+                TaskDefinition pending = seedCounterOutcomes();
+                awaitCounterRow(page, closedSeriesCount, 1, 1, 1);
+                TaskAction accepted = acceptCounterTask(pending);
+                int completed = closedSeriesCount + 1;
+                awaitCounterRow(page, completed, 1, 0, 1);
+                assertFalse(store.append(scope, accepted, true, false));
+                awaitCounterRow(page, completed, 1, 0, 1);
+                page.recreate();
+                awaitCounterRow(page, completed, 1, 0, 1);
+                switchRole(page, false);
+                awaitCounterRow(page, completed, 1, 0, 1);
+                page.recreate();
+                awaitCounterRow(page, completed, 1, 0, 1);
+                tap("tasks_history");
+                awaitTag(page, "tasks_history_page");
+                openTask(page, pending);
+                androidx.test.espresso.Espresso.pressBack();
+                awaitTag(page, "tasks_history_page");
+                androidx.test.espresso.Espresso.pressBack();
+                awaitCounterRow(page, completed, 1, 0, 1);
+            }
+        } finally {
+            store.removeLocalDomScopes(Set.of(otherScope));
         }
+    }
+
+    private void seedClosedCounterSeries(String ledgerScope, int completed) throws Exception {
+        ZoneId zone = ZoneId.systemDefault();
+        LocalDate first = LocalDate.now(zone).minusDays(completed + 2L);
+        TaskDefinition task = new TaskDefinition(UUID.randomUUID().toString(), titlePrefix + "closed counter series",
+                "Synthetic task instructions", first.atTime(9, 0), zone, 3_600_000L,
+                EnumSet.allOf(DayOfWeek.class), true, false, null);
+        assertTrue(store.append(ledgerScope, new TaskAction(UUID.randomUUID().toString(), task.id,
+                TaskAction.Kind.CREATE, null, task.start(first).toEpochMilli() - 1,
+                "", "", List.of(), task), true, false));
+        for (int day = 0; day < completed; day++) {
+            LocalDate date = first.plusDays(day);
+            long start = task.start(date).toEpochMilli();
+            TaskAction proof = new TaskAction(UUID.randomUUID().toString(), task.id,
+                    TaskAction.Kind.OUTSIDE, date, start, "", "", List.of(), null);
+            assertTrue(store.append(ledgerScope, proof, false, false));
+            assertTrue(store.append(ledgerScope, new TaskAction(UUID.randomUUID().toString(), task.id,
+                    TaskAction.Kind.ACCEPT, date, start + 1, "", proof.id, List.of(), null), true, false));
+        }
+        LocalDate next = first.plusDays(completed);
+        assertTrue(store.append(ledgerScope, new TaskAction(UUID.randomUUID().toString(), task.id,
+                TaskAction.Kind.CANCEL_SERIES, next, task.start(next).toEpochMilli(),
+                "", "", List.of(), null), true, false));
     }
 
     @Test public void domOverviewExcludesCompletedAndRefreshesOriginalCounters() throws Exception {
@@ -1747,8 +1780,8 @@ public final class TasksAndroidTest {
         });
         page.onActivity(activity -> {
             android.widget.LinearLayout row = activity.findViewById(android.R.id.content).findViewWithTag("tasks_counts");
-            assertEquals("All counters stay in one row", android.widget.LinearLayout.HORIZONTAL, row.getOrientation());
-            if (numbers.length == 4) com.subhub.app.SummaryCounterLayoutWitness.assertRow(row, 4);
+            if (numbers.length == 4) com.subhub.app.SummaryCounterLayoutWitness.assertResponsive(row, 4);
+            else assertEquals("Overview counters stay in one row", android.widget.LinearLayout.HORIZONTAL, row.getOrientation());
             for (int column = 0; column < numbers.length; column++) {
                 ViewGroup cell = (ViewGroup) row.getChildAt(column);
                 for (int child = 0; child < cell.getChildCount(); child++) {

@@ -49,7 +49,8 @@ public class SettingsGroupsAndroidTest {
             scenario.onActivity(a -> {
                 List<String> keys = new ArrayList<>();
                 collect(a.findViewById(android.R.id.content), keys);
-                assertEquals(Arrays.asList("settings:privacy", "settings:notifications", "settings:permissions", "settings:help"), keys);
+                assertEquals(Arrays.asList("settings:device", "settings:connections", "settings:privacy",
+                        "settings:notifications", "settings:permissions", "settings:app", "settings:help"), keys);
                 assertTrue(a.findViewById(R.id.settings_connections_security).isShown());
                 assertNull(a.findViewById(R.id.settings_connection));
                 assertNull(a.findViewById(R.id.apps_card));
@@ -68,8 +69,15 @@ public class SettingsGroupsAndroidTest {
                 a.findViewById(R.id.privacy_discreet_toggle).getLocationOnScreen(privacy);
                 a.findViewById(R.id.android_access_card).getLocationOnScreen(permission);
                 assertTrue(permission[1] > privacy[1]);
-                for (String key : keys)
-                    assertFalse(a.findViewById(android.R.id.content).findViewWithTag(key).isClickable());
+                for (String key : keys) {
+                    View heading = a.findViewById(android.R.id.content).findViewWithTag(key);
+                    assertTrue(heading instanceof com.subhub.app.people.OverviewUi.HomeHeader);
+                    assertSame(heading, ((ViewGroup) heading.getParent()).getChildAt(0));
+                    assertNotNull(heading.findViewWithTag("home_card_underline"));
+                    assertTrue(androidx.core.view.ViewCompat.isAccessibilityHeading(
+                            heading.findViewWithTag("home_card_title")));
+                    assertFalse(heading.isClickable());
+                }
             });
             scenario.recreate();
             scenario.onActivity(a -> {
@@ -111,6 +119,9 @@ public class SettingsGroupsAndroidTest {
                 assertTrue(a.findViewById(R.id.button_accessibility_settings).isEnabled());
                 assertNotNull(a.findViewById(R.id.switch_hardcore_mode));
                 assertTrue(a.findViewById(R.id.switch_hardcore_mode).isEnabled());
+                View hardcoreCard = a.findViewById(R.id.hardcore_card);
+                assertTrue(hardcoreCard.findViewWithTag("home_card_header") instanceof com.subhub.app.people.OverviewUi.HomeHeader);
+                assertNotNull(hardcoreCard.findViewWithTag("home_card_underline"));
             });
             page.onActivity(a -> {
                 View root = a.findViewById(android.R.id.content);

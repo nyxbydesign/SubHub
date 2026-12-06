@@ -12,6 +12,8 @@ import java.util.*;
 /** Application-only app discovery; never builds rows or retains a settings page. */
 public final class InstalledAppCatalog {
     private static final java.util.concurrent.atomic.AtomicLong changes = new java.util.concurrent.atomic.AtomicLong();
+    private static final java.util.concurrent.CopyOnWriteArrayList<Runnable> observers =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
     private static Context catalogContext;
     private static Locale catalogLocale;
     private static long catalogRevision;
@@ -40,7 +42,35 @@ public final class InstalledAppCatalog {
         return catalog;
     }
 
-    static void invalidate() { changes.incrementAndGet(); }
+    static void invalidate() {
+        changes.incrementAndGet();
+        for (Runnable observer : observers) {
+            try { observer.run(); }
+            catch (RuntimeException ignored) { /* Another screen still needs the installed catalog update. */ }
+        }
+    }
+
+    static Runnable observeChanges(Runnable observer) {
+        observers.add(observer);
+        return () -> observers.remove(observer);
+    }
+
+    public static long revision() { return changes.get(); }
+
+    /** A local install may exist even when it has no launcher entry. */
+    public static String installedLabel(Context context, String packageName) {
+        PackageManager packages = context.getPackageManager();
+        try {
+            CharSequence label = packages.getApplicationLabel(packages.getApplicationInfo(packageName, 0));
+            return displayLabel(packageName, label == null ? null : label.toString());
+        } catch (PackageManager.NameNotFoundException absent) {
+            return null;
+        }
+    }
+
+    public static String displayLabel(String packageName, String label) {
+        return label == null || label.isBlank() || label.equals(packageName) ? null : label;
+    }
 
     public static Set<String> packageNames(Context app) {
         com.subhub.app.configuration.FeatureEditorSession remote = com.subhub.app.configuration.FeatureEditorSession.scope(app);

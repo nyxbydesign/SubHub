@@ -6,7 +6,11 @@ import android.graphics.Typeface;
 import android.icu.text.MeasureFormat;
 import android.icu.util.Measure;
 import android.icu.util.MeasureUnit;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -152,6 +156,21 @@ final class PointsViews {
             button.setAlpha(.55f);
         }
         return button;
+    }
+
+    static void purchaseAction(LinearLayout parent, @StringRes int label, String note, boolean enabled, Runnable purchase) {
+        TextView button = action(parent, label, purchase, true);
+        Context context = parent.getContext();
+        SpannableStringBuilder copy = new SpannableStringBuilder(button.getText()).append('\n');
+        int noteStart = copy.length();
+        copy.append(note);
+        copy.setSpan(new RelativeSizeSpan(0.9f), noteStart, copy.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        copy.setSpan(new ForegroundColorSpan(context.getColor(R.color.text_muted)),
+                noteStart, copy.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        button.setText(copy);
+        button.setEnabled(enabled);
+        button.setTextColor(context.getColor(enabled ? R.color.text_primary : R.color.text_secondary));
+        button.setTag("points_purchase_action");
     }
 
     static TextView rowAction(LinearLayout card, LinearLayout row, @StringRes int label,

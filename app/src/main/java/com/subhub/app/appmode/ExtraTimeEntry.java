@@ -20,12 +20,15 @@ import com.subhub.app.util.AsyncUiScope;
 public final class ExtraTimeEntry {
     private ExtraTimeEntry() { }
 
+    public static boolean hasRequestControl(ExtraTimeRequests.App app, ExtraTimeOverviewController.Operation operation) {
+        return isSubmitting(operation) || app.exhausted && app.pending == null && savedRequest(operation) == null;
+    }
+
     public static void inline(LinearLayout parent, ExtraTimeRequests.Snapshot snapshot, ExtraTimeRequests.App app,
             ExtraTimeOverviewController.Operation operation, Runnable submit) {
         Context context = parent.getContext();
         String packageName = app.packageName;
-        ExtraTimeRequests.Request saved = operation != null && operation.stage == ExtraTimeOverviewController.Stage.SAVED
-                ? operation.request : null;
+        ExtraTimeRequests.Request saved = savedRequest(operation);
         if (saved != null && snapshot.requests.stream().noneMatch(request -> request.id.equals(saved.id)))
             receipt(parent, snapshot, saved, true);
         boolean latest = saved == null;
@@ -34,7 +37,7 @@ public final class ExtraTimeEntry {
             receipt(parent, snapshot, request, latest || saved != null && request.id.equals(saved.id));
             latest = false;
         }
-        if (operation != null && operation.stage == ExtraTimeOverviewController.Stage.BUSY) {
+        if (isSubmitting(operation)) {
             TextView busy = PersonUi.action(parent, R.string.extra_time_inline_submitting, () -> { }, true);
             busy.setTag("extra_time_inline_submit:" + packageName);
             busy.setEnabled(false);
@@ -69,6 +72,14 @@ public final class ExtraTimeEntry {
         action.setAlpha(available ? 1f : 0.5f);
         if (!available) status(parent, unavailableReason(context, snapshot),
                 "extra_time_inline_unavailable_reason:" + packageName, false);
+    }
+
+    private static boolean isSubmitting(ExtraTimeOverviewController.Operation operation) {
+        return operation != null && operation.stage == ExtraTimeOverviewController.Stage.BUSY;
+    }
+
+    private static ExtraTimeRequests.Request savedRequest(ExtraTimeOverviewController.Operation operation) {
+        return operation != null && operation.stage == ExtraTimeOverviewController.Stage.SAVED ? operation.request : null;
     }
 
     private static void receipt(LinearLayout parent, ExtraTimeRequests.Snapshot snapshot,

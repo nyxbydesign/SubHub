@@ -132,7 +132,7 @@ public final class UxFlowRegressionAndroidTest {
 
     @Test public void censorAndTimeLimitsOpenIndependentAppSelectors() {
         AppModeManager apps = new AppModeManager(context);
-        Set<String> censor = Set.of("com.android.chrome");
+        Set<String> censor = Set.of("com.android.chrome", "com.example.subhub.uninstalled");
         apps.setCensorAllAppsEnabled(false);
         apps.saveCensorSelectedPackages(censor);
         apps.setTimeLimitsAllAppsEnabled(false);
@@ -162,6 +162,13 @@ public final class UxFlowRegressionAndroidTest {
 
     private static void assertCensorAppsExpanded(
             ActivityScenario<com.subhub.app.settings.SettingsActivity> scenario, boolean expanded) {
+        long deadline = android.os.SystemClock.uptimeMillis() + 5000;
+        java.util.concurrent.atomic.AtomicBoolean metadataPending = new java.util.concurrent.atomic.AtomicBoolean(true);
+        while (metadataPending.get() && android.os.SystemClock.uptimeMillis() < deadline) {
+            scenario.onActivity(activity -> metadataPending.set(
+                    com.subhub.app.util.AsyncUiScope.forPage(activity).isPending("included-app-selector")));
+            if (metadataPending.get()) android.os.SystemClock.sleep(20);
+        }
         scenario.onActivity(activity -> {
             View panel = activity.findViewById(R.id.person_apps_panel);
             assertEquals(expanded, panel.isShown());
@@ -169,6 +176,13 @@ public final class UxFlowRegressionAndroidTest {
             TextView selected = header.findViewWithTag("overview_row_value");
             assertEquals(activity.getResources().getQuantityString(R.plurals.apps_selected_count, 1, 1),
                     selected.getText().toString());
+            android.widget.ListView apps = panel.findViewById(R.id.app_list);
+            assertNotNull(apps.getAdapter());
+            for (int index = 0; index < apps.getAdapter().getCount(); index++) {
+                com.subhub.app.settings.InstalledAppCatalog.Entry entry =
+                        (com.subhub.app.settings.InstalledAppCatalog.Entry) apps.getAdapter().getItem(index);
+                assertFalse(entry.packageName.equals("com.example.subhub.uninstalled"));
+            }
             assertEquals(activity.getString(expanded ? R.string.section_expanded : R.string.section_collapsed),
                     androidx.core.view.ViewCompat.getStateDescription(header).toString());
         });

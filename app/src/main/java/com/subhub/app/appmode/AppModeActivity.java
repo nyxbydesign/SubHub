@@ -23,6 +23,7 @@ import com.subhub.app.R;
 import com.subhub.app.databinding.ActivityAppModeBinding;
 import com.subhub.app.people.LocalAppsActivity;
 import com.subhub.app.security.ControllerEditMode;
+import com.subhub.app.settings.InstalledAppCatalog;
 import com.subhub.app.util.AsyncUiScope;
 import com.subhub.app.util.PrimaryHeader;
 import com.subhub.app.util.SubHubNavigation;
@@ -46,9 +47,10 @@ public final class AppModeActivity extends AppCompatActivity {
     private AsyncUiScope appData;
     private final Map<String, AppLimitRow> appRows = new LinkedHashMap<>();
     private Set<String> displayedPackages = java.util.Collections.emptySet(),
-            metadataPackages = java.util.Collections.emptySet(),
+            metadataPackages,
             loadingPackages,
             failedPackages;
+    private long catalogRevision = -1;
     private Bundle restoredDrafts;
     private final Handler usageHandler = new Handler(Looper.getMainLooper());
     private final Runnable usageTick =
@@ -157,6 +159,7 @@ public final class AppModeActivity extends AppCompatActivity {
             return;
         }
         failedPackages = null;
+        if (FeatureEditorSession.remote(this) && loadingPackages == null) metadataPackages = null;
         if (!dirtyTimers || !editingAllowed()) restoreTimerValues();
         renderPerAppAllowances();
         applyEditState();
@@ -305,10 +308,17 @@ public final class AppModeActivity extends AppCompatActivity {
         Set<String> requested =
                 java.util.Collections.unmodifiableSet(
                         new java.util.LinkedHashSet<>(manager.getTimeLimitPackages()));
-        boolean currentRows = requested.equals(displayedPackages) && requested.equals(appRows.keySet());
+        boolean currentRows = requested.equals(displayedPackages)
+                && binding.perAppAllowancesList.getChildCount() != 0;
+        long revision = InstalledAppCatalog.revision();
+        if (!FeatureEditorSession.remote(this) && catalogRevision != revision) {
+            catalogRevision = revision;
+            appData.cancel("limits-apps");
+            loadingPackages = null; failedPackages = null; metadataPackages = null;
+        }
         if (currentRows && (requested.equals(loadingPackages)
                 || requested.equals(failedPackages)
-                || requested.equals(metadataPackages) && !appRows.isEmpty())) return;
+                || requested.equals(metadataPackages))) return;
         if (!currentRows) {
             // Metadata state belongs to the rendered scope, not a cache of previously shown rows.
             // Returning A -> B -> A must restore A even if its older lookup succeeded or failed.
@@ -332,12 +342,14 @@ public final class AppModeActivity extends AppCompatActivity {
             return;
         }
         loadingPackages = requested;
-        renderStoredAllowances(requested);
+        if (!currentRows) renderStoredAllowances(requested, requested);
         android.content.Context app = FeatureEditorSession.context(this);
         appData.load("limits-apps", () -> loadApps(app, requested), models -> {
             loadingPackages = null;
             if (binding == null || !manager.getTimeLimitPackages().equals(requested)) return;
-            // Update only the label/icon: entered values, selection and scroll remain untouched.
+            Set<String> visible = new java.util.LinkedHashSet<>();
+            for (AppInfo model : models) visible.add(model.packageName);
+            if (!appRows.keySet().equals(visible)) renderStoredAllowances(requested, visible);
             for (AppInfo model : models) {
                 AppLimitRow row = appRows.get(model.packageName);
                 if (row != null) row.metadata(model.name, model.icon);
@@ -356,20 +368,20 @@ public final class AppModeActivity extends AppCompatActivity {
         message(R.string.limits_apps_unavailable);
     }
 
-    private void renderStoredAllowances(Set<String> requested) {
-        Map<String, Integer> saved = timers.loadAllowances(requested);
+    private void renderStoredAllowances(Set<String> requested, Set<String> visible) {
+        Map<String, Integer> saved = timers.loadAllowances(visible);
         boolean previous = populatingTimers;
         populatingTimers = true;
         try {
             Map<String, AppLimitRow> retained = new LinkedHashMap<>(appRows);
             binding.perAppAllowancesList.removeAllViews();
             appRows.clear(); allowanceInputs.clear();
-            for (String name : requested) {
+            for (String name : visible) {
                 AppLimitRow row = retained.get(name);
                 if (row == null) {
                     String value = restoredDrafts != null && restoredDrafts.containsKey(name)
                             ? restoredDrafts.getString(name) : String.valueOf(saved.get(name));
-                    row = new AppLimitRow(this, name, name, null, value);
+                    row = new AppLimitRow(this, name, getString(R.string.role_unknown_data), null, value);
                     row.allowance.addTextChangedListener(autoSaveWatcher);
                     row.allowance.setOnFocusChangeListener((view, focused) -> {
                         if (!focused && !populatingTimers) commitTimers(true);
@@ -382,6 +394,7 @@ public final class AppModeActivity extends AppCompatActivity {
                 appRows.put(name, row); allowanceInputs.put(name, row.allowance);
                 binding.perAppAllowancesList.addView(row, new LinearLayout.LayoutParams(-1, -2));
             }
+            if (visible.isEmpty()) message(R.string.limits_no_apps);
             restoredDrafts = null;
             // All requested rows are now present. Saving must not wait for labels or icons.
             displayedPackages = requested;
@@ -402,21 +415,26 @@ public final class AppModeActivity extends AppCompatActivity {
     private static List<AppInfo> loadApps(android.content.Context app, Set<String> included)
             throws InterruptedException {
         PackageManager packages = app.getPackageManager();
+        FeatureEditorSession peer = FeatureEditorSession.remote(app) ? FeatureEditorSession.scope(app) : null;
+        Map<String, String> peerCatalog = peer == null ? Map.of() : peer.catalog();
         List<AppInfo> models = new ArrayList<>();
         for (String name : included) {
             if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
-            String label = com.subhub.app.configuration.FeatureEditorSession.remote(app)
-                    ? com.subhub.app.configuration.FeatureEditorSession.scope(app).appLabel(name) : name;
+            String label;
             android.graphics.drawable.Drawable icon = null;
             try {
-                if (FeatureEditorSession.remote(app)) throw new PackageManager.NameNotFoundException(name);
-                ApplicationInfo info = packages.getApplicationInfo(name, 0);
-                CharSequence display = packages.getApplicationLabel(info);
-                if (display != null) label = display.toString();
-                icon = packages.getApplicationIcon(info);
-            } catch (PackageManager.NameNotFoundException | RuntimeException removed) {
+                if (peer != null) label = peerCatalog.get(name);
+                else {
+                    ApplicationInfo info = packages.getApplicationInfo(name, 0);
+                    CharSequence display = packages.getApplicationLabel(info);
+                    label = display == null ? null : display.toString();
+                    icon = packages.getApplicationIcon(info);
+                }
+            } catch (PackageManager.NameNotFoundException removed) {
+                continue;
             }
-            models.add(new AppInfo(name, label, icon));
+            label = InstalledAppCatalog.displayLabel(name, label);
+            if (label != null) models.add(new AppInfo(name, label, icon));
         }
         Collator collator = Collator.getInstance(Locale.getDefault());
         models.sort((left, right) -> collator.compare(left.name, right.name));

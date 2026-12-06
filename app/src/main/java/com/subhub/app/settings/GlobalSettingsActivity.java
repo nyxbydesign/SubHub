@@ -17,6 +17,7 @@ import com.subhub.app.databinding.ActivityGlobalSettingsBinding;
 import com.subhub.app.diagnostics.DiagnosticsActivity;
 import com.subhub.app.help.HelpActivity;
 import com.subhub.app.people.LocalAppsActivity;
+import com.subhub.app.people.OverviewUi;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonRoutes;
 import com.subhub.app.people.PersonUi;
@@ -41,8 +42,7 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
     public static final String EXTRA_SHOW_INCLUDED_APPS = "show_included_apps";
     private ActivityGlobalSettingsBinding binding;
     private DeviceRoleView role;
-    private LinearLayout privacy, permissions, localPermissions, notifications, backgroundSync;
-    private View permissionsHeading;
+    private LinearLayout privacy, privacyControls, permissions, localPermissions, notifications, backgroundSync;
     private HardcoreModeManager hardcore;
     private ActivityResultLauncher<Intent> hardcoreActivation, hardcoreAccessibility;
     private boolean updatingHardcore, hardcoreAwaitingAndroid;
@@ -106,26 +106,25 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
         detach(header);
         body.removeAllViews();
         body.addView(header);
-        LinearLayout device = PersonUi.card(body);
+        LinearLayout device = settingsCard(body, R.string.device_role_title, "device");
         device.setTag("settings_device");
         role = new DeviceRoleView(this, () -> {
             recreate();
         });
         device.addView(role, new LinearLayout.LayoutParams(-1, -2));
 
-        heading(body, R.string.device_settings_connections, "connections");
-        LinearLayout connections = PersonUi.card(body);
+        LinearLayout connections = settingsCard(body, R.string.device_settings_connections, "connections");
         action(connections, R.string.keyholder_home_title, this::openConnectionOrKeyholder)
                 .setId(R.id.settings_connections_security);
         backgroundSync = PersonUi.column(this);
         connections.addView(backgroundSync, new LinearLayout.LayoutParams(-1, -2));
 
-        heading(body, R.string.device_settings_privacy, "privacy");
-        privacy = PersonUi.card(body);
-        com.subhub.app.privacy.PrivacyControls.bind(this, privacy, this::applyState);
+        privacy = settingsCard(body, R.string.device_settings_privacy, "privacy");
+        privacyControls = PersonUi.column(this);
+        privacy.addView(privacyControls, new LinearLayout.LayoutParams(-1, -2));
+        com.subhub.app.privacy.PrivacyControls.bind(this, privacyControls, this::applyState);
 
-        heading(body, R.string.notification_category, "notifications");
-        LinearLayout notificationCard = PersonUi.card(body);
+        LinearLayout notificationCard = settingsCard(body, R.string.notification_category, "notifications");
         notifications = PersonUi.column(this);
         notificationCard.addView(notifications, new LinearLayout.LayoutParams(-1, -2));
         com.subhub.app.notifications.NotificationControls.bind(this, notifications);
@@ -133,12 +132,9 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
                 () -> startActivity(new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                         .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName())));
 
-        heading(body, R.string.device_settings_permissions, "permissions");
-        permissionsHeading = body.findViewWithTag("settings:permissions");
         detach(binding.hardcoreCard);
-        binding.hardcoreCard.setBackgroundResource(R.drawable.bg_card);
-        binding.hardcoreCard.setPadding(dp(16), dp(12), dp(16), dp(12));
-        binding.hardcoreCard.getChildAt(0).setVisibility(View.GONE);
+        binding.hardcoreCard.addView(new OverviewUi.HomeHeader(this, R.string.hardcore_title), 0,
+                new LinearLayout.LayoutParams(-1, -2));
         com.subhub.app.util.SettingsToggleRow.add(binding.hardcoreCard, binding.switchHardcoreMode,
                 binding.hardcoreHelp);
         binding.switchHardcoreMode.setOnCheckedChangeListener((control, enabled) -> {
@@ -147,7 +143,7 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
         reviewConsent = PersonUi.action(binding.hardcoreCard, R.string.hardcore_review_consent,
                 this::loadHardcoreReview, false);
         reviewConsent.setTag("hardcore_review_consent");
-        permissions = PersonUi.card(body);
+        permissions = settingsCard(body, R.string.device_settings_permissions, "permissions");
         localPermissions = PersonUi.column(this);
         permissions.addView(localPermissions, new LinearLayout.LayoutParams(-1, -2));
         localPermissions.setId(R.id.android_access_card);
@@ -170,8 +166,7 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
         }
         action(localPermissions, R.string.settings_battery,
                 () -> startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)));
-        heading(body, R.string.device_settings_app, "app");
-        LinearLayout app = PersonUi.card(body);
+        LinearLayout app = settingsCard(body, R.string.device_settings_app, "app");
         app.setTag("settings_app_actions");
         gagSetup = action(app, R.string.gag_keyboard_setup, () -> {
             if (GagActivity.canSetUp(this)) startActivity(new Intent(this, GagActivity.class));
@@ -184,8 +179,7 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
         action(app, R.string.settings_updates,
                 () -> startActivity(new Intent(this, com.subhub.app.update.UpdatesActivity.class)));
 
-        heading(body, R.string.device_settings_help, "help");
-        LinearLayout help = PersonUi.card(body);
+        LinearLayout help = settingsCard(body, R.string.device_settings_help, "help");
         help.setTag("settings_help_actions");
         detach(binding.buttonHelp);
         help.addView(binding.buttonHelp, new LinearLayout.LayoutParams(-1, -2));
@@ -236,11 +230,10 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
         link.setEnabled(true);
     }
 
-    private void heading(LinearLayout parent, int title, String key) {
-        TextView text = PersonUi.text(parent, getString(title), true);
-        text.setTag("settings:" + key);
-        text.setPadding(0, dp(20), 0, dp(6));
-        androidx.core.view.ViewCompat.setAccessibilityHeading(text, true);
+    private LinearLayout settingsCard(LinearLayout parent, int title, String key) {
+        LinearLayout card = OverviewUi.card(parent);
+        OverviewUi.homeHeader(card, title).setTag("settings:" + key);
+        return card;
     }
     private TextView action(LinearLayout parent, int label, Runnable open) {
         TextView view = PersonUi.action(parent, label, open, false);
@@ -291,14 +284,15 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
         com.subhub.app.notifications.NotificationControls.bind(this, notifications);
         refreshConnection();
         boolean local = DeviceRolePreferences.supportsSub(this);
-        permissionsHeading.setVisibility(local ? View.VISIBLE : View.GONE);
         permissions.setVisibility(local ? View.VISIBLE : View.GONE);
         localPermissions.setVisibility(local ? View.VISIBLE : View.GONE);
         gagSetup.setVisibility(GagActivity.canSetUp(this) ? View.VISIBLE : View.GONE);
         detach(binding.hardcoreCard);
         if (local && !DeviceRolePreferences.isDomWorkspace(this)) {
             int position = binding.settingsSections.indexOfChild(privacy) + 1;
-            binding.settingsSections.addView(binding.hardcoreCard, position, new LinearLayout.LayoutParams(-1, -2));
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
+            size.bottomMargin = getResources().getDimensionPixelSize(R.dimen.ui_gap_group);
+            binding.settingsSections.addView(binding.hardcoreCard, position, size);
             refreshHardcoreState();
         }
         boolean accessibility = local && new AppModeManager(this).isAccessibilityEnabled();
@@ -306,7 +300,7 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
         if (local) binding.serviceStatus.setText(connected ? "" : getString(accessibility
                 ? R.string.apps_accessibility_reconnecting : R.string.apps_accessibility_off));
         binding.serviceStatus.setVisibility(local && !connected ? View.VISIBLE : View.GONE);
-        com.subhub.app.privacy.PrivacyControls.bind(this, privacy, this::applyState);
+        com.subhub.app.privacy.PrivacyControls.bind(this, privacyControls, this::applyState);
         PrimaryHeader.backButton(binding.getRoot()).setVisibility(View.GONE);
         TextView switchRole = PrimaryHeader.editLockButton(binding.getRoot());
         switchRole.setVisibility(ControllerEditMode.canSwitchWorkspace(this) ? View.VISIBLE : View.GONE);

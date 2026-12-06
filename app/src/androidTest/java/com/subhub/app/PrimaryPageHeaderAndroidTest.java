@@ -81,6 +81,38 @@ public final class PrimaryPageHeaderAndroidTest {
     @Test @SdkSuppress(minSdkVersion = 29)
     public void bothDomHeadersMatchSettingsWithoutChangingRole() throws Exception { inspect(Mode.BOTH, true, "both-dom"); }
 
+    @Test public void singleRoleShellHidesRoleBadgeAndBothKeepsSwitch() {
+        Intent overview = new Intent(context, MainActivity.class).setAction(Intent.ACTION_MAIN)
+                .putExtra(MainActivity.EXTRA_SUPPRESS_PERMISSION_READINESS, true);
+        Intent settings = new Intent(context, GlobalSettingsActivity.class);
+        for (Mode mode : new Mode[]{Mode.SUB_ONLY, Mode.DOM_ONLY, Mode.BOTH}) {
+            assertTrue(context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
+                    .putString(DeviceRolePreferences.KEY_MODE, mode.name()).commit());
+            if (mode == Mode.DOM_ONLY) ControllerWorkspaceTestFixture.selectDom();
+            else ControllerPinManager.enterSubMode();
+            for (Intent screen : new Intent[]{overview, settings}) {
+                try (ActivityScenario<Activity> page = ActivityScenario.launch(screen)) {
+                    page.onActivity(activity -> {
+                        assertEquals(mode, DeviceRolePreferences.get(activity));
+                        View gear = activity.findViewById(R.id.primary_header_settings);
+                        assertTrue(gear.isShown());
+                        assertTrue(gear.isEnabled() && gear.hasOnClickListeners());
+                        assertEquals(View.GONE, activity.findViewById(R.id.header_role_badge).getVisibility());
+                        TextView control = activity.findViewById(R.id.button_edit_lock);
+                        if (mode == Mode.BOTH) {
+                            assertTrue(control.isShown());
+                            assertTrue(control.isEnabled() && control.hasOnClickListeners());
+                            assertEquals(activity.getString(R.string.role_sub), control.getText().toString());
+                            assertEquals(activity.getString(R.string.role_enter_dom), control.getContentDescription());
+                        } else {
+                            assertEquals(View.GONE, control.getVisibility());
+                        }
+                    });
+                }
+            }
+        }
+    }
+
     @SdkSuppress(minSdkVersion = 29)
     private void inspect(Mode mode, boolean dom, String name) throws Exception {
         context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()

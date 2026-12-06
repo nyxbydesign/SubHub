@@ -12,8 +12,10 @@ import androidx.lifecycle.ViewModel;
 import androidx.lifecycle.ViewModelProvider;
 import com.subhub.app.R;
 import com.subhub.app.activity.ActivityPreview;
+import com.subhub.app.appmode.ExtraTimeEntry;
 import com.subhub.app.help.HelpActivity;
 import com.subhub.app.journal.JournalPreview;
+import com.subhub.app.remote.ExtraTimeRequests;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderProvider;
@@ -673,16 +675,18 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
         if (person.allowances.isEmpty()) return;
         LinearLayout card = OverviewUi.card(subUsage); card.setTag("home_app_time");
         List<PersonSnapshot.Allowance> values = new ArrayList<>(person.allowances);
-        com.subhub.app.remote.ExtraTimeRequests.Snapshot requests = extraTime.snapshot();
-        if (requests != null) for (com.subhub.app.remote.ExtraTimeRequests.App app : requests.apps) {
+        ExtraTimeRequests.Snapshot requests = extraTime.snapshot();
+        if (requests != null) for (ExtraTimeRequests.App app : requests.apps) {
+            if (com.subhub.app.settings.InstalledAppCatalog.displayLabel(app.packageName, app.label) == null) continue;
             boolean included = false;
             for (PersonSnapshot.Allowance value : values) if (app.packageName.equals(value.packageName)) included = true;
             if (!included) values.add(new PersonSnapshot.Allowance(app.packageName, app.label, app.usedMillis,
                     app.dailyMinutes, null, app.dailyMinutes > 0 ? app.budgetMillis : 0));
         }
-        boolean canExpand = values.size() > TIME_LIMIT_PREVIEW_ROWS;
-        boolean showDetails = !canExpand || selection.allUsage;
-        values = PersonSnapshot.Allowance.ordered(showDetails ? values : person.allowances);
+        boolean hasMoreRows = values.size() > TIME_LIMIT_PREVIEW_ROWS;
+        boolean canExpand = hasMoreRows || values.stream().anyMatch(value -> hasExtraTimeRequestControl(value));
+        boolean showAllRows = !hasMoreRows || selection.allUsage;
+        values = PersonSnapshot.Allowance.ordered(showAllRows ? values : person.allowances);
         OverviewUi.HomeHeader header = OverviewUi.homeHeader(card, R.string.app_mode_title);
         if (canExpand) {
             header.action(selection.allUsage ? R.string.profile_show_less : R.string.overview_show_all, () -> {
@@ -691,14 +695,14 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
                 renderSub(subPerson, subDom);
             }).setTag("home_usage_all");
         }
-        int shown = showDetails ? values.size() : Math.min(TIME_LIMIT_PREVIEW_ROWS, values.size());
+        int shown = showAllRows ? values.size() : Math.min(TIME_LIMIT_PREVIEW_ROWS, values.size());
         for (int index = 0; index < shown; index++) {
             PersonSnapshot.Allowance value = values.get(index);
             if (index > 0) OverviewUi.divider(card);
             LinearLayout block = PersonUi.column(activity);
             block.setTag("home_app_time:" + value.packageName);
             card.addView(block, new LinearLayout.LayoutParams(-1, -2));
-            com.subhub.app.remote.ExtraTimeRequests.App app = extraTime.app(value.packageName);
+            ExtraTimeRequests.App app = extraTime.app(value.packageName);
             long usedMillis = value.usedMillis;
             boolean hasIndividualBudget = app == null || app.dailyMinutes > 0;
             String copy = !hasIndividualBudget
@@ -719,13 +723,13 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
             if (value.appIcon != null || !person.id.isLocal())
                 com.subhub.app.remote.RemoteUi.bindAppIcon(icon, value.appIcon, fallback);
             else com.subhub.app.util.AppIcons.bind(icon, value.packageName, fallback);
-            if (!showDetails || value.packageName.isEmpty()) continue;
+            if ((canExpand && !selection.allUsage) || value.packageName.isEmpty()) continue;
             if (app != null && requests != null) {
-                com.subhub.app.appmode.ExtraTimeEntry.inline(block, requests, app, extraTime.operation(app.packageName),
+                ExtraTimeEntry.inline(block, requests, app, extraTime.operation(app.packageName),
                         () -> extraTime.submit(activity.getApplicationContext(), data, app.packageName,
                                 requests.scope, requests.tributeCents, requests.currency));
-            } else if (value.dailyMinutes > 0 && value.usedMillis >= value.budgetMillis) {
-                com.subhub.app.appmode.ExtraTimeEntry.unavailable(block, value.packageName, extraTime.readFailed());
+            } else if (atIndividualLimit(value)) {
+                ExtraTimeEntry.unavailable(block, value.packageName, extraTime.readFailed());
             }
         }
         if (selection.allUsage && selection.requestedUsagePackage != null) {
@@ -740,6 +744,15 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
                 });
             }
         }
+    }
+
+    private boolean hasExtraTimeRequestControl(PersonSnapshot.Allowance value) {
+        ExtraTimeRequests.App app = extraTime.app(value.packageName);
+        return app != null && ExtraTimeEntry.hasRequestControl(app, extraTime.operation(value.packageName));
+    }
+
+    private static boolean atIndividualLimit(PersonSnapshot.Allowance value) {
+        return value.dailyMinutes > 0 && value.usedMillis >= value.budgetMillis;
     }
 
     private static AssignedDom assignedDom(android.content.Context context) {

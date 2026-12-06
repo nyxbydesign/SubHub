@@ -151,7 +151,10 @@ public final class RemotePersonRepository implements PersonRepository {
                 atmosphere.summary, atmosphere.details));
         var censor = AppScopeContractFields.censor(configuration);
         List<String> names=new ArrayList<>();List<PersonSnapshot.App> appRows=new ArrayList<>();for(String id:censor.selected()){
-            JSONObject app=store.mirrored(peer.identity,peer.generation,RemoteProtocol.Stream.APP_CATALOG,id);String label=app==null?id:app.optString("label",id);names.add(label);appRows.add(new PersonSnapshot.App(id,label,feature.appIcons.identity(peer.identity,peer.generation,id)));
+            JSONObject app=store.mirrored(peer.identity,peer.generation,RemoteProtocol.Stream.APP_CATALOG,id);
+            String label=app==null?null:com.subhub.app.settings.InstalledAppCatalog.displayLabel(id,app.optString("label"));
+            if(label==null)continue;
+            names.add(label);appRows.add(new PersonSnapshot.App(id,label,feature.appIcons.identity(peer.identity,peer.generation,id)));
         }
         String appSummary=censor.all()?context.getString(R.string.remote_all_apps):context.getString(R.string.remote_app_count,names.size());
         result.add(new PersonSnapshot.Section("apps",context.getString(R.string.remote_apps),appSummary,String.join("\n",names),appRows));
@@ -177,6 +180,8 @@ public final class RemotePersonRepository implements PersonRepository {
         } else packages.addAll(timeLimits.selected());
         if(limits.optBoolean("app_timer_per_app_enabled"))for(String name:packages) {
             JSONObject entry=store.mirrored(peer.identity,peer.generation,RemoteProtocol.Stream.APP_CATALOG,name);
+            String label=entry==null?null:com.subhub.app.settings.InstalledAppCatalog.displayLabel(name,entry.optString("label"));
+            if(label==null)continue;
             int daily=budgets.optInt(name,limits.optInt("app_timer_per_app_minutes",30));
             long effective=daily*60_000L;
             // Optional source-device observation; never infer applied credit from our approval journal.
@@ -186,7 +191,7 @@ public final class RemotePersonRepository implements PersonRepository {
                 effective=com.subhub.app.appmode.AppTimeOrder.confirmedBudget(effective,
                         Math.multiplyExact(RemoteProtocol.integer(observed,"daily"),60_000L),RemoteProtocol.integer(observed,"millis"));
             } catch(JSONException|ArithmeticException invalid) { /* Legacy or malformed observation retains its configured budget. */ }
-            result.add(new PersonSnapshot.Allowance(name,entry==null?name:entry.optString("label",name),usage.has(name)?knownUsage(usage,name):-1,
+            result.add(new PersonSnapshot.Allowance(name,label,usage.has(name)?knownUsage(usage,name):-1,
                     daily,feature.appIcons.identity(peer.identity,peer.generation,name),effective));
         }
         if(limits.optBoolean("app_timer_total_enabled"))result.add(new PersonSnapshot.Allowance("",context.getString(R.string.role_shared_allowance),knownUsage(usage,""),limits.optInt("app_timer_total_minutes",120)));

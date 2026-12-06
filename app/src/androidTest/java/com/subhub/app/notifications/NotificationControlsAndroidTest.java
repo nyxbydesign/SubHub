@@ -179,13 +179,21 @@ public final class NotificationControlsAndroidTest {
     private static void assertWorkspace(GlobalSettingsActivity activity, Role role) {
         android.view.View root = activity.findViewById(android.R.id.content);
         int count = 0;
+        android.view.ViewGroup options = null;
         for (Role candidate : Role.values()) for (Event event : Event.values()) {
-            boolean expected = candidate == role && (role == Role.DOM ? isActivity(event) || event == Event.TASK_REVIEW
-                    : event == Event.CONTRACT_CHANGED || event == Event.SESSIONS || event == Event.TASKS);
+            boolean expected = candidate == role && (event == Event.EXTRA_TIME_REQUESTS || event == Event.POINTS
+                    || (role == Role.DOM ? isActivity(event) || event == Event.TASK_REVIEW
+                    : event == Event.CONTRACT_CHANGED || event == Event.SESSIONS || event == Event.TASKS));
             android.view.View control = root.findViewWithTag("notification:" + key(candidate, event));
             assertEquals(candidate + ":" + event, expected, control != null);
-            if (control != null) count++;
+            if (control != null) {
+                if (options == null) options = (android.view.ViewGroup) control.getParent();
+                assertSame(options, control.getParent());
+                count++;
+            }
         }
-        assertEquals(role == Role.DOM ? 6 : 3, count);
+        assertEquals(role == Role.DOM ? 8 : 5, count);
+        assertNotNull(options);
+        assertEquals("Only notification controls appear below the header", count, options.getChildCount());
     }
 }

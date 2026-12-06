@@ -1000,17 +1000,14 @@ public final class PointsActivity extends RolePage {
         String effect = PointsViews.effectSummary(this, item, state);
         if (!effect.isEmpty()) PersonUi.text(content, effect, false);
         long after = state.available() - item.price();
+        String note = getString(after < 0 ? R.string.points_insufficient : R.string.points_purchase_balance, Math.abs(after));
         PointsRepository source = repository;
         boolean approval = item.effect() == Effect.TIMED_EFFECT && item.approvalRequired();
-        TextView purchase = PointsViews.action(content, approval ? R.string.points_request_purchase : R.string.points_buy, () -> {
-            dismissDialog();
-            write(approval ? () -> source.request(target, item, "") : () -> source.buy(target, item), null);
-        }, true);
-        purchase.setEnabled(after >= 0);
-        purchase.setAlpha(after < 0 ? .55f : 1f);
-        TextView pointsInfo = PersonUi.text(content, getString(after < 0
-                ? R.string.points_insufficient : R.string.points_purchase_balance, Math.abs(after)), false);
-        pointsInfo.setTextColor(getColor(R.color.text_muted));
+        PointsViews.purchaseAction(content, approval ? R.string.points_request_purchase : R.string.points_buy,
+                note, after >= 0, () -> {
+                    dismissDialog();
+                    write(approval ? () -> source.request(target, item, "") : () -> source.buy(target, item), null);
+                });
         ScrollView scroll = new ScrollView(this);
         scroll.addView(content, new android.widget.FrameLayout.LayoutParams(-1, -2));
         Dialog dialog = new Dialog(this);
