@@ -231,14 +231,28 @@ public final class PrimaryPageHeaderAndroidTest {
         }
         return a.findViewById(R.id.role_page_body);
     }
-    private static boolean sameIcon(Activity a,ImageView view,int expected) {
-        if(view.getDrawable()==null || view.getDrawable().getConstantState()==null)return false;
-        Drawable actual=view.getDrawable().getConstantState().newDrawable(a.getResources()).mutate();
-        Drawable wanted=androidx.appcompat.content.res.AppCompatResources.getDrawable(a,expected).mutate();
-        actual.setTint(a.getColor(R.color.text_primary));wanted.setTint(a.getColor(R.color.text_primary));
-        Bitmap left=Bitmap.createBitmap(64,64,Bitmap.Config.ARGB_8888),right=Bitmap.createBitmap(64,64,Bitmap.Config.ARGB_8888);
-        try {actual.setBounds(0,0,64,64);wanted.setBounds(0,0,64,64);actual.draw(new Canvas(left));wanted.draw(new Canvas(right));return left.sameAs(right);}
-        finally {left.recycle();right.recycle();}
+    private static boolean sameIcon(Activity activity, ImageView view, int expected) {
+        Drawable actual = view.getDrawable();
+        Drawable wanted = androidx.appcompat.content.res.AppCompatResources.getDrawable(activity, expected);
+        if (actual == null || wanted == null || actual.getBounds().isEmpty()) return false;
+        Rect bounds = actual.copyBounds();
+        wanted = wanted.mutate();
+        wanted.setState(view.getDrawableState());
+        wanted.setLayoutDirection(view.getLayoutDirection());
+        wanted.setTint(activity.getColor(R.color.text_primary));
+        wanted.setBounds(0, 0, bounds.width(), bounds.height());
+        Bitmap painted = Bitmap.createBitmap(bounds.width(), bounds.height(), Bitmap.Config.ARGB_8888);
+        Bitmap reference = Bitmap.createBitmap(bounds.width(), bounds.height(), Bitmap.Config.ARGB_8888);
+        try {
+            Canvas canvas = new Canvas(painted);
+            canvas.translate(-bounds.left, -bounds.top);
+            actual.draw(canvas);
+            wanted.draw(new Canvas(reference));
+            return painted.sameAs(reference);
+        } finally {
+            painted.recycle();
+            reference.recycle();
+        }
     }
     private static void textFits(TextView text) {
         assertNotNull(text.getLayout());int width=text.getWidth()-text.getCompoundPaddingLeft()-text.getCompoundPaddingRight();
