@@ -81,6 +81,38 @@ public final class PrimaryPageHeaderAndroidTest {
     @Test @SdkSuppress(minSdkVersion = 29)
     public void bothDomHeadersMatchSettingsWithoutChangingRole() throws Exception { inspect(Mode.BOTH, true, "both-dom"); }
 
+    @Test public void singleRoleShellHidesRoleBadgeAndBothKeepsSwitch() {
+        Intent overview = new Intent(context, MainActivity.class).setAction(Intent.ACTION_MAIN)
+                .putExtra(MainActivity.EXTRA_SUPPRESS_PERMISSION_READINESS, true);
+        Intent settings = new Intent(context, GlobalSettingsActivity.class);
+        for (Mode mode : new Mode[]{Mode.SUB_ONLY, Mode.DOM_ONLY, Mode.BOTH}) {
+            assertTrue(context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
+                    .putString(DeviceRolePreferences.KEY_MODE, mode.name()).commit());
+            if (mode == Mode.DOM_ONLY) ControllerWorkspaceTestFixture.selectDom();
+            else ControllerPinManager.enterSubMode();
+            for (Intent screen : new Intent[]{overview, settings}) {
+                try (ActivityScenario<Activity> page = ActivityScenario.launch(screen)) {
+                    page.onActivity(activity -> {
+                        assertEquals(mode, DeviceRolePreferences.get(activity));
+                        View gear = activity.findViewById(R.id.primary_header_settings);
+                        assertTrue(gear.isShown());
+                        assertTrue(gear.isEnabled() && gear.hasOnClickListeners());
+                        assertEquals(View.GONE, activity.findViewById(R.id.header_role_badge).getVisibility());
+                        TextView control = activity.findViewById(R.id.button_edit_lock);
+                        if (mode == Mode.BOTH) {
+                            assertTrue(control.isShown());
+                            assertTrue(control.isEnabled() && control.hasOnClickListeners());
+                            assertEquals(activity.getString(R.string.role_sub), control.getText().toString());
+                            assertEquals(activity.getString(R.string.role_enter_dom), control.getContentDescription());
+                        } else {
+                            assertEquals(View.GONE, control.getVisibility());
+                        }
+                    });
+                }
+            }
+        }
+    }
+
     @SdkSuppress(minSdkVersion = 29)
     private void inspect(Mode mode, boolean dom, String name) throws Exception {
         context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
@@ -193,26 +225,9 @@ public final class PrimaryPageHeaderAndroidTest {
             assertEquals(record.toString(),a.getResources().getDimensionPixelSize(R.dimen.primary_header_content_gap),actual);
             assertTrue(record.toString(),actual>0);assertEquals(View.VISIBLE,symbol.getVisibility());assertTrue(record.toString(),painted);
             assertEquals(a.getString(title),label.getText().toString());textFits(label);textFits(a.findViewById(R.id.primary_header_brand));
-            View root = a.findViewById(android.R.id.content);
-            TextView control = PrimaryHeader.editLockButton(root);
-            TextView badge = a.findViewById(R.id.header_role_badge);
-            View settings = a.findViewById(R.id.primary_header_settings);
-            if (a instanceof MainActivity || a instanceof GlobalSettingsActivity) {
-                assertEquals(View.VISIBLE, settings.getVisibility());
-                assertTrue(settings.isClickable());
-                assertEquals(View.GONE, badge.getVisibility());
-            }
-            if (DeviceRolePreferences.get(a) != Mode.BOTH && settings.getVisibility() == View.VISIBLE
-                    && PrimaryHeader.backButton(root).getVisibility() == View.GONE) {
-                assertEquals(View.GONE, control.getVisibility());
-                assertEquals(View.GONE, badge.getVisibility());
-            }
-            if (a instanceof MainActivity && DeviceRolePreferences.get(a) == Mode.BOTH) {
-                assertEquals(View.VISIBLE, control.getVisibility());
-                assertTrue(control.hasOnClickListeners());
-            }
-            if (control.getVisibility() == View.VISIBLE) textFits(control);
-            if (badge.getVisibility() == View.VISIBLE) textFits(badge);
+            TextView control=PrimaryHeader.editLockButton(a.findViewById(android.R.id.content));
+            if(control.getVisibility()==View.VISIBLE)textFits(control);
+            else textFits(a.findViewById(R.id.header_role_badge));
         });
         return gap.get();
     }
@@ -231,28 +246,14 @@ public final class PrimaryPageHeaderAndroidTest {
         }
         return a.findViewById(R.id.role_page_body);
     }
-    private static boolean sameIcon(Activity activity, ImageView view, int expected) {
-        Drawable actual = view.getDrawable();
-        Drawable wanted = androidx.appcompat.content.res.AppCompatResources.getDrawable(activity, expected);
-        if (actual == null || wanted == null || actual.getBounds().isEmpty()) return false;
-        Rect bounds = actual.copyBounds();
-        wanted = wanted.mutate();
-        wanted.setState(view.getDrawableState());
-        wanted.setLayoutDirection(view.getLayoutDirection());
-        wanted.setTint(activity.getColor(R.color.text_primary));
-        wanted.setBounds(0, 0, bounds.width(), bounds.height());
-        Bitmap painted = Bitmap.createBitmap(bounds.width(), bounds.height(), Bitmap.Config.ARGB_8888);
-        Bitmap reference = Bitmap.createBitmap(bounds.width(), bounds.height(), Bitmap.Config.ARGB_8888);
-        try {
-            Canvas canvas = new Canvas(painted);
-            canvas.translate(-bounds.left, -bounds.top);
-            actual.draw(canvas);
-            wanted.draw(new Canvas(reference));
-            return painted.sameAs(reference);
-        } finally {
-            painted.recycle();
-            reference.recycle();
-        }
+    private static boolean sameIcon(Activity a,ImageView view,int expected) {
+        if(view.getDrawable()==null || view.getDrawable().getConstantState()==null)return false;
+        Drawable actual=view.getDrawable().getConstantState().newDrawable(a.getResources()).mutate();
+        Drawable wanted=androidx.appcompat.content.res.AppCompatResources.getDrawable(a,expected).mutate();
+        actual.setTint(a.getColor(R.color.text_primary));wanted.setTint(a.getColor(R.color.text_primary));
+        Bitmap left=Bitmap.createBitmap(64,64,Bitmap.Config.ARGB_8888),right=Bitmap.createBitmap(64,64,Bitmap.Config.ARGB_8888);
+        try {actual.setBounds(0,0,64,64);wanted.setBounds(0,0,64,64);actual.draw(new Canvas(left));wanted.draw(new Canvas(right));return left.sameAs(right);}
+        finally {left.recycle();right.recycle();}
     }
     private static void textFits(TextView text) {
         assertNotNull(text.getLayout());int width=text.getWidth()-text.getCompoundPaddingLeft()-text.getCompoundPaddingRight();
