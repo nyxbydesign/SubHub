@@ -620,8 +620,6 @@ public final class OverviewReferenceAndroidTest {
                     && context.getPackageManager().getLaunchIntentForPackage(app.packageName) != null) candidates.add(app.packageName);
         Collections.sort(candidates); assertTrue("Two additional installed launcher apps are required", candidates.size() >= 2);
         selected.add(candidates.get(0)); selected.add(candidates.get(1));
-        new AppModeManager(context).saveTimeLimitSelectedPackages(selected);
-        assertEquals(selected, new AppModeManager(context).getTimeLimitPackages());
         Map<String, Integer> limits = new LinkedHashMap<>(); List<PersonSnapshot.Allowance> projected = new ArrayList<>();
         int index = 0;
         for (String name : selected) {
@@ -629,8 +627,29 @@ public final class OverviewReferenceAndroidTest {
             int minutes = 20 + 10 * index; limits.put(name, minutes);
             projected.add(new PersonSnapshot.Allowance(name, label, (++index) * 60_000L, minutes));
         }
-        new AppTimerManager(context).saveAllowances(selected, limits); usage.set(projected);
-        String last = projected.get(3).label; ControllerPinManager.enterSubMode();
+        AppModeManager mode = new AppModeManager(context);
+        AppTimerManager timers = new AppTimerManager(context);
+        String fourth = candidates.get(1);
+        selected.remove(fourth);
+        mode.saveTimeLimitSelectedPackages(selected);
+        timers.saveAllowances(selected, limits);
+        usage.set(projected.subList(0, 3));
+        ControllerPinManager.enterSubMode();
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
+            MainActivity activity = resumed(MainActivity.class);
+            await(() -> tagged(activity, "home_app_time:" + candidates.get(0)) != null);
+            onMain(() -> {
+                for (String packageName : selected)
+                    assertNotNull(tagged(activity, "home_app_time:" + packageName));
+                assertNull(tagged(activity, "home_usage_all"));
+            });
+        }
+        selected.add(fourth);
+        mode.saveTimeLimitSelectedPackages(selected);
+        assertEquals(selected, mode.getTimeLimitPackages());
+        timers.saveAllowances(selected, limits);
+        usage.set(projected);
+        String last = projected.get(3).label;
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
             MainActivity activity = resumed(MainActivity.class);
             await(() -> tagged(activity, "home_usage_all") != null);

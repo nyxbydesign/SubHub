@@ -26,6 +26,7 @@ import java.util.List;
 
 /** Person-focused overviews share the existing service controls and identity-bound routes. */
 public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecycleObserver, View.OnAttachStateChangeListener {
+    private static final int TIME_LIMIT_PREVIEW_ROWS = 3;
     private final AppCompatActivity activity;
     private final AsyncUiScope data;
     private final LinearLayout domBody, subBody, relationship;
@@ -673,20 +674,24 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
         LinearLayout card = OverviewUi.card(subUsage); card.setTag("home_app_time");
         List<PersonSnapshot.Allowance> values = new ArrayList<>(person.allowances);
         com.subhub.app.remote.ExtraTimeRequests.Snapshot requests = extraTime.snapshot();
-        if (selection.allUsage && requests != null) for (com.subhub.app.remote.ExtraTimeRequests.App app : requests.apps) {
+        if (requests != null) for (com.subhub.app.remote.ExtraTimeRequests.App app : requests.apps) {
             boolean included = false;
             for (PersonSnapshot.Allowance value : values) if (app.packageName.equals(value.packageName)) included = true;
             if (!included) values.add(new PersonSnapshot.Allowance(app.packageName, app.label, app.usedMillis,
                     app.dailyMinutes, null, app.dailyMinutes > 0 ? app.budgetMillis : 0));
         }
-        values = PersonSnapshot.Allowance.ordered(values);
-        OverviewUi.homeHeader(card, R.string.app_mode_title).action(selection.allUsage
-                ? R.string.profile_show_less : R.string.overview_show_all, () -> {
-                    selection.allUsage = !selection.allUsage;
-                    selection.requestedUsagePackage = null;
-                    renderSub(subPerson, subDom);
-                }).setTag("home_usage_all");
-        int shown = selection.allUsage ? values.size() : Math.min(3, values.size());
+        boolean canExpand = values.size() > TIME_LIMIT_PREVIEW_ROWS;
+        boolean showDetails = !canExpand || selection.allUsage;
+        values = PersonSnapshot.Allowance.ordered(showDetails ? values : person.allowances);
+        OverviewUi.HomeHeader header = OverviewUi.homeHeader(card, R.string.app_mode_title);
+        if (canExpand) {
+            header.action(selection.allUsage ? R.string.profile_show_less : R.string.overview_show_all, () -> {
+                selection.allUsage = !selection.allUsage;
+                selection.requestedUsagePackage = null;
+                renderSub(subPerson, subDom);
+            }).setTag("home_usage_all");
+        }
+        int shown = showDetails ? values.size() : Math.min(TIME_LIMIT_PREVIEW_ROWS, values.size());
         for (int index = 0; index < shown; index++) {
             PersonSnapshot.Allowance value = values.get(index);
             if (index > 0) OverviewUi.divider(card);
@@ -714,7 +719,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
             if (value.appIcon != null || !person.id.isLocal())
                 com.subhub.app.remote.RemoteUi.bindAppIcon(icon, value.appIcon, fallback);
             else com.subhub.app.util.AppIcons.bind(icon, value.packageName, fallback);
-            if (!selection.allUsage || value.packageName.isEmpty()) continue;
+            if (!showDetails || value.packageName.isEmpty()) continue;
             if (app != null && requests != null) {
                 com.subhub.app.appmode.ExtraTimeEntry.inline(block, requests, app, extraTime.operation(app.packageName),
                         () -> extraTime.submit(activity.getApplicationContext(), data, app.packageName,
