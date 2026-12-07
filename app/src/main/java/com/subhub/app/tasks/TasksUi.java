@@ -115,17 +115,18 @@ final class TasksUi {
 
     record DayProgress(int completed, int total) { }
 
-    static void week(LinearLayout parent, LocalDate first, LocalDate selected, Map<LocalDate, DayProgress> progress,
-            Consumer<LocalDate> open) {
+    static void week(LinearLayout parent, String heading, String headingDate, LocalDate first, LocalDate selected,
+            Map<LocalDate, DayProgress> progress, Consumer<LocalDate> open) {
         Context context = parent.getContext();
         Locale locale = context.getResources().getConfiguration().getLocales().get(0);
         DateTimeFormatter dateLabel = DateTimeFormatter.ofPattern("EEE d", locale);
         DateTimeFormatter accessibleDate = DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL).withLocale(locale);
         LinearLayout card = PersonUi.card(parent);
         card.setTag("tasks_week");
-        card.setPadding(PersonUi.dp(context, 6), PersonUi.dp(context, 6),
-                PersonUi.dp(context, 6), PersonUi.dp(context, 6));
         ViewCompat.setAccessibilityPaneTitle(card, context.getString(R.string.tasks_week));
+        OverviewUi.HomeHeader header = OverviewUi.homeHeader(card, heading);
+        header.setTag("tasks_selected_day");
+        header.detail(headingDate);
         var config = context.getResources().getConfiguration();
         boolean wrap = config.screenWidthDp < 378 || config.fontScale >= 1.3f;
         LinearLayout strip = null;
@@ -167,24 +168,6 @@ final class TasksUi {
             size.bottomMargin = PersonUi.dp(context, 2);
             strip.addView(control, size);
         }
-    }
-
-    static LinearLayout heading(LinearLayout parent, CharSequence label, CharSequence trailing) {
-        Context context = parent.getContext();
-        LinearLayout row = new LinearLayout(context);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(-1, -2);
-        placement.topMargin = PersonUi.dp(context, 4);
-        placement.bottomMargin = PersonUi.dp(context, 9);
-        parent.addView(row, placement);
-        TextView title = OverviewUi.text(context, label, 19, true);
-        ViewCompat.setAccessibilityHeading(title, true);
-        row.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        if (trailing != null) {
-            TextView detail = OverviewUi.text(context, trailing, 13, false);
-            row.addView(detail, new LinearLayout.LayoutParams(-2, -2));
-        }
-        return row;
     }
 
     static void titleWithReward(LinearLayout parent, String id, String label, String reward, int size) {

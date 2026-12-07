@@ -497,15 +497,13 @@ public final class TasksActivity extends RolePage {
         } else recurringSubRows(state, lists, selected, visibleDone);
 
         if (canStart || !oneTime.isEmpty()) {
-            LinearLayout heading = TasksUi.heading(body, getString(R.string.tasks_one_time), null);
-            if (canStart) compactHeadingAction(heading, R.string.tasks_new_one_time, () -> openCreate(state, false));
-            if (!oneTime.isEmpty()) {
-                LinearLayout group = PersonUi.card(body);
-                group.setTag("tasks_group:one_time");
-                appendTaskRows(group, state, oneTime, RowStyle.SECTION);
-                for (TaskEngine.Occurrence row : oneTime)
-                    if (state.displayOccurrence(row).completed()) visibleDone.add(row.id);
-            }
+            LinearLayout group = PersonUi.card(body);
+            group.setTag("tasks_group:one_time");
+            OverviewUi.HomeHeader heading = OverviewUi.homeHeader(group, R.string.tasks_one_time);
+            if (canStart) heading.action(R.string.tasks_new_one_time, () -> openCreate(state, false));
+            appendTaskRows(group, state, oneTime, RowStyle.SECTION);
+            for (TaskEngine.Occurrence row : oneTime)
+                if (state.displayOccurrence(row).completed()) visibleDone.add(row.id);
         }
         if (!state.dom && selected.equals(state.today)) {
             Set<String> shown = new HashSet<>();
@@ -578,23 +576,12 @@ public final class TasksActivity extends RolePage {
         TasksUi.prominentAction(create);
     }
 
-    private void compactHeadingAction(LinearLayout heading, int label, Runnable open) {
-        TextView control = OverviewUi.text(this, getString(label), 13, true);
-        control.setTextColor(getColor(R.color.accent_text));
-        control.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        control.setMinimumHeight(PersonUi.dp(this, 48));
-        heading.addView(control, new LinearLayout.LayoutParams(-2, -2));
-        UiIdentity.bindClick(control, open);
-    }
-
     private void reviewQueue(Snapshot state, List<TaskEngine.Occurrence> pending) {
         if (pending.isEmpty()) return;
         LinearLayout group = UiIdentity.addCard(body, this, R.drawable.bg_tasks_raised);
         group.setTag("tasks_group:pending");
-        TextView label = OverviewUi.text(this, getResources().getQuantityString(R.plurals.tasks_review_count,
-                pending.size(), pending.size()), 16, true);
-        androidx.core.view.ViewCompat.setAccessibilityHeading(label, true);
-        group.addView(label, new LinearLayout.LayoutParams(-1, -2));
+        OverviewUi.homeHeader(group, getResources().getQuantityString(R.plurals.tasks_review_count,
+                pending.size(), pending.size()));
         appendTaskRows(group, state, pending, RowStyle.REVIEW);
     }
 
@@ -615,7 +602,7 @@ public final class TasksActivity extends RolePage {
             recurring.add(series);
         if (recurring.isEmpty()) return;
         String count = getResources().getQuantityString(R.plurals.tasks_routine_count, recurring.size(), recurring.size());
-        TasksUi.heading(body, getString(R.string.tasks_recurring), count);
+        recurringHeading().detail(count);
         for (Series series : recurring) {
             TaskDefinition future = series.schedule.definition();
             TaskEngine.Occurrence done = state.doneToday.get(future.id);
@@ -695,8 +682,7 @@ public final class TasksActivity extends RolePage {
         var locale = getResources().getConfiguration().getLocales().get(0);
         String date = DateTimeFormatter.ofPattern(today ? "EEE d MMM" : "d MMM", locale).format(selected);
         String label = today ? getString(R.string.tasks_today) : DateTimeFormatter.ofPattern("EEEE", locale).format(selected);
-        TasksUi.heading(body, label, date).setTag("tasks_selected_day");
-        TasksUi.week(body, state.weekStart, selected, state.weekProgress, day -> {
+        TasksUi.week(body, label, date, state.weekStart, selected, state.weekProgress, day -> {
             if (model.busy || model.loading || !samePerson()) return;
             model.selectedDay = day.toString();
             render();
@@ -713,7 +699,7 @@ public final class TasksActivity extends RolePage {
                 if (!entries.contains(row)) entries.add(row);
         }
         entries.sort(Comparator.comparing(row -> row.task.start(row.date)));
-        TasksUi.heading(body, getString(R.string.tasks_recurring), null);
+        recurringHeading();
         LinearLayout group = PersonUi.column(this);
         body.addView(group, new LinearLayout.LayoutParams(-1, -2));
         group.setTag("tasks_group:recurring");
@@ -758,11 +744,17 @@ public final class TasksActivity extends RolePage {
         return getResources().getQuantityString(R.plurals.tasks_points_short, reward, reward);
     }
 
+    private OverviewUi.HomeHeader recurringHeading() {
+        LinearLayout bubble = OverviewUi.compactCard(body);
+        bubble.setBackgroundResource(R.drawable.bg_card);
+        return OverviewUi.homeHeader(bubble, R.string.tasks_recurring);
+    }
+
     private void section(Snapshot state, String key, int heading, List<TaskEngine.Occurrence> visible) {
         if (visible.isEmpty()) return;
         LinearLayout group = PersonUi.card(body);
         group.setTag("tasks_group:" + key);
-        PersonUi.text(group, sectionTitle(heading, visible.size()), true);
+        OverviewUi.homeHeader(group, sectionTitle(heading, visible.size()));
         appendTaskRows(group, state, visible, RowStyle.SECTION);
     }
 
@@ -809,7 +801,9 @@ public final class TasksActivity extends RolePage {
         DateTimeFormatter dateTime = TasksUi.shortDateTime(this);
         boolean preview = style == RowStyle.HISTORY_PREVIEW;
         boolean history = preview || style == RowStyle.HISTORY;
-        boolean needsDivider = group.getChildCount() > 0 && !preview && style != RowStyle.REVIEW;
+        View last = group.getChildAt(group.getChildCount() - 1);
+        boolean needsDivider = last != null && !(last instanceof OverviewUi.HomeHeader)
+                && !preview && style != RowStyle.REVIEW;
         for (TaskEngine.Occurrence row : visible) {
             TaskEngine.Occurrence occurrence = state.displayOccurrence(row);
             DateTimeFormatter display = dateTime.withZone(occurrence.task.zone);
