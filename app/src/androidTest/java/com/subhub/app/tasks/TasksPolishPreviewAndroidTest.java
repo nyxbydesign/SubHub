@@ -17,9 +17,9 @@ import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.database.sqlite.SQLiteDatabase;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Rect;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.SystemClock;
@@ -34,9 +34,12 @@ import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SdkSuppress;
 import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import com.subhub.app.NativeUiActions;
 import com.subhub.app.OwnedUiIntegrationFixture;
 import com.subhub.app.R;
+import com.subhub.app.TextFrameWitness;
 import com.subhub.app.UiAutomationStateRule;
 import com.subhub.app.people.LocalSessionControls;
 import com.subhub.app.people.PersonUi;
@@ -50,6 +53,7 @@ import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
 import java.io.File;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
 import java.time.DayOfWeek;
@@ -67,6 +71,8 @@ import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.junit.Rule;
@@ -82,6 +88,7 @@ public final class TasksPolishPreviewAndroidTest {
     private static final String SCOPE = "local";
     private static final String PROFILE_NAMES = "subhub_profile_names";
     private static final int TASKS_TODAY = 6;
+    private static final AtomicInteger FRAME_SEQUENCE = new AtomicInteger();
     private static final List<String> TASK_TABLES = List.of("projections", "journal", "receipts", "cursors", "effects");
     private final Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
     private final Context context = instrumentation.getTargetContext();
@@ -319,7 +326,7 @@ public final class TasksPolishPreviewAndroidTest {
                 assertNotNull(history.findViewWithTag("tasks_history_open"));
             });
             capture(page, "01-sub-today");
-            captureOneTimeIfClipped(page, day.today, day.oneTime, "01-sub-today", "02-sub-one-time");
+            captureOneTimeIfClipped(page, day.today, day.oneTime, "02-sub-one-time");
 
             tap("tasks_date:" + day.alternate);
             awaitTag(page, "tasks_one_time_empty");
@@ -329,7 +336,7 @@ public final class TasksPolishPreviewAndroidTest {
                 assertEquals(activity.getString(R.string.tasks_no_one_time), text(empty, "tasks_one_time_empty").getText().toString());
                 assertEquals(0, featuredCount(recurring(body)));
             });
-            captureChangedFrame(page, "01-sub-today", "03-sub-empty-one-time");
+            captureComposedFrame(page, day.alternate, "tasks_one_time_empty", "03-sub-empty-one-time");
             tap("tasks_history_open");
             awaitTag(page, "tasks_history_page");
             pressBack();
@@ -354,7 +361,7 @@ public final class TasksPolishPreviewAndroidTest {
                 assertEquals(0, featuredCount(recurring));
             });
             capture(page, "01-terminal-today");
-            captureOneTimeIfClipped(page, day.today, day.oneTime, "01-terminal-today", "02-terminal-one-time");
+            captureOneTimeIfClipped(page, day.today, day.oneTime, "02-terminal-one-time");
         }
     }
 
@@ -413,8 +420,7 @@ public final class TasksPolishPreviewAndroidTest {
                 assertRecurringLead(body, preview, true);
             });
             capture(page, "01-sub-today");
-            captureOneTimeIfClipped(page, preview.today, List.of(preview.oneTime, preview.doneOnce),
-                    "01-sub-today", "02-sub-one-time");
+            captureOneTimeIfClipped(page, preview.today, List.of(preview.oneTime, preview.doneOnce), "02-sub-one-time");
             tap("tasks_date:" + preview.alternate);
             boolean futureDay = preview.alternate.isAfter(preview.today);
             if (futureDay) {
@@ -525,12 +531,12 @@ public final class TasksPolishPreviewAndroidTest {
     }
 
     private void captureOneTimeIfClipped(ActivityScenario<TasksActivity> page, LocalDate day,
-            List<TaskDefinition> tasks, String previous, String name) throws Exception {
+            List<TaskDefinition> tasks, String name) throws Exception {
         AtomicBoolean scrollNeeded = new AtomicBoolean();
         page.onActivity(activity -> scrollNeeded.set(!oneTimeRowsAboveNavigation(activity, day, tasks)));
         if (!scrollNeeded.get()) return;
         scrollToOneTime(page, day, tasks);
-        captureChangedFrame(page, previous, name);
+        captureComposedFrame(page, day, "task:" + id(tasks.get(0), day), name);
     }
 
     private static boolean oneTimeRowsAboveNavigation(TasksActivity activity, LocalDate day, List<TaskDefinition> tasks) {
@@ -651,40 +657,139 @@ public final class TasksPolishPreviewAndroidTest {
         captureNativeFrame(instrumentation, page, new File(captures, name + ".png"));
     }
 
-    private void captureChangedFrame(ActivityScenario<TasksActivity> page, String previous, String name) throws Exception {
-        Bitmap before = BitmapFactory.decodeFile(new File(captures, previous + ".png").getAbsolutePath());
-        assertNotNull("Previous real Android capture", before);
+    private record FrameMark(View anchor, ColorDrawable paint, Rect bounds, Rect content, int scrollY) { }
+
+    private void captureComposedFrame(ActivityScenario<TasksActivity> page, LocalDate day, String anchorTag,
+            String name) throws Exception {
+        int identity = FRAME_SEQUENCE.incrementAndGet();
+        int color = Color.rgb(31 + identity * 37 % 192, 47 + identity * 71 % 176, 63 + identity * 43 % 160);
+        File evidence = new File(captures, "composition");
+        assertTrue(evidence.isDirectory() || evidence.mkdir());
+        AtomicReference<FrameMark> installed = new AtomicReference<>();
+        page.onActivity(activity -> installed.set(installFrameMark(activity, day, anchorTag, color)));
+        FrameMark mark = installed.get();
+        JSONObject receipt = new JSONObject().put("drawIdentity", identity).put("expectedArgb", color)
+                .put("anchor", anchorTag).put("selectedDate", day.toString()).put("scrollY", mark.scrollY())
+                .put("opaqueScreenBounds", mark.bounds().flattenToString())
+                .put("comparedContentBounds", mark.content().flattenToString()).put("kernelRadius", 1);
+        AtomicInteger lastObserved = new AtomicInteger();
+        Bitmap witnessed = null;
         try {
-            awaitHardwareFrame(page);
-            long deadline = SystemClock.uptimeMillis() + 5_000;
-            do {
-                Bitmap candidate = screenshot(instrumentation);
-                try {
-                    if (contentPixelsChanged(before, candidate)) {
-                        saveNativeFrame(candidate, new File(captures, name + ".png"));
-                        return;
-                    }
-                } finally { candidate.recycle(); }
-                SystemClock.sleep(120);
-            } while (SystemClock.uptimeMillis() < deadline);
-            fail("Android still displayed the old content pixels for " + name);
-        } finally { before.recycle(); }
+            try {
+                witnessed = awaitNativePixels(page, new File(evidence, name + "-missing-marker.png"), pixels -> {
+                    lastObserved.set(witnessPixel(pixels, mark));
+                    return containsMark(pixels, mark);
+                });
+                saveNativeFrame(witnessed, new File(evidence, name + "-marked.png"));
+                page.onActivity(activity -> assertFrameState(activity, day, anchorTag, mark));
+            } finally {
+                page.onActivity(activity -> {
+                    mark.anchor().getOverlay().remove(mark.paint());
+                    mark.anchor().invalidate();
+                });
+            }
+            Bitmap marked = witnessed;
+            Bitmap clean = awaitNativePixels(page, new File(evidence, name + "-nonmatching-clean.png"),
+                    pixels -> markerIsAbsent(pixels, mark) && sameContentOutsideMark(marked, pixels, mark));
+            try {
+                page.onActivity(activity -> assertFrameState(activity, day, anchorTag, mark));
+                saveNativeFrame(clean, new File(captures, name + ".png"));
+                receipt.put("cleanFrameMatchesWitnessOutsideMarker", true);
+            } finally { clean.recycle(); }
+        } finally {
+            if (witnessed != null) witnessed.recycle();
+            receipt.put("lastObservedArgb", lastObserved.get()).put("markerComposed", witnessed != null);
+            Files.write(new File(evidence, name + ".json").toPath(), receipt.toString(2).getBytes(StandardCharsets.UTF_8),
+                    StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        }
     }
 
-    private static boolean contentPixelsChanged(Bitmap before, Bitmap after) {
-        assertEquals(before.getWidth(), after.getWidth());
-        assertEquals(before.getHeight(), after.getHeight());
-        int changed = 0;
-        // Sample only the app content, away from system bars and the sides of each card.
-        for (int row = 10; row < 42; row++) for (int column = 5; column < 45; column++) {
-            int x = before.getWidth() * column / 50, y = before.getHeight() * row / 50;
-            int previous = before.getPixel(x, y), current = after.getPixel(x, y);
-            int delta = Math.abs(Color.red(previous) - Color.red(current))
-                    + Math.abs(Color.green(previous) - Color.green(current))
-                    + Math.abs(Color.blue(previous) - Color.blue(current));
-            if (delta >= 60) changed++;
+    private static FrameMark installFrameMark(TasksActivity activity, LocalDate day, String anchorTag, int color) {
+        View body = activity.findViewById(R.id.role_page_body);
+        View anchor = body.findViewWithTag(anchorTag);
+        assertNotNull(anchor);
+        Rect clip = TextFrameWitness.screenClip(anchor);
+        Rect content = TextFrameWitness.screenClip(body);
+        Rect navigation = TextFrameWitness.screenClip(activity.findViewById(R.id.bottom_navigation));
+        WindowInsetsCompat insets = ViewCompat.getRootWindowInsets(body);
+        if (insets != null)
+            content.top = Math.max(content.top, insets.getInsets(WindowInsetsCompat.Type.systemBars()).top);
+        content.bottom = Math.min(content.bottom, navigation.top);
+        int size = Math.max(6, PersonUi.dp(activity, 6));
+        int left = clip.right - size - PersonUi.dp(activity, 4), top = clip.centerY() - size / 2;
+        Rect marker = new Rect(left, top, left + size, top + size);
+        assertTrue("The marker is inside the visible task and above navigation", clip.contains(marker) && content.contains(marker));
+        int[] origin = new int[2];
+        anchor.getLocationOnScreen(origin);
+        ColorDrawable paint = new ColorDrawable(color);
+        paint.setBounds(marker.left - origin[0], marker.top - origin[1], marker.right - origin[0], marker.bottom - origin[1]);
+        ScrollView scroll = activity.findViewById(R.id.role_page_scroll);
+        FrameMark mark = new FrameMark(anchor, paint, marker, content, scroll.getScrollY());
+        assertFrameState(activity, day, anchorTag, mark);
+        anchor.getOverlay().add(paint);
+        anchor.invalidate();
+        return mark;
+    }
+
+    private static void assertFrameState(TasksActivity activity, LocalDate day, String anchorTag, FrameMark mark) {
+        View body = activity.findViewById(R.id.role_page_body);
+        View chosenDay = body.findViewWithTag("tasks_date:" + day);
+        assertNotNull(chosenDay);
+        assertTrue("The witnessed frame belongs to the expected selected date", chosenDay.isSelected());
+        assertSame("The exact task or empty label must still be rendered", mark.anchor(), body.findViewWithTag(anchorTag));
+        ScrollView scroll = activity.findViewById(R.id.role_page_scroll);
+        assertEquals("The witnessed scroll position must remain current", mark.scrollY(), scroll.getScrollY());
+        assertTrue(TextFrameWitness.screenClip(mark.anchor()).contains(mark.bounds()));
+    }
+
+    private Bitmap awaitNativePixels(ActivityScenario<TasksActivity> page, File failed,
+            java.util.function.Predicate<Bitmap> matches) throws Exception {
+        awaitHardwareFrame(page);
+        long deadline = SystemClock.uptimeMillis() + 5_000;
+        while (true) {
+            Bitmap candidate = screenshot(instrumentation);
+            boolean accepted = false;
+            try {
+                accepted = matches.test(candidate);
+                if (accepted) return candidate;
+                if (SystemClock.uptimeMillis() >= deadline) {
+                    saveNativeFrame(candidate, failed);
+                    throw new AssertionError("Android never composed the expected Tasks frame: " + failed.getName());
+                }
+            } finally { if (!accepted) candidate.recycle(); }
+            SystemClock.sleep(100);
         }
-        return changed >= 40;
+    }
+
+    private static int witnessPixel(Bitmap pixels, FrameMark mark) {
+        return pixels.getPixel(mark.bounds().centerX(), mark.bounds().centerY());
+    }
+
+    private static boolean containsMark(Bitmap pixels, FrameMark mark) {
+        int x = mark.bounds().centerX(), y = mark.bounds().centerY();
+        for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++)
+            if (pixels.getPixel(x + dx, y + dy) != mark.paint().getColor()) return false;
+        return true;
+    }
+
+    private static boolean markerIsAbsent(Bitmap pixels, FrameMark mark) {
+        Rect bounds = mark.bounds();
+        for (int y = bounds.top; y < bounds.bottom; y++) for (int x = bounds.left; x < bounds.right; x++)
+            if (pixels.getPixel(x, y) == mark.paint().getColor()) return false;
+        return true;
+    }
+
+    private static boolean sameContentOutsideMark(Bitmap marked, Bitmap clean, FrameMark mark) {
+        Rect content = mark.content(), excluded = mark.bounds();
+        int width = content.width();
+        int[] before = new int[width], after = new int[width];
+        for (int y = content.top; y < content.bottom; y++) {
+            marked.getPixels(before, 0, width, content.left, y, width, 1);
+            clean.getPixels(after, 0, width, content.left, y, width, 1);
+            for (int x = 0; x < width; x++)
+                if (!excluded.contains(content.left + x, y) && before[x] != after[x]) return false;
+        }
+        return true;
     }
 
     public static void captureNativeFrame(Instrumentation instrumentation, ActivityScenario<TasksActivity> page,
