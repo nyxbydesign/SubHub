@@ -861,12 +861,8 @@ public final class DummySubPreviewAndroidTest {
             onView(tag("tasks_title")).perform(revealAboveNavigation(), replaceText(taskTitle), closeSoftKeyboard());
             onView(tag("tasks_refusal_cost")).check(matches(androidx.test.espresso.matcher.ViewMatchers.withEffectiveVisibility(
                     androidx.test.espresso.matcher.ViewMatchers.Visibility.GONE)));
-            AtomicReference<java.time.DayOfWeek> startDay = new AtomicReference<>();
-            scenario.onActivity(activity -> {
-                EditText start = (EditText) tagged(activity, "tasks_start");
-                startDay.set(java.time.LocalDateTime.parse(start.getText().toString().replace(' ', 'T')).getDayOfWeek());
-            });
-            tapTag("tasks_day_" + startDay.get().getValue());
+            onView(tag("tasks_kind_recurring"))
+                    .check(matches(androidx.test.espresso.matcher.ViewMatchers.isSelected()));
             tapTag("tasks_refusal");
             onView(tag("tasks_refusal_cost")).perform(revealAboveNavigation(), replaceText(Integer.toString(cost)), closeSoftKeyboard());
             scenario.recreate();

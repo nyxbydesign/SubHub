@@ -6,7 +6,7 @@
     <string name="tasks_edit">Edit task</string>
     <string name="tasks_save_changes">Save changes</string>
     <string name="tasks_edit_changed">Task changed. Reopen it to edit.</string>
-    <string name="tasks_edit_recurring">Changes apply to this and future occurrences.</string>
+    <string name="tasks_edit_recurring">Today and earlier submissions keep their original schedule and reward.</string>
     <string name="tasks_task_title">Title</string>
     <string name="tasks_body">Instructions</string>
     <string name="tasks_start">Start (yyyy-MM-dd HH:mm)</string>
@@ -84,7 +84,7 @@
     <string name="tasks_proof_error">Add completion text or an attachment.</string>
     <string-array name="tasks_weekdays"><item>Mon</item><item>Tue</item><item>Wed</item><item>Thu</item><item>Fri</item><item>Sat</item><item>Sun</item></string-array>
     <string name="tasks_points_reward">Points reward (optional)</string>
-    <string name="tasks_points_reward_error">Enter a positive whole number of points.</string>
+    <string name="tasks_points_reward_error">Enter a whole number of 0 or more.</string>
     <string name="tasks_forgiven">Forgiven</string>
     <plurals name="tasks_points_reward_amount">
         <item quantity="one">%d point on approval</item>

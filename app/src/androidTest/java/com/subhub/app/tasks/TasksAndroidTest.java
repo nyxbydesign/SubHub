@@ -1,6 +1,7 @@
 package com.subhub.app.tasks;
 
 import static androidx.test.espresso.Espresso.onView;
+import static androidx.test.espresso.Espresso.onData;
 import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.action.ViewActions.closeSoftKeyboard;
 import static androidx.test.espresso.action.ViewActions.replaceText;
@@ -196,11 +197,19 @@ public final class TasksAndroidTest {
             });
             awaitTag(page, "tasks_create");
             tap("tasks_create");
+            onView(withTagValue(is("tasks_kind_recurring")))
+                    .check(matches(androidx.test.espresso.matcher.ViewMatchers.isSelected()));
             edit("tasks_title", titlePrefix + "created");
             edit("tasks_text", "A synthetic task with clear instructions.");
-            edit("tasks_duration", "45");
+            edit("tasks_date", LocalDate.now(ZoneId.systemDefault()).plusDays(1).toString());
+            edit("tasks_start_time", "12:00");
+            edit("tasks_due_time", "12:45");
+            selectCustomWeekdays();
             tap("tasks_day_1"); tap("tasks_day_5"); tap("tasks_refusal");
             tap("tasks_tribute");
+            onView(withTagValue(is("tasks_auto_approve")))
+                    .check(matches(org.hamcrest.Matchers.not(androidx.test.espresso.matcher.ViewMatchers.isChecked())));
+            tap("tasks_auto_approve");
             page.onActivity(activity -> {
                 View body = activity.findViewById(R.id.role_page_body);
                 CheckBox refusal = body.findViewWithTag("tasks_refusal");
@@ -231,13 +240,15 @@ public final class TasksAndroidTest {
             awaitTag(page, "tasks_save");
             onView(withTagValue(is("tasks_refusal"))).check(matches(androidx.test.espresso.matcher.ViewMatchers.isChecked()));
             onView(withTagValue(is("tasks_tribute"))).check(matches(androidx.test.espresso.matcher.ViewMatchers.isChecked()));
+            onView(withTagValue(is("tasks_auto_approve"))).check(matches(androidx.test.espresso.matcher.ViewMatchers.isChecked()));
             tap("tasks_tribute");
             onView(withTagValue(is("tasks_refusal"))).check(matches(androidx.test.espresso.matcher.ViewMatchers.isChecked()));
             onView(withTagValue(is("tasks_zone"))).check(doesNotExist());
             onView(withTagValue(is("tasks_timezone"))).check(matches(withText(
                     context.getString(R.string.tasks_timezone, ZoneId.systemDefault().getId()))));
             onView(withTagValue(is("tasks_title"))).check(matches(withText(titlePrefix + "created")));
-            onView(withTagValue(is("tasks_duration"))).check(matches(withText("45")));
+            onView(withTagValue(is("tasks_start_time"))).check(matches(withText("12:00")));
+            onView(withTagValue(is("tasks_due_time"))).check(matches(withText("12:45")));
             onView(withTagValue(is("tasks_title"))).perform(NativeUiActions.revealAboveNavigation());
             capture("tasks-create");
             tap("tasks_save");
@@ -247,6 +258,7 @@ public final class TasksAndroidTest {
             assertEquals(45 * 60_000L, created.durationMillis);
             assertEquals(EnumSet.of(DayOfWeek.MONDAY, DayOfWeek.FRIDAY), created.weekdays);
             assertTrue(created.allowRefusal);
+            assertTrue(created.autoApprove);
             assertFalse(created.failureTribute);
             assertEquals(ZoneId.systemDefault(), created.zone);
             try {
@@ -551,7 +563,7 @@ public final class TasksAndroidTest {
         View create = body.findViewWithTag("tasks_create");
         out.append("; createPresent=").append(create != null)
                 .append("; createEnabled=").append(create != null && create.isEnabled())
-                .append("; scheduledPresent=").append(body.findViewWithTag("tasks_group:scheduled") != null)
+                .append("; oneTimePresent=").append(body.findViewWithTag("tasks_group:one_time") != null)
                 .append("; formPresent=").append(body.findViewWithTag("tasks_save") != null)
                 .append("; errorPresent=").append(body.findViewWithTag("tasks_error") != null);
         try {
@@ -902,9 +914,9 @@ public final class TasksAndroidTest {
                     Instant.ofEpochMilli(approvedProof.at));
             page.onActivity(activity -> {
                 ViewGroup body = activity.findViewById(R.id.role_page_body);
-                assertGroupedTask(body, "active", running);
+                assertGroupedTask(body, "one_time", running);
                 assertGroupedTask(body, "pending", approved);
-                assertGroupedTask(body, "scheduled", scheduled);
+                assertGroupedTask(body, "one_time", scheduled);
             });
             page.onActivity(this::assertNarrowPreviewTiming);
             openTask(page, scheduled);
@@ -1823,7 +1835,7 @@ public final class TasksAndroidTest {
             onView(withTagValue(is("tasks_title"))).check(matches(withText(task.title)));
             onView(withTagValue(is("tasks_text"))).check(matches(withText(task.text)));
             onView(withText(R.string.tasks_edit_recurring)).check(matches(isDisplayed()));
-            for (String fixedField : List.of("tasks_start", "tasks_duration", "tasks_refusal", "tasks_tribute"))
+            for (String fixedField : List.of("tasks_date", "tasks_refusal", "tasks_tribute"))
                 onView(withTagValue(is(fixedField))).check(doesNotExist());
             tap("tasks_save_edit");
             awaitTag(page, detail);
@@ -1839,27 +1851,40 @@ public final class TasksAndroidTest {
             tap(editAction);
             edit("tasks_title", changedTitle);
             edit("tasks_text", changedInstructions);
+            edit("tasks_start_time", "20:30");
+            edit("tasks_due_time", "01:00");
+            LocalDate tomorrow = LocalDate.now(task.zone).plusDays(1);
+            selectCustomWeekdays();
+            tap("tasks_day_" + tomorrow.getDayOfWeek().getValue());
+            tap("tasks_auto_approve");
             page.recreate();
             awaitTag(page, "tasks_save_edit");
             onView(withTagValue(is("tasks_title"))).check(matches(withText(changedTitle)));
             onView(withTagValue(is("tasks_text"))).check(matches(withText(changedInstructions)));
+            onView(withTagValue(is("tasks_start_time"))).check(matches(withText("20:30")));
+            onView(withTagValue(is("tasks_due_time"))).check(matches(withText("01:00")));
+            onView(withTagValue(is("tasks_auto_approve"))).check(matches(androidx.test.espresso.matcher.ViewMatchers.isChecked()));
             tap("tasks_save_edit");
-            await(() -> changedTitle.equals(row(task).task.title));
+            await(() -> changedTitle.equals(store.load(scope).schedule(task.id).definition().title));
             awaitTag(page, detail);
             assertEquals(originalActions + 1, store.load(scope).json().getJSONArray("actions").length());
-            TaskEngine.Occurrence edited = row(task);
-            assertEquals(occurrence, edited.id);
-            assertEquals(changedInstructions, edited.task.text);
-            assertEquals(task.firstStart, edited.task.firstStart);
-            assertEquals(task.zone, edited.task.zone);
-            assertEquals(task.durationMillis, edited.task.durationMillis);
-            assertEquals(task.weekdays, edited.task.weekdays);
-            assertEquals(task.allowRefusal, edited.task.allowRefusal);
-            assertEquals(task.failureTribute, edited.task.failureTribute);
-            assertEquals(task.pointsReward, edited.task.pointsReward);
-            LocalDate next = task.nextDate(task.firstStart.toLocalDate().plusDays(1));
-            assertNotNull(next);
-            assertEquals(changedTitle, store.load(scope).occurrence(task.id, next, System.currentTimeMillis()).task.title);
+            TaskEngine.Occurrence today = row(task);
+            assertEquals(occurrence, today.id);
+            assertEquals(task.title, today.task.title);
+            assertEquals(task.text, today.task.text);
+            assertEquals(task.durationMillis, today.task.durationMillis);
+            assertFalse(today.task.autoApprove);
+            TaskDefinition future = store.load(scope).occurrence(task.id, tomorrow, System.currentTimeMillis()).task;
+            assertEquals(task.id, future.id);
+            assertEquals(changedTitle, future.title);
+            assertEquals(changedInstructions, future.text);
+            assertEquals(task.zone, future.zone);
+            assertEquals(java.time.LocalTime.of(20, 30), future.firstStart.toLocalTime());
+            assertEquals(270 * 60_000L, future.durationMillis);
+            assertEquals(Set.of(tomorrow.getDayOfWeek()), future.weekdays);
+            assertEquals(task.allowRefusal, future.allowRefusal);
+            assertEquals(task.failureTribute, future.failureTribute);
+            assertTrue(future.autoApprove);
         }
 
         ControllerPinManager.enterSubMode();
@@ -1879,6 +1904,71 @@ public final class TasksAndroidTest {
             openTask(page, task);
             awaitTag(page, "accept:" + occurrence);
             onView(withTagValue(is(editAction))).check(doesNotExist());
+            androidx.test.espresso.Espresso.pressBack();
+            awaitTag(page, "task_edit_routine:" + task.id);
+        }
+    }
+
+    @Test public void subWeekShowsTheSelectedOccurrenceAndKeepsThatDayAfterRecreation() throws Exception {
+        ZoneId zone = ZoneId.systemDefault();
+        LocalDate today = LocalDate.now(zone);
+        LocalDate monday = today.minusDays(today.getDayOfWeek().getValue() - 1L);
+        LocalDate alternate = today.equals(monday.plusDays(6)) ? today.minusDays(1) : today.plusDays(1);
+        LocalDateTime start = monday.atTime(22, 30);
+        TaskDefinition task = new TaskDefinition(UUID.randomUUID().toString(), titlePrefix + "week",
+                "Synthetic recurring task", start, zone, 60 * 60_000L,
+                EnumSet.allOf(DayOfWeek.class), false, false, null);
+        store.append(scope, new TaskAction(UUID.randomUUID().toString(), task.id, TaskAction.Kind.CREATE,
+                null, Math.min(System.currentTimeMillis(), task.start(monday).toEpochMilli() - 1),
+                "", "", List.of(), task), true, false);
+        ControllerPinManager.enterSubMode();
+        String day = "tasks_date:" + alternate;
+        try (ActivityScenario<TasksActivity> page = launch()) {
+            awaitTag(page, "tasks_week");
+            tap(day);
+            awaitTag(page, "task_open:" + task.occurrenceId(alternate));
+            page.recreate();
+            awaitTag(page, day);
+            onView(withTagValue(is(day))).check(matches(androidx.test.espresso.matcher.ViewMatchers.isSelected()));
+            awaitTag(page, "task_open:" + task.occurrenceId(alternate));
+            page.onActivity(activity -> {
+                View week = activity.findViewById(R.id.role_page_body).findViewWithTag("tasks_week");
+                assertTrue(week.getBackground() instanceof android.graphics.drawable.GradientDrawable);
+                var fill = ((android.graphics.drawable.GradientDrawable) week.getBackground()).getColor();
+                assertNotNull("The existing card has a solid theme fill", fill);
+                assertEquals(activity.getColor(R.color.surface_card), fill.getDefaultColor());
+            });
+        }
+    }
+
+    @Test public void proofDraftKeepsItsObservedDateAcrossOneTimeReschedule() throws Exception {
+        TaskDefinition task = seed("proof before reschedule", false);
+        TaskEngine.Occurrence original = row(task);
+        ControllerPinManager.enterSubMode();
+        try (ActivityScenario<TasksActivity> page = launch()) {
+            openTask(page, task);
+            tap("request:" + original.id);
+            String proof = "Synthetic proof for the original task window";
+            edit("tasks_text", proof);
+
+            var moved = new TaskDefinition(task.id, task.title, task.text, original.date.plusDays(2)
+                    .atTime(task.firstStart.toLocalTime()), task.zone, task.durationMillis, Set.of(),
+                    task.allowRefusal, task.failureTribute, task.attachment, task.pointsReward, task.pointsRefusalCost,
+                    task.autoApprove);
+            store.append(scope, new TaskAction(UUID.randomUUID().toString(), task.id, TaskAction.Kind.REVISE,
+                    original.date, System.currentTimeMillis(), "", "", List.of(), moved, original.revisionId), true, false);
+            assertEquals(TaskEngine.Status.SCHEDULED, row(task).status);
+
+            page.recreate();
+            awaitTag(page, "tasks_send");
+            onView(withTagValue(is("tasks_text"))).check(matches(withText(proof)));
+            tap("tasks_send");
+            await(() -> row(task).status == TaskEngine.Status.PENDING);
+            TaskEngine.Occurrence submitted = row(task);
+            assertEquals(original.id, submitted.id);
+            assertEquals(original.date, submitted.date);
+            assertEquals(original.date, submitted.submission.date);
+            assertEquals(proof, submitted.submission.text);
         }
     }
 
@@ -2000,6 +2090,12 @@ public final class TasksAndroidTest {
     }
     private void tap(String tag) {
         onView(withTagValue(is(tag))).perform(NativeUiActions.revealAboveNavigation(), click());
+        instrumentation.waitForIdleSync();
+    }
+
+    private void selectCustomWeekdays() {
+        tap("tasks_frequency");
+        onData(is(context.getString(R.string.tasks_selected_days))).perform(click());
         instrumentation.waitForIdleSync();
     }
     private void edit(String tag, String text) {
