@@ -54,11 +54,329 @@ public class TaskEngineTest {
     private static TaskDefinition retitle(TaskDefinition task, String title, TaskAttachment attachment) {
         return new TaskDefinition(task.id, title, "Revised instructions", task.firstStart, task.zone,
                 task.durationMillis, task.weekdays, task.allowRefusal, task.failureTribute, attachment,
-                task.pointsReward, task.pointsRefusalCost);
+                task.pointsReward, task.pointsRefusalCost, task.autoApprove);
     }
 
     private static TaskAction edit(String id, TaskDefinition replacement, LocalDate date, long at, String preceding) {
         return new TaskAction(id, replacement.id, EDIT, date, at, "", "", Collections.emptyList(), replacement, preceding);
+    }
+
+    private static TaskAction revision(String id, TaskDefinition replacement, LocalDate date, long at, String preceding) {
+        return new TaskAction(id, replacement.id, REVISE, date, at, "", "", Collections.emptyList(), replacement, preceding);
+    }
+
+    private static TaskDefinition terms(TaskDefinition task, LocalDate date, int hour,
+            long duration, java.util.Set<DayOfWeek> weekdays, int reward, boolean autoApprove) {
+        return new TaskDefinition(task.id, task.title, task.text, date.atTime(hour, 0), task.zone,
+                duration, weekdays, task.allowRefusal, task.failureTribute, task.attachment,
+                reward, task.pointsRefusalCost, autoApprove);
+    }
+
+    @Test public void revisionChangesOnlyFutureScheduleAndAllowsPreviouslyUnscheduledDays() throws Exception {
+        TaskDefinition task = terms(definition(false, false), DATE, 9, 3_600_000,
+                EnumSet.of(DayOfWeek.MONDAY, DayOfWeek.TUESDAY), 12, false);
+        TaskEngine engine = engine(task);
+        long today = task.start(DATE).toEpochMilli();
+        TaskDefinition updated = terms(task, DATE, 18, 7_200_000,
+                EnumSet.of(DayOfWeek.WEDNESDAY, DayOfWeek.FRIDAY), 15, true);
+        TaskAction changed = revision("schedule", updated, DATE.plusDays(1), today, "create-a");
+        assertThrows(IllegalStateException.class, () -> engine.requireEditable(
+                revision("retroactive", updated, DATE, today, "create-a"), today));
+        assertThrows(SecurityException.class, () -> engine.apply(changed, false));
+        engine.requireEditable(changed, today);
+        assertTrue(engine.apply(changed, true));
+        assertFalse(engine.apply(changed, true));
+        assertThrows(IllegalStateException.class, () -> engine.requireEditable(
+                revision("stale", updated, DATE.plusDays(1), today + 1, "create-a"), today + 1));
+
+        TaskEngine restored = replay(engine);
+        assertEquals("create-a", restored.occurrence(task.id, DATE, today).revisionId);
+        assertEquals(12, restored.occurrence(task.id, DATE, today).task.pointsReward);
+        assertFalse(restored.scheduled(task.id, DATE.plusDays(1)));
+        assertEquals(DATE.plusDays(2), restored.nextOccurrenceDate(task.id, DATE.plusDays(1)));
+        assertEquals(DATE.plusDays(4), restored.nextOccurrenceDate(task.id, DATE.plusDays(3)));
+        TaskEngine.Occurrence next = restored.occurrence(task.id, DATE.plusDays(2), today);
+        assertEquals(task.id + ":" + DATE.plusDays(2), next.id);
+        assertEquals(18, next.task.firstStart.getHour());
+        assertEquals(7_200_000, next.task.durationMillis);
+        assertTrue(next.task.autoApprove);
+        assertEquals(15, next.task.pointsReward);
+        assertEquals(DATE.plusDays(1), restored.schedule(task.id).effectiveDate());
+        assertTrue(restored.hasRevisions());
+        assertTrue(restored.hasPublishedPositiveRewards());
+        assertTrue(restored.hasPublishedReward(changed.id));
+    }
+
+    @Test public void removedOccurrenceKeepsValidOfflineProofAndTheObservedTermsOnEitherReplayOrder() throws Exception {
+        TaskDefinition task = terms(definition(false, false), DATE, 9, 3_600_000,
+                EnumSet.of(DayOfWeek.MONDAY, DayOfWeek.TUESDAY), 12, false);
+        long now = task.start(DATE).toEpochMilli();
+        LocalDate removed = DATE.plusDays(1);
+        long submitted = task.start(removed).toEpochMilli();
+        TaskDefinition updated = terms(task, DATE, 18, 7_200_000,
+                EnumSet.of(DayOfWeek.WEDNESDAY), 15, true);
+        TaskAction change = revision("schedule-offline", updated, removed, now, "create-a");
+        TaskAction originalProof = action("offline-original-proof", task, SUBMIT, removed, submitted, "");
+        for (boolean changeFirst : List.of(true, false)) {
+            TaskEngine engine = engine(task);
+            engine.apply(changeFirst ? change : originalProof, changeFirst);
+            engine.apply(changeFirst ? originalProof : change, !changeFirst);
+            TaskEngine.Occurrence pending = engine.occurrence(task.id, removed, submitted);
+            assertEquals(PENDING, pending.status);
+            assertFalse(pending.task.autoApprove);
+            assertEquals(12, pending.task.pointsReward);
+            engine.apply(action("approval-offline", task, ACCEPT, removed, submitted + 1, originalProof.id), true);
+            TaskEngine restored = replay(engine);
+            assertEquals(ACCEPTED, restored.occurrence(task.id, removed, submitted).status);
+            assertEquals(12, restored.occurrence(task.id, removed, submitted).task.pointsReward);
+            assertEquals(1, restored.pointsApprovals().size());
+            assertEquals(DATE.plusDays(2), restored.nextOccurrenceDate(task.id, removed));
+        }
+    }
+
+    @Test public void rescheduledOneTimeTaskHasOneOccurrenceAcrossOldAndNewDates() throws Exception {
+        TaskDefinition task = terms(definition(false, false), DATE, 9, 3_600_000,
+                EnumSet.noneOf(DayOfWeek.class), 12, false);
+        TaskDefinition updated = terms(task, DATE.plusDays(3), 18, 7_200_000,
+                EnumSet.noneOf(DayOfWeek.class), 20, true);
+        long start = task.start(DATE).toEpochMilli();
+        long movedStart = updated.start(DATE.plusDays(3)).toEpochMilli();
+        TaskAction moved = revision("move-once", updated, DATE, start - 1, "create-a");
+        TaskAction oldProof = action("offline-proof", task, SUBMIT, DATE, start + 1, "");
+        for (boolean moveFirst : List.of(true, false)) {
+            TaskEngine engine = engine(task);
+            if (moveFirst) {
+                engine.requireEditable(moved, start - 1);
+                engine.apply(moved, true);
+                assertFalse(engine.scheduled(task.id, DATE));
+                assertEquals(DATE.plusDays(3), engine.nextOccurrenceDate(task.id, DATE));
+                assertEquals(task.occurrenceId(DATE), engine.occurrence(task.id, DATE.plusDays(3), movedStart).id);
+                assertEquals(DATE.plusDays(3), engine.occurrence(task.occurrenceId(DATE), movedStart).date);
+                engine.apply(oldProof, false);
+            } else {
+                engine.apply(oldProof, false);
+                assertThrows(IllegalStateException.class, () -> engine.requireEditable(moved, start + 1));
+                engine.apply(moved, true);
+            }
+            engine.apply(action("approve-offline-once", task, ACCEPT, DATE, start + 2, oldProof.id), true);
+            TaskEngine restored = replay(engine);
+            assertEquals(1, restored.recorded(movedStart).size());
+            TaskEngine.Occurrence done = restored.occurrence(task.occurrenceId(DATE), movedStart);
+            assertEquals(DATE, done.date);
+            assertEquals(ACCEPTED, done.status);
+            assertEquals(12, done.task.pointsReward);
+            assertEquals(1, restored.pointsApprovals().size());
+            TaskAction newProof = new TaskAction("duplicate-after-move", task.id, SUBMIT, DATE.plusDays(3),
+                    movedStart, "Second proof", "", List.of(), null, moved.id);
+            assertThrows(IllegalStateException.class, () -> restored.apply(newProof, false));
+        }
+    }
+
+    @Test public void automationKeepsEarlierEligibleProofButRequiresTheCurrentScheduleAndReward() throws Exception {
+        TaskDefinition original = terms(definition(false, false), DATE, 9, 3_600_000,
+                EnumSet.of(DayOfWeek.MONDAY, DayOfWeek.TUESDAY), 12, true);
+        long start = original.start(DATE).toEpochMilli();
+        LocalDate next = DATE.plusDays(1);
+        long nextStart = original.start(next).toEpochMilli();
+        List<TaskDefinition> replacements = List.of(
+                terms(original, DATE, 9, 3_600_000, original.weekdays, 12, true),
+                terms(original, DATE, 9, 3_600_000, original.weekdays, 12, false),
+                terms(original, DATE, 9, 3_600_000, original.weekdays, 4, true),
+                terms(original, DATE, 10, 3_600_000, original.weekdays, 12, true),
+                terms(original, DATE, 9, 5_400_000, original.weekdays, 12, true),
+                terms(original, DATE, 9, 3_600_000, EnumSet.of(DayOfWeek.WEDNESDAY), 12, true));
+        for (int i = 0; i < replacements.size(); i++) {
+            TaskEngine engine = engine(original);
+            engine.apply(revision("automation-change", replacements.get(i), next, start, "create-a"), true);
+            TaskAction today = action("proof-today", original, SUBMIT, DATE, start + 1, "");
+            TaskAction staleTomorrow = action("proof-with-old-terms", original, SUBMIT, next, nextStart + 1, "");
+            engine.apply(today, false);
+            engine.apply(staleTomorrow, false);
+            assertTrue(engine.canAutoApprove(engine.occurrence(original.id, DATE, start)));
+            TaskEngine.Occurrence nextPending = engine.occurrence(original.id, next, nextStart);
+            assertEquals(PENDING, nextPending.status);
+            assertFalse(engine.canAutoApprove(nextPending));
+            assertEquals(12, nextPending.task.pointsReward);
+        }
+        TaskEngine manual = engine(original);
+        manual.apply(action("outside", original, OUTSIDE, DATE, start, ""), false);
+        assertFalse(manual.canAutoApprove(manual.occurrence(original.id, DATE, start)));
+    }
+
+    @Test public void automationRequiresTheAuthoredInstructionsRevision() throws Exception {
+        TaskDefinition original = terms(definition(false, false), DATE, 9, 3_600_000,
+                EnumSet.of(DayOfWeek.MONDAY, DayOfWeek.TUESDAY), 12, true);
+        TaskDefinition updated = new TaskDefinition(original.id, original.title, "New proof instructions",
+                original.firstStart, original.zone, original.durationMillis, original.weekdays,
+                original.allowRefusal, original.failureTribute, original.attachment,
+                original.pointsReward, original.pointsRefusalCost, original.autoApprove);
+        LocalDate next = DATE.plusDays(1);
+        long start = original.start(next).toEpochMilli();
+        TaskAction changed = revision("new-instructions", updated, next, original.start(DATE).toEpochMilli(), "create-a");
+        for (boolean current : List.of(false, true)) {
+            TaskEngine engine = engine(original);
+            engine.apply(changed, true);
+            engine.apply(new TaskAction("proof", original.id, SUBMIT, next, start, "Done", "", List.of(), null,
+                    current ? changed.id : ""), false);
+            TaskEngine restored = replay(engine);
+            TaskEngine.Occurrence pending = restored.occurrence(original.id, next, start);
+            assertEquals(PENDING, pending.status);
+            assertEquals(current ? updated.text : original.text, pending.task.text);
+            assertEquals(12, pending.task.pointsReward);
+            assertEquals(current, restored.canAutoApprove(pending));
+        }
+    }
+
+    @Test public void offlineDeadlineOutcomeKeepsTheOriginalOneTimeTermsAcrossAReschedule() throws Exception {
+        TaskDefinition original = terms(definition(false, true), DATE, 9, 3_600_000,
+                EnumSet.noneOf(DayOfWeek.class), 12, false);
+        LocalDate movedDate = DATE.plusDays(3);
+        TaskDefinition replacement = terms(original, movedDate, 18, 7_200_000,
+                EnumSet.noneOf(DayOfWeek.class), 20, true);
+        long start = original.start(DATE).toEpochMilli();
+        long deadline = original.end(DATE).toEpochMilli();
+        long movedStart = replacement.start(movedDate).toEpochMilli();
+        TaskAction move = revision("move-offline-once", replacement, DATE, start - 1, "create-a");
+        String identity = original.occurrenceId(DATE);
+        for (TaskAction.Kind kind : List.of(TIMEOUT, SKIP)) {
+            TaskAction outcome = action("offline-deadline", original, kind, DATE, deadline, "");
+            for (boolean moveFirst : List.of(true, false)) {
+                TaskEngine engine = engine(original);
+                assertTrue(engine.apply(moveFirst ? move : outcome, moveFirst));
+                assertTrue(engine.apply(moveFirst ? outcome : move, !moveFirst));
+                assertFalse(engine.apply(outcome, false));
+                TaskEngine reopened = replay(engine);
+                assertEquals(1, reopened.recorded(movedStart).size());
+                TaskEngine.Occurrence recorded = reopened.occurrence(identity, movedStart);
+                assertEquals(identity, recorded.id);
+                assertEquals(DATE, recorded.date);
+                assertEquals("create-a", recorded.revisionId);
+                assertEquals(deadline, recorded.task.end(recorded.date).toEpochMilli());
+                assertEquals(12, recorded.task.pointsReward);
+                assertFalse(recorded.task.autoApprove);
+                assertEquals(kind == TIMEOUT ? TIMED_OUT : SKIPPED, recorded.status);
+                assertEquals(kind == TIMEOUT ? 1 : 0,
+                        reopened.recorded(movedStart).stream().filter(TaskEngine.Occurrence::failed).count());
+                assertFalse(reopened.scheduled(original.id, movedDate));
+                assertNull(reopened.nextOccurrenceDate(original.id, movedDate));
+                assertTrue(reopened.pointsApprovals().isEmpty());
+            }
+        }
+    }
+
+    @Test public void oneTimeCancellationOfTheAuthoredDateConvergesAcrossOlderSubActions() throws Exception {
+        TaskDefinition original = terms(definition(true, true), DATE, 9, 3_600_000,
+                EnumSet.noneOf(DayOfWeek.class), 12, false);
+        LocalDate movedDate = DATE.plusDays(3);
+        TaskDefinition replacement = terms(original, movedDate, 18, 7_200_000,
+                EnumSet.noneOf(DayOfWeek.class), 20, true);
+        long start = original.start(DATE).toEpochMilli();
+        long end = original.end(DATE).toEpochMilli();
+        long cancelledAt = end + 1_000;
+        TaskAction move = revision("move-offline-once", replacement, DATE, start - 1, "create-a");
+        TaskAction cancellation = action("cancel-authored-date", original, CANCEL_ONCE, movedDate, cancelledAt, "");
+        for (TaskAction.Kind kind : List.of(SUBMIT, REFUSE_ONCE, TIMEOUT)) {
+            long actedAt = kind == TIMEOUT ? end : start + 1;
+            TaskAction old = action("prior-offline-action", original, kind, DATE, actedAt, "");
+            for (boolean cancelFirst : List.of(false, true)) {
+                TaskEngine engine = engine(original);
+                assertTrue(engine.apply(move, true));
+                assertTrue(engine.apply(cancelFirst ? cancellation : old, cancelFirst));
+                assertTrue(engine.apply(cancelFirst ? old : cancellation, !cancelFirst));
+                assertFalse(engine.apply(cancellation, true));
+                TaskEngine reopened = replay(engine);
+                assertEquals(1, reopened.recorded(cancelledAt).size());
+                TaskEngine.Occurrence row = reopened.occurrence(original.occurrenceId(DATE), cancelledAt);
+                assertEquals(CANCELLED, row.status);
+                assertEquals(DATE, row.date);
+                assertEquals("create-a", row.revisionId);
+                assertEquals(12, row.task.pointsReward);
+                assertEquals(cancelFirst || kind == SUBMIT ? cancelledAt : actedAt, row.historyEnteredAt);
+                assertEquals(cancelledAt, row.outcomeAt);
+                assertNull(row.submission);
+                assertEquals(kind, reopened.action(old.id).kind);
+                assertTrue(reopened.pointsApprovals().isEmpty());
+                assertTrue(reopened.cancelled(original.id, movedDate));
+            }
+        }
+    }
+
+    @Test public void oneTimeCancellationCannotUseAnUnscheduledDateOrAnUnpinnedIdentityAlias() throws Exception {
+        TaskDefinition original = terms(definition(false, false), DATE, 9, 3_600_000,
+                EnumSet.noneOf(DayOfWeek.class), 12, false);
+        LocalDate movedDate = DATE.plusDays(3);
+        TaskDefinition replacement = terms(original, movedDate, 18, 7_200_000,
+                EnumSet.noneOf(DayOfWeek.class), 20, true);
+        long start = original.start(DATE).toEpochMilli();
+        TaskEngine engine = engine(original);
+        assertTrue(engine.apply(revision("move-offline-once", replacement, DATE, start - 1, "create-a"), true));
+        assertThrows(IllegalArgumentException.class, () -> engine.apply(
+                action("unknown-date", original, CANCEL_ONCE, DATE.plusDays(1), start, ""), true));
+        assertThrows(SecurityException.class, () -> engine.apply(
+                action("identity-date-only", original, CANCEL_ONCE, DATE, start, ""), true));
+        assertThrows(SecurityException.class, () -> engine.apply(
+                action("wrong-writer", original, CANCEL_ONCE, movedDate, start, ""), false));
+        assertFalse(engine.cancelled(original.id, movedDate));
+        assertTrue(engine.recorded(start).isEmpty());
+    }
+
+    @Test public void oneTimeMoveEarlierUsesNewScheduleAndRetainsOriginalLedgerIdentity() throws Exception {
+        TaskDefinition task = terms(definition(false, false), DATE.plusDays(3), 9, 3_600_000,
+                EnumSet.noneOf(DayOfWeek.class), 12, false);
+        long now = DATE.atTime(8, 0).atZone(task.zone).toInstant().toEpochMilli();
+        TaskEngine engine = new TaskEngine();
+        engine.apply(new TaskAction("new-once", task.id, CREATE, null, now, "", "", List.of(), task), true);
+        TaskDefinition updated = terms(task, DATE.plusDays(1), 18, 7_200_000,
+                EnumSet.noneOf(DayOfWeek.class), 20, true);
+        TaskAction moved = revision("move-earlier", updated, DATE.plusDays(3), now + 1, "new-once");
+        engine.requireEditable(moved, now + 1);
+        assertTrue(engine.apply(moved, true));
+        LocalDate actual = DATE.plusDays(1);
+        long start = updated.start(actual).toEpochMilli();
+        assertEquals(actual, engine.nextOccurrenceDate(task.id, DATE));
+        String observed = engine.subActionRevision(task.id, actual, moved.id, start);
+        TaskAction proof = new TaskAction("proof-moved-earlier", task.id, SUBMIT, actual,
+                start, "Done", "", List.of(), null, observed);
+        assertTrue(engine.apply(proof, false));
+        assertTrue(engine.apply(action("accepted-moved-earlier", task, ACCEPT, actual, start + 1, proof.id), true));
+        TaskEngine.Occurrence done = replay(engine).occurrence(task.occurrenceId(DATE.plusDays(3)), start);
+        assertEquals(ACCEPTED, done.status);
+        assertEquals(actual, done.date);
+        assertEquals(20, done.task.pointsReward);
+        assertTrue(done.task.autoApprove);
+    }
+
+    @Test public void publishedRevisionZeroRewardRemainsAuthoritativeAndPrivatePolicyNeverWires() throws Exception {
+        TaskDefinition task = terms(definition(false, false), DATE, 9, 3_600_000,
+                EnumSet.allOf(DayOfWeek.class), 12, false);
+        TaskEngine author = engine(task);
+        TaskEngine receiver = new TaskEngine();
+        receiver.apply(TaskAction.parse(create(task).wireJson()), true);
+        assertFalse(author.hasPublishedReward("create-a"));
+        LocalDate boundary = DATE.plusDays(1);
+        long today = task.start(DATE).toEpochMilli();
+        TaskDefinition first = terms(task, DATE, 18, 7_200_000, task.weekdays, 20, true);
+        TaskAction quoted = revision("quote-reward", first, boundary, today, "create-a");
+        assertTrue(TaskAction.parse(quoted.json()).definition.autoApprove);
+        assertFalse(quoted.wireJson(true).getJSONObject("definition").has("autoApprove"));
+        assertEquals(20, TaskAction.parse(quoted.wireJson(true)).definition.pointsReward);
+        assertTrue(author.publishesReward(quoted));
+        author.apply(quoted, true);
+        receiver.apply(TaskAction.parse(quoted.wireJson(true)), true);
+        TaskDefinition free = terms(first, DATE, 18, 7_200_000, task.weekdays, 0, true);
+        TaskAction zero = revision("zero-reward", free, boundary, today + 1, quoted.id);
+        author.apply(zero, true);
+        receiver.apply(TaskAction.parse(zero.wireJson(true)), true);
+        assertTrue(receiver.hasPublishedReward(zero.id));
+        assertEquals(0, receiver.occurrence(task.id, boundary, today).task.pointsReward);
+        TaskAction wording = edit("wording-after-quote", retitle(free, "Updated title", null),
+                boundary, today + 2, zero.id);
+        assertTrue(author.publishesReward(wording));
+        assertTrue(receiver.publishesReward(wording));
+        receiver.apply(TaskAction.parse(wording.wireJson(true)), true);
+        assertTrue(replay(receiver).hasPublishedReward(wording.id));
+        assertEquals(0, receiver.schedule(task.id).definition().pointsReward);
+        assertFalse(receiver.schedule(task.id).definition().autoApprove);
     }
 
     @Test public void recurringEditAppliesFromTheSelectedDateAndKeepsTheRevisionShownWithProof() throws Exception {
@@ -461,6 +779,7 @@ public class TaskEngineTest {
             TaskAction attempt = switch (kind) {
                 case CREATE -> create(task);
                 case EDIT -> edit("wrong-writer", task, DATE, at, "create-a");
+                case REVISE -> revision("wrong-writer", task, DATE.plusDays(1), at, "create-a");
                 default -> action("wrong-writer", task, kind, DATE, at,
                         kind == ACCEPT || kind == DENY ? "request" : "");
             };

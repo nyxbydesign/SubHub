@@ -2432,6 +2432,8 @@ public final class RemoteFeature {
             @Override public int taskCancelVersion() { return 1; }
             @Override public int taskEditVersion() { return com.subhub.app.tasks.TaskPeer.EDIT_VERSION; }
             @Override public void taskEditCapabilityChanged() { com.subhub.app.tasks.TaskRuntime.get(context).authoringCapabilityChanged(); }
+            @Override public int taskRevisionVersion() { return com.subhub.app.tasks.TaskPeer.REVISION_VERSION; }
+            @Override public void taskRevisionCapabilityChanged() { com.subhub.app.tasks.TaskRuntime.get(context).authoringCapabilityChanged(); }
             @Override public int taskRefusalCostVersion() { return com.subhub.app.tasks.TaskPeer.REFUSAL_COST_VERSION; }
             @Override public void taskRefusalCostCapabilityChanged() { com.subhub.app.tasks.TaskRuntime.get(context).authoringCapabilityChanged(); }
             @Override public boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception {

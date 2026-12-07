@@ -150,6 +150,13 @@ public class TaskPeerAndroidTest {
         java.lang.reflect.Method method = RemoteStore.class.getDeclaredMethod(name, types); method.setAccessible(true);
         return invoke(store, method, args);
     }
+
+    private void taskCapability(String capability, String value) throws Exception {
+        for (String identity : List.of(domId, subId)) {
+            peerMethod("putMetadata", new Class<?>[]{String.class, String.class, String.class, String.class},
+                    identity, generation, capability, value);
+        }
+    }
     private void pair() throws Exception {
         long now = System.currentTimeMillis(); PairingInvite invite = PairingInvite.create(domId, "fixture", now);
         generation = invite.id;
@@ -458,13 +465,19 @@ public class TaskPeerAndroidTest {
     }
 
     private boolean[] observedTaskLane(boolean syncBlocks, List<String> frames, boolean dropSubReceipt) throws Exception {
+        return observedTaskLane(syncBlocks, frames, dropSubReceipt, () -> {});
+    }
+
+    private boolean[] observedTaskLane(boolean syncBlocks, List<String> frames, boolean dropSubReceipt,
+            Runnable beforeSubActions) throws Exception {
         var worker = Executors.newSingleThreadExecutor();
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
                 Socket domSocket = new Socket(InetAddress.getLoopbackAddress(), server.getLocalPort());
                 Socket subSocket = server.accept()) {
-            Future<Boolean> sub = worker.submit(() -> exchangeTasks(connection(subSocket, domId, frames, dropSubReceipt),
-                    subPeer, deadline, PeerSyncLane.INTERACTIVE, () -> {}, false, syncBlocks));
+            Future<Boolean> sub = worker.submit(() -> exchangeTasks(
+                    connection(subSocket, domId, frames, dropSubReceipt, beforeSubActions), subPeer,
+                    deadline, PeerSyncLane.INTERACTIVE, () -> {}, false, syncBlocks));
             try {
                 boolean dom = exchangeTasks(connection(domSocket, subId, frames, false), domPeer,
                         deadline, PeerSyncLane.INTERACTIVE, () -> {}, false, syncBlocks);
@@ -513,6 +526,118 @@ public class TaskPeerAndroidTest {
         for (String hash : hashes) assertTrue(received.isComplete(hash));
         assertEquals(head, runtime.store.received(subScope));
         assertArrayEquals(new boolean[]{false, false}, session(true, calls, false));
+    }
+
+    @Test public void revisedTaskPageWaitsForCompatibleLedgerAndRewardReceipt() throws Exception {
+        taskCapability("tasks_version", "1");
+        taskCapability(TaskPeer.EDIT_CAPABILITY, "1");
+        var frames = Collections.synchronizedList(new ArrayList<String>());
+        long now = System.currentTimeMillis();
+        LocalDate today = LocalDate.ofInstant(Instant.ofEpochMilli(now), ZoneOffset.UTC);
+        LocalDate tomorrow = today.plusDays(1);
+        Set<DayOfWeek> daily = EnumSet.allOf(DayOfWeek.class);
+        TaskDefinition original = new TaskDefinition("routine-revision-fixture", "Read", "Synthetic routine",
+                today.atTime(22, 0), ZoneOffset.UTC, 3_600_000L, daily, false, false, null, 0, 0, false);
+        TaskAction initial = new TaskAction("baseline-routine", original.id, TaskAction.Kind.CREATE, null,
+                now - 1_000, "", "", List.of(), original);
+        assertTrue(runtime.store.append(domScope, initial, true, false));
+        observedTaskLane(true, frames, false);
+        assertEquals(1, runtime.store.received(subScope));
+
+        TaskDefinition update = new TaskDefinition(original.id, original.title, original.text, today.atTime(20, 0),
+                original.zone, 1_800_000L, Set.of(tomorrow.getDayOfWeek()), false, false, null, 13, 0, true);
+        TaskAction change = new TaskAction("revision-quoted-reward", original.id, TaskAction.Kind.REVISE, tomorrow,
+                now, "", "", List.of(), update, initial.id);
+        assertTrue(runtime.store.append(domScope, change, true, false));
+        JSONArray unsupported = new JSONArray().put(new JSONObject().put("seq", 2)
+                .put("action", change.wireJson(true)));
+        assertThrows(SecurityException.class, () -> runtime.store.receive(subScope, unsupported,
+                true, false, true, false, false, false));
+
+        frames.clear();
+        assertArrayEquals(new boolean[]{false, false}, observedTaskLane(true, frames, false));
+        assertEquals(List.of("tasks_status", "tasks_status"), frames);
+        assertEquals(1, runtime.store.received(subScope));
+
+        taskCapability(TaskPeer.REVISION_CAPABILITY, "1");
+        frames.clear();
+        assertArrayEquals(new boolean[]{false, false}, observedTaskLane(true, frames, false));
+        assertEquals(List.of("tasks_status", "tasks_status"), frames);
+        assertEquals(1, runtime.store.received(subScope));
+        assertThrows(SecurityException.class, () -> runtime.store.receive(subScope, unsupported,
+                true, false, true, false, true, false));
+        assertEquals(1, runtime.store.received(subScope));
+
+        taskCapability(com.subhub.app.points.PointsPeer.CAPABILITY, "1");
+        observedTaskLane(true, frames, false);
+        assertEquals(2, runtime.store.received(subScope));
+        TaskEngine received = runtime.store.load(subScope);
+        TaskEngine.Occurrence next = received.occurrence(original.id, tomorrow, now);
+        assertEquals(original.occurrenceId(tomorrow), next.id);
+        assertEquals(change.id, next.revisionId);
+        assertEquals(13, next.task.pointsReward);
+        assertFalse(next.task.autoApprove);
+        assertEquals(original.start(today), received.occurrence(original.id, today, now).task.start(today));
+    }
+
+    @Test public void automaticApprovalFromOneSubmissionRequestsExactlyOneFollowup() throws Exception {
+        var frames = Collections.synchronizedList(new ArrayList<String>());
+        TaskDefinition automatic = new TaskDefinition(task.id, task.title, task.text, task.firstStart, task.zone,
+                task.durationMillis, task.weekdays, task.allowRefusal, task.failureTribute, task.attachment, 12, 0, true);
+        assertTrue(runtime.store.append(domScope, new TaskAction("auto-create", automatic.id, TaskAction.Kind.CREATE,
+                null, start - 1_000, "", "", List.of(), automatic), true, false));
+        observedTaskLane(true, frames, false);
+        LocalDate date = automatic.firstStart.toLocalDate();
+        assertFalse(runtime.store.load(subScope).occurrence(automatic.id, date, start).task.autoApprove);
+        TaskAction submission = new TaskAction("sparse-auto-submission", automatic.id, TaskAction.Kind.SUBMIT,
+                date, start + 60_000, "Synthetic proof", "", List.of(), null);
+        assertTrue(runtime.store.append(subScope, submission, false, false));
+
+        assertArrayEquals(new boolean[]{true, false}, observedTaskLane(true, frames, false));
+        TaskEngine dom = runtime.store.load(domScope);
+        assertEquals(TaskEngine.Status.ACCEPTED, dom.occurrence(automatic.id, date, start).status);
+        assertEquals(12, TaskRuntime.approvedPoints(dom).get(0).amount());
+        assertEquals(TaskEngine.Status.PENDING,
+                runtime.store.load(subScope).occurrence(automatic.id, date, start).status);
+
+        assertArrayEquals(new boolean[]{false, false}, observedTaskLane(true, frames, false));
+        assertEquals(TaskEngine.Status.ACCEPTED,
+                runtime.store.load(subScope).occurrence(automatic.id, date, start).status);
+        assertArrayEquals(new boolean[]{false, false}, observedTaskLane(true, frames, false));
+        assertEquals(1, TaskRuntime.approvedPoints(runtime.store.load(domScope)).size());
+        assertEquals(0, runtime.store.pendingPeerActions(domScope));
+    }
+
+    @Test public void pendingDomRemovalRefusesAdmittedSubmissionBeforeReceiptOrApproval() throws Exception {
+        var frames = Collections.synchronizedList(new ArrayList<String>());
+        TaskDefinition automatic = new TaskDefinition(task.id, task.title, task.text, task.firstStart, task.zone,
+                task.durationMillis, task.weekdays, task.allowRefusal, task.failureTribute, task.attachment, 12, 0, true);
+        assertTrue(runtime.store.append(domScope, new TaskAction("removal-auto-create", automatic.id,
+                TaskAction.Kind.CREATE, null, start - 1_000, "", "", List.of(), automatic), true, false));
+        observedTaskLane(true, frames, false);
+        LocalDate date = automatic.firstStart.toLocalDate();
+        assertTrue(runtime.store.append(subScope, new TaskAction("removal-late-submission", automatic.id,
+                TaskAction.Kind.SUBMIT, date, start + 60_000, "Synthetic proof", "", List.of(), null), false, false));
+
+        var fixtureSettings = context.getSharedPreferences(com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME,
+                Context.MODE_PRIVATE);
+        frames.clear();
+        SecurityException rejected = assertThrows(SecurityException.class,
+                () -> observedTaskLane(true, frames, false, () -> {
+                    // This fixture owns its preferences. Model the persisted removal fence before cleanup/tombstones.
+                    synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+                        assertTrue(fixtureSettings.edit().putBoolean("local_dom_removal_pending", true).commit());
+                        assertTrue(com.subhub.app.security.DeviceRolePreferences.isLocalDomRemovalPending(context));
+                    }
+                }));
+        assertEquals("Dom workspace changed", rejected.getMessage());
+        assertEquals(RemoteStore.State.ACTIVE, store.peer(subId, generation).state);
+        assertEquals(0, runtime.store.received(domScope));
+        assertEquals(1, runtime.store.outgoingThrough(domScope));
+        TaskEngine dom = runtime.store.load(domScope);
+        assertEquals(TaskEngine.Status.ACTIVE, dom.occurrence(automatic.id, date, start).status);
+        assertTrue(TaskRuntime.approvedPoints(dom).isEmpty());
+        assertFalse(frames.contains("tasks_receipt"));
     }
 
     @Test public void newPeersNegotiateTasksOldPeersSkipThemAndReconnectKeepsOneRequestNotification() throws Exception {
@@ -1158,6 +1283,11 @@ public class TaskPeerAndroidTest {
     }
 
     private static PeerTransport.Connection connection(Socket socket, String remote, List<String> frames, boolean dropReceipt) {
+        return connection(socket, remote, frames, dropReceipt, () -> {});
+    }
+
+    private static PeerTransport.Connection connection(Socket socket, String remote, List<String> frames, boolean dropReceipt,
+            Runnable beforeActions) {
         return new PeerTransport.Connection() {
             @Override public String authenticatedPeerIdentity() { return remote; }
             @Override public InputStream input() throws IOException { return socket.getInputStream(); }
@@ -1175,6 +1305,7 @@ public class TaskPeerAndroidTest {
                             socket.shutdownOutput();
                             throw new IOException("Fixture lost task receipt");
                         }
+                        if ("tasks_actions".equals(type)) beforeActions.run();
                         wire.write(bytes);
                         wire.flush();
                     }

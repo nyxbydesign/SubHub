@@ -39,6 +39,109 @@ public class TaskPersistenceAndroidTest {
         assertEquals(1, store.receive(sub, store.outgoing(dom, 0), true, false));
     }
 
+    @Test public void overdueOneTimeRemainsCancellableOnTheDomTasksPage() throws Exception {
+        TaskDefinition oneTime = new TaskDefinition("overdue-one-time", "One-time task", "", task.firstStart, task.zone,
+                task.durationMillis, Set.of(), false, false, null);
+        assertTrue(store.append(dom, create(), true, false));
+        assertTrue(store.append(dom, new TaskAction("assign-one-time", oneTime.id, TaskAction.Kind.CREATE, null,
+                start - 1_000, "", "", List.of(), oneTime), true, false));
+        long now = start + Duration.ofDays(45).toMillis();
+        TaskEngine before = store.load(dom);
+        List<TaskEngine.Occurrence> authorRows = TaskRepository.occurrences(before, now, true);
+        TaskEngine.Occurrence unresolved = authorRows.stream().filter(row -> row.task.id.equals(oneTime.id)).findFirst()
+                .orElseThrow(() -> new AssertionError("Overdue one-time task is missing"));
+        assertEquals(TaskEngine.Status.ACTIVE, unresolved.status);
+        assertEquals(oneTime.occurrenceId(date), unresolved.id);
+        assertFalse(authorRows.stream().anyMatch(row -> row.id.equals(task.occurrenceId(date))));
+        assertFalse(TaskRepository.occurrences(before, now, false).stream().anyMatch(row -> row.id.equals(unresolved.id)));
+
+        assertTrue(store.append(dom, new TaskAction("cancel-one-time", oneTime.id, TaskAction.Kind.CANCEL_ONCE,
+                unresolved.date, now, "", "", List.of(), null), true, false));
+        List<TaskEngine.Occurrence> closed = TaskRepository.occurrences(store.load(dom), now, true).stream()
+                .filter(row -> row.id.equals(unresolved.id)).collect(java.util.stream.Collectors.toList());
+        assertEquals(1, closed.size());
+        assertEquals(TaskEngine.Status.CANCELLED, closed.get(0).status);
+        assertTrue(closed.get(0).inHistory());
+    }
+
+    @Test public void automaticApprovalCommitsWithReceiptAndOneRewardAfterReopen() throws Exception {
+        task = new TaskDefinition(task.id, task.title, task.text, task.firstStart, task.zone,
+                task.durationMillis, task.weekdays, true, true, null, 12, 0, true);
+        assertTrue(store.append(dom, create(), true, false));
+        JSONArray definitions = store.outgoing(dom, 0);
+        assertFalse(definitions.getJSONObject(0).getJSONObject("action").getJSONObject("definition").has("autoApprove"));
+        assertEquals(1, store.receive(sub, definitions, true, false));
+        TaskAction proof = action("automatic-proof", TaskAction.Kind.SUBMIT, "Finished", "");
+        assertTrue(store.append(sub, proof, false, false));
+        assertEquals(TaskEngine.Status.PENDING, store.load(sub).occurrence(task.id, date, proof.at).status);
+        JSONArray requests = store.outgoing(sub, 0);
+        JSONArray interrupted = new JSONArray(requests.toString()).put(new JSONObject().put("seq", 3)
+                .put("action", proof.wireJson()));
+        assertThrows(SecurityException.class, () -> store.receive(dom, interrupted, false, true));
+        assertEquals(0, store.received(dom));
+        assertEquals(1, store.outgoingThrough(dom));
+        assertEquals(TaskEngine.Status.ACTIVE, store.load(dom).occurrence(task.id, date, proof.at).status);
+
+        assertEquals(1, store.receive(dom, requests, false, true));
+        assertEquals(1, store.receive(dom, requests, false, true));
+        store.close(); store = new TaskStore(context);
+        TaskEngine reopened = store.load(dom);
+        TaskEngine.Occurrence approved = reopened.occurrence(task.id, date, proof.at);
+        assertEquals(TaskEngine.Status.ACCEPTED, approved.status);
+        assertEquals(proof.id, approved.review.submissionId);
+        assertEquals(List.of(new TaskRuntime.PointsCredit(approved.id, 12, approved.review.at, task.title)),
+                TaskRuntime.approvedPoints(reopened));
+        assertTrue(store.pending(dom).isEmpty());
+        JSONArray outbound = store.outgoing(dom, 1);
+        assertEquals(1, outbound.length());
+        assertEquals(approved.review.id, TaskAction.parse(outbound.getJSONObject(0).getJSONObject("action")).id);
+        assertEquals(2, store.receive(sub, outbound, true, false));
+        assertEquals(TaskEngine.Status.ACCEPTED, store.load(sub).occurrence(task.id, date, proof.at).status);
+
+        LocalDate next = date.plusDays(1);
+        TaskAction outside = new TaskAction("manual-outside", task.id, TaskAction.Kind.OUTSIDE, next,
+                task.start(next).toEpochMilli() + 1_000L, "", "", List.of(), null);
+        assertTrue(store.append(sub, outside, false, false));
+        assertEquals(2, store.receive(dom, store.outgoing(sub, 1), false, true));
+        assertEquals(TaskEngine.Status.PENDING, store.load(dom).occurrence(task.id, next, outside.at).status);
+        assertEquals(outside.id, store.pending(dom).get(0).id);
+    }
+
+    @Test public void staleAutomaticQuoteRemainsPendingUnderTheOriginalTerms() throws Exception {
+        long changedAt = System.currentTimeMillis();
+        LocalDate today = Instant.ofEpochMilli(changedAt).atZone(task.zone).toLocalDate();
+        task = new TaskDefinition(task.id, task.title, task.text, today.minusDays(7).atTime(9, 0), task.zone,
+                task.durationMillis, task.weekdays, task.allowRefusal, task.failureTribute, null, 12, 0, true);
+        assertTrue(store.append(dom, new TaskAction("create", task.id, TaskAction.Kind.CREATE, null,
+                changedAt - 1_000L, "", "", List.of(), task), true, false));
+        assertEquals(1, store.receive(sub, store.outgoing(dom, 0), true, false));
+        LocalDate effective = today.plusDays(1);
+        TaskDefinition revised = new TaskDefinition(task.id, task.title, task.text, task.firstStart, task.zone,
+                task.durationMillis, task.weekdays, task.allowRefusal, task.failureTribute, null, 3, 0, false);
+        TaskAction revision = new TaskAction("lower-reward", task.id, TaskAction.Kind.REVISE, effective,
+                changedAt, "", "", List.of(), revised, "create");
+        assertTrue(store.append(dom, revision, true, false));
+        assertThrows(SecurityException.class, () -> store.outgoing(dom, 1, false, true, true, false));
+        JSONArray terms = store.outgoing(dom, 1, false, true, true, true);
+        assertEquals(3, terms.getJSONObject(0).getJSONObject("action").getJSONObject("definition").getInt("pointsReward"));
+        assertThrows(SecurityException.class, () -> store.receive(sub, terms, true, false, true, false, true, false));
+        assertEquals(1, store.received(sub));
+        TaskAction offline = new TaskAction("stale-automatic-proof", task.id, TaskAction.Kind.SUBMIT, effective,
+                task.start(effective).toEpochMilli() + 1_000, "Finished offline", "", List.of(), null);
+        assertTrue(store.append(sub, offline, false, false));
+        JSONArray proof = store.outgoing(sub, 0);
+        assertEquals(1, store.receive(dom, proof, false, true, true, false, true, true));
+        assertEquals(1, store.receive(dom, proof, false, true, true, false, true, true));
+        TaskEngine restored = store.load(dom);
+        TaskEngine.Occurrence pending = restored.occurrence(task.id, effective, offline.at);
+        assertEquals(TaskEngine.Status.PENDING, pending.status);
+        assertEquals(12, pending.task.pointsReward);
+        assertEquals("create", pending.revisionId);
+        assertEquals(offline.id, store.pending(dom).get(0).id);
+        assertTrue(TaskRuntime.approvedPoints(restored).isEmpty());
+        assertEquals(2, store.outgoingThrough(dom));
+    }
+
     @Test public void pricedRefusalRowsRequireCapabilityAndOnlyProduceOneDurableCharge() throws Exception {
         TaskDefinition priced = new TaskDefinition(task.id, task.title, task.text, task.firstStart, task.zone,
                 task.durationMillis, task.weekdays, true, true, null, 25, 17);

@@ -15,6 +15,8 @@ import java.util.concurrent.TimeUnit;
 public final class TaskPeer {
     public static final int EDIT_VERSION = 1;
     public static final String EDIT_CAPABILITY = "tasks_edit_version";
+    public static final int REVISION_VERSION = 1;
+    public static final String REVISION_CAPABILITY = "tasks_revision_version";
     public static final int REFUSAL_COST_VERSION = 1;
     public static final String REFUSAL_COST_CAPABILITY = "tasks_refusal_cost_version";
     private static final int MAX_WANTS = 16, MAX_CHUNKS = 64;
@@ -31,7 +33,7 @@ public final class TaskPeer {
     private Runnable mediaPending = () -> {};
     private boolean extendedMediaBurst;
     private boolean syncBlocks;
-    private boolean edits, refusalCosts;
+    private boolean edits, refusalCosts, revisions, pointsRewards;
     private TaskPeer(Context context, PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) {
         this(TaskRuntime.get(context), connection, peer, deadline);
     }
@@ -73,6 +75,17 @@ public final class TaskPeer {
         return Integer.toString(EDIT_VERSION).equals(store.metadata(peer.identity, peer.generation, EDIT_CAPABILITY, "0"));
     }
 
+    public static boolean revisionsSupported(RemoteStore store, RemoteStore.Peer peer) {
+        if (peer == null || peer.state != RemoteStore.State.ACTIVE) return false;
+        synchronized (store) {
+            if (!Integer.toString(REVISION_VERSION).equals(store.metadata(peer.identity, peer.generation, REVISION_CAPABILITY, "0"))
+                    || !"1".equals(store.metadata(peer.identity, peer.generation, "tasks_version", "0"))
+                    || !editsSupported(store, peer)) return false;
+            RemoteStore.Peer current = store.peer(peer.identity, peer.generation);
+            return current != null && current.state == RemoteStore.State.ACTIVE && current.localRole == peer.localRole;
+        }
+    }
+
     public static boolean refusalCostsSupported(RemoteStore store, RemoteStore.Peer peer) {
         if (peer == null || peer.state != RemoteStore.State.ACTIVE) return false;
         synchronized (store) {
@@ -92,9 +105,13 @@ public final class TaskPeer {
         TaskEngine projection = runtime.enabled(target) ? runtime.store.load(target.scope) : null;
         edits = editsSupported(runtime.authorityLock(), target.peer);
         refusalCosts = refusalCostsSupported(runtime.authorityLock(), target.peer);
+        revisions = revisionsSupported(runtime.authorityLock(), target.peer);
+        pointsRewards = "1".equals(runtime.authorityLock().metadata(target.peer.identity, target.peer.generation,
+                PointsPeer.CAPABILITY, "0"));
         boolean localAllowed = projection != null && (!projection.hasCancellations()
                 || "1".equals(runtime.authorityLock().metadata(target.peer.identity, target.peer.generation, "tasks_cancel_version", "0")))
-                && (edits || !projection.hasEdits()) && (refusalCosts || !projection.hasPricedRefusals());
+                && (edits || !projection.hasEdits()) && (refusalCosts || !projection.hasPricedRefusals())
+                && (revisions || !projection.hasRevisions()) && (pointsRewards || !projection.hasPublishedPositiveRewards());
         long localThrough = localAllowed ? runtime.store.received(target.scope) : 0;
         JSONObject status = frame("tasks_status").put("allowed", localAllowed).put("received", localThrough);
         long outgoingThrough = 0;
@@ -161,7 +178,8 @@ public final class TaskPeer {
         JSONArray actions;
         synchronized (SubFeaturePolicy.LOCK) {
             check();
-            actions = lane.updates ? runtime.store.outgoing(target.scope, through, refusalCosts, !skipPage) : new JSONArray();
+            actions = lane.updates ? runtime.store.outgoing(target.scope, through, refusalCosts, !skipPage,
+                    revisions, pointsRewards) : new JSONArray();
             if (skipPage) return runtime.store.hasOutgoingAfter(target.scope, through);
         }
         if (lane.updates) {
@@ -232,7 +250,7 @@ public final class TaskPeer {
     private boolean pull(TaskEngine projection, boolean skipPage) throws Exception {
         JSONArray actions = lane.updates && !skipPage ? readActions() : new JSONArray();
         if (lane == PeerSyncLane.INTERACTIVE) return pullInteractive(projection, actions);
-        long before, through;
+        ReceiveProgress receipt;
         String lastOrdinaryWant = null;
         var demand = lane == PeerSyncLane.BULK ? runtime.mediaDemand.select(target.scope, SystemClock.elapsedRealtime())
                 : new TaskMediaDemand.Selection(List.of(), null);
@@ -243,10 +261,7 @@ public final class TaskPeer {
         synchronized (SubFeaturePolicy.LOCK) {
             synchronized (runtime.authorityLock()) {
                 check();
-                before = runtime.store.received(target.scope);
-                through = lane.updates ? runtime.store.receive(target.scope, actions,
-                        target.peer.localRole == RemoteProtocol.Role.SUB, target.peer.localRole == RemoteProtocol.Role.DOM,
-                        edits, refusalCosts) : before;
+                receipt = receivePage(actions);
                 published = TaskMedia.published(runtime.store.load(target.scope),
                         target.peer.localRole == RemoteProtocol.Role.SUB);
             }
@@ -279,7 +294,7 @@ public final class TaskPeer {
             retained.put(attachment.hash, offset);
             wants.put(new JSONObject().put("hash", attachment.hash).put("length", attachment.length).put("offset", offset));
         }
-        send(frame("tasks_receipt").put("received", through).put("assets", wants));
+        send(frame("tasks_receipt").put("received", receipt.through()).put("assets", wants));
         if (lane == PeerSyncLane.BULK && needs.isEmpty()) return false;
         int chunks = 0, completed = 0;
         long receivedBytes = 0;
@@ -336,7 +351,7 @@ public final class TaskPeer {
             runtime.mediaDemand.pageStalled(target.scope, needs.size() == MAX_WANTS ? lastOrdinaryWant : null,
                     SystemClock.elapsedRealtime());
         // A full legacy page warrants one probe. An empty or replayed page cannot extend the burst.
-        return (through > before && actions.length() == TaskStore.PAGE_SIZE)
+        return receipt.queuedReply() || (receipt.advanced() && actions.length() == TaskStore.PAGE_SIZE)
                 || (chunks > 0 && (completed < needs.size() || needs.size() == MAX_WANTS));
     }
 
@@ -375,17 +390,13 @@ public final class TaskPeer {
     }
 
     private boolean pullInteractive(TaskEngine projection, JSONArray actions) throws Exception {
-        long before = 0;
-        long through = 0;
+        ReceiveProgress receipt = new ReceiveProgress(0, 0, false);
         synchronized (SubFeaturePolicy.LOCK) {
             synchronized (runtime.authorityLock()) {
                 check();
                 if (actions.length() != 0) {
-                    before = runtime.store.received(target.scope);
-                    through = runtime.store.receive(target.scope, actions,
-                            target.peer.localRole == RemoteProtocol.Role.SUB, target.peer.localRole == RemoteProtocol.Role.DOM,
-                            edits, refusalCosts);
-                    if (through > before) {
+                    receipt = receivePage(actions);
+                    if (receipt.advanced()) {
                         projection = runtime.store.load(target.scope);
                         runtime.mediaDemand.invalidateInventory(target.scope);
                     }
@@ -393,7 +404,7 @@ public final class TaskPeer {
             }
         }
         // A receipt can survive a lost bulk request. Searching retained files must not hold either authority lock.
-        if ((through > before || runtime.mediaDemand.probeAllowed(target.scope, SystemClock.elapsedRealtime()))
+        if ((receipt.advanced() || runtime.mediaDemand.probeAllowed(target.scope, SystemClock.elapsedRealtime()))
                 && missingPeerMedia(projection)) {
             synchronized (SubFeaturePolicy.LOCK) {
                 synchronized (runtime.authorityLock()) {
@@ -403,8 +414,26 @@ public final class TaskPeer {
             }
         }
         if (actions.length() == 0) return false;
-        send(frame("tasks_receipt").put("received", through).put("assets", new JSONArray()));
-        return through > before && actions.length() == TaskStore.PAGE_SIZE;
+        send(frame("tasks_receipt").put("received", receipt.through()).put("assets", new JSONArray()));
+        return receipt.queuedReply() || (receipt.advanced() && actions.length() == TaskStore.PAGE_SIZE);
+    }
+
+    private record ReceiveProgress(long before, long through, boolean queuedReply) {
+        boolean advanced() { return through > before; }
+    }
+
+    /** Called under current Tasks and pairing authority, before sending a durable page receipt. */
+    private ReceiveProgress receivePage(JSONArray actions) throws JSONException {
+        long before = runtime.store.received(target.scope);
+        if (!lane.updates) return new ReceiveProgress(before, before, false);
+        boolean localDom = target.peer.localRole == RemoteProtocol.Role.DOM;
+        boolean mayQueueReply = localDom && actions.length() != 0;
+        long outgoingBefore = mayQueueReply ? runtime.store.outgoingThrough(target.scope) : 0;
+        long through = localDom ? runtime.receiveDomPage(target, actions, edits, refusalCosts, revisions, pointsRewards)
+                : runtime.store.receive(target.scope, actions, true, false, edits, refusalCosts, revisions, pointsRewards);
+        // The Dom sent its page before consuming Sub work. A new review must not wait for the slow poll.
+        boolean queuedReply = mayQueueReply && through > before && runtime.store.hasOutgoingAfter(target.scope, outgoingBefore);
+        return new ReceiveProgress(before, through, queuedReply);
     }
 
     private boolean missingPeerMedia(TaskEngine projection) throws Exception {

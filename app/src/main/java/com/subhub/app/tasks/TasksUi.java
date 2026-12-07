@@ -3,18 +3,25 @@ package com.subhub.app.tasks;
 import android.content.Context;
 import android.graphics.Typeface;
 import android.view.Gravity;
+import android.view.View;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.core.view.ViewCompat;
 import com.subhub.app.R;
+import com.subhub.app.people.OverviewUi;
 import com.subhub.app.people.PersonUi;
+import com.subhub.app.util.UiIdentity;
 import java.time.DayOfWeek;
+import java.time.LocalDate;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.FormatStyle;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.Locale;
 import java.util.Set;
+import java.util.function.Consumer;
 
 /** Task cards share the role pages' surfaces, type scale and touch targets. */
 final class TasksUi {
@@ -69,8 +76,98 @@ final class TasksUi {
 
         String[] labels = context.getResources().getStringArray(R.array.tasks_weekdays);
         ArrayList<String> days = new ArrayList<>();
-        for (DayOfWeek day : weekdays) days.add(labels[day.getValue() - 1]);
+        for (DayOfWeek day : DayOfWeek.values()) if (weekdays.contains(day)) days.add(labels[day.getValue() - 1]);
         return String.join(" · ", days);
+    }
+
+    static DateTimeFormatter shortTime(Context context) {
+        return DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
+                .withLocale(context.getResources().getConfiguration().getLocales().get(0));
+    }
+
+    static ImageButton iconButton(Context context, int icon, CharSequence label, Runnable action) {
+        ImageButton button = new ImageButton(context);
+        button.setImageResource(icon);
+        button.setImageTintList(android.content.res.ColorStateList.valueOf(context.getColor(R.color.accent_text)));
+        android.util.TypedValue selectable = new android.util.TypedValue();
+        if (context.getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, selectable, true))
+            button.setBackgroundResource(selectable.resourceId);
+        button.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+        int inset = PersonUi.dp(context, 12);
+        button.setPadding(inset, inset, inset, inset);
+        button.setContentDescription(label);
+        androidx.appcompat.widget.TooltipCompat.setTooltipText(button, label);
+        button.setSaveEnabled(false);
+        button.setOnClickListener(v -> action.run());
+        int size = PersonUi.dp(context, 48);
+        button.setLayoutParams(new LinearLayout.LayoutParams(size, size));
+        return button;
+    }
+
+    static void week(LinearLayout parent, LocalDate first, LocalDate selected, Set<LocalDate> marked,
+            Consumer<LocalDate> open) {
+        Context context = parent.getContext();
+        Locale locale = context.getResources().getConfiguration().getLocales().get(0);
+        DateTimeFormatter dateLabel = DateTimeFormatter.ofPattern("EEE d", locale);
+        DateTimeFormatter accessibleDate = DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL).withLocale(locale);
+        LinearLayout card = PersonUi.card(parent);
+        card.setTag("tasks_week");
+        card.setPadding(PersonUi.dp(context, 6), PersonUi.dp(context, 6),
+                PersonUi.dp(context, 6), PersonUi.dp(context, 6));
+        ViewCompat.setAccessibilityPaneTitle(card, context.getString(R.string.tasks_week));
+        var config = context.getResources().getConfiguration();
+        boolean wrap = config.screenWidthDp < 395 || config.fontScale >= 1.25f;
+        LinearLayout strip = null;
+        for (int day = 0; day < 7; day++) {
+            if (day == 0 || wrap && day == 4) {
+                strip = new LinearLayout(context);
+                card.addView(strip, new LinearLayout.LayoutParams(-1, -2));
+            }
+            LocalDate date = first.plusDays(day);
+            TextView control = OverviewUi.text(context, dateLabel.format(date), 12, true);
+            control.setTag("tasks_date:" + date);
+            control.setGravity(Gravity.CENTER);
+            control.setMinimumHeight(PersonUi.dp(context, 48));
+            control.setBackgroundResource(R.drawable.bg_choice_card);
+            control.setSelected(date.equals(selected));
+            control.setTextColor(context.getColor(marked.contains(date) || date.equals(selected)
+                    ? R.color.accent_text : R.color.text_secondary));
+            control.setContentDescription(marked.contains(date)
+                    ? context.getString(R.string.tasks_day_has_tasks, accessibleDate.format(date)) : accessibleDate.format(date));
+            UiIdentity.bindClick(control, () -> open.accept(date));
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -2, 1);
+            size.setMarginStart(PersonUi.dp(context, 2));
+            size.setMarginEnd(PersonUi.dp(context, 2));
+            size.topMargin = PersonUi.dp(context, 2);
+            size.bottomMargin = PersonUi.dp(context, 2);
+            strip.addView(control, size);
+        }
+    }
+
+    static void weekdays(LinearLayout outer, Set<DayOfWeek> selected, DayOfWeek today) {
+        Context context = outer.getContext();
+        LinearLayout row = new LinearLayout(context);
+        row.setTag("tasks_repeat_days");
+        row.setContentDescription(scheduleDays(context, selected));
+        outer.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        String[] dayNames = context.getResources().getStringArray(R.array.tasks_weekdays);
+        for (DayOfWeek day : DayOfWeek.values()) {
+            String name = dayNames[day.getValue() - 1];
+            int first = name.offsetByCodePoints(0, 1);
+            TextView mark = OverviewUi.text(context, name.substring(0, first), 11, true);
+            mark.setGravity(Gravity.CENTER);
+            mark.setMinimumHeight(PersonUi.dp(context, 27));
+            mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            if (selected.contains(day)) {
+                mark.setBackgroundResource(day == today ? R.drawable.bg_role_primary : R.drawable.bg_tasks_badge);
+                // The large action background has its own insets. These compact weekday marks supply theirs.
+                mark.setPadding(0, PersonUi.dp(context, 3), 0, PersonUi.dp(context, 3));
+                mark.setTextColor(context.getColor(R.color.accent_text));
+            } else mark.setTextColor(context.getColor(R.color.text_secondary));
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -2, 1);
+            size.setMarginEnd(PersonUi.dp(context, 3));
+            row.addView(mark, size);
+        }
     }
 
     static LinearLayout requestHeading(LinearLayout card) {

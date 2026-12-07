@@ -392,6 +392,8 @@ DEVICE_PASS_SOURCE_ONLY = {
         "profileGroupsTasksImmediatelyAfterContractAndKeepsItsNativeRoute",
         "homeActiveCountTracksZeroSingularPluralAndReplayedTerminalOutcomes",
         "domEditsOpenTaskWithNativeControlsButCannotEditSubmittedTask",
+        "subWeekShowsTheSelectedOccurrenceAndKeepsThatDayAfterRecreation",
+        "proofDraftKeepsItsObservedDateAcrossOneTimeReschedule",
         "domCancellationRequiresConfirmationRetainsAuditAndStopsPendingEffects",
         "domCanArchiveOnlyOneOccurrenceAndArchiveWhileTasksAreDisabled",
     ],
@@ -730,6 +732,9 @@ DUMMY_PREVIEW_SOURCE_ONLY = {
     ],
     "com.subhub.app.people.InternalSubRegistryAndroidTest": [
         "pointsRosterHydratesAnOlderDemoBeforeSelectingItsOnlySub",
+    ],
+    "com.subhub.app.tasks.InternalTaskStoreAndroidTest": [
+        "ownedSubSubmissionProducesOneAutomaticApprovalWithoutAReviewNotice",
     ],
     "com.subhub.app.remote.RemoteEditorAndroidTest": [
         "pairedAppsNavigationSelectsAnAppAndPreservesTheExistingAllowance",

@@ -101,20 +101,28 @@ public final class TaskStore extends SQLiteOpenHelper {
         }
     }
     public boolean append(String scope, TaskAction action, boolean actorDom, boolean notifyDom) throws JSONException {
+        return append(scope, action, actorDom, notifyDom, false);
+    }
+
+    boolean appendInternal(String scope, TaskAction action, boolean actorDom) throws JSONException {
+        if (internalDatabase == null || !InternalTaskBackend.DATA_SCOPE.equals(scope))
+            throw new SecurityException("Internal Task store required");
+        return append(scope, action, actorDom, !actorDom, !actorDom);
+    }
+
+    private boolean append(String scope, TaskAction action, boolean actorDom, boolean notifyDom,
+            boolean automaticApproval) throws JSONException {
         synchronized (lock) {
             SQLiteDatabase db = getWritableDatabase(); db.beginTransaction();
             boolean committed = false;
             try {
                 TaskEngine engine = load(db, scope);
-                if (action.kind == TaskAction.Kind.EDIT && engine.action(action.id) == null)
+                if ((action.kind == TaskAction.Kind.EDIT || action.kind == TaskAction.Kind.REVISE)
+                        && engine.action(action.id) == null)
                     engine.requireEditable(action, System.currentTimeMillis());
                 if (!engine.apply(action, actorDom)) { db.setTransactionSuccessful(); return false; }
-                long seq = 1;
-                try (Cursor c = db.rawQuery("SELECT MAX(seq) FROM journal WHERE scope=?", new String[]{scope})) {
-                    if (c.moveToFirst() && !c.isNull(0)) seq = Math.addExact(c.getLong(0), 1);
-                }
-                ContentValues row = new ContentValues(); row.put("scope", scope); row.put("seq", seq);
-                row.put("body", action.wireJson().toString()); db.insertOrThrow("journal", null, row);
+                appendJournal(db, scope, engine, action);
+                if (automaticApproval) autoApprove(db, scope, engine, action);
                 save(db, scope, engine); effects(db, scope, action, engine, notifyDom);
                 db.setTransactionSuccessful(); committed = true; return true;
             } finally {
@@ -150,6 +158,16 @@ public final class TaskStore extends SQLiteOpenHelper {
 
     long receive(String scope, JSONArray rows, boolean actorDom, boolean notifyDom, boolean edits,
             boolean refusalCosts) throws JSONException {
+        return receive(scope, rows, actorDom, notifyDom, edits, refusalCosts, false);
+    }
+
+    long receive(String scope, JSONArray rows, boolean actorDom, boolean notifyDom, boolean edits,
+            boolean refusalCosts, boolean revisions) throws JSONException {
+        return receive(scope, rows, actorDom, notifyDom, edits, refusalCosts, revisions, false);
+    }
+
+    long receive(String scope, JSONArray rows, boolean actorDom, boolean notifyDom, boolean edits,
+            boolean refusalCosts, boolean revisions, boolean pointsRewards) throws JSONException {
         if (rows.length() > PAGE_SIZE) throw new JSONException("Too many task actions");
         synchronized (lock) {
             SQLiteDatabase db = getWritableDatabase(); db.beginTransaction();
@@ -160,6 +178,10 @@ public final class TaskStore extends SQLiteOpenHelper {
                 TaskEngine engine = load(db, scope);
                 if (!refusalCosts && engine.hasPricedRefusals())
                     throw new SecurityException("Task refusal points were not negotiated");
+                if (!revisions && engine.hasRevisions())
+                    throw new SecurityException("Task schedule revisions were not negotiated");
+                if (!pointsRewards && engine.hasPublishedPositiveRewards())
+                    throw new SecurityException("Task reward terms were not negotiated");
                 for (int i = 0; i < rows.length(); i++) {
                     JSONObject row = rows.getJSONObject(i);
                     long seq = RemoteProtocol.integer(row, "seq");
@@ -173,11 +195,18 @@ public final class TaskStore extends SQLiteOpenHelper {
                     if (seq != through + 1) throw new SecurityException("Task sequence gap or unrequested replay");
                     TaskAction action = TaskAction.parse(row.getJSONObject("action"));
                     if (action.editWire() && !edits) throw new SecurityException("Task edits were not negotiated");
-                    if (action.definition != null && action.definition.pointsReward != 0)
-                        throw new SecurityException("Unexpected task points metadata");
+                    if (action.kind == TaskAction.Kind.REVISE && !revisions)
+                        throw new SecurityException("Task schedule revisions were not negotiated");
+                    if (action.definition != null && (action.definition.autoApprove
+                            || action.definition.pointsReward > 0
+                                && !(actorDom && revisions && pointsRewards && engine.publishesReward(action))))
+                        throw new SecurityException("Unexpected task author policy");
                     if (!refusalCosts && action.definition != null && action.definition.pointsRefusalCost > 0)
                         throw new SecurityException("Task refusal points were not negotiated");
-                    if (engine.apply(action, actorDom)) effects(db, scope, action, engine, notifyDom);
+                    if (engine.apply(action, actorDom)) {
+                        if (!actorDom && notifyDom) autoApprove(db, scope, engine, action);
+                        effects(db, scope, action, engine, notifyDom);
+                    }
                     db.execSQL("INSERT INTO receipts(scope,seq,body) VALUES(?,?,?)", new Object[]{scope, seq, canonical});
                     through = seq;
                 }
@@ -194,8 +223,33 @@ public final class TaskStore extends SQLiteOpenHelper {
         ContentValues row = new ContentValues(); row.put("scope", scope); row.put("body", engine.json().toString());
         db.replaceOrThrow("projections", null, row);
     }
+
+    private static void appendJournal(SQLiteDatabase db, String scope, TaskEngine engine, TaskAction action)
+            throws JSONException {
+        ContentValues row = new ContentValues();
+        row.put("scope", scope);
+        row.put("seq", Math.addExact(outgoingThrough(db, scope), 1));
+        row.put("body", action.wireJson(engine.publishesReward(action)).toString());
+        db.insertOrThrow("journal", null, row);
+    }
+
+    /** Persist the author’s normal approval and its outbox entry with the submission. */
+    private static void autoApprove(SQLiteDatabase db, String scope, TaskEngine engine, TaskAction submission)
+            throws JSONException {
+        if (submission.kind != TaskAction.Kind.SUBMIT || !engine.canAppendAction()) return;
+        long now = System.currentTimeMillis();
+        TaskEngine.Occurrence occurrence = engine.occurrence(submission.taskId, submission.date, now);
+        if (occurrence.submission == null || !occurrence.submission.id.equals(submission.id)
+                || !engine.canAutoApprove(occurrence)) return;
+        TaskAction approval = new TaskAction(UUID.randomUUID().toString(), occurrence.task.id, TaskAction.Kind.ACCEPT,
+                occurrence.date, now, "", submission.id, List.of(), null);
+        engine.apply(approval, true);
+        appendJournal(db, scope, engine, approval);
+        effects(db, scope, approval, engine, false);
+    }
+
     private static void effects(SQLiteDatabase db, String scope, TaskAction action, TaskEngine engine, boolean notifyDom) throws JSONException {
-        if (action.kind == TaskAction.Kind.EDIT) return;
+        if (action.kind == TaskAction.Kind.EDIT || action.kind == TaskAction.Kind.REVISE) return;
         if (action.cancellation()) {
             List<String> retired = new ArrayList<>();
             try (Cursor rows = db.rawQuery("SELECT id,body FROM effects WHERE scope=? AND done=0", new String[]{scope})) {
@@ -254,6 +308,16 @@ public final class TaskStore extends SQLiteOpenHelper {
     }
 
     JSONArray outgoing(String scope, long remoteThrough, boolean refusalCosts, boolean offerPage) throws JSONException {
+        return outgoing(scope, remoteThrough, refusalCosts, offerPage, false);
+    }
+
+    JSONArray outgoing(String scope, long remoteThrough, boolean refusalCosts, boolean offerPage, boolean revisions)
+            throws JSONException {
+        return outgoing(scope, remoteThrough, refusalCosts, offerPage, revisions, false);
+    }
+
+    JSONArray outgoing(String scope, long remoteThrough, boolean refusalCosts, boolean offerPage, boolean revisions,
+            boolean pointsRewards) throws JSONException {
         synchronized (lock) {
             SQLiteDatabase db = getWritableDatabase();
             long acknowledged = cursor(db, scope, "acked");
@@ -269,6 +333,10 @@ public final class TaskStore extends SQLiteOpenHelper {
                         long seq = c.getLong(0);
                         JSONObject action = new JSONObject(c.getString(1));
                         JSONObject definition = action.optJSONObject("definition");
+                        if (!revisions && TaskAction.Kind.REVISE.name().equals(action.optString("kind")))
+                            throw new SecurityException("Task schedule revisions were not negotiated");
+                        if ((!revisions || !pointsRewards) && definition != null && definition.has("pointsReward"))
+                            throw new SecurityException("Task reward terms were not negotiated");
                         if (!refusalCosts && definition != null && definition.has("pointsRefusalCost"))
                             throw new SecurityException("Task refusal points were not negotiated");
                         JSONObject row = new JSONObject().put("seq", seq).put("action", action);

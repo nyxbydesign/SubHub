@@ -14,6 +14,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.activity.result.ActivityResultLauncher;
@@ -35,11 +36,16 @@ import com.subhub.app.util.InputFocusPolicy;
 import com.subhub.app.util.SubHubNavigation;
 import com.subhub.app.util.UiIdentity;
 import java.time.DayOfWeek;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.ResolverStyle;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -57,6 +63,8 @@ public final class TasksActivity extends RolePage {
     private static final String EDIT_FORM = "edit";
     private static final DateTimeFormatter START = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm")
             .withResolverStyle(ResolverStyle.STRICT);
+    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm")
+            .withResolverStyle(ResolverStyle.STRICT);
     private static final String[] MIME_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif",
             "audio/mpeg", "audio/ogg", "audio/wav", "audio/mp4", "video/mp4", "video/webm"};
     private UiState model;
@@ -68,6 +76,7 @@ public final class TasksActivity extends RolePage {
     private boolean resumed;
     private TaskStore.Observation taskObservation;
     private boolean taskDataDirty;
+    private ImageButton historyAction;
     private final List<TaskAttachmentView> inlineMedia = new ArrayList<>();
     private List<Object> renderedState, renderedLocation;
     private boolean renderedLoading, renderedTaskContent;
@@ -225,6 +234,7 @@ public final class TasksActivity extends RolePage {
         if (model == null || model.busy) return;
         primary = isPrimaryDomTab() || person.isLocal();
         model.closeForm();
+        model.selectedDay = "";
         model.selected = "";
         model.proofAttachments = false;
         model.historyPage = false;
@@ -304,7 +314,7 @@ public final class TasksActivity extends RolePage {
         if (mainTarget != null && model.loading && body.getChildCount() == 0) return;
         Snapshot state = model.snapshot;
         List<Object> location = java.util.Arrays.asList(model.scope, repository.domView(),
-                primary, model.form, model.selected, model.proofAttachments, model.historyPage);
+                primary, model.form, model.selected, model.selectedDay, model.proofAttachments, model.historyPage);
         List<Object> signature = new ArrayList<>(location);
         java.util.Collections.addAll(signature, model.busy, model.message,
                 state == null ? null : model.selected.isEmpty() ? state.contentSignature
@@ -314,6 +324,7 @@ public final class TasksActivity extends RolePage {
                 && (inlineMedia.isEmpty() || inlineAuthorized()) && (!renderedLoading || model.loading)) {
             View card = body.findViewWithTag("tasks_history_preview");
             if (card != null) setHistoryEnabled(card);
+            if (historyAction != null) historyAction.setEnabled(!model.busy && !model.loading);
             return;
         }
         boolean changedLocation = renderedLocation != null && renderedTaskContent && body.getChildCount() > 0
@@ -341,9 +352,12 @@ public final class TasksActivity extends RolePage {
         findViewById(R.id.primary_header_settings).setVisibility(nested ? View.GONE : View.VISIBLE);
         // Fit after all controls are set: the role badge and icon depend on this page's state.
         title("create".equals(model.form) ? R.string.tasks_new
-                : EDIT_FORM.equals(model.form) ? R.string.tasks_edit
+                : EDIT_FORM.equals(model.form) ? !model.draft.getBoolean("schedule_edit") ? R.string.tasks_edit
+                        : model.draft.getBoolean("recurring") ? R.string.tasks_edit_routine : R.string.tasks_edit_one_time
                 : !model.form.isEmpty() ? R.string.tasks_request
                 : model.historyPage && model.selected.isEmpty() ? R.string.tasks_history : R.string.tasks_title);
+        showHeaderHistory(state != null && state.valid && (state.dom || state.allowed)
+                && model.form.isEmpty() && model.selected.isEmpty() && !model.historyPage);
         if (state == null) return;
         if (state.dom != repository.domView()) {
             model.snapshot = null;
@@ -365,7 +379,8 @@ public final class TasksActivity extends RolePage {
             return;
         }
         renderedTaskContent = true;
-        if (state.dom) PersonUi.text(body, state.name, true).setTag("tasks_target");
+        if (state.dom && (!model.form.isEmpty() || !model.selected.isEmpty() || model.historyPage))
+            PersonUi.text(body, state.name, true).setTag("tasks_target");
         if (repository.internal()) {
             PersonUi.text(body, getString(internalSubView ? R.string.internal_tasks_sub_view : R.string.internal_tasks_author_view), false);
             if (model.form.isEmpty() && model.selected.isEmpty() && !model.historyPage) PersonUi.action(body,
@@ -379,15 +394,12 @@ public final class TasksActivity extends RolePage {
             if ("create".equals(model.form) && state.canCreate && state.allowed) author(null);
             else if (EDIT_FORM.equals(model.form)) {
                 TaskEngine.Occurrence occurrence = state.find(model.selected);
-                if (currentEdit(state, occurrence)) author(occurrence);
+                if (model.draft.getBoolean("schedule_edit") && currentScheduleEdit(state)) author(occurrence);
+                else if (!model.draft.getBoolean("schedule_edit") && currentEdit(state, occurrence)) author(occurrence);
                 else closeChangedForm(R.string.tasks_edit_changed);
             } else {
-                TaskEngine.Occurrence occurrence = state.find(model.form);
-                TaskDefinition observed = proofDefinition();
-                if (!state.dom && state.allowed && occurrence != null && observed != null
-                        && occurrence.task.id.equals(observed.id)
-                        && occurrence.status == TaskEngine.Status.ACTIVE && !state.refused.contains(occurrence.task.id))
-                    proof(occurrence, observed);
+                ProofDraft observed = proofDraft(state);
+                if (observed != null) proof(observed);
                 else closeChangedForm(R.string.tasks_changed);
             }
             return;
@@ -428,29 +440,198 @@ public final class TasksActivity extends RolePage {
                 case ACCEPTED, DENIED, TIMED_OUT, REFUSED, SKIPPED, CANCELLED, FORGIVEN -> historyRows.add(occurrence);
             }
         }
+        boolean canStart = state.canCreate && state.allowed && state.zone != null;
+        if (state.dom) authorToolbar(state, canStart);
+        if (state.canCreate && state.allowed && state.zone == null) {
+            PersonUi.text(body, getString(R.string.tasks_timezone_unavailable), false);
+        }
+
+        List<TaskEngine.Occurrence> oneTime = new ArrayList<>();
+        for (TaskEngine.Occurrence row : state.rows)
+            if (!row.inHistory() && !row.task.recurring() && (!state.dom || row.status != TaskEngine.Status.PENDING))
+                oneTime.add(row);
+        if (state.dom) {
+            section(state, "pending", R.string.tasks_review_submissions, pending);
+            recurringAuthorRows(state);
+        } else recurringSubRows(state, active, pending);
+
+        if (canStart || !oneTime.isEmpty()) {
+            LinearLayout group = PersonUi.card(body);
+            group.setTag("tasks_group:one_time");
+            OverviewUi.heading(group, R.string.tasks_one_time, R.string.tasks_new_one_time,
+                    canStart ? () -> openCreate(state, false) : null);
+            appendTaskRows(group, state, oneTime, false);
+        }
+        if (!state.dom && state.selectedDate(model.selectedDay).equals(state.today)) {
+            Set<String> shown = new HashSet<>();
+            for (TaskEngine.Occurrence row : state.weekRows.getOrDefault(state.today, List.of())) shown.add(row.task.id);
+            for (TaskEngine.Occurrence row : active) shown.add(row.task.id);
+            for (TaskEngine.Occurrence row : pending) shown.add(row.task.id);
+            List<TaskEngine.Occurrence> more = new ArrayList<>();
+            for (Series series : state.series.values()) if (series.schedule.definition().recurring()
+                    && series.next != null && series.next.status == TaskEngine.Status.SCHEDULED
+                    && shown.add(series.next.task.id)) more.add(series.next);
+            section(state, "upcoming", R.string.tasks_upcoming, more);
+        } else if (state.dom && active.isEmpty() && pending.isEmpty() && scheduled.isEmpty())
+            TasksUi.empty(body, R.string.tasks_no_open);
+
+        historyPreview(state, historyRows);
         SummaryCounterCard.add(body, "tasks_counts",
                 new SummaryCounterCard.Counter(Integer.toString(scheduled.size()), R.string.tasks_scheduled),
                 new SummaryCounterCard.Counter(Integer.toString(active.size()), R.string.tasks_active),
                 new SummaryCounterCard.Counter(Integer.toString(pending.size()), R.string.tasks_pending),
                 new SummaryCounterCard.Counter(Integer.toString(completed.size()), R.string.tasks_completed))
                 .setTag("tasks_summary");
-        if (state.canCreate && state.allowed && state.zone == null) {
-            PersonUi.text(body, getString(R.string.tasks_timezone_unavailable), false);
+    }
+
+    private void showHeaderHistory(boolean visible) {
+        if (historyAction == null) {
+            View root = findViewById(android.R.id.content);
+            LinearLayout header = (LinearLayout) com.subhub.app.util.PrimaryHeader.view(root);
+            View settings = root.findViewById(R.id.primary_header_settings);
+            historyAction = TasksUi.iconButton(this, R.drawable.ic_overview_clock,
+                    getString(R.string.tasks_view_history), this::openHistory);
+            historyAction.setTag("tasks_header_history");
+            header.addView(historyAction, header.indexOfChild(settings));
         }
-        if (state.canCreate && state.allowed && state.zone != null) action(body, R.string.tasks_create, "tasks_create", () -> {
-            model.openForm("create");
-            model.draft.putString("id", UUID.randomUUID().toString());
-            model.draft.putString("start", START.format(LocalDateTime.now(state.zone).plusHours(1).withSecond(0).withNano(0)));
-            model.draft.putString("zone", state.zone.getId());
-            model.draft.putString("duration", "60");
-            render(); scrollTop(); InputFocusPolicy.openActivityForReading(this);
-        }, true);
-        if (active.isEmpty() && pending.isEmpty() && scheduled.isEmpty())
-            TasksUi.empty(body, R.string.tasks_no_open);
-        section(state, "active", R.string.tasks_active, active);
-        section(state, "pending", R.string.tasks_pending, pending);
-        section(state, "scheduled", R.string.tasks_scheduled, scheduled);
-        historyPreview(state, historyRows);
+        var config = getResources().getConfiguration();
+        historyAction.setVisibility(visible && config.screenWidthDp >= 360 && config.fontScale < 1.3f
+                ? View.VISIBLE : View.GONE);
+        historyAction.setEnabled(!model.busy && !model.loading);
+    }
+
+    private void openHistory() {
+        if (model.busy || model.loading || !resumed || !samePerson()) return;
+        model.historyPage = true;
+        render();
+        scrollTop();
+    }
+
+    private void authorToolbar(Snapshot state, boolean canStart) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        body.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        TextView name = OverviewUi.text(this, state.name, 18, true);
+        name.setTag("tasks_target");
+        row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+        if (!canStart) return;
+        TextView create = action(row, R.string.tasks_new, "tasks_create", () -> openCreate(state, true), true);
+        LinearLayout.LayoutParams size = (LinearLayout.LayoutParams) create.getLayoutParams();
+        size.width = -2; size.setMarginStart(PersonUi.dp(this, 8));
+        create.setLayoutParams(size);
+    }
+
+    private void openOccurrence(TaskEngine.Occurrence occurrence) {
+        if (model.busy || model.loading || !resumed || !samePerson()) return;
+        Snapshot latest = model.snapshot;
+        if (latest == null || latest.find(occurrence.id) == null) return;
+        model.selected = occurrence.id;
+        model.proofAttachments = false;
+        render();
+        scrollTop();
+    }
+
+    private void recurringAuthorRows(Snapshot state) {
+        List<Series> recurring = new ArrayList<>();
+        for (Series series : state.series.values()) if (series.schedule.definition().recurring()
+                && series.next != null) recurring.add(series);
+        if (recurring.isEmpty()) return;
+        String count = getResources().getQuantityString(R.plurals.tasks_routine_count, recurring.size(), recurring.size());
+        LinearLayout section = new LinearLayout(this);
+        section.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        body.addView(section, new LinearLayout.LayoutParams(-1, -2));
+        TextView label = OverviewUi.text(this, getString(R.string.tasks_recurring), 17, true);
+        androidx.core.view.ViewCompat.setAccessibilityHeading(label, true);
+        section.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+        section.addView(OverviewUi.text(this, count, 12, false));
+        for (Series series : recurring) {
+            TaskDefinition future = series.schedule.definition();
+            TaskEngine.Occurrence target = series.current != null ? series.current
+                    : series.pending != null ? series.pending : series.next;
+            LocalDate applicable = series.schedule.effectiveDate();
+            LocalDate from = applicable != null && applicable.isAfter(state.today) ? applicable : state.today;
+            LocalDate previewDay = future.nextDate(from);
+            if (previewDay == null) continue;
+            DateTimeFormatter time = TasksUi.shortTime(this);
+            // Use an actual scheduled instance so an overnight or DST-shifted window keeps its elapsed deadline.
+            java.time.ZonedDateTime start = future.start(previewDay).atZone(future.zone);
+            java.time.ZonedDateTime end = future.end(previewDay).atZone(future.zone);
+            String window = getString(R.string.tasks_window, time.format(start),
+                    start.toLocalDate().equals(end.toLocalDate()) ? time.format(end) : TasksUi.shortDateTime(this).format(end));
+            String days = future.weekdays.size() == 7 ? getString(R.string.tasks_every_day)
+                    : TasksUi.scheduleDays(this, future.weekdays);
+            String line = getString(R.string.tasks_window_with_days, days, window);
+            int reward = state.pointsReward(future, series.schedule.revisionId());
+            if (reward > 0) line = getString(R.string.tasks_window_with_days, line, shortReward(reward));
+            LinearLayout card = PersonUi.card(body);
+            card.setTag("tasks_routine:" + future.id);
+            LinearLayout row = PersonUi.row(card, R.drawable.ic_nav_tasks, future.title, line, () -> openOccurrence(target));
+            row.setTag(target.status == TaskEngine.Status.PENDING ? "task_series_open:" + future.id
+                    : "task_open:" + target.id);
+            if (state.canRevise) {
+                ImageButton edit = TasksUi.iconButton(this, R.drawable.ic_journal_edit,
+                        getString(R.string.tasks_edit_named, future.title), () -> openScheduleEdit(series, target));
+                edit.setTag("task_edit_routine:" + future.id);
+                row.addView(edit);
+            }
+            TasksUi.divider(card);
+            TasksUi.weekdays(card, future.weekdays, state.today.getDayOfWeek());
+            stateText(card, target);
+        }
+    }
+
+    private void stateText(LinearLayout card, TaskEngine.Occurrence row) {
+        DateTimeFormatter when = TasksUi.shortDateTime(this).withZone(row.task.zone);
+        String text = switch (row.status) {
+            case ACTIVE -> getString(R.string.tasks_due, when.format(row.task.end(row.date)));
+            case SCHEDULED -> getString(R.string.tasks_starts, when.format(row.task.start(row.date)));
+            default -> getString(statusLabel(row.status));
+        };
+        PersonUi.text(card, text, false).setTag("tasks_routine_status:" + row.task.id);
+    }
+
+    private void recurringSubRows(Snapshot state, List<TaskEngine.Occurrence> active, List<TaskEngine.Occurrence> pending) {
+        LocalDate selected = state.selectedDate(model.selectedDay);
+        boolean today = selected.equals(state.today);
+        String date = DateTimeFormatter.ofPattern("EEE d MMM", getResources().getConfiguration().getLocales().get(0)).format(selected);
+        PersonUi.text(body, today ? getString(R.string.tasks_window_with_days, getString(R.string.tasks_today), date)
+                : date, true).setTag("tasks_selected_day");
+        TasksUi.week(body, state.weekStart, selected, state.marked, day -> {
+            if (model.busy || model.loading || !samePerson()) return;
+            model.selectedDay = day.toString();
+            render();
+            scrollTop();
+        });
+        List<TaskEngine.Occurrence> entries = new ArrayList<>(state.weekRows.getOrDefault(selected, List.of()));
+        if (today) {
+            entries.removeIf(TaskEngine.Occurrence::inHistory);
+            for (TaskEngine.Occurrence row : active) if (row.task.recurring() && !entries.contains(row)) entries.add(row);
+            for (TaskEngine.Occurrence row : pending) if (row.task.recurring() && !entries.contains(row)) entries.add(row);
+        }
+        PersonUi.text(body, getString(R.string.tasks_recurring), true);
+        TaskEngine.Occurrence first = today ? entries.stream().filter(row -> row.status == TaskEngine.Status.ACTIVE)
+                .min(Comparator.comparing(row -> row.task.end(row.date))).orElse(null) : null;
+        if (first != null) {
+            entries.remove(first);
+            LinearLayout lead = PersonUi.card(body);
+            lead.setTag("task:" + first.id);
+            PersonUi.text(lead, first.task.title, true);
+            int reward = state.pointsReward(first.task, first.revisionId);
+            if (reward > 0) TasksUi.badge(lead, shortReward(reward));
+            TasksUi.previewTiming(lead, first.id, getString(R.string.tasks_active),
+                    getString(R.string.tasks_due, TasksUi.shortDateTime(this).withZone(first.task.zone)
+                            .format(first.task.end(first.date))));
+            action(lead, R.string.tasks_open_task, "task_open:" + first.id, () -> openOccurrence(first), true);
+        }
+        if (!entries.isEmpty()) {
+            LinearLayout group = PersonUi.card(body);
+            group.setTag("tasks_group:recurring");
+            appendTaskRows(group, state, entries, false);
+        } else if (first == null) PersonUi.text(PersonUi.card(body), getString(R.string.tasks_no_recurring_day), false);
+    }
+
+    private String shortReward(int reward) {
+        return getResources().getQuantityString(R.plurals.tasks_points_short, reward, reward);
     }
 
     private void section(Snapshot state, String key, int heading, List<TaskEngine.Occurrence> visible) {
@@ -466,11 +647,7 @@ public final class TasksActivity extends RolePage {
         card.setTag("tasks_history_preview");
         OverviewUi.HomeHeader heading = OverviewUi.homeHeader(card, sectionTitle(R.string.tasks_history, rows.size()));
         heading.setTag("tasks_history");
-        Runnable openHistory = () -> {
-            if (model.busy || model.loading) return;
-            model.historyPage = true;
-            render(); scrollTop();
-        };
+        Runnable openHistory = this::openHistory;
         heading.action(R.string.tasks_view_history, openHistory).setTag("tasks_history_open");
         UiIdentity.bindClick(card, openHistory);
         setHistoryEnabled(card);
@@ -509,8 +686,10 @@ public final class TasksActivity extends RolePage {
                 case PENDING -> display.format(java.time.Instant.ofEpochMilli(occurrence.submission.at));
                 default -> display.format(java.time.Instant.ofEpochMilli(occurrence.outcomeAt));
             };
+            int reward = occurrence.inHistory() || preview ? 0
+                    : state.pointsReward(occurrence.task, occurrence.revisionId);
             List<Object> signature = java.util.Arrays.asList(state.scope, state.dom,
-                    occurrence.task.title, timing, occurrence.status, preview);
+                    occurrence.task.title, timing, occurrence.status, preview, reward);
             shownRows.add(occurrence.id);
             if (needsDivider) OverviewUi.divider(group);
             needsDivider = true;
@@ -525,14 +704,11 @@ public final class TasksActivity extends RolePage {
             group.addView(cell, new LinearLayout.LayoutParams(-1, -2));
             taskRows.put(occurrence.id, new TaskRow(cell, signature));
             String status = getString(statusLabel(occurrence.status));
-            Runnable open = preview ? null : () -> {
-                if (model.busy || model.loading) return;
-                model.selected = occurrence.id;
-                model.proofAttachments = false;
-                render(); scrollTop();
-            };
-            View taskRow = PersonUi.row(cell, R.drawable.ic_nav_tasks, occurrence.task.title, "", open,
-                    copy -> TasksUi.previewTiming(copy, occurrence.id, status, timing));
+            Runnable open = preview ? null : () -> openOccurrence(occurrence);
+            View taskRow = PersonUi.row(cell, R.drawable.ic_nav_tasks, occurrence.task.title, "", open, copy -> {
+                TasksUi.previewTiming(copy, occurrence.id, status, timing);
+                if (reward > 0) TasksUi.badge(copy, shortReward(reward));
+            });
             if (!preview) taskRow.setTag("task_open:" + occurrence.id);
         }
     }
@@ -660,28 +836,103 @@ public final class TasksActivity extends RolePage {
     }
 
     private static boolean openForEdit(Snapshot state, TaskEngine.Occurrence occurrence) {
-        return state != null && state.canEdit && occurrence != null && occurrence.submission == null
+        return state != null && (state.canEdit || state.canRevise) && occurrence != null && occurrence.submission == null
                 && occurrence.canEdit(System.currentTimeMillis()) && !state.refused.contains(occurrence.task.id);
     }
 
     private void openEdit(TaskEngine.Occurrence occurrence) {
         if (!samePerson() || !model.selected.equals(occurrence.id) || !openForEdit(model.snapshot, occurrence)) return;
+        Series series = model.snapshot.series.get(occurrence.task.id);
+        if (model.snapshot.canRevise && series != null) {
+            openScheduleEdit(series, occurrence);
+            return;
+        }
         model.openForm(EDIT_FORM);
         model.draft.putString("occurrence", occurrence.id);
         model.draft.putString("revision", occurrence.revisionId);
-        model.draft.putString("title", occurrence.task.title);
-        model.draft.putString("text", occurrence.task.text);
-        if (occurrence.task.attachment != null) {
+        if (attachDraftFields(occurrence.task)) showForm();
+    }
+
+    private void openCreate(Snapshot state, boolean recurring) {
+        if (!samePerson() || state != model.snapshot || !state.canCreate || state.zone == null
+                || model.busy || model.loading) return;
+        model.openForm("create");
+        model.draft.putString("id", UUID.randomUUID().toString());
+        model.draft.putBoolean("recurring", recurring);
+        model.draft.putString("frequency", "daily");
+        model.draft.putString("zone", state.zone.getId());
+        var start = LocalDateTime.now(state.zone).plusHours(1).withSecond(0).withNano(0);
+        model.draft.putString("date", start.toLocalDate().toString());
+        model.draft.putString("start_time", TIME.format(start));
+        model.draft.putString("due_time", TIME.format(start.plusHours(1)));
+        showForm();
+    }
+
+    private void openScheduleEdit(Series displayed, TaskEngine.Occurrence occurrence) {
+        Snapshot state = model.snapshot;
+        if (!samePerson() || state == null || !state.canRevise || model.busy || model.loading) return;
+        Series series = state.series.get(displayed.schedule.definition().id);
+        if (series == null || !series.schedule.revisionId().equals(displayed.schedule.revisionId())) return;
+        TaskDefinition task = series.schedule.definition();
+        if (!task.recurring() && !openForEdit(state, state.find(occurrence.id)) || task.recurring() && series.next == null)
+            return;
+        model.openForm(EDIT_FORM);
+        model.draft.putBoolean("schedule_edit", true);
+        model.draft.putString("id", task.id);
+        model.draft.putString("occurrence", occurrence.id);
+        model.draft.putString("revision", series.schedule.revisionId());
+        model.draft.putString("zone", task.zone.getId());
+        model.draft.putString("date", task.firstStart.toLocalDate().toString());
+        model.draft.putBoolean("recurring", task.recurring());
+        model.draft.putString("frequency", task.weekdays.size() == 7 ? "daily" : "days");
+        for (DayOfWeek day : task.weekdays) model.draft.putBoolean("day" + day.getValue(), true);
+        LocalDate reference = task.firstStart.toLocalDate();
+        if (task.recurring()) {
+            LocalDate future = Instant.now().atZone(task.zone).toLocalDate().plusDays(1);
+            if (series.schedule.effectiveDate() != null && series.schedule.effectiveDate().isAfter(future))
+                future = series.schedule.effectiveDate();
+            LocalDate scheduled = task.nextDate(future);
+            if (scheduled != null) reference = scheduled;
+        }
+        var due = task.end(reference).atZone(task.zone);
+        LocalTime time = task.firstStart.toLocalTime();
+        int offset = (int) java.time.temporal.ChronoUnit.DAYS.between(reference, due.toLocalDate());
+        boolean multi = offset > 1 || offset > 0 && due.toLocalTime().isAfter(time);
+        model.draft.putString("start_time", TIME.format(time));
+        model.draft.putString("due_time", TIME.format(due));
+        model.draft.putBoolean("multi_day", multi);
+        model.draft.putString("due_days", Integer.toString(Math.max(1, offset)));
+        model.draft.putString("original_start_time", model.draft.getString("start_time"));
+        model.draft.putString("original_due_time", model.draft.getString("due_time"));
+        model.draft.putBoolean("original_multi_day", multi);
+        model.draft.putString("original_due_days", model.draft.getString("due_days"));
+        model.draft.putString("pointsReward", task.pointsReward == 0 ? "" : Integer.toString(task.pointsReward));
+        model.draft.putBoolean("autoApprove", task.autoApprove);
+        if (attachDraftFields(task)) showForm();
+    }
+
+    private boolean attachDraftFields(TaskDefinition task) {
+        model.draft.putString("title", task.title);
+        model.draft.putString("text", task.text);
+        if (task.attachment != null) {
             try {
                 ArrayList<String> originalMedia = new ArrayList<>();
-                originalMedia.add(occurrence.task.attachment.json().toString());
+                originalMedia.add(task.attachment.json().toString());
                 model.draft.putStringArrayList("media", originalMedia);
             } catch (org.json.JSONException invalid) {
                 closeChangedForm(R.string.tasks_media_unavailable);
-                return;
+                return false;
             }
         }
-        showForm();
+        return true;
+    }
+
+    private boolean currentScheduleEdit(Snapshot state) {
+        if (state == null || !state.canRevise) return false;
+        Series current = state.series.get(model.draft.getString("id"));
+        if (current == null || !current.schedule.revisionId().equals(model.draft.getString("revision"))) return false;
+        return current.schedule.definition().recurring() ? current.next != null
+                : openForEdit(state, state.find(model.draft.getString("occurrence")));
     }
 
     private boolean currentEdit(Snapshot state, TaskEngine.Occurrence occurrence) {
@@ -695,6 +946,8 @@ public final class TasksActivity extends RolePage {
         try {
             model.draft.putString("proofTask", occurrence.task.json().toString());
             model.draft.putString("revision", occurrence.revisionId);
+            model.draft.putString("proofDate", occurrence.date.toString());
+            model.draft.putInt("proofReward", model.snapshot.pointsReward(occurrence.task, occurrence.revisionId));
         } catch (org.json.JSONException invalid) {
             closeChangedForm(R.string.tasks_changed);
             return;
@@ -702,11 +955,31 @@ public final class TasksActivity extends RolePage {
         showForm();
     }
 
-    private TaskDefinition proofDefinition() {
+    private record ProofDraft(String occurrenceId, TaskDefinition task, LocalDate date, String revision, int reward) { }
+
+    private ProofDraft proofDraft(Snapshot state) {
+        if (state == null || state.dom || !state.allowed || !state.supported) return null;
         String encoded = model.draft.getString("proofTask");
         if (encoded == null || !model.draft.containsKey("revision")) return null;
-        try { return TaskDefinition.parse(new JSONObject(encoded)); }
-        catch (org.json.JSONException | RuntimeException invalid) { return null; }
+        try {
+            TaskDefinition task = TaskDefinition.parse(new JSONObject(encoded));
+            if (!state.series.containsKey(task.id) || state.refused.contains(task.id)) return null;
+            String revision = model.draft.getString("revision");
+            TaskEngine.Occurrence current = state.find(model.form);
+            if (current != null && (!task.id.equals(current.task.id) || current.submission != null
+                    || current.status != TaskEngine.Status.ACTIVE && current.status != TaskEngine.Status.SCHEDULED))
+                return null;
+            String retained = model.draft.getString("proofDate");
+            // Drafts from before dated revisions can use the current date only while the observed revision still matches.
+            if (retained == null && (current == null || !revision.equals(current.revisionId))) return null;
+            LocalDate date = retained == null ? current.date : LocalDate.parse(retained);
+            Instant now = Instant.now();
+            if (!task.occursOn(date) || now.isBefore(task.start(date)) || !now.isBefore(task.end(date))) return null;
+            return new ProofDraft(model.form, task, date, revision,
+                    model.draft.getInt("proofReward", state.pointsReward(task, revision)));
+        } catch (org.json.JSONException | RuntimeException invalid) {
+            return null;
+        }
     }
 
     private void showForm() {
@@ -769,21 +1042,21 @@ public final class TasksActivity extends RolePage {
     }
 
     private void details(LinearLayout card, TaskEngine.Occurrence occurrence) {
-        details(card, occurrence, occurrence.task);
-    }
-
-    private void details(LinearLayout card, TaskEngine.Occurrence occurrence, TaskDefinition task) {
         int status = occurrence.status == TaskEngine.Status.FORGIVEN
                 ? R.string.tasks_forgiven : (occurrence.submission != null
                 || occurrence.status == TaskEngine.Status.ACCEPTED
                 || occurrence.status == TaskEngine.Status.DENIED) ? 0 : statusLabel(occurrence.status);
-        TasksUi.occurrenceHeader(card, occurrence, task, status);
-        int reward = model.snapshot.pointsReward(task);
-        if (reward > 0 && !occurrence.inHistory()) {
+        TasksUi.occurrenceHeader(card, occurrence, occurrence.task, status);
+        if (!occurrence.inHistory())
+            rewardNote(card, occurrence.id, model.snapshot.pointsReward(occurrence.task, occurrence.revisionId));
+    }
+
+    private void rewardNote(LinearLayout card, String occurrence, int reward) {
+        if (reward > 0) {
             TextView rewardNote = PersonUi.text(card,
                     getResources().getQuantityString(R.plurals.tasks_points_reward_amount, reward, reward), false);
             rewardNote.setTextColor(getColor(R.color.text_muted));
-            rewardNote.setTag("task_points_reward:" + occurrence.id);
+            rewardNote.setTag("task_points_reward:" + occurrence);
         }
     }
 
@@ -796,140 +1069,451 @@ public final class TasksActivity extends RolePage {
     }
 
     private void author(TaskEngine.Occurrence existing) {
+        Snapshot state = model.snapshot;
+        boolean revising = model.draft.getBoolean("schedule_edit");
+        boolean editing = EDIT_FORM.equals(model.form);
+        boolean legacy = editing && !revising;
+        if (!legacy && !model.draft.containsKey("start_time")) restoreLegacyScheduleDraft();
+        boolean recurring = model.draft.getBoolean("recurring");
+        TaskDefinition original = revising ? state.series.get(model.draft.getString("id")).schedule.definition()
+                : existing == null ? null : existing.task;
+        if (!editing) addTaskKind(recurring);
+
         LinearLayout card = PersonUi.card(body);
-        if (existing != null && existing.task.recurring())
-            PersonUi.text(card, getString(R.string.tasks_edit_recurring), false);
         EditText title = field(card, R.string.tasks_task_title, "title", TaskDefinition.MAX_TITLE_LENGTH, false);
-        EditText instructions = field(card, R.string.tasks_body, "text", 8000, true);
-        if (existing != null) {
+        if (legacy) {
+            EditText instructions = field(card, R.string.tasks_body, "text", 8000, true);
+            PersonUi.text(card, getString(R.string.tasks_schedule_pending_update), false);
             authorMedia();
-            action(body, R.string.tasks_save_changes, "tasks_save_edit",
-                    () -> saveEdit(existing, title, instructions), true);
+            action(body, R.string.tasks_save_changes, "tasks_save_edit", () -> saveEdit(existing, title, instructions), true);
             action(body, R.string.tasks_cancel, "tasks_cancel", this::closeAuthor, false);
             return;
         }
-        card = PersonUi.card(body);
-        PersonUi.text(card, getString(R.string.tasks_schedule), true);
-        EditText start = field(card, R.string.tasks_start, "start", 16, false);
-        ZoneId scheduleZone = null;
-        try { scheduleZone = ZoneId.of(model.draft.getString("zone", "")); }
-        catch (Exception invalid) { /* A restored incomplete draft cannot be submitted. */ }
-        boolean zoneReady = scheduleZone != null && scheduleZone.equals(model.snapshot.zone);
-        PersonUi.text(card, zoneReady ? getString(R.string.tasks_timezone, scheduleZone.getId())
-                : getString(R.string.tasks_timezone_unavailable), false).setTag("tasks_timezone");
-        EditText duration = field(card, R.string.tasks_duration, "duration", 5, false);
-        duration.setInputType(InputType.TYPE_CLASS_NUMBER);
-        PersonUi.text(card, getString(R.string.tasks_repeat), true);
-        PersonUi.text(card, getString(R.string.tasks_repeat_help), false);
+
+        ScheduleFields schedule = scheduleFields(recurring, revising, original);
+        LinearLayout completion = PersonUi.card(body);
+        EditText reward = state.canAwardPoints
+                ? field(completion, R.string.tasks_points_reward_approval, "pointsReward", 10, false) : null;
+        if (reward != null) reward.setInputType(InputType.TYPE_CLASS_NUMBER);
+        CheckBox approve = check(completion, R.string.tasks_auto_approve, "tasks_auto_approve",
+                model.draft.getBoolean("autoApprove"));
+        approve.setOnCheckedChangeListener((button, checked) -> model.draft.putBoolean("autoApprove", checked));
+        PersonUi.text(completion, getString(R.string.tasks_auto_approve_help), false);
+        if (revising && recurring) {
+            LinearLayout next = PersonUi.card(body);
+            bindNote(next, schedule.preview, "tasks_next_occurrence");
+            PersonUi.text(next, getString(R.string.tasks_edit_recurring), false);
+        }
+
+        LinearLayout notes = PersonUi.card(body);
+        EditText instructions = field(notes, R.string.tasks_body, "text", 8000, true);
+        if (!revising) refusalOptions(notes);
+        authorMedia();
+        action(body, revising ? R.string.tasks_save_changes : R.string.tasks_create,
+                revising ? "tasks_save_edit" : "tasks_save",
+                () -> saveSchedule(schedule, title, instructions, reward, original), true);
+        action(body, R.string.tasks_cancel, "tasks_cancel", this::closeAuthor, false);
+    }
+
+    private void addTaskKind(boolean recurring) {
+        LinearLayout choices = PersonUi.card(body);
+        choices.setOrientation(LinearLayout.HORIZONTAL);
+        choices.setTag("tasks_kind");
+        for (boolean repeating : new boolean[]{true, false}) {
+            TextView control = action(choices, repeating ? R.string.tasks_recurring : R.string.tasks_one_time,
+                    repeating ? "tasks_kind_recurring" : "tasks_kind_one_time", () -> {
+                        if (model.draft.getBoolean("recurring") == repeating) return;
+                        model.draft.putBoolean("recurring", repeating);
+                        render();
+                    }, false);
+            control.setSelected(recurring == repeating);
+            control.setBackgroundResource(R.drawable.bg_choice_card);
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -2, 1);
+            size.setMarginEnd(PersonUi.dp(this, repeating ? 4 : 0));
+            size.setMarginStart(PersonUi.dp(this, repeating ? 0 : 4));
+            control.setLayoutParams(size);
+        }
+    }
+
+    private void restoreLegacyScheduleDraft() {
+        try {
+            LocalDateTime start = LocalDateTime.parse(model.draft.getString("start", ""), START);
+            long minutes = Long.parseLong(model.draft.getString("duration", "60"));
+            LocalDateTime end = start.plusMinutes(minutes);
+            long days = java.time.temporal.ChronoUnit.DAYS.between(start.toLocalDate(), end.toLocalDate());
+            model.draft.putString("date", start.toLocalDate().toString());
+            model.draft.putString("start_time", TIME.format(start));
+            model.draft.putString("due_time", TIME.format(end));
+            model.draft.putBoolean("multi_day", days > 1 || days > 0 && end.toLocalTime().isAfter(start.toLocalTime()));
+            model.draft.putString("due_days", Long.toString(days));
+            boolean repeats = false;
+            for (int day = 1; day <= 7; day++) repeats |= model.draft.getBoolean("day" + day);
+            model.draft.putBoolean("recurring", repeats);
+            model.draft.putString("frequency", "days");
+        } catch (RuntimeException missing) {
+            // An incomplete draft remains incomplete until the author supplies the new fields.
+        }
+    }
+
+    private record ScheduleFields(EditText date, EditText start, EditText due, EditText dueDays, TextView preview) { }
+
+    private ScheduleFields scheduleFields(boolean recurring, boolean revising, TaskDefinition original) {
+        LinearLayout card = PersonUi.card(body);
+        EditText date = revising && recurring ? null
+                : field(card, recurring ? R.string.tasks_first_date : R.string.tasks_date_label, "date", 10, false);
+        if (date != null) {
+            date.setInputType(InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_DATE);
+            date.setHint(R.string.tasks_date_hint);
+        }
+        TextView preview = new TextView(this);
+        TextView overnight = new TextView(this);
+        Runnable update = () -> renderScheduleNotes(original, preview, overnight);
+        if (recurring) repeatOptions(card, update);
+        LinearLayout times = new LinearLayout(this);
+        times.setBaselineAligned(false);
+        var config = getResources().getConfiguration();
+        boolean stack = config.screenWidthDp < 360 || config.fontScale >= 1.3f;
+        times.setOrientation(stack ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        card.addView(times, new LinearLayout.LayoutParams(-1, -2));
+        EditText start = clockField(times, R.string.tasks_starts_label, "start_time", stack, false);
+        EditText due = clockField(times, R.string.tasks_due_label, "due_time", stack, true);
+        ZoneId zone = formZone();
+        PersonUi.text(card, zone == null ? getString(R.string.tasks_timezone_unavailable)
+                : getString(R.string.tasks_timezone, zone.getId()), false).setTag("tasks_timezone");
+        CheckBox multi = check(card, R.string.tasks_multi_day, "tasks_multi_day", model.draft.getBoolean("multi_day"));
+        LinearLayout offset = PersonUi.column(this);
+        card.addView(offset, new LinearLayout.LayoutParams(-1, -2));
+        EditText dueDays = field(offset, R.string.tasks_due_after_days, "due_days", 2, false);
+        dueDays.setInputType(InputType.TYPE_CLASS_NUMBER);
+        offset.setVisibility(multi.isChecked() ? View.VISIBLE : View.GONE);
+        multi.setOnCheckedChangeListener((button, checked) -> {
+            model.draft.putBoolean("multi_day", checked);
+            offset.setVisibility(checked ? View.VISIBLE : View.GONE);
+            update.run();
+        });
+        bindNote(card, overnight, "tasks_overnight");
+        for (EditText value : List.of(start, due, dueDays)) value.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable s) { update.run(); }
+        });
+        update.run();
+        return new ScheduleFields(date, start, due, dueDays, preview);
+    }
+
+    private EditText clockField(LinearLayout parent, int label, String key, boolean stacked, boolean trailing) {
+        LinearLayout column = PersonUi.column(this);
+        LinearLayout.LayoutParams size = stacked ? new LinearLayout.LayoutParams(-1, -2)
+                : new LinearLayout.LayoutParams(0, -2, 1);
+        if (!stacked && trailing) size.setMarginStart(PersonUi.dp(this, 8));
+        parent.addView(column, size);
+        EditText result = field(column, label, key, 5, false);
+        result.setInputType(InputType.TYPE_CLASS_DATETIME | InputType.TYPE_DATETIME_VARIATION_TIME);
+        result.setHint(R.string.tasks_time_hint);
+        return result;
+    }
+
+    private void bindNote(LinearLayout parent, TextView label, String tag) {
+        label.setTag(tag);
+        UiIdentity.textSize(label, R.dimen.ui_text_body);
+        label.setTextColor(getColor(R.color.text_secondary));
+        int gap = PersonUi.dp(this, 4);
+        label.setPadding(0, gap, 0, gap);
+        parent.addView(label, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private void repeatOptions(LinearLayout card, Runnable update) {
+        TextView label = PersonUi.text(card, getString(R.string.tasks_frequency), false);
+        android.widget.Spinner choices = new android.widget.Spinner(this);
+        choices.setTag("tasks_frequency");
+        choices.setId(View.generateViewId());
+        label.setLabelFor(choices.getId());
+        choices.setMinimumHeight(PersonUi.dp(this, 48));
+        choices.setEnabled(!model.busy && !model.loading);
+        choices.setSaveEnabled(false);
+        var adapter = new android.widget.ArrayAdapter<String>(this, android.R.layout.simple_spinner_item,
+                List.of(getString(R.string.tasks_every_day), getString(R.string.tasks_selected_days))) {
+            private View passive(View item) {
+                item.setFocusable(false);
+                item.setClickable(false);
+                return item;
+            }
+            @Override public View getView(int position, View convertView, ViewGroup parent) {
+                return passive(super.getView(position, convertView, parent));
+            }
+            @Override public View getDropDownView(int position, View convertView, ViewGroup parent) {
+                return passive(super.getDropDownView(position, convertView, parent));
+            }
+        };
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        choices.setAdapter(adapter);
+        int selected = "daily".equals(model.draft.getString("frequency", "daily")) ? 0 : 1;
+        choices.setSelection(selected);
+        card.addView(choices, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout weekdays = PersonUi.column(this);
+        card.addView(weekdays, new LinearLayout.LayoutParams(-1, -2));
+        weekdayChoices(weekdays, update);
+        weekdays.setVisibility(selected == 0 ? View.GONE : View.VISIBLE);
+        Bundle draft = model.draft;
+        choices.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener() {
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent, View view, int position, long id) {
+                if (!choices.isAttachedToWindow() || draft != model.draft) return;
+                draft.putString("frequency", position == 0 ? "daily" : "days");
+                weekdays.setVisibility(position == 0 ? View.GONE : View.VISIBLE);
+                update.run();
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent) { }
+        });
+    }
+
+    private void weekdayChoices(LinearLayout container, Runnable update) {
         String[] labels = getResources().getStringArray(R.array.tasks_weekdays);
-        // Two columns retain full native touch targets at narrow widths and large font scales.
-        for (int i = 0; i < 7; i += 2) {
+        var config = getResources().getConfiguration();
+        int columns = config.fontScale >= 1.25f || config.screenWidthDp < 395 ? 4 : 7;
+        for (int base = 0; base < labels.length; base += columns) {
             LinearLayout row = new LinearLayout(this);
-            card.addView(row, new LinearLayout.LayoutParams(-1, -2));
-            for (int j = i; j < Math.min(7, i + 2); j++) {
-                final int day = j + 1;
-                CheckBox value = check(row, 0, "tasks_day_" + day, model.draft.getBoolean("day" + day));
-                value.setText(labels[j]);
-                value.setContentDescription(DayOfWeek.of(day).getDisplayName(java.time.format.TextStyle.FULL,
-                        getResources().getConfiguration().getLocales().get(0)));
-                value.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
-                value.setOnCheckedChangeListener((button, checked) -> model.draft.putBoolean("day" + day, checked));
+            container.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            for (int i = base; i < Math.min(base + columns, labels.length); i++) {
+                int day = i + 1;
+                CheckBox view = check(row, 0, "tasks_day_" + day, model.draft.getBoolean("day" + day));
+                view.setText(labels[i]);
+                view.setTextSize(12);
+                view.setGravity(android.view.Gravity.CENTER);
+                view.setButtonDrawable((android.graphics.drawable.Drawable) null);
+                view.setBackgroundResource(R.drawable.bg_choice_card);
+                view.setSelected(view.isChecked());
+                view.setPadding(0, 0, 0, 0);
+                view.setContentDescription(DayOfWeek.of(day).getDisplayName(java.time.format.TextStyle.FULL,
+                        config.getLocales().get(0)));
+                LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -2, 1);
+                size.setMarginEnd(PersonUi.dp(this, 2));
+                size.bottomMargin = PersonUi.dp(this, 4);
+                view.setLayoutParams(size);
+                view.setOnCheckedChangeListener((button, checked) -> {
+                    model.draft.putBoolean("day" + day, checked);
+                    view.setSelected(checked);
+                    update.run();
+                });
             }
         }
-        card = PersonUi.card(body);
-        PersonUi.text(card, getString(R.string.tasks_completion), true);
-        LinearLayout completionOptions = new LinearLayout(this);
-        completionOptions.setOrientation(LinearLayout.HORIZONTAL);
-        completionOptions.setBaselineAligned(false);
-        card.addView(completionOptions, new LinearLayout.LayoutParams(-1, -2));
-        CheckBox refusal = check(completionOptions, R.string.tasks_allow_refusal, "tasks_refusal", model.draft.getBoolean("refusal"));
-        refusal.setSingleLine(false);
-        refusal.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
-        CheckBox tribute = check(completionOptions, R.string.tasks_failure_tribute, "tasks_tribute", model.draft.getBoolean("tribute"));
-        tribute.setSingleLine(false);
-        LinearLayout.LayoutParams tributeCell = new LinearLayout.LayoutParams(0, -2, 1);
-        tributeCell.setMarginStart(PersonUi.dp(this, 8));
-        tribute.setLayoutParams(tributeCell);
-        tribute.setOnCheckedChangeListener((button, checked) -> model.draft.putBoolean("tribute", checked));
-        LinearLayout refusalCostField = PersonUi.column(this);
-        EditText refusalCost = model.snapshot.canPriceRefusal
-                ? field(refusalCostField, R.string.tasks_refusal_cost, "refusal_cost", 7, false) : null;
-        if (refusalCost != null) {
-            refusalCost.setInputType(InputType.TYPE_CLASS_NUMBER);
-            refusalCostField.setVisibility(refusal.isChecked() ? View.VISIBLE : View.GONE);
-            card.addView(refusalCostField, new LinearLayout.LayoutParams(-1, -2));
+    }
+
+    private ZoneId formZone() {
+        try { return ZoneId.of(model.draft.getString("zone", "")); }
+        catch (java.time.DateTimeException invalid) { return null; }
+    }
+
+    private Set<DayOfWeek> formDays() {
+        if (!model.draft.getBoolean("recurring")) return EnumSet.noneOf(DayOfWeek.class);
+        if ("daily".equals(model.draft.getString("frequency", "daily"))) return EnumSet.allOf(DayOfWeek.class);
+        Set<DayOfWeek> weekdays = EnumSet.noneOf(DayOfWeek.class);
+        for (DayOfWeek day : DayOfWeek.values()) if (model.draft.getBoolean("day" + day.getValue())) weekdays.add(day);
+        return weekdays;
+    }
+
+    private LocalDate nextEditedDate(TaskDefinition original, Set<DayOfWeek> days) {
+        if (days.isEmpty()) return null;
+        LocalDate next = LocalDate.now(original.zone).plusDays(1);
+        if (original.firstStart.toLocalDate().isAfter(next)) next = original.firstStart.toLocalDate();
+        return firstScheduledDate(next, days);
+    }
+
+    static LocalDate firstScheduledDate(LocalDate date, Set<DayOfWeek> days) {
+        while (!days.isEmpty() && !days.contains(date.getDayOfWeek())) date = date.plusDays(1);
+        return date.getYear() > 2100 ? null : date;
+    }
+
+    private void renderScheduleNotes(TaskDefinition original, TextView next, TextView overnight) {
+        boolean roundToNext = false;
+        try {
+            LocalTime start = LocalTime.parse(model.draft.getString("start_time", ""), TIME);
+            LocalTime due = LocalTime.parse(model.draft.getString("due_time", ""), TIME);
+            roundToNext = !model.draft.getBoolean("multi_day") && !due.isAfter(start);
+            if (original != null && original.recurring()) {
+                LocalDate first = nextEditedDate(original, formDays());
+                if (first == null) next.setText(R.string.tasks_select_repeat_days);
+                else {
+                    var occurrence = first.atTime(start).atZone(original.zone).withEarlierOffsetAtOverlap();
+                    next.setText(getString(R.string.tasks_next_occurrence, TasksUi.shortDateTime(this).format(occurrence)));
+                }
+            }
+        } catch (java.time.DateTimeException incomplete) {
+            next.setText("");
         }
+        overnight.setText(R.string.tasks_due_next_day);
+        overnight.setVisibility(roundToNext ? View.VISIBLE : View.GONE);
+        next.setVisibility(next.length() == 0 ? View.GONE : View.VISIBLE);
+    }
+
+    private void refusalOptions(LinearLayout card) {
+        LinearLayout row = new LinearLayout(this);
+        row.setBaselineAligned(false);
+        card.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        CheckBox refusal = check(row, R.string.tasks_allow_refusal, "tasks_refusal", model.draft.getBoolean("refusal"));
+        CheckBox tribute = check(row, R.string.tasks_failure_tribute, "tasks_tribute", model.draft.getBoolean("tribute"));
+        refusal.setSingleLine(false);
+        tribute.setSingleLine(false);
+        refusal.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams trailing = new LinearLayout.LayoutParams(0, -2, 1);
+        trailing.setMarginStart(PersonUi.dp(this, 8));
+        tribute.setLayoutParams(trailing);
+        tribute.setOnCheckedChangeListener((button, checked) -> model.draft.putBoolean("tribute", checked));
+        if (!model.snapshot.canPriceRefusal) {
+            refusal.setOnCheckedChangeListener((button, checked) -> model.draft.putBoolean("refusal", checked));
+            return;
+        }
+        LinearLayout pricing = PersonUi.column(this);
+        card.addView(pricing, new LinearLayout.LayoutParams(-1, -2));
+        EditText amount = field(pricing, R.string.tasks_refusal_cost, "refusal_cost", 7, false);
+        amount.setInputType(InputType.TYPE_CLASS_NUMBER);
+        pricing.setVisibility(refusal.isChecked() ? View.VISIBLE : View.GONE);
         refusal.setOnCheckedChangeListener((button, checked) -> {
             model.draft.putBoolean("refusal", checked);
-            if (refusalCost != null) refusalCostField.setVisibility(checked ? View.VISIBLE : View.GONE);
+            pricing.setVisibility(checked ? View.VISIBLE : View.GONE);
         });
-        EditText reward = model.snapshot.canAwardPoints
-                ? field(card, R.string.tasks_points_reward, "pointsReward", 10, false) : null;
-        if (reward != null) reward.setInputType(InputType.TYPE_CLASS_NUMBER);
-        authorMedia();
-        action(body, R.string.tasks_create, "tasks_save", () -> {
-            title.setError(null); start.setError(null); duration.setError(null);
-            if (title.getText().toString().trim().isEmpty()) { InputFocusPolicy.showError(title, getString(R.string.tasks_title_error)); return; }
-            LocalDateTime at;
-            ZoneId timezone;
-            long minutes;
-            try {
-                timezone = repository.schedulingZone();
-                if (!timezone.getId().equals(model.draft.getString("zone", ""))) throw new IllegalStateException();
-            } catch (Exception invalid) {
-                model.message = R.string.tasks_timezone_unavailable; refresh(); return;
+    }
+
+    private void saveSchedule(ScheduleFields schedule, EditText title, EditText instructions, EditText reward,
+            TaskDefinition existing) {
+        Snapshot state = model.snapshot;
+        boolean revising = existing != null;
+        if (!samePerson() || state == null || !state.canCreate || revising && !currentScheduleEdit(state)) {
+            closeChangedForm(R.string.tasks_edit_changed);
+            return;
+        }
+        String name = title.getText().toString().trim();
+        if (name.isEmpty()) {
+            InputFocusPolicy.showError(title, getString(R.string.tasks_title_error));
+            return;
+        }
+        ZoneId zone = formZone();
+        if (zone == null || !revising && !zone.equals(state.zone)) {
+            closeChangedForm(R.string.tasks_timezone_unavailable);
+            return;
+        }
+        LocalDate anchor;
+        try {
+            anchor = schedule.date == null ? existing.firstStart.toLocalDate()
+                    : LocalDate.parse(schedule.date.getText().toString().trim());
+            if (anchor.getYear() < 2000 || anchor.getYear() > 2100) throw new java.time.DateTimeException("date");
+        } catch (java.time.DateTimeException invalid) {
+            if (schedule.date != null) InputFocusPolicy.showError(schedule.date, getString(R.string.tasks_enter_calendar_date));
+            else closeChangedForm(R.string.tasks_edit_changed);
+            return;
+        }
+        LocalTime start = clockValue(schedule.start);
+        LocalTime due = clockValue(schedule.due);
+        if (start == null || due == null) return;
+        LocalDateTime first = anchor.atTime(start);
+        if (!revising && !first.atZone(zone).toInstant().isAfter(Instant.now())) {
+            InputFocusPolicy.showError(schedule.start, getString(R.string.tasks_new_start_future));
+            return;
+        }
+        Set<DayOfWeek> weekdays = formDays();
+        if (model.draft.getBoolean("recurring") && weekdays.isEmpty()) {
+            model.message = R.string.tasks_select_repeat_days;
+            render();
+            return;
+        }
+        int offset = due.isAfter(start) ? 0 : 1;
+        if (model.draft.getBoolean("multi_day")) try {
+            offset = Integer.parseInt(schedule.dueDays.getText().toString().trim());
+            if (offset < 1 || offset > 30) throw new NumberFormatException();
+        } catch (NumberFormatException invalid) {
+            InputFocusPolicy.showError(schedule.dueDays, getString(R.string.tasks_due_days_error));
+            return;
+        }
+        // The entered date anchors the plan. Wall times must be resolved on its first actual occurrence.
+        LocalDate reference = revising && existing.recurring() ? nextEditedDate(existing, weekdays)
+                : firstScheduledDate(anchor, weekdays);
+        if (reference == null) {
+            if (schedule.date != null)
+                InputFocusPolicy.showError(schedule.date, getString(R.string.tasks_enter_calendar_date));
+            else {
+                model.message = R.string.tasks_edit_changed;
+                render();
+            }
+            return;
+        }
+        long length = unchangedClock(existing, anchor) ? existing.durationMillis
+                : scheduleLength(reference, start, due, offset, zone);
+        if (length < 60_000 || length > TaskDefinition.MAX_DURATION_MILLIS) {
+            InputFocusPolicy.showError(schedule.due, getString(R.string.tasks_due_window_error));
+            return;
+        }
+        int points = revising ? existing.pointsReward : 0;
+        if (reward != null) try {
+            String amount = reward.getText().toString().trim();
+            points = amount.isEmpty() ? 0 : Integer.parseInt(amount);
+            if (points < 0) throw new NumberFormatException();
+        } catch (NumberFormatException invalid) {
+            InputFocusPolicy.showError(reward, getString(R.string.tasks_points_reward_error));
+            return;
+        }
+        boolean refusal = revising ? existing.allowRefusal : model.draft.getBoolean("refusal");
+        boolean tribute = revising ? existing.failureTribute : model.draft.getBoolean("tribute");
+        int cost = revising ? existing.pointsRefusalCost : 0;
+        String price = model.draft.getString("refusal_cost", "").trim();
+        if (!revising && refusal && !price.isEmpty()) {
+            EditText input = body.findViewWithTag("tasks_refusal_cost");
+            if (input == null) {
+                model.message = R.string.tasks_refusal_cost_unavailable;
+                render();
+                return;
             }
             try {
-                at = LocalDateTime.parse(start.getText().toString().trim(), START);
-                if (at.atZone(timezone).toInstant().toEpochMilli() <= System.currentTimeMillis()
-                        || at.getYear() < 2000 || at.getYear() > 2100) throw new IllegalArgumentException();
-            } catch (Exception invalid) { InputFocusPolicy.showError(start, getString(R.string.tasks_start_error)); return; }
-            try {
-                minutes = Long.parseLong(duration.getText().toString());
-                if (minutes < 1 || minutes > 43200) throw new IllegalArgumentException();
-            } catch (Exception invalid) { InputFocusPolicy.showError(duration, getString(R.string.tasks_duration_error)); return; }
-            int points = 0;
-            if (reward != null) {
-                reward.setError(null);
-                String amount = reward.getText().toString();
-                if (!amount.isEmpty()) try {
-                    points = Integer.parseInt(amount);
-                    if (points < 1) throw new NumberFormatException();
-                } catch (NumberFormatException invalid) {
-                    InputFocusPolicy.showError(reward, getString(R.string.tasks_points_reward_error));
-                    return;
-                }
+                cost = Integer.parseInt(price);
+                if (cost < 0 || cost > TaskDefinition.MAX_POINTS_REFUSAL_COST) throw new NumberFormatException();
+            } catch (NumberFormatException invalid) {
+                InputFocusPolicy.showError(input, getString(R.string.tasks_refusal_cost_error,
+                        TaskDefinition.MAX_POINTS_REFUSAL_COST));
+                return;
             }
-            int cost = 0;
-            if (refusal.isChecked()) {
-                String amount = model.draft.getString("refusal_cost", "");
-                if (!amount.isEmpty()) {
-                    if (refusalCost == null) {
-                        model.message = R.string.tasks_refusal_cost_unavailable;
-                        render();
-                        return;
-                    }
-                    refusalCost.setError(null);
-                    try {
-                        cost = Integer.parseInt(amount);
-                        if (cost < 0 || cost > TaskDefinition.MAX_POINTS_REFUSAL_COST) throw new NumberFormatException();
-                    } catch (NumberFormatException invalid) {
-                        InputFocusPolicy.showError(refusalCost, getString(R.string.tasks_refusal_cost_error,
-                                TaskDefinition.MAX_POINTS_REFUSAL_COST));
-                        return;
-                    }
-                }
-            }
-            Set<DayOfWeek> days = EnumSet.noneOf(DayOfWeek.class);
-            for (int day = 1; day <= 7; day++) if (model.draft.getBoolean("day" + day)) days.add(DayOfWeek.of(day));
-            List<TaskAttachment> attachments = attachments(model.draft);
-            TaskDefinition definition = new TaskDefinition(model.draft.getString("id"), title.getText().toString(),
-                    instructions.getText().toString(), at, timezone, minutes * 60_000L, days,
-                    refusal.isChecked(), tribute.isChecked(), attachments.isEmpty() ? null : attachments.get(0), points, cost);
-            TaskRepository repo = repository;
-            mutate(() -> { repo.create(definition); return null; }, true);
+        }
+        List<TaskAttachment> media = attachments(model.draft);
+        TaskDefinition replacement = new TaskDefinition(model.draft.getString("id"), name,
+                instructions.getText().toString(), first, zone, length, weekdays, refusal, tribute,
+                media.isEmpty() ? null : media.get(0), points, cost, model.draft.getBoolean("autoApprove"));
+        if (existing != null && equivalentDefinition(existing, replacement)) {
+            closeAuthor();
+            return;
+        }
+        TaskRepository repo = repository;
+        String expectedRevision = model.draft.getString("revision");
+        mutate(() -> {
+            if (revising) repo.revise(replacement.id, expectedRevision, replacement);
+            else repo.create(replacement);
+            return null;
         }, true);
-        action(body, R.string.tasks_cancel, "tasks_cancel", this::closeAuthor, false);
+    }
+
+    private LocalTime clockValue(EditText input) {
+        try { return LocalTime.parse(input.getText().toString().trim(), TIME); }
+        catch (java.time.DateTimeException invalid) {
+            InputFocusPolicy.showError(input, getString(R.string.tasks_enter_clock_time));
+            return null;
+        }
+    }
+
+    private boolean unchangedClock(TaskDefinition existing, LocalDate anchor) {
+        Bundle draft = model.draft;
+        boolean multi = draft.getBoolean("multi_day");
+        return existing != null && anchor.equals(existing.firstStart.toLocalDate())
+                && draft.getString("start_time", "").trim().equals(draft.getString("original_start_time"))
+                && draft.getString("due_time", "").trim().equals(draft.getString("original_due_time"))
+                && multi == draft.getBoolean("original_multi_day")
+                && (!multi || draft.getString("due_days", "").trim().equals(draft.getString("original_due_days")));
+    }
+
+    static long scheduleLength(LocalDate date, LocalTime start, LocalTime due, int offset, ZoneId zone) {
+        Instant from = date.atTime(start).atZone(zone).withEarlierOffsetAtOverlap().toInstant();
+        Instant until = date.plusDays(offset).atTime(due).atZone(zone).withEarlierOffsetAtOverlap().toInstant();
+        return Duration.between(from, until).toMillis();
+    }
+
+    private static boolean equivalentDefinition(TaskDefinition before, TaskDefinition after) {
+        try { return RemoteProtocol.canonical(before.json()).equals(RemoteProtocol.canonical(after.json())); }
+        catch (org.json.JSONException invalid) { return false; }
     }
 
     private void authorMedia() {
@@ -971,29 +1555,38 @@ public final class TasksActivity extends RolePage {
         }
         TaskDefinition replacement = new TaskDefinition(original.id, newTitle, text,
                 original.firstStart, original.zone, original.durationMillis, original.weekdays, original.allowRefusal,
-                original.failureTribute, attachment, original.pointsReward, original.pointsRefusalCost);
+                original.failureTribute, attachment, original.pointsReward, original.pointsRefusalCost, original.autoApprove);
         TaskRepository repo = repository;
         String expectedRevision = model.draft.getString("revision");
         mutate(() -> { repo.edit(existing.id, expectedRevision, replacement); return null; }, true);
     }
 
-    private void proof(TaskEngine.Occurrence occurrence, TaskDefinition observed) {
-        details(PersonUi.card(body), occurrence, observed);
+    private void proof(ProofDraft observed) {
+        LinearLayout terms = PersonUi.card(body);
+        TaskEngine.Occurrence visible = new TaskEngine.Occurrence(observed.task, observed.date,
+                TaskEngine.Status.ACTIVE, null, null, 0, 0);
+        TasksUi.occurrenceHeader(terms, visible, observed.task, R.string.tasks_active);
+        rewardNote(terms, observed.occurrenceId, observed.reward);
         LinearLayout card = PersonUi.card(body);
         PersonUi.text(card, getString(R.string.tasks_submission_heading), true);
         PersonUi.text(card, getString(R.string.tasks_proof_help), false);
         EditText text = field(card, R.string.tasks_proof, "text", 8000, true);
         mediaEditor(card, 5);
         action(card, R.string.tasks_send, "tasks_send", () -> {
+            ProofDraft active = proofDraft(model.snapshot);
+            if (active == null || !observed.occurrenceId.equals(active.occurrenceId)
+                    || !observed.revision.equals(active.revision) || !observed.date.equals(active.date)) {
+                closeChangedForm(R.string.tasks_changed);
+                return;
+            }
             String copy = text.getText().toString();
             List<TaskAttachment> media = attachments(model.draft);
             if (copy.trim().isEmpty() && media.isEmpty()) {
                 InputFocusPolicy.showError(text, getString(R.string.tasks_proof_error)); return;
             }
             TaskRepository repo = repository;
-            String observedRevision = model.draft.getString("revision");
             mutate(() -> {
-                repo.act(occurrence.task.id, occurrence.date, TaskAction.Kind.SUBMIT, copy, media, "", observedRevision);
+                repo.act(active.task.id, active.date, TaskAction.Kind.SUBMIT, copy, media, "", active.revision);
                 return null;
             }, true);
         }, true);
@@ -1161,28 +1754,103 @@ public final class TasksActivity extends RolePage {
         if (!scope.equals(repo.target().scope) || dom != repo.isDom()) throw new SecurityException("Task target changed");
     }
 
+    private record Series(TaskEngine.Schedule schedule, TaskEngine.Occurrence current, TaskEngine.Occurrence next,
+            TaskEngine.Occurrence pending) { }
+
     private static final class Snapshot {
         String scope, name;
         ZoneId zone;
-        boolean valid = true, dom, allowed, chosen, canCreate, canEdit, canOptOut, supported, canCancel, canAwardPoints, internal;
+        LocalDate today, weekStart;
+        boolean valid = true, dom, allowed, chosen, canCreate, canEdit, canRevise,
+                canOptOut, supported, canCancel, canAwardPoints, internal;
         boolean canPriceRefusal;
         List<TaskEngine.Occurrence> rows = List.of();
         final Map<String, TaskEngine.Occurrence> historyDisplay = new HashMap<>();
+        final Map<String, TaskEngine.Occurrence> byId = new HashMap<>();
+        final Map<String, Series> series = new java.util.LinkedHashMap<>();
+        final Map<LocalDate, List<TaskEngine.Occurrence>> weekRows = new java.util.LinkedHashMap<>();
+        final Set<LocalDate> marked = new HashSet<>();
+        final Set<String> publishedRewards = new HashSet<>();
         Map<String, Integer> pointsRewards = Map.of();
         final Set<String> refused = new HashSet<>();
         List<Object> contentSignature, contextSignature;
         final java.util.Map<String, List<Object>> rowSignatures = new java.util.HashMap<>();
-        int pointsReward(TaskDefinition task) {
-            return dom || internal ? task.pointsReward : pointsRewards.getOrDefault(task.id, 0);
+        int pointsReward(TaskDefinition task, String revisionId) {
+            return dom || internal || publishedRewards.contains(revisionId) ? task.pointsReward
+                    : pointsRewards.getOrDefault(task.id, 0);
         }
 
-        TaskEngine.Occurrence find(String id) {
-            for (TaskEngine.Occurrence row : rows) if (row.id.equals(id)) return row;
-            return null;
+        TaskEngine.Occurrence find(String id) { return byId.get(id); }
+
+        LocalDate selectedDate(String key) {
+            if (!key.isEmpty()) {
+                LocalDate date = LocalDate.parse(key);
+                if (!date.isBefore(weekStart) && date.isBefore(weekStart.plusDays(7))) return date;
+            }
+            return today;
         }
+
         TaskEngine.Occurrence displayOccurrence(TaskEngine.Occurrence row) {
             return historyDisplay.getOrDefault(row.id, row);
         }
+
+        private TaskEngine.Occurrence observe(TaskEngine engine, TaskEngine.Occurrence row) {
+            TaskEngine.Occurrence cached = byId.putIfAbsent(row.id, row);
+            if (cached != null) return cached;
+            if (engine.hasPublishedReward(row.revisionId)) publishedRewards.add(row.revisionId);
+            TaskEngine.Occurrence displayed = engine.historyOccurrence(row);
+            if (displayed != row) historyDisplay.put(row.id, displayed);
+            return row;
+        }
+
+        private void plan(TaskEngine engine, long now) {
+            today = Instant.ofEpochMilli(now).atZone(zone == null ? ZoneId.systemDefault() : zone).toLocalDate();
+            weekStart = today.minusDays(today.getDayOfWeek().getValue() - 1L);
+            Map<String, TaskEngine.Occurrence> open = new HashMap<>();
+            Map<String, TaskEngine.Occurrence> pending = new HashMap<>();
+            for (TaskEngine.Occurrence row : rows) {
+                observe(engine, row);
+                if (row.status == TaskEngine.Status.ACTIVE)
+                    open.merge(row.task.id, row, (a, b) ->
+                            a.task.end(a.date).isBefore(b.task.end(b.date)) ? a : b);
+                else if (row.status == TaskEngine.Status.PENDING)
+                    pending.merge(row.task.id, row, (a, b) -> a.submission.at >= b.submission.at ? a : b);
+                if (!dom && row.task.recurring() && !row.date.isBefore(weekStart)
+                        && row.date.isBefore(weekStart.plusDays(7))) addToWeek(row);
+            }
+            for (TaskDefinition original : engine.definitions()) {
+                String id = original.id;
+                if (engine.seriesRefused(id)) refused.add(id);
+                if (refused.contains(id) || engine.seriesCancelled(id)) continue;
+                TaskEngine.Schedule schedule = engine.schedule(id);
+                if (engine.hasPublishedReward(schedule.revisionId())) publishedRewards.add(schedule.revisionId());
+                LocalDate from = today;
+                if (schedule.effectiveDate() != null && schedule.effectiveDate().isAfter(today))
+                    from = schedule.effectiveDate();
+                LocalDate nextDate = engine.nextOccurrenceDate(id, from);
+                TaskEngine.Occurrence next = null;
+                while (nextDate != null) {
+                    TaskEngine.Occurrence candidate = observe(engine, engine.occurrence(id, nextDate, now));
+                    if (candidate.status == TaskEngine.Status.SCHEDULED || candidate.status == TaskEngine.Status.ACTIVE) {
+                        next = candidate;
+                        break;
+                    }
+                    nextDate = engine.nextOccurrenceDate(id, nextDate.plusDays(1));
+                }
+                series.put(id, new Series(schedule, open.get(id), next, pending.get(id)));
+                if (dom || !original.recurring()) continue;
+                for (LocalDate day = today; day.isBefore(weekStart.plusDays(7)); day = day.plusDays(1)) {
+                    if (engine.scheduled(id, day)) addToWeek(observe(engine, engine.occurrence(id, day, now)));
+                }
+            }
+        }
+
+        private void addToWeek(TaskEngine.Occurrence row) {
+            List<TaskEngine.Occurrence> day = weekRows.computeIfAbsent(row.date, date -> new ArrayList<>());
+            if (!day.contains(row)) day.add(row);
+            marked.add(row.date);
+        }
+
         static Snapshot read(TaskRepository repo, Context app, TasksMainTarget mainTarget) throws Exception {
             if (mainTarget != null) mainTarget.requireCurrent(app);
             Snapshot value = new Snapshot();
@@ -1204,22 +1872,27 @@ public final class TasksActivity extends RolePage {
             value.canCreate = value.supported && value.allowed && value.dom
                     && (!repo.person.isLocal() || PersonRoutes.canEditLocal(app, repo.person));
             value.canEdit = value.canCreate && repo.editsSupported();
+            value.canRevise = value.canCreate && repo.revisionsSupported();
             value.canPriceRefusal = value.canCreate && repo.refusalCostsSupported();
             try { value.zone = repo.schedulingZone(); }
             catch (IllegalStateException unavailable) { value.zone = null; }
             long now = System.currentTimeMillis();
             TaskEngine engine = repo.sweptEngine(now);
-            value.rows = TaskRepository.occurrences(engine, now);
-            for (TaskDefinition definition : engine.definitions()) if (engine.seriesRefused(definition.id)) value.refused.add(definition.id);
+            value.rows = TaskRepository.occurrences(engine, now, value.dom);
+            value.plan(engine, now);
             List<Object> content = new ArrayList<>(java.util.Arrays.asList(value.scope, value.name, value.zone,
                     value.valid, value.dom, value.allowed, value.chosen, value.canCreate, value.canEdit, value.canOptOut,
-                    value.supported, value.canCancel, value.canAwardPoints, value.canPriceRefusal, new java.util.TreeSet<>(value.refused)));
+                    value.supported, value.canCancel, value.canAwardPoints, value.canPriceRefusal, value.canRevise,
+                    value.today, new java.util.TreeSet<>(value.refused)));
             value.contextSignature = new ArrayList<>(content);
-            for (TaskEngine.Occurrence row : value.rows) {
-                TaskEngine.Occurrence displayed = engine.historyOccurrence(row);
-                if (displayed != row) value.historyDisplay.put(row.id, displayed);
+            for (Series current : value.series.values())
+                content.add(current.schedule.definition().json().toString());
+            List<TaskEngine.Occurrence> projection = new ArrayList<>(value.byId.values());
+            projection.sort(Comparator.comparing(row -> row.id));
+            for (TaskEngine.Occurrence row : projection) {
+                TaskEngine.Occurrence displayed = value.displayOccurrence(row);
                 List<Object> fields = java.util.Arrays.asList(row.id, row.revisionId, row.status, row.historyEnteredAt,
-                        displayed.status, displayed.outcomeAt, row.task.json().toString(), value.pointsReward(row.task),
+                        displayed.status, displayed.outcomeAt, row.task.json().toString(), value.pointsReward(row.task, row.revisionId),
                         displayed.submission == null ? null : displayed.submission.json().toString(),
                         displayed.review == null ? null : displayed.review.json().toString());
                 value.rowSignatures.put(row.id, fields);
@@ -1251,7 +1924,7 @@ public final class TasksActivity extends RolePage {
         private Runnable changed;
         private Snapshot snapshot;
         private Exception failure;
-        private String person, scope = "", form = "", formToken = "", selected = "";
+        private String person, scope = "", form = "", formToken = "", selected = "", selectedDay = "";
         private boolean dom, busy, historyPage, loading, proofAttachments;
         private int message;
         private long readSequence;
@@ -1272,6 +1945,7 @@ public final class TasksActivity extends RolePage {
                 if (!form.isEmpty()) message = R.string.tasks_changed;
                 closeForm();
                 selected = "";
+                selectedDay = "";
                 historyPage = false;
             }
             scope = next.scope; dom = next.dom; snapshot = next;
@@ -1335,6 +2009,7 @@ public final class TasksActivity extends RolePage {
             form = state.getString("tasks.form", ""); formToken = state.getString("tasks.token", "");
             historyPage = state.getBoolean("tasks.history_page");
             selected = state.getString("tasks.selected", "");
+            selectedDay = state.getString("tasks.selected_day", "");
             proofAttachments = state.getBoolean("tasks.proofAttachments");
             Bundle saved = state.getBundle("tasks.draft"); if (saved != null) draft = saved;
             if (state.getBoolean("tasks.picker")) picker = new Picker(scope, dom, form, formToken);
@@ -1344,6 +2019,7 @@ public final class TasksActivity extends RolePage {
             state.putString("tasks.form", form); state.putString("tasks.token", formToken); state.putBundle("tasks.draft", draft);
             state.putBoolean("tasks.history_page", historyPage); state.putBoolean("tasks.picker", picker != null);
             state.putString("tasks.selected", selected);
+            state.putString("tasks.selected_day", selectedDay);
             state.putBoolean("tasks.proofAttachments", proofAttachments);
         }
         @Override protected void onCleared() {

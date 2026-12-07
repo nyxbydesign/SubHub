@@ -195,8 +195,14 @@ class NativeSuiteInventoryTest(unittest.TestCase):
         censor_dropdown = "pairedCensorDropdownScrollsToAppsBelowItsHeightCapAndSavesTheSelection"
         cases = {
             "subhub-pass": ((remote_editor, censor_dropdown),),
-            "device-pass": (("com.subhub.app.tasks.TasksAndroidTest",
-                             "domEditsOpenTaskWithNativeControlsButCannotEditSubmittedTask"),),
+            "device-pass": (
+                ("com.subhub.app.tasks.TasksAndroidTest",
+                 "domEditsOpenTaskWithNativeControlsButCannotEditSubmittedTask"),
+                ("com.subhub.app.tasks.TasksAndroidTest",
+                 "subWeekShowsTheSelectedOccurrenceAndKeepsThatDayAfterRecreation"),
+                ("com.subhub.app.tasks.TasksAndroidTest",
+                 "proofDraftKeepsItsObservedDateAcrossOneTimeReschedule"),
+            ),
             "dummy-preview": (
                 (remote_editor, censor_dropdown),
                 ("com.subhub.app.people.DummySubPreviewAndroidTest",
@@ -207,6 +213,8 @@ class NativeSuiteInventoryTest(unittest.TestCase):
                  "soleDemoPrimaryPointsRefreshesAfterReauthAndMatchesProfile"),
                 ("com.subhub.app.people.InternalSubRegistryAndroidTest",
                  "pointsRosterHydratesAnOlderDemoBeforeSelectingItsOnlySub"),
+                ("com.subhub.app.tasks.InternalTaskStoreAndroidTest",
+                 "ownedSubSubmissionProducesOneAutomaticApprovalWithoutAReviewNotice"),
             ),
         }
         for suite, methods in cases.items():

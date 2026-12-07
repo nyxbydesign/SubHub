@@ -97,7 +97,8 @@ public final class TaskRepository {
     public boolean supported() {
         Target target = target();
         return target.peer == null || "1".equals(authority.metadata(target.peer.identity, target.peer.generation, "tasks_version", "0"))
-                && runtime().journalSupported(target.scope, cancellationSupported(), editsSupported(target), refusalCostsSupported(target));
+                && runtime().journalSupported(target.scope, cancellationSupported(), editsSupported(target),
+                        refusalCostsSupported(target), revisionsSupported(target), pointsSupported(target));
     }
     public boolean allowed() {
         if (internal != null) { target(); return true; }
@@ -112,7 +113,7 @@ public final class TaskRepository {
     }
     public TaskEngine engine() throws Exception { return internal != null ? internal.engine(internalGeneration, internalController) : runtime().store.load(target().scope); }
     public List<TaskEngine.Occurrence> list(long now) throws Exception {
-        return occurrences(sweptEngine(now), now);
+        return occurrences(sweptEngine(now), now, false);
     }
 
     TaskEngine sweptEngine(long now) throws Exception {
@@ -122,24 +123,29 @@ public final class TaskRepository {
         return engine();
     }
 
-    static List<TaskEngine.Occurrence> occurrences(TaskEngine engine, long now) {
+    static List<TaskEngine.Occurrence> occurrences(TaskEngine engine, long now, boolean retainOverdueOneTime) {
         List<TaskEngine.Occurrence> result = new ArrayList<>(engine.recorded(now));
         Set<String> present = new HashSet<>(); for (TaskEngine.Occurrence row : result) present.add(row.id);
         for (TaskDefinition task : engine.definitions()) {
             if (engine.seriesRefused(task.id) || engine.seriesCancelled(task.id)) continue;
-            LocalDate today = Instant.ofEpochMilli(now).atZone(task.zone).toLocalDate();
-            LocalDate upcoming = task.nextDate(today);
-            if (upcoming != null) {
-                TaskEngine.Occurrence row = engine.occurrence(task.id, upcoming, now);
-                if (present.add(row.id)) result.add(row);
-            }
-            // Include overlapping durations and the next scheduled day.
-            LocalDate date = today.minusDays((task.durationMillis + 86_399_999L) / 86_400_000L);
-            for (int i = 0; i < 39; i++, date = date.plusDays(1)) {
-                if (!task.occursOn(date)) continue;
+            if (retainOverdueOneTime && !task.recurring()) {
+                // The Dom must be able to cancel the task while the Sub's deadline outcome is pending.
+                LocalDate date = engine.schedule(task.id).definition().firstStart.toLocalDate();
                 TaskEngine.Occurrence row = engine.occurrence(task.id, date, now);
-                if (present.add(row.id)) result.add(row);
-                if (task.start(date).toEpochMilli() > now) break;
+                if (!row.inHistory() && present.add(row.id)) result.add(row);
+                continue;
+            }
+            LocalDate today = Instant.ofEpochMilli(now).atZone(task.zone).toLocalDate();
+            // Older terms may still have an open, overlapping occurrence after a schedule edit.
+            long duration = engine.hasPublishedReward(engine.schedule(task.id).revisionId())
+                    ? TaskDefinition.MAX_DURATION_MILLIS : task.durationMillis;
+            long lookback = Duration.ofMillis(duration).toDays() + 1;
+            for (LocalDate date = engine.nextOccurrenceDate(task.id, today.minusDays(lookback)); date != null;
+                    date = engine.nextOccurrenceDate(task.id, date.plusDays(1))) {
+                TaskEngine.Occurrence row = engine.occurrence(task.id, date, now);
+                if (row.task.end(row.date).toEpochMilli() > now && present.add(row.id)) result.add(row);
+                // Include one upcoming occurrence. The schedule strip can request the following dates.
+                if (date.isAfter(today) || row.task.start(row.date).toEpochMilli() > now) break;
             }
         }
         result.sort(TaskEngine.LIST_ORDER);
@@ -160,7 +166,12 @@ public final class TaskRepository {
     public boolean pointsRewardsSupported() {
         Target target = target();
         return internal != null || target.peer != null && target.peer.localRole == RemoteProtocol.Role.DOM
-                && "1".equals(authority.metadata(target.peer.identity, target.peer.generation, PointsPeer.CAPABILITY, "0"));
+                && pointsSupported(target);
+    }
+
+    private boolean pointsSupported(Target target) {
+        return target.peer != null && "1".equals(authority.metadata(
+                target.peer.identity, target.peer.generation, PointsPeer.CAPABILITY, "0"));
     }
 
     public boolean refusalCostsSupported() { return refusalCostsSupported(target()); }
@@ -228,7 +239,8 @@ public final class TaskRepository {
         Target target = target();
         boolean dom = kind == TaskAction.Kind.ACCEPT || kind == TaskAction.Kind.DENY;
         if (kind == TaskAction.Kind.CANCEL_ONCE || kind == TaskAction.Kind.CANCEL_SERIES) throw new SecurityException("Use task cancellation");
-        if (kind == TaskAction.Kind.CREATE || kind == TaskAction.Kind.EDIT || kind == TaskAction.Kind.TIMEOUT || kind == TaskAction.Kind.SKIP)
+        if (kind == TaskAction.Kind.CREATE || kind == TaskAction.Kind.EDIT || kind == TaskAction.Kind.REVISE
+                || kind == TaskAction.Kind.TIMEOUT || kind == TaskAction.Kind.SKIP)
             throw new SecurityException("Invalid user action");
         if (dom) requireDom(target); else requireSub(target);
         requireMedia(target, media);
@@ -245,6 +257,34 @@ public final class TaskRepository {
         return target.peer == null || TaskPeer.editsSupported(authority, target.peer);
     }
 
+    public boolean revisionsSupported() { return revisionsSupported(target()); }
+
+    private boolean revisionsSupported(Target target) {
+        return target.peer == null || TaskPeer.revisionsSupported(authority, target.peer);
+    }
+
+    /** Revise the displayed author's terms. The effective date is resolved in the task's own zone. */
+    public void revise(String taskId, String expectedRevisionId, TaskDefinition replacement) throws Exception {
+        Target target = target(); requireDom(target);
+        if (!revisionsSupported(target)) throw new IllegalStateException("Update both devices to change task schedules");
+        if (!taskId.equals(replacement.id)) throw new IllegalArgumentException("Invalid task identity");
+        requirePointsTerms(target, replacement);
+        requireMedia(target, replacement.attachment == null ? List.of() : List.of(replacement.attachment));
+        TaskDefinition previous = engine().schedule(taskId).definition();
+        long now = System.currentTimeMillis();
+        LocalDate effectiveDate = previous.recurring()
+                ? Instant.ofEpochMilli(now).atZone(previous.zone).toLocalDate().plusDays(1)
+                : previous.firstStart.toLocalDate();
+        TaskAction action = new TaskAction(UUID.randomUUID().toString(), taskId, TaskAction.Kind.REVISE,
+                effectiveDate, now, "", "", List.of(), replacement, expectedRevisionId);
+        try {
+            append(target, action, true);
+        } catch (Exception failure) {
+            // A committed revision remains successful if the following notification or wake fails.
+            if (!reconcileEdit(target, action, failure)) throw failure;
+        }
+    }
+
     public void edit(String occurrenceId, String expectedRevisionId, TaskDefinition replacement) throws Exception {
         Target target = target(); requireDom(target);
         if (!editsSupported(target)) throw new IllegalStateException("Update both devices to edit tasks");
@@ -253,11 +293,13 @@ public final class TaskRepository {
         int separator = occurrenceId.lastIndexOf(':');
         if (separator <= 0 || !replacement.id.equals(occurrenceId.substring(0, separator)))
             throw new IllegalArgumentException("Invalid task occurrence");
-        LocalDate date = LocalDate.parse(occurrenceId.substring(separator + 1));
-        if (!occurrenceId.equals(replacement.occurrenceId(date))) throw new IllegalArgumentException("Invalid task occurrence");
+        long now = System.currentTimeMillis();
+        TaskEngine.Occurrence occurrence = engine().occurrence(occurrenceId, now);
+        LocalDate date = occurrence.date;
+        if (!replacement.occursOn(date)) throw new IllegalArgumentException("Invalid task occurrence");
         requireMedia(target, replacement.attachment == null ? List.of() : List.of(replacement.attachment));
         TaskAction action = new TaskAction(UUID.randomUUID().toString(), replacement.id, TaskAction.Kind.EDIT,
-                date, System.currentTimeMillis(), "", "", List.of(), replacement, expectedRevisionId);
+                date, now, "", "", List.of(), replacement, expectedRevisionId);
         try {
             append(target, action, true);
         } catch (Exception failure) {
@@ -320,6 +362,11 @@ public final class TaskRepository {
                 }
                 if (action.kind == TaskAction.Kind.EDIT && !editsSupported(live))
                     throw new IllegalStateException("Update both devices to edit tasks");
+                if (action.kind == TaskAction.Kind.REVISE) {
+                    if (!revisionsSupported(live))
+                        throw new IllegalStateException("Update both devices to change task schedules");
+                    requirePointsTerms(live, action.definition);
+                }
                 boolean pricedEdit = action.kind == TaskAction.Kind.EDIT && action.definition.pointsRefusalCost > 0;
                 if ((pricedEdit || action.refusal()) && !refusalCostsSupported(live)
                         && (pricedEdit || runtime.store.load(live.scope)
