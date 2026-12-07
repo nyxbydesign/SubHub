@@ -74,6 +74,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 
 /** The primary Dom tab opens its sole Sub directly and carries adjustment reasons into history. */
 @RunWith(AndroidJUnit4.class)
@@ -509,29 +510,29 @@ public final class PointsUiAndroidTest {
                 String imageRow = "points_inventory_item:" + inventoryRow(buyer, illustrated.id()).copyId();
                 String fallbackRow = "points_inventory_item:" + inventoryRow(buyer, fallback.id()).copyId();
                 try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
-                    awaitTag(scenario, imageRow);
+                    awaitRedImage(scenario, "points_inventory_preview", card -> inventoryIcon(card, imageRow));
+                    awaitRedImage(scenario, "points_recent_activity", card -> activityIcon(card, imageTitle));
                     scenario.onActivity(activity -> {
-                        assertRedImage(inventoryIcon(activity, "points_inventory_preview", imageRow));
-                        ImageView standard = inventoryIcon(activity, "points_inventory_preview", fallbackRow);
+                        ViewGroup card = activity.findViewById(R.id.role_page_body).findViewWithTag("points_inventory_preview");
+                        assertNotNull(card);
+                        ImageView standard = inventoryIcon(card, fallbackRow);
+                        assertNotNull(standard);
                         assertNotNull(standard.getDrawable());
                         assertNotNull(standard.getImageTintList());
-                        assertActivityImage(activity, "points_recent_activity", imageTitle);
                     });
                     openInventory(scenario, "points_inventory");
-                    scenario.onActivity(activity -> assertRedImage(inventoryIcon(activity, "points_inventory", imageRow)));
+                    awaitRedImage(scenario, "points_inventory", card -> inventoryIcon(card, imageRow));
 
                     onView(withId(R.id.button_back)).perform(click());
                     awaitTag(scenario, "points_view_activity");
                     onView(withTagValue(is((Object) "points_view_activity")))
                             .perform(NativeUiActions.revealAboveNavigation(), click());
-                    awaitTag(scenario, "points_balance_history");
-                    scenario.onActivity(activity -> assertActivityImage(activity, "points_balance_history", imageTitle));
+                    awaitRedImage(scenario, "points_balance_history", card -> activityIcon(card, imageTitle));
                 }
 
                 fixture.switchDom();
                 try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
-                    awaitTag(scenario, "points_recent_activity");
-                    scenario.onActivity(activity -> assertActivityImage(activity, "points_recent_activity", imageTitle));
+                    awaitRedImage(scenario, "points_recent_activity", card -> activityIcon(card, imageTitle));
                 }
             } finally {
                 assertTrue(points.edit().remove(domKey).remove(subKey).remove(domIcons).remove(subIcons).commit());
@@ -539,33 +540,37 @@ public final class PointsUiAndroidTest {
         }
     }
 
-    private static ImageView inventoryIcon(PointsActivity activity, String cardTag, String rowTag) {
-        ViewGroup card = activity.findViewById(R.id.role_page_body).findViewWithTag(cardTag);
-        assertNotNull(card);
-        ViewGroup row = card.findViewWithTag(rowTag);
-        assertNotNull(row);
-        return (ImageView) row.getChildAt(0);
+    private static ImageView inventoryIcon(ViewGroup card, String rowTag) {
+        return leadingImage(card.findViewWithTag(rowTag));
     }
 
-    private void assertActivityImage(PointsActivity activity, String cardTag, String itemTitle) {
-        ViewGroup card = activity.findViewById(R.id.role_page_body).findViewWithTag(cardTag);
-        assertNotNull(card);
+    private ImageView activityIcon(ViewGroup card, String itemTitle) {
         for (int i = 0; i < card.getChildCount(); i++) {
-            if (card.getChildAt(i) instanceof ViewGroup row && hasReason(row, itemTitle)) {
-                assertTrue(row.getChildAt(0) instanceof ImageView);
-                assertRedImage((ImageView) row.getChildAt(0));
-                return;
-            }
+            View row = card.getChildAt(i);
+            if (hasReason(row, itemTitle)) return leadingImage(row);
         }
-        org.junit.Assert.fail("Missing settled activity row for " + itemTitle);
+        return null;
     }
 
-    private static void assertRedImage(ImageView icon) {
-        assertNotNull(icon);
-        assertNull(icon.getImageTintList());
-        assertTrue(icon.getDrawable() instanceof BitmapDrawable);
-        Bitmap image = ((BitmapDrawable) icon.getDrawable()).getBitmap();
-        assertEquals(Color.RED, image.getPixel(image.getWidth() / 2, image.getHeight() / 2));
+    private static ImageView leadingImage(View row) {
+        return row instanceof ViewGroup group && group.getChildAt(0) instanceof ImageView image ? image : null;
+    }
+
+    private static void awaitRedImage(ActivityScenario<PointsActivity> scenario, String cardTag,
+            Function<ViewGroup, ImageView> findIcon) {
+        await(() -> {
+            AtomicBoolean decoded = new AtomicBoolean();
+            scenario.onActivity(activity -> {
+                ViewGroup card = activity.findViewById(R.id.role_page_body).findViewWithTag(cardTag);
+                ImageView icon = card == null ? null : findIcon.apply(card);
+                if (icon == null || icon.getImageTintList() != null
+                        || !(icon.getDrawable() instanceof BitmapDrawable drawable)) return;
+                Bitmap image = drawable.getBitmap();
+                decoded.set(image != null && !image.isRecycled()
+                        && image.getPixel(image.getWidth() / 2, image.getHeight() / 2) == Color.RED);
+            });
+            return decoded.get();
+        });
     }
 
     @Test
