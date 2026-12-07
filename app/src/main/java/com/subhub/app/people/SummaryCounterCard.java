@@ -18,8 +18,16 @@ public final class SummaryCounterCard {
     private SummaryCounterCard() {}
 
     public static LinearLayout add(LinearLayout parent, String rowTag, Counter... counters) {
+        return addCard(parent, rowTag, false, counters);
+    }
+
+    public static LinearLayout addWrapping(LinearLayout parent, String rowTag, Counter... counters) {
+        return addCard(parent, rowTag, true, counters);
+    }
+
+    private static LinearLayout addCard(LinearLayout parent, String rowTag, boolean wrapCaptions, Counter... counters) {
         LinearLayout card = PersonUi.card(parent);
-        CounterRow row = addRow(card, rowTag);
+        CounterRow row = wrapCaptions ? addWrappingRow(card, rowTag) : addRow(card, rowTag);
         for (Counter counter : counters) row.add(counter);
         return card;
     }

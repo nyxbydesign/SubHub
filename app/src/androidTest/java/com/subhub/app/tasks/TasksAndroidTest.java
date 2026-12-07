@@ -925,12 +925,11 @@ public final class TasksAndroidTest {
         java.util.Collections.sort(tied); expected.addAll(tied);
         expected.add(occurrenceId(expired));
         try (ActivityScenario<TasksActivity> page = launch()) {
-            assertPreviewTiming(page, scheduled, R.string.tasks_scheduled, R.string.tasks_starts,
+            assertCompactTaskTiming(page, scheduled, R.string.tasks_starts,
                     scheduled.start(scheduled.firstStart.toLocalDate()));
-            assertPreviewTiming(page, running, R.string.tasks_active, R.string.tasks_due,
+            assertCompactTaskTiming(page, running, R.string.tasks_due,
                     running.end(running.firstStart.toLocalDate()));
-            assertPreviewTiming(page, approved, R.string.tasks_pending, 0,
-                    Instant.ofEpochMilli(approvedProof.at));
+            assertCompactTaskTiming(page, approved, 0, Instant.ofEpochMilli(approvedProof.at));
             page.onActivity(activity -> {
                 ViewGroup body = activity.findViewById(R.id.role_page_body);
                 assertGroupedTask(body, "one_time", running);
@@ -965,7 +964,7 @@ public final class TasksAndroidTest {
             androidx.test.espresso.Espresso.pressBack();
             awaitTag(page, "tasks_history"); tap("tasks_history");
             onView(withTagValue(is("task_completion_time:" + occurrenceId(approved)))).check(doesNotExist());
-            // A live review moves a pending card into History; its earlier request time stays unchanged.
+            // A live review adds the settled outcome to History while preserving its original request time.
             store.append(scope, historyAction(approved, TaskAction.Kind.ACCEPT, at + 20_000L, approvedProof.id), true, false);
             assertHistoryPreviews(page, expected, approved, declined, cancelled, refused, skipped, expired);
             assertPreviewTiming(page, approved, R.string.tasks_approved, 0, Instant.ofEpochMilli(at + 20_000L));
@@ -1025,7 +1024,22 @@ public final class TasksAndroidTest {
             awaitNativeTaskControl(page, R.id.nav_tasks);
             tapTaskControl(page, R.id.nav_tasks);
             awaitTag(page, "task:" + occurrenceId(unrelated));
-            assertHistoryPreview(page, expected.subList(0, 3));
+            ZoneId presentationZone = ZoneId.systemDefault();
+            LocalDate today = LocalDate.now(presentationZone);
+            boolean visibleDone = approved.firstStart.toLocalDate().equals(today)
+                    || Instant.ofEpochMilli(at + 20_000L).atZone(presentationZone).toLocalDate().equals(today);
+            assertHistoryPreview(page, visibleDone ? expected.subList(1, 4) : expected.subList(0, 3));
+            if (visibleDone) page.onActivity(activity -> {
+                ViewGroup body = activity.findViewById(R.id.role_page_body);
+                View recurring = body.findViewWithTag("tasks_group:recurring");
+                assertNotNull(recurring);
+                String id = occurrenceId(approved);
+                View row = recurring.findViewWithTag("task:" + id);
+                assertNotNull(row);
+                android.widget.TextView done = row.findViewWithTag("task_preview_status:" + id);
+                assertNotNull(done);
+                assertEquals(activity.getString(R.string.tasks_done), done.getText().toString());
+            });
         }
     }
 
@@ -1153,6 +1167,14 @@ public final class TasksAndroidTest {
         String dateTime = java.time.format.DateTimeFormatter.ofLocalizedDateTime(java.time.format.FormatStyle.SHORT)
                 .withZone(task.zone).format(java.time.Instant.ofEpochMilli(at));
         return context.getString(R.string.tasks_submission_timestamp, dateTime);
+    }
+
+    private void assertCompactTaskTiming(ActivityScenario<TasksActivity> page, TaskDefinition task,
+            int dateLabel, Instant instant) throws Exception {
+        String id = occurrenceId(task);
+        String time = taskTime(instant, task.zone, context.getResources().getConfiguration().getLocales().get(0));
+        assertLayoutText(page, "task_preview_timing:" + id, dateLabel == 0 ? time : context.getString(dateLabel, time));
+        onView(withTagValue(is("task_preview_status:" + id))).check(doesNotExist());
     }
 
     private void assertPreviewTiming(ActivityScenario<TasksActivity> page, TaskDefinition task,
@@ -2108,7 +2130,16 @@ public final class TasksAndroidTest {
         page.moveToState(Lifecycle.State.RESUMED);
     }
     private void tap(String tag) {
-        onView(withTagValue(is(tag))).perform(NativeUiActions.revealAboveNavigation(), click());
+        var target = onView(withTagValue(is(tag)));
+        boolean save = tag.equals("tasks_save") || tag.equals("tasks_save_edit");
+        AtomicBoolean stickySave = new AtomicBoolean();
+        if (save) target.check((view, missing) -> {
+            if (missing != null) throw missing;
+            for (var parent = view.getParent(); parent instanceof View; parent = parent.getParent())
+                if ("tasks_save_footer".equals(((View) parent).getTag())) stickySave.set(true);
+        });
+        if (stickySave.get()) target.check(matches(isDisplayed())).perform(click());
+        else target.perform(NativeUiActions.revealAboveNavigation(), click());
         instrumentation.waitForIdleSync();
     }
 

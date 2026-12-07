@@ -55,9 +55,20 @@
     <string name="tasks_today">Today</string>
     <string name="tasks_week">Task week</string>
     <string name="tasks_day_has_tasks">%1$s, tasks scheduled</string>
+    <string name="tasks_day_progress">%1$d/%2$d</string>
+    <string name="tasks_day_progress_description">%1$s, %2$d of %3$d tasks completed</string>
+    <string name="tasks_done">Done</string>
+    <string name="tasks_awaiting_review">Awaiting review</string>
+    <string name="tasks_open_until">Open until %1$s</string>
+    <string name="tasks_open_now_due">Open now · Due %1$s</string>
     <string name="tasks_no_recurring_day">No recurring tasks this day.</string>
     <string name="tasks_upcoming">Upcoming</string>
     <string name="tasks_review_submissions">To review</string>
+    <string name="tasks_review">Review</string>
+    <plurals name="tasks_review_count">
+        <item quantity="one">%d to review</item>
+        <item quantity="other">%d to review</item>
+    </plurals>
     <string name="tasks_open_task">Open task</string>
     <plurals name="tasks_routine_count">
         <item quantity="one">%d routine</item>
@@ -86,6 +97,7 @@
     <string name="tasks_auto_approve">Auto-approve on submission</string>
     <string name="tasks_auto_approve_help">Outside-app requests still need your review.</string>
     <string name="tasks_points_reward_approval">Points on approval</string>
+    <string name="tasks_instructions_and_attachments">Instructions and attachments</string>
     <plurals name="tasks_points_short">
         <item quantity="one">+%d pt</item>
         <item quantity="other">+%d pts</item>

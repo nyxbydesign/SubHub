@@ -869,7 +869,7 @@ public final class DummySubPreviewAndroidTest {
             scenario.onActivity(page::set);
             await(() -> tagged(page.get(), "tasks_save") != null && tagged(page.get(), "tasks_save").isEnabled());
             onView(tag("tasks_refusal_cost")).check(matches(withText(Integer.toString(cost))));
-            tapTag("tasks_save");
+            onView(tag("tasks_save")).check(matches(isCompletelyDisplayed())).perform(click());
             await(() -> tagged(page.get(), "tasks_create") != null && tagged(page.get(), "tasks_create").isEnabled());
 
             TaskDefinition created = author.engine().definitions().stream().filter(task -> taskTitle.equals(task.title))
