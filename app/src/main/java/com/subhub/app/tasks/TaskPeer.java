@@ -7,6 +7,7 @@ import com.subhub.app.remote.*;
 import com.subhub.app.security.SubFeaturePolicy;
 import org.json.*;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 
@@ -21,6 +22,7 @@ public final class TaskPeer {
     private static final int EXTENDED_BULK_CHUNKS = (int) (EXTENDED_BULK_BYTES / RemoteAssets.CHUNK_BYTES) + MAX_WANTS;
     private static final long SEND_SLICE_NANOS = TimeUnit.SECONDS.toNanos(12);
     private static final long LEASE_TAIL_NANOS = TimeUnit.SECONDS.toNanos(8);
+    private static final SyncBlockRows ACTION_ROWS = new SyncBlockRows("seq", "action");
     private final TaskRuntime runtime;
     private final TaskRepository.Target target;
     private final PeerTransport.Connection connection;
@@ -28,6 +30,7 @@ public final class TaskPeer {
     private PeerSyncLane lane = PeerSyncLane.COMBINED;
     private Runnable mediaPending = () -> {};
     private boolean extendedMediaBurst;
+    private boolean syncBlocks;
     private boolean edits, refusalCosts;
     private TaskPeer(Context context, PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) {
         this(TaskRuntime.get(context), connection, peer, deadline);
@@ -47,10 +50,17 @@ public final class TaskPeer {
 
     public static boolean exchange(Context context, PeerTransport.Connection connection, RemoteStore.Peer peer,
             long deadline, PeerSyncLane lane, Runnable mediaPending, boolean extendedMediaBurst) throws Exception {
+        return exchange(context, connection, peer, deadline, lane, mediaPending, extendedMediaBurst, false);
+    }
+
+    public static boolean exchange(Context context, PeerTransport.Connection connection, RemoteStore.Peer peer,
+            long deadline, PeerSyncLane lane, Runnable mediaPending, boolean extendedMediaBurst,
+            boolean syncBlocks) throws Exception {
         TaskPeer session = new TaskPeer(context, connection, peer, deadline);
         session.lane = lane;
         session.mediaPending = mediaPending;
         session.extendedMediaBurst = extendedMediaBurst;
+        session.syncBlocks = syncBlocks && lane == PeerSyncLane.INTERACTIVE;
         return session.exchange();
     }
 
@@ -74,6 +84,10 @@ public final class TaskPeer {
         }
     }
     private boolean exchange() throws Exception {
+        boolean dom = target.peer.localRole == RemoteProtocol.Role.DOM;
+        JSONObject remote = syncBlocks && dom ? read("tasks_status") : null;
+        if (remote != null && remote.has("outgoing"))
+            throw new SecurityException("Task outgoing checkpoint precedes consent");
         if (lane.updates) runtime.sweep(target);
         TaskEngine projection = runtime.enabled(target) ? runtime.store.load(target.scope) : null;
         edits = editsSupported(runtime.authorityLock(), target.peer);
@@ -81,14 +95,27 @@ public final class TaskPeer {
         boolean localAllowed = projection != null && (!projection.hasCancellations()
                 || "1".equals(runtime.authorityLock().metadata(target.peer.identity, target.peer.generation, "tasks_cancel_version", "0")))
                 && (edits || !projection.hasEdits()) && (refusalCosts || !projection.hasPricedRefusals());
-        JSONObject status = frame("tasks_status").put("allowed", localAllowed)
-                .put("received", localAllowed ? runtime.store.received(target.scope) : 0);
-        JSONObject remote;
-        boolean dom = target.peer.localRole == RemoteProtocol.Role.DOM;
+        long localThrough = localAllowed ? runtime.store.received(target.scope) : 0;
+        JSONObject status = frame("tasks_status").put("allowed", localAllowed).put("received", localThrough);
+        long outgoingThrough = 0;
         if (!dom && lane.updates && localAllowed) status.put("timezone", java.time.ZoneId.systemDefault().getId());
-        if (dom) { send(status); remote = read("tasks_status"); }
-        else { remote = read("tasks_status"); send(status); }
+        if (syncBlocks && dom) {
+            // The Sub speaks first without exposing its queue. Only the consenting reply can announce work.
+            if (localAllowed && TaskJson.bool(remote, "allowed")) {
+                outgoingThrough = runtime.store.outgoingThrough(target.scope);
+                status.put("outgoing", outgoingThrough);
+            }
+            send(status);
+        } else if (dom || syncBlocks) {
+            send(status);
+            remote = read("tasks_status");
+        } else {
+            remote = read("tasks_status");
+            send(status);
+        }
         boolean remoteAllowed = TaskJson.bool(remote, "allowed");
+        if (syncBlocks && !dom && remote.has("outgoing") && (!localAllowed || !remoteAllowed))
+            throw new SecurityException("Task outgoing checkpoint precedes consent");
         if (dom && lane.updates) synchronized (runtime.authorityLock()) {
             runtime.requireActive(target);
             boolean previousAllowed = "true".equals(runtime.authorityLock().metadata(
@@ -119,19 +146,36 @@ public final class TaskPeer {
             return false; // Neither side reads, writes or acknowledges the private journal while disabled.
         }
         long remoteThrough = RemoteProtocol.integer(remote, "received");
+        long remoteOutgoing = syncBlocks && !dom ? RemoteProtocol.integer(remote, "outgoing") : 0;
+        if (remoteOutgoing < 0) throw new SecurityException("Invalid task outgoing checkpoint");
+        // The authorized Dom sample may suppress its empty page. New actions stay queued for the next turn.
+        boolean skipPush = syncBlocks && dom && outgoingThrough <= remoteThrough;
+        boolean skipPull = syncBlocks && !dom && remoteOutgoing <= localThrough;
         boolean outgoing, incoming;
-        if (dom) { outgoing = push(remoteThrough); incoming = pull(projection); }
-        else { incoming = pull(projection); outgoing = push(remoteThrough); }
+        if (dom) { outgoing = push(remoteThrough, skipPush); incoming = pull(projection, skipPull); }
+        else { incoming = pull(projection, skipPull); outgoing = push(remoteThrough, skipPush); }
         if (lane.updates) synchronized (SubFeaturePolicy.LOCK) { check(); runtime.effects(target); }
         return outgoing || incoming;
     }
-    private boolean push(long through) throws Exception {
+    private boolean push(long through, boolean skipPage) throws Exception {
         JSONArray actions;
         synchronized (SubFeaturePolicy.LOCK) {
             check();
-            actions = lane.updates ? runtime.store.outgoing(target.scope, through, refusalCosts) : new JSONArray();
+            actions = lane.updates ? runtime.store.outgoing(target.scope, through, refusalCosts, !skipPage) : new JSONArray();
+            if (skipPage) return runtime.store.hasOutgoingAfter(target.scope, through);
         }
-        if (lane.updates) send(frame("tasks_actions").put("actions", actions));
+        if (lane.updates) {
+            JSONObject full = frame("tasks_actions").put("actions", actions);
+            JSONArray packed = syncBlocks ? ACTION_ROWS.encode(actions) : null;
+            if (packed == null) send(full);
+            else {
+                byte[] encoded = SyncBlockRows.encodeSmallerInteractive(full, frame("tasks_actions").put("rows", packed));
+                prepareSend(false);
+                var output = connection.output();
+                output.write(encoded);
+                output.flush();
+            }
+        }
         if (lane == PeerSyncLane.INTERACTIVE && actions.length() == 0) return false;
         JSONObject receipt = read("tasks_receipt");
         long expected = actions.length() == 0 ? through : RemoteProtocol.integer(actions.getJSONObject(actions.length() - 1), "seq");
@@ -185,8 +229,8 @@ public final class TaskPeer {
                     || (chunks > 0 && (assetsRemaining || wants.length() == MAX_WANTS));
         }
     }
-    private boolean pull(TaskEngine projection) throws Exception {
-        JSONArray actions = lane.updates ? read("tasks_actions").getJSONArray("actions") : new JSONArray();
+    private boolean pull(TaskEngine projection, boolean skipPage) throws Exception {
+        JSONArray actions = lane.updates && !skipPage ? readActions() : new JSONArray();
         if (lane == PeerSyncLane.INTERACTIVE) return pullInteractive(projection, actions);
         long before, through;
         String lastOrdinaryWant = null;
@@ -319,6 +363,17 @@ public final class TaskPeer {
         return prioritized;
     }
 
+    private JSONArray readActions() throws Exception {
+        JSONObject page = read("tasks_actions");
+        if (!page.has("rows")) return page.getJSONArray("actions");
+        if (!syncBlocks || page.length() != 5) throw new SecurityException("Unexpected compact task page");
+        JSONObject fullEnvelope = frame("tasks_actions").put("actions", new JSONArray());
+        int envelopeBytes = RemoteProtocol.canonical(fullEnvelope).getBytes(StandardCharsets.UTF_8).length - 2;
+        return ACTION_ROWS.decode(page.getJSONArray("rows"), TaskStore.PAGE_SIZE,
+                RemoteProtocol.MAX_FRAME_BYTES - RemoteProtocol.UPDATE_PAGE_BYTES,
+                RemoteProtocol.MAX_FRAME_BYTES - envelopeBytes);
+    }
+
     private boolean pullInteractive(TaskEngine projection, JSONArray actions) throws Exception {
         long before = 0;
         long through = 0;
@@ -387,14 +442,17 @@ public final class TaskPeer {
         return new JSONObject().put("version", 1).put("tasksVersion", 1).put("type", type).put("generation", target.peer.generation);
     }
     private void send(JSONObject value) throws Exception {
+        prepareSend("tasks_status".equals(value.getString("type")) && !value.has("outgoing"));
+        RemoteProtocol.write(connection.output(), value);
+    }
+    private void prepareSend(boolean statusOnly) throws Exception {
         synchronized (SubFeaturePolicy.LOCK) {
             synchronized (runtime.authorityLock()) {
                 runtime.requireActive(target);
-                if (!"tasks_status".equals(value.getString("type"))) check();
+                if (!statusOnly) check();
             }
         }
         connection.setReadTimeoutMillis(Math.min(10_000, remaining()));
-        RemoteProtocol.write(connection.output(), value);
     }
     private JSONObject read(String type) throws Exception {
         runtime.requireActive(target); connection.setReadTimeoutMillis(Math.min(10_000, remaining()));

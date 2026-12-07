@@ -30,6 +30,7 @@ import java.nio.file.Files;
 import java.security.SecureRandom;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
@@ -737,6 +738,131 @@ public class RemoteSessionAndroidTest {
         }
     }
 
+    @Test public void syncBlocksPreserveReceiptsAndPrioritizeExtraTimeDuringIndependentBulk() throws Exception {
+        dh.splitLanes = sh.splitLanes = true;
+        dh.separateMedia = sh.separateMedia = true;
+        dh.syncBlocks = sh.syncBlocks = true;
+        dh.interactiveActions = sh.interactiveActions = true;
+        dh.controls = sh.controls = true;
+        assertFalse(exchange(true, false));
+
+        FixtureHooks historyDom = new FixtureHooks(dom, dh.assets), historySub = new FixtureHooks(sub, sh.assets);
+        FixtureHooks mediaDom = new FixtureHooks(dom, dh.assets), mediaSub = new FixtureHooks(sub, sh.assets);
+        for (FixtureHooks hook : List.of(historyDom, historySub, mediaDom, mediaSub)) {
+            hook.splitLanes = hook.separateMedia = hook.syncBlocks = true;
+        }
+        CountDownLatch historyHeld = new CountDownLatch(2), mediaHeld = new CountDownLatch(2);
+        CountDownLatch release = new CountDownLatch(1);
+        historyDom.onPrepareBulk = historySub.onPrepareBulk = () -> holdLane(historyHeld, release);
+        mediaDom.onMediaPhase = mediaSub.onMediaPhase = () -> holdLane(mediaHeld, release);
+        sub.publish(dt.localIdentity(), generation, RemoteProtocol.Stream.STATS, "history-51",
+                new JSONObject().put("count", 51), false, 51);
+        var plainHistory = new ByteArrayOutputStream();
+        RemoteProtocol.writeBulkBatch(plainHistory,
+                sub.nextBatch(dt.localIdentity(), generation, RemoteProtocol.Stream.STATS).json());
+
+        ExecutorService workers = Executors.newFixedThreadPool(4);
+        try {
+            WireTrace historyTrace = new WireTrace(), mediaTrace = new WireTrace();
+            Future<Boolean> history = beginBulk(workers, historyDom, historySub, dt, st, historyTrace,
+                    RemoteSession.BulkLane.HISTORY);
+            assertTrue("History did not enter its hold", historyHeld.await(10, TimeUnit.SECONDS));
+            Future<Boolean> media = beginBulk(workers, mediaDom, mediaSub, dt, st, mediaTrace,
+                    RemoteSession.BulkLane.MEDIA);
+            assertTrue("Media did not enter its hold", mediaHeld.await(10, TimeUnit.SECONDS));
+
+            dom.publish(st.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION, "desired",
+                    new JSONObject().put("revision", 51), false, 51);
+            var plainSettings = new ByteArrayOutputStream();
+            RemoteProtocol.write(plainSettings,
+                    dom.nextBatch(st.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION).json());
+            wireTrace = new WireTrace();
+            long updateStart = System.nanoTime();
+            assertFalse(exchange(false, false));
+            long heldUpdateMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - updateStart);
+            assertTrue(wireTrace.syncBlockOffer);
+            assertTrue(wireTrace.syncBlockReply);
+            assertEquals(List.of("CONFIGURATION"), wireTrace.compactStreams);
+            assertTrue(wireTrace.compactBytes < plainSettings.size());
+            assertEquals(51, sub.mirrored(dt.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION,
+                    "desired").getInt("revision"));
+            assertFalse(dom.hasPendingBatch(st.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION));
+            assertPhaseOrder(wireTrace, "fixture_controls", "extra_time_complete_ack",
+                    "fixture_tasks_block", "fixture_points_block", "fixture_journal_block");
+            assertFalse(history.isDone());
+            assertFalse(media.isDone());
+
+            release.countDown();
+            assertFalse(history.get(15, TimeUnit.SECONDS));
+            assertFalse(media.get(15, TimeUnit.SECONDS));
+            assertHistoryAcknowledged(51);
+            assertTrue(historyTrace.syncBlockOffer);
+            assertTrue(historyTrace.syncBlockReply);
+            assertEquals(List.of("STATS"), historyTrace.compactStreams);
+            assertTrue(historyTrace.compactBytes < plainHistory.size());
+            assertFalse(mediaTrace.syncBlockOffer || mediaTrace.syncBlockReply);
+            assertTrue(mediaTrace.compactStreams.isEmpty());
+            System.out.printf("Local held-bulk Updates wall time %d ms; application frames and bytes "
+                            + "Updates %d/%d, History %d/%d, Media %d/%d; compact versus standard record bytes "
+                            + "Settings %d/%d, History %d/%d%n",
+                    heldUpdateMillis, wireTrace.frames, wireTrace.bytes, historyTrace.frames, historyTrace.bytes,
+                    mediaTrace.frames, mediaTrace.bytes, wireTrace.compactBytes, plainSettings.size(),
+                    historyTrace.compactBytes, plainHistory.size());
+
+            int revision = 51;
+            for (boolean domUpgraded : new boolean[]{true, false}) {
+                dh.syncBlocks = domUpgraded;
+                sh.syncBlocks = !domUpgraded;
+                for (boolean domInitiates : new boolean[]{true, false}) {
+                    revision++;
+                    dom.publish(st.localIdentity(), generation, RemoteProtocol.Stream.CONFIGURATION, "desired",
+                            new JSONObject().put("revision", revision), false, revision);
+                    wireTrace = new WireTrace();
+                    assertFalse(exchange(domInitiates, false));
+                    assertEquals(domUpgraded == domInitiates, wireTrace.syncBlockOffer);
+                    assertFalse(wireTrace.syncBlockReply);
+                    assertTrue(wireTrace.compactStreams.isEmpty());
+                    assertPhaseOrder(wireTrace, "fixture_controls", "fixture_tasks", "fixture_points",
+                            "extra_time_complete_ack", "fixture_journal");
+                    assertEquals(revision, sub.mirrored(dt.localIdentity(), generation,
+                            RemoteProtocol.Stream.CONFIGURATION, "desired").getInt("revision"));
+                }
+                sub.publish(dt.localIdentity(), generation, RemoteProtocol.Stream.STATS, "history-" + revision,
+                        new JSONObject().put("count", revision), false, revision);
+                WireTrace mixed = new WireTrace();
+                assertFalse(beginBulk(workers, dh, sh, dt, st, mixed, RemoteSession.BulkLane.HISTORY)
+                        .get(15, TimeUnit.SECONDS));
+                assertHistoryAcknowledged(revision);
+                assertEquals(domUpgraded, mixed.syncBlockOffer);
+                assertFalse(mixed.syncBlockReply);
+                assertTrue(mixed.compactStreams.isEmpty());
+            }
+
+            dh.syncBlocks = sh.syncBlocks = true;
+            queueHistoryAndContractAsset(96);
+            wireTrace = new WireTrace();
+            assertFalse(exchange(true, false));
+            assertFalse(dh.startsReady);
+            assertFalse(sh.startsReady);
+            assertFalse(wireTrace.actionFrames.contains("extra_time_status"));
+            assertPhaseOrder(wireTrace, "fixture_controls", "fixture_tasks_block", "fixture_points_block");
+        } finally {
+            wireTrace = null;
+            release.countDown();
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    private static void assertPhaseOrder(WireTrace trace, String... phases) {
+        int previous = -1;
+        for (String phase : phases) {
+            int position = trace.actionFrames.indexOf(phase);
+            assertTrue(trace.actionFrames.toString(), position > previous);
+            previous = position;
+        }
+    }
+
     private String queueHistoryAndContractAsset(int sample) throws Exception {
         byte[] asset = new byte[1024];
         new Random(sample).nextBytes(asset);
@@ -859,6 +985,7 @@ public class RemoteSessionAndroidTest {
         dh.pointsFixture = sh.pointsFixture = true;
         dh.shopIcons = sh.shopIcons = true;
         dh.realShopIcons = sh.realShopIcons = context;
+        dh.shopIconCheckpoints = sh.shopIconCheckpoints = true;
         SharedPreferences points = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
         String domIcons = st.localIdentity() + ":" + generation + ":DOM:shop_icons";
         String subIcons = dt.localIdentity() + ":" + generation + ":SUB:shop_icons";
@@ -914,11 +1041,93 @@ public class RemoteSessionAndroidTest {
         }
     }
 
+    @Test public void shopPreviewsResumeByDigestWhileMixedPeersKeepLegacyMediaPages() throws Exception {
+        dh.splitLanes = sh.splitLanes = true;
+        dh.separateMedia = sh.separateMedia = true;
+        dh.pointsFixture = sh.pointsFixture = true;
+        dh.shopIcons = sh.shopIcons = true;
+        dh.realShopIcons = sh.realShopIcons = context;
+        dh.shopIconCheckpoints = sh.shopIconCheckpoints = true;
+        String old = "UklGRioAAABXRUJQVlA4TB0AAAAvo8FoAAcQ/Y/+BwQkSf//hxH9z/jPf/7zn//fAwA=";
+        String changed = "UklGRioAAABXRUJQVlA4TB0AAAAvo8FoAAcQ0f/+BwQkSf//hxH9z/jPf/7zn//fAwA=";
+        String packed = packedShopPreviews(Map.of(UUID.randomUUID().toString(), old,
+                UUID.randomUUID().toString(), changed));
+        SharedPreferences points = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
+        String domIcons = st.localIdentity() + ":" + generation + ":DOM:shop_icons";
+        String subIcons = dt.localIdentity() + ":" + generation + ":SUB:shop_icons";
+        assertFalse(points.contains(domIcons));
+        assertFalse(points.contains(subIcons));
+        ExecutorService workers = Executors.newFixedThreadPool(4);
+        CountDownLatch savedFirst = new CountDownLatch(1);
+        SharedPreferences.OnSharedPreferenceChangeListener observer = (store, key) -> {
+            if (subIcons.equals(key) && store.contains(key)) savedFirst.countDown();
+        };
+        points.registerOnSharedPreferenceChangeListener(observer);
+        try {
+            assertTrue(points.edit().putString(domIcons, packed).commit());
+            assertFalse(exchange(false, false));
+            assertTrue(dh.mediaRequested);
+            assertEquals(0, dh.shopIconCalls);
+
+            WireTrace first = new WireTrace();
+            first.corruptSecondShopImage = true;
+            Future<Boolean> interrupted = beginBulk(workers, dh, sh, dt, st, first,
+                    RemoteSession.BulkLane.MEDIA);
+            Throwable failure = assertThrows(ExecutionException.class,
+                    () -> interrupted.get(15, TimeUnit.SECONDS)).getCause();
+            assertTrue(String.valueOf(failure), failure instanceof IOException);
+            assertTrue(first.corruptedShopImage);
+            assertTrue("The verified prefix did not commit after the interruption", savedFirst.await(5,
+                    TimeUnit.SECONDS));
+            assertEquals(2, first.shopImageFrames);
+            assertEquals(0, first.shopPageFrames);
+            JSONObject initial = new JSONObject(points.getString(subIcons, "").substring(65)).getJSONObject("images");
+            assertEquals(1, initial.length());
+
+            WireTrace retry = new WireTrace();
+            assertFalse(beginBulk(workers, dh, sh, dt, st, retry, RemoteSession.BulkLane.MEDIA)
+                    .get(15, TimeUnit.SECONDS));
+            assertEquals(1, retry.shopImageFrames);
+            assertEquals(0, retry.shopPageFrames);
+            assertEquals(packed.substring(0, 64), points.getString(subIcons, "").substring(0, 64));
+            JSONObject expected = new JSONObject(packed.substring(65)).getJSONObject("images");
+            assertEquals(expected.length(), retry.shopWanted.size() + initial.length());
+            assertFalse(initial.has(retry.shopWanted.get(0)));
+            assertEquals(RemoteProtocol.canonical(expected), RemoteProtocol.canonical(
+                    new JSONObject(points.getString(subIcons, "").substring(65)).getJSONObject("images")));
+
+            for (boolean domUpgraded : new boolean[]{true, false}) {
+                dh.shopIconCheckpoints = domUpgraded;
+                sh.shopIconCheckpoints = !domUpgraded;
+                assertTrue(points.edit().remove(subIcons).commit());
+                WireTrace legacy = new WireTrace();
+                assertFalse(beginBulk(workers, dh, sh, dt, st, legacy, RemoteSession.BulkLane.MEDIA)
+                        .get(15, TimeUnit.SECONDS));
+                assertEquals(packed.substring(0, 64), points.getString(subIcons, "").substring(0, 64));
+                assertEquals(1, legacy.shopPageFrames);
+                assertEquals(0, legacy.shopImageFrames);
+            }
+        } finally {
+            points.unregisterOnSharedPreferenceChangeListener(observer);
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+            assertTrue(points.edit().remove(domIcons).remove(subIcons).commit());
+        }
+    }
+
     private static String packedShopPreview(String item, String image) throws Exception {
-        String digest = RemoteProtocol.sha256(image.getBytes(StandardCharsets.UTF_8));
-        JSONObject items = new JSONObject().put(item, digest);
+        return packedShopPreviews(Map.of(item, image));
+    }
+
+    private static String packedShopPreviews(Map<String, String> previews) throws Exception {
+        JSONObject items = new JSONObject(), images = new JSONObject();
+        for (var entry : previews.entrySet()) {
+            String digest = RemoteProtocol.sha256(entry.getValue().getBytes(StandardCharsets.UTF_8));
+            items.put(entry.getKey(), digest);
+            images.put(digest, entry.getValue());
+        }
         String head = RemoteProtocol.sha256(RemoteProtocol.canonical(items).getBytes(StandardCharsets.UTF_8));
-        return head + "\n" + new JSONObject().put("items", items).put("images", new JSONObject().put(digest, image));
+        return head + "\n" + new JSONObject().put("items", items).put("images", images);
     }
 
     @Test public void taskMediaMovesAheadOfHistoryOnlyWhenBothPeersAgree() throws Exception {
@@ -1510,8 +1719,8 @@ public class RemoteSessionAndroidTest {
         final RemoteStore store;final RemoteAssets assets;int prepares;
         final java.util.List<String> events=new java.util.ArrayList<>();
         boolean controls,probed,priority;int controlCalls;CheckedAction beforeControls=()->{};WireTrace trace;
-        boolean splitLanes, separateMedia, bulkRequested, mediaRequested, startsReady;
-        boolean pointsFixture, shopIcons, shopIconsFirst;
+        boolean splitLanes, separateMedia, bulkRequested, mediaRequested, startsReady, syncBlocks, interactiveActions;
+        boolean pointsFixture, shopIcons, shopIconsFirst, shopIconCheckpoints;
         Context realShopIcons;
         int shopIconCalls;
         String shopIconHead = "";
@@ -1520,18 +1729,40 @@ public class RemoteSessionAndroidTest {
         @Override public boolean appScopesSupported() { return appScopes; }
         @Override public boolean splitLanes() { return splitLanes; }
         @Override public boolean separateMediaLane() { return separateMedia; }
-        @Override public int pointsVersion() { return pointsFixture ? com.subhub.app.points.PointsPeer.VERSION : 0; }
+        @Override public int syncBlocksVersion() { return syncBlocks ? 1 : 0; }
+        @Override public int pointsVersion() {
+            return pointsFixture || interactiveActions ? com.subhub.app.points.PointsPeer.VERSION : 0;
+        }
+        @Override public boolean points(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
+                boolean projectionDelta, boolean useBlocks) throws Exception {
+            if (interactiveActions) exchangeAction(connection, peer, "fixture_points", useBlocks);
+            return false;
+        }
+        @Override public int extraTimeVersion() { return interactiveActions ? 1 : 0; }
+        @Override public void extraTime(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
+                boolean stateReferences) throws Exception {
+            ExtraTimePeer.exchange(new ExtraTimePeer.Endpoint() {
+                public JSONObject snapshot() throws Exception { return new JSONObject().put("fixture", true); }
+                public void receive(JSONObject snapshot) throws Exception { assertTrue(snapshot.getBoolean("fixture")); }
+                public boolean enabled() { return true; }
+                public void requireActive() {
+                    assertEquals(RemoteStore.State.ACTIVE, store.peer(peer.identity, peer.generation).state);
+                }
+            }, connection, peer, deadline, stateReferences);
+        }
         @Override public boolean pointsShopIconsSupported() { return shopIcons; }
         @Override public boolean pointsShopIconsFirstSupported() { return shopIconsFirst; }
+        @Override public boolean pointsShopIconCheckpointsSupported() { return shopIconCheckpoints; }
         @Override public String pointsShopIconsHead(RemoteStore.Peer peer) {
             return realShopIcons == null ? shopIconHead : PointsShopIconPeer.head(realShopIcons, store, peer);
         }
         @Override public void clearLegacyPointsShopIcons(RemoteStore.Peer peer) { shopIconHead = ""; }
         @Override public boolean pointsShopIcons(PeerTransport.Connection connection, RemoteStore.Peer peer,
-                long deadline) throws Exception {
+                long deadline, boolean checkpointImages) throws Exception {
             shopIconCalls++;
             if (realShopIcons != null)
-                return PointsShopIconPeer.exchange(realShopIcons, store, connection, peer, deadline, () -> {});
+                return PointsShopIconPeer.exchange(realShopIcons, store, connection, peer, deadline, () -> {},
+                        checkpointImages);
             exchangeFixturePhase(connection, peer, "fixture_shop_icons");
             return false;
         }
@@ -1559,11 +1790,11 @@ public class RemoteSessionAndroidTest {
         List<String> bulkOrder;
         Runnable onMediaPhase = () -> {};
         com.subhub.app.remote.icons.AppIconExchange realIcons;Runnable beforeIcons=()->{};
-        @Override public int tasksVersion() { return bulkTasks || taskCapabilityFixture ? 1 : 0; }
+        @Override public int tasksVersion() { return bulkTasks || taskCapabilityFixture || interactiveActions ? 1 : 0; }
         @Override public int taskEditVersion() { return taskEditVersion; }
         @Override public void taskEditCapabilityChanged() { taskEditCapabilityChanges++; }
         @Override public int taskRefusalCostVersion() { return refusalCostVersion; }
-        @Override public int journalVersion() { return bulkJournal ? 1 : 0; }
+        @Override public int journalVersion() { return bulkJournal || interactiveActions ? 1 : 0; }
         @Override public boolean taskMediaBurstSupported() { return offerTaskMediaBurst; }
         @Override public void phase(PeerSyncDiagnostics.Phase phase) {
             if (bulkOrder != null) bulkOrder.add(phase.name());
@@ -1578,12 +1809,34 @@ public class RemoteSessionAndroidTest {
             exchangeFixturePhase(connection, peer, "fixture_tasks");
             return false;
         }
+        @Override public boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
+                PeerSyncLane lane, Runnable mediaPending) throws Exception {
+            if (interactiveActions && lane == PeerSyncLane.INTERACTIVE)
+                exchangeAction(connection, peer, "fixture_tasks", false);
+            return false;
+        }
+        @Override public boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
+                PeerSyncLane lane, Runnable mediaPending, boolean taskMediaBurst, boolean useBlocks) throws Exception {
+            if (interactiveActions && lane == PeerSyncLane.INTERACTIVE) {
+                exchangeAction(connection, peer, "fixture_tasks", useBlocks);
+                return false;
+            }
+            return tasks(connection, peer, deadline, lane, mediaPending, taskMediaBurst);
+        }
         @Override public boolean journal(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
                 PeerSyncLane lane, Runnable mediaPending) throws Exception {
             assertEquals(PeerSyncLane.BULK, lane);
             bulkOrder.add("journal");
             exchangeFixturePhase(connection, peer, "fixture_journal");
             return false;
+        }
+        @Override public boolean journal(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
+                PeerSyncLane lane, Runnable mediaPending, boolean useBlocks) throws Exception {
+            if (interactiveActions && lane == PeerSyncLane.INTERACTIVE) {
+                exchangeAction(connection, peer, "fixture_journal", useBlocks);
+                return false;
+            }
+            return journal(connection, peer, deadline, lane, mediaPending);
         }
         public int appIconsVersion(){return iconVersion;}
         @Override public boolean exchangeBulkIcons(PeerTransport.Connection connection, RemoteStore.Peer peer,
@@ -1596,6 +1849,10 @@ public class RemoteSessionAndroidTest {
             iconCalls++;
             if(realIcons!=null){beforeIcons.run();realIcons.exchange(new IconFrames(connection,this),peer,deadline);return;}
             exchangeFixturePhase(connection, peer, "fixture_icons");
+        }
+        private static void exchangeAction(PeerTransport.Connection connection, RemoteStore.Peer peer,
+                String type, boolean useBlocks) throws Exception {
+            exchangeFixturePhase(connection, peer, useBlocks ? type + "_block" : type);
         }
         private static void exchangeFixturePhase(PeerTransport.Connection connection, RemoteStore.Peer peer,
                 String type) throws Exception {
@@ -1653,8 +1910,14 @@ public class RemoteSessionAndroidTest {
     /** Counts actual serialized session frames; virtual delay excludes CPU, bandwidth and route behavior. */
     private static final class WireTrace {
         long bytes,frames,acks,controlsAt,sectionBatches,sectionFallbacks,dataBatches,presenceFrames,fullProfiles,profileReferences;
-        long assetAcks, dataBytes, largeDataBatches;
+        long assetAcks, dataBytes, largeDataBatches, shopImageFrames, shopPageFrames;
         final java.util.List<String> streams = new java.util.ArrayList<>();
+        final java.util.List<String> compactStreams = new java.util.ArrayList<>();
+        final java.util.List<String> actionFrames = new java.util.ArrayList<>();
+        long compactBytes;
+        boolean syncBlockOffer, syncBlockReply;
+        final java.util.List<String> shopWanted = new java.util.ArrayList<>();
+        boolean corruptSecondShopImage, corruptedShopImage;
         Boolean taskMediaBurstOffer, taskMediaBurstReply;
         Boolean shopIconsFirstOffer, shopIconsFirstReply;
         boolean separateMediaOffer, separateMediaReply;
@@ -1663,6 +1926,36 @@ public class RemoteSessionAndroidTest {
         synchronized byte[] sent(byte[] encoded)throws IOException {
             JSONObject frame=RemoteProtocol.read(new ByteArrayInputStream(encoded));
             String kind = frame.optString("type");
+            if ("hello".equals(kind) || RemoteSession.HISTORY_HELLO.equals(kind)
+                    || RemoteSession.MEDIA_HELLO.equals(kind) || RemoteSession.BULK_HELLO.equals(kind))
+                syncBlockOffer = frame.optInt(RemoteSession.SYNC_BLOCKS_VERSION) == 1;
+            if ("hello_ack".equals(kind) || "bulk_ack".equals(kind))
+                syncBlockReply = frame.optInt(RemoteSession.SYNC_BLOCKS_VERSION) == 1;
+            if ("sync_block".equals(kind)) {
+                compactStreams.add(frame.optString("stream"));
+                compactBytes += encoded.length;
+            }
+            if (kind.startsWith("fixture_") || kind.startsWith("extra_time_")) actionFrames.add(kind);
+            if ("points_shop_icon_image".equals(kind)) {
+                if (shopImageFrames == 1 && corruptSecondShopImage) {
+                    try {
+                        JSONObject image = frame.getJSONObject("payload");
+                        image.put(image.keys().next(), "Fixture malformed preview");
+                        var malformed = new ByteArrayOutputStream();
+                        RemoteProtocol.write(malformed, frame);
+                        encoded = malformed.toByteArray();
+                        corruptedShopImage = true;
+                    } catch (org.json.JSONException invalid) {
+                        throw new IOException(invalid);
+                    }
+                }
+                shopImageFrames++;
+            }
+            if ("points_shop_icons_page".equals(kind)) shopPageFrames++;
+            if ("points_shop_icons_want".equals(kind)) {
+                var wanted = frame.optJSONObject("payload").optJSONArray("digests");
+                for (int i = 0; i < wanted.length(); i++) shopWanted.add(wanted.optString(i));
+            }
             if ("hello".equals(kind)) separateMediaOffer = frame.optInt("mediaLaneVersion") == 1;
             if ("hello_ack".equals(kind)) separateMediaReply = frame.optInt("mediaLaneVersion") == 1;
             if (RemoteSession.BULK_HELLO.equals(kind)) {

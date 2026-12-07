@@ -319,6 +319,11 @@ public class TaskPeerAndroidTest {
 
     private boolean exchangeTasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
             PeerSyncLane lane, Runnable requestMedia, boolean extendedMediaBurst) throws Exception {
+        return exchangeTasks(connection, peer, deadline, lane, requestMedia, extendedMediaBurst, false);
+    }
+
+    private boolean exchangeTasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
+            PeerSyncLane lane, Runnable requestMedia, boolean extendedMediaBurst, boolean syncBlocks) throws Exception {
         java.lang.reflect.Constructor<TaskPeer> constructor = TaskPeer.class.getDeclaredConstructor(
                 TaskRuntime.class, PeerTransport.Connection.class, RemoteStore.Peer.class, long.class);
         constructor.setAccessible(true);
@@ -332,6 +337,9 @@ public class TaskPeerAndroidTest {
         java.lang.reflect.Field extended = TaskPeer.class.getDeclaredField("extendedMediaBurst");
         extended.setAccessible(true);
         extended.set(selected, extendedMediaBurst);
+        java.lang.reflect.Field blocks = TaskPeer.class.getDeclaredField("syncBlocks");
+        blocks.setAccessible(true);
+        blocks.set(selected, syncBlocks && lane == PeerSyncLane.INTERACTIVE);
         java.lang.reflect.Method exchange = TaskPeer.class.getDeclaredMethod("exchange"); exchange.setAccessible(true);
         return (boolean) invoke(selected, exchange);
     }
@@ -390,6 +398,88 @@ public class TaskPeerAndroidTest {
         assertEquals(TaskStore.PAGE_SIZE + 2, runtime.store.received(subScope));
         assertArrayEquals(new boolean[]{false, false}, session(true, calls));
         assertEquals(TaskStore.PAGE_SIZE + 2, runtime.store.received(subScope));
+    }
+
+    @Test public void compactTaskPagesSkipIdleDirectionsAndRetainTheCommittedCheckpointAcrossReconnect() throws Exception {
+        List<String> frames = Collections.synchronizedList(new ArrayList<>());
+        assertArrayEquals(new boolean[]{false, false}, observedTaskLane(true, frames, false));
+        assertEquals(List.of("tasks_status", "tasks_status:compact", "tasks_actions"), frames);
+        assertEquals(0, runtime.store.received(subScope));
+
+        for (int i = 0; i <= TaskStore.PAGE_SIZE; i++) assignmentAttachment("compact-task-" + i, null);
+        frames.clear();
+        assertArrayEquals(new boolean[]{true, true}, observedTaskLane(true, frames, false));
+        assertEquals(TaskStore.PAGE_SIZE, runtime.store.received(subScope));
+        assertEquals(5, frames.size());
+        assertEquals(2, frames.stream().filter(frame -> frame.startsWith("tasks_actions")).count());
+
+        frames.clear();
+        assertThrows(EOFException.class, () -> observedTaskLane(true, frames, true));
+        assertEquals(4, frames.size());
+        assertTrue(frames.contains("tasks_actions:compact"));
+        assertEquals(TaskStore.PAGE_SIZE + 1, runtime.store.received(subScope));
+        rebootTaskRuntime();
+        frames.clear();
+        assertArrayEquals(new boolean[]{false, false}, observedTaskLane(true, frames, false));
+        assertEquals(List.of("tasks_status", "tasks_status:compact", "tasks_actions"), frames);
+        assertEquals(0, runtime.store.pendingPeerActions(domScope));
+        assertEquals(TaskStore.PAGE_SIZE + 1, runtime.store.load(subScope).definitions().size());
+
+        frames.clear();
+        assertArrayEquals(new boolean[]{false, false}, observedTaskLane(false, frames, false));
+        assertEquals(List.of("tasks_status", "tasks_status", "tasks_actions", "tasks_actions"), frames);
+    }
+
+    @Test public void compactTaskStatusWithholdsQueuedWatermarksUntilBothRolesAllow() throws Exception {
+        List<String> frames = Collections.synchronizedList(new ArrayList<>());
+        create();
+        assertEquals(1, runtime.store.pendingPeerActions(domScope));
+        assertTrue(context.getSharedPreferences(SubFeaturePolicy.STORE, 0).edit().putBoolean("tasks", false).commit());
+        assertArrayEquals(new boolean[]{false, false}, observedTaskLane(true, frames, false));
+        assertEquals(List.of("tasks_status", "tasks_status"), frames);
+        assertEquals(0, runtime.store.received(subScope));
+        assertEquals(1, runtime.store.pendingPeerActions(domScope));
+
+        assertTrue(context.getSharedPreferences(SubFeaturePolicy.STORE, 0).edit().putBoolean("tasks", true).commit());
+        observedTaskLane(true, frames, false);
+        var date = task.firstStart.toLocalDate();
+        assertTrue(runtime.store.append(subScope, new TaskAction("private-proof", task.id, TaskAction.Kind.SUBMIT, date,
+                start + 1_000, "Synthetic proof", "", List.of(), null), false, false));
+        assertTrue(runtime.store.append(domScope, new TaskAction("pending-cancel", task.id, TaskAction.Kind.CANCEL_ONCE,
+                date, start + 2_000, "", "", List.of(), null), true, false));
+        assertEquals(1, runtime.store.pendingPeerActions(subScope));
+        frames.clear();
+        // The Dom rejects its unsupported cancellation while the Sub has a private pending submission.
+        assertArrayEquals(new boolean[]{false, false}, observedTaskLane(true, frames, false));
+        assertEquals(List.of("tasks_status", "tasks_status"), frames);
+        assertEquals(0, runtime.store.received(domScope));
+        assertEquals(1, runtime.store.received(subScope));
+        assertEquals(1, runtime.store.pendingPeerActions(subScope));
+    }
+
+    private boolean[] observedTaskLane(boolean syncBlocks, List<String> frames, boolean dropSubReceipt) throws Exception {
+        var worker = Executors.newSingleThreadExecutor();
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+                Socket domSocket = new Socket(InetAddress.getLoopbackAddress(), server.getLocalPort());
+                Socket subSocket = server.accept()) {
+            Future<Boolean> sub = worker.submit(() -> exchangeTasks(connection(subSocket, domId, frames, dropSubReceipt),
+                    subPeer, deadline, PeerSyncLane.INTERACTIVE, () -> {}, false, syncBlocks));
+            try {
+                boolean dom = exchangeTasks(connection(domSocket, subId, frames, false), domPeer,
+                        deadline, PeerSyncLane.INTERACTIVE, () -> {}, false, syncBlocks);
+                return new boolean[]{dom, sub.get(18, TimeUnit.SECONDS)};
+            } catch (EOFException closed) {
+                if (dropSubReceipt) {
+                    Throwable receiver = assertThrows(ExecutionException.class, () -> sub.get(18, TimeUnit.SECONDS)).getCause();
+                    assertEquals("Fixture lost task receipt", receiver.getMessage());
+                }
+                throw closed;
+            }
+        } finally {
+            worker.shutdownNow();
+            assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS));
+        }
     }
 
     @Test public void senderContinuesAfterAFullCompletedLegacyAttachmentPage() throws Exception {
@@ -1064,10 +1154,32 @@ public class TaskPeerAndroidTest {
         };
     }
     private static PeerTransport.Connection connection(Socket socket, String remote) {
+        return connection(socket, remote, null, false);
+    }
+
+    private static PeerTransport.Connection connection(Socket socket, String remote, List<String> frames, boolean dropReceipt) {
         return new PeerTransport.Connection() {
             @Override public String authenticatedPeerIdentity() { return remote; }
             @Override public InputStream input() throws IOException { return socket.getInputStream(); }
-            @Override public OutputStream output() throws IOException { return socket.getOutputStream(); }
+            @Override public OutputStream output() throws IOException {
+                OutputStream wire = socket.getOutputStream();
+                if (frames == null) return wire;
+                return new ByteArrayOutputStream() {
+                    @Override public void flush() throws IOException {
+                        byte[] bytes = toByteArray();
+                        reset();
+                        JSONObject frame = RemoteProtocol.read(new ByteArrayInputStream(bytes));
+                        String type = frame.optString("type");
+                        frames.add(type + (frame.has("outgoing") || frame.has("rows") ? ":compact" : ""));
+                        if (dropReceipt && "tasks_receipt".equals(type)) {
+                            socket.shutdownOutput();
+                            throw new IOException("Fixture lost task receipt");
+                        }
+                        wire.write(bytes);
+                        wire.flush();
+                    }
+                };
+            }
             @Override public boolean isDirect() { return true; }
             @Override public void setReadTimeoutMillis(long timeout) { try { socket.setSoTimeout((int) timeout); } catch (Exception failure) { throw new IllegalStateException(failure); } }
             @Override public void close() throws IOException { socket.close(); }

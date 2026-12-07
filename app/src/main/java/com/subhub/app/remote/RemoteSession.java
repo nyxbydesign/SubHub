@@ -8,8 +8,10 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.SocketTimeoutException;
+import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.EnumSet;
 import java.util.List;
@@ -34,6 +36,10 @@ public final class RemoteSession {
         default boolean journal(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception { return false; }
         default boolean journal(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
                 PeerSyncLane lane, Runnable mediaPending) throws Exception { return journal(connection, peer, deadline); }
+        default boolean journal(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
+                PeerSyncLane lane, Runnable mediaPending, boolean syncBlocks) throws Exception {
+            return journal(connection, peer, deadline, lane, mediaPending);
+        }
         default int sessionControlVersion() { return 0; }
         default void sessionControl(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception {
             throw new UnsupportedOperationException("Session control unavailable");
@@ -72,6 +78,10 @@ public final class RemoteSession {
                 PeerSyncLane lane, Runnable mediaPending, boolean extendedMediaBurst) throws Exception {
             return tasks(connection, peer, deadline, lane, mediaPending);
         }
+        default boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
+                PeerSyncLane lane, Runnable mediaPending, boolean extendedMediaBurst, boolean syncBlocks) throws Exception {
+            return tasks(connection, peer, deadline, lane, mediaPending, extendedMediaBurst);
+        }
         default int pointsVersion() { return 0; }
         default int pointsPriorityVersion() { return 0; }
         default int pointsCancelVersion() { return 0; }
@@ -80,17 +90,25 @@ public final class RemoteSession {
         default boolean points(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception { return false; }
         default boolean points(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
                 boolean projectionDelta) throws Exception { return points(connection, peer, deadline); }
+        default boolean points(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
+                boolean projectionDelta, boolean syncBlocks) throws Exception {
+            return points(connection, peer, deadline, projectionDelta);
+        }
         default boolean pointsShopIconsSupported() { return false; }
         default boolean pointsShopIconsFirstSupported() { return false; }
+        default boolean pointsShopIconCheckpointsSupported() { return false; }
         default String pointsShopIconsHead(RemoteStore.Peer peer) { return ""; }
         default void clearLegacyPointsShopIcons(RemoteStore.Peer peer) { }
         default boolean pointsShopIcons(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline)
                 throws Exception { return false; }
+        default boolean pointsShopIcons(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
+                boolean checkpointImages) throws Exception { return pointsShopIcons(connection, peer, deadline); }
         default boolean unpublishedActivity(RemoteStore.Peer peer) { return false; }
         default String displayName(RemoteStore.Peer peer) { return ""; }
         default void authenticate(PeerTransport.Connection connection,RemoteStore.Peer peer,long deadlineNanos)throws Exception {}
         default boolean splitLanes() { return false; }
         default boolean separateMediaLane() { return false; }
+        default int syncBlocksVersion() { return 0; }
         default boolean bulkNeeded(RemoteStore.Peer peer) { return false; }
         default boolean historyNeeded(RemoteStore.Peer peer) { return bulkNeeded(peer); }
         default boolean mediaNeeded(RemoteStore.Peer peer) { return false; }
@@ -135,8 +153,15 @@ public final class RemoteSession {
     static final String HISTORY_HELLO = "history_hello";
     static final String MEDIA_HELLO = "media_hello";
     static final String MEDIA_LANE_VERSION = "mediaLaneVersion";
+    static final String SYNC_BLOCKS_VERSION = "syncBlocksVersion";
+    private static final String SYNC_BLOCK = "sync_block";
+    private static final SyncBlockRows BATCH_ROWS = new SyncBlockRows("seq", "key", "body", "deleted", "observedAt");
+    private static final String[] BATCH_HEADER = {"version", "generation", "stream", "after", "through"};
+    // The existing body cap excludes the escaped key, timestamps, and envelope fields.
+    private static final int MAX_BATCH_ROW_BYTES = RemoteProtocol.MAX_RECORD_BYTES + 4096;
     private static final String TASK_MEDIA_BURST = "taskMediaBurstVersion";
     private static final String POINTS_SHOP_ICONS_FIRST = "pointsShopIconsFirstVersion";
+    private static final String POINTS_SHOP_ICON_CHECKPOINTS = "pointsShopIconCheckpointsVersion";
     private static final int BULK_ACTIVITY = 1, BULK_TASKS = 2, BULK_JOURNAL = 4, BULK_ICONS = 8;
     private static final int BULK_PROFILE = 16;
     private static final int ALL_BULK_FEATURES = BULK_ACTIVITY | BULK_TASKS | BULK_JOURNAL | BULK_ICONS | BULK_PROFILE;
@@ -178,6 +203,7 @@ public final class RemoteSession {
     private boolean continuation;
     private boolean bulkExchange;
     private boolean separateMedia;
+    private boolean syncBlocks;
     private boolean historyExchange;
     private boolean appScopesNegotiated;
     private boolean extraTimeStateReferences;
@@ -206,6 +232,8 @@ public final class RemoteSession {
         int localAppIcons = hooks.appIconsVersion();
         JSONObject hello = message("hello",peer).put("route",transport.syncRoute()).put("authVersion",1).put("activityVersion",2).put("phasePlanVersion",1).put("displayName",hooks.displayName(peer));
         if (hooks.splitLanes()) hello.put(LANES_VERSION, SPLIT_WIRE_VERSION);
+        boolean offeredBlocks = hooks.splitLanes() && hooks.syncBlocksVersion() == 1;
+        if (offeredBlocks) hello.put(SYNC_BLOCKS_VERSION, 1);
         if (hooks.splitLanes() && hooks.separateMediaLane()) hello.put(MEDIA_LANE_VERSION, 1);
         hello.put("fullAccessVersion", FullAccessChannel.VERSION);
         if (hooks.appScopesSupported()) hello.put(AppScopeContractFields.WIRE_VERSION, 1);
@@ -263,6 +291,7 @@ public final class RemoteSession {
         }
         requireType(response,"hello_ack",peer);
         if (hooks.splitLanes() && !supportsLanes(response)) throw new UpdateRequired();
+        syncBlocks = acceptedSyncBlocks(response, offeredBlocks);
         separateMedia = rememberMediaLane(peer, response);
         if (helloAcknowledged != null) helloAcknowledged.run();
         rememberFullAccess(peer, response);
@@ -335,6 +364,8 @@ public final class RemoteSession {
         boolean priority = phasePlanVersion(hello) == 1 && controls;
         JSONObject ready=message("hello_ack",peer).put("displayName",hooks.displayName(peer));
         if (hooks.splitLanes()) ready.put(LANES_VERSION, SPLIT_WIRE_VERSION);
+        syncBlocks = hooks.splitLanes() && hooks.syncBlocksVersion() == 1 && supportsSyncBlocks(hello);
+        if (syncBlocks) ready.put(SYNC_BLOCKS_VERSION, 1);
         separateMedia = rememberMediaLane(peer, hello);
         if (separateMedia) ready.put(MEDIA_LANE_VERSION, 1);
         rememberFullAccess(peer, hello);
@@ -413,6 +444,16 @@ public final class RemoteSession {
         return hello.has(LANES_VERSION) && RemoteProtocol.integer(hello, LANES_VERSION) == SPLIT_WIRE_VERSION;
     }
 
+    private static boolean supportsSyncBlocks(JSONObject frame) throws JSONException {
+        return frame.has(SYNC_BLOCKS_VERSION) && RemoteProtocol.integer(frame, SYNC_BLOCKS_VERSION) == 1;
+    }
+
+    private static boolean acceptedSyncBlocks(JSONObject ack, boolean offered) throws JSONException {
+        if (ack.has(SYNC_BLOCKS_VERSION) && !offered)
+            throw new SecurityException("Unexpected sync block capability");
+        return offered && supportsSyncBlocks(ack);
+    }
+
     static boolean separateMediaNegotiated(RemoteStore store, RemoteStore.Peer peer) {
         return "1".equals(store.metadata(peer.identity, peer.generation, MEDIA_LANE_VERSION, "0"));
     }
@@ -452,12 +493,21 @@ public final class RemoteSession {
         if (controls) { checkActive(peer); hooks.sessionControl(connection, peer, deadline, startsReady); }
         boolean[] mediaPending = {false};
         Runnable requestMedia = () -> mediaPending[0] = true;
-        if (tasks) continuation |= hooks.tasks(connection, peer, deadline, PeerSyncLane.INTERACTIVE, requestMedia);
+        boolean exchangeExtraTime = extraTime != ExtraTimeOrder.UNSUPPORTED && startsReady;
+        if (syncBlocks && exchangeExtraTime) {
+            checkActive(peer);
+            hooks.extraTime(connection, peer, deadline, extraTimeStateReferences);
+        }
+        if (tasks) {
+            if (syncBlocks) continuation |= hooks.tasks(connection, peer, deadline, PeerSyncLane.INTERACTIVE,
+                    requestMedia, false, true);
+            else continuation |= hooks.tasks(connection, peer, deadline, PeerSyncLane.INTERACTIVE, requestMedia);
+        }
         if (points != PointsOrder.UNSUPPORTED) {
             checkActive(peer);
-            continuation |= hooks.points(connection, peer, deadline, pointsProjectionDelta);
+            continuation |= hooks.points(connection, peer, deadline, pointsProjectionDelta, syncBlocks);
         }
-        if (extraTime != ExtraTimeOrder.UNSUPPORTED && startsReady) {
+        if (!syncBlocks && exchangeExtraTime) {
             checkActive(peer);
             hooks.extraTime(connection, peer, deadline, extraTimeStateReferences);
         }
@@ -544,17 +594,22 @@ public final class RemoteSession {
         requireBulkLane(peer, RemoteProtocol.Role.DOM, lane);
         int offer = bulkCapabilities(lane);
         JSONObject hello = message(lane.greeting, peer).put(LANES_VERSION, SPLIT_WIRE_VERSION).put("features", offer);
+        boolean offeredBlocks = lane == BulkLane.HISTORY && hooks.syncBlocksVersion() == 1;
+        if (offeredBlocks) hello.put(SYNC_BLOCKS_VERSION, 1);
         boolean offeredTaskBurst = (offer & BULK_TASKS) != 0 && hooks.taskMediaBurstSupported();
         if (offeredTaskBurst) hello.put(TASK_MEDIA_BURST, 1);
         boolean offeredShopIcons = lane != BulkLane.HISTORY && canOfferPointsShopIcons(peer);
         boolean offeredShopIconsFirst = offeredShopIcons && hooks.pointsShopIconsFirstSupported();
+        boolean offeredCheckpoints = offeredShopIcons && hooks.pointsShopIconCheckpointsSupported();
         if (offeredShopIcons) hello.put(PointsShopIconPeer.CAPABILITY, PointsShopIconPeer.VERSION)
                 .put(PointsShopIconPeer.HEAD, hooks.pointsShopIconsHead(peer));
         if (offeredShopIconsFirst) hello.put(POINTS_SHOP_ICONS_FIRST, 1);
+        if (offeredCheckpoints) hello.put(POINTS_SHOP_ICON_CHECKPOINTS, 1);
         String retained = (offer & BULK_PROFILE) != 0 ? advertiseBulkProfile(hello, peer) : "";
         send(connection, hello, deadline);
         JSONObject ack = read(connection, deadline);
         requireType(ack, "bulk_ack", peer);
+        syncBlocks = acceptedSyncBlocks(ack, offeredBlocks);
         int accepted = bulkFeatures(ack);
         if ((accepted & offer) != accepted) throw new SecurityException("Unexpected bulk feature");
         boolean taskBurst = supportsTaskMediaBurst(ack);
@@ -565,8 +620,11 @@ public final class RemoteSession {
         boolean shopIconsFirst = supportsPointsShopIconsFirst(ack);
         if (shopIconsFirst && (!offeredShopIconsFirst || !shopIcons))
             throw new SecurityException("Unexpected Points shop icon phase order");
+        boolean checkpoints = supportsPointsShopIconCheckpoints(ack);
+        if (checkpoints && (!offeredCheckpoints || !shopIcons))
+            throw new SecurityException("Unexpected Points shop icon checkpoint capability");
         return exchangeBulk(connection, peer, deadline, lane, accepted, ack, retained, taskBurst,
-                shopIconsOrder(shopIcons, shopIconsFirst));
+                shopIconsOrder(shopIcons, shopIconsFirst), checkpoints);
     }
 
     boolean incomingBulk(PeerTransport.Connection connection, RemoteStore.Peer peer, JSONObject hello,
@@ -589,22 +647,30 @@ public final class RemoteSession {
         requirePeer(connection, peer);
         requireType(hello, lane.greeting, peer);
         requireBulkLane(peer, RemoteProtocol.Role.SUB, lane);
+        if (lane != BulkLane.HISTORY && hello.has(SYNC_BLOCKS_VERSION))
+            throw new SecurityException("Unexpected sync block lane");
+        syncBlocks = lane == BulkLane.HISTORY && hooks.syncBlocksVersion() == 1 && supportsSyncBlocks(hello);
         int offered = bulkFeatures(hello);
-        if ((offered & laneFeatures(lane)) != offered || lane == BulkLane.HISTORY && hello.has(PointsShopIconPeer.CAPABILITY))
+        if ((offered & laneFeatures(lane)) != offered || lane == BulkLane.HISTORY
+                && (hello.has(PointsShopIconPeer.CAPABILITY) || hello.has(POINTS_SHOP_ICON_CHECKPOINTS)))
             throw new SecurityException("Unexpected bulk lane capability");
         int accepted = offered & bulkCapabilities(lane);
         JSONObject ack = message("bulk_ack", peer).put(LANES_VERSION, SPLIT_WIRE_VERSION).put("features", accepted);
+        if (syncBlocks) ack.put(SYNC_BLOCKS_VERSION, 1);
         boolean taskBurst = (accepted & BULK_TASKS) != 0 && hooks.taskMediaBurstSupported() && supportsTaskMediaBurst(hello);
         if (taskBurst) ack.put(TASK_MEDIA_BURST, 1);
         boolean shopIcons = lane != BulkLane.HISTORY && canOfferPointsShopIcons(peer) && supportsPointsShopIcons(hello)
                 && !pointsShopIconsHead(hello).equals(hooks.pointsShopIconsHead(peer));
         boolean shopIconsFirst = shopIcons && hooks.pointsShopIconsFirstSupported() && supportsPointsShopIconsFirst(hello);
+        boolean checkpoints = shopIcons && hooks.pointsShopIconCheckpointsSupported()
+                && supportsPointsShopIconCheckpoints(hello);
         if (shopIcons) ack.put(PointsShopIconPeer.CAPABILITY, PointsShopIconPeer.VERSION);
         if (shopIconsFirst) ack.put(POINTS_SHOP_ICONS_FIRST, 1);
+        if (checkpoints) ack.put(POINTS_SHOP_ICON_CHECKPOINTS, 1);
         String retained = (accepted & BULK_PROFILE) != 0 ? advertiseBulkProfile(ack, peer) : "";
         send(connection, ack, deadline);
         return exchangeBulk(connection, peer, deadline, lane, accepted, hello, retained, taskBurst,
-                shopIconsOrder(shopIcons, shopIconsFirst));
+                shopIconsOrder(shopIcons, shopIconsFirst), checkpoints);
     }
 
     private void requireBulkLane(RemoteStore.Peer peer, RemoteProtocol.Role role, BulkLane lane) {
@@ -632,6 +698,10 @@ public final class RemoteSession {
 
     private static boolean supportsPointsShopIconsFirst(JSONObject frame) throws JSONException {
         return frame.has(POINTS_SHOP_ICONS_FIRST) && RemoteProtocol.integer(frame, POINTS_SHOP_ICONS_FIRST) == 1;
+    }
+
+    private static boolean supportsPointsShopIconCheckpoints(JSONObject frame) throws JSONException {
+        return frame.has(POINTS_SHOP_ICON_CHECKPOINTS) && RemoteProtocol.integer(frame, POINTS_SHOP_ICON_CHECKPOINTS) == 1;
     }
 
     private static ShopIconsOrder shopIconsOrder(boolean shopIcons, boolean first) {
@@ -667,7 +737,7 @@ public final class RemoteSession {
 
     private boolean exchangeBulk(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
             BulkLane lane, int features, JSONObject remote, String retainedProfile, boolean taskMediaBurst,
-            ShopIconsOrder shopIcons) throws Exception {
+            ShopIconsOrder shopIcons, boolean checkpoints) throws Exception {
         boolean activity = (features & BULK_ACTIVITY) != 0;
         bulkExchange = true;
         switch (lane) {
@@ -676,9 +746,9 @@ public final class RemoteSession {
                 exchangeHistory(connection, peer, deadline, activity);
             }
             case MEDIA -> exchangeMedia(connection, peer, deadline, features, remote, retainedProfile,
-                    taskMediaBurst, shopIcons);
+                    taskMediaBurst, shopIcons, checkpoints);
             case COMBINED -> exchangeCombined(connection, peer, deadline, features, activity, remote,
-                    retainedProfile, taskMediaBurst, shopIcons);
+                    retainedProfile, taskMediaBurst, shopIcons, checkpoints);
         }
         hooks.phase(PeerSyncDiagnostics.Phase.CONFIRMING);
         if (peer.localRole == RemoteProtocol.Role.DOM) {
@@ -698,9 +768,9 @@ public final class RemoteSession {
 
     private void exchangeCombined(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
             int features, boolean activity, JSONObject remote, String retainedProfile, boolean taskMediaBurst,
-            ShopIconsOrder shopIcons) throws Exception {
+            ShopIconsOrder shopIcons, boolean checkpoints) throws Exception {
         // One bounded preview page can complete even if the remaining bulk work uses the session budget.
-        if (shopIcons == ShopIconsOrder.FIRST) exchangeShopIcons(connection, peer, deadline);
+        if (shopIcons == ShopIconsOrder.FIRST) exchangeShopIcons(connection, peer, deadline, checkpoints);
         if (taskMediaBurst) {
             // Both peers agreed to prioritize Task downloads before optional history preparation.
             hooks.phase(PeerSyncDiagnostics.Phase.MEDIA);
@@ -715,7 +785,7 @@ public final class RemoteSession {
         if ((features & BULK_TASKS) != 0 && !taskMediaBurst)
             continuation |= hooks.tasks(connection, peer, deadline, PeerSyncLane.BULK, () -> {}, false);
         exchangeJournalAndAppIcons(connection, peer, deadline, features, false);
-        if (shopIcons == ShopIconsOrder.AFTER_MEDIA) exchangeShopIcons(connection, peer, deadline);
+        if (shopIcons == ShopIconsOrder.AFTER_MEDIA) exchangeShopIcons(connection, peer, deadline, checkpoints);
     }
 
     private void exchangeHistory(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
@@ -744,10 +814,11 @@ public final class RemoteSession {
     }
 
     private void exchangeMedia(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline, int features,
-            JSONObject remote, String retainedProfile, boolean taskMediaBurst, ShopIconsOrder shopIcons) throws Exception {
+            JSONObject remote, String retainedProfile, boolean taskMediaBurst, ShopIconsOrder shopIcons,
+            boolean checkpoints) throws Exception {
         // Settings assets can unblock protection. Shop previews and visible Task downloads precede incidental media.
         exchangeContractAssets(connection, peer, deadline);
-        if (shopIcons != ShopIconsOrder.NONE) exchangeShopIcons(connection, peer, deadline);
+        if (shopIcons != ShopIconsOrder.NONE) exchangeShopIcons(connection, peer, deadline, checkpoints);
         if ((features & BULK_TASKS) != 0)
             continuation |= hooks.tasks(connection, peer, deadline, PeerSyncLane.BULK, () -> {}, taskMediaBurst);
         exchangeJournalAndAppIcons(connection, peer, deadline, features, true);
@@ -767,11 +838,11 @@ public final class RemoteSession {
         }
     }
 
-    private void exchangeShopIcons(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline)
-            throws Exception {
+    private void exchangeShopIcons(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
+            boolean checkpointImages) throws Exception {
         hooks.phase(PeerSyncDiagnostics.Phase.MEDIA);
         checkActive(peer);
-        continuation |= hooks.pointsShopIcons(connection, peer, deadline);
+        continuation |= hooks.pointsShopIcons(connection, peer, deadline, checkpointImages);
     }
 
     private void advertiseProfileHead(JSONObject frame, RemoteStore.Peer peer) throws Exception {
@@ -1242,7 +1313,7 @@ public final class RemoteSession {
           }
           return null;
         });
-        return hooks.journal(connection, peer, deadline, lane, mediaPending);
+        return hooks.journal(connection, peer, deadline, lane, mediaPending, syncBlocks);
     }
 
     private void push(PeerTransport.Connection connection,RemoteStore.Peer peer,long deadline,boolean activity) throws Exception {
@@ -1291,6 +1362,7 @@ public final class RemoteSession {
                     if (sectionCandidate && capability == GagContractFields.Capability.NONE
                             && required != GagContractFields.Capability.NONE) sectionCandidate=false;
                     RemoteSectionTransfer.EncodedOffer encoded=sectionCandidate?RemoteSectionTransfer.encodeOffer(batch,sectionBasis(peer,true)):null;
+                    if (syncBlocks) encoded = chooseBatchFrame(batch, encoded);
                     JSONObject offered=encoded==null?batch.json():encoded.frame;
                     if(encoded==null)send(connection,offered,deadline);else sendEncoded(connection,encoded.encoded,deadline);
                     JSONObject receipt=read(connection,deadline);
@@ -1338,6 +1410,41 @@ public final class RemoteSession {
             }
         }
         return 0;
+    }
+
+    private RemoteSectionTransfer.EncodedOffer chooseBatchFrame(RemoteProtocol.Batch batch,
+            RemoteSectionTransfer.EncodedOffer section)
+            throws IOException, JSONException {
+        JSONObject full = section == null ? batch.json() : section.full;
+        JSONArray positional = BATCH_ROWS.encode(full.getJSONArray("changes"));
+        if (positional == null) return section;
+        if (section == null) {
+            byte[] baseline = encodeBatchFrame(full);
+            section = new RemoteSectionTransfer.EncodedOffer(full, baseline, full, baseline);
+        }
+        JSONObject compact = new JSONObject(full, BATCH_HEADER);
+        compact.put("type", SYNC_BLOCK).put("changes", positional);
+        byte[] encoded = encodeBatchFrame(compact);
+        return encoded.length < section.encoded.length
+                ? new RemoteSectionTransfer.EncodedOffer(compact, encoded, full, section.fullEncoded) : section;
+    }
+
+    private byte[] encodeBatchFrame(JSONObject frame) throws IOException {
+        var output = new ByteArrayOutputStream();
+        if (bulkExchange) RemoteProtocol.writeBulkBatch(output, frame);
+        else RemoteProtocol.write(output, frame);
+        return output.toByteArray();
+    }
+
+    private RemoteProtocol.Batch restoreBatch(JSONObject frame, int phase) throws IOException, JSONException {
+        if (!syncBlocks || phase < 0 || phase == 1 && !historyExchange)
+            throw new IOException("Sync blocks were not negotiated");
+        JSONArray rows = BATCH_ROWS.decode(frame.getJSONArray("changes"), RemoteProtocol.MAX_BATCH_RECORDS,
+                MAX_BATCH_ROW_BYTES, RemoteProtocol.MAX_FRAME_BYTES);
+        frame.put("type", "batch").put("changes", rows);
+        if (RemoteProtocol.canonical(frame).getBytes(StandardCharsets.UTF_8).length > RemoteProtocol.MAX_FRAME_BYTES)
+            throw new IOException("Expanded sync block frame too large");
+        return RemoteProtocol.Batch.parse(frame);
     }
 
     private boolean hasBulk(RemoteStore.Peer peer,boolean activity) throws Exception {
@@ -1456,7 +1563,8 @@ public final class RemoteSession {
                     checkActive(peer);
                     batch=RemoteSectionTransfer.fullResponse(read(connection,deadline),frame);
                 }
-            } else batch=RemoteProtocol.Batch.parse(frame);
+            } else if (SYNC_BLOCK.equals(frame.optString("type"))) batch = restoreBatch(frame, phase);
+            else batch=RemoteProtocol.Batch.parse(frame);
             if(phase>=0 && core(batch.stream)!=(phase==0))throw new IOException("Unexpected stream phase");
             if(batch.stream==RemoteProtocol.Stream.EVENTS&&!activity)throw new SecurityException("Activity capability was not negotiated");
             if (!peer.generation.equals(batch.generation)) throw new SecurityException("Sync generation changed");

@@ -6,7 +6,9 @@ import com.subhub.app.remote.PeerMediaFrame;
 import com.subhub.app.remote.RemoteAssets;
 import com.subhub.app.remote.RemoteProtocol;
 import com.subhub.app.remote.RemoteStore;
+import com.subhub.app.remote.SyncBlockRows;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -19,12 +21,14 @@ import org.json.JSONObject;
 /** A separate negotiated duplex phase carries only explicitly shared Journal entries and media. */
 public final class JournalPeer {
     private static final int MAX_WANTS = 16, MAX_CHUNKS = 64;
+    private static final SyncBlockRows CHANGE_ROWS = new SyncBlockRows("seq", "change");
     private final JournalRuntime runtime;
     private final RemoteStore.Peer peer;
     private final PeerTransport.Connection connection;
     private final long deadline;
     private final String scope;
     private boolean titles;
+    private boolean syncBlocks;
     private PeerSyncLane lane = PeerSyncLane.COMBINED;
     private Runnable mediaPending = () -> {};
 
@@ -40,36 +44,65 @@ public final class JournalPeer {
 
     public static boolean exchange(JournalRuntime runtime, PeerTransport.Connection connection,
             RemoteStore.Peer peer, long deadline, PeerSyncLane lane, Runnable mediaPending) throws Exception {
+        return exchange(runtime, connection, peer, deadline, lane, mediaPending, false);
+    }
+
+    public static boolean exchange(JournalRuntime runtime, PeerTransport.Connection connection,
+            RemoteStore.Peer peer, long deadline, PeerSyncLane lane, Runnable mediaPending,
+            boolean syncBlocks) throws Exception {
         JournalPeer session = new JournalPeer(runtime, connection, peer, deadline);
         session.lane = lane;
         session.mediaPending = mediaPending;
+        session.syncBlocks = syncBlocks && lane == PeerSyncLane.INTERACTIVE;
         return session.exchange();
     }
 
     private boolean exchange() throws Exception {
         boolean dom = peer.localRole == RemoteProtocol.Role.DOM;
+        long localThrough, outgoingThrough;
         synchronized (runtime.authority) {
             check();
             titles = "1".equals(runtime.authority.metadata(peer.identity, peer.generation, "journal_titles_version", "0"));
+            localThrough = runtime.entries.received(scope);
+            outgoingThrough = syncBlocks ? runtime.entries.outgoingThrough(scope) : 0;
         }
-        JSONObject status = frame("journal_status").put("received", runtime.entries.received(scope));
+        JSONObject status = frame("journal_status").put("received", localThrough);
+        if (syncBlocks) status.put("outgoing", outgoingThrough);
         JSONObject remote;
         if (dom) { send(status); remote = read("journal_status"); }
         else { remote = read("journal_status"); send(status); }
         long after = RemoteProtocol.integer(remote, "received");
+        long remoteOutgoing = syncBlocks ? RemoteProtocol.integer(remote, "outgoing") : 0;
+        if (remoteOutgoing < 0) throw new SecurityException("Invalid journal outgoing checkpoint");
+        // A later audience change can replace a row above the sample while both statuses are in flight.
+        boolean skipPush = syncBlocks && outgoingThrough <= after;
+        boolean skipPull = syncBlocks && remoteOutgoing <= localThrough;
         boolean outgoing, incoming;
-        if (dom) { outgoing = push(after); incoming = pull(); }
-        else { incoming = pull(); outgoing = push(after); }
+        if (dom) { outgoing = push(after, skipPush); incoming = pull(skipPull); }
+        else { incoming = pull(skipPull); outgoing = push(after, skipPush); }
         return outgoing || incoming;
     }
 
-    private boolean push(long after) throws Exception {
+    private boolean push(long after, boolean skipPage) throws Exception {
         JSONArray changes;
         synchronized (runtime.authority) {
             check();
-            changes = lane.updates ? projectedChanges(runtime.entries.outgoing(scope, after), titles) : new JSONArray();
+            changes = lane.updates ? runtime.entries.outgoing(scope, after, !skipPage) : new JSONArray();
+            if (skipPage) return runtime.entries.hasOutgoingAfter(scope, after);
+            if (lane.updates) changes = projectedChanges(changes, titles);
         }
-        if (lane.updates) send(frame("journal_changes").put("changes", changes));
+        if (lane.updates) {
+            JSONObject full = frame("journal_changes").put("changes", changes);
+            JSONArray packed = syncBlocks ? CHANGE_ROWS.encode(changes) : null;
+            if (packed == null) send(full);
+            else {
+                byte[] encoded = SyncBlockRows.encodeSmallerInteractive(full, frame("journal_changes").put("rows", packed));
+                prepareIo();
+                var output = connection.output();
+                output.write(encoded);
+                output.flush();
+            }
+        }
         if (lane == PeerSyncLane.INTERACTIVE && changes.length() == 0) return false;
         JSONObject receipt = read("journal_receipt");
         long through = changes.length() == 0 ? after : RemoteProtocol.integer(changes.getJSONObject(changes.length() - 1), "seq");
@@ -128,8 +161,9 @@ public final class JournalPeer {
         return copy;
     }
 
-    private boolean pull() throws Exception {
-        JSONArray changes = lane.updates ? read("journal_changes").getJSONArray("changes") : new JSONArray();
+    private boolean pull(boolean skipPage) throws Exception {
+        if (skipPage) return false;
+        JSONArray changes = lane.updates ? readChanges() : new JSONArray();
         if (lane == PeerSyncLane.INTERACTIVE && changes.length() == 0) return false;
         JSONArray wants = new JSONArray(); Map<String, JournalAttachment> needed = new LinkedHashMap<>();
         long before, through;
@@ -173,6 +207,16 @@ public final class JournalPeer {
         pruneUnshared();
         return (through > before && changes.length() == JournalStore.SYNC_PAGE)
                 || (chunks > 0 && (completed < needed.size() || needed.size() == MAX_WANTS));
+    }
+
+    private JSONArray readChanges() throws Exception {
+        JSONObject page = read("journal_changes");
+        if (!page.has("rows")) return page.getJSONArray("changes");
+        JSONObject fullEnvelope = frame("journal_changes").put("role", peer.remoteRole().name()).put("changes", new JSONArray());
+        int envelopeBytes = RemoteProtocol.canonical(fullEnvelope).getBytes(StandardCharsets.UTF_8).length - 2;
+        return CHANGE_ROWS.decode(page.getJSONArray("rows"), JournalStore.SYNC_PAGE,
+                RemoteProtocol.MAX_FRAME_BYTES - RemoteProtocol.UPDATE_PAGE_BYTES,
+                RemoteProtocol.MAX_FRAME_BYTES - envelopeBytes);
     }
 
     private void pruneUnshared() throws Exception {
@@ -233,8 +277,11 @@ public final class JournalPeer {
                     || type != null && !type.equals(actual)) throw new SecurityException("Journal frame mismatch");
             Set<String> fields = new HashSet<>(Set.of("version", "type", "generation", "role"));
             switch (actual) {
-                case "journal_status": fields.add("received"); break;
-                case "journal_changes": fields.add("changes"); break;
+                case "journal_status":
+                    fields.add("received");
+                    if (syncBlocks) fields.add("outgoing");
+                    break;
+                case "journal_changes": fields.add(syncBlocks && frame.has("rows") ? "rows" : "changes"); break;
                 case "journal_receipt": fields.addAll(Set.of("received", "assets")); break;
                 case "journal_asset": fields.addAll(Set.of("hash", "offset", lane == PeerSyncLane.BULK ? "bytes" : "data")); break;
                 case "journal_assets_end": break;

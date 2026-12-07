@@ -23,6 +23,23 @@ final class RemoteSyncCadence {
         return Math.min(cap, base << Math.max(0, Math.min(5, failures - 1)));
     }
 
+    static long transferFailureDelay(boolean visibleMedia, int failures) {
+        int exponent = Math.max(1, Math.min(7, failures)) - 1;
+        return visibleMedia ? Math.min(15_000L, 2_000L << exponent) : Math.min(300_000L, 5_000L << exponent);
+    }
+
+    record TransferRetry(long due, long foregroundDue) {
+        static TransferRetry fixed(long due) { return new TransferRetry(due, due); }
+
+        static TransferRetry failure(long at, boolean media, boolean foreground, int failures) {
+            long normal = at + transferFailureDelay(false, failures);
+            long visible = media ? at + transferFailureDelay(true, failures) : normal;
+            return new TransferRetry(foreground ? visible : normal, visible);
+        }
+
+        long due(boolean foreground) { return foreground ? foregroundDue : due; }
+    }
+
     static long crossedDialDelay(RemoteProtocol.Role localRole, int failures) {
         long retry = delay(false, false, false, failures);
         // Prefer the Dom on a crossed retry. The offset exceeds a 2s poll and 1s jitter.

@@ -34,6 +34,34 @@ public final class RemoteSyncCadenceTest {
         assertEquals(900_000,RemoteSyncCadence.delay(true,false,true,6));
     }
 
+    @Test public void foregroundMediaRetriesQuicklyWithoutChangingOtherTransferCadence() {
+        long[] visible = {2_000, 4_000, 8_000, 15_000, 15_000, 15_000, 15_000};
+        long[] ordinary = {5_000, 10_000, 20_000, 40_000, 80_000, 160_000, 300_000};
+        for (int i = 0; i < visible.length; i++) {
+            assertEquals(visible[i], RemoteSyncCadence.transferFailureDelay(true, i + 1));
+            assertEquals(ordinary[i], RemoteSyncCadence.transferFailureDelay(false, i + 1));
+        }
+        assertEquals(2_000, RemoteSyncCadence.transferFailureDelay(true, 0));
+        assertEquals(15_000, RemoteSyncCadence.transferFailureDelay(true, Integer.MAX_VALUE));
+    }
+
+    @Test public void reopeningMediaUsesTheOriginalFailureTimeAndKeepsFixedDelays() {
+        long failedAt = 50_000;
+        var sleepingMedia = RemoteSyncCadence.TransferRetry.failure(failedAt, true, false, 8);
+        assertEquals(350_000, sleepingMedia.due(false));
+        assertEquals(65_000, sleepingMedia.due(true));
+        var visibleMedia = RemoteSyncCadence.TransferRetry.failure(failedAt, true, true, 1);
+        assertEquals(52_000, visibleMedia.due(false));
+        assertEquals(52_000, visibleMedia.due(true));
+        var history = RemoteSyncCadence.TransferRetry.failure(failedAt, false, true, 8);
+        assertEquals(350_000, history.due(false));
+        assertEquals(350_000, history.due(true));
+        for (long fixed : new long[]{52_000, 85_000}) {
+            assertEquals(fixed, RemoteSyncCadence.TransferRetry.fixed(fixed).due(false));
+            assertEquals(fixed, RemoteSyncCadence.TransferRetry.fixed(fixed).due(true));
+        }
+    }
+
     @Test public void durableCatchUpUsesFourFastTurnsThenYieldsToOtherWork() {
         for (int turn = 0; turn < RemoteSyncCadence.FAST_CONTINUATIONS; turn++) {
             assertEquals(2_000, RemoteSyncCadence.continuationDelay(true, RemoteProtocol.Role.DOM, turn));

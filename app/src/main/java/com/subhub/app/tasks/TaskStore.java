@@ -240,33 +240,46 @@ public final class TaskStore extends SQLiteOpenHelper {
     }
 
     JSONArray outgoing(String scope, long remoteThrough, boolean refusalCosts) throws JSONException {
+        return outgoing(scope, remoteThrough, refusalCosts, true);
+    }
+
+    long outgoingThrough(String scope) {
+        synchronized (lock) { return outgoingThrough(getReadableDatabase(), scope); }
+    }
+
+    private static long outgoingThrough(SQLiteDatabase db, String scope) {
+        try (Cursor row = db.rawQuery("SELECT MAX(seq) FROM journal WHERE scope=?", new String[]{scope})) {
+            return row.moveToFirst() && !row.isNull(0) ? row.getLong(0) : 0;
+        }
+    }
+
+    JSONArray outgoing(String scope, long remoteThrough, boolean refusalCosts, boolean offerPage) throws JSONException {
         synchronized (lock) {
             SQLiteDatabase db = getWritableDatabase();
-            long max = 0;
-            try (Cursor c = db.rawQuery("SELECT MAX(seq) FROM journal WHERE scope=?", new String[]{scope})) {
-                if (c.moveToFirst() && !c.isNull(0)) max = c.getLong(0);
-            }
             long acknowledged = cursor(db, scope, "acked");
-            if (remoteThrough < acknowledged || remoteThrough > cursor(db, scope, "offered") || remoteThrough > max)
+            if (remoteThrough < acknowledged || remoteThrough > cursor(db, scope, "offered")
+                    || remoteThrough > outgoingThrough(db, scope))
                 throw new SecurityException("Invalid task receipt");
             JSONArray rows = new JSONArray(); long offered = remoteThrough;
             int bytes = 0;
-            try (Cursor c = db.rawQuery("SELECT seq,body FROM journal WHERE scope=? AND seq>? ORDER BY seq LIMIT " + PAGE_SIZE,
-                    new String[]{scope, Long.toString(remoteThrough)})) {
-                while (c.moveToNext()) {
-                    long seq = c.getLong(0);
-                    JSONObject action = new JSONObject(c.getString(1));
-                    JSONObject definition = action.optJSONObject("definition");
-                    if (!refusalCosts && definition != null && definition.has("pointsRefusalCost"))
-                        throw new SecurityException("Task refusal points were not negotiated");
-                    JSONObject row = new JSONObject().put("seq", seq).put("action", action);
-                    int size = RemoteProtocol.recordBytes(row);
-                    if (rows.length() > 0 && bytes + size > RemoteProtocol.UPDATE_PAGE_BYTES) break;
-                    if (size >= RemoteProtocol.MAX_FRAME_BYTES - RemoteProtocol.UPDATE_PAGE_BYTES)
-                        throw new JSONException("Stored task action exceeds the frame limit");
-                    rows.put(row);
-                    offered = seq;
-                    bytes += size;
+            if (offerPage) {
+                try (Cursor c = db.rawQuery("SELECT seq,body FROM journal WHERE scope=? AND seq>? ORDER BY seq LIMIT " + PAGE_SIZE,
+                        new String[]{scope, Long.toString(remoteThrough)})) {
+                    while (c.moveToNext()) {
+                        long seq = c.getLong(0);
+                        JSONObject action = new JSONObject(c.getString(1));
+                        JSONObject definition = action.optJSONObject("definition");
+                        if (!refusalCosts && definition != null && definition.has("pointsRefusalCost"))
+                            throw new SecurityException("Task refusal points were not negotiated");
+                        JSONObject row = new JSONObject().put("seq", seq).put("action", action);
+                        int size = RemoteProtocol.recordBytes(row);
+                        if (rows.length() > 0 && bytes + size > RemoteProtocol.UPDATE_PAGE_BYTES) break;
+                        if (size >= RemoteProtocol.MAX_FRAME_BYTES - RemoteProtocol.UPDATE_PAGE_BYTES)
+                            throw new JSONException("Stored task action exceeds the frame limit");
+                        rows.put(row);
+                        offered = seq;
+                        bytes += size;
+                    }
                 }
             }
             if (remoteThrough != acknowledged || offered > remoteThrough) {
