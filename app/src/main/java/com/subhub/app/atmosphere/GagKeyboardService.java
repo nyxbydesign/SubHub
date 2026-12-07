@@ -2124,7 +2124,7 @@ public final class GagKeyboardService extends InputMethodService {
                 && !Character.isWhitespace(before.codePointBefore(before.length()));
         GagSuggestionSpace space = request.pendingSpace();
         boolean virtualSeparator = clipboardSeparator
-                || (space != null && current.getAsBoolean() && space.matchesVirtualSeparator(input));
+                || (space != null && space.matchesVirtualSeparator(input, current));
         if (!current.getAsBoolean()) return;
         List<String> predicted = nextWords(virtualSeparator ? before + " " : before, request.language());
         boolean verified = context.equals(GagSuggestionContext.read(input, current));
