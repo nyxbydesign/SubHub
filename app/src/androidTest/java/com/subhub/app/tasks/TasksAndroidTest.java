@@ -1008,8 +1008,7 @@ public final class TasksAndroidTest {
                 androidx.test.espresso.Espresso.pressBack();
             }
             androidx.test.espresso.Espresso.pressBack();
-            assertHistoryPreview(page, expected.subList(0, 3));
-            assertPreviewTiming(page, approved, R.string.tasks_approved, 0, Instant.ofEpochMilli(at + 20_000L));
+            assertHistoryPreview(page, expected);
             tap("tasks_history_open");
             assertHistoryPreviews(page, expected, approved, declined, cancelled, refused, skipped, expired);
             switchRole(page, false);
@@ -1028,7 +1027,7 @@ public final class TasksAndroidTest {
             LocalDate today = LocalDate.now(presentationZone);
             boolean visibleDone = approved.firstStart.toLocalDate().equals(today)
                     || Instant.ofEpochMilli(at + 20_000L).atZone(presentationZone).toLocalDate().equals(today);
-            assertHistoryPreview(page, visibleDone ? expected.subList(1, 4) : expected.subList(0, 3));
+            assertHistoryPreview(page, expected);
             if (visibleDone) page.onActivity(activity -> {
                 ViewGroup body = activity.findViewById(R.id.role_page_body);
                 View recurring = body.findViewWithTag("tasks_group:recurring");
@@ -1265,10 +1264,13 @@ public final class TasksAndroidTest {
         assertLayoutText(page, "task_preview_status:" + occurrenceId(cancelled), context.getString(R.string.tasks_cancelled));
     }
 
-    private void assertHistoryPreview(ActivityScenario<TasksActivity> page, List<String> expected) throws Exception {
+    private void assertHistoryPreview(ActivityScenario<TasksActivity> page, List<String> historyOrder) throws Exception {
         awaitTag(page, "tasks_history_preview");
         page.onActivity(activity -> {
             ViewGroup body = activity.findViewById(R.id.role_page_body);
+            List<String> expected = historyOrder.stream()
+                    .filter(id -> body.findViewWithTag("task_open:" + id) == null)
+                    .limit(3).collect(java.util.stream.Collectors.toList());
             ViewGroup preview = body.findViewWithTag("tasks_history_preview");
             assertTrue(preview.isClickable());
             assertTrue(preview.isFocusable());

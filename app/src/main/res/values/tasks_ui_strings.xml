@@ -48,6 +48,7 @@
     <string name="tasks_cancel_update">Update both devices to cancel tasks.</string>
     <string name="tasks_recurring">Recurring</string>
     <string name="tasks_one_time">One-time</string>
+    <string name="tasks_no_one_time">No one-time tasks.</string>
     <string name="tasks_new_one_time">New one-time</string>
     <string name="tasks_edit_routine">Edit routine</string>
     <string name="tasks_edit_one_time">Edit one-time</string>
