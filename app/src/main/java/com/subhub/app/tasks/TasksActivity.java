@@ -77,6 +77,7 @@ public final class TasksActivity extends RolePage {
     private TaskStore.Observation taskObservation;
     private boolean taskDataDirty;
     private ImageButton historyAction;
+    private TasksUi.ScheduleFooter scheduleFooter;
     private final List<TaskAttachmentView> inlineMedia = new ArrayList<>();
     private List<Object> renderedState, renderedLocation;
     private boolean renderedLoading, renderedTaskContent;
@@ -184,6 +185,7 @@ public final class TasksActivity extends RolePage {
         clock.removeCallbacks(checkRouteAuthority);
         if (model != null) model.changed = null;
         rememberPagePosition();
+        closeScheduleFooter();
         closeInlineMedia();
         renderedState = null; renderedLocation = null;
         taskRows.clear(); shownRows.clear();
@@ -339,6 +341,7 @@ public final class TasksActivity extends RolePage {
 
     private void renderContent() {
         Snapshot state = model.snapshot;
+        if (scheduleFooter != null && !isScheduleAuthor(state)) closeScheduleFooter();
         closeInlineMedia();
         body.removeAllViews();
         renderedTaskContent = false;
@@ -364,6 +367,16 @@ public final class TasksActivity extends RolePage {
             refresh();
             return;
         }
+        boolean atList = model.form.isEmpty() && model.selected.isEmpty() && !model.historyPage;
+        TaskLists lists = atList && state.valid && (state.dom || state.allowed) ? taskLists(state) : null;
+        if (lists != null) {
+            SummaryCounterCard.addWrapping(body, "tasks_counts",
+                    new SummaryCounterCard.Counter(Integer.toString(lists.scheduled().size()), R.string.tasks_scheduled),
+                    new SummaryCounterCard.Counter(Integer.toString(lists.active().size()), R.string.tasks_active),
+                    new SummaryCounterCard.Counter(Integer.toString(lists.pending().size()), R.string.tasks_pending),
+                    new SummaryCounterCard.Counter(Integer.toString(lists.completed()), R.string.tasks_completed))
+                    .setTag("tasks_summary");
+        }
         if (model.message != 0) {
             TextView error = PersonUi.text(PersonUi.card(body), getString(model.message), false);
             error.setTag("tasks_error");
@@ -379,7 +392,8 @@ public final class TasksActivity extends RolePage {
             return;
         }
         renderedTaskContent = true;
-        if (state.dom && (!model.form.isEmpty() || !model.selected.isEmpty() || model.historyPage))
+        if (state.dom && !EDIT_FORM.equals(model.form)
+                && (!model.form.isEmpty() || !model.selected.isEmpty() || model.historyPage))
             PersonUi.text(body, state.name, true).setTag("tasks_target");
         if (repository.internal()) {
             PersonUi.text(body, getString(internalSubView ? R.string.internal_tasks_sub_view : R.string.internal_tasks_author_view), false);
@@ -425,6 +439,25 @@ public final class TasksActivity extends RolePage {
             historyPage(state);
             return;
         }
+        renderTaskLists(state, lists);
+    }
+
+    private boolean isScheduleAuthor(Snapshot state) {
+        if (state == null || !state.valid || !state.allowed) return false;
+        return "create".equals(model.form) && state.canCreate
+                || EDIT_FORM.equals(model.form) && model.draft.getBoolean("schedule_edit") && currentScheduleEdit(state);
+    }
+
+    private void closeScheduleFooter() {
+        if (scheduleFooter == null) return;
+        scheduleFooter.close();
+        scheduleFooter = null;
+    }
+
+    private record TaskLists(List<TaskEngine.Occurrence> active, List<TaskEngine.Occurrence> pending,
+            List<TaskEngine.Occurrence> scheduled, List<TaskEngine.Occurrence> history, int completed) { }
+
+    private static TaskLists taskLists(Snapshot state) {
         List<TaskEngine.Occurrence> active = new ArrayList<>(), pending = new ArrayList<>(),
                 scheduled = new ArrayList<>(), historyRows = new ArrayList<>();
         Set<String> completed = new HashSet<>();
@@ -440,48 +473,52 @@ public final class TasksActivity extends RolePage {
                 case ACCEPTED, DENIED, TIMED_OUT, REFUSED, SKIPPED, CANCELLED, FORGIVEN -> historyRows.add(occurrence);
             }
         }
+        return new TaskLists(active, pending, scheduled, historyRows, completed.size());
+    }
+
+    private void renderTaskLists(Snapshot state, TaskLists lists) {
         boolean canStart = state.canCreate && state.allowed && state.zone != null;
         if (state.dom) authorToolbar(state, canStart);
         if (state.canCreate && state.allowed && state.zone == null) {
             PersonUi.text(body, getString(R.string.tasks_timezone_unavailable), false);
         }
 
+        LocalDate selected = state.selectedDate(model.selectedDay);
         List<TaskEngine.Occurrence> oneTime = new ArrayList<>();
-        for (TaskEngine.Occurrence row : state.rows)
-            if (!row.inHistory() && !row.task.recurring() && (!state.dom || row.status != TaskEngine.Status.PENDING))
-                oneTime.add(row);
+        for (TaskEngine.Occurrence row : state.rows) {
+            if (row.task.recurring() || state.dom && row.status == TaskEngine.Status.PENDING) continue;
+            if (!state.dom && !selected.equals(state.today) && !row.date.equals(selected)) continue;
+            if (!row.inHistory() || state.retainDoneOneTime(row)) oneTime.add(row);
+        }
+        Set<String> visibleDone = new HashSet<>();
         if (state.dom) {
-            section(state, "pending", R.string.tasks_review_submissions, pending);
-            recurringAuthorRows(state);
-        } else recurringSubRows(state, active, pending);
+            reviewQueue(state, lists.pending());
+            recurringAuthorRows(state, visibleDone);
+        } else recurringSubRows(state, lists, selected, visibleDone);
 
         if (canStart || !oneTime.isEmpty()) {
             LinearLayout group = PersonUi.card(body);
             group.setTag("tasks_group:one_time");
-            OverviewUi.heading(group, R.string.tasks_one_time, R.string.tasks_new_one_time,
-                    canStart ? () -> openCreate(state, false) : null);
-            appendTaskRows(group, state, oneTime, false);
+            OverviewUi.HomeHeader heading = OverviewUi.homeHeader(group, R.string.tasks_one_time);
+            if (canStart) heading.action(R.string.tasks_new_one_time, () -> openCreate(state, false));
+            appendTaskRows(group, state, oneTime, RowStyle.SECTION);
+            for (TaskEngine.Occurrence row : oneTime)
+                if (state.displayOccurrence(row).completed()) visibleDone.add(row.id);
         }
-        if (!state.dom && state.selectedDate(model.selectedDay).equals(state.today)) {
+        if (!state.dom && selected.equals(state.today)) {
             Set<String> shown = new HashSet<>();
             for (TaskEngine.Occurrence row : state.weekRows.getOrDefault(state.today, List.of())) shown.add(row.task.id);
-            for (TaskEngine.Occurrence row : active) shown.add(row.task.id);
-            for (TaskEngine.Occurrence row : pending) shown.add(row.task.id);
+            for (TaskEngine.Occurrence row : lists.active()) shown.add(row.task.id);
+            for (TaskEngine.Occurrence row : lists.pending()) shown.add(row.task.id);
             List<TaskEngine.Occurrence> more = new ArrayList<>();
             for (Series series : state.series.values()) if (series.schedule.definition().recurring()
                     && series.next != null && series.next.status == TaskEngine.Status.SCHEDULED
                     && shown.add(series.next.task.id)) more.add(series.next);
             section(state, "upcoming", R.string.tasks_upcoming, more);
-        } else if (state.dom && active.isEmpty() && pending.isEmpty() && scheduled.isEmpty())
+        } else if (state.dom && oneTime.isEmpty() && state.series.isEmpty() && lists.pending().isEmpty())
             TasksUi.empty(body, R.string.tasks_no_open);
 
-        historyPreview(state, historyRows);
-        SummaryCounterCard.add(body, "tasks_counts",
-                new SummaryCounterCard.Counter(Integer.toString(scheduled.size()), R.string.tasks_scheduled),
-                new SummaryCounterCard.Counter(Integer.toString(active.size()), R.string.tasks_active),
-                new SummaryCounterCard.Counter(Integer.toString(pending.size()), R.string.tasks_pending),
-                new SummaryCounterCard.Counter(Integer.toString(completed.size()), R.string.tasks_completed))
-                .setTag("tasks_summary");
+        historyPreview(state, lists.history(), visibleDone);
     }
 
     private void showHeaderHistory(boolean visible) {
@@ -510,15 +547,42 @@ public final class TasksActivity extends RolePage {
     private void authorToolbar(Snapshot state, boolean canStart) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        body.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(-1, -2);
+        placement.bottomMargin = PersonUi.dp(this, 10);
+        body.addView(row, placement);
+        TextView avatar = OverviewUi.text(this, state.name.isEmpty() ? ""
+                : state.name.substring(0, state.name.offsetByCodePoints(0, 1)), 18, true);
+        avatar.setGravity(android.view.Gravity.CENTER);
+        avatar.setBackgroundResource(R.drawable.bg_tasks_avatar);
+        avatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        int diameter = PersonUi.dp(this, 44);
+        LinearLayout.LayoutParams avatarSize = new LinearLayout.LayoutParams(diameter, diameter);
+        avatarSize.setMarginEnd(PersonUi.dp(this, 10));
+        row.addView(avatar, avatarSize);
+        LinearLayout identity = PersonUi.column(this);
+        row.addView(identity, new LinearLayout.LayoutParams(0, -2, 1));
         TextView name = OverviewUi.text(this, state.name, 18, true);
+        name.setMaxLines(2);
         name.setTag("tasks_target");
-        row.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+        identity.addView(name, new LinearLayout.LayoutParams(-1, -2));
+        identity.addView(OverviewUi.text(this, getString(R.string.role_sub), 12, false));
         if (!canStart) return;
         TextView create = action(row, R.string.tasks_new, "tasks_create", () -> openCreate(state, true), true);
         LinearLayout.LayoutParams size = (LinearLayout.LayoutParams) create.getLayoutParams();
-        size.width = -2; size.setMarginStart(PersonUi.dp(this, 8));
+        size.width = -2;
+        size.setMarginStart(PersonUi.dp(this, 8));
+        size.topMargin = size.bottomMargin = 0;
         create.setLayoutParams(size);
+        TasksUi.prominentAction(create);
+    }
+
+    private void reviewQueue(Snapshot state, List<TaskEngine.Occurrence> pending) {
+        if (pending.isEmpty()) return;
+        LinearLayout group = UiIdentity.addCard(body, this, R.drawable.bg_tasks_raised);
+        group.setTag("tasks_group:pending");
+        OverviewUi.homeHeader(group, getResources().getQuantityString(R.plurals.tasks_review_count,
+                pending.size(), pending.size()));
+        appendTaskRows(group, state, pending, RowStyle.REVIEW);
     }
 
     private void openOccurrence(TaskEngine.Occurrence occurrence) {
@@ -531,27 +595,23 @@ public final class TasksActivity extends RolePage {
         scrollTop();
     }
 
-    private void recurringAuthorRows(Snapshot state) {
+    private void recurringAuthorRows(Snapshot state, Set<String> visibleDone) {
         List<Series> recurring = new ArrayList<>();
         for (Series series : state.series.values()) if (series.schedule.definition().recurring()
-                && series.next != null) recurring.add(series);
+                && (series.next != null || state.doneToday.containsKey(series.schedule.definition().id)))
+            recurring.add(series);
         if (recurring.isEmpty()) return;
         String count = getResources().getQuantityString(R.plurals.tasks_routine_count, recurring.size(), recurring.size());
-        LinearLayout section = new LinearLayout(this);
-        section.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        body.addView(section, new LinearLayout.LayoutParams(-1, -2));
-        TextView label = OverviewUi.text(this, getString(R.string.tasks_recurring), 17, true);
-        androidx.core.view.ViewCompat.setAccessibilityHeading(label, true);
-        section.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
-        section.addView(OverviewUi.text(this, count, 12, false));
+        recurringHeading().detail(count);
         for (Series series : recurring) {
             TaskDefinition future = series.schedule.definition();
+            TaskEngine.Occurrence done = state.doneToday.get(future.id);
             TaskEngine.Occurrence target = series.current != null ? series.current
-                    : series.pending != null ? series.pending : series.next;
+                    : series.pending != null ? series.pending : done != null ? done : series.next;
             LocalDate applicable = series.schedule.effectiveDate();
             LocalDate from = applicable != null && applicable.isAfter(state.today) ? applicable : state.today;
             LocalDate previewDay = future.nextDate(from);
-            if (previewDay == null) continue;
+            if (previewDay == null) previewDay = target.date;
             DateTimeFormatter time = TasksUi.shortTime(this);
             // Use an actual scheduled instance so an overnight or DST-shifted window keeps its elapsed deadline.
             java.time.ZonedDateTime start = future.start(previewDay).atZone(future.zone);
@@ -561,11 +621,22 @@ public final class TasksActivity extends RolePage {
             String days = future.weekdays.size() == 7 ? getString(R.string.tasks_every_day)
                     : TasksUi.scheduleDays(this, future.weekdays);
             String line = getString(R.string.tasks_window_with_days, days, window);
-            int reward = state.pointsReward(future, series.schedule.revisionId());
-            if (reward > 0) line = getString(R.string.tasks_window_with_days, line, shortReward(reward));
+            TaskEngine.Occurrence display = state.displayOccurrence(target);
+            boolean complete = display.completed();
+            int reward = complete ? displayReward(state, display) : state.pointsReward(future, series.schedule.revisionId());
             LinearLayout card = PersonUi.card(body);
             card.setTag("tasks_routine:" + future.id);
-            LinearLayout row = PersonUi.row(card, R.drawable.ic_nav_tasks, future.title, line, () -> openOccurrence(target));
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(PersonUi.dp(this, 48));
+            card.addView(row, new LinearLayout.LayoutParams(-1, -2));
+            TasksUi.tile(row, complete ? R.drawable.ic_selection_check : R.drawable.ic_tasks_repeat, complete);
+            LinearLayout copy = PersonUi.column(this);
+            row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+            TasksUi.titleWithReward(copy, target.id, complete ? display.task.title : future.title,
+                    reward > 0 ? shortReward(reward) : null, 16);
+            TasksUi.cardTiming(copy, target.id, null, line, false);
+            UiIdentity.bindClick(row, () -> openOccurrence(target));
             row.setTag(target.status == TaskEngine.Status.PENDING ? "task_series_open:" + future.id
                     : "task_open:" + target.id);
             if (state.canRevise) {
@@ -573,76 +644,121 @@ public final class TasksActivity extends RolePage {
                         getString(R.string.tasks_edit_named, future.title), () -> openScheduleEdit(series, target));
                 edit.setTag("task_edit_routine:" + future.id);
                 row.addView(edit);
+            } else {
+                UiIdentity.addActionChevron(row);
             }
             TasksUi.divider(card);
-            TasksUi.weekdays(card, future.weekdays, state.today.getDayOfWeek());
-            stateText(card, target);
+            LinearLayout footer = new LinearLayout(this);
+            var config = getResources().getConfiguration();
+            boolean stacked = config.screenWidthDp < 360 || config.fontScale >= 1.3f;
+            footer.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+            footer.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            card.addView(footer, new LinearLayout.LayoutParams(-1, -2));
+            LinearLayout daysRow = PersonUi.column(this);
+            LinearLayout.LayoutParams daysSize = new LinearLayout.LayoutParams(stacked ? -1 : 0, -2, stacked ? 0 : 1);
+            if (!stacked) daysSize.setMarginEnd(PersonUi.dp(this, 10));
+            footer.addView(daysRow, daysSize);
+            TasksUi.weekdays(daysRow, future.weekdays, state.today.getDayOfWeek());
+            stateText(footer, display, stacked);
+            if (complete) visibleDone.add(target.id);
         }
     }
 
-    private void stateText(LinearLayout card, TaskEngine.Occurrence row) {
-        DateTimeFormatter when = TasksUi.shortDateTime(this).withZone(row.task.zone);
-        String text = switch (row.status) {
-            case ACTIVE -> getString(R.string.tasks_due, when.format(row.task.end(row.date)));
-            case SCHEDULED -> getString(R.string.tasks_starts, when.format(row.task.start(row.date)));
+    private void stateText(LinearLayout footer, TaskEngine.Occurrence row, boolean stacked) {
+        DateTimeFormatter when = TasksUi.shortTime(this).withZone(row.task.zone);
+        String text = row.completed() ? getString(R.string.tasks_done) : switch (row.status) {
+            case ACTIVE -> getString(R.string.tasks_open_until, when.format(row.task.end(row.date)));
+            case PENDING -> getString(R.string.tasks_awaiting_review);
             default -> getString(statusLabel(row.status));
         };
-        PersonUi.text(card, text, false).setTag("tasks_routine_status:" + row.task.id);
+        TextView status = OverviewUi.text(this, text, 12, true);
+        status.setTag("tasks_routine_status:" + row.task.id);
+        status.setTextColor(getColor(row.completed() ? R.color.control_checked_text : R.color.accent_text));
+        footer.addView(status, new LinearLayout.LayoutParams(stacked ? -1 : -2, -2));
     }
 
-    private void recurringSubRows(Snapshot state, List<TaskEngine.Occurrence> active, List<TaskEngine.Occurrence> pending) {
-        LocalDate selected = state.selectedDate(model.selectedDay);
+    private void recurringSubRows(Snapshot state, TaskLists lists, LocalDate selected, Set<String> visibleDone) {
         boolean today = selected.equals(state.today);
-        String date = DateTimeFormatter.ofPattern("EEE d MMM", getResources().getConfiguration().getLocales().get(0)).format(selected);
-        PersonUi.text(body, today ? getString(R.string.tasks_window_with_days, getString(R.string.tasks_today), date)
-                : date, true).setTag("tasks_selected_day");
-        TasksUi.week(body, state.weekStart, selected, state.marked, day -> {
+        var locale = getResources().getConfiguration().getLocales().get(0);
+        String date = DateTimeFormatter.ofPattern(today ? "EEE d MMM" : "d MMM", locale).format(selected);
+        String label = today ? getString(R.string.tasks_today) : DateTimeFormatter.ofPattern("EEEE", locale).format(selected);
+        TasksUi.week(body, label, date, state.weekStart, selected, state.weekProgress, day -> {
             if (model.busy || model.loading || !samePerson()) return;
             model.selectedDay = day.toString();
             render();
             scrollTop();
         });
         List<TaskEngine.Occurrence> entries = new ArrayList<>(state.weekRows.getOrDefault(selected, List.of()));
+        entries.removeIf(row -> row.inHistory() && !state.displayOccurrence(row).completed());
         if (today) {
-            entries.removeIf(TaskEngine.Occurrence::inHistory);
-            for (TaskEngine.Occurrence row : active) if (row.task.recurring() && !entries.contains(row)) entries.add(row);
-            for (TaskEngine.Occurrence row : pending) if (row.task.recurring() && !entries.contains(row)) entries.add(row);
+            for (TaskEngine.Occurrence row : lists.active())
+                if (row.task.recurring() && !entries.contains(row)) entries.add(row);
+            for (TaskEngine.Occurrence row : lists.pending())
+                if (row.task.recurring() && !entries.contains(row)) entries.add(row);
+            for (TaskEngine.Occurrence row : state.doneToday.values())
+                if (!entries.contains(row)) entries.add(row);
         }
-        PersonUi.text(body, getString(R.string.tasks_recurring), true);
-        TaskEngine.Occurrence first = today ? entries.stream().filter(row -> row.status == TaskEngine.Status.ACTIVE)
-                .min(Comparator.comparing(row -> row.task.end(row.date))).orElse(null) : null;
-        if (first != null) {
-            entries.remove(first);
-            LinearLayout lead = PersonUi.card(body);
-            lead.setTag("task:" + first.id);
-            PersonUi.text(lead, first.task.title, true);
-            int reward = state.pointsReward(first.task, first.revisionId);
-            if (reward > 0) TasksUi.badge(lead, shortReward(reward));
-            TasksUi.previewTiming(lead, first.id, getString(R.string.tasks_active),
-                    getString(R.string.tasks_due, TasksUi.shortDateTime(this).withZone(first.task.zone)
-                            .format(first.task.end(first.date))));
-            action(lead, R.string.tasks_open_task, "task_open:" + first.id, () -> openOccurrence(first), true);
+        entries.sort(Comparator.comparing(row -> row.task.start(row.date)));
+        recurringHeading();
+        LinearLayout group = PersonUi.column(this);
+        body.addView(group, new LinearLayout.LayoutParams(-1, -2));
+        group.setTag("tasks_group:recurring");
+        if (entries.isEmpty()) {
+            PersonUi.text(PersonUi.card(group), getString(R.string.tasks_no_recurring_day), false);
+            return;
         }
-        if (!entries.isEmpty()) {
-            LinearLayout group = PersonUi.card(body);
-            group.setTag("tasks_group:recurring");
-            appendTaskRows(group, state, entries, false);
-        } else if (first == null) PersonUi.text(PersonUi.card(body), getString(R.string.tasks_no_recurring_day), false);
+        if (entries.get(0).status == TaskEngine.Status.ACTIVE) featuredTask(group, state, entries.remove(0));
+        for (TaskEngine.Occurrence row : entries) {
+            appendTaskRows(PersonUi.card(group), state, List.of(row), RowStyle.SECTION);
+            if (state.displayOccurrence(row).completed()) visibleDone.add(row.id);
+        }
+    }
+
+    private void featuredTask(LinearLayout group, Snapshot state, TaskEngine.Occurrence occurrence) {
+        LinearLayout lead = UiIdentity.addCard(group, this, R.drawable.bg_tasks_raised);
+        lead.setTag("task:" + occurrence.id);
+        LinearLayout emblem = new LinearLayout(this);
+        emblem.setTag("task_featured:" + occurrence.id);
+        LinearLayout.LayoutParams emblemSize = new LinearLayout.LayoutParams(-1, -2);
+        emblemSize.bottomMargin = PersonUi.dp(this, 10);
+        lead.addView(emblem, emblemSize);
+        TasksUi.tile(emblem, R.drawable.ic_tasks_repeat, false);
+        int reward = displayReward(state, occurrence);
+        TasksUi.titleWithReward(lead, occurrence.id, occurrence.task.title, reward > 0 ? shortReward(reward) : null, 22);
+        java.time.ZonedDateTime end = occurrence.task.end(occurrence.date).atZone(occurrence.task.zone);
+        DateTimeFormatter dueTime = end.toLocalDate().equals(occurrence.date)
+                ? TasksUi.shortTime(this) : TasksUi.shortDateTime(this);
+        String timing = getString(R.string.tasks_open_now_due, dueTime.format(end));
+        TasksUi.cardTiming(lead, occurrence.id, null, timing, false);
+        TextView open = action(lead, R.string.tasks_open_task, "task_open:" + occurrence.id,
+                () -> openOccurrence(occurrence), true);
+        TasksUi.prominentAction(open);
+    }
+
+    private int displayReward(Snapshot state, TaskEngine.Occurrence occurrence) {
+        return occurrence.status == TaskEngine.Status.FORGIVEN ? 0
+                : state.pointsReward(occurrence.task, occurrence.revisionId);
     }
 
     private String shortReward(int reward) {
         return getResources().getQuantityString(R.plurals.tasks_points_short, reward, reward);
     }
 
+    private OverviewUi.HomeHeader recurringHeading() {
+        LinearLayout bubble = OverviewUi.compactCard(body);
+        bubble.setBackgroundResource(R.drawable.bg_card);
+        return OverviewUi.homeHeader(bubble, R.string.tasks_recurring);
+    }
+
     private void section(Snapshot state, String key, int heading, List<TaskEngine.Occurrence> visible) {
         if (visible.isEmpty()) return;
         LinearLayout group = PersonUi.card(body);
         group.setTag("tasks_group:" + key);
-        PersonUi.text(group, sectionTitle(heading, visible.size()), true);
-        appendTaskRows(group, state, visible, false);
+        OverviewUi.homeHeader(group, sectionTitle(heading, visible.size()));
+        appendTaskRows(group, state, visible, RowStyle.SECTION);
     }
 
-    private void historyPreview(Snapshot state, List<TaskEngine.Occurrence> rows) {
+    private void historyPreview(Snapshot state, List<TaskEngine.Occurrence> rows, Set<String> visibleDone) {
         LinearLayout card = PersonUi.card(body);
         card.setTag("tasks_history_preview");
         OverviewUi.HomeHeader heading = OverviewUi.homeHeader(card, sectionTitle(R.string.tasks_history, rows.size()));
@@ -651,7 +767,12 @@ public final class TasksActivity extends RolePage {
         heading.action(R.string.tasks_view_history, openHistory).setTag("tasks_history_open");
         UiIdentity.bindClick(card, openHistory);
         setHistoryEnabled(card);
-        appendTaskRows(card, state, rows.subList(0, Math.min(HISTORY_PREVIEW_ROWS, rows.size())), true);
+        List<TaskEngine.Occurrence> preview = new ArrayList<>();
+        for (TaskEngine.Occurrence row : rows) {
+            if (!visibleDone.contains(row.id)) preview.add(row);
+            if (preview.size() == HISTORY_PREVIEW_ROWS) break;
+        }
+        appendTaskRows(card, state, preview, RowStyle.HISTORY_PREVIEW);
     }
 
     private void setHistoryEnabled(View card) {
@@ -667,16 +788,22 @@ public final class TasksActivity extends RolePage {
         List<TaskEngine.Occurrence> rows = new ArrayList<>();
         for (TaskEngine.Occurrence occurrence : state.rows) if (occurrence.inHistory()) rows.add(occurrence);
         if (rows.isEmpty()) PersonUi.text(card, getString(R.string.tasks_no_history), false);
-        else appendTaskRows(card, state, rows, false);
+        else appendTaskRows(card, state, rows, RowStyle.HISTORY);
     }
 
     private String sectionTitle(int heading, int count) {
         return getString(R.string.tasks_section_count, getString(heading), count);
     }
 
-    private void appendTaskRows(LinearLayout group, Snapshot state, List<TaskEngine.Occurrence> visible, boolean preview) {
+    private enum RowStyle { SECTION, REVIEW, HISTORY, HISTORY_PREVIEW }
+
+    private void appendTaskRows(LinearLayout group, Snapshot state, List<TaskEngine.Occurrence> visible, RowStyle style) {
         DateTimeFormatter dateTime = TasksUi.shortDateTime(this);
-        boolean needsDivider = group.getChildCount() > 0 && !preview;
+        boolean preview = style == RowStyle.HISTORY_PREVIEW;
+        boolean history = preview || style == RowStyle.HISTORY;
+        View last = group.getChildAt(group.getChildCount() - 1);
+        boolean needsDivider = last != null && !(last instanceof OverviewUi.HomeHeader)
+                && !preview && style != RowStyle.REVIEW;
         for (TaskEngine.Occurrence row : visible) {
             TaskEngine.Occurrence occurrence = state.displayOccurrence(row);
             DateTimeFormatter display = dateTime.withZone(occurrence.task.zone);
@@ -686,14 +813,14 @@ public final class TasksActivity extends RolePage {
                 case PENDING -> display.format(java.time.Instant.ofEpochMilli(occurrence.submission.at));
                 default -> display.format(java.time.Instant.ofEpochMilli(occurrence.outcomeAt));
             };
-            int reward = occurrence.inHistory() || preview ? 0
-                    : state.pointsReward(occurrence.task, occurrence.revisionId);
+            int reward = history ? 0 : displayReward(state, occurrence);
             List<Object> signature = java.util.Arrays.asList(state.scope, state.dom,
-                    occurrence.task.title, timing, occurrence.status, preview, reward);
-            shownRows.add(occurrence.id);
+                    occurrence.task.title, timing, occurrence.status, reward);
+            String cacheId = style.name() + ':' + occurrence.id;
+            shownRows.add(cacheId);
             if (needsDivider) OverviewUi.divider(group);
             needsDivider = true;
-            TaskRow previous = taskRows.get(occurrence.id);
+            TaskRow previous = taskRows.get(cacheId);
             if (previous != null && signature.equals(previous.signature)) {
                 if (previous.view.getParent() instanceof ViewGroup oldGroup) oldGroup.removeView(previous.view);
                 group.addView(previous.view);
@@ -702,15 +829,43 @@ public final class TasksActivity extends RolePage {
             LinearLayout cell = PersonUi.column(this);
             cell.setTag((preview ? "task_history_preview:" : "task:") + occurrence.id);
             group.addView(cell, new LinearLayout.LayoutParams(-1, -2));
-            taskRows.put(occurrence.id, new TaskRow(cell, signature));
+            taskRows.put(cacheId, new TaskRow(cell, signature));
             String status = getString(statusLabel(occurrence.status));
             Runnable open = preview ? null : () -> openOccurrence(occurrence);
-            View taskRow = PersonUi.row(cell, R.drawable.ic_nav_tasks, occurrence.task.title, "", open, copy -> {
-                TasksUi.previewTiming(copy, occurrence.id, status, timing);
-                if (reward > 0) TasksUi.badge(copy, shortReward(reward));
-            });
-            if (!preview) taskRow.setTag("task_open:" + occurrence.id);
+            if (history) {
+                View taskRow = PersonUi.row(cell, R.drawable.ic_nav_tasks, occurrence.task.title, "", open,
+                        copy -> TasksUi.previewTiming(copy, occurrence.id, status, timing));
+                if (!preview) taskRow.setTag("task_open:" + occurrence.id);
+            } else compactTask(cell, occurrence, timing, reward, style == RowStyle.REVIEW, open);
         }
+    }
+
+    private void compactTask(LinearLayout cell, TaskEngine.Occurrence occurrence, String timing,
+            int reward, boolean review, Runnable open) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(PersonUi.dp(this, 50));
+        cell.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        boolean done = occurrence.completed();
+        int icon = done ? R.drawable.ic_selection_check : review ? R.drawable.ic_nav_tasks
+                : occurrence.task.recurring() ? R.drawable.ic_tasks_repeat : R.drawable.ic_tasks_calendar;
+        TasksUi.tile(row, icon, done);
+        LinearLayout copy = PersonUi.column(this);
+        row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+        TasksUi.titleWithReward(copy, occurrence.id, occurrence.task.title, reward > 0 ? shortReward(reward) : null, 15);
+        String status = done ? getString(R.string.tasks_done)
+                : occurrence.status == TaskEngine.Status.PENDING && !review ? getString(R.string.tasks_awaiting_review) : null;
+        TasksUi.cardTiming(copy, occurrence.id, status, timing, done);
+        row.setTag("task_open:" + occurrence.id);
+        UiIdentity.bindClick(row, open);
+        if (review) {
+            TextView control = action(row, R.string.tasks_review, "task_review:" + occurrence.id, open, false);
+            LinearLayout.LayoutParams size = (LinearLayout.LayoutParams) control.getLayoutParams();
+            size.width = -2;
+            size.topMargin = size.bottomMargin = 0;
+            size.setMarginStart(PersonUi.dp(this, 8));
+            control.setLayoutParams(size);
+        } else UiIdentity.addActionChevron(row);
     }
 
     private record TaskRow(LinearLayout view, List<Object> signature) { }
@@ -1084,8 +1239,11 @@ public final class TasksActivity extends RolePage {
         if (legacy) {
             EditText instructions = field(card, R.string.tasks_body, "text", 8000, true);
             PersonUi.text(card, getString(R.string.tasks_schedule_pending_update), false);
-            authorMedia();
-            action(body, R.string.tasks_save_changes, "tasks_save_edit", () -> saveEdit(existing, title, instructions), true);
+            LinearLayout media = PersonUi.card(body);
+            PersonUi.text(media, getString(R.string.tasks_attachment_heading), true);
+            mediaEditor(media, 1);
+            TasksUi.prominentAction(action(body, R.string.tasks_save_changes, "tasks_save_edit",
+                    () -> saveEdit(existing, title, instructions), true));
             action(body, R.string.tasks_cancel, "tasks_cancel", this::closeAuthor, false);
             return;
         }
@@ -1100,18 +1258,30 @@ public final class TasksActivity extends RolePage {
         approve.setOnCheckedChangeListener((button, checked) -> model.draft.putBoolean("autoApprove", checked));
         PersonUi.text(completion, getString(R.string.tasks_auto_approve_help), false);
         if (revising && recurring) {
-            LinearLayout next = PersonUi.card(body);
-            bindNote(next, schedule.preview, "tasks_next_occurrence");
-            PersonUi.text(next, getString(R.string.tasks_edit_recurring), false);
+            LinearLayout next = UiIdentity.addCard(body, this, R.drawable.bg_tasks_raised);
+            LinearLayout information = new LinearLayout(this);
+            information.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            next.addView(information, new LinearLayout.LayoutParams(-1, -2));
+            TasksUi.tile(information, R.drawable.ic_tasks_repeat, false);
+            LinearLayout copy = PersonUi.column(this);
+            information.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
+            bindNote(copy, schedule.preview, "tasks_next_occurrence");
+            schedule.preview.setTypeface(null, android.graphics.Typeface.BOLD);
+            schedule.preview.setTextColor(getColor(R.color.text_primary));
+            PersonUi.text(copy, getString(R.string.tasks_edit_recurring), false);
         }
 
         LinearLayout notes = PersonUi.card(body);
+        PersonUi.text(notes, getString(R.string.tasks_instructions_and_attachments), true);
         EditText instructions = field(notes, R.string.tasks_body, "text", 8000, true);
         if (!revising) refusalOptions(notes);
-        authorMedia();
-        action(body, revising ? R.string.tasks_save_changes : R.string.tasks_create,
+        mediaEditor(notes, 1);
+        if (scheduleFooter == null) scheduleFooter = new TasksUi.ScheduleFooter(this);
+        LinearLayout footer = scheduleFooter.actions();
+        footer.removeAllViews();
+        TasksUi.prominentAction(action(footer, revising ? R.string.tasks_save_changes : R.string.tasks_create,
                 revising ? "tasks_save_edit" : "tasks_save",
-                () -> saveSchedule(schedule, title, instructions, reward, original), true);
+                () -> saveSchedule(schedule, title, instructions, reward, original), true));
         action(body, R.string.tasks_cancel, "tasks_cancel", this::closeAuthor, false);
     }
 
@@ -1231,6 +1401,11 @@ public final class TasksActivity extends RolePage {
         choices.setMinimumHeight(PersonUi.dp(this, 48));
         choices.setEnabled(!model.busy && !model.loading);
         choices.setSaveEnabled(false);
+        LinearLayout selection = new LinearLayout(this);
+        selection.setBackgroundResource(R.drawable.bg_input);
+        int inset = PersonUi.dp(this, 8);
+        selection.setPadding(inset, 0, inset, 0);
+        card.addView(selection, new LinearLayout.LayoutParams(-1, -2));
         var adapter = new android.widget.ArrayAdapter<String>(this, android.R.layout.simple_spinner_item,
                 List.of(getString(R.string.tasks_every_day), getString(R.string.tasks_selected_days))) {
             private View passive(View item) {
@@ -1249,7 +1424,7 @@ public final class TasksActivity extends RolePage {
         choices.setAdapter(adapter);
         int selected = "daily".equals(model.draft.getString("frequency", "daily")) ? 0 : 1;
         choices.setSelection(selected);
-        card.addView(choices, new LinearLayout.LayoutParams(-1, -2));
+        selection.addView(choices, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout weekdays = PersonUi.column(this);
         card.addView(weekdays, new LinearLayout.LayoutParams(-1, -2));
         weekdayChoices(weekdays, update);
@@ -1269,7 +1444,7 @@ public final class TasksActivity extends RolePage {
     private void weekdayChoices(LinearLayout container, Runnable update) {
         String[] labels = getResources().getStringArray(R.array.tasks_weekdays);
         var config = getResources().getConfiguration();
-        int columns = config.fontScale >= 1.25f || config.screenWidthDp < 395 ? 4 : 7;
+        int columns = config.fontScale >= 1.25f || config.screenWidthDp < 378 ? 4 : 7;
         for (int base = 0; base < labels.length; base += columns) {
             LinearLayout row = new LinearLayout(this);
             container.addView(row, new LinearLayout.LayoutParams(-1, -2));
@@ -1278,6 +1453,9 @@ public final class TasksActivity extends RolePage {
                 CheckBox view = check(row, 0, "tasks_day_" + day, model.draft.getBoolean("day" + day));
                 view.setText(labels[i]);
                 view.setTextSize(12);
+                view.setSingleLine(true);
+                view.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                view.setIncludeFontPadding(false);
                 view.setGravity(android.view.Gravity.CENTER);
                 view.setButtonDrawable((android.graphics.drawable.Drawable) null);
                 view.setBackgroundResource(R.drawable.bg_choice_card);
@@ -1514,12 +1692,6 @@ public final class TasksActivity extends RolePage {
     private static boolean equivalentDefinition(TaskDefinition before, TaskDefinition after) {
         try { return RemoteProtocol.canonical(before.json()).equals(RemoteProtocol.canonical(after.json())); }
         catch (org.json.JSONException invalid) { return false; }
-    }
-
-    private void authorMedia() {
-        LinearLayout media = PersonUi.card(body);
-        PersonUi.text(media, getString(R.string.tasks_attachment_heading), true);
-        mediaEditor(media, 1);
     }
 
     private void closeAuthor() {
@@ -1769,7 +1941,8 @@ public final class TasksActivity extends RolePage {
         final Map<String, TaskEngine.Occurrence> byId = new HashMap<>();
         final Map<String, Series> series = new java.util.LinkedHashMap<>();
         final Map<LocalDate, List<TaskEngine.Occurrence>> weekRows = new java.util.LinkedHashMap<>();
-        final Set<LocalDate> marked = new HashSet<>();
+        final Map<LocalDate, TasksUi.DayProgress> weekProgress = new HashMap<>();
+        final Map<String, TaskEngine.Occurrence> doneToday = new HashMap<>();
         final Set<String> publishedRewards = new HashSet<>();
         Map<String, Integer> pointsRewards = Map.of();
         final Set<String> refused = new HashSet<>();
@@ -1794,6 +1967,20 @@ public final class TasksActivity extends RolePage {
             return historyDisplay.getOrDefault(row.id, row);
         }
 
+        private boolean inWeek(LocalDate date) {
+            return !date.isBefore(weekStart) && date.isBefore(weekStart.plusDays(7));
+        }
+
+        private LocalDate outcomeDate(TaskEngine.Occurrence row) {
+            ZoneId displayZone = zone == null ? row.task.zone : zone;
+            return Instant.ofEpochMilli(row.outcomeAt).atZone(displayZone).toLocalDate();
+        }
+
+        boolean retainDoneOneTime(TaskEngine.Occurrence row) {
+            TaskEngine.Occurrence display = displayOccurrence(row);
+            return display.completed() && (inWeek(row.date) || inWeek(outcomeDate(display)));
+        }
+
         private TaskEngine.Occurrence observe(TaskEngine engine, TaskEngine.Occurrence row) {
             TaskEngine.Occurrence cached = byId.putIfAbsent(row.id, row);
             if (cached != null) return cached;
@@ -1815,8 +2002,12 @@ public final class TasksActivity extends RolePage {
                             a.task.end(a.date).isBefore(b.task.end(b.date)) ? a : b);
                 else if (row.status == TaskEngine.Status.PENDING)
                     pending.merge(row.task.id, row, (a, b) -> a.submission.at >= b.submission.at ? a : b);
-                if (!dom && row.task.recurring() && !row.date.isBefore(weekStart)
-                        && row.date.isBefore(weekStart.plusDays(7))) addToWeek(row);
+                TaskEngine.Occurrence display = displayOccurrence(row);
+                if (row.task.recurring() && display.completed()
+                        && (row.date.equals(today) || outcomeDate(display).equals(today))) {
+                    doneToday.merge(row.task.id, row, (a, b) -> a.date.isAfter(b.date) ? a : b);
+                }
+                if (!dom && row.task.recurring() && inWeek(row.date)) addToWeek(row);
             }
             for (TaskDefinition original : engine.definitions()) {
                 String id = original.id;
@@ -1839,8 +2030,19 @@ public final class TasksActivity extends RolePage {
                 }
                 series.put(id, new Series(schedule, open.get(id), next, pending.get(id)));
                 if (dom || !original.recurring()) continue;
-                for (LocalDate day = today; day.isBefore(weekStart.plusDays(7)); day = day.plusDays(1)) {
-                    if (engine.scheduled(id, day)) addToWeek(observe(engine, engine.occurrence(id, day, now)));
+                for (LocalDate day = weekStart; inWeek(day); day = day.plusDays(1)) {
+                    if (!engine.scheduled(id, day)) continue;
+                    TaskEngine.Occurrence row = observe(engine, engine.occurrence(id, day, now));
+                    if (!day.isBefore(today) || row.inHistory() || row.status == TaskEngine.Status.PENDING) addToWeek(row);
+                }
+            }
+            if (!dom) {
+                for (TaskEngine.Occurrence row : byId.values()) {
+                    TaskEngine.Occurrence display = displayOccurrence(row);
+                    if (!inWeek(row.date) || display.status == TaskEngine.Status.CANCELLED) continue;
+                    TasksUi.DayProgress count = weekProgress.getOrDefault(row.date, new TasksUi.DayProgress(0, 0));
+                    int complete = count.completed() + (display.completed() ? 1 : 0);
+                    weekProgress.put(row.date, new TasksUi.DayProgress(complete, count.total() + 1));
                 }
             }
         }
@@ -1848,7 +2050,6 @@ public final class TasksActivity extends RolePage {
         private void addToWeek(TaskEngine.Occurrence row) {
             List<TaskEngine.Occurrence> day = weekRows.computeIfAbsent(row.date, date -> new ArrayList<>());
             if (!day.contains(row)) day.add(row);
-            marked.add(row.date);
         }
 
         static Snapshot read(TaskRepository repo, Context app, TasksMainTarget mainTarget) throws Exception {

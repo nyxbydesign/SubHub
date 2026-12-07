@@ -1,13 +1,21 @@
 package com.subhub.app.tasks;
 
+import android.app.Activity;
 import android.content.Context;
 import android.graphics.Typeface;
+import android.content.res.ColorStateList;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 import com.subhub.app.R;
 import com.subhub.app.people.OverviewUi;
 import com.subhub.app.people.PersonUi;
@@ -20,6 +28,7 @@ import java.time.format.FormatStyle;
 import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 
@@ -104,19 +113,22 @@ final class TasksUi {
         return button;
     }
 
-    static void week(LinearLayout parent, LocalDate first, LocalDate selected, Set<LocalDate> marked,
-            Consumer<LocalDate> open) {
+    record DayProgress(int completed, int total) { }
+
+    static void week(LinearLayout parent, String heading, String headingDate, LocalDate first, LocalDate selected,
+            Map<LocalDate, DayProgress> progress, Consumer<LocalDate> open) {
         Context context = parent.getContext();
         Locale locale = context.getResources().getConfiguration().getLocales().get(0);
         DateTimeFormatter dateLabel = DateTimeFormatter.ofPattern("EEE d", locale);
         DateTimeFormatter accessibleDate = DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL).withLocale(locale);
         LinearLayout card = PersonUi.card(parent);
         card.setTag("tasks_week");
-        card.setPadding(PersonUi.dp(context, 6), PersonUi.dp(context, 6),
-                PersonUi.dp(context, 6), PersonUi.dp(context, 6));
         ViewCompat.setAccessibilityPaneTitle(card, context.getString(R.string.tasks_week));
+        OverviewUi.HomeHeader header = OverviewUi.homeHeader(card, heading);
+        header.setTag("tasks_selected_day");
+        header.detail(headingDate);
         var config = context.getResources().getConfiguration();
-        boolean wrap = config.screenWidthDp < 395 || config.fontScale >= 1.25f;
+        boolean wrap = config.screenWidthDp < 378 || config.fontScale >= 1.3f;
         LinearLayout strip = null;
         for (int day = 0; day < 7; day++) {
             if (day == 0 || wrap && day == 4) {
@@ -124,16 +136,30 @@ final class TasksUi {
                 card.addView(strip, new LinearLayout.LayoutParams(-1, -2));
             }
             LocalDate date = first.plusDays(day);
-            TextView control = OverviewUi.text(context, dateLabel.format(date), 12, true);
+            DayProgress count = progress.getOrDefault(date, new DayProgress(0, 0));
+            LinearLayout control = PersonUi.column(context);
             control.setTag("tasks_date:" + date);
             control.setGravity(Gravity.CENTER);
-            control.setMinimumHeight(PersonUi.dp(context, 48));
-            control.setBackgroundResource(R.drawable.bg_choice_card);
+            control.setMinimumHeight(PersonUi.dp(context, 54));
+            control.setBackgroundResource(R.drawable.bg_tasks_day);
             control.setSelected(date.equals(selected));
-            control.setTextColor(context.getColor(marked.contains(date) || date.equals(selected)
-                    ? R.color.accent_text : R.color.text_secondary));
-            control.setContentDescription(marked.contains(date)
-                    ? context.getString(R.string.tasks_day_has_tasks, accessibleDate.format(date)) : accessibleDate.format(date));
+            control.setContentDescription(context.getString(R.string.tasks_day_progress_description,
+                    accessibleDate.format(date), count.completed(), count.total()));
+            TextView label = OverviewUi.text(context, dateLabel.format(date), 11, true);
+            label.setMaxLines(1);
+            label.setEllipsize(TextUtils.TruncateAt.END);
+            label.setGravity(Gravity.CENTER);
+            label.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            control.addView(label, new LinearLayout.LayoutParams(-1, -2));
+            TextView ratio = OverviewUi.text(context, context.getString(R.string.tasks_day_progress,
+                    count.completed(), count.total()), 13, true);
+            ratio.setTag("tasks_date_progress:" + date);
+            ratio.setTextColor(context.getColor(count.total() > 0 || date.equals(selected)
+                    ? R.color.accent_text : R.color.text_muted));
+            ratio.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams ratioSize = new LinearLayout.LayoutParams(-2, -2);
+            ratioSize.topMargin = PersonUi.dp(context, 4);
+            control.addView(ratio, ratioSize);
             UiIdentity.bindClick(control, () -> open.accept(date));
             LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -2, 1);
             size.setMarginStart(PersonUi.dp(context, 2));
@@ -141,6 +167,154 @@ final class TasksUi {
             size.topMargin = PersonUi.dp(context, 2);
             size.bottomMargin = PersonUi.dp(context, 2);
             strip.addView(control, size);
+        }
+    }
+
+    static void titleWithReward(LinearLayout parent, String id, String label, String reward, int size) {
+        Context context = parent.getContext();
+        LinearLayout row = new LinearLayout(context);
+        row.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        parent.addView(row, new LinearLayout.LayoutParams(-2, -2));
+        TextView title = OverviewUi.text(context, label, size, true);
+        title.setTag("task_title:" + id);
+        title.setMaxLines(2);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        row.addView(title, new LinearLayout.LayoutParams(-2, -2, 1));
+        if (reward != null) {
+            TextView points = inlineBadge(row, reward);
+            points.setTag("task_points:" + id);
+            points.setTextSize(11);
+            points.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.ic_points_star, 0, 0, 0);
+            int iconSize = PersonUi.dp(context, 12);
+            android.graphics.drawable.Drawable star = points.getCompoundDrawablesRelative()[0];
+            star.setBounds(0, 0, iconSize, iconSize);
+            star.setTint(context.getColor(R.color.accent_text));
+            points.setCompoundDrawablesRelative(star, null, null, null);
+            points.setCompoundDrawablePadding(PersonUi.dp(context, 4));
+        }
+    }
+
+    static void tile(LinearLayout row, int icon, boolean done) {
+        Context context = row.getContext();
+        int size = PersonUi.dp(context, 38);
+        int inset = PersonUi.dp(context, 9);
+        ImageView image = new ImageView(context);
+        image.setImageResource(icon);
+        image.setImageTintList(ColorStateList.valueOf(context.getColor(done ? R.color.control_checked_text : R.color.accent_text)));
+        image.setPadding(inset, inset, inset, inset);
+        image.setBackgroundResource(done ? R.drawable.bg_tasks_done_tile : R.drawable.bg_tasks_badge);
+        image.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(size, size);
+        placement.setMarginEnd(PersonUi.dp(context, 10));
+        row.addView(image, placement);
+    }
+
+    static void cardTiming(LinearLayout copy, String id, String status, String timing, boolean done) {
+        Context context = copy.getContext();
+        LinearLayout row = copy;
+        if (status != null && timing != null) {
+            row = new InlineTiming(context);
+            copy.addView(row, new LinearLayout.LayoutParams(-1, -2));
+        }
+        if (status != null) {
+            TextView state = OverviewUi.text(context, status, 13, true);
+            state.setTag("task_preview_status:" + id);
+            state.setTextColor(context.getColor(done ? R.color.control_checked_text : R.color.accent_text));
+            LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(-2, -2);
+            if (row == copy) placement.topMargin = PersonUi.dp(context, 4);
+            row.addView(state, placement);
+        }
+        if (timing != null) {
+            TextView detail = OverviewUi.text(context, timing, 13, false);
+            detail.setTag("task_preview_timing:" + id);
+            LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(-2, -2);
+            if (row == copy) placement.topMargin = PersonUi.dp(context, 4);
+            row.addView(detail, placement);
+        }
+    }
+
+    static void prominentAction(TextView button) {
+        Context context = button.getContext();
+        button.setBackgroundResource(R.drawable.bg_tasks_primary);
+        button.setTextColor(new ColorStateList(new int[][] { {-android.R.attr.state_enabled}, {} },
+                new int[] {context.getColor(R.color.text_muted), context.getColor(R.color.background)}));
+    }
+
+    /** Replaces Tasks navigation only while a schedule editor is on screen. */
+    static final class ScheduleFooter {
+        private final View scroll, content, navigation;
+        private final FrameLayout root;
+        private final Window window;
+        private final LinearLayout bar;
+        private final int oldMargin, oldPadding, oldNavigation, oldSoftInputAdjust;
+
+        ScheduleFooter(Activity activity) {
+            scroll = activity.findViewById(R.id.role_page_scroll);
+            content = activity.findViewById(R.id.role_page_content);
+            navigation = activity.findViewById(R.id.bottom_navigation);
+            root = (FrameLayout) scroll.getParent();
+            window = activity.getWindow();
+            oldMargin = scrollSize().bottomMargin;
+            oldPadding = content.getPaddingBottom();
+            oldNavigation = navigation.getVisibility();
+            oldSoftInputAdjust = window.getAttributes().softInputMode & WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST;
+
+            bar = PersonUi.column(activity);
+            bar.setTag("tasks_save_footer");
+            bar.setBackgroundColor(activity.getColor(R.color.background));
+            int margin = activity.getResources().getDimensionPixelSize(R.dimen.page_margin);
+            bar.setPaddingRelative(margin, 0, margin, 0);
+            bar.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+                    updateViewport(ViewCompat.getRootWindowInsets(root)));
+            ViewCompat.setOnApplyWindowInsetsListener(bar, (view, insets) -> {
+                updateViewport(insets);
+                return insets;
+            });
+            setBottomPadding(activity.getResources().getDimensionPixelSize(R.dimen.page_content_tail_gap));
+            navigation.setVisibility(View.GONE);
+            root.addView(bar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+            setSoftInputAdjust(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            updateViewport(ViewCompat.getRootWindowInsets(root));
+            ViewCompat.requestApplyInsets(bar);
+        }
+
+        LinearLayout actions() { return bar; }
+
+        void close() {
+            root.removeView(bar);
+            navigation.setVisibility(oldNavigation);
+            setBottomMargin(oldMargin);
+            setBottomPadding(oldPadding);
+            setSoftInputAdjust(oldSoftInputAdjust);
+        }
+
+        private void updateViewport(WindowInsetsCompat insets) {
+            boolean typing = insets != null && insets.isVisible(WindowInsetsCompat.Type.ime());
+            bar.setVisibility(typing ? View.INVISIBLE : View.VISIBLE);
+            // The app content already reserves the system bars. Reserve only the IME area beyond them.
+            int obstruction = typing ? insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+                    - insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()).bottom
+                    : bar.getHeight();
+            setBottomMargin(Math.max(0, obstruction));
+        }
+
+        private FrameLayout.LayoutParams scrollSize() { return (FrameLayout.LayoutParams) scroll.getLayoutParams(); }
+
+        private void setBottomMargin(int margin) {
+            FrameLayout.LayoutParams size = scrollSize();
+            if (size.bottomMargin == margin) return;
+            size.bottomMargin = margin;
+            scroll.setLayoutParams(size);
+        }
+
+        private void setBottomPadding(int padding) {
+            content.setPaddingRelative(content.getPaddingStart(), content.getPaddingTop(), content.getPaddingEnd(), padding);
+        }
+
+        private void setSoftInputAdjust(int adjust) {
+            int current = window.getAttributes().softInputMode;
+            int requested = (current & ~WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST) | adjust;
+            if (requested != current) window.setSoftInputMode(requested);
         }
     }
 
