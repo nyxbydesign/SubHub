@@ -55,6 +55,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.BooleanSupplier;
 
 /** The user selects this keyboard through Android. Only its own taps can enter a Gag word. */
 public final class GagKeyboardService extends InputMethodService {
@@ -93,7 +94,7 @@ public final class GagKeyboardService extends InputMethodService {
     private int loadingLanguage = -1;
     private int lexiconLanguage = -1;
     private long lexiconLoadGeneration;
-    private long suggestionGeneration;
+    private volatile long suggestionGeneration;
     private GagDeleteSuggestion pendingDelete;
     private final Runnable checkDeleteSuggestions = this::checkDeleteSuggestions;
     private final GagDeletionHistory deletionHistory = new GagDeletionHistory();
@@ -104,6 +105,8 @@ public final class GagKeyboardService extends InputMethodService {
     private long deletionRulesRevision;
     private boolean deletionIncludesComposition;
     private int observedComposingStart = -1;
+    private int observedSelectionStart = -1;
+    private int observedSelectionEnd = -1;
     private int committedCursor = -1;
     private GagSuggestionSpace suggestionSpace;
     private GagSuggestionContext clipboardPasteContext;
@@ -230,6 +233,8 @@ public final class GagKeyboardService extends InputMethodService {
         dismissKeyPopups();
         stopClipboard();
         super.onStartInput(editor, restarting);
+        observedSelectionStart = editor == null ? -1 : editor.initialSelStart;
+        observedSelectionEnd = editor == null ? -1 : editor.initialSelEnd;
         if (repeatingDelete != null) repeatingDelete.cancelRepeat();
         keyboardAlreadyEnabled = GagParticipation.keyboardEnabled(this);
         clearComposingWord();
@@ -296,6 +301,8 @@ public final class GagKeyboardService extends InputMethodService {
     @Override public void onFinishInput() {
         clearDeletionHistory();
         observedComposingStart = -1;
+        observedSelectionStart = -1;
+        observedSelectionEnd = -1;
         dismissKeyboardPicker();
         dismissKeyPopups();
         stopClipboard();
@@ -317,6 +324,8 @@ public final class GagKeyboardService extends InputMethodService {
             int composingStart, int composingEnd) {
         super.onUpdateSelection(oldStart, oldEnd, newStart, newEnd, composingStart, composingEnd);
         observedComposingStart = composingStart;
+        observedSelectionStart = newStart;
+        observedSelectionEnd = newEnd;
         if (deletionStart != null && (newStart != newEnd || newEnd > deletionStart.end()
                 || newEnd < deletionStart.start() - GagDeletionHistory.MAX_DELETED)) clearDeletionHistory();
         if (suggestionSpace != null
@@ -2038,71 +2047,125 @@ public final class GagKeyboardService extends InputMethodService {
         suggestionTask = null;
     }
 
+    private record SuggestionRequest(InputConnection input, long generation, long epoch, int cursor,
+            int selectionStart, int selectionEnd, String composing, String language, GagLexicon lexicon,
+            boolean repairPhrases, GagSuggestionContext clipboardContext, GagSuggestionSpace pendingSpace) { }
+
     private void requestSuggestions() {
         InputConnection input = getCurrentInputConnection();
         if (input == null) { clearSuggestions(); return; }
         if (showDeletionActions(input)) return;
         if (!canSuggest()) { clearSuggestions(); return; }
-        int cursor = committedCursor;
-        String token = cursor < 0 ? word.toString() : readCommittedPrefix(input, cursor);
-        long generation = suggestionGeneration;
-        long epoch = editorEpoch;
         String language = KeyboardOptions.languageTag(layoutLanguage,
                 getResources().getConfiguration().getLocales().get(0).getLanguage());
-        if (token.isEmpty()) {
-            GagSuggestionContext context = GagSuggestionContext.read(input);
-            if (context == null || (cursor >= 0 && context.cursor() >= 0 && context.cursor() != cursor)) {
-                clearSuggestions();
-                return;
-            }
-            String before = context.before();
-            // A paste completes the text for prediction without altering the editor or literal typing.
-            boolean clipboardSeparator = context.equals(clipboardPasteContext) && !before.isEmpty()
-                    && !Character.isWhitespace(before.codePointBefore(before.length()));
-            boolean virtualSeparator = clipboardSeparator
-                    || (suggestionSpace != null && suggestionSpace.matchesVirtualSeparator(input));
-            String predictionText = virtualSeparator ? before + " " : before;
-            suggestionTask = runLexicalTask(suggestionWorker, () -> {
-                List<String> predicted = nextWords(predictionText, language);
-                main.post(() -> {
-                    if (!isCurrentSuggestion(generation, epoch, input) || word.length() != 0) return;
-                    if (!context.equals(GagSuggestionContext.read(input))) { clearSuggestions(); return; }
-                    List<String> candidates = predicted;
-                    if (shifted) {
-                        candidates = new ArrayList<>(predicted.size());
-                        for (String candidate : predicted) {
-                            candidates.add(capsLock ? candidate.toUpperCase(Locale.ROOT)
-                                    : Character.toUpperCase(candidate.charAt(0)) + candidate.substring(1));
-                        }
-                    }
-                    bindSuggestionSlots(suggestionSlots, candidates,
-                            candidate -> acceptNextWord(generation, epoch, input, context, candidate, clipboardSeparator));
-                });
-            });
+        GagLexicon source = lexiconLanguage == layoutLanguage ? lexicon : null;
+        String composing = word.toString();
+        boolean repairPhrases = (committedCursor >= 0 || !composing.isEmpty()) && phraseRepairAllowed();
+        SuggestionRequest request = new SuggestionRequest(input, suggestionGeneration, editorEpoch, committedCursor,
+                observedSelectionStart, observedSelectionEnd, composing, language, source, repairPhrases,
+                clipboardPasteContext, suggestionSpace);
+        suggestionTask = runLexicalTask(suggestionWorker, () -> findSuggestions(request));
+    }
+
+    private void findSuggestions(SuggestionRequest request) {
+        // Optional editor reads may wait on the client process. A superseded request cannot
+        // interrupt an in-flight Binder read, but must stop before starting another one.
+        BooleanSupplier current = () -> request.generation() == suggestionGeneration;
+        if (!current.getAsBoolean()) return;
+        InputConnection input = request.input();
+        int cursor = request.cursor();
+        String token = cursor < 0 ? request.composing() : predictionPrefix(input, cursor, current);
+        if (!current.getAsBoolean()) return;
+        if (token == null) {
+            clearPrediction(request);
             return;
         }
-        GagLexicon source = lexiconLanguage == layoutLanguage ? lexicon : null;
-        boolean repairPhrases = phraseRepairAllowed();
-        suggestionTask = runLexicalTask(suggestionWorker, () -> {
-            List<String> generic = source == null ? List.of() : source.suggestions(token);
-            boolean known = source != null && source.isKnownWord(token);
-            if (known) {
-                List<String> withLiteral = new ArrayList<>(generic.size() + 1);
-                withLiteral.add(token);
-                withLiteral.addAll(generic);
-                generic = withLiteral;
-            }
-            List<String> singleWords = personalDictionary().suggestions(token, generic, 3);
-            String phrase = repairPhrases && source != null ? source.phraseRepair(token, language) : null;
-            main.post(() -> {
-                if (!isCurrentSuggestion(generation, epoch, input)) return;
-                if (cursor >= 0 && !token.equals(readCommittedPrefix(input, cursor))) { clearSuggestions(); return; }
-                List<String> candidates = phraseRepairAllowed() && phrase != null
-                        ? GagLexicon.prioritizePhrase(token, known, singleWords, phrase) : singleWords;
-                bindSuggestionSlots(suggestionSlots, candidates,
-                        candidate -> acceptSuggestion(generation, epoch, input, cursor, token, candidate));
-            });
+        if (token.isEmpty()) {
+            findNextWordSuggestions(request, current);
+            return;
+        }
+
+        GagLexicon source = request.lexicon();
+        List<String> generic = source == null ? List.of() : source.suggestions(token);
+        boolean known = source != null && source.isKnownWord(token);
+        if (known) {
+            List<String> withLiteral = new ArrayList<>(generic.size() + 1);
+            withLiteral.add(token);
+            withLiteral.addAll(generic);
+            generic = withLiteral;
+        }
+        List<String> singleWords = personalDictionary().suggestions(token, generic, 3);
+        String phrase = request.repairPhrases() && source != null ? source.phraseRepair(token, request.language()) : null;
+        if (!current.getAsBoolean()) return;
+        boolean verified = cursor < 0 || token.equals(predictionPrefix(input, cursor, current));
+        if (!current.getAsBoolean()) return;
+        main.post(() -> {
+            if (!isCurrentSuggestion(request.generation(), request.epoch(), input)) return;
+            if (cursor < 0 && !token.contentEquals(word)) return;
+            if (!verified || !matchesPredictionSelection(request, cursor)) { clearSuggestions(); return; }
+            List<String> candidates = phraseRepairAllowed() && phrase != null
+                    ? GagLexicon.prioritizePhrase(token, known, singleWords, phrase) : singleWords;
+            bindSuggestionSlots(suggestionSlots, candidates,
+                    candidate -> acceptSuggestion(request.generation(), request.epoch(), input, cursor, token, candidate));
         });
+    }
+
+    private void findNextWordSuggestions(SuggestionRequest request, BooleanSupplier current) {
+        InputConnection input = request.input();
+        GagSuggestionContext context = GagSuggestionContext.read(input, current);
+        if (!current.getAsBoolean()) return;
+        if (context == null || (request.cursor() >= 0 && context.cursor() >= 0 && context.cursor() != request.cursor())) {
+            clearPrediction(request);
+            return;
+        }
+        String before = context.before();
+        // A paste completes the text for prediction without altering the editor or literal typing.
+        boolean clipboardSeparator = context.equals(request.clipboardContext()) && !before.isEmpty()
+                && !Character.isWhitespace(before.codePointBefore(before.length()));
+        GagSuggestionSpace space = request.pendingSpace();
+        boolean virtualSeparator = clipboardSeparator
+                || (space != null && current.getAsBoolean() && space.matchesVirtualSeparator(input));
+        if (!current.getAsBoolean()) return;
+        List<String> predicted = nextWords(virtualSeparator ? before + " " : before, request.language());
+        boolean verified = context.equals(GagSuggestionContext.read(input, current));
+        if (!current.getAsBoolean()) return;
+        main.post(() -> {
+            if (!isCurrentSuggestion(request.generation(), request.epoch(), input) || word.length() != 0) return;
+            if (!verified || !matchesPredictionSelection(request, context.cursor())) { clearSuggestions(); return; }
+            List<String> candidates = predicted;
+            if (shifted) {
+                candidates = new ArrayList<>(predicted.size());
+                for (String candidate : predicted) {
+                    candidates.add(capsLock ? candidate.toUpperCase(Locale.ROOT)
+                            : Character.toUpperCase(candidate.charAt(0)) + candidate.substring(1));
+                }
+            }
+            bindSuggestionSlots(suggestionSlots, candidates, candidate -> acceptNextWord(request.generation(),
+                    request.epoch(), input, context, candidate, clipboardSeparator));
+        });
+    }
+
+    private boolean matchesPredictionSelection(SuggestionRequest request, int exactCursor) {
+        if (observedSelectionStart < 0 || observedSelectionEnd < 0) return true;
+        if (observedSelectionStart != observedSelectionEnd) return false;
+        // Editors can report our composing or committed cursor after the surrounding-text read.
+        if (observedSelectionStart == request.selectionStart() && observedSelectionEnd == request.selectionEnd()) return true;
+        if (exactCursor >= 0) return observedSelectionEnd == exactCursor;
+        return !request.composing().isEmpty() || request.selectionStart() < 0 || request.selectionEnd() < 0;
+    }
+
+    private void clearPrediction(SuggestionRequest request) {
+        main.post(() -> {
+            if (isCurrentSuggestion(request.generation(), request.epoch(), request.input())) clearSuggestions();
+        });
+    }
+
+    private static String predictionPrefix(InputConnection input, int cursor, BooleanSupplier current) {
+        try {
+            return readCommittedPrefix(input, cursor, current);
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
     }
 
     private boolean phraseRepairAllowed() {
@@ -2167,23 +2230,31 @@ public final class GagKeyboardService extends InputMethodService {
     }
 
     private static String readCommittedPrefix(InputConnection input, int cursor) {
+        return readCommittedPrefix(input, cursor, () -> true);
+    }
+
+    private static String readCommittedPrefix(InputConnection input, int cursor, BooleanSupplier current) {
+        if (!current.getAsBoolean()) return "";
         if (android.os.Build.VERSION.SDK_INT >= 31) {
             android.view.inputmethod.SurroundingText text =
                     input.getSurroundingText(GagLexicon.cursorPrefixLimit(), 2, 0);
+            if (!current.getAsBoolean()) return "";
             if (text != null && text.getOffset() >= 0) {
                 int selection = text.getSelectionStart();
-                if (selection != text.getSelectionEnd()
-                        || (cursor >= 0 && text.getOffset() + selection != cursor))
-                    return "";
                 CharSequence buffer = text.getText();
+                if (selection < 0 || selection > buffer.length() || selection != text.getSelectionEnd()
+                        || (cursor >= 0 && (long) text.getOffset() + selection != cursor))
+                    return "";
                 return GagLexicon.cursorPrefix(buffer.subSequence(0, selection),
                         buffer.subSequence(selection, buffer.length()));
             }
         }
         CharSequence selection = input.getSelectedText(0);
-        if (selection != null && selection.length() != 0) return "";
-        return GagLexicon.cursorPrefix(input.getTextBeforeCursor(GagLexicon.cursorPrefixLimit(), 0),
-                input.getTextAfterCursor(2, 0));
+        if (!current.getAsBoolean() || (selection != null && selection.length() != 0)) return "";
+        CharSequence before = input.getTextBeforeCursor(GagLexicon.cursorPrefixLimit(), 0);
+        if (!current.getAsBoolean()) return "";
+        CharSequence after = input.getTextAfterCursor(2, 0);
+        return current.getAsBoolean() ? GagLexicon.cursorPrefix(before, after) : "";
     }
 
     private boolean isCurrentSuggestion(long generation, long epoch, InputConnection input) {

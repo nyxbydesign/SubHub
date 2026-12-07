@@ -137,6 +137,13 @@ public final class GagSuggestionServiceAndroidTest {
         }
     }
 
+    @Test public void ordinaryWebEditorOffersSuggestionsAndClipboard() throws Exception {
+        openEditor(" --ez " + GagEditorFixtureActivity.WEB_TEXT + " true", "");
+        await(By.pkg("com.subhub.app").desc(label(R.string.gag_keyboard_clipboard)));
+        correctHello("");
+        assertText("hello");
+    }
+
     @Test public void passwordEditorsOfferProtectedDigitsAndRestoreOrdinarySuggestions() throws Exception {
         for (String layout : new String[]{"text", "web", "visible"}) {
             launchEditor(" --es " + GagEditorFixtureActivity.PASSWORD_LAYOUT + " " + layout);
