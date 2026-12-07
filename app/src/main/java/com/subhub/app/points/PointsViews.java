@@ -3,6 +3,7 @@ package com.subhub.app.points;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.icu.text.MeasureFormat;
 import android.icu.util.Measure;
 import android.icu.util.MeasureUnit;
@@ -11,9 +12,11 @@ import android.text.Spanned;
 import android.text.TextUtils;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -37,6 +40,14 @@ import java.util.Map;
 /** Native Points layouts reuse the app's typography, touch targets, and dark palette. */
 final class PointsViews {
     record Icon(String key, @StringRes int label, @DrawableRes int drawable) {}
+    record DurationTile(FrameLayout view, TextView badge) {}
+    record DurationBadge(String label, long nextChangeMillis) {}
+
+    private static final int ITEM_TILE_SIZE_DP = 38;
+    private static final int DURATION_PILL_HEIGHT_DP = 14;
+    private static final long MINUTE_MILLIS = 60_000;
+    private static final long HOUR_MILLIS = 60 * MINUTE_MILLIS;
+    private static final long DAY_MILLIS = 24 * HOUR_MILLIS;
 
     static final List<Icon> ICONS = List.of(
             new Icon("coins", R.string.points_icon_coins, R.drawable.ic_nav_points),
@@ -73,7 +84,9 @@ final class PointsViews {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(0, dp(parent, 7), 0, dp(parent, 7));
         if (tile != null) {
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(parent, 38), dp(parent, 38));
+            int height = ITEM_TILE_SIZE_DP;
+            if (tile instanceof DurationTileView) height += DURATION_PILL_HEIGHT_DP / 2;
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(dp(parent, ITEM_TILE_SIZE_DP), dp(parent, height));
             params.setMarginEnd(dp(parent, 12));
             row.addView(tile, params);
         }
@@ -142,6 +155,68 @@ final class PointsViews {
             @Override public void onViewDetachedFromWindow(View detached) { scope.cancel(key); }
         });
         return view;
+    }
+
+    static DurationTile durationTile(ImageView icon) {
+        Context context = icon.getContext();
+        FrameLayout tile = new DurationTileView(context);
+        tile.addView(icon, new FrameLayout.LayoutParams(-1, dp(tile, ITEM_TILE_SIZE_DP), Gravity.TOP));
+
+        TextView badge = new TextView(context);
+        badge.setTag("points_effect_time_badge");
+        badge.setTypeface(null, Typeface.BOLD);
+        badge.setIncludeFontPadding(false);
+        badge.setMaxLines(1);
+        badge.setEllipsize(TextUtils.TruncateAt.END);
+        badge.setGravity(Gravity.CENTER);
+        badge.setMaxWidth(dp(tile, 36));
+        badge.setMinWidth(dp(tile, 18));
+        badge.setPadding(dp(tile, 3), 0, dp(tile, 3), 0);
+        badge.setAutoSizeTextTypeUniformWithConfiguration(7, 10, 1, TypedValue.COMPLEX_UNIT_DIP);
+        badge.setTextColor(context.getColor(R.color.text_primary));
+        badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        GradientDrawable pill = new GradientDrawable();
+        pill.setColor(context.getColor(R.color.background));
+        pill.setCornerRadius(dp(tile, 8));
+        pill.setStroke(dp(tile, 1), context.getColor(R.color.control_checked_outline));
+        badge.setBackground(pill);
+        FrameLayout.LayoutParams placement = new FrameLayout.LayoutParams(-2, dp(tile, DURATION_PILL_HEIGHT_DP),
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        tile.addView(badge, placement);
+        return new DurationTile(tile, badge);
+    }
+
+    private static final class DurationTileView extends FrameLayout {
+        DurationTileView(Context context) { super(context); }
+    }
+
+    static DurationBadge durationBadge(Context context, long millis) {
+        MeasureFormat format = MeasureFormat.getInstance(context.getResources().getConfiguration().getLocales().get(0),
+                MeasureFormat.FormatWidth.NARROW);
+        if (millis < MINUTE_MILLIS)
+            return new DurationBadge("<" + format.formatMeasures(new Measure(1, MeasureUnit.MINUTE)), millis);
+
+        long minutes = roundHalfUp(millis, MINUTE_MILLIS);
+        long hours = roundHalfUp(millis, HOUR_MILLIS);
+        Measure measure;
+        long lowerBound;
+        if (minutes < 60) {
+            measure = new Measure(minutes, MeasureUnit.MINUTE);
+            lowerBound = Math.max(MINUTE_MILLIS, minutes * MINUTE_MILLIS - MINUTE_MILLIS / 2);
+        } else if (hours < 24) {
+            measure = new Measure(hours, MeasureUnit.HOUR);
+            lowerBound = Math.max(HOUR_MILLIS - MINUTE_MILLIS / 2, hours * HOUR_MILLIS - HOUR_MILLIS / 2);
+        } else {
+            long days = roundHalfUp(millis, DAY_MILLIS);
+            measure = new Measure(days, MeasureUnit.DAY);
+            lowerBound = Math.max(DAY_MILLIS - HOUR_MILLIS / 2, days * DAY_MILLIS - DAY_MILLIS / 2);
+        }
+        // Half-up still displays the current value at the exact boundary.
+        return new DurationBadge(format.formatMeasures(measure), millis - lowerBound + 1);
+    }
+
+    private static long roundHalfUp(long millis, long unit) {
+        return millis / unit + (millis % unit >= unit / 2 ? 1 : 0);
     }
 
     static View avatar(Context context, String name) {

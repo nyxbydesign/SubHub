@@ -29,7 +29,11 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.drawable.BitmapDrawable;
+import android.icu.text.MeasureFormat;
+import android.icu.util.Measure;
+import android.icu.util.MeasureUnit;
 import android.net.Uri;
 import android.os.SystemClock;
 import android.text.Layout;
@@ -55,6 +59,7 @@ import com.subhub.app.people.PersonId;
 import com.subhub.app.points.PointsActivity;
 import com.subhub.app.points.PointsPeer;
 import com.subhub.app.points.PointsRepository;
+import com.subhub.app.points.PointsShopIconPeer;
 
 import org.json.JSONObject;
 import org.junit.Rule;
@@ -69,6 +74,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 
 /** The primary Dom tab opens its sole Sub directly and carries adjustment reasons into history. */
 @RunWith(AndroidJUnit4.class)
@@ -458,6 +464,117 @@ public final class PointsUiAndroidTest {
 
     @Test
     @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
+    public void customShopImageAppearsInOwnedInventoryAndActivityAcrossRoles() throws Exception {
+        try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context)) {
+            RemoteStore sub = RemoteFeature.get(context).store;
+            RemoteStore.Peer subPeer = sub.peers(false).stream().findFirst().orElseThrow();
+            sub.putMetadata(subPeer.identity, subPeer.generation, PointsPeer.CAPABILITY, "1");
+            sub.putMetadata(subPeer.identity, subPeer.generation, PointsShopIconPeer.CAPABILITY, "1");
+            fixture.switchDom();
+            RemoteStore dom = RemoteFeature.get(context).store;
+            RemoteStore.Peer domPeer = dom.peers(false).stream().findFirst().orElseThrow();
+            dom.putMetadata(domPeer.identity, domPeer.generation, PointsPeer.CAPABILITY, "1");
+            dom.putMetadata(domPeer.identity, domPeer.generation, PointsShopIconPeer.CAPABILITY, "1");
+            SharedPreferences points = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
+            String domKey = domPeer.identity + ":" + domPeer.generation + ":DOM";
+            String subKey = subPeer.identity + ":" + subPeer.generation + ":SUB";
+            String domIcons = domKey + ":shop_icons", subIcons = subKey + ":shop_icons";
+            for (String key : List.of(domKey, subKey, domIcons, subIcons)) assertFalse(points.contains(key));
+            final String imageTitle = "Pick a film";
+            final String fallbackTitle = "Pick dessert";
+            // Same opaque 420 px red WebP used by the shop icon transfer fixture.
+            final String preview = "UklGRioAAABXRUJQVlA4TB0AAAAvo8FoAAcQ/Y/+BwQkSf//hxH9z/jPf/7zn//fAwA=";
+            try {
+                PointsRepository author = new PointsRepository(context);
+                author.grant(fixture.subPerson, 50, "Fixture credit");
+                author.saveItem(fixture.subPerson, new PointsRepository.Item("", imageTitle, "", 5, "movie",
+                        PointsRepository.Effect.CUSTOM, List.of(), 0, false), preview);
+                author.saveItem(fixture.subPerson, new PointsRepository.Item("", fallbackTitle, "", 7, "gift",
+                        PointsRepository.Effect.CUSTOM, List.of(), 0, false));
+                String packed = points.getString(domIcons, "");
+                assertFalse(packed.isEmpty());
+                transfer(fixture, dom, domPeer, sub, subPeer);
+                // Stand in for the separately tested bulk phase using the exact authorized Dom pack.
+                assertTrue(points.edit().putString(subIcons, packed).commit());
+                PointsRepository buyer = new PointsRepository(context);
+                var offers = buyer.state(PersonId.LOCAL);
+                var illustrated = offers.items().stream().filter(item -> item.title().equals(imageTitle))
+                        .findFirst().orElseThrow();
+                var fallback = offers.items().stream().filter(item -> item.title().equals(fallbackTitle))
+                        .findFirst().orElseThrow();
+                assertEquals(preview, offers.shopIcons().get(illustrated.id()));
+                buyer.buy(PersonId.LOCAL, illustrated);
+                buyer.buy(PersonId.LOCAL, fallback);
+                transfer(fixture, dom, domPeer, sub, subPeer);
+                assertEquals(12L, buyer.state(PersonId.LOCAL).spent());
+                String imageRow = "points_inventory_item:" + inventoryRow(buyer, illustrated.id()).copyId();
+                String fallbackRow = "points_inventory_item:" + inventoryRow(buyer, fallback.id()).copyId();
+                try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
+                    awaitRedImage(scenario, "points_inventory_preview", card -> inventoryIcon(card, imageRow));
+                    awaitRedImage(scenario, "points_recent_activity", card -> activityIcon(card, imageTitle));
+                    scenario.onActivity(activity -> {
+                        ViewGroup card = activity.findViewById(R.id.role_page_body).findViewWithTag("points_inventory_preview");
+                        assertNotNull(card);
+                        ImageView standard = inventoryIcon(card, fallbackRow);
+                        assertNotNull(standard);
+                        assertNotNull(standard.getDrawable());
+                        assertNotNull(standard.getImageTintList());
+                    });
+                    openInventory(scenario, "points_inventory");
+                    awaitRedImage(scenario, "points_inventory", card -> inventoryIcon(card, imageRow));
+
+                    onView(withId(R.id.button_back)).perform(click());
+                    awaitTag(scenario, "points_view_activity");
+                    onView(withTagValue(is((Object) "points_view_activity")))
+                            .perform(NativeUiActions.revealAboveNavigation(), click());
+                    awaitRedImage(scenario, "points_balance_history", card -> activityIcon(card, imageTitle));
+                }
+
+                fixture.switchDom();
+                try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
+                    awaitRedImage(scenario, "points_recent_activity", card -> activityIcon(card, imageTitle));
+                }
+            } finally {
+                assertTrue(points.edit().remove(domKey).remove(subKey).remove(domIcons).remove(subIcons).commit());
+            }
+        }
+    }
+
+    private static ImageView inventoryIcon(ViewGroup card, String rowTag) {
+        return leadingImage(card.findViewWithTag(rowTag));
+    }
+
+    private ImageView activityIcon(ViewGroup card, String itemTitle) {
+        for (int i = 0; i < card.getChildCount(); i++) {
+            View row = card.getChildAt(i);
+            if (hasReason(row, itemTitle)) return leadingImage(row);
+        }
+        return null;
+    }
+
+    private static ImageView leadingImage(View row) {
+        return row instanceof ViewGroup group && group.getChildAt(0) instanceof ImageView image ? image : null;
+    }
+
+    private static void awaitRedImage(ActivityScenario<PointsActivity> scenario, String cardTag,
+            Function<ViewGroup, ImageView> findIcon) {
+        await(() -> {
+            AtomicBoolean decoded = new AtomicBoolean();
+            scenario.onActivity(activity -> {
+                ViewGroup card = activity.findViewById(R.id.role_page_body).findViewWithTag(cardTag);
+                ImageView icon = card == null ? null : findIcon.apply(card);
+                if (icon == null || icon.getImageTintList() != null
+                        || !(icon.getDrawable() instanceof BitmapDrawable drawable)) return;
+                Bitmap image = drawable.getBitmap();
+                decoded.set(image != null && !image.isRecycled()
+                        && image.getPixel(image.getWidth() / 2, image.getHeight() / 2) == Color.RED);
+            });
+            return decoded.get();
+        });
+    }
+
+    @Test
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
     public void timedEffectsShowNearestExpiryInPreviewAndKeepIndependentInventoryTimers() throws Exception {
         try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context)) {
             RemoteStore sub = RemoteFeature.get(context).store;
@@ -477,8 +594,8 @@ public final class PointsUiAndroidTest {
                 author.grant(fixture.subPerson, 100, "Fixture credit");
                 author.saveItem(fixture.subPerson, new PointsRepository.Item("", "Pick dessert", "Choose dessert.",
                         5, "gift", PointsRepository.Effect.CUSTOM, List.of(), 0, false));
-                author.saveItem(fixture.subPerson, new PointsRepository.Item("", "Quiet hour", "Take a break.",
-                        20, "star", PointsRepository.Effect.TIMED_EFFECT, List.of(), 60, false));
+                author.saveItem(fixture.subPerson, new PointsRepository.Item("", "Quiet time", "Take a break.",
+                        20, "star", PointsRepository.Effect.TIMED_EFFECT, List.of(), 90, false));
                 transfer(fixture, dom, domPeer, sub, subPeer);
                 PointsRepository buyer = new PointsRepository(context);
                 var offers = buyer.state(PersonId.LOCAL).items();
@@ -494,8 +611,10 @@ public final class PointsUiAndroidTest {
                 assertEquals(1, first.count());
 
                 fixture.switchDom();
-                author.saveItem(fixture.subPerson, new PointsRepository.Item(effect.id(), effect.title(),
-                        effect.description(), effect.price(), effect.icon(), effect.effect(), List.of(), 1_440, true));
+                editTimedOfferInHours(author, fixture.subPerson, effect.id());
+                assertTrue(author.state(fixture.subPerson).apps().containsKey(fixture.firstPackage));
+                author.saveItem(fixture.subPerson, new PointsRepository.Item("", "Extra app time", "",
+                        15, "clock", PointsRepository.Effect.APP_TIME, List.of(fixture.firstPackage), 15, false));
                 transfer(fixture, dom, domPeer, sub, subPeer);
                 purchaseEffect(buyer, effect.id(), R.string.points_request_purchase);
                 transfer(fixture, dom, domPeer, sub, subPeer);
@@ -523,17 +642,38 @@ public final class PointsUiAndroidTest {
                 String ordinaryTag = "points_inventory_item:" + ordinaryCopy.copyId();
                 String effectOffer = "points_item:" + effect.id();
                 String ordinaryOffer = "points_item:" + ordinary.id();
+                String appTimeOffer = "points_item:" + buyer.state(PersonId.LOCAL).items().stream()
+                        .filter(item -> item.effect() == PointsRepository.Effect.APP_TIME)
+                        .findFirst().orElseThrow().id();
                 try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
                     awaitTag(scenario, "points_shop_preview");
-                    scenario.onActivity(activity -> assertMixedSectionCard(activity, "points_shop_preview",
-                            "points_shop", effectOffer, ordinaryOffer));
+                    scenario.onActivity(activity -> {
+                        ViewGroup shop = assertMixedSectionCard(activity, "points_shop_preview",
+                                "points_shop", effectOffer, ordinaryOffer);
+                        ViewGroup effectRow = shop.findViewWithTag(effectOffer);
+                        TextView pill = effectRow.getChildAt(0).findViewWithTag("points_effect_time_badge");
+                        assertNotNull("The time badge is inside the timed offer's icon", pill);
+                        var locale = activity.getResources().getConfiguration().getLocales().get(0);
+                        assertEquals(MeasureFormat.getInstance(locale, MeasureFormat.FormatWidth.NARROW)
+                                .formatMeasures(new Measure(2, MeasureUnit.HOUR)), pill.getText().toString());
+                        assertNull(shop.findViewWithTag(ordinaryOffer).findViewWithTag("points_effect_time_badge"));
+                    });
                     capture(scenario, "points-shop-grouped-preview.png", "points_shop_preview");
 
                     onView(withTagValue(is((Object) "points_open_shop")))
                             .perform(NativeUiActions.revealAboveNavigation(), click());
                     awaitTag(scenario, "points_shop_catalog");
-                    scenario.onActivity(activity -> assertMixedSectionCard(activity, "points_shop_catalog",
-                            "points_shop", effectOffer, ordinaryOffer));
+                    onView(withTagValue(is((Object) effectOffer))).perform(NativeUiActions.revealAboveNavigation());
+                    scenario.onActivity(activity -> {
+                        ViewGroup catalog = assertMixedSectionCard(activity, "points_shop_catalog",
+                                "points_shop", effectOffer, ordinaryOffer);
+                        View extraTime = catalog.findViewWithTag(appTimeOffer);
+                        assertNotNull(extraTime);
+                        assertTrue(catalog.indexOfChild(extraTime)
+                                < catalog.indexOfChild(catalog.findViewWithTag("points_shop_items")));
+                        ViewGroup row = catalog.findViewWithTag(effectOffer);
+                        assertReadableBadgeStraddlesIconBottom((ViewGroup) row.getChildAt(0));
+                    });
                     capture(scenario, "points-shop-grouped-catalog.png", "points_shop_catalog");
 
                     onView(withId(R.id.button_back)).perform(click());
@@ -568,7 +708,7 @@ public final class PointsUiAndroidTest {
                     capture(scenario, "points-inventory-grouped-full.png", "points_inventory");
                 }
 
-                long agedAt = ageTimedReceipt(points, subKey, first.copyId(), 60);
+                long agedAt = ageTimedReceipt(points, subKey, first.copyId(), effect.minutes());
                 assertEquals(List.of(stacked.expiresAt().get(1)), inventoryRow(buyer, effect.id()).expiresAt());
                 var afterExpiry = buyer.state(PersonId.LOCAL);
                 assertEquals(45, afterExpiry.spent());
@@ -596,6 +736,49 @@ public final class PointsUiAndroidTest {
     private static void enableTimedEffects(RemoteStore store, RemoteStore.Peer peer) {
         store.putMetadata(peer.identity, peer.generation, PointsPeer.CAPABILITY, "1");
         store.putMetadata(peer.identity, peer.generation, PointsPeer.TIMED_EFFECTS, "1");
+    }
+
+    private static void assertReadableBadgeStraddlesIconBottom(ViewGroup tile) {
+        View icon = tile.getChildAt(0);
+        assertTrue(icon instanceof ImageView);
+        TextView badge = tile.findViewWithTag("points_effect_time_badge");
+        assertNotNull(badge);
+        assertSame(tile, badge.getParent());
+        int iconBottom = icon.getBottom();
+        assertTrue(iconBottom > badge.getTop() && iconBottom < badge.getBottom());
+        assertEquals(iconBottom, (badge.getTop() + badge.getBottom()) / 2f, 2f);
+        Rect visible = new Rect();
+        assertTrue(badge.getGlobalVisibleRect(visible));
+        assertEquals(badge.getHeight(), visible.height());
+        assertEquals(badge.getWidth(), visible.width());
+        assertEquals(1, badge.getLayout().getLineCount());
+        assertEquals(0, badge.getLayout().getEllipsisCount(0));
+    }
+
+    private static void editTimedOfferInHours(PointsRepository author, PersonId sub, String itemId) {
+        try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
+            awaitTag(scenario, "points_add_adjustment");
+            onView(withText(R.string.points_manage_shop)).perform(NativeUiActions.revealAboveNavigation(), click());
+            String offerTag = "points_item:" + itemId;
+            awaitTag(scenario, offerTag);
+            onView(withTagValue(is((Object) offerTag))).perform(NativeUiActions.revealAboveNavigation(), click());
+            String duration = "points_effect_duration";
+            String unit = "points_effect_duration_unit";
+            awaitTag(scenario, duration);
+            onView(withTagValue(is((Object) unit))).check(matches(withText(R.string.points_duration_minutes)));
+            onView(withTagValue(is((Object) duration))).perform(NativeUiActions.revealAboveNavigation(),
+                    replaceText("2"), closeSoftKeyboard());
+            onView(withTagValue(is((Object) unit))).perform(NativeUiActions.revealAboveNavigation(), click());
+            onView(withText(R.string.points_duration_hours)).inRoot(isDialog()).perform(click());
+            onView(withTagValue(is((Object) unit))).check(matches(withText(R.string.points_duration_hours)));
+            onView(withTagValue(is((Object) duration))).check(matches(withText("2")));
+            onView(withText(R.string.points_require_purchase_approval))
+                    .perform(NativeUiActions.revealAboveNavigation(), click());
+            onView(withText(R.string.points_save_item)).perform(NativeUiActions.revealAboveNavigation(), click());
+            await(() -> author.state(sub).items().stream().anyMatch(item -> item.id().equals(itemId)
+                    && item.minutes() == 120 && item.approvalRequired()));
+            awaitTag(scenario, "points_shop_order");
+        }
     }
 
     private static PointsRepository.InventoryRow inventoryRow(PointsRepository buyer, String itemId) {

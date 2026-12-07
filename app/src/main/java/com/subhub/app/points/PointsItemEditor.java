@@ -37,6 +37,26 @@ final class PointsItemEditor {
     private static final int NUMBER = InputType.TYPE_CLASS_NUMBER;
     private static final int TEXT = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES;
 
+    private enum DurationUnit {
+        MINUTES(1, R.string.points_duration_minutes),
+        HOURS(60, R.string.points_duration_hours),
+        DAYS(1_440, R.string.points_duration_days);
+
+        final int minutes;
+        @StringRes final int label;
+
+        DurationUnit(int minutes, @StringRes int label) {
+            this.minutes = minutes;
+            this.label = label;
+        }
+
+        static DurationUnit forMinutes(int minutes) {
+            if (minutes > 0 && minutes % DAYS.minutes == 0) return DAYS;
+            if (minutes > 0 && minutes % HOURS.minutes == 0) return HOURS;
+            return MINUTES;
+        }
+    }
+
     private final Context context;
     private final String itemId;
     private final EditText title, description, price;
@@ -47,9 +67,10 @@ final class PointsItemEditor {
     private final BiConsumer<Item, String> saveItem;
     private final Runnable pickImage;
     private ViewState state;
-    private EditText minutes;
-    private TextView targetLabel;
+    private EditText durationInput;
+    private TextView targetLabel, durationUnitControl;
     private String icon, customIconEdit, duration;
+    private DurationUnit durationUnit;
     private boolean busy;
     private Effect effect;
     private AlertDialog choiceDialog;
@@ -65,8 +86,11 @@ final class PointsItemEditor {
         customIconEdit = draft == null ? null : draft.getString(CUSTOM_ICON_EDIT);
         effect = draft != null ? Effect.valueOf(draft.getString("effect", Effect.CUSTOM.name()))
                 : item != null ? item.effect() : Effect.CUSTOM;
+        int savedMinutes = item == null ? 0 : item.minutes();
+        durationUnit = draft == null ? DurationUnit.forMinutes(savedMinutes)
+                : DurationUnit.valueOf(draft.getString("duration_unit", DurationUnit.MINUTES.name()));
         duration = draft != null ? draft.getString("duration", "")
-                : item != null && item.minutes() > 0 ? Integer.toString(item.minutes()) : "";
+                : savedMinutes > 0 ? Integer.toString(savedMinutes / durationUnit.minutes) : "";
         if (draft != null) {
             List<String> savedApps = draft.getStringArrayList("apps");
             List<String> savedFeatures = draft.getStringArrayList("features");
@@ -121,9 +145,16 @@ final class PointsItemEditor {
     static EditText input(LinearLayout parent, @StringRes int labelId, int type, int maxLength, String initial) {
         Context context = parent.getContext();
         TextView label = PersonUi.text(parent, context.getString(labelId), false);
+        EditText input = editText(parent, type, maxLength, initial);
+        label.setLabelFor(input.getId());
+        parent.addView(input, new LinearLayout.LayoutParams(-1, -2));
+        return input;
+    }
+
+    private static EditText editText(LinearLayout parent, int type, int maxLength, String initial) {
+        Context context = parent.getContext();
         AppCompatEditText input = new AppCompatEditText(context);
         input.setId(View.generateViewId());
-        label.setLabelFor(input.getId());
         input.setSingleLine((type & InputType.TYPE_TEXT_FLAG_MULTI_LINE) == 0);
         input.setInputType(type);
         input.setGravity(Gravity.TOP | Gravity.START);
@@ -136,7 +167,6 @@ final class PointsItemEditor {
         input.setMinHeight(PointsViews.dp(parent, 48));
         UiIdentity.textSize(input, R.dimen.ui_text_body);
         input.setText(initial);
-        parent.addView(input, new LinearLayout.LayoutParams(-1, -2));
         return input;
     }
 
@@ -183,7 +213,8 @@ final class PointsItemEditor {
         draft.putString("icon", icon);
         draft.putString(CUSTOM_ICON_EDIT, customIconEdit);
         draft.putString("effect", effect.name());
-        draft.putString("duration", minutes == null ? duration : minutes.getText().toString());
+        draft.putString("duration", durationInput == null ? duration : durationInput.getText().toString());
+        draft.putString("duration_unit", durationUnit.name());
         draft.putBoolean("approval", approval.isChecked());
         draft.putStringArrayList("apps", new ArrayList<>(apps));
         draft.putStringArrayList("features", new ArrayList<>(features));
@@ -243,7 +274,7 @@ final class PointsItemEditor {
         for (int i = 0; i < effects.length; i++) labels[i] = context.getString(effectName(effects[i]));
         choiceDialog = new AlertDialog.Builder(context).setTitle(R.string.points_item_effect)
                 .setSingleChoiceItems(labels, java.util.Arrays.asList(effects).indexOf(effect), (dialog, index) -> {
-                    if (minutes != null) duration = minutes.getText().toString();
+                    if (durationInput != null) duration = durationInput.getText().toString();
                     effect = effects[index];
                     renderEffect();
                     renderEffectFields();
@@ -269,7 +300,8 @@ final class PointsItemEditor {
     private void renderEffectFields() {
         effectFields.removeAllViews();
         targetLabel = null;
-        minutes = null;
+        durationInput = null;
+        durationUnitControl = null;
         if (effect == Effect.APP_TIME || effect == Effect.FEATURE_PAUSE) {
             boolean appTime = effect == Effect.APP_TIME;
             PersonUi.text(effectFields, context.getString(appTime
@@ -280,13 +312,45 @@ final class PointsItemEditor {
         }
         if (effect == Effect.SESSION_PAUSE && !state.sessionPauseSupported())
             PersonUi.text(effectFields, context.getString(R.string.points_no_session_pause), false);
-        if (timed()) {
-            minutes = input(effectFields, effect == Effect.APP_TIME ? R.string.points_item_time_per_app
-                    : R.string.points_item_duration, NUMBER, effect == Effect.TIMED_EFFECT ? 6 : 4, duration);
-            if (effect == Effect.TIMED_EFFECT) minutes.setTag("points_effect_duration");
-        }
+        if (timed()) renderDuration();
         if (effect == Effect.TASK_FORGIVENESS) PersonUi.text(effectFields,
                 context.getString(R.string.points_effect_forgive_summary), false);
+    }
+
+    private void renderDuration() {
+        TextView label = PersonUi.text(effectFields, context.getString(effect == Effect.APP_TIME
+                ? R.string.points_item_time_per_app : R.string.points_item_duration), false);
+        LinearLayout row = new LinearLayout(context);
+        boolean stacked = context.getResources().getConfiguration().fontScale > 1.25f;
+        row.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        effectFields.addView(row, new LinearLayout.LayoutParams(-1, -2));
+
+        durationInput = editText(row, NUMBER, effect == Effect.TIMED_EFFECT ? 6 : 4, duration);
+        label.setLabelFor(durationInput.getId());
+        if (effect == Effect.TIMED_EFFECT) durationInput.setTag("points_effect_duration");
+        row.addView(durationInput, stacked ? new LinearLayout.LayoutParams(-1, -2)
+                : new LinearLayout.LayoutParams(0, -2, 1));
+        durationUnitControl = PointsViews.action(row, durationUnit.label, this::chooseDurationUnit, false);
+        durationUnitControl.setTag("points_effect_duration_unit");
+        if (!stacked) {
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
+            params.setMarginStart(PointsViews.dp(row, 8));
+            durationUnitControl.setLayoutParams(params);
+        }
+    }
+
+    private void chooseDurationUnit() {
+        DurationUnit[] options = DurationUnit.values();
+        String[] labels = new String[options.length];
+        for (int i = 0; i < options.length; i++) labels[i] = context.getString(options[i].label);
+        choiceDialog = new AlertDialog.Builder(context).setTitle(R.string.points_duration_unit)
+                .setSingleChoiceItems(labels, durationUnit.ordinal(), (dialog, index) -> {
+                    durationUnit = options[index];
+                    durationUnitControl.setText(durationUnit.label);
+                    message.setVisibility(View.GONE);
+                    dismissChoice();
+                }).setNegativeButton(android.R.string.cancel, null).show();
     }
 
     private void renderTargetLabel() {
@@ -357,9 +421,13 @@ final class PointsItemEditor {
             return;
         }
         int maximumMinutes = effect == Effect.TIMED_EFFECT ? PointsRepository.MAX_TIMED_EFFECT_MINUTES : MAX_MINUTES;
-        int itemMinutes = timed() ? positive(minutes.getText().toString(), maximumMinutes) : 0;
+        int maximumQuantity = maximumMinutes / durationUnit.minutes;
+        int itemMinutes = timed()
+                ? durationUnit.minutes * positive(durationInput.getText().toString(), maximumQuantity) : 0;
         if (timed() && itemMinutes == 0) {
-            showError(R.string.points_item_duration_invalid, 1, maximumMinutes);
+            if (durationUnit == DurationUnit.MINUTES) showError(R.string.points_item_duration_invalid, 1, maximumMinutes);
+            else if (maximumQuantity == 1) showError(R.string.points_duration_single_unit);
+            else showError(R.string.points_duration_quantity_invalid, maximumQuantity);
             return;
         }
         List<String> targets = List.of();

@@ -17,6 +17,7 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -72,7 +73,7 @@ public final class PointsActivity extends RolePage {
     private enum Page { HOME, SUB, SHOP, EDITOR, HISTORY, INVENTORY, CATALOG }
     private record RosterRow(PersonId id, RosterSummary state, String demoGeneration) {}
     private record DomHome(PersonId sole, String demoGeneration, ViewState state, List<RosterRow> rows) {}
-    private record EffectClock(TextView line, long expiresAt) {}
+    private record EffectClock(TextView line, TextView badge, long expiresAt) {}
     private record IconPick(PersonId person, String item, String generation, long workspace, long peers) {
         private Bundle save(Uri uri) {
             Bundle saved = new Bundle();
@@ -710,13 +711,13 @@ public final class PointsActivity extends RolePage {
             InventoryRow owned = rows.get(i);
             Item item = owned.item();
             if (item.effect() == Effect.TIMED_EFFECT) {
-                appendEffectRow(card, owned, preview);
+                appendEffectRow(card, state, owned, preview);
                 continue;
             }
             String effect = PointsViews.effectSummary(this, item, state);
             String detail = effect.isEmpty() ? item.description() : effect;
             String count = getString(R.string.points_inventory_quantity, owned.count());
-            LinearLayout row = PointsViews.row(card, PointsViews.tile(this, PointsViews.icon(item.icon()).drawable()),
+            LinearLayout row = PointsViews.row(card, itemTile(item, state),
                     item.title(), detail, count, null);
             row.setTag("points_inventory_item:" + owned.copyId());
             PersonId target = targetPerson();
@@ -734,16 +735,17 @@ public final class PointsActivity extends RolePage {
         subheading.setTag(tag);
     }
 
-    private void appendEffectRow(LinearLayout card, InventoryRow owned, boolean preview) {
+    private void appendEffectRow(LinearLayout card, ViewState state, InventoryRow owned, boolean preview) {
         Item item = owned.item();
         String count = owned.count() > 1 ? getString(R.string.points_inventory_quantity, owned.count()) : "";
-        LinearLayout row = PointsViews.row(card, PointsViews.tile(this, PointsViews.icon(item.icon()).drawable()),
+        PointsViews.DurationTile tile = PointsViews.durationTile(itemTile(item, state));
+        LinearLayout row = PointsViews.row(card, tile.view(),
                 item.title(), item.description(), count, null, copy -> {
                     int timers = preview ? 1 : owned.expiresAt().size();
                     for (int i = 0; i < timers; i++) {
                         TextView line = PointsViews.effectExpiryLine(copy);
                         line.setTag("points_effect_expiry:" + item.id() + ":" + i);
-                        effectClocks.add(new EffectClock(line, owned.expiresAt().get(i)));
+                        effectClocks.add(new EffectClock(line, i == 0 ? tile.badge() : null, owned.expiresAt().get(i)));
                     }
                 });
         row.setTag("points_inventory_effect:" + item.id());
@@ -776,6 +778,11 @@ public final class PointsActivity extends RolePage {
         for (EffectClock timer : effectClocks) {
             long remaining = timer.expiresAt() - now;
             timer.line().setText(PointsViews.effectExpiry(this, remaining));
+            if (timer.badge() != null) {
+                PointsViews.DurationBadge badge = PointsViews.durationBadge(this, remaining);
+                timer.badge().setText(badge.label());
+                delay = Math.min(delay, badge.nextChangeMillis());
+            }
             long untilNextMinute = remaining % MINUTE_MILLIS;
             delay = Math.min(delay, untilNextMinute == 0 ? MINUTE_MILLIS : untilNextMinute);
         }
@@ -824,12 +831,12 @@ public final class PointsActivity extends RolePage {
         List<Entry> history = state.history().stream().filter(PointsRepository::visibleHistoryEntry).limit(3)
                 .collect(Collectors.toList());
         boolean hasActivity = !history.isEmpty() || state.requests().stream()
-                .anyMatch(request -> request.waitingPurchase() || !openRequest(request));
+                .anyMatch(request -> request.waitingPurchase() || !request.isOpen());
         OverviewUi.HomeHeader header = OverviewUi.homeHeader(card, R.string.overview_activity);
         if (hasActivity)
             header.action(R.string.view_activity, () -> move(Page.HISTORY)).setTag("points_view_activity");
         for (Request request : state.requests()) {
-            if (request.waitingPurchase()) PointsViews.row(card, null, request.item().title(),
+            if (request.waitingPurchase()) PointsViews.row(card, itemTile(request.item(), state), request.item().title(),
                     getString(R.string.points_purchase_waiting), "", null);
         }
         for (Entry row : history) entry(card, row, state, false);
@@ -885,10 +892,22 @@ public final class PointsActivity extends RolePage {
     private LinearLayout itemRow(LinearLayout parent, Item item, ViewState state, Runnable action) {
         String description = item.description().trim().isEmpty()
                 ? PointsViews.effectSummary(this, item, state) : item.description();
-        LinearLayout row = PointsViews.row(parent, PointsViews.iconTile(this, item.icon(), state.shopIcons().get(item.id())),
+        LinearLayout row = PointsViews.row(parent, shopItemTile(item, state),
                 item.title(), description, getString(R.string.points_price_short, item.price()), action);
         row.setTag("points_item:" + item.id());
         return row;
+    }
+
+    private ImageView itemTile(Item item, ViewState state) {
+        return PointsViews.iconTile(this, item.icon(), state.shopIcons().get(item.id()));
+    }
+
+    private View shopItemTile(Item item, ViewState state) {
+        ImageView icon = itemTile(item, state);
+        if (item.minutes() <= 0 || item.effect() == Effect.CUSTOM || item.effect() == Effect.TASK_FORGIVENESS) return icon;
+        PointsViews.DurationTile tile = PointsViews.durationTile(icon);
+        tile.badge().setText(PointsViews.durationBadge(this, item.minutes() * MINUTE_MILLIS).label());
+        return tile.view();
     }
 
     private void renderHistory(ViewState state) {
@@ -957,8 +976,7 @@ public final class PointsActivity extends RolePage {
         }
         if (!TextUtils.isEmpty(entry.detail())) detail = event == null
                 ? entry.detail() + "\n" + detail : detail + "\n" + entry.detail();
-        View tile = event == null || event.item() == null ? null
-                : PointsViews.tile(this, PointsViews.icon(event.item().icon()).drawable());
+        View tile = event == null || event.item() == null ? null : itemTile(event.item(), state);
         PointsViews.row(parent, tile, entry.label(), detail, amount, null);
         if (history && dom && event != null && event.kind() == ActivityKind.USED
                 && event.item() != null && event.item().effect() == Effect.CUSTOM
@@ -975,9 +993,9 @@ public final class PointsActivity extends RolePage {
         Item item = request.item();
         String status = request.itemUse() && request.status() == Status.APPLYING && !item.approvalRequired()
                 ? getString(R.string.points_use_applying) : getString(statusLabel(request.status()));
-        PointsViews.row(card, PointsViews.tile(this, PointsViews.icon(item.icon()).drawable()),
+        PointsViews.row(card, itemTile(item, state),
                 item.title(), status, request.itemUse() ? "" : getString(R.string.points_price_short, item.price()), null);
-        if (openRequest(request)) {
+        if (request.isOpen()) {
             String description = PointsViews.effectSummary(this, item, state);
             PersonUi.text(card, description.isEmpty() ? item.description() : description, false);
         }
@@ -1013,7 +1031,7 @@ public final class PointsActivity extends RolePage {
         content.setBackgroundResource(R.drawable.bg_arrangement_sheet);
         int padding = PersonUi.dp(this, 20);
         content.setPaddingRelative(padding, padding, padding, padding);
-        PointsViews.row(content, PointsViews.iconTile(this, item.icon(), state.shopIcons().get(item.id())), item.title(),
+        PointsViews.row(content, shopItemTile(item, state), item.title(),
                 getString(R.string.points_amount, item.price()), "", null);
         if (!item.description().trim().isEmpty()) PersonUi.text(content, item.description(), false);
         String effect = PointsViews.effectSummary(this, item, state);
@@ -1271,14 +1289,9 @@ public final class PointsActivity extends RolePage {
                 : getString(R.string.points_held_summary, available, held);
     }
 
-    private static boolean openRequest(Request request) {
-        return request.status() == Status.QUEUED || request.status() == Status.PENDING
-                || request.status() == Status.CANCELLING || request.status() == Status.APPLYING;
-    }
-
     private static List<Request> requests(ViewState state, boolean open) {
         List<Request> sorted = new ArrayList<>();
-        for (Request request : state.requests()) if (openRequest(request) == open) sorted.add(request);
+        for (Request request : state.requests()) if (request.isOpen() == open) sorted.add(request);
         return sorted;
     }
 

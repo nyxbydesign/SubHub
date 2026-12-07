@@ -103,8 +103,12 @@
     <string name="points_no_features">No available features can be paused.</string>
     <string name="points_feature_gag">Gag word matching</string>
     <string name="points_missing_target">Unavailable selection</string>
-    <string name="points_item_time_per_app">Minutes per app</string>
-    <string name="points_item_duration">Duration in minutes</string>
+    <string name="points_item_time_per_app">Time per app</string>
+    <string name="points_item_duration">Duration</string>
+    <string name="points_duration_unit">Duration unit</string>
+    <string name="points_duration_minutes">Minutes</string>
+    <string name="points_duration_hours">Hours</string>
+    <string name="points_duration_days">Days</string>
     <string name="points_effect_custom">Custom item</string>
     <string name="points_effect_timed">Effect</string>
     <string name="points_effect_timed_summary">Active for %1$s</string>
@@ -120,6 +124,8 @@
     <string name="points_effect_forgive_summary">Complete the latest failed task and forgive its linked unpaid tribute.</string>
     <string name="points_item_invalid">Enter a title, a description and a positive whole-point price.</string>
     <string name="points_item_duration_invalid">Enter a duration between %1$d and %2$d minutes.</string>
+    <string name="points_duration_single_unit">Enter 1 or choose a smaller unit.</string>
+    <string name="points_duration_quantity_invalid">Enter a whole number from 1 to %1$d.</string>
     <string name="points_item_target_invalid">Select at least one available target.</string>
     <string name="points_grant_amount">Points to add</string>
     <string name="points_remove_points">Remove points</string>
