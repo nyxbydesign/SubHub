@@ -17,7 +17,7 @@ public final class TaskDefinition {
     public final ZoneId zone;
     public final long durationMillis;
     public final Set<DayOfWeek> weekdays;
-    public final boolean allowRefusal, failureTribute;
+    public final boolean allowRefusal, failureTribute, autoApprove;
     public final TaskAttachment attachment;
     public final int pointsReward, pointsRefusalCost;
 
@@ -37,6 +37,13 @@ public final class TaskDefinition {
     public TaskDefinition(String id, String title, String text, LocalDateTime firstStart, ZoneId zone,
             long durationMillis, Set<DayOfWeek> weekdays, boolean allowRefusal, boolean failureTribute,
             TaskAttachment attachment, int pointsReward, int pointsRefusalCost) {
+        this(id, title, text, firstStart, zone, durationMillis, weekdays, allowRefusal, failureTribute,
+                attachment, pointsReward, pointsRefusalCost, false);
+    }
+
+    public TaskDefinition(String id, String title, String text, LocalDateTime firstStart, ZoneId zone,
+            long durationMillis, Set<DayOfWeek> weekdays, boolean allowRefusal, boolean failureTribute,
+            TaskAttachment attachment, int pointsReward, int pointsRefusalCost, boolean autoApprove) {
         this.id = RemoteProtocol.identifier(id);
         if (pointsReward < 0) throw new IllegalArgumentException("Invalid task points reward");
         if (pointsRefusalCost < 0 || pointsRefusalCost > MAX_POINTS_REFUSAL_COST || pointsRefusalCost > 0 && !allowRefusal)
@@ -53,13 +60,15 @@ public final class TaskDefinition {
         this.weekdays = Collections.unmodifiableSet(days);
         this.allowRefusal = allowRefusal; this.failureTribute = failureTribute; this.attachment = attachment;
         this.pointsReward = pointsReward; this.pointsRefusalCost = pointsRefusalCost;
+        this.autoApprove = autoApprove;
     }
     public boolean recurring() { return !weekdays.isEmpty(); }
     boolean sameTerms(TaskDefinition other) {
         return id.equals(other.id) && firstStart.equals(other.firstStart) && zone.equals(other.zone)
                 && durationMillis == other.durationMillis && weekdays.equals(other.weekdays)
                 && allowRefusal == other.allowRefusal && failureTribute == other.failureTribute
-                && pointsReward == other.pointsReward && pointsRefusalCost == other.pointsRefusalCost;
+                && pointsReward == other.pointsReward && pointsRefusalCost == other.pointsRefusalCost
+                && autoApprove == other.autoApprove;
     }
     public boolean occursOn(LocalDate date) {
         return !date.isBefore(firstStart.toLocalDate()) && date.getYear() <= 2100
@@ -80,9 +89,9 @@ public final class TaskDefinition {
         for (int i = 0; i < 8; i++, date = date.plusDays(1)) if (occursOn(date)) return date;
         return null;
     }
-    public JSONObject json() throws JSONException { return json(true); }
+    public JSONObject json() throws JSONException { return json(true, true); }
 
-    JSONObject json(boolean includeReward) throws JSONException {
+    JSONObject json(boolean includeReward, boolean includeLocalPolicy) throws JSONException {
         JSONArray days = new JSONArray(); for (DayOfWeek day : weekdays) days.put(day.getValue());
         JSONObject value = new JSONObject().put("id", id).put("title", title).put("text", text)
                 .put("start", firstStart.toString()).put("zone", zone.getId()).put("duration", durationMillis)
@@ -90,6 +99,7 @@ public final class TaskDefinition {
                 .put("attachment", attachment == null ? JSONObject.NULL : attachment.json());
         if (includeReward && pointsReward > 0) value.put("pointsReward", pointsReward);
         if (pointsRefusalCost > 0) value.put("pointsRefusalCost", pointsRefusalCost);
+        if (includeLocalPolicy && autoApprove) value.put("autoApprove", true);
         return value;
     }
     public static TaskDefinition parse(JSONObject value) throws JSONException {
@@ -105,6 +115,11 @@ public final class TaskDefinition {
             fields.add("pointsRefusalCost");
             refusalCost = RemoteProtocol.integer(value, "pointsRefusalCost");
             if (refusalCost < 1 || refusalCost > MAX_POINTS_REFUSAL_COST) throw new JSONException("Invalid task refusal cost");
+        }
+        boolean autoApprove = false;
+        if (value.has("autoApprove")) {
+            fields.add("autoApprove");
+            autoApprove = TaskJson.bool(value, "autoApprove");
         }
         TaskJson.keys(value, fields);
         JSONArray rows = value.getJSONArray("weekdays");
@@ -123,6 +138,6 @@ public final class TaskDefinition {
                 ZoneId.of(TaskJson.text(value, "zone", 80)), RemoteProtocol.integer(value, "duration"), days,
                 TaskJson.bool(value, "allowRefusal"), TaskJson.bool(value, "failureTribute"),
                 value.isNull("attachment") ? null : TaskAttachment.parse(value.getJSONObject("attachment")),
-                (int) reward, (int) refusalCost);
+                (int) reward, (int) refusalCost, autoApprove);
     }
 }

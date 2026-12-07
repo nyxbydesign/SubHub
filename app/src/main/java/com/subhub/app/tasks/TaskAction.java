@@ -7,7 +7,7 @@ import java.util.*;
 
 /** An immutable user action has its own retry identity and references one stable occurrence. */
 public final class TaskAction {
-    public enum Kind { CREATE, EDIT, SUBMIT, OUTSIDE, ACCEPT, DENY, REFUSE_ONCE, REFUSE_SERIES, TIMEOUT, SKIP, CANCEL_ONCE, CANCEL_SERIES }
+    public enum Kind { CREATE, EDIT, REVISE, SUBMIT, OUTSIDE, ACCEPT, DENY, REFUSE_ONCE, REFUSE_SERIES, TIMEOUT, SKIP, CANCEL_ONCE, CANCEL_SERIES }
     public final String id, taskId, text, submissionId, revisionId;
     public final Kind kind;
     public final LocalDate date;
@@ -29,12 +29,13 @@ public final class TaskAction {
             throw new IllegalArgumentException("Invalid task action");
         if (kind == Kind.CREATE) {
             if (definition == null || !definition.id.equals(taskId) || date != null) throw new IllegalArgumentException("Invalid task definition");
-        } else if (kind == Kind.EDIT) {
+        } else if (kind == Kind.EDIT || kind == Kind.REVISE) {
             if (definition == null || !definition.id.equals(taskId) || date == null || revisionId.isEmpty())
                 throw new IllegalArgumentException("Invalid task edit");
         } else if (definition != null || date == null) throw new IllegalArgumentException("Missing occurrence");
         if (!revisionId.isEmpty()) {
-            if (kind != Kind.EDIT && !bindsSubRevision(kind)) throw new IllegalArgumentException("Unexpected task revision");
+            if (kind != Kind.EDIT && kind != Kind.REVISE && !bindsSubRevision(kind))
+                throw new IllegalArgumentException("Unexpected task revision");
             RemoteProtocol.identifier(revisionId);
         }
         boolean proof = kind == Kind.SUBMIT;
@@ -48,23 +49,29 @@ public final class TaskAction {
         this.revisionId = revisionId;
         this.attachments = Collections.unmodifiableList(new ArrayList<>(attachments)); this.definition = definition;
     }
-    public boolean domAction() { return kind == Kind.CREATE || kind == Kind.EDIT || kind == Kind.ACCEPT || kind == Kind.DENY || cancellation(); }
+    public boolean domAction() {
+        return kind == Kind.CREATE || kind == Kind.EDIT || kind == Kind.REVISE
+                || kind == Kind.ACCEPT || kind == Kind.DENY || cancellation();
+    }
     public boolean cancellation() { return kind == Kind.CANCEL_ONCE || kind == Kind.CANCEL_SERIES; }
     boolean refusal() { return kind == Kind.REFUSE_ONCE || kind == Kind.REFUSE_SERIES; }
     static boolean bindsSubRevision(Kind kind) {
         return kind == Kind.SUBMIT || kind == Kind.OUTSIDE || kind == Kind.REFUSE_ONCE || kind == Kind.REFUSE_SERIES
                 || kind == Kind.TIMEOUT || kind == Kind.SKIP;
     }
-    boolean editWire() { return kind == Kind.EDIT || !revisionId.isEmpty(); }
-    public JSONObject json() throws JSONException { return json(true); }
-    // Keep author grants on the Dom. The negotiated refusal price is disclosed to the Sub.
-    JSONObject wireJson() throws JSONException { return json(false); }
-    private JSONObject json(boolean includeReward) throws JSONException {
+    boolean editWire() { return kind == Kind.EDIT || kind == Kind.REVISE || !revisionId.isEmpty(); }
+    public JSONObject json() throws JSONException { return json(true, true); }
+    JSONObject wireJson() throws JSONException { return wireJson(false); }
+    // The automatic approval policy belongs to the Dom. Negotiated revisions can quote a reward.
+    JSONObject wireJson(boolean publishReward) throws JSONException {
+        return json(publishReward && (kind == Kind.REVISE || kind == Kind.EDIT), false);
+    }
+    private JSONObject json(boolean includeReward, boolean includeLocalPolicy) throws JSONException {
         JSONArray media = new JSONArray(); for (TaskAttachment attachment : attachments) media.put(attachment.json());
         JSONObject value = new JSONObject().put("id", id).put("task", taskId).put("kind", kind.name())
                 .put("date", date == null ? JSONObject.NULL : date.toString()).put("at", at).put("text", text)
                 .put("submission", submissionId).put("attachments", media)
-                .put("definition", definition == null ? JSONObject.NULL : definition.json(includeReward));
+                .put("definition", definition == null ? JSONObject.NULL : definition.json(includeReward, includeLocalPolicy));
         if (!revisionId.isEmpty()) value.put("revision", revisionId);
         return value;
     }

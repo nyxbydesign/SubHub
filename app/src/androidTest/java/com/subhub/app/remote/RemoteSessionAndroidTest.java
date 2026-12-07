@@ -1303,6 +1303,36 @@ public class RemoteSessionAndroidTest {
         assertEquals("1", sub.metadata(dt.localIdentity(), generation, com.subhub.app.points.PointsPeer.CAPABILITY, "0"));
     }
 
+    @Test public void taskRevisionNegotiationLeavesLegacyEditsAndOtherStateLive() throws Exception {
+        dh.splitLanes = sh.splitLanes = true;
+        dh.taskCapabilityFixture = sh.taskCapabilityFixture = true;
+        dh.taskEditVersion = sh.taskEditVersion = com.subhub.app.tasks.TaskPeer.EDIT_VERSION;
+        dh.taskRevisionVersion = com.subhub.app.tasks.TaskPeer.REVISION_VERSION;
+
+        exchange(true, false);
+        assertFalse(com.subhub.app.tasks.TaskPeer.revisionsSupported(dom, dom.peer(st.localIdentity(), generation)));
+        assertFalse(com.subhub.app.tasks.TaskPeer.revisionsSupported(sub, sub.peer(dt.localIdentity(), generation)));
+        assertEquals("1", dom.metadata(st.localIdentity(), generation, com.subhub.app.tasks.TaskPeer.EDIT_CAPABILITY, "0"));
+
+        sh.taskRevisionVersion = com.subhub.app.tasks.TaskPeer.REVISION_VERSION;
+        exchange(false, false);
+        assertTrue(com.subhub.app.tasks.TaskPeer.revisionsSupported(dom, dom.peer(st.localIdentity(), generation)));
+        assertTrue(com.subhub.app.tasks.TaskPeer.revisionsSupported(sub, sub.peer(dt.localIdentity(), generation)));
+        assertEquals(1, dh.taskRevisionCapabilityChanges);
+        assertEquals(1, sh.taskRevisionCapabilityChanges);
+
+        dh.taskRevisionVersion = 0;
+        sub.publish(dt.localIdentity(), generation, RemoteProtocol.Stream.RUNTIME, "current",
+                new JSONObject().put("fixture", 8), false, 1);
+        exchange(true, false);
+        assertFalse(com.subhub.app.tasks.TaskPeer.revisionsSupported(dom, dom.peer(st.localIdentity(), generation)));
+        assertFalse(com.subhub.app.tasks.TaskPeer.revisionsSupported(sub, sub.peer(dt.localIdentity(), generation)));
+        assertEquals(2, dh.taskRevisionCapabilityChanges);
+        assertEquals(2, sh.taskRevisionCapabilityChanges);
+        assertEquals("1", sub.metadata(dt.localIdentity(), generation, com.subhub.app.tasks.TaskPeer.EDIT_CAPABILITY, "0"));
+        assertEquals(8, dom.mirrored(st.localIdentity(), generation, RemoteProtocol.Stream.RUNTIME, "current").getInt("fixture"));
+    }
+
     @Test public void olderLanesV2PeerWithholdsScopedRowsButContinuesCompatibleSync() throws Exception {
         dh.splitLanes = sh.splitLanes = true;
         sh.appScopes = true;
@@ -1786,13 +1816,15 @@ public class RemoteSessionAndroidTest {
         int iconChunks,iconsAck;long iconResumeOffset=-1;
         boolean iconProgress, bulkTasks, bulkJournal, offerTaskMediaBurst, negotiatedTaskMediaBurst;
         boolean taskCapabilityFixture;
-        int taskEditVersion, taskEditCapabilityChanges, refusalCostVersion;
+        int taskEditVersion, taskEditCapabilityChanges, taskRevisionVersion, taskRevisionCapabilityChanges, refusalCostVersion;
         List<String> bulkOrder;
         Runnable onMediaPhase = () -> {};
         com.subhub.app.remote.icons.AppIconExchange realIcons;Runnable beforeIcons=()->{};
         @Override public int tasksVersion() { return bulkTasks || taskCapabilityFixture || interactiveActions ? 1 : 0; }
         @Override public int taskEditVersion() { return taskEditVersion; }
         @Override public void taskEditCapabilityChanged() { taskEditCapabilityChanges++; }
+        @Override public int taskRevisionVersion() { return taskRevisionVersion; }
+        @Override public void taskRevisionCapabilityChanged() { taskRevisionCapabilityChanges++; }
         @Override public int taskRefusalCostVersion() { return refusalCostVersion; }
         @Override public int journalVersion() { return bulkJournal || interactiveActions ? 1 : 0; }
         @Override public boolean taskMediaBurstSupported() { return offerTaskMediaBurst; }

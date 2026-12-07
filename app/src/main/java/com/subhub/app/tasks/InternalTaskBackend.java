@@ -71,7 +71,7 @@ final class InternalTaskBackend {
     TaskEngine engine(String generation,long controller){return edit(generation,controller,access->store.load(DATA_SCOPE));}
     void append(String generation,long controller,TaskAction action,boolean dom){
         edit(generation,controller,access->{
-            access.requireCurrent();store.append(DATA_SCOPE,action,dom,!dom);return null;
+            access.requireCurrent();store.appendInternal(DATA_SCOPE,action,dom);return null;
         });
         InternalTaskRuntime.changed(physical, data, generation);
     }
@@ -111,10 +111,13 @@ final class InternalTaskBackend {
                 return owned.pendingEffects(DATA_SCOPE,failures,after,limit,access::requireCurrent);
             }
             public boolean discard(TaskStore.Effect effect) {
-                return effect.action.at <= access.resumeAfterMillis()
-                        || "sub_started".equals(effect.kind) && (engine.occurrence(effect.action.taskId,effect.action.date,observed.at).status != TaskEngine.Status.ACTIVE
-                                || engine.occurrence(effect.action.taskId,effect.action.date,observed.at).task.end(effect.action.date).toEpochMilli() <= observed.at)
-                        || engine.cancelled(effect.action.taskId, effect.action.date) && !effect.action.cancellation();
+                if (effect.action.at <= access.resumeAfterMillis()
+                        || engine.cancelled(effect.action.taskId, effect.action.date) && !effect.action.cancellation())
+                    return true;
+                if (!"sub_started".equals(effect.kind)) return false;
+                if (!engine.scheduled(effect.action.taskId, effect.action.date)) return true;
+                TaskEngine.Occurrence row = engine.occurrence(effect.action.taskId, effect.action.date, observed.at);
+                return row.status != TaskEngine.Status.ACTIVE || row.task.end(row.date).toEpochMilli() <= observed.at;
             }
             public boolean failure(TaskStore.Effect effect) { return "failure".equals(effect.kind); }
             public void assess(TaskStore.Effect effect) {
@@ -158,16 +161,19 @@ final class InternalTaskBackend {
         for(TaskDefinition task:engine.definitions()){
             if(engine.seriesRefused(task.id)||engine.seriesCancelled(task.id))continue;
             java.time.LocalDate today=java.time.Instant.ofEpochMilli(now).atZone(task.zone).toLocalDate();
-            for(java.time.LocalDate date=task.nextDate(task.firstStart.toLocalDate());date!=null&&!date.isAfter(today);
-                    date=task.nextDate(date.plusDays(1))){
+            java.time.LocalDate first=task.recurring()?task.firstStart.toLocalDate():
+                    engine.schedule(task.id).definition().firstStart.toLocalDate();
+            for(java.time.LocalDate date=engine.nextOccurrenceDate(task.id,first);
+                    date!=null&&!date.isAfter(today);date=engine.nextOccurrenceDate(task.id,date.plusDays(1))){
                 TaskEngine.Occurrence row=engine.occurrence(task.id,date,now);
                 if(row.status!=TaskEngine.Status.ACTIVE)continue;
                 access.requireCurrent();
-                if(task.end(date).toEpochMilli()>now){owned.started(DATA_SCOPE,row,now);continue;}
+                long end=row.task.end(row.date).toEpochMilli();
+                if(end>now){owned.started(DATA_SCOPE,row,now);continue;}
                 String id="timeout_"+UUID.nameUUIDFromBytes((DATA_SCOPE+":"+row.id).getBytes(java.nio.charset.StandardCharsets.UTF_8));
-                TaskAction.Kind kind=task.end(date).toEpochMilli()<=resumeAfter?TaskAction.Kind.SKIP:TaskAction.Kind.TIMEOUT;
-                TaskAction action=new TaskAction(id,task.id,kind,date,now,"","",List.of(),null,
-                        engine.subActionRevision(task.id,date,row.revisionId,now));
+                TaskAction.Kind kind=end<=resumeAfter?TaskAction.Kind.SKIP:TaskAction.Kind.TIMEOUT;
+                TaskAction action=new TaskAction(id,task.id,kind,row.date,now,"","",List.of(),null,
+                        engine.subActionRevision(task.id,row.date,row.revisionId,now));
                 owned.append(DATA_SCOPE,action,false,false);engine.apply(action,false);
                 if(++count==64)return;
             }

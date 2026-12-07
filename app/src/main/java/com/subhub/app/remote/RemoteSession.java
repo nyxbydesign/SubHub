@@ -68,6 +68,8 @@ public final class RemoteSession {
         default int taskCancelVersion() { return 0; }
         default int taskEditVersion() { return 0; }
         default void taskEditCapabilityChanged() { }
+        default int taskRevisionVersion() { return 0; }
+        default void taskRevisionCapabilityChanged() { }
         default int taskRefusalCostVersion() { return 0; }
         default void taskRefusalCostCapabilityChanged() { }
         default boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception { return false; }
@@ -265,7 +267,11 @@ public final class RemoteSession {
         if (hooks.tasksVersion() == 1) {
             hello.put("tasksVersion", 1);
             if (hooks.taskCancelVersion() == 1) hello.put("taskCancelVersion", 1);
-            if (hooks.taskEditVersion() == TaskPeer.EDIT_VERSION) hello.put("taskEditVersion", TaskPeer.EDIT_VERSION);
+            if (hooks.taskEditVersion() == TaskPeer.EDIT_VERSION) {
+                hello.put("taskEditVersion", TaskPeer.EDIT_VERSION);
+                if (hooks.taskRevisionVersion() == TaskPeer.REVISION_VERSION)
+                    hello.put("taskRevisionVersion", TaskPeer.REVISION_VERSION);
+            }
         }
         if (hooks.pointsVersion() == PointsPeer.VERSION) {
             hello.put("pointsVersion", PointsPeer.VERSION);
@@ -311,7 +317,8 @@ public final class RemoteSession {
         store.putMetadata(peer.identity,peer.generation,"tasks_version",tasks ? "1" : "0");
         store.putMetadata(peer.identity,peer.generation,"tasks_cancel_version",
                 tasks && cancelVersion(response)==1 && hooks.taskCancelVersion()==1 ? "1" : "0");
-        rememberTaskEdits(peer, response, tasks);
+        boolean edits = rememberTaskEdits(peer, response, tasks);
+        rememberTaskRevisions(peer, response, edits);
         PointsOrder points = rememberPoints(peer, response);
         rememberTaskRefusalCosts(peer, response, tasks && points != PointsOrder.UNSUPPORTED);
         pointsProjectionDelta = points != PointsOrder.UNSUPPORTED && supportsPointsProjectionDelta(response);
@@ -413,7 +420,9 @@ public final class RemoteSession {
         boolean cancellation = tasks && cancelVersion(hello)==1 && hooks.taskCancelVersion()==1;
         store.putMetadata(peer.identity,peer.generation,"tasks_cancel_version",cancellation ? "1" : "0");
         if (cancellation) ready.put("taskCancelVersion",1);
-        if (rememberTaskEdits(peer, hello, tasks)) ready.put("taskEditVersion", TaskPeer.EDIT_VERSION);
+        boolean edits = rememberTaskEdits(peer, hello, tasks);
+        if (edits) ready.put("taskEditVersion", TaskPeer.EDIT_VERSION);
+        if (rememberTaskRevisions(peer, hello, edits)) ready.put("taskRevisionVersion", TaskPeer.REVISION_VERSION);
         PointsOrder points = rememberPoints(peer, hello);
         if (rememberTaskRefusalCosts(peer, hello, tasks && points != PointsOrder.UNSUPPORTED))
             ready.put("taskRefusalCostVersion", TaskPeer.REFUSAL_COST_VERSION);
@@ -1061,6 +1070,26 @@ public final class RemoteSession {
         }
         hooks.taskEditCapabilityChanged();
         return edits;
+    }
+
+    private boolean rememberTaskRevisions(RemoteStore.Peer peer, JSONObject frame, boolean edits) throws JSONException {
+        long remote = frame.has("taskRevisionVersion") ? RemoteProtocol.integer(frame, "taskRevisionVersion") : 0;
+        if (frame.has("taskRevisionVersion") && remote <= 0) throw new SecurityException("Invalid task revision capability");
+        boolean revisions = edits && remote == TaskPeer.REVISION_VERSION && hooks.taskRevisionVersion() == TaskPeer.REVISION_VERSION;
+        String version = revisions ? Integer.toString(TaskPeer.REVISION_VERSION) : "0";
+        boolean changed = store.authorityAccess(() -> {
+            synchronized (store) {
+                RemoteStore.Peer current = store.peer(peer.identity, peer.generation);
+                if (current == null || current.state != RemoteStore.State.ACTIVE || current.localRole != peer.localRole
+                        || !store.canExchange(current)) throw new SecurityException("Pairing revoked");
+                if (version.equals(store.metadata(peer.identity, peer.generation, TaskPeer.REVISION_CAPABILITY, "0")))
+                    return false;
+                store.putMetadata(peer.identity, peer.generation, TaskPeer.REVISION_CAPABILITY, version);
+                return true;
+            }
+        });
+        if (changed) hooks.taskRevisionCapabilityChanged();
+        return revisions;
     }
 
     private boolean rememberTaskRefusalCosts(RemoteStore.Peer peer, JSONObject frame, boolean taskPoints) throws JSONException {

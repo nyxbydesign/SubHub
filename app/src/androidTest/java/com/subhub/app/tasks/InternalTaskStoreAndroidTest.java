@@ -68,6 +68,35 @@ public final class InternalTaskStoreAndroidTest {
         assertEquals("Existing reads never perform new-create admission", 1, admissions.get());
     }
 
+    @Test public void ownedSubSubmissionProducesOneAutomaticApprovalWithoutAReviewNotice() throws Exception {
+        opened = open();
+        String scope = InternalTaskBackend.DATA_SCOPE;
+        long now = System.currentTimeMillis();
+        LocalDateTime start = Instant.ofEpochMilli(now - 60_000).atZone(ZoneOffset.UTC).toLocalDateTime()
+                .withSecond(0).withNano(0);
+        TaskDefinition task = new TaskDefinition("auto_owned_task", "Owned read", "", start, ZoneOffset.UTC,
+                300_000, Set.of(), true, false, null, 8, 0, true);
+        TaskAction assign = new TaskAction("auto_owned_assign", task.id, TaskAction.Kind.CREATE, null,
+                now - 60_000, "", "", List.of(), task);
+        TaskAction proof = new TaskAction("auto_owned_proof", task.id, TaskAction.Kind.SUBMIT,
+                start.toLocalDate(), now, "Read", "", List.of(), null);
+        assertTrue(opened.appendInternal(scope, assign, true));
+        assertThrows(SecurityException.class, () -> opened.appendInternal("foreign_scope", proof, false));
+        assertTrue(opened.appendInternal(scope, proof, false));
+        assertFalse(opened.appendInternal(scope, proof, false));
+        opened.close(); opened = open();
+        TaskEngine restored = opened.load(scope);
+        TaskEngine.Occurrence occurrence = restored.occurrence(task.id, proof.date, now);
+        assertEquals(TaskEngine.Status.ACCEPTED, occurrence.status);
+        assertEquals(proof.id, occurrence.review.submissionId);
+        assertEquals(List.of(new TaskRuntime.PointsCredit(occurrence.id, 8, occurrence.review.at, task.title)),
+                TaskRuntime.approvedPoints(restored));
+        assertTrue(opened.pending(scope).isEmpty());
+        assertTrue(opened.pendingNotices(scope).stream().anyMatch(effect -> effect.action.id.equals(occurrence.review.id)
+                && effect.action.kind == TaskAction.Kind.ACCEPT));
+        assertEquals(3, opened.outgoingThrough(scope));
+    }
+
     @Test public void interruptedOrUnacknowledgedCreationPreservesOwnedBytes() throws Exception {
         byte[] partial = {1, 2, 3, 4};
         Files.write(file.toPath(), partial);
