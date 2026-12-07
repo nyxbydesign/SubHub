@@ -113,7 +113,7 @@ public final class TaskRepository {
     }
     public TaskEngine engine() throws Exception { return internal != null ? internal.engine(internalGeneration, internalController) : runtime().store.load(target().scope); }
     public List<TaskEngine.Occurrence> list(long now) throws Exception {
-        return occurrences(sweptEngine(now), now);
+        return occurrences(sweptEngine(now), now, false);
     }
 
     TaskEngine sweptEngine(long now) throws Exception {
@@ -123,11 +123,18 @@ public final class TaskRepository {
         return engine();
     }
 
-    static List<TaskEngine.Occurrence> occurrences(TaskEngine engine, long now) {
+    static List<TaskEngine.Occurrence> occurrences(TaskEngine engine, long now, boolean retainOverdueOneTime) {
         List<TaskEngine.Occurrence> result = new ArrayList<>(engine.recorded(now));
         Set<String> present = new HashSet<>(); for (TaskEngine.Occurrence row : result) present.add(row.id);
         for (TaskDefinition task : engine.definitions()) {
             if (engine.seriesRefused(task.id) || engine.seriesCancelled(task.id)) continue;
+            if (retainOverdueOneTime && !task.recurring()) {
+                // The Dom must be able to cancel the task while the Sub's deadline outcome is pending.
+                LocalDate date = engine.schedule(task.id).definition().firstStart.toLocalDate();
+                TaskEngine.Occurrence row = engine.occurrence(task.id, date, now);
+                if (!row.inHistory() && present.add(row.id)) result.add(row);
+                continue;
+            }
             LocalDate today = Instant.ofEpochMilli(now).atZone(task.zone).toLocalDate();
             // Older terms may still have an open, overlapping occurrence after a schedule edit.
             long duration = engine.hasPublishedReward(engine.schedule(task.id).revisionId())

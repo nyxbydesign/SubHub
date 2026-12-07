@@ -39,6 +39,31 @@ public class TaskPersistenceAndroidTest {
         assertEquals(1, store.receive(sub, store.outgoing(dom, 0), true, false));
     }
 
+    @Test public void overdueOneTimeRemainsCancellableOnTheDomTasksPage() throws Exception {
+        TaskDefinition oneTime = new TaskDefinition("overdue-one-time", "One-time task", "", task.firstStart, task.zone,
+                task.durationMillis, Set.of(), false, false, null);
+        assertTrue(store.append(dom, create(), true, false));
+        assertTrue(store.append(dom, new TaskAction("assign-one-time", oneTime.id, TaskAction.Kind.CREATE, null,
+                start - 1_000, "", "", List.of(), oneTime), true, false));
+        long now = start + Duration.ofDays(45).toMillis();
+        TaskEngine before = store.load(dom);
+        List<TaskEngine.Occurrence> authorRows = TaskRepository.occurrences(before, now, true);
+        TaskEngine.Occurrence unresolved = authorRows.stream().filter(row -> row.task.id.equals(oneTime.id)).findFirst()
+                .orElseThrow(() -> new AssertionError("Overdue one-time task is missing"));
+        assertEquals(TaskEngine.Status.ACTIVE, unresolved.status);
+        assertEquals(oneTime.occurrenceId(date), unresolved.id);
+        assertFalse(authorRows.stream().anyMatch(row -> row.id.equals(task.occurrenceId(date))));
+        assertFalse(TaskRepository.occurrences(before, now, false).stream().anyMatch(row -> row.id.equals(unresolved.id)));
+
+        assertTrue(store.append(dom, new TaskAction("cancel-one-time", oneTime.id, TaskAction.Kind.CANCEL_ONCE,
+                unresolved.date, now, "", "", List.of(), null), true, false));
+        List<TaskEngine.Occurrence> closed = TaskRepository.occurrences(store.load(dom), now, true).stream()
+                .filter(row -> row.id.equals(unresolved.id)).collect(java.util.stream.Collectors.toList());
+        assertEquals(1, closed.size());
+        assertEquals(TaskEngine.Status.CANCELLED, closed.get(0).status);
+        assertTrue(closed.get(0).inHistory());
+    }
+
     @Test public void automaticApprovalCommitsWithReceiptAndOneRewardAfterReopen() throws Exception {
         task = new TaskDefinition(task.id, task.title, task.text, task.firstStart, task.zone,
                 task.durationMillis, task.weekdays, true, true, null, 12, 0, true);

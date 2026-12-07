@@ -62,6 +62,7 @@ import java.time.DayOfWeek;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.time.format.FormatStyle;
@@ -187,6 +188,7 @@ public final class TasksAndroidTest {
     }
 
     @Test public void createWithNativeControlsAndRetainAuthorDraftAfterRecreation() throws Exception {
+        assertFirstSelectedWeekdayPreservesDueTimeAcrossDst();
         try (ActivityScenario<TasksActivity> page = launch()) {
             awaitTag(page, "tasks_summary");
             page.onActivity(activity -> {
@@ -284,6 +286,23 @@ public final class TasksAndroidTest {
             }
             assertEquals("Returning to the list must not submit another CREATE", 1, creates);
         }
+    }
+
+    private static void assertFirstSelectedWeekdayPreservesDueTimeAcrossDst() {
+        ZoneId zone = ZoneId.of("America/New_York");
+        LocalDate anchor = LocalDate.of(2027, 3, 13);
+        LocalTime start = LocalTime.of(1, 0), due = LocalTime.of(4, 0);
+        Set<DayOfWeek> weekdays = Set.of(DayOfWeek.SUNDAY);
+        LocalDate first = TasksActivity.firstScheduledDate(anchor, weekdays);
+        assertEquals(LocalDate.of(2027, 3, 14), first);
+        long length = TasksActivity.scheduleLength(first, start, due, 0, zone);
+        TaskDefinition task = new TaskDefinition("dst-sunday", "Sunday task", "", anchor.atTime(start), zone,
+                length, weekdays, false, false, null);
+        assertEquals(anchor, task.firstStart.toLocalDate());
+        assertEquals(first, task.nextDate(anchor));
+        assertEquals(2 * 60 * 60_000L, task.durationMillis);
+        assertEquals(due, task.end(first).atZone(zone).toLocalTime());
+        assertEquals(anchor, TasksActivity.firstScheduledDate(anchor, Set.of()));
     }
 
     @Test public void subOnlyHeaderSurvivesDetailBackAndRecreation() throws Exception {

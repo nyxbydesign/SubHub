@@ -1315,8 +1315,12 @@ public final class TasksActivity extends RolePage {
         if (days.isEmpty()) return null;
         LocalDate next = LocalDate.now(original.zone).plusDays(1);
         if (original.firstStart.toLocalDate().isAfter(next)) next = original.firstStart.toLocalDate();
-        while (!days.contains(next.getDayOfWeek())) next = next.plusDays(1);
-        return next.getYear() > 2100 ? null : next;
+        return firstScheduledDate(next, days);
+    }
+
+    static LocalDate firstScheduledDate(LocalDate date, Set<DayOfWeek> days) {
+        while (!days.isEmpty() && !days.contains(date.getDayOfWeek())) date = date.plusDays(1);
+        return date.getYear() > 2100 ? null : date;
     }
 
     private void renderScheduleNotes(TaskDefinition original, TextView next, TextView overnight) {
@@ -1419,10 +1423,16 @@ public final class TasksActivity extends RolePage {
             InputFocusPolicy.showError(schedule.dueDays, getString(R.string.tasks_due_days_error));
             return;
         }
-        LocalDate reference = revising && existing.recurring() ? nextEditedDate(existing, weekdays) : anchor;
+        // The entered date anchors the plan. Wall times must be resolved on its first actual occurrence.
+        LocalDate reference = revising && existing.recurring() ? nextEditedDate(existing, weekdays)
+                : firstScheduledDate(anchor, weekdays);
         if (reference == null) {
-            model.message = R.string.tasks_edit_changed;
-            render();
+            if (schedule.date != null)
+                InputFocusPolicy.showError(schedule.date, getString(R.string.tasks_enter_calendar_date));
+            else {
+                model.message = R.string.tasks_edit_changed;
+                render();
+            }
             return;
         }
         long length = unchangedClock(existing, anchor) ? existing.durationMillis
@@ -1495,7 +1505,7 @@ public final class TasksActivity extends RolePage {
                 && (!multi || draft.getString("due_days", "").trim().equals(draft.getString("original_due_days")));
     }
 
-    private static long scheduleLength(LocalDate date, LocalTime start, LocalTime due, int offset, ZoneId zone) {
+    static long scheduleLength(LocalDate date, LocalTime start, LocalTime due, int offset, ZoneId zone) {
         Instant from = date.atTime(start).atZone(zone).withEarlierOffsetAtOverlap().toInstant();
         Instant until = date.plusDays(offset).atTime(due).atZone(zone).withEarlierOffsetAtOverlap().toInstant();
         return Duration.between(from, until).toMillis();
@@ -1868,7 +1878,7 @@ public final class TasksActivity extends RolePage {
             catch (IllegalStateException unavailable) { value.zone = null; }
             long now = System.currentTimeMillis();
             TaskEngine engine = repo.sweptEngine(now);
-            value.rows = TaskRepository.occurrences(engine, now);
+            value.rows = TaskRepository.occurrences(engine, now, value.dom);
             value.plan(engine, now);
             List<Object> content = new ArrayList<>(java.util.Arrays.asList(value.scope, value.name, value.zone,
                     value.valid, value.dom, value.allowed, value.chosen, value.canCreate, value.canEdit, value.canOptOut,
