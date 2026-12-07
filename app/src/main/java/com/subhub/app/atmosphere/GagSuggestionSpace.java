@@ -1,6 +1,7 @@
 package com.subhub.app.atmosphere;
 
 import android.view.inputmethod.InputConnection;
+import java.util.function.BooleanSupplier;
 
 /** Remembers where a suggestion can be followed by a separator. */
 record GagSuggestionSpace(InputConnection input, GagDeleteSuggestion.Snapshot position, int previousCursor) {
@@ -52,7 +53,12 @@ record GagSuggestionSpace(InputConnection input, GagDeleteSuggestion.Snapshot po
     // Typing before existing whitespace still needs a separator on the left of the new word.
     // Next-word predictions only use a virtual separator when there is no existing boundary.
     boolean matchesVirtualSeparator(InputConnection current) {
-        return needsSpace(position.right()) && matches(current);
+        return matchesVirtualSeparator(current, () -> true);
+    }
+
+    boolean matchesVirtualSeparator(InputConnection current, BooleanSupplier stillCurrent) {
+        return current == input && needsSpace(position.right())
+                && isExpected(GagDeleteSuggestion.editorSnapshot(current, stillCurrent));
     }
 
     private boolean isExpected(GagDeleteSuggestion.Snapshot current) {

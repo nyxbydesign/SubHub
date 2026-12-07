@@ -94,13 +94,26 @@ final class PointsShopIcons {
             Predicate<String> validImage) throws JSONException {
         if (page.length() != requested.size()) throw new JSONException("Incomplete Points shop icon page");
         var contents = new LinkedHashMap<>(images);
-        for (String hash : requested) {
-            String encoded = image(page.get(hash));
-            if (!hash.equals(imageDigest(encoded)) || !validImage.test(encoded))
-                throw new JSONException("Invalid Points shop icon image");
-            contents.put(hash, encoded);
-        }
+        for (String hash : requested) contents.put(hash, verifiedImage(page, hash, validImage));
         return retain(offered, contents);
+    }
+
+    static String verifiedImage(JSONObject page, String hash, Predicate<String> validImage) throws JSONException {
+        String encoded = image(page.get(hash));
+        if (!hash.equals(imageDigest(encoded)) || !validImage.test(encoded))
+            throw new JSONException("Invalid Points shop icon image");
+        return encoded;
+    }
+
+    PointsShopIcons reconcile(Map<String, String> offered, Map<String, String> verified) {
+        var available = new LinkedHashMap<>(images);
+        available.putAll(verified);
+        var visible = new LinkedHashMap<String, String>();
+        offered.forEach((item, hash) -> {
+            String retained = available.containsKey(hash) ? hash : refs.get(item);
+            if (retained != null) visible.put(item, retained);
+        });
+        return retain(visible, available);
     }
 
     private static PointsShopIcons retain(Map<String, String> candidates, Map<String, String> available) {

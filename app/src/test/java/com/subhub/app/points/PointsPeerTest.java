@@ -201,6 +201,211 @@ public final class PointsPeerTest {
         assertOperationsOnly(forged);
     }
 
+    @Test public void negotiatedCatalogSendsAnEditAndPreservesTheFullProjection() throws Exception {
+        PointsCatalogBlock.Cache cache = new PointsCatalogBlock.Cache();
+        JSONArray original = catalogItems(24);
+        JSONObject rewards = new JSONObject().put("synthetic-task", 8);
+        JSONObject cold = catalogProjection(original, rewards);
+        JSONObject coldPage = page();
+        Wire initial = catalogOffer(coldPage, cold, cache);
+        assertEquals(RemoteProtocol.canonical(cold), RemoteProtocol.canonical(catalogPayload(initial)));
+
+        JSONArray edited = new JSONArray(original.toString());
+        edited.getJSONObject(7).put("price", 400);
+        JSONObject full = catalogProjection(edited, rewards).put("acknowledged", new JSONArray().put(REQUEST));
+        JSONObject request = catalogRequest(original, rewards, REQUEST);
+        Wire compact = catalogOffer(request, full, cache);
+        Wire legacy = catalogOffer(request, full, null);
+        JSONObject compactPayload = catalogPayload(compact);
+        JSONObject block = compactPayload.getJSONObject(PointsCatalogBlock.BLOCK);
+        assertEquals(1, block.getJSONArray("changes").length());
+        assertEquals(400, block.getJSONArray("changes").getJSONObject(0).getInt("price"));
+        assertFalse(block.has("order"));
+        assertFalse(block.has("taskRewards"));
+        assertFalse(compactPayload.getJSONObject("ledger").has("items"));
+
+        Wire compactSub = acceptCatalog(request, compact, original, rewards, full, cache);
+        Wire ordinarySub = acceptCatalog(request, legacy, original, rewards, full, null);
+        int before = legacy.output.size() + ordinarySub.output.size();
+        int after = compact.output.size() + compactSub.output.size();
+        assertTrue("Sparse edit should reduce both directions of the framed exchange", after < before / 2);
+        System.out.println("POINTS_CATALOG_EDIT_WIRE_BYTES baseline=" + before + " candidate=" + after);
+    }
+
+    @Test public void catalogBlocksKeepExplicitReordersAndImplicitRemovalOrder() throws Exception {
+        PointsCatalogBlock.Cache cache = new PointsCatalogBlock.Cache();
+        JSONArray original = catalogItems(24);
+        JSONObject rewards = new JSONObject().put("synthetic-task", 8);
+        catalogOffer(page(), catalogProjection(original, rewards), cache);
+
+        JSONArray reordered = new JSONArray().put(original.getJSONObject(23));
+        for (int i = 0; i < 23; i++) reordered.put(original.getJSONObject(i));
+        JSONObject orderRequest = catalogRequest(original, rewards);
+        JSONObject orderProjection = catalogProjection(reordered, rewards);
+        Wire order = catalogOffer(orderRequest, orderProjection, cache);
+        JSONObject ordered = catalogPayload(order).getJSONObject(PointsCatalogBlock.BLOCK);
+        assertEquals(24, ordered.getJSONArray("order").length());
+        assertFalse(ordered.has("changes"));
+        acceptCatalog(orderRequest, order, original, rewards, orderProjection, cache);
+
+        JSONArray removed = new JSONArray();
+        for (int i = 1; i < 24; i++) removed.put(reordered.getJSONObject(i));
+        JSONObject newRewards = new JSONObject().put("synthetic-task", 12);
+        JSONObject removeRequest = catalogRequest(reordered, rewards);
+        JSONObject removalProjection = catalogProjection(removed, newRewards);
+        Wire removal = catalogOffer(removeRequest, removalProjection, cache);
+        JSONObject compact = catalogPayload(removal).getJSONObject(PointsCatalogBlock.BLOCK);
+        assertEquals(reordered.getJSONObject(0).getString("id"), compact.getJSONArray("removed").getString(0));
+        assertEquals(12, compact.getJSONObject("taskRewards").getInt("synthetic-task"));
+        assertFalse(compact.has("order"));
+        assertFalse(compact.has("changes"));
+        acceptCatalog(removeRequest, removal, reordered, rewards, removalProjection, cache);
+    }
+
+    @Test public void catalogRetriesRetainABasisAndFallBackOnCacheMissOrSizeLoss() throws Exception {
+        PointsCatalogBlock.Cache cache = new PointsCatalogBlock.Cache();
+        JSONArray original = catalogItems(24);
+        JSONObject rewards = new JSONObject();
+        JSONObject full = catalogProjection(original, rewards);
+        catalogOffer(page(), full, cache);
+        JSONArray changed = new JSONArray(original.toString());
+        changed.getJSONObject(7).put("price", 400);
+        JSONObject next = catalogProjection(changed, rewards);
+        JSONObject request = catalogRequest(original, rewards);
+
+        Wire interrupted = new Wire(frame("points_operations", request));
+        assertThrows(IOException.class, () -> exchangeCatalog(author(next), interrupted, RemoteProtocol.Role.DOM, cache));
+        assertTrue(catalogPayload(interrupted).has(PointsCatalogBlock.BLOCK));
+        Wire retry = catalogOffer(request, next, cache);
+        assertEquals(RemoteProtocol.canonical(catalogPayload(interrupted)), RemoteProtocol.canonical(catalogPayload(retry)));
+        acceptCatalog(request, retry, original, rewards, next, cache);
+
+        Wire restarted = catalogOffer(request, next, new PointsCatalogBlock.Cache());
+        assertFalse(catalogPayload(restarted).has(PointsCatalogBlock.BLOCK));
+        assertEquals(RemoteProtocol.canonical(next), RemoteProtocol.canonical(catalogPayload(restarted)));
+        Wire otherCapability = new Wire(frame("points_operations", request), frame("points_complete", more(false)));
+        PointsPeer.exchange(author(next), otherCapability, PEER, GENERATION, RemoteProtocol.Role.DOM,
+                System.nanoTime() + TimeUnit.SECONDS.toNanos(10), ACTIVE, false, cache, false);
+        assertFalse(catalogPayload(otherCapability).has(PointsCatalogBlock.BLOCK));
+
+        JSONArray small = new JSONArray().put(new JSONObject().put("id", REQUEST));
+        JSONObject smallFull = catalogProjection(small, rewards);
+        catalogOffer(page(), smallFull, cache);
+        JSONObject smallChange = catalogProjection(new JSONArray().put(new JSONObject().put("id", REQUEST).put("price", 3)), rewards);
+        assertFalse(catalogPayload(catalogOffer(catalogRequest(small, rewards), smallChange, cache))
+                .has(PointsCatalogBlock.BLOCK));
+    }
+
+    @Test public void catalogRefusesDuplicatesWrongBasesAndUncommittedRestores() throws Exception {
+        PointsCatalogBlock.Cache cache = new PointsCatalogBlock.Cache();
+        JSONArray original = catalogItems(24);
+        JSONObject rewards = new JSONObject();
+        catalogOffer(page(), catalogProjection(original, rewards), cache);
+        JSONArray changed = new JSONArray(original.toString());
+        changed.getJSONObject(7).put("price", 400);
+        JSONObject request = catalogRequest(original, rewards);
+        JSONObject next = catalogProjection(changed, rewards);
+        Wire compact = catalogOffer(request, next, cache);
+        JSONObject duplicate = catalogPayload(compact);
+        JSONArray changes = duplicate.getJSONObject(PointsCatalogBlock.BLOCK).getJSONArray("changes");
+        changes.put(changes.getJSONObject(0));
+        assertThrows(JSONException.class, () -> PointsCatalogBlock.restore(duplicate, original, rewards));
+
+        JSONObject foreign = catalogPayload(compact);
+        foreign.getJSONObject(PointsCatalogBlock.BLOCK).put("basis", "f".repeat(64));
+        Wire wrongBasis = new Wire(frame("points_projection", foreign));
+        PointsPeer.Endpoint receiver = new Endpoint() {
+            @Override public JSONObject outgoingPage() { return request; }
+        };
+        assertThrows(JSONException.class, () -> exchangeCatalog(receiver, wrongBasis, RemoteProtocol.Role.SUB, cache));
+        assertOperationsOnly(wrongBasis);
+
+        JSONObject wrongResult = catalogPayload(compact);
+        wrongResult.getJSONObject(PointsCatalogBlock.BLOCK).put("head", "e".repeat(64));
+        assertThrows(JSONException.class, () -> PointsCatalogBlock.restore(wrongResult, original, rewards));
+        assertThrows(JSONException.class, () -> PointsCatalogBlock.restore(catalogPayload(compact), changed, rewards));
+
+        Wire unnegotiated = new Wire(frame("points_projection", catalogPayload(compact)));
+        assertThrows(SecurityException.class, () -> exchangeCatalog(receiver, unnegotiated, RemoteProtocol.Role.SUB, null));
+        assertOperationsOnly(unnegotiated);
+
+        Wire uncommitted = new Wire(frame("points_projection", catalogPayload(compact)));
+        assertThrows(IOException.class, () -> exchangeCatalog(new Endpoint() {
+            @Override public JSONObject outgoingPage() { return request; }
+            @Override public boolean acceptProjection(JSONObject projection) throws Exception {
+                PointsCatalogBlock.restore(projection, original, rewards);
+                throw new IOException("Synthetic projection commit failure");
+            }
+        }, uncommitted, RemoteProtocol.Role.SUB, cache));
+        assertOperationsOnly(uncommitted);
+        acceptCatalog(request, compact, original, rewards, next, cache);
+    }
+
+    private static Wire acceptCatalog(JSONObject request, Wire offer, JSONArray original, JSONObject rewards,
+            JSONObject expected, PointsCatalogBlock.Cache cache) throws Exception {
+        Wire wire = new Wire(frame("points_projection", catalogPayload(offer)));
+        assertFalse(exchangeCatalog(new Endpoint() {
+            @Override public JSONObject outgoingPage() { return request; }
+            @Override public boolean acceptProjection(JSONObject projection) throws Exception {
+                if (projection.has(PointsCatalogBlock.BLOCK)) PointsCatalogBlock.restore(projection, original, rewards);
+                assertEquals(RemoteProtocol.canonical(expected), RemoteProtocol.canonical(projection));
+                return false;
+            }
+        }, wire, RemoteProtocol.Role.SUB, cache));
+        ByteArrayInputStream sent = wire.sent();
+        assertEquals("points_operations", RemoteProtocol.read(sent).getString("type"));
+        assertEquals("points_complete", RemoteProtocol.read(sent).getString("type"));
+        return wire;
+    }
+
+    private static JSONObject catalogPayload(Wire offer) throws IOException, JSONException {
+        return RemoteProtocol.read(offer.sent()).getJSONObject("payload");
+    }
+
+    private static Wire catalogOffer(JSONObject request, JSONObject projection, PointsCatalogBlock.Cache cache)
+            throws Exception {
+        Wire wire = new Wire(frame("points_operations", request), frame("points_complete", more(false)));
+        assertFalse(exchangeCatalog(author(projection), wire, RemoteProtocol.Role.DOM, cache));
+        return wire;
+    }
+
+    private static PointsPeer.Endpoint author(JSONObject projection) {
+        return new Endpoint() {
+            @Override public JSONObject acceptPage(JSONObject page) { return projection; }
+        };
+    }
+
+    private static boolean exchangeCatalog(PointsPeer.Endpoint endpoint, Wire wire, RemoteProtocol.Role role,
+            PointsCatalogBlock.Cache cache) throws Exception {
+        return PointsPeer.exchange(endpoint, wire, PEER, GENERATION, role,
+                System.nanoTime() + TimeUnit.SECONDS.toNanos(10), ACTIVE, false, cache, true);
+    }
+
+    private static JSONObject catalogRequest(JSONArray items, JSONObject rewards, String... ids) throws JSONException {
+        return page(ids).put("more", false).put("historyThrough", 10)
+                .put("apps", new JSONObject().put("com.example.reading", "Reading"))
+                .put("features", new JSONObject().put("limits", "Time limits"))
+                .put("sessionPauses", true).put(PointsCatalogBlock.HEAD, PointsCatalogBlock.head(items, rewards));
+    }
+
+    private static JSONObject catalogProjection(JSONArray items, JSONObject rewards) throws JSONException {
+        JSONObject result = settledProjection().put("taskRewards", rewards);
+        result.getJSONObject("ledger").put("items", items);
+        return result;
+    }
+
+    private static JSONArray catalogItems(int count) throws JSONException {
+        Random ids = new Random(41);
+        JSONArray items = new JSONArray();
+        for (int i = 0; i < count; i++) {
+            String id = new UUID(ids.nextLong(), ids.nextLong()).toString();
+            String description = "Synthetic shop item " + i + " " + new UUID(ids.nextLong(), ids.nextLong());
+            items.put(PointsLedger.itemJson(new PointsRepository.Item(id, "Shop item " + i, description, 10 + i,
+                    "gift", PointsRepository.Effect.CUSTOM, java.util.List.of(), 0, true)));
+        }
+        return items;
+    }
+
     private static void assertFullProjection(JSONObject page, JSONObject projection) throws Exception {
         Wire wire = new Wire(frame("points_operations", page), frame("points_complete", more(false)));
         assertFalse(exchange(new Endpoint() {

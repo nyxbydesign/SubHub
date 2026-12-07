@@ -155,6 +155,72 @@ public final class PointsRepositoryAndroidTest {
         }
     }
 
+    @Test public void compactCatalogPersistsAnEditWithTheExistingPurchaseReceipt() throws Exception {
+        SharedPreferences points = context.getSharedPreferences("relationship_points", Context.MODE_PRIVATE);
+        List<String> ownedKeys = new ArrayList<>();
+        try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context)) {
+            RemoteStore sub = RemoteFeature.get(context).store;
+            RemoteStore.Peer subPeer = sub.peers(false).stream().findFirst().orElseThrow();
+            enable(sub, subPeer, points, ownedKeys);
+            JSONObject initialRequest = PointsRepository.outgoingPage(context, sub, subPeer);
+            fixture.switchDom();
+            RemoteStore dom = RemoteFeature.get(context).store;
+            RemoteStore.Peer domPeer = dom.peers(false).stream().findFirst().orElseThrow();
+            enable(dom, domPeer, points, ownedKeys);
+            PointsRepository author = new PointsRepository(context);
+            author.grant(fixture.subPerson, 100, "Catalog fixture credit");
+            for (int i = 0; i < 24; i++) {
+                author.saveItem(fixture.subPerson, new Item("", "Movie selection " + i,
+                        "Synthetic choice " + UUID.randomUUID(), 7 + i,
+                        "movie", Effect.CUSTOM, List.of(), 0));
+            }
+            PointsWire initial = new PointsWire(domPeer, "points_operations", initialRequest);
+            assertFalse(initial.exchange(context, dom, domPeer, true));
+            JSONObject full = initial.sentPayload();
+            assertFalse(full.has("catalogBlock"));
+
+            fixture.switchSub();
+            assertFalse(new PointsWire(subPeer, "points_projection", full).exchange(context, sub, subPeer, true));
+            PointsRepository buyer = new PointsRepository(context);
+            List<Item> retained = buyer.state(PersonId.LOCAL).items();
+            buyer.buy(PersonId.LOCAL, retained.get(0));
+            JSONObject request = PointsRepository.outgoingPage(context, sub, subPeer);
+            String purchase = request.getJSONArray("operations").getJSONObject(0).getString("id");
+            String subKey = ownedKeys.get(0);
+            String before = points.getString(subKey, "");
+
+            fixture.switchDom();
+            Item edited = retained.get(7);
+            author.saveItem(fixture.subPerson, new Item(edited.id(), edited.title(), edited.description(), 41,
+                    edited.icon(), edited.effect(), edited.targets(), edited.minutes(), edited.approvalRequired()));
+            PointsWire response = new PointsWire(domPeer, "points_operations", request);
+            assertFalse(response.exchange(context, dom, domPeer, true));
+            JSONObject compact = response.sentPayload();
+            assertEquals(1, compact.getJSONObject("catalogBlock").getJSONArray("changes").length());
+            assertEquals(purchase, compact.getJSONArray("acknowledged").getString(0));
+            assertEquals("buy:" + purchase, compact.getJSONArray("historyPage").getJSONObject(0).getString("id"));
+
+            fixture.switchSub();
+            PointsWire legacy = new PointsWire(subPeer, "points_projection", compact);
+            assertThrows(SecurityException.class, () -> legacy.exchange(context, sub, subPeer));
+            assertEquals(before, points.getString(subKey, ""));
+
+            assertFalse(new PointsWire(subPeer, "points_projection", compact).exchange(context, sub, subPeer, true));
+            ViewState settled = new PointsRepository(context).state(PersonId.LOCAL);
+            assertEquals(edited.id(), settled.items().get(7).id());
+            assertEquals(41, settled.items().get(7).price());
+            assertEquals(7, settled.spent());
+            assertBalances(settled, 93, 0);
+            JSONObject stored = new JSONObject(points.getString(subKey, ""));
+            assertEquals(0, stored.getJSONArray("outbox").length());
+            assertEquals(2, stored.getInt("historyThrough"));
+        } finally {
+            SharedPreferences.Editor cleanup = points.edit();
+            for (String key : ownedKeys) cleanup.remove(key);
+            assertTrue(cleanup.commit());
+        }
+    }
+
     private static final class PointsWire implements PeerTransport.Connection {
         private final String peerIdentity;
         private final ByteArrayInputStream input;
@@ -175,10 +241,14 @@ public final class PointsRepositoryAndroidTest {
         }
 
         boolean exchange(Context context, RemoteStore store, RemoteStore.Peer peer) throws Exception {
+            return exchange(context, store, peer, false);
+        }
+
+        boolean exchange(Context context, RemoteStore store, RemoteStore.Peer peer, boolean syncBlocks) throws Exception {
             return PointsPeer.exchange(context, store, this, peer,
                     System.nanoTime() + TimeUnit.SECONDS.toNanos(10), () -> {
                         assertEquals(RemoteStore.State.ACTIVE, store.peer(peer.identity, peer.generation).state);
-                    }, true);
+                    }, true, syncBlocks);
         }
 
         JSONObject sentPayload() throws Exception {

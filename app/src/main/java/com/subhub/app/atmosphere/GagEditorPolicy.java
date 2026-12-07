@@ -35,6 +35,7 @@ final class GagEditorPolicy {
         int variation = inputType & InputType.TYPE_MASK_VARIATION;
         return variation == InputType.TYPE_TEXT_VARIATION_NORMAL
                 || variation == InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE
-                || variation == InputType.TYPE_TEXT_VARIATION_LONG_MESSAGE;
+                || variation == InputType.TYPE_TEXT_VARIATION_LONG_MESSAGE
+                || variation == InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT;
     }
 }

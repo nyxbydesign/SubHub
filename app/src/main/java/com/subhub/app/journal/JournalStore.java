@@ -21,9 +21,10 @@ import org.json.JSONObject;
 /** Visibility, coalesced delivery records and receive receipts commit atomically. */
 public final class JournalStore extends SQLiteOpenHelper {
     public static final int PAGE_SIZE = 24, SYNC_PAGE = 16, MAX_ENTRIES = 1000;
+    private static final int DATABASE_VERSION = 2;
 
     public JournalStore(Context context) { this(context, "profile_journal_v1.db"); }
-    public JournalStore(Context context, String name) { super(context.getApplicationContext(), name, null, 1); }
+    public JournalStore(Context context, String name) { super(context.getApplicationContext(), name, null, DATABASE_VERSION); }
 
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE entries(id TEXT PRIMARY KEY,role TEXT NOT NULL,created INTEGER NOT NULL,body TEXT NOT NULL)");
@@ -32,10 +33,17 @@ public final class JournalStore extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE incoming(scope TEXT NOT NULL,id TEXT NOT NULL,created INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(scope,id))");
         db.execSQL("CREATE TABLE cursors(scope TEXT PRIMARY KEY,received INTEGER NOT NULL DEFAULT 0,offered INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE TABLE receipts(scope TEXT NOT NULL,seq INTEGER NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(scope,seq))");
+        indexOutgoingSequence(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        throw new IllegalStateException("Unsupported journal database version");
+        if (oldVersion != 1 || newVersion != DATABASE_VERSION)
+            throw new IllegalStateException("Unsupported journal database version");
+        indexOutgoingSequence(db);
+    }
+
+    private static void indexOutgoingSequence(SQLiteDatabase db) {
+        db.execSQL("CREATE INDEX journal_outgoing_scope_seq ON outgoing(scope,seq)");
     }
 
     synchronized void removeLocalDomScopes(Set<String> scopes) {
@@ -218,10 +226,22 @@ public final class JournalStore extends SQLiteOpenHelper {
         }
     }
 
+    synchronized long outgoingThrough(String relationship) {
+        try (Cursor row = getReadableDatabase().rawQuery("SELECT MAX(seq) FROM outgoing WHERE scope=?",
+                new String[]{scope(relationship)})) {
+            return row.moveToFirst() && !row.isNull(0) ? row.getLong(0) : 0;
+        }
+    }
+
     public synchronized JSONArray outgoing(String relationship, long after) throws JSONException {
+        return outgoing(relationship, after, true);
+    }
+
+    synchronized JSONArray outgoing(String relationship, long after, boolean offerPage) throws JSONException {
         scope(relationship);
         if (after < 0 || after > cursor(relationship, "offered")) throw new SecurityException("Unmatched journal cursor");
         JSONArray result = new JSONArray(); long through = after;
+        if (!offerPage) return result;
         int bytes = 0;
         try (Cursor c = getReadableDatabase().query("outgoing", new String[]{"seq", "body"}, "scope=? AND seq>?",
                 new String[]{relationship, Long.toString(after)}, null, null, "seq", Integer.toString(SYNC_PAGE))) {

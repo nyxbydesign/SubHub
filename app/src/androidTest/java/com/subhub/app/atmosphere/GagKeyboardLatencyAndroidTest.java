@@ -10,6 +10,8 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.graphics.Rect;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.os.SystemClock;
 import android.provider.Settings;
@@ -41,7 +43,10 @@ import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.regex.Pattern;
 
 /** Opt-in comparison through real Gag touches, the editor, and the original Censor service. */
 @SdkSuppress(minSdkVersion = 34)
@@ -60,6 +65,66 @@ public final class GagKeyboardLatencyAndroidTest {
             return new JSONObject().put("windowId", windowId).put("visible", visible).put("focused", focused)
                     .put("contentLength", length).put("expectedMatch", expectedMatch);
         }
+    }
+
+    @Test public void delayedPredictionReadKeepsImeMainResponsiveAndPreservesTypingOrder() throws Exception {
+        Assume.assumeTrue("Explicit isolated-guest diagnostic", "true".equals(InstrumentationRegistry.getArguments()
+                .getString("gag_latency_fixture")));
+        assertTrue(BuildConfig.DEBUG && (Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish")));
+        assertEquals(IME, secure(Settings.Secure.DEFAULT_INPUT_METHOD));
+        assertTrue(new KeyboardPreferences(context).get(KeyboardOptions.Toggle.SUGGESTIONS));
+
+        ui = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+        AccessibilityServiceInfo info = ui.getServiceInfo();
+        info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+        ui.setServiceInfo(info);
+        String token = Long.toUnsignedString(System.nanoTime(), 16);
+        String control = "am broadcast --receiver-foreground -a " + GagEditorFixtureActivity.SUGGESTION_READ_CONTROL
+                + token + " -p " + FIXTURE_PACKAGE;
+        boolean released = false;
+        try {
+            assertTrue(shell("am start -W -f 0x10008000 -a " + GagEditorFixtureActivity.ACTION + " -n "
+                    + FIXTURE_PACKAGE + "/" + GagEditorFixtureActivity.class.getName() + " --es "
+                    + GagEditorFixtureActivity.HOLD_SUGGESTION_READ + " " + token).contains("Status: ok"));
+            int editorWindowId = awaitEditor("", -1).windowId();
+            String prefix = "hello";
+            for (int i = 0; i < prefix.length(); i++) {
+                tap(awaitKey(String.valueOf(prefix.charAt(i)), false).bounds());
+                awaitEditor(prefix.substring(0, i + 1), editorWindowId);
+            }
+            Rect h = awaitKey("h", false).bounds();
+            Rect e = awaitKey("e", false).bounds();
+            tap(awaitKey(context.getString(R.string.gag_keyboard_space), true).bounds());
+            long entered = awaitHeldRead(control);
+            assertTrue("Observe the hold before an Android editor timeout can finish the read",
+                    SystemClock.uptimeMillis() - entered < 1_000L);
+            CountDownLatch mainHandled = new CountDownLatch(1);
+            new Handler(Looper.getMainLooper()).post(mainHandled::countDown);
+            assertTrue("The IME main looper can dispatch while the editor holds prediction IPC",
+                    mainHandled.await(600L, TimeUnit.MILLISECONDS));
+            assertTrue("Dispatch occurred before an Android editor timeout could finish the read",
+                    SystemClock.uptimeMillis() - entered < 1_700L);
+
+            tap(h, false);
+            tap(e, false);
+            assertTrue("Release exactly the editor request observed above",
+                    shell(control + " --ez release true").contains("result=2"));
+            released = true;
+            awaitEditor("hello he", editorWindowId);
+        } finally {
+            if (!released) shell(control + " --ez release true");
+        }
+    }
+
+    private long awaitHeldRead(String control) throws Exception {
+        Pattern held = Pattern.compile("result=1, data=\"([0-9]+)\"");
+        long deadline = SystemClock.uptimeMillis() + TIMEOUT_MS;
+        do {
+            var result = held.matcher(shell(control));
+            if (result.find()) return Long.parseLong(result.group(1));
+            SystemClock.sleep(20L);
+        } while (SystemClock.uptimeMillis() < deadline);
+        throw new AssertionError("The synthetic editor never entered its held prediction read");
     }
 
     @Test public void actualKeyDeliveryAndNextWordsWhileCensorIsIdleOrActive() throws Exception {
@@ -311,17 +376,21 @@ public final class GagKeyboardLatencyAndroidTest {
     }
 
     private long tap(Rect key) {
+        return tap(key, true);
+    }
+
+    private long tap(Rect key, boolean waitForDispatch) {
         long down = SystemClock.uptimeMillis();
-        injectTouch(down, down, MotionEvent.ACTION_DOWN, key);
+        injectTouch(down, down, MotionEvent.ACTION_DOWN, key, waitForDispatch);
         long up = SystemClock.uptimeMillis();
-        injectTouch(down, up, MotionEvent.ACTION_UP, key);
+        injectTouch(down, up, MotionEvent.ACTION_UP, key, waitForDispatch);
         return up;
     }
 
-    private void injectTouch(long down, long when, int action, Rect key) {
+    private void injectTouch(long down, long when, int action, Rect key, boolean waitForDispatch) {
         MotionEvent event = MotionEvent.obtain(down, when, action, key.centerX(), key.centerY(), 0);
         event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
-        try { assertTrue(ui.injectInputEvent(event, true)); }
+        try { assertTrue(ui.injectInputEvent(event, waitForDispatch)); }
         finally { event.recycle(); }
     }
 }

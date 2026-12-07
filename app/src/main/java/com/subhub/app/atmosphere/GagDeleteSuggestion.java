@@ -5,6 +5,7 @@ import android.view.inputmethod.ExtractedText;
 import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.SurroundingText;
+import java.util.function.BooleanSupplier;
 
 /** A short-lived witness for a forwarded Backspace when an editor sends no selection callback. */
 final class GagDeleteSuggestion {
@@ -51,20 +52,30 @@ final class GagDeleteSuggestion {
         return editorSnapshot(connection, BEFORE);
     }
 
+    static Snapshot editorSnapshot(InputConnection connection, BooleanSupplier current) {
+        return editorSnapshot(connection, BEFORE, current);
+    }
+
     private static Snapshot editorSnapshot(InputConnection connection, int before) {
+        return editorSnapshot(connection, before, () -> true);
+    }
+
+    private static Snapshot editorSnapshot(InputConnection connection, int before, BooleanSupplier current) {
+        if (!current.getAsBoolean()) return null;
         try {
             if (Build.VERSION.SDK_INT >= 31) {
                 SurroundingText text = connection.getSurroundingText(before, AFTER, 0);
                 if (text != null && text.getOffset() >= 0) {
-                    return snapshot(text.getText(), text.getOffset(), text.getSelectionStart(), text.getSelectionEnd(),
-                            before);
+                    return current.getAsBoolean() ? snapshot(text.getText(), text.getOffset(),
+                            text.getSelectionStart(), text.getSelectionEnd(), before) : null;
                 }
             }
             ExtractedTextRequest request = new ExtractedTextRequest();
             request.hintMaxChars = before + AFTER;
+            if (!current.getAsBoolean()) return null;
             ExtractedText text = connection.getExtractedText(request, 0);
-            return text == null ? null : snapshot(text.text, text.startOffset, text.selectionStart, text.selectionEnd,
-                    before);
+            return text == null || !current.getAsBoolean() ? null
+                    : snapshot(text.text, text.startOffset, text.selectionStart, text.selectionEnd, before);
         } catch (RuntimeException unavailable) {
             // Some editors do not support contextual reads. Forward the key anyway.
             return null;

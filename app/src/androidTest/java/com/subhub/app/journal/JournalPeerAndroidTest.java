@@ -14,6 +14,8 @@ import com.subhub.app.remote.RemotePersonRepository;
 import com.subhub.app.remote.RemoteProtocol;
 import com.subhub.app.remote.RemoteSession;
 import com.subhub.app.remote.RemoteStore;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -26,6 +28,7 @@ import java.net.Socket;
 import java.nio.file.Files;
 import java.security.SecureRandom;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Random;
@@ -173,10 +176,29 @@ public class JournalPeerAndroidTest {
     }
 
     private static PeerTransport.Connection socket(Socket socket, String remoteIdentity) {
+        return socket(socket, remoteIdentity, null, () -> {});
+    }
+
+    private static PeerTransport.Connection socket(Socket socket, String remoteIdentity, List<String> frames, Runnable afterStatus) {
         return new PeerTransport.Connection() {
             public String authenticatedPeerIdentity() { return remoteIdentity; }
             public InputStream input() throws IOException { return socket.getInputStream(); }
-            public OutputStream output() throws IOException { return socket.getOutputStream(); }
+            public OutputStream output() throws IOException {
+                OutputStream wire = socket.getOutputStream();
+                if (frames == null) return wire;
+                return new ByteArrayOutputStream() {
+                    @Override public void flush() throws IOException {
+                        byte[] bytes = toByteArray();
+                        reset();
+                        JSONObject frame = RemoteProtocol.read(new ByteArrayInputStream(bytes));
+                        String type = frame.optString("type");
+                        frames.add(type + (frame.has("outgoing") || frame.has("rows") ? ":compact" : ""));
+                        if ("journal_status".equals(type)) afterStatus.run();
+                        wire.write(bytes);
+                        wire.flush();
+                    }
+                };
+            }
             public void setReadTimeoutMillis(long timeout) {
                 try { socket.setSoTimeout((int) timeout); }
                 catch (IOException failure) { throw new IllegalStateException(failure); }
@@ -339,15 +361,105 @@ public class JournalPeerAndroidTest {
     }
 
     private boolean[] journalLane(PeerSyncLane lane) throws Exception {
+        return journalLane(lane, false, null, () -> {});
+    }
+
+    private boolean[] journalLane(PeerSyncLane lane, boolean syncBlocks, List<String> frames, Runnable afterDomStatus) throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
                 Socket domSocket = new Socket(InetAddress.getLoopbackAddress(), server.getLocalPort());
                 Socket subSocket = server.accept()) {
-            Future<Boolean> remote = serving.submit(() -> JournalPeer.exchange(sr, socket(subSocket, dt.localIdentity()),
-                    sp, deadline, lane, () -> {}));
-            boolean outbound = JournalPeer.exchange(dr, socket(domSocket, st.localIdentity()), dp, deadline, lane, () -> {});
+            Future<Boolean> remote = serving.submit(() -> JournalPeer.exchange(sr,
+                    socket(subSocket, dt.localIdentity(), frames, () -> {}), sp, deadline, lane, () -> {}, syncBlocks));
+            boolean outbound = JournalPeer.exchange(dr, socket(domSocket, st.localIdentity(), frames, afterDomStatus),
+                    dp, deadline, lane, () -> {}, syncBlocks);
             return new boolean[]{outbound, remote.get(18, TimeUnit.SECONDS)};
         }
+    }
+
+    @Test public void compactJournalPagesKeepLateCoalescedWritesAndWithdrawalsAcrossReconnect() throws Exception {
+        List<String> frames = Collections.synchronizedList(new ArrayList<>());
+        String source = JournalRuntime.scope(dp), destination = JournalRuntime.scope(sp);
+        JournalEntry original = entry("Shared body", null);
+        assertArrayEquals(new boolean[]{true, false}, journalLane(PeerSyncLane.INTERACTIVE, true, frames, () -> {
+            try {
+                dr.entries.save(true, original, Set.of(source));
+                dr.entries.save(true, new JournalEntry(original.id, original.created, original.updated + 1,
+                        "Latest body", null, List.of()), Set.of(source));
+            } catch (org.json.JSONException invalid) { throw new AssertionError(invalid); }
+        }));
+        assertEquals(List.of("journal_status:compact", "journal_status:compact"), frames);
+        assertEquals(0, sr.entries.received(destination));
+
+        frames.clear();
+        assertArrayEquals(new boolean[]{false, false}, journalLane(PeerSyncLane.INTERACTIVE, true, frames, () -> {}));
+        assertEquals(List.of("journal_status:compact", "journal_status:compact", "journal_changes:compact", "journal_receipt"), frames);
+        assertEquals(2, sr.entries.received(destination));
+        assertEquals("Latest body", sr.entries.entry(false, destination, original.id).text);
+
+        dr.entries.save(true, original, Set.of());
+        for (int i = 0; i < JournalStore.SYNC_PAGE; i++)
+            dr.entries.save(true, entry("Shared journal entry " + i, null), Set.of(source));
+        assertArrayEquals(new boolean[]{true, true}, journalLane(PeerSyncLane.INTERACTIVE, true, null, () -> {}));
+        assertNull(sr.entries.entry(false, destination, original.id));
+        sr.entries.close();
+        sr = new JournalRuntime(context, sub, sj, new File(root, "sub"));
+        assertArrayEquals(new boolean[]{false, false}, journalLane(PeerSyncLane.INTERACTIVE, true, null, () -> {}));
+        assertEquals(3L + JournalStore.SYNC_PAGE, sr.entries.received(destination));
+        assertEquals(JournalStore.SYNC_PAGE, sr.entries.shared(destination, 0).size());
+        assertNull(sr.entries.entry(false, destination, original.id));
+
+        frames.clear();
+        assertArrayEquals(new boolean[]{false, false}, journalLane(PeerSyncLane.INTERACTIVE, true, frames, () -> {}));
+        assertEquals(List.of("journal_status:compact", "journal_status:compact"), frames);
+        frames.clear();
+        assertArrayEquals(new boolean[]{false, false}, journalLane(PeerSyncLane.INTERACTIVE, false, frames, () -> {}));
+        assertEquals(List.of("journal_status", "journal_status", "journal_changes", "journal_changes"), frames);
+    }
+
+    @Test public void journalSequenceIndexUpgradesExistingScopesWithoutChangingReceiptsOrWithdrawals() throws Exception {
+        String source = JournalRuntime.scope(dp), destination = JournalRuntime.scope(sp);
+        String otherScope = "b".repeat(64) + "_unrelated";
+        JournalEntry withdrawn = entry("Originally shared", null), incoming = entry("Shared by the Sub", null);
+        dr.entries.save(true, withdrawn, Set.of(source));
+        assertEquals(1, sr.entries.receive(destination, dr.entries.outgoing(source, 0)));
+        sr.entries.save(false, incoming, Set.of(destination));
+        var receivedPage = sr.entries.outgoing(destination, 0);
+        assertEquals(1, dr.entries.receive(source, receivedPage));
+        dr.entries.save(true, withdrawn, Set.of());
+        dr.entries.save(true, entry("Other generation", null), Set.of(otherScope));
+
+        var fresh = dr.entries.getWritableDatabase();
+        assertEquals(2, fresh.getVersion());
+        assertTrue(usesOutgoingIndex(fresh, "SELECT MAX(seq) FROM outgoing WHERE scope=?", source));
+        fresh.execSQL("DROP INDEX journal_outgoing_scope_seq");
+        fresh.setVersion(1);
+        assertFalse(usesOutgoingIndex(fresh, "SELECT MAX(seq) FROM outgoing WHERE scope=?", source));
+        dr.entries.close();
+        dr = new JournalRuntime(context, dom, dj, new File(root, "dom"));
+
+        var upgraded = dr.entries.getReadableDatabase();
+        assertEquals(2, upgraded.getVersion());
+        assertTrue(usesOutgoingIndex(upgraded, "SELECT MAX(seq) FROM outgoing WHERE scope=?", source));
+        assertTrue(usesOutgoingIndex(upgraded, "SELECT 1 FROM outgoing WHERE scope=? AND seq>? LIMIT 1", source, "2"));
+        assertEquals(2, dr.entries.outgoingThrough(source));
+        assertEquals(3, dr.entries.outgoingThrough(otherScope));
+        assertTrue(dr.entries.hasOutgoingAfter(source, 1));
+        assertFalse(dr.entries.hasOutgoingAfter(source, 2));
+        assertThrows(SecurityException.class, () -> dr.entries.outgoing(source, 2));
+        assertEquals(1, dr.entries.received(source));
+        assertEquals(1, dr.entries.receive(source, receivedPage));
+        assertEquals(incoming.id, dr.entries.entry(true, source, incoming.id).id);
+        assertEquals(2, sr.entries.receive(destination, dr.entries.outgoing(source, 1)));
+        assertNull(sr.entries.entry(false, destination, withdrawn.id));
+    }
+
+    private static boolean usesOutgoingIndex(android.database.sqlite.SQLiteDatabase db, String select, String... args) {
+        try (var plan = db.rawQuery("EXPLAIN QUERY PLAN " + select, args)) {
+            while (plan.moveToNext())
+                if (plan.getString(3).contains("COVERING INDEX journal_outgoing_scope_seq")) return true;
+        }
+        return false;
     }
 
     @Test public void mediaResumesAcrossBoundedSessionsAndWithdrawalRemovesRemoteReferenceAndBytes() throws Exception {

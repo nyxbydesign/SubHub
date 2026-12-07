@@ -82,9 +82,25 @@ public final class GagRulesTest {
         int[] excluded = {InputType.TYPE_CLASS_NUMBER, InputType.TYPE_CLASS_PHONE,
                 text | InputType.TYPE_TEXT_VARIATION_PASSWORD, text | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
                 text | InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD, text | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS,
+                text | InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS,
                 text | InputType.TYPE_TEXT_VARIATION_URI, text | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS};
         for (int type : excluded) assertFalse(GagEditorPolicy.allowsReplacement("other", ownPackage, type, 0));
         assertTrue(GagEditorPolicy.allowsReplacement("other", ownPackage, text | InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE, 0));
         assertTrue(GagEditorPolicy.allowsReplacement("other", ownPackage, text | InputType.TYPE_TEXT_FLAG_MULTI_LINE, 0));
+    }
+
+    @Test public void ordinaryWebTextHonorsEditorOptOutAndPrivacy() {
+        String ownPackage = "com.subhub.app";
+        int webText = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT;
+        assertTrue(GagEditorPolicy.allowsReplacement("other", ownPackage, webText, 0));
+        assertTrue(GagEditorPolicy.allowsReplacement("other", ownPackage,
+                webText | InputType.TYPE_TEXT_FLAG_MULTI_LINE, 0));
+        assertFalse(GagEditorPolicy.allowsReplacement(ownPackage, ownPackage, webText, 0));
+        assertFalse(GagEditorPolicy.allowsReplacement("other", ownPackage, webText,
+                EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING));
+        assertFalse(GagEditorPolicy.allowsReplacement("other", ownPackage,
+                webText | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS, 0));
+        assertFalse(GagEditorPolicy.allowsReplacement("other", ownPackage,
+                webText | InputType.TYPE_TEXT_FLAG_AUTO_COMPLETE, 0));
     }
 }

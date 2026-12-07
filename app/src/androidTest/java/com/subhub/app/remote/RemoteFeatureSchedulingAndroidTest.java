@@ -253,9 +253,9 @@ public final class RemoteFeatureSchedulingAndroidTest {
         try {
             assertTrue(historyOccupied.await(5, TimeUnit.SECONDS));
             assertTrue(mediaOccupied.await(5, TimeUnit.SECONDS));
-            set("foreground", true);
             store.putMetadata(first.identity, first.generation, RemoteSession.MEDIA_LANE_VERSION, "1");
             store.putMetadata(second.identity, second.generation, RemoteSession.MEDIA_LANE_VERSION, "1");
+            assertForegroundMediaRearmsOnlyItsPendingRetry(first);
 
             invoke("requestBulk", historyRequest, first);
             invoke("requestMedia", mediaRequest, first, false);
@@ -285,6 +285,74 @@ public final class RemoteFeatureSchedulingAndroidTest {
             letMediaRun.countDown();
         }
     }
+
+    @SuppressWarnings("unchecked")
+    private void assertForegroundMediaRearmsOnlyItsPendingRetry(RemoteStore.Peer peer) throws Exception {
+        String scope = keyForTest(peer);
+        Object media = field("mediaQueue");
+        var retries = (Map<String, RemoteSyncCadence.TransferRetry>) member(media, "backoff");
+        var history = (Map<String, RemoteSyncCadence.TransferRetry>) member(field("historyQueue"), "backoff");
+        var wakes = (Map<String, ?>) member(media, "wakes");
+        var background = (AtomicInteger) field("backgroundWindows");
+        var timer = (ScheduledExecutorService) field("timer");
+        CountDownLatch clockPaused = new CountDownLatch(1), resumeClock = new CountDownLatch(1);
+        timer.execute(() -> {
+            clockPaused.countDown();
+            try { resumeClock.await(); }
+            catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
+        });
+        background.incrementAndGet();
+        try {
+            assertTrue(clockPaused.await(5, TimeUnit.SECONDS));
+            long now = SystemClock.elapsedRealtime();
+            var failure = RemoteSyncCadence.TransferRetry.failure(now, true, false, 8);
+            var historyFailure = RemoteSyncCadence.TransferRetry.failure(now, false, false, 8);
+            retries.put(scope, failure);
+            history.put(scope, historyFailure);
+            Class<?>[] request = {RemoteStore.Peer.class, boolean.class};
+            invoke("requestMedia", request, peer, false);
+            Object previous = wakes.get(scope);
+            assertNotNull(previous);
+            assertEquals(failure.due(false), member(previous, "at"));
+            invoke("requestMedia", request, peer, false);
+            assertSame(previous, wakes.get(scope));
+
+            set("foreground", true);
+            invoke("resumeForegroundTransfers", new Class<?>[0]);
+            Object shortened = wakes.get(scope);
+            assertNotNull(shortened);
+            assertNotSame(previous, shortened);
+            assertTrue(((Future<?>) member(previous, "future")).isCancelled());
+            assertEquals(failure.due(true), member(shortened, "at"));
+            assertEquals(failure.due(true), retries.get(scope).due(false));
+            assertSame(historyFailure, history.remove(scope));
+            invoke("requestMedia", request, peer, false);
+            assertSame(shortened, wakes.get(scope));
+
+            var diagnostics = (List<PeerSyncDiagnostics.Peer>) invoke("readSyncDiagnostics",
+                    new Class<?>[]{RemoteProtocol.Role.class}, RemoteProtocol.Role.DOM);
+            PeerSyncDiagnostics.Lane waiting = diagnostics.stream().map(PeerSyncDiagnostics.Peer::media)
+                    .filter(PeerSyncDiagnostics.Lane::requested).findFirst().orElseThrow();
+            assertEquals(PeerSyncDiagnostics.Waiting.RETRY, waiting.waiting());
+            assertTrue(waiting.retryAfterMillis() > 0 && waiting.retryAfterMillis() <= 15_000);
+
+            retries.put(scope, RemoteSyncCadence.TransferRetry.failure(now - 43_000, true, false, 8));
+            invoke("resumeForegroundTransfers", new Class<?>[0]);
+            assertNull(wakes.get(scope));
+            assertTrue(((Future<?>) member(shortened, "future")).isCancelled());
+            assertNotNull(((ThreadPoolExecutor) field("mediaOutgoing")).getQueue().peek());
+        } finally {
+            resumeClock.countDown();
+            background.decrementAndGet();
+        }
+    }
+
+    private static Object member(Object receiver, String name) throws ReflectiveOperationException {
+        Field field = receiver.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(receiver);
+    }
+
     private Object unchecked(String name){try{return field(name);}catch(Exception e){throw new AssertionError(e);}}
     @Test public void cancellationRetainsRunningAdmissionAndRejectedQueuedWorkReleasesOwnership()throws Exception{
         Set<String> busy=(Set<String>)field("busy");RemoteStore.Peer first=store.peer(identity(0),generation(0)),second=store.peer(identity(1),generation(1));

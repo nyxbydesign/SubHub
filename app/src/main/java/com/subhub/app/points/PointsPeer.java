@@ -10,7 +10,9 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.HashSet;
@@ -26,6 +28,7 @@ public final class PointsPeer {
     static final String PROJECTION_HEAD = "projectionHead";
     static final int MAX_OPERATIONS = 10;
     static final int MAX_FRAME_BYTES = 256 * 1024;
+    private static final PointsCatalogBlock.Cache CATALOG_BLOCKS = new PointsCatalogBlock.Cache();
 
     public static boolean timedEffectsSupported(RemoteStore store, RemoteStore.Peer peer) {
         return "1".equals(store.metadata(peer.identity, peer.generation, TIMED_EFFECTS, "0"));
@@ -46,15 +49,20 @@ public final class PointsPeer {
     private final long deadline;
     private final Runnable requireActive;
     private final boolean projectionDelta;
+    private final PointsCatalogBlock.Cache catalogBlocks;
+    private final PointsCatalogBlock.Audience catalogAudience;
 
     private PointsPeer(PeerTransport.Connection connection, String peerIdentity, String generation,
-            long deadline, Runnable requireActive, boolean projectionDelta) {
+            long deadline, Runnable requireActive, boolean projectionDelta,
+            PointsCatalogBlock.Cache catalogBlocks, boolean timedEffects) {
         this.connection = connection;
         this.peerIdentity = peerIdentity;
         this.generation = generation;
         this.deadline = deadline;
         this.requireActive = requireActive;
         this.projectionDelta = projectionDelta;
+        this.catalogBlocks = catalogBlocks;
+        this.catalogAudience = new PointsCatalogBlock.Audience(peerIdentity, generation, timedEffects);
     }
 
     public static boolean exchange(Context context, RemoteStore store, PeerTransport.Connection connection,
@@ -64,6 +72,12 @@ public final class PointsPeer {
 
     public static boolean exchange(Context context, RemoteStore store, PeerTransport.Connection connection,
             RemoteStore.Peer peer, long deadline, Runnable requireActive, boolean projectionDelta) throws Exception {
+        return exchange(context, store, connection, peer, deadline, requireActive, projectionDelta, false);
+    }
+
+    public static boolean exchange(Context context, RemoteStore store, PeerTransport.Connection connection,
+            RemoteStore.Peer peer, long deadline, Runnable requireActive, boolean projectionDelta, boolean syncBlocks)
+            throws Exception {
         Endpoint endpoint = new Endpoint() {
             @Override public JSONObject outgoingPage() throws Exception {
                 return PointsRepository.outgoingPage(context, store, peer, projectionDelta);
@@ -72,14 +86,15 @@ public final class PointsPeer {
                 return PointsRepository.acceptPage(context, store, peer, page);
             }
             @Override public boolean acceptProjection(JSONObject projection) throws Exception {
-                return PointsRepository.acceptProjection(context, store, peer, projection, projectionDelta);
+                return PointsRepository.acceptProjection(context, store, peer, projection, projectionDelta, syncBlocks);
             }
             @Override public void confirmProjectionHead(String head) throws Exception {
                 PointsRepository.confirmProjectionHead(context, store, peer, head);
             }
         };
         return exchange(endpoint, connection, peer.identity, peer.generation, peer.localRole,
-                deadline, requireActive, projectionDelta);
+                deadline, requireActive, projectionDelta, syncBlocks ? CATALOG_BLOCKS : null,
+                syncBlocks && timedEffectsSupported(store, peer));
     }
 
     static boolean exchange(Endpoint endpoint, PeerTransport.Connection connection, String peerIdentity,
@@ -90,7 +105,15 @@ public final class PointsPeer {
     static boolean exchange(Endpoint endpoint, PeerTransport.Connection connection, String peerIdentity,
             String generation, RemoteProtocol.Role localRole, long deadline, Runnable requireActive,
             boolean projectionDelta) throws Exception {
-        PointsPeer session = new PointsPeer(connection, peerIdentity, generation, deadline, requireActive, projectionDelta);
+        return exchange(endpoint, connection, peerIdentity, generation, localRole, deadline, requireActive,
+                projectionDelta, null, false);
+    }
+
+    static boolean exchange(Endpoint endpoint, PeerTransport.Connection connection, String peerIdentity,
+            String generation, RemoteProtocol.Role localRole, long deadline, Runnable requireActive,
+            boolean projectionDelta, PointsCatalogBlock.Cache catalogBlocks, boolean timedEffects) throws Exception {
+        PointsPeer session = new PointsPeer(connection, peerIdentity, generation, deadline, requireActive,
+                projectionDelta, catalogBlocks, timedEffects);
         session.check();
         return localRole == RemoteProtocol.Role.DOM ? session.dom(endpoint) : session.sub(endpoint);
     }
@@ -103,9 +126,10 @@ public final class PointsPeer {
         JSONObject projection = endpoint.acceptPage(page);
         validateAcknowledgements(projection, sent);
         if (!retainedHead.isEmpty() && retainedHead.equals(settledProjectionHead(projection))) {
-            projection = new JSONObject().put(PROJECTION_HEAD, retainedHead);
+            write("points_projection", new JSONObject().put(PROJECTION_HEAD, retainedHead));
+        } else {
+            writeProjection(page, projection);
         }
-        write("points_projection", projection);
         return booleanField(read("points_complete"), "more");
     }
 
@@ -124,6 +148,10 @@ public final class PointsPeer {
             return false;
         }
         int acknowledged = validateAcknowledgements(projection, sent);
+        if (projection.has(PointsCatalogBlock.BLOCK)) {
+            if (catalogBlocks == null) throw new SecurityException("Points catalog block was not negotiated");
+            PointsCatalogBlock.requireAdvertisedBasis(projection, page);
+        }
         check();
         boolean more = endpoint.acceptProjection(projection);
         // Continue a full outgoing page only if the remote ledger made measurable progress.
@@ -189,9 +217,40 @@ public final class PointsPeer {
         return (Boolean) value;
     }
 
-    private void write(String type, JSONObject payload) throws Exception {
-        JSONObject frame = new JSONObject().put("version", RemoteProtocol.VERSION).put("pointsVersion", VERSION)
+    private static JSONObject frame(String type, String generation, JSONObject payload) throws JSONException {
+        return new JSONObject().put("version", RemoteProtocol.VERSION).put("pointsVersion", VERSION)
                 .put("generation", generation).put("type", type).put("payload", payload);
+    }
+
+    private void writeProjection(JSONObject page, JSONObject projection) throws Exception {
+        JSONObject block = catalogBlocks == null ? null : catalogBlocks.offer(catalogAudience, page, projection);
+        if (block == null) {
+            write("points_projection", projection);
+            return;
+        }
+        JSONObject compactFrame = frame("points_projection", generation, block);
+        if (!fits(compactFrame)) {
+            write("points_projection", projection);
+            return;
+        }
+        JSONObject fullFrame = frame("points_projection", generation, projection);
+        requireBounded(fullFrame);
+        ByteArrayOutputStream full = encode(fullFrame);
+        ByteArrayOutputStream compact = encode(compactFrame);
+        connection.setReadTimeoutMillis(check());
+        OutputStream output = connection.output();
+        (compact.size() < full.size() ? compact : full).writeTo(output);
+        output.flush();
+    }
+
+    private static ByteArrayOutputStream encode(JSONObject frame) throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        RemoteProtocol.write(bytes, frame);
+        return bytes;
+    }
+
+    private void write(String type, JSONObject payload) throws Exception {
+        JSONObject frame = frame(type, generation, payload);
         requireBounded(frame);
         connection.setReadTimeoutMillis(check());
         RemoteProtocol.write(connection.output(), frame);
@@ -207,8 +266,16 @@ public final class PointsPeer {
         return frame.getJSONObject("payload");
     }
 
+    static void requireProjectionBounded(String generation, JSONObject projection) throws IOException, JSONException {
+        requireBounded(frame("points_projection", generation, projection));
+    }
+
+    private static boolean fits(JSONObject frame) {
+        return RemoteProtocol.canonical(frame).getBytes(StandardCharsets.UTF_8).length <= MAX_FRAME_BYTES;
+    }
+
     private static void requireBounded(JSONObject frame) throws IOException {
-        if (RemoteProtocol.canonical(frame).getBytes(StandardCharsets.UTF_8).length > MAX_FRAME_BYTES)
+        if (!fits(frame))
             throw new IOException("Points frame exceeds size limit");
     }
 

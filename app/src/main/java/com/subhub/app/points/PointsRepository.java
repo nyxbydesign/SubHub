@@ -743,13 +743,6 @@ public final class PointsRepository {
         return new PointsRepository(context, authority).outgoing(peer, projectionDelta);
     }
 
-    private static final String CATALOG_HEAD = "catalogHead";
-
-    private static String catalogDigest(JSONArray items, JSONObject taskRewards) {
-        String catalog = RemoteProtocol.canonical(items) + RemoteProtocol.canonical(taskRewards);
-        return RemoteProtocol.sha256(catalog.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-    }
-
     private static boolean timedOperation(JSONObject row) {
         if (row == null) return false;
         JSONObject item = row.optJSONObject("item");
@@ -782,7 +775,7 @@ public final class PointsRepository {
             int through = historyThroughForMode(state.historyThrough, state.historyWithEffects, effects);
             JSONObject page = new JSONObject().put("operations", ops).put("more", sendable > PAGE_SIZE).put("historyThrough", through)
                     .put("apps", new JSONObject(apps)).put("features", new JSONObject(features))
-                    .put("sessionPauses", true).put(CATALOG_HEAD, catalogDigest(state.ledger.catalog(effects),
+                    .put("sessionPauses", true).put(PointsCatalogBlock.HEAD, PointsCatalogBlock.head(state.ledger.catalog(effects),
                             new JSONObject(state.taskRewards)));
             if (projectionDelta && state.historyWithEffects == effects && !state.projectionHead.isEmpty() && quiescentProjection(state)
                     && state.ledger.apps.equals(apps) && state.ledger.features.equals(features))
@@ -874,11 +867,11 @@ public final class PointsRepository {
                         TaskPeer.refusalCostsSupported(authority, peer), effects).put("acknowledged", acknowledged)
                         .put("historyFrom", through).put("historyPage", history).put("historyMore", historyMore);
                 JSONObject ledger = result.getJSONObject("ledger");
-                String catalog = catalogDigest(ledger.getJSONArray("items"), result.getJSONObject("taskRewards"));
-                if (catalog.equals(page.opt(CATALOG_HEAD))) {
+                String catalog = PointsCatalogBlock.head(ledger.getJSONArray("items"), result.getJSONObject("taskRewards"));
+                if (catalog.equals(page.opt(PointsCatalogBlock.HEAD))) {
                     ledger.remove("items");
                     result.remove("taskRewards");
-                    result.put(CATALOG_HEAD, catalog);
+                    result.put(PointsCatalogBlock.HEAD, catalog);
                 }
                 fitHistoryToFrame(result, state.ledger, through, history, historyMore, effects);
                 if (changed) write(peer, state);
@@ -931,7 +924,12 @@ public final class PointsRepository {
 
     static boolean acceptProjection(Context context, RemoteStore authority, Peer peer, JSONObject projection,
             boolean projectionDelta) throws Exception {
-        return new PointsRepository(context, authority).receive(peer, projection, projectionDelta);
+        return acceptProjection(context, authority, peer, projection, projectionDelta, false);
+    }
+
+    static boolean acceptProjection(Context context, RemoteStore authority, Peer peer, JSONObject projection,
+            boolean projectionDelta, boolean syncBlocks) throws Exception {
+        return new PointsRepository(context, authority).receive(peer, projection, projectionDelta, syncBlocks);
     }
 
     static void confirmProjectionHead(Context context, RemoteStore authority, Peer peer, String head) throws JSONException {
@@ -953,9 +951,7 @@ public final class PointsRepository {
                 .noneMatch(purchase -> purchase.status() == Status.APPLYING);
     }
 
-    private boolean receive(Peer peer, JSONObject projection, boolean projectionDelta) throws Exception {
-        // The catalog reference can be expanded during decoding. Keep the digest of the wire object.
-        String offeredHead = projectionDelta ? PointsPeer.settledProjectionHead(projection) : "";
+    private boolean receive(Peer peer, JSONObject projection, boolean projectionDelta, boolean syncBlocks) throws Exception {
         Map<String, String> appOptions = PointsEffects.appOptions(context, peer);
         Map<String, String> featureOptions = PointsFeaturePauses.options(context, peer);
         PointsLedger ledger;
@@ -968,13 +964,20 @@ public final class PointsRepository {
             State state = read(peer);
             boolean effects = PointsPeer.timedEffectsSupported(authority, peer);
             PointsLedger previous = state.ledger;
+            if (projection.has(PointsCatalogBlock.BLOCK)) {
+                if (!syncBlocks) throw new SecurityException("Points catalog block was not negotiated");
+                PointsCatalogBlock.restore(projection, previous.catalog(effects), new JSONObject(state.taskRewards));
+                PointsPeer.requireProjectionBounded(peer.generation, projection);
+            }
+            // Catalog deltas restore the full projection. The older catalog reference keeps its wire digest.
+            String offeredHead = projectionDelta ? PointsPeer.settledProjectionHead(projection) : "";
             JSONObject wireLedger = projection.getJSONObject("ledger");
             JSONObject wireRewards = projection.optJSONObject("taskRewards");
-            if (projection.has(CATALOG_HEAD)) {
+            if (projection.has(PointsCatalogBlock.HEAD)) {
                 JSONArray items = previous.catalog(effects);
                 JSONObject cachedRewards = new JSONObject(state.taskRewards);
                 if (wireLedger.has("items") || wireRewards != null
-                        || !catalogDigest(items, cachedRewards).equals(projection.get(CATALOG_HEAD)))
+                        || !PointsCatalogBlock.head(items, cachedRewards).equals(projection.get(PointsCatalogBlock.HEAD)))
                     throw new JSONException("Unexpected Points catalog reference");
                 wireLedger.put("items", items);
                 wireRewards = cachedRewards;
