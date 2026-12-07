@@ -65,7 +65,12 @@ public final class PointsRepository {
         }
     }
     public record Request(String id, Item item, Status status, long at, String detail, boolean cancelable,
-                          boolean itemUse, boolean waitingPurchase) {}
+                          boolean itemUse, boolean waitingPurchase) {
+        boolean isOpen() {
+            return status == Status.QUEUED || status == Status.PENDING
+                    || status == Status.CANCELLING || status == Status.APPLYING;
+        }
+    }
     enum ActivityKind { PURCHASED, PURCHASE_FAILED, USED, USE_DENIED, USE_CANCELLED, USE_FAILED, RETURNED }
     record InventoryEvent(ActivityKind kind, String copyId, String useId, Item item, long expiresAt) {
         InventoryEvent(ActivityKind kind, String copyId, String useId, Item item) {
@@ -204,7 +209,7 @@ public final class PointsRepository {
         if (!supported(peer))
             return unavailable(peer.name);
         try {
-            PeerState read = readActive(peer, !home || peer.localRole == Role.SUB);
+            PeerState read = readActive(peer, true);
             return view(read.peer().name, read.state(), false, read.canCancel(), home, peer.localRole == Role.DOM);
         } catch (Exception failure) {
             throw failure(failure);
@@ -1186,11 +1191,24 @@ public final class PointsRepository {
             inventory = inventory(entries, reserved, observedAt);
         }
         entries.replaceAll(entry -> decorateHistory(state.ledger, entry));
+        Set<String> iconItems = state.ledger.items.keySet();
+        if (domHome) {
+            Set<String> shown = new HashSet<>();
+            for (Entry entry : entries) {
+                InventoryEvent event = entry.inventory();
+                if (event != null && event.item() != null) shown.add(event.item().id());
+            }
+            for (Request request : requests) {
+                if (request.isOpen() || request.waitingPurchase()) shown.add(request.item().id());
+            }
+            shown.retainAll(iconItems);
+            iconItems = shown;
+        }
         return new ViewState(name, true, availableAfterProvisional(state.ledger, provisional),
                 state.ledger.held + provisional, state.ledger.spent, List.copyOf(state.ledger.items.values()),
                 List.copyOf(requests), List.copyOf(entries), Map.copyOf(state.ledger.apps),
                 Map.copyOf(state.ledger.features), state.sessionPauses, internal, inventory, Set.copyOf(returned),
-                home && dom ? Map.of() : state.visibleShopIcons());
+                state.visibleShopIcons(iconItems));
     }
 
     private static long availableAfterProvisional(PointsLedger ledger, long provisional) {
@@ -1290,9 +1308,9 @@ public final class PointsRepository {
             shopIcons = PointsShopIcons.unpack(shopIcons == null ? "" : shopIcons).set(id, icon).pack();
         }
 
-        Map<String, String> visibleShopIcons() {
-            if (shopIcons == null || shopIcons.isEmpty()) return Map.of();
-            try { return PointsShopIcons.unpack(shopIcons).previews(ledger.items.keySet()); }
+        Map<String, String> visibleShopIcons(Set<String> itemIds) {
+            if (itemIds.isEmpty() || shopIcons == null || shopIcons.isEmpty()) return Map.of();
+            try { return PointsShopIcons.unpack(shopIcons).previews(itemIds); }
             catch (JSONException | IllegalArgumentException invalid) { return Map.of(); }
         }
 
