@@ -268,7 +268,7 @@ public final class TaskEngine {
         LocalDate previousDate = previous.firstStart.toLocalDate();
         LocalDate replacementDate = replacement.firstStart.toLocalDate();
         if (previous.recurring()) {
-            LocalDate tomorrow = LocalDate.ofInstant(Instant.ofEpochMilli(now), previous.zone).plusDays(1);
+            LocalDate tomorrow = Instant.ofEpochMilli(now).atZone(previous.zone).toLocalDate().plusDays(1);
             return edit.date.equals(tomorrow) && previousDate.equals(replacementDate)
                     && replacement.nextDate(tomorrow) != null;
         }
