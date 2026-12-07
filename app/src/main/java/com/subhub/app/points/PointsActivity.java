@@ -624,13 +624,31 @@ public final class PointsActivity extends RolePage {
         if (preview) OverviewUi.homeHeader(card, R.string.points_shop)
                 .action(R.string.points_open_shop, () -> move(Page.CATALOG))
                 .setTag("points_open_shop");
-        List<Item> items = state.items();
-        int visible = preview ? Math.min(SHOP_PREVIEW_ROWS, items.size()) : items.size();
-        if (visible == 0) PersonUi.text(card, getString(R.string.points_no_items), false)
-                .setTag("points_empty_shop");
-        for (int i = 0; i < visible; i++) {
+        if (state.items().isEmpty()) {
+            PersonUi.text(card, getString(R.string.points_no_items), false).setTag("points_empty_shop");
+            return;
+        }
+        List<Item> effects = new ArrayList<>(), items = new ArrayList<>();
+        for (Item item : state.items()) {
+            (item.effect() == Effect.CUSTOM ? items : effects).add(item);
+        }
+        int effectRows = preview ? Math.min(SHOP_PREVIEW_ROWS, effects.size()) : effects.size();
+        int itemRows = preview ? Math.min(SHOP_PREVIEW_ROWS - effectRows, items.size()) : items.size();
+        if (effectRows > 0) appendShopSection(card, state, R.string.points_inventory_effects,
+                "points_shop_effects", effects.subList(0, effectRows));
+        if (itemRows > 0) {
+            if (effectRows > 0) OverviewUi.divider(card);
+            appendShopSection(card, state, R.string.points_inventory_items,
+                    "points_shop_items", items.subList(0, itemRows));
+        }
+    }
+
+    private void appendShopSection(LinearLayout card, ViewState state, @StringRes int heading,
+            String tag, List<Item> rows) {
+        cardSectionHeading(card, heading, tag);
+        for (int i = 0; i < rows.size(); i++) {
             if (i > 0) OverviewUi.divider(card);
-            Item item = items.get(i);
+            Item item = rows.get(i);
             itemRow(card, item, state, () -> buySheet(item, state));
         }
     }
@@ -658,40 +676,35 @@ public final class PointsActivity extends RolePage {
         effects.sort(Comparator.comparingLong(row -> row.expiresAt().get(0)));
         List<InventoryRow> sorted = new ArrayList<>(effects);
         sorted.addAll(items);
-        if (preview) {
-            LinearLayout card = PersonUi.card(body);
-            card.setTag("points_inventory_preview");
-            OverviewUi.homeHeader(card, R.string.points_inventory)
-                    .action(R.string.points_open_inventory, () -> move(Page.INVENTORY))
-                    .setTag("points_open_inventory");
-            appendInventoryRows(card, state, sorted.subList(0, Math.min(INVENTORY_PREVIEW_ROWS, sorted.size())), true);
-        } else if (sorted.isEmpty()) {
-            LinearLayout card = PersonUi.card(body);
-            card.setTag("points_inventory");
-            appendInventoryRows(card, state, List.of(), false);
-        } else {
+        int first = 0;
+        List<InventoryRow> rows = sorted;
+        if (preview) rows = sorted.subList(0, Math.min(INVENTORY_PREVIEW_ROWS, sorted.size()));
+        else if (!sorted.isEmpty()) {
             inventoryPage = Math.min(inventoryPage, (sorted.size() - 1) / HISTORY_ROWS);
             pageControls(Page.INVENTORY, inventoryPage, sorted.size(), page -> inventoryPage = page);
-            List<InventoryRow> page = historyPage(sorted, inventoryPage);
-            int effectRows = Math.max(0, Math.min(page.size(), effects.size() - inventoryPage * HISTORY_ROWS));
-            if (effectRows > 0) {
-                LinearLayout card = PersonUi.card(body);
-                card.setTag("points_inventory_effects");
-                OverviewUi.homeHeader(card, R.string.points_inventory_effects);
-                appendInventoryRows(card, state, page.subList(0, effectRows), false);
-            }
-            if (effectRows < page.size()) {
-                LinearLayout card = PersonUi.card(body);
-                card.setTag("points_inventory");
-                OverviewUi.homeHeader(card, R.string.points_inventory_items);
-                appendInventoryRows(card, state, page.subList(effectRows, page.size()), false);
-            }
+            first = inventoryPage * HISTORY_ROWS;
+            rows = historyPage(sorted, inventoryPage);
+        }
+        LinearLayout card = PersonUi.card(body);
+        card.setTag(preview ? "points_inventory_preview" : "points_inventory");
+        if (preview) OverviewUi.homeHeader(card, R.string.points_inventory)
+                .action(R.string.points_open_inventory, () -> move(Page.INVENTORY))
+                .setTag("points_open_inventory");
+        if (rows.isEmpty()) PersonUi.text(card, getString(R.string.points_inventory_empty), false);
+        int effectRows = Math.max(0, Math.min(rows.size(), effects.size() - first));
+        if (effectRows > 0) appendInventorySection(card, state, R.string.points_inventory_effects,
+                "points_inventory_effects", rows.subList(0, effectRows), preview);
+        if (effectRows < rows.size()) {
+            if (effectRows > 0) OverviewUi.divider(card);
+            appendInventorySection(card, state, R.string.points_inventory_items,
+                    "points_inventory_items", rows.subList(effectRows, rows.size()), preview);
         }
         updateEffectClock(now);
     }
 
-    private void appendInventoryRows(LinearLayout card, ViewState state, List<InventoryRow> rows, boolean preview) {
-        if (rows.isEmpty()) PersonUi.text(card, getString(R.string.points_inventory_empty), false);
+    private void appendInventorySection(LinearLayout card, ViewState state, @StringRes int heading,
+            String tag, List<InventoryRow> rows, boolean preview) {
+        cardSectionHeading(card, heading, tag);
         for (int i = 0; i < rows.size(); i++) {
             if (i > 0) OverviewUi.divider(card);
             InventoryRow owned = rows.get(i);
@@ -713,6 +726,12 @@ public final class PointsActivity extends RolePage {
                     data.isPending("points-write") ? null : () -> write(() -> source.use(target, owned), null),
                     !item.approvalRequired()).setTag("points_use:" + owned.copyId());
         }
+    }
+
+    private void cardSectionHeading(LinearLayout card, @StringRes int heading, String tag) {
+        TextView subheading = PersonUi.text(card, getString(heading), true);
+        com.subhub.app.util.UiIdentity.textSize(subheading, R.dimen.ui_text_body);
+        subheading.setTag(tag);
     }
 
     private void appendEffectRow(LinearLayout card, InventoryRow owned, boolean preview) {

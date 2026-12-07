@@ -39,6 +39,7 @@
     <string name="tasks_media_position">%1$s / %2$s</string>
     <string name="tasks_cancel_task">Cancel task</string>
     <string name="tasks_cancel_occurrence">This occurrence</string>
+    <string name="tasks_cancel_dated_occurrence">This occurrence · %1$s</string>
     <string name="tasks_cancel_series">Entire series</string>
     <string name="tasks_keep_task">Keep task</string>
     <string name="tasks_cancel_confirm">Cancel “%1$s”?</string>
@@ -48,6 +49,7 @@
     <string name="tasks_cancel_update">Update both devices to cancel tasks.</string>
     <string name="tasks_recurring">Recurring</string>
     <string name="tasks_one_time">One-time</string>
+    <string name="tasks_no_one_time">No one-time tasks.</string>
     <string name="tasks_new_one_time">New one-time</string>
     <string name="tasks_edit_routine">Edit routine</string>
     <string name="tasks_edit_one_time">Edit one-time</string>
@@ -61,6 +63,11 @@
     <string name="tasks_awaiting_review">Awaiting review</string>
     <string name="tasks_open_until">Open until %1$s</string>
     <string name="tasks_open_now_due">Open now · Due %1$s</string>
+    <string name="tasks_open_now_no_deadline">Open now · No deadline</string>
+    <string name="tasks_no_deadline">No deadline</string>
+    <string name="tasks_starts_no_deadline">Starts %1$s · No deadline</string>
+    <string name="tasks_started_no_deadline">Started %1$s · No deadline</string>
+    <string name="tasks_no_deadline_update">Update both devices to leave the deadline blank.</string>
     <string name="tasks_no_recurring_day">No recurring tasks this day.</string>
     <string name="tasks_upcoming">Upcoming</string>
     <string name="tasks_review_submissions">To review</string>
@@ -78,6 +85,7 @@
     <string name="tasks_date_label">Date</string>
     <string name="tasks_starts_label">Starts</string>
     <string name="tasks_due_label">Due</string>
+    <string name="tasks_due_optional">Due (optional)</string>
     <string name="tasks_time_hint">HH:mm</string>
     <string name="tasks_date_hint">yyyy-MM-dd</string>
     <string name="tasks_enter_calendar_date">Enter a date as yyyy-MM-dd.</string>

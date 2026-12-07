@@ -11,6 +11,7 @@ import java.util.*;
 public final class TaskDefinition {
     public static final int MAX_TITLE_LENGTH = 160;
     public static final int MAX_POINTS_REFUSAL_COST = 1_000_000;
+    public static final long NO_DURATION_MILLIS = 0;
     public static final long MAX_DURATION_MILLIS = 30L * 24 * 60 * 60 * 1000;
     public final String id, title, text;
     public final LocalDateTime firstStart;
@@ -52,7 +53,8 @@ public final class TaskDefinition {
                 || text.length() > 8000 || firstStart == null || zone == null || weekdays == null
                 || firstStart.getYear() < 2000 || firstStart.getYear() > 2100
                 || firstStart.getSecond() != 0 || firstStart.getNano() != 0
-                || durationMillis < 60_000 || durationMillis > MAX_DURATION_MILLIS)
+                || durationMillis != NO_DURATION_MILLIS
+                        && (durationMillis < 60_000 || durationMillis > MAX_DURATION_MILLIS))
             throw new IllegalArgumentException("Check the title, start time and duration");
         this.title = title.trim(); this.text = text; this.firstStart = firstStart; this.zone = zone;
         this.durationMillis = durationMillis;
@@ -79,7 +81,10 @@ public final class TaskDefinition {
         if (!occursOn(date)) throw new IllegalArgumentException("Not a scheduled task day");
         return date.atTime(firstStart.toLocalTime()).atZone(zone).withEarlierOffsetAtOverlap().toInstant();
     }
-    public Instant end(LocalDate date) { return start(date).plusMillis(durationMillis); }
+    public boolean hasDeadline() { return durationMillis != NO_DURATION_MILLIS; }
+    /** Returns the deadline, or null when the task has no time limit. */
+    public Instant end(LocalDate date) { return hasDeadline() ? start(date).plusMillis(durationMillis) : null; }
+    public boolean isExpired(LocalDate date, long now) { return hasDeadline() && now >= end(date).toEpochMilli(); }
     public String occurrenceId(LocalDate date) {
         if (!occursOn(date)) throw new IllegalArgumentException("Not a scheduled task day");
         return id + ":" + date;

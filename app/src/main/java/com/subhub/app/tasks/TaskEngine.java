@@ -35,7 +35,7 @@ public final class TaskEngine {
             this.historyEnteredAt = historyEnteredAt; this.outcomeAt = outcomeAt;
         }
         public boolean canEdit(long now) {
-            return (status == Status.SCHEDULED || status == Status.ACTIVE) && now < task.end(date).toEpochMilli();
+            return (status == Status.SCHEDULED || status == Status.ACTIVE) && !task.isExpired(date, now);
         }
         public boolean failed() { return status == Status.DENIED || status == Status.TIMED_OUT; }
         public boolean completed() { return status == Status.ACCEPTED || status == Status.FORGIVEN; }
@@ -50,7 +50,7 @@ public final class TaskEngine {
     private final Map<String, NavigableMap<LocalDate, TaskAction>> revisions = new HashMap<>();
     private final Map<String, TaskAction> recordedRevisions = new HashMap<>(), cancelledRevisions = new HashMap<>();
     private final Set<String> publishedRewardRevisions = new HashSet<>();
-    private boolean hasEdits, hasPricedRefusals, hasRevisions, hasPublishedPositiveRewards;
+    private boolean hasEdits, hasPricedRefusals, hasRevisions, hasPublishedPositiveRewards, hasTermsWithoutDeadline;
     private final Map<String, Status> states = new HashMap<>();
     private final Map<String, Long> historyEntries = new HashMap<>();
     private final Map<String, TaskAction> submissions = new HashMap<>();
@@ -90,6 +90,15 @@ public final class TaskEngine {
     }
 
     public LocalDate nextOccurrenceDate(String taskId, LocalDate from) {
+        return nextOccurrenceDate(taskId, from, null);
+    }
+
+    /** The sweep can replay finite deadlines without replaying old recurring start notifications. */
+    LocalDate nextSweepOccurrenceDate(String taskId, LocalDate from, LocalDate today) {
+        return nextOccurrenceDate(taskId, from, today);
+    }
+
+    private LocalDate nextOccurrenceDate(String taskId, LocalDate from, LocalDate sweepDay) {
         NavigableMap<LocalDate, TaskAction> timeline = timeline(taskId);
         if (!tasks.get(taskId).recurring()) {
             String key = occurrenceKey(taskId, from);
@@ -101,12 +110,43 @@ public final class TaskEngine {
         LocalDate cursor = from;
         while (interval != null) {
             Map.Entry<LocalDate, TaskAction> next = timeline.higherEntry(interval.getKey());
-            LocalDate candidate = interval.getValue().definition.nextDate(cursor);
+            TaskDefinition terms = interval.getValue().definition;
+            LocalDate first = sweepDay != null && !terms.hasDeadline() && cursor.isBefore(sweepDay)
+                    ? sweepDay : cursor;
+            LocalDate candidate = terms.nextDate(first);
             if (next == null || candidate != null && candidate.isBefore(next.getKey())) return candidate;
             cursor = next.getKey();
             interval = next;
         }
         return null;
+    }
+
+    /** Older open occurrences need no stored outcome to remain available after their scheduled day. */
+    public List<Occurrence> activeWithoutDeadlineBefore(String taskId, LocalDate before, long now) {
+        if (seriesRefused(taskId) || seriesCancelled(taskId)) return List.of();
+        NavigableMap<LocalDate, TaskAction> versions = timeline(taskId);
+        TaskDefinition original = tasks.get(taskId);
+        if (!original.recurring()) {
+            LocalDate scheduled = versions.lastEntry().getValue().definition.firstStart.toLocalDate();
+            Occurrence row = occurrence(taskId, scheduled, now);
+            return row.date.isBefore(before) && row.status == Status.ACTIVE && !row.task.hasDeadline()
+                    ? List.of(row) : List.of();
+        }
+        LocalDate tomorrow = Instant.ofEpochMilli(now).atZone(original.zone).toLocalDate().plusDays(1);
+        LocalDate limit = before.isBefore(tomorrow) ? before : tomorrow;
+        List<Occurrence> open = new ArrayList<>();
+        for (var interval : versions.headMap(limit, false).entrySet()) {
+            TaskDefinition terms = interval.getValue().definition;
+            if (terms.hasDeadline()) continue;
+            LocalDate nextChange = versions.higherKey(interval.getKey());
+            LocalDate stop = nextChange != null && nextChange.isBefore(limit) ? nextChange : limit;
+            for (LocalDate date = terms.nextDate(interval.getKey()); date != null && date.isBefore(stop);
+                    date = terms.nextDate(date.plusDays(1))) {
+                Occurrence row = occurrence(taskId, date, now);
+                if (row.status == Status.ACTIVE && !row.task.hasDeadline()) open.add(row);
+            }
+        }
+        return open;
     }
 
     /** Includes a historical occurrence retained under an earlier schedule. */
@@ -123,6 +163,7 @@ public final class TaskEngine {
     public boolean hasCancellations() { return !cancelledSeries.isEmpty() || !cancelledOccurrences.isEmpty(); }
     boolean hasEdits() { return hasEdits; }
     public boolean hasRevisions() { return hasRevisions; }
+    public boolean hasTermsWithoutDeadline() { return hasTermsWithoutDeadline; }
     boolean hasPublishedPositiveRewards() { return hasPublishedPositiveRewards; }
     public boolean hasPublishedReward(String revisionId) { return publishedRewardRevisions.contains(revisionId); }
     boolean publishesReward(TaskAction action) {
@@ -140,7 +181,7 @@ public final class TaskEngine {
         return revision.id.equals(pending.revisionId) && authored.autoApprove && authored.occursOn(pending.date)
                 && authored.pointsReward == pending.task.pointsReward
                 && authored.start(pending.date).equals(pending.task.start(pending.date))
-                && authored.end(pending.date).equals(pending.task.end(pending.date));
+                && authored.durationMillis == pending.task.durationMillis;
     }
     boolean hasPricedRefusals() { return hasPricedRefusals; }
     public TaskAction action(String id) { return seen.get(id); }
@@ -273,8 +314,8 @@ public final class TaskEngine {
                     && replacement.nextDate(tomorrow) != null;
         }
         return edit.date.equals(previousDate) && !cancelled(edit.taskId, previousDate)
-                && now < previous.end(previousDate).toEpochMilli()
-                && now < replacement.end(replacementDate).toEpochMilli()
+                && !previous.isExpired(previousDate, now)
+                && !replacement.isExpired(replacementDate, now)
                 && (previousDate.equals(replacementDate) || now <= replacement.start(replacementDate).toEpochMilli());
     }
 
@@ -325,7 +366,7 @@ public final class TaskEngine {
             TaskAction preceding = revisionAt(action.taskId, action.date);
             if (!preceding.id.equals(action.revisionId) || !preceding.definition.sameTerms(action.definition)
                     || !preceding.definition.occursOn(action.date)
-                    || cancelled(action.taskId, action.date) || action.at >= preceding.definition.end(action.date).toEpochMilli())
+                    || cancelled(action.taskId, action.date) || preceding.definition.isExpired(action.date, action.at))
                 throw new SecurityException("Invalid task edit");
             addRevision(action);
         } else if (action.kind == TaskAction.Kind.REVISE) {
@@ -351,6 +392,8 @@ public final class TaskEngine {
             }
             TaskDefinition task = occurrence.task;
             TaskDefinition quoted = observed == null ? task : observed.definition;
+            if ((action.kind == TaskAction.Kind.TIMEOUT || action.kind == TaskAction.Kind.SKIP) && !quoted.hasDeadline())
+                throw new IllegalStateException("Task has no deadline");
             if (action.cancellation()) {
                 if (action.kind == TaskAction.Kind.CANCEL_SERIES) {
                     cancelledSeries.putIfAbsent(task.id, action.at);
@@ -369,7 +412,7 @@ public final class TaskEngine {
             } else if (!cancelled(task.id, action.date)) switch (action.kind) {
                 case SUBMIT: case OUTSIDE:
                     if (occurrence.status != Status.ACTIVE || action.at < quoted.start(action.date).toEpochMilli()
-                            || action.at >= quoted.end(action.date).toEpochMilli())
+                            || quoted.isExpired(action.date, action.at))
                         throw new IllegalStateException("Task is not accepting completion requests");
                     recordState(key, Status.PENDING, action.at); submissions.put(key, action); break;
                 case ACCEPT: case DENY:
@@ -384,7 +427,7 @@ public final class TaskEngine {
                     if (!quoted.allowRefusal) throw new SecurityException("Task refusal is not enabled");
                     if (occurrence.status != Status.ACTIVE && occurrence.status != Status.SCHEDULED)
                         throw new IllegalStateException("Task can no longer be refused");
-                    if (action.at >= quoted.end(action.date).toEpochMilli()) throw new IllegalStateException("Task has expired");
+                    if (quoted.isExpired(action.date, action.at)) throw new IllegalStateException("Task has expired");
                     recordState(key, Status.REFUSED, action.at);
                     if (observed.definition.pointsRefusalCost > 0) pointsRefusals.add(action);
                     if (action.kind == TaskAction.Kind.REFUSE_SERIES) {
@@ -393,7 +436,7 @@ public final class TaskEngine {
                     }
                     break;
                 case TIMEOUT: case SKIP:
-                    if (action.at < quoted.end(action.date).toEpochMilli()) throw new IllegalStateException("Deadline has not passed");
+                    if (!quoted.isExpired(action.date, action.at)) throw new IllegalStateException("Deadline has not passed");
                     // An offline refusal or timely proof wins over a later deadline sweep.
                     if (occurrence.status == Status.ACTIVE) recordState(key,
                             action.kind == TaskAction.Kind.SKIP ? Status.SKIPPED : Status.TIMED_OUT, action.at);
@@ -403,19 +446,20 @@ public final class TaskEngine {
             if (observed != null && canRecordRevision(action, observed.definition))
                 recordedRevisions.putIfAbsent(key, observed);
         }
+        hasTermsWithoutDeadline |= action.definition != null && !action.definition.hasDeadline();
         seen.put(action.id, action);
         for (TaskAttachment attachment : attachments) media.putIfAbsent(attachment.hash, attachment);
         return true;
     }
 
     private static boolean canRecordRevision(TaskAction action, TaskDefinition task) {
-        long end = task.end(action.date).toEpochMilli();
+        boolean expired = task.isExpired(action.date, action.at);
         // A valid earlier Sub action can arrive after a Dom cancellation. Preserve its
         // descriptive revision without changing the existing cancellation or its effects.
         return switch (action.kind) {
-            case SUBMIT, OUTSIDE -> action.at >= task.start(action.date).toEpochMilli() && action.at < end;
-            case REFUSE_ONCE, REFUSE_SERIES -> task.allowRefusal && action.at < end;
-            case TIMEOUT, SKIP -> action.at >= end;
+            case SUBMIT, OUTSIDE -> action.at >= task.start(action.date).toEpochMilli() && !expired;
+            case REFUSE_ONCE, REFUSE_SERIES -> task.allowRefusal && !expired;
+            case TIMEOUT, SKIP -> expired;
             default -> false;
         };
     }

@@ -2,6 +2,7 @@ package com.subhub.app.remote;
 
 import static org.junit.Assert.*;
 
+import org.json.JSONException;
 import org.json.JSONObject;
 import org.junit.Test;
 
@@ -16,6 +17,32 @@ import java.util.zip.GZIPOutputStream;
 public class RemoteProtocolTest {
     private static final String DOM = String.join("", Collections.nCopies(64, "a"));
     private static final String SUB = String.join("", Collections.nCopies(64, "b"));
+
+    @Test public void taskNoDeadlineNeedsMatchingSupportFromBothTaskPeers() throws Exception {
+        JSONObject legacy = new JSONObject().put("tasksVersion", 1);
+        assertFalse(RemoteSession.taskNoDeadlineNegotiated(legacy, true, 1));
+
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        RemoteProtocol.write(output, new JSONObject(legacy.toString()).put("version", 1).put("taskNoDeadlineVersion", 1));
+        JSONObject modern = RemoteProtocol.read(new ByteArrayInputStream(output.toByteArray()));
+        assertTrue(RemoteSession.taskNoDeadlineNegotiated(modern, true, 1));
+        assertFalse(RemoteSession.taskNoDeadlineNegotiated(modern, false, 1));
+        assertFalse(RemoteSession.taskNoDeadlineNegotiated(modern, true, 0));
+        assertFalse(RemoteSession.taskNoDeadlineNegotiated(modern, true, 2));
+        assertFalse(RemoteSession.taskNoDeadlineNegotiated(modern.put("taskNoDeadlineVersion", 2), true, 1));
+    }
+
+    @Test public void taskNoDeadlineRejectsInvalidAdvertisedVersions() throws Exception {
+        JSONObject frame = new JSONObject();
+        assertThrows(SecurityException.class,
+                () -> RemoteSession.taskNoDeadlineNegotiated(frame.put("taskNoDeadlineVersion", 0), true, 1));
+        assertThrows(SecurityException.class,
+                () -> RemoteSession.taskNoDeadlineNegotiated(frame.put("taskNoDeadlineVersion", -1), false, 1));
+        assertThrows(JSONException.class,
+                () -> RemoteSession.taskNoDeadlineNegotiated(frame.put("taskNoDeadlineVersion", "1"), true, 1));
+        assertThrows(JSONException.class,
+                () -> RemoteSession.taskNoDeadlineNegotiated(frame.put("taskNoDeadlineVersion", JSONObject.NULL), true, 1));
+    }
 
     @Test public void canonicalDigestSurvivesObjectKeyOrdering() throws Exception {
         RemoteProtocol.Batch a = batch("{\"b\":2,\"a\":{\"z\":3,\"c\":4}}");

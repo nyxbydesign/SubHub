@@ -596,7 +596,11 @@ public final class DummySubPreviewAndroidTest {
                 await(() -> tagged(buyer, fifthItem) != null);
                 instrumentation.runOnMainSync(() -> {
                     ViewGroup preview = pointsSectionCard(buyer, "points_shop_preview", R.string.points_shop);
-                    assertEquals(10, preview.getChildCount());
+                    int visibleOffers = 0;
+                    for (int i = 0; i < preview.getChildCount(); i++)
+                        if (preview.getChildAt(i).getTag() instanceof String tag && tag.startsWith("points_item:"))
+                            visibleOffers++;
+                    assertEquals(5, visibleOffers);
                     assertNotNull(preview.findViewWithTag(fifthItem));
                     assertNull(tagged(buyer, sixthItem));
                 });

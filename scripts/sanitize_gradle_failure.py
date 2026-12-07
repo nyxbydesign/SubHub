@@ -1302,6 +1302,7 @@ JAVAC_SOURCES = {
     b"app/src/test/java/com/subhub/app/tasks/TaskMediaDemandTest.java": "unit_task_media_demand",
     b"app/src/test/java/com/subhub/app/tasks/TaskMediaTest.java": "unit_task_media",
     b"app/src/test/java/com/subhub/app/tasks/TaskNoticeLedgerTest.java": "unit_task_notice_ledger",
+    b"app/src/test/java/com/subhub/app/tasks/TaskRepositoryDeadlineTest.java": "unit_task_repository_deadline",
     b"app/src/test/java/com/subhub/app/tasks/TaskTimezoneTest.java": "unit_task_timezone",
     b"app/src/test/java/com/subhub/app/update/GitHubHttpTransportTest.java": "unit_git_hub_http_transport",
     b"app/src/test/java/com/subhub/app/update/GitHubReleaseRepositoryTest.java": "unit_git_hub_release_repository",

@@ -168,6 +168,11 @@ public final class TaskStore extends SQLiteOpenHelper {
 
     long receive(String scope, JSONArray rows, boolean actorDom, boolean notifyDom, boolean edits,
             boolean refusalCosts, boolean revisions, boolean pointsRewards) throws JSONException {
+        return receive(scope, rows, actorDom, notifyDom, edits, refusalCosts, revisions, pointsRewards, false);
+    }
+
+    long receive(String scope, JSONArray rows, boolean actorDom, boolean notifyDom, boolean edits,
+            boolean refusalCosts, boolean revisions, boolean pointsRewards, boolean noDeadline) throws JSONException {
         if (rows.length() > PAGE_SIZE) throw new JSONException("Too many task actions");
         synchronized (lock) {
             SQLiteDatabase db = getWritableDatabase(); db.beginTransaction();
@@ -182,6 +187,8 @@ public final class TaskStore extends SQLiteOpenHelper {
                     throw new SecurityException("Task schedule revisions were not negotiated");
                 if (!pointsRewards && engine.hasPublishedPositiveRewards())
                     throw new SecurityException("Task reward terms were not negotiated");
+                if (!noDeadline && engine.hasTermsWithoutDeadline())
+                    throw new SecurityException("Tasks without a deadline were not negotiated");
                 for (int i = 0; i < rows.length(); i++) {
                     JSONObject row = rows.getJSONObject(i);
                     long seq = RemoteProtocol.integer(row, "seq");
@@ -203,6 +210,8 @@ public final class TaskStore extends SQLiteOpenHelper {
                         throw new SecurityException("Unexpected task author policy");
                     if (!refusalCosts && action.definition != null && action.definition.pointsRefusalCost > 0)
                         throw new SecurityException("Task refusal points were not negotiated");
+                    if (!noDeadline && action.definition != null && !action.definition.hasDeadline())
+                        throw new SecurityException("Tasks without a deadline were not negotiated");
                     if (engine.apply(action, actorDom)) {
                         if (!actorDom && notifyDom) autoApprove(db, scope, engine, action);
                         effects(db, scope, action, engine, notifyDom);
@@ -283,7 +292,7 @@ public final class TaskStore extends SQLiteOpenHelper {
     /** A started occurrence has one durable local effect, independent of refreshes and repeated sweeps. */
     public void started(String scope, TaskEngine.Occurrence row, long now) throws JSONException {
         synchronized (lock) {
-            if (row.status != TaskEngine.Status.ACTIVE || now >= row.task.end(row.date).toEpochMilli()) return;
+            if (row.status != TaskEngine.Status.ACTIVE || row.task.isExpired(row.date, now)) return;
             TaskAction marker = new TaskAction("start_" + UUID.nameUUIDFromBytes(row.id.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
                     row.task.id, TaskAction.Kind.TIMEOUT, row.date, now, "", "", Collections.emptyList(), null);
             effect(getWritableDatabase(), scope, row.id, "sub_started", marker.json());
@@ -318,6 +327,11 @@ public final class TaskStore extends SQLiteOpenHelper {
 
     JSONArray outgoing(String scope, long remoteThrough, boolean refusalCosts, boolean offerPage, boolean revisions,
             boolean pointsRewards) throws JSONException {
+        return outgoing(scope, remoteThrough, refusalCosts, offerPage, revisions, pointsRewards, false);
+    }
+
+    JSONArray outgoing(String scope, long remoteThrough, boolean refusalCosts, boolean offerPage, boolean revisions,
+            boolean pointsRewards, boolean noDeadline) throws JSONException {
         synchronized (lock) {
             SQLiteDatabase db = getWritableDatabase();
             long acknowledged = cursor(db, scope, "acked");
@@ -339,6 +353,9 @@ public final class TaskStore extends SQLiteOpenHelper {
                             throw new SecurityException("Task reward terms were not negotiated");
                         if (!refusalCosts && definition != null && definition.has("pointsRefusalCost"))
                             throw new SecurityException("Task refusal points were not negotiated");
+                        if (!noDeadline && definition != null
+                                && RemoteProtocol.integer(definition, "duration") == TaskDefinition.NO_DURATION_MILLIS)
+                            throw new SecurityException("Tasks without a deadline were not negotiated");
                         JSONObject row = new JSONObject().put("seq", seq).put("action", action);
                         int size = RemoteProtocol.recordBytes(row);
                         if (rows.length() > 0 && bytes + size > RemoteProtocol.UPDATE_PAGE_BYTES) break;

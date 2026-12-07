@@ -19,6 +19,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
@@ -403,7 +404,8 @@ public final class PointsUiAndroidTest {
                         ViewGroup header = preview.findViewWithTag("home_card_header");
                         assertNotNull(header.findViewWithTag("home_card_underline"));
                         assertNotNull(header.findViewWithTag("points_open_inventory"));
-                        assertEquals(4, preview.getChildCount());
+                        assertNotNull(preview.findViewWithTag("points_inventory_items"));
+                        assertNull(preview.findViewWithTag("points_inventory_effects"));
                         ViewGroup counters = activity.findViewById(R.id.role_page_body).findViewWithTag("points_counts");
                         ViewGroup last = (ViewGroup) counters.getChildAt(counters.getChildCount() - 1);
                         assertEquals(context.getString(R.string.points_spent), ((TextView) last.getChildAt(1)).getText());
@@ -473,10 +475,10 @@ public final class PointsUiAndroidTest {
             try {
                 PointsRepository author = new PointsRepository(context);
                 author.grant(fixture.subPerson, 100, "Fixture credit");
-                author.saveItem(fixture.subPerson, new PointsRepository.Item("", "Quiet hour", "Take a break.",
-                        20, "star", PointsRepository.Effect.TIMED_EFFECT, List.of(), 60, false));
                 author.saveItem(fixture.subPerson, new PointsRepository.Item("", "Pick dessert", "Choose dessert.",
                         5, "gift", PointsRepository.Effect.CUSTOM, List.of(), 0, false));
+                author.saveItem(fixture.subPerson, new PointsRepository.Item("", "Quiet hour", "Take a break.",
+                        20, "star", PointsRepository.Effect.TIMED_EFFECT, List.of(), 60, false));
                 transfer(fixture, dom, domPeer, sub, subPeer);
                 PointsRepository buyer = new PointsRepository(context);
                 var offers = buyer.state(PersonId.LOCAL).items();
@@ -484,6 +486,7 @@ public final class PointsUiAndroidTest {
                         .findFirst().orElseThrow();
                 var ordinary = offers.stream().filter(item -> item.effect() == PointsRepository.Effect.CUSTOM)
                         .findFirst().orElseThrow();
+                assertEquals("Fixture Shop stores the item before the effect", List.of(ordinary, effect), offers);
                 purchaseEffect(buyer, effect.id(), R.string.points_buy);
                 buyer.buy(PersonId.LOCAL, ordinary);
                 transfer(fixture, dom, domPeer, sub, subPeer);
@@ -518,16 +521,27 @@ public final class PointsUiAndroidTest {
                 String expiryTag = "points_effect_expiry:" + effect.id() + ":";
                 String quantityTag = "points_effect_quantity:" + effect.id();
                 String ordinaryTag = "points_inventory_item:" + ordinaryCopy.copyId();
+                String effectOffer = "points_item:" + effect.id();
+                String ordinaryOffer = "points_item:" + ordinary.id();
                 try (ActivityScenario<PointsActivity> scenario = ActivityScenario.launch(PointsActivity.class)) {
+                    awaitTag(scenario, "points_shop_preview");
+                    scenario.onActivity(activity -> assertMixedSectionCard(activity, "points_shop_preview",
+                            "points_shop", effectOffer, ordinaryOffer));
+                    capture(scenario, "points-shop-grouped-preview.png", "points_shop_preview");
+
+                    onView(withTagValue(is((Object) "points_open_shop")))
+                            .perform(NativeUiActions.revealAboveNavigation(), click());
+                    awaitTag(scenario, "points_shop_catalog");
+                    scenario.onActivity(activity -> assertMixedSectionCard(activity, "points_shop_catalog",
+                            "points_shop", effectOffer, ordinaryOffer));
+                    capture(scenario, "points-shop-grouped-catalog.png", "points_shop_catalog");
+
+                    onView(withId(R.id.button_back)).perform(click());
                     awaitTag(scenario, expiryTag + "0");
                     scenario.onActivity(activity -> {
-                        ViewGroup body = activity.findViewById(R.id.role_page_body);
-                        ViewGroup preview = body.findViewWithTag("points_inventory_preview");
+                        ViewGroup preview = assertMixedSectionCard(activity, "points_inventory_preview",
+                                "points_inventory", rowTag, ordinaryTag);
                         View effectRow = preview.findViewWithTag(rowTag);
-                        View normalRow = preview.findViewWithTag(ordinaryTag);
-                        assertNotNull(effectRow);
-                        assertNotNull(normalRow);
-                        assertTrue(preview.indexOfChild(effectRow) < preview.indexOfChild(normalRow));
                         TextView quantity = effectRow.findViewWithTag(quantityTag);
                         assertEquals(context.getString(R.string.points_inventory_quantity, 2), quantity.getText());
                         TextView nearest = effectRow.findViewWithTag(expiryTag + "0");
@@ -536,22 +550,22 @@ public final class PointsUiAndroidTest {
                         assertNull(preview.findViewWithTag("points_use:" + first.copyId()));
                         assertNull(preview.findViewWithTag("points_use:" + pending.id()));
                     });
+                    capture(scenario, "points-inventory-grouped-preview.png", "points_inventory_preview");
                     openInventory(scenario, expiryTag + "1");
                     scenario.onActivity(activity -> {
-                        ViewGroup body = activity.findViewById(R.id.role_page_body);
-                        ViewGroup effects = body.findViewWithTag("points_inventory_effects");
-                        ViewGroup items = body.findViewWithTag("points_inventory");
-                        assertTrue(body.indexOfChild(effects) < body.indexOfChild(items));
-                        View row = effects.findViewWithTag(rowTag);
+                        ViewGroup inventory = assertMixedSectionCard(activity, "points_inventory",
+                                "points_inventory", rowTag, ordinaryTag);
+                        View row = inventory.findViewWithTag(rowTag);
                         TextView nearest = row.findViewWithTag(expiryTag + "0");
                         TextView later = row.findViewWithTag(expiryTag + "1");
                         assertFalse(nearest.getText().toString().isBlank());
                         assertFalse(later.getText().toString().isBlank());
                         assertFalse(nearest.getText().toString().contentEquals(later.getText()));
-                        assertNull(effects.findViewWithTag("points_use:" + first.copyId()));
-                        assertNull(effects.findViewWithTag("points_use:" + pending.id()));
-                        assertNotNull(items.findViewWithTag("points_use:" + ordinaryCopy.copyId()));
+                        assertNull(inventory.findViewWithTag("points_use:" + first.copyId()));
+                        assertNull(inventory.findViewWithTag("points_use:" + pending.id()));
+                        assertNotNull(inventory.findViewWithTag("points_use:" + ordinaryCopy.copyId()));
                     });
+                    capture(scenario, "points-inventory-grouped-full.png", "points_inventory");
                 }
 
                 long agedAt = ageTimedReceipt(points, subKey, first.copyId(), 60);
@@ -645,6 +659,36 @@ public final class PointsUiAndroidTest {
         return rows;
     }
 
+    private static ViewGroup assertMixedSectionCard(PointsActivity activity, String cardTag,
+            String sectionPrefix, String effectTag, String itemTag) {
+        ViewGroup body = activity.findViewById(R.id.role_page_body);
+        ViewGroup card = body.findViewWithTag(cardTag);
+        assertNotNull(card);
+        assertSame(body, card.getParent());
+        assertNotNull(card.getBackground());
+        TextView effects = card.findViewWithTag(sectionPrefix + "_effects");
+        TextView items = card.findViewWithTag(sectionPrefix + "_items");
+        View effect = card.findViewWithTag(effectTag);
+        View item = card.findViewWithTag(itemTag);
+        assertNotNull(effects);
+        assertNotNull(items);
+        assertNotNull(effect);
+        assertNotNull(item);
+        assertEquals(activity.getString(R.string.points_inventory_effects), effects.getText().toString());
+        assertEquals(activity.getString(R.string.points_inventory_items), items.getText().toString());
+        int effectsHeading = card.indexOfChild(effects);
+        int effectRow = card.indexOfChild(effect);
+        int itemsHeading = card.indexOfChild(items);
+        int itemRow = card.indexOfChild(item);
+        assertTrue(effectsHeading >= 0 && effectsHeading < effectRow);
+        assertTrue(effectRow + 1 < itemsHeading && itemsHeading < itemRow);
+        View separator = card.getChildAt(itemsHeading - 1);
+        int height = separator.getLayoutParams().height;
+        assertNotNull(separator.getBackground());
+        assertTrue(height > 0 && height <= Math.round(activity.getResources().getDisplayMetrics().density * 2));
+        return card;
+    }
+
     private static void awaitTag(ActivityScenario<PointsActivity> scenario, String tag) {
         await(() -> {
             AtomicBoolean drawn = new AtomicBoolean();
@@ -654,7 +698,13 @@ public final class PointsUiAndroidTest {
     }
 
     private void capture(ActivityScenario<PointsActivity> scenario, String filename) throws Exception {
+        capture(scenario, filename, null);
+    }
+
+    private void capture(ActivityScenario<PointsActivity> scenario, String filename, String revealTag) throws Exception {
         if (!"true".equals(InstrumentationRegistry.getArguments().getString("points_inventory_capture"))) return;
+        if (revealTag != null)
+            onView(withTagValue(is((Object) revealTag))).perform(NativeUiActions.revealAboveNavigation());
         CountDownLatch committed = new CountDownLatch(1);
         scenario.onActivity(activity -> {
             View body = activity.findViewById(R.id.role_page_body);
