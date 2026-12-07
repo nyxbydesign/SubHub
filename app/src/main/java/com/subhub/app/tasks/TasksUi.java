@@ -48,11 +48,16 @@ final class TasksUi {
         if (statusLabel != 0 && !inline) badge(card, context.getString(statusLabel));
 
         ZonedDateTime start = task.start(occurrence.date).atZone(task.zone);
-        ZonedDateTime end = task.end(occurrence.date).atZone(task.zone);
         DateTimeFormatter dateTime = shortDateTime(context);
-        DateTimeFormatter endFormat = start.toLocalDate().equals(end.toLocalDate())
-                ? DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(dateTime.getLocale()) : dateTime;
-        String schedule = context.getString(R.string.tasks_window, dateTime.format(start), endFormat.format(end));
+        String schedule;
+        if (task.hasDeadline()) {
+            ZonedDateTime end = task.end(occurrence.date).atZone(task.zone);
+            DateTimeFormatter endFormat = start.toLocalDate().equals(end.toLocalDate())
+                    ? DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(dateTime.getLocale()) : dateTime;
+            schedule = context.getString(R.string.tasks_window, dateTime.format(start), endFormat.format(end));
+        } else {
+            schedule = context.getString(R.string.tasks_starts_no_deadline, dateTime.format(start));
+        }
         if (task.recurring()) {
             schedule = context.getString(R.string.tasks_window_with_days, schedule, scheduleDays(context, task.weekdays));
         }

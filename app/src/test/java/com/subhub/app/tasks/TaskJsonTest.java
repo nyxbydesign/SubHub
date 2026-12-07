@@ -197,6 +197,24 @@ public class TaskJsonTest {
         assertEquals(60_000, TaskDefinition.parse(new JSONObject(original.toString()).put("duration", 60_000L)).durationMillis);
     }
 
+    @Test public void noDeadlineUsesAnExactNumericZeroAndKeepsTheScheduledStart() throws Exception {
+        JSONObject original = definition(null).json();
+        for (Number zero : List.of(0, 0L)) {
+            TaskDefinition unlimited = TaskDefinition.parse(new JSONObject(original.toString()).put("duration", zero));
+            assertEquals(TaskDefinition.NO_DURATION_MILLIS, unlimited.json().getLong("duration"));
+            assertEquals(definition(null).start(DATE), unlimited.start(DATE));
+            assertFalse(unlimited.hasDeadline());
+            assertNull(unlimited.end(DATE));
+            assertFalse(unlimited.isExpired(DATE, Long.MAX_VALUE));
+        }
+        for (Object invalid : List.of("0", 0.0, new BigDecimal("0"), false, JSONObject.NULL))
+            assertThrows(JSONException.class,
+                    () -> TaskDefinition.parse(new JSONObject(original.toString()).put("duration", invalid)));
+        for (long invalid : new long[]{-1, 1, 59_999, TaskDefinition.MAX_DURATION_MILLIS + 1})
+            assertThrows(IllegalArgumentException.class,
+                    () -> TaskDefinition.parse(new JSONObject(original.toString()).put("duration", invalid)));
+    }
+
     @Test public void refusalPriceIsExactBoundedAndDisclosedWithoutThePrivateReward() throws Exception {
         TaskDefinition free = definition(null);
         TaskDefinition priced = new TaskDefinition(free.id, free.title, free.text, free.firstStart, free.zone,

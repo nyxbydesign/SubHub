@@ -72,6 +72,71 @@ public class TaskEngineTest {
                 reward, task.pointsRefusalCost, autoApprove);
     }
 
+    @Test public void oneTimeTaskWithoutDeadlineAcceptsLateProofButRejectsTimeoutAndSkip() throws Exception {
+        TaskDefinition task = terms(definition(true, true), DATE, 9, TaskDefinition.NO_DURATION_MILLIS,
+                Collections.emptySet(), 12, true);
+        TaskEngine engine = replay(engine(task));
+        long start = task.start(DATE).toEpochMilli();
+        long later = DATE.plusDays(90).atTime(10, 0).atZone(task.zone).toInstant().toEpochMilli();
+        assertTrue(engine.hasTermsWithoutDeadline());
+        assertEquals(SCHEDULED, engine.occurrence(task.id, DATE, start - 1).status);
+        assertThrows(IllegalStateException.class, () -> engine.apply(action("early-proof", task, SUBMIT, start - 1), false));
+        assertThrows(IllegalStateException.class, () -> engine.apply(action("timeout", task, TIMEOUT, later), false));
+        assertThrows(IllegalStateException.class, () -> engine.apply(action("skip", task, SKIP, later), false));
+        assertTrue(engine.occurrence(task.id, DATE, later).canEdit(later));
+        assertEquals(List.of(DATE), engine.activeWithoutDeadlineBefore(task.id, DATE.plusDays(1), later)
+                .stream().map(row -> row.date).toList());
+
+        TaskAction proof = action("late-proof", task, SUBMIT, later);
+        assertTrue(engine.apply(proof, false));
+        assertTrue(engine.canAutoApprove(engine.occurrence(task.id, DATE, later)));
+        assertTrue(engine.activeWithoutDeadlineBefore(task.id, DATE.plusDays(1), later).isEmpty());
+        assertTrue(engine.apply(action("accepted", task, ACCEPT, DATE, later + 1, proof.id), true));
+        TaskEngine restored = replay(engine);
+        assertEquals(ACCEPTED, restored.occurrence(task.id, DATE, later).status);
+        assertEquals(1, restored.pointsApprovals().size());
+    }
+
+    @Test public void recurringUnlimitedOccurrencesRemainIndependentAcrossTimedScheduleRevisions() throws Exception {
+        TaskDefinition timed = definition(true, true);
+        LocalDate unlimitedFrom = DATE.plusDays(1);
+        LocalDate timedAgain = DATE.plusDays(3);
+        TaskDefinition unlimited = terms(timed, DATE, 9, TaskDefinition.NO_DURATION_MILLIS,
+                timed.weekdays, 0, false);
+        TaskEngine engine = engine(timed);
+        assertFalse(engine.hasTermsWithoutDeadline());
+        TaskAction noDeadline = revision("unlimited-schedule", unlimited, unlimitedFrom,
+                timed.start(DATE).toEpochMilli(), "create-a");
+        engine.apply(noDeadline, true);
+        engine.apply(revision("timed-again", timed, timedAgain, timed.start(timedAgain.minusDays(1)).toEpochMilli(),
+                noDeadline.id), true);
+
+        long later = timed.start(DATE.plusDays(14)).toEpochMilli();
+        TaskEngine restored = replay(engine);
+        assertTrue(restored.hasTermsWithoutDeadline());
+        assertTrue(restored.occurrence(timed.id, DATE, later).task.hasDeadline());
+        assertTrue(restored.occurrence(timed.id, timedAgain, later).task.hasDeadline());
+        assertEquals(List.of(unlimitedFrom, unlimitedFrom.plusDays(1)),
+                restored.activeWithoutDeadlineBefore(timed.id, timedAgain, later)
+                        .stream().map(row -> row.date).toList());
+        assertEquals(DATE, restored.nextSweepOccurrenceDate(timed.id, DATE, timedAgain));
+        assertEquals(timedAgain, restored.nextSweepOccurrenceDate(timed.id, unlimitedFrom, timedAgain));
+        assertEquals(unlimitedFrom.plusDays(1),
+                restored.nextSweepOccurrenceDate(timed.id, unlimitedFrom, unlimitedFrom.plusDays(1)));
+        TaskAction missedTimed = action("timeout-timed", timed, TIMEOUT, DATE, timed.end(DATE).toEpochMilli(), "");
+        assertTrue(restored.apply(missedTimed, false));
+        TaskAction missedUnlimited = new TaskAction("timeout-unlimited", timed.id, TIMEOUT, unlimitedFrom,
+                later, "", "", List.of(), null, noDeadline.id);
+        assertThrows(IllegalStateException.class, () -> restored.apply(missedUnlimited, false));
+        TaskAction refuse = new TaskAction("refuse-late", timed.id, REFUSE_ONCE, unlimitedFrom,
+                later, "", "", List.of(), null, noDeadline.id);
+        assertTrue(restored.apply(refuse, false));
+        assertEquals(REFUSED, restored.occurrence(timed.id, unlimitedFrom, later).status);
+        assertEquals(List.of(unlimitedFrom.plusDays(1)),
+                restored.activeWithoutDeadlineBefore(timed.id, timedAgain, later)
+                        .stream().map(row -> row.date).toList());
+    }
+
     @Test public void revisionChangesOnlyFutureScheduleAndAllowsPreviouslyUnscheduledDays() throws Exception {
         TaskDefinition task = terms(definition(false, false), DATE, 9, 3_600_000,
                 EnumSet.of(DayOfWeek.MONDAY, DayOfWeek.TUESDAY), 12, false);

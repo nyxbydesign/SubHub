@@ -658,6 +658,59 @@ public class TaskPeerAndroidTest {
                 .filter(n -> ("tasks:" + domScope + ":outside").equals(n.getTag())).count();
         assertEquals(1, notifications);
     }
+
+    @Test public void noDeadlineCreationWaitsForCompatibleHandshakeAndDurableReceipt() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        RemoteSession.Hooks modern = hooks(true, calls, true, true);
+        RemoteSession.Hooks legacy = hooks(true, calls, true);
+        session(modern, modern, null);
+        assertTrue(TaskPeer.noDeadlineSupported(store, domPeer));
+        assertTrue(TaskPeer.noDeadlineSupported(store, subPeer));
+
+        TaskDefinition open = new TaskDefinition(task.id, task.title, task.text, task.firstStart, task.zone,
+                TaskDefinition.NO_DURATION_MILLIS, task.weekdays, task.allowRefusal, task.failureTribute, null);
+        TaskAction create = new TaskAction("no-deadline-create", open.id, TaskAction.Kind.CREATE, null,
+                start - 1_000, "", "", List.of(), open);
+        assertTrue(runtime.store.append(domScope, create, true, false));
+        JSONArray unsupported = new JSONArray().put(new JSONObject().put("seq", 1).put("action", create.wireJson()));
+        assertThrows(SecurityException.class, () -> runtime.store.outgoing(domScope, 0));
+        assertThrows(SecurityException.class, () -> runtime.store.receive(subScope, unsupported, true, false));
+
+        var frames = Collections.synchronizedList(new ArrayList<String>());
+        int previous = calls.get();
+        session(modern, legacy, frames);
+        assertEquals("Both peers still support Tasks", previous + 2, calls.get());
+        assertFalse(TaskPeer.noDeadlineSupported(store, domPeer));
+        assertFalse(TaskPeer.noDeadlineSupported(store, subPeer));
+        assertEquals(List.of("tasks_status", "tasks_status"),
+                frames.stream().filter(type -> type.startsWith("tasks_"))
+                        .collect(java.util.stream.Collectors.toList()));
+        try (TaskStore reopened = new TaskStore(context)) {
+            assertEquals(1, reopened.pendingPeerActions(domScope));
+            assertEquals(0, reopened.received(subScope));
+            assertTrue(reopened.load(subScope).definitions().isEmpty());
+        }
+
+        frames.clear();
+        session(modern, modern, frames);
+        assertTrue(TaskPeer.noDeadlineSupported(store, domPeer));
+        assertTrue(TaskPeer.noDeadlineSupported(store, subPeer));
+        assertTrue(frames.contains("tasks_actions"));
+        assertTrue(frames.contains("tasks_receipt"));
+        session(modern, modern, null);
+        try (TaskStore reopened = new TaskStore(context)) {
+            assertEquals(0, reopened.pendingPeerActions(domScope));
+            assertEquals(1, reopened.received(subScope));
+            assertEquals(1, reopened.load(subScope).definitions().size());
+            LocalDate date = open.firstStart.toLocalDate();
+            TaskEngine.Occurrence persisted = reopened.load(subScope).occurrence(open.id, date,
+                    start + TimeUnit.DAYS.toMillis(7));
+            assertEquals(TaskEngine.Status.ACTIVE, persisted.status);
+            assertFalse(persisted.task.hasDeadline());
+            assertNull(persisted.task.end(date));
+        }
+    }
+
     @Test public void offlineCancellationWinsLateProofAndLegacyPeerNeverReceivesUnknownActions() throws Exception {
         create(); session(true, new AtomicInteger());
         assertEquals("1", store.metadata(domPeer.identity, generation, "tasks_cancel_version", "0"));
@@ -1234,18 +1287,22 @@ public class TaskPeerAndroidTest {
         return session(bothSupportTasks, calls, true);
     }
     private boolean[] session(boolean bothSupportTasks, AtomicInteger calls, boolean receiverReportsContinuation) throws Exception {
+        return session(hooks(true, calls), hooks(bothSupportTasks, calls, receiverReportsContinuation), null);
+    }
+    private boolean[] session(RemoteSession.Hooks sender, RemoteSession.Hooks receiver, List<String> frames) throws Exception {
         ExecutorService server = Executors.newSingleThreadExecutor();
         try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
                 Socket client = new Socket(InetAddress.getLoopbackAddress(), listener.getLocalPort()); Socket accepted = listener.accept()) {
-            PeerTransport.Connection outgoing = connection(client, subId), incoming = connection(accepted, domId);
+            PeerTransport.Connection outgoing = connection(client, subId, frames, false);
+            PeerTransport.Connection incoming = connection(accepted, domId, frames, false);
             Future<Boolean> receiving = server.submit(() -> {
                 try {
                     JSONObject hello = RemoteProtocol.read(incoming.input());
-                    return new RemoteSession(store, transport(subId), hooks(bothSupportTasks, calls, receiverReportsContinuation))
+                    return new RemoteSession(store, transport(subId), receiver)
                             .incoming(incoming, hello, System.nanoTime() + TimeUnit.SECONDS.toNanos(20));
                 } catch (Exception failure) { throw new RuntimeException(failure); }
             });
-            boolean outbound = new RemoteSession(store, transport(domId), hooks(true, calls))
+            boolean outbound = new RemoteSession(store, transport(domId), sender)
                     .outgoing(outgoing, domPeer, System.nanoTime() + TimeUnit.SECONDS.toNanos(20));
             return new boolean[]{outbound, receiving.get(25, TimeUnit.SECONDS)};
         } finally { server.shutdownNow(); assertTrue(server.awaitTermination(5, TimeUnit.SECONDS)); }
@@ -1254,9 +1311,15 @@ public class TaskPeerAndroidTest {
         return hooks(support, calls, true);
     }
     private RemoteSession.Hooks hooks(boolean support, AtomicInteger calls, boolean reportContinuation) {
+        return hooks(support, calls, reportContinuation, false);
+    }
+    private RemoteSession.Hooks hooks(boolean support, AtomicInteger calls, boolean reportContinuation, boolean noDeadlineSupport) {
         return new RemoteSession.Hooks() {
             @Override public int tasksVersion() { return support ? 1 : 0; }
             @Override public int taskCancelVersion() { return support && cancelSupport ? 1 : 0; }
+            @Override public int taskNoDeadlineVersion() {
+                return support && noDeadlineSupport ? TaskPeer.NO_DEADLINE_VERSION : 0;
+            }
             @Override public boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception {
                 calls.incrementAndGet();
                 boolean continuation = exchangeTasks(connection, peer, deadline);

@@ -51,12 +51,18 @@ public final class TaskRuntime {
 
     boolean journalSupported(String scope, boolean cancellation, boolean edit, boolean refusalCosts,
             boolean revisions, boolean pointsRewards) {
-        if (cancellation && edit && refusalCosts && revisions && pointsRewards) return true;
+        return journalSupported(scope, cancellation, edit, refusalCosts, revisions, pointsRewards, false);
+    }
+
+    boolean journalSupported(String scope, boolean cancellation, boolean edit, boolean refusalCosts,
+            boolean revisions, boolean pointsRewards, boolean noDeadline) {
+        if (cancellation && edit && refusalCosts && revisions && pointsRewards && noDeadline) return true;
         try {
             TaskEngine engine = store.load(scope);
             return (cancellation || !engine.hasCancellations()) && (edit || !engine.hasEdits())
                     && (refusalCosts || !engine.hasPricedRefusals()) && (revisions || !engine.hasRevisions())
-                    && (pointsRewards || !engine.hasPublishedPositiveRewards());
+                    && (pointsRewards || !engine.hasPublishedPositiveRewards())
+                    && (noDeadline || !engine.hasTermsWithoutDeadline());
         }
         catch (org.json.JSONException invalid) { throw new IllegalStateException("Task history unavailable", invalid); }
     }
@@ -64,6 +70,7 @@ public final class TaskRuntime {
     private boolean scheduleCompatible(TaskRepository.Target target, TaskEngine engine) {
         RemoteStore.Peer peer = target.peer;
         return peer == null || (!engine.hasRevisions() || TaskPeer.revisionsSupported(authorityLock(), peer))
+                && (!engine.hasTermsWithoutDeadline() || TaskPeer.noDeadlineSupported(authorityLock(), peer))
                 && (!engine.hasPublishedPositiveRewards() || "1".equals(authorityLock().metadata(
                         peer.identity, peer.generation, com.subhub.app.points.PointsPeer.CAPABILITY, "0")));
     }
@@ -148,12 +155,17 @@ public final class TaskRuntime {
 
     long receiveDomPage(TaskRepository.Target target, JSONArray actions, boolean edits, boolean refusalCosts,
             boolean revisions, boolean pointsRewards) throws JSONException {
+        return receiveDomPage(target, actions, edits, refusalCosts, revisions, pointsRewards, false);
+    }
+
+    long receiveDomPage(TaskRepository.Target target, JSONArray actions, boolean edits, boolean refusalCosts,
+            boolean revisions, boolean pointsRewards, boolean noDeadline) throws JSONException {
         if (target.peer == null || target.peer.localRole != RemoteProtocol.Role.DOM
                 || !Thread.holdsLock(SubFeaturePolicy.LOCK) || !Thread.holdsLock(authorityLock()))
             throw new IllegalStateException("Task receipt authority required");
         synchronized (RuntimeSessionIdentity.LOCK) {
             if (!DeviceRolePreferences.supportsDom(context)) throw new SecurityException("Dom workspace changed");
-            return store.receive(target.scope, actions, false, true, edits, refusalCosts, revisions, pointsRewards);
+            return store.receive(target.scope, actions, false, true, edits, refusalCosts, revisions, pointsRewards, noDeadline);
         }
     }
 
@@ -277,16 +289,16 @@ public final class TaskRuntime {
                         LocalDate today = Instant.ofEpochMilli(now).atZone(task.zone).toLocalDate();
                         LocalDate first = task.recurring() ? task.firstStart.toLocalDate()
                                 : engine.schedule(task.id).definition().firstStart.toLocalDate();
-                        for (LocalDate date = engine.nextOccurrenceDate(task.id, first);
+                        for (LocalDate date = engine.nextSweepOccurrenceDate(task.id, first, today);
                                 date != null && !date.isAfter(today);
-                                date = engine.nextOccurrenceDate(task.id, date.plusDays(1))) {
+                                date = engine.nextSweepOccurrenceDate(task.id, date.plusDays(1), today)) {
                             TaskEngine.Occurrence row = engine.occurrence(task.id, date, now);
                             if (row.status != TaskEngine.Status.ACTIVE) continue;
-                            long end = row.task.end(row.date).toEpochMilli();
-                            if (end > now) {
+                            if (!row.task.isExpired(row.date, now)) {
                                 store.started(target.scope, row, now);
                                 continue;
                             }
+                            long end = row.task.end(row.date).toEpochMilli();
                             requireActive(target);
                             String id = "timeout_" + UUID.nameUUIDFromBytes((target.scope + ":" + row.id).getBytes(StandardCharsets.UTF_8));
                             TaskAction.Kind kind = end <= resumeAfter ? TaskAction.Kind.SKIP : TaskAction.Kind.TIMEOUT;

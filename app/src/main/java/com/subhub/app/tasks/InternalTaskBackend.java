@@ -117,7 +117,7 @@ final class InternalTaskBackend {
                 if (!"sub_started".equals(effect.kind)) return false;
                 if (!engine.scheduled(effect.action.taskId, effect.action.date)) return true;
                 TaskEngine.Occurrence row = engine.occurrence(effect.action.taskId, effect.action.date, observed.at);
-                return row.status != TaskEngine.Status.ACTIVE || row.task.end(row.date).toEpochMilli() <= observed.at;
+                return row.status != TaskEngine.Status.ACTIVE || row.task.isExpired(row.date, observed.at);
             }
             public boolean failure(TaskStore.Effect effect) { return "failure".equals(effect.kind); }
             public void assess(TaskStore.Effect effect) {
@@ -163,13 +163,13 @@ final class InternalTaskBackend {
             java.time.LocalDate today=java.time.Instant.ofEpochMilli(now).atZone(task.zone).toLocalDate();
             java.time.LocalDate first=task.recurring()?task.firstStart.toLocalDate():
                     engine.schedule(task.id).definition().firstStart.toLocalDate();
-            for(java.time.LocalDate date=engine.nextOccurrenceDate(task.id,first);
-                    date!=null&&!date.isAfter(today);date=engine.nextOccurrenceDate(task.id,date.plusDays(1))){
+            for(java.time.LocalDate date=engine.nextSweepOccurrenceDate(task.id,first,today);
+                    date!=null&&!date.isAfter(today);date=engine.nextSweepOccurrenceDate(task.id,date.plusDays(1),today)){
                 TaskEngine.Occurrence row=engine.occurrence(task.id,date,now);
                 if(row.status!=TaskEngine.Status.ACTIVE)continue;
                 access.requireCurrent();
+                if(!row.task.isExpired(row.date,now)){owned.started(DATA_SCOPE,row,now);continue;}
                 long end=row.task.end(row.date).toEpochMilli();
-                if(end>now){owned.started(DATA_SCOPE,row,now);continue;}
                 String id="timeout_"+UUID.nameUUIDFromBytes((DATA_SCOPE+":"+row.id).getBytes(java.nio.charset.StandardCharsets.UTF_8));
                 TaskAction.Kind kind=end<=resumeAfter?TaskAction.Kind.SKIP:TaskAction.Kind.TIMEOUT;
                 TaskAction action=new TaskAction(id,task.id,kind,row.date,now,"","",List.of(),null,

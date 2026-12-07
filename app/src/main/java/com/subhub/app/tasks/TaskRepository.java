@@ -98,7 +98,8 @@ public final class TaskRepository {
         Target target = target();
         return target.peer == null || "1".equals(authority.metadata(target.peer.identity, target.peer.generation, "tasks_version", "0"))
                 && runtime().journalSupported(target.scope, cancellationSupported(), editsSupported(target),
-                        refusalCostsSupported(target), revisionsSupported(target), pointsSupported(target));
+                        refusalCostsSupported(target), revisionsSupported(target), pointsSupported(target),
+                        noDeadlineSupported(target));
     }
     public boolean allowed() {
         if (internal != null) { target(); return true; }
@@ -140,10 +141,16 @@ public final class TaskRepository {
             long duration = engine.hasPublishedReward(engine.schedule(task.id).revisionId())
                     ? TaskDefinition.MAX_DURATION_MILLIS : task.durationMillis;
             long lookback = Duration.ofMillis(duration).toDays() + 1;
-            for (LocalDate date = engine.nextOccurrenceDate(task.id, today.minusDays(lookback)); date != null;
+            LocalDate first = today.minusDays(lookback);
+            if (engine.hasTermsWithoutDeadline()) {
+                for (TaskEngine.Occurrence row : engine.activeWithoutDeadlineBefore(task.id, first, now)) {
+                    if (present.add(row.id)) result.add(row);
+                }
+            }
+            for (LocalDate date = engine.nextOccurrenceDate(task.id, first); date != null;
                     date = engine.nextOccurrenceDate(task.id, date.plusDays(1))) {
                 TaskEngine.Occurrence row = engine.occurrence(task.id, date, now);
-                if (row.task.end(row.date).toEpochMilli() > now && present.add(row.id)) result.add(row);
+                if (!row.task.isExpired(row.date, now) && present.add(row.id)) result.add(row);
                 // Include one upcoming occurrence. The schedule strip can request the following dates.
                 if (date.isAfter(today) || row.task.start(row.date).toEpochMilli() > now) break;
             }
@@ -175,6 +182,12 @@ public final class TaskRepository {
     }
 
     public boolean refusalCostsSupported() { return refusalCostsSupported(target()); }
+
+    public boolean noDeadlineSupported() { return noDeadlineSupported(target()); }
+
+    private boolean noDeadlineSupported(Target target) {
+        return target.peer == null || TaskPeer.noDeadlineSupported(authority, target.peer);
+    }
 
     private boolean refusalCostsSupported(Target target) {
         return internal != null || target.peer != null && TaskPeer.refusalCostsSupported(authority, target.peer);
@@ -209,6 +222,7 @@ public final class TaskRepository {
 
     public void create(TaskDefinition definition) throws Exception {
         Target target = target(); requireDom(target);
+        requireDeadlineSupport(target, definition);
         requirePointsTerms(target, definition);
         long now = System.currentTimeMillis();
         if (definition.start(definition.nextDate(definition.firstStart.toLocalDate())).toEpochMilli() < now - 60_000)
@@ -268,6 +282,7 @@ public final class TaskRepository {
         Target target = target(); requireDom(target);
         if (!revisionsSupported(target)) throw new IllegalStateException("Update both devices to change task schedules");
         if (!taskId.equals(replacement.id)) throw new IllegalArgumentException("Invalid task identity");
+        requireDeadlineSupport(target, replacement);
         requirePointsTerms(target, replacement);
         requireMedia(target, replacement.attachment == null ? List.of() : List.of(replacement.attachment));
         TaskDefinition previous = engine().schedule(taskId).definition();
@@ -288,6 +303,7 @@ public final class TaskRepository {
     public void edit(String occurrenceId, String expectedRevisionId, TaskDefinition replacement) throws Exception {
         Target target = target(); requireDom(target);
         if (!editsSupported(target)) throw new IllegalStateException("Update both devices to edit tasks");
+        requireDeadlineSupport(target, replacement);
         if (replacement.pointsRefusalCost > 0 && !refusalCostsSupported(target))
             throw new SecurityException("Update both devices to use task refusal points");
         int separator = occurrenceId.lastIndexOf(':');
@@ -353,6 +369,7 @@ public final class TaskRepository {
                 Target live = target();
                 if (!live.scope.equals(target.scope) || !allowed() && !action.cancellation()) throw new SecurityException("Tasks are unavailable");
                 if (dom) requireDom(live); else requireSub(live);
+                if (action.definition != null) requireDeadlineSupport(live, action.definition);
                 TaskRuntime runtime = runtime();
                 if (action.kind == TaskAction.Kind.CREATE) {
                     requirePointsTerms(live, action.definition);
@@ -434,6 +451,11 @@ public final class TaskRepository {
         requireDom(current);
         requirePointsTerms(current, definition);
         return current;
+    }
+
+    private void requireDeadlineSupport(Target target, TaskDefinition definition) {
+        if (!definition.hasDeadline() && !noDeadlineSupported(target))
+            throw new SecurityException("Update both devices to use tasks without a deadline");
     }
 
     private void requirePointsTerms(Target target, TaskDefinition definition) {

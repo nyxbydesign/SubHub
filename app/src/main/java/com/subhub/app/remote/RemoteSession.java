@@ -72,6 +72,8 @@ public final class RemoteSession {
         default void taskRevisionCapabilityChanged() { }
         default int taskRefusalCostVersion() { return 0; }
         default void taskRefusalCostCapabilityChanged() { }
+        default int taskNoDeadlineVersion() { return 0; }
+        default void taskNoDeadlineCapabilityChanged() { }
         default boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception { return false; }
         default boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
                 PeerSyncLane lane, Runnable mediaPending) throws Exception { return tasks(connection, peer, deadline); }
@@ -147,6 +149,7 @@ public final class RemoteSession {
     private static final int BULK_STREAM_BURST = 3;
     private static final String EXTRA_TIME_PRIORITY = "extraTimePriorityVersion";
     private static final String EXTRA_TIME_STATE_REFERENCE = "extraTimeStateReferenceVersion";
+    private static final String TASK_NO_DEADLINE_VERSION = "taskNoDeadlineVersion";
     private static final String POINTS_PRIORITY = "pointsPriorityVersion";
     private static final String POINTS_PROJECTION_DELTA = "pointsProjectionDeltaVersion";
     private static final String LANES_VERSION = "syncLanesVersion";
@@ -267,6 +270,8 @@ public final class RemoteSession {
         if (hooks.tasksVersion() == 1) {
             hello.put("tasksVersion", 1);
             if (hooks.taskCancelVersion() == 1) hello.put("taskCancelVersion", 1);
+            if (hooks.taskNoDeadlineVersion() == TaskPeer.NO_DEADLINE_VERSION)
+                hello.put(TASK_NO_DEADLINE_VERSION, TaskPeer.NO_DEADLINE_VERSION);
             if (hooks.taskEditVersion() == TaskPeer.EDIT_VERSION) {
                 hello.put("taskEditVersion", TaskPeer.EDIT_VERSION);
                 if (hooks.taskRevisionVersion() == TaskPeer.REVISION_VERSION)
@@ -319,6 +324,7 @@ public final class RemoteSession {
                 tasks && cancelVersion(response)==1 && hooks.taskCancelVersion()==1 ? "1" : "0");
         boolean edits = rememberTaskEdits(peer, response, tasks);
         rememberTaskRevisions(peer, response, edits);
+        rememberTaskNoDeadline(peer, response, tasks);
         PointsOrder points = rememberPoints(peer, response);
         rememberTaskRefusalCosts(peer, response, tasks && points != PointsOrder.UNSUPPORTED);
         pointsProjectionDelta = points != PointsOrder.UNSUPPORTED && supportsPointsProjectionDelta(response);
@@ -423,6 +429,8 @@ public final class RemoteSession {
         boolean edits = rememberTaskEdits(peer, hello, tasks);
         if (edits) ready.put("taskEditVersion", TaskPeer.EDIT_VERSION);
         if (rememberTaskRevisions(peer, hello, edits)) ready.put("taskRevisionVersion", TaskPeer.REVISION_VERSION);
+        if (rememberTaskNoDeadline(peer, hello, tasks))
+            ready.put(TASK_NO_DEADLINE_VERSION, TaskPeer.NO_DEADLINE_VERSION);
         PointsOrder points = rememberPoints(peer, hello);
         if (rememberTaskRefusalCosts(peer, hello, tasks && points != PointsOrder.UNSUPPORTED))
             ready.put("taskRefusalCostVersion", TaskPeer.REFUSAL_COST_VERSION);
@@ -1107,6 +1115,28 @@ public final class RemoteSession {
             }
         });
         if (changed) hooks.taskRefusalCostCapabilityChanged();
+        return support;
+    }
+
+    static boolean taskNoDeadlineNegotiated(JSONObject frame, boolean tasks, int localVersion) throws JSONException {
+        if (!frame.has(TASK_NO_DEADLINE_VERSION)) return false;
+        long remote = RemoteProtocol.integer(frame, TASK_NO_DEADLINE_VERSION);
+        if (remote <= 0) throw new SecurityException("Invalid task no-deadline capability");
+        return tasks && remote == TaskPeer.NO_DEADLINE_VERSION && localVersion == TaskPeer.NO_DEADLINE_VERSION;
+    }
+
+    private boolean rememberTaskNoDeadline(RemoteStore.Peer peer, JSONObject frame, boolean tasks) throws JSONException {
+        boolean support = taskNoDeadlineNegotiated(frame, tasks, hooks.taskNoDeadlineVersion());
+        boolean changed = store.authorityAccess(() -> {
+            synchronized (store) {
+                RemoteStore.Peer current = store.peer(peer.identity, peer.generation);
+                if (current == null || current.state != RemoteStore.State.ACTIVE || current.localRole != peer.localRole
+                        || !store.canExchange(current)) throw new SecurityException("Pairing revoked");
+                return rememberCapability(peer, TaskPeer.NO_DEADLINE_CAPABILITY,
+                        support ? Integer.toString(TaskPeer.NO_DEADLINE_VERSION) : "0");
+            }
+        });
+        if (changed) hooks.taskNoDeadlineCapabilityChanged();
         return support;
     }
 

@@ -43,6 +43,7 @@
     <string name="notification_task_approved">Request approved</string>
     <string name="notification_task_declined">Request declined</string>
     <string name="notification_task_schedule">%1$s · %2$s–%3$s</string>
+    <string name="notification_task_schedule_no_deadline">%1$s · Starts %2$s · No deadline</string>
     <string name="notification_task_review_detail">%1$s requested a review for %2$s.</string>
     <string name="notification_contract_replaced">Contract replaced with %1$s</string>
     <string name="notification_contract_name">Contract name</string>
