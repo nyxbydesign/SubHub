@@ -344,7 +344,10 @@ public final class TaskEngine {
                 occurrence = occurrence(key, date, revision, action.at);
             } else {
                 occurrence = occurrence(action.taskId, action.date, action.at);
-                if (!occurrence.date.equals(action.date)) throw new SecurityException("Unexpected task occurrence date");
+                // An older Sub action can pin an earlier date while the Dom cancels the authored plan.
+                if (!occurrence.date.equals(action.date) && !(action.kind == TaskAction.Kind.CANCEL_ONCE
+                        && !occurrence.task.recurring() && revisionAt(action.taskId, action.date).definition.occursOn(action.date)))
+                    throw new SecurityException("Unexpected task occurrence date");
             }
             TaskDefinition task = occurrence.task;
             TaskDefinition quoted = observed == null ? task : observed.definition;

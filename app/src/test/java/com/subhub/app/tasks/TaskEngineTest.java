@@ -264,6 +264,62 @@ public class TaskEngineTest {
         }
     }
 
+    @Test public void oneTimeCancellationOfTheAuthoredDateConvergesAcrossOlderSubActions() throws Exception {
+        TaskDefinition original = terms(definition(true, true), DATE, 9, 3_600_000,
+                EnumSet.noneOf(DayOfWeek.class), 12, false);
+        LocalDate movedDate = DATE.plusDays(3);
+        TaskDefinition replacement = terms(original, movedDate, 18, 7_200_000,
+                EnumSet.noneOf(DayOfWeek.class), 20, true);
+        long start = original.start(DATE).toEpochMilli();
+        long end = original.end(DATE).toEpochMilli();
+        long cancelledAt = end + 1_000;
+        TaskAction move = revision("move-offline-once", replacement, DATE, start - 1, "create-a");
+        TaskAction cancellation = action("cancel-authored-date", original, CANCEL_ONCE, movedDate, cancelledAt, "");
+        for (TaskAction.Kind kind : List.of(SUBMIT, REFUSE_ONCE, TIMEOUT)) {
+            long actedAt = kind == TIMEOUT ? end : start + 1;
+            TaskAction old = action("prior-offline-action", original, kind, DATE, actedAt, "");
+            for (boolean cancelFirst : List.of(false, true)) {
+                TaskEngine engine = engine(original);
+                assertTrue(engine.apply(move, true));
+                assertTrue(engine.apply(cancelFirst ? cancellation : old, cancelFirst));
+                assertTrue(engine.apply(cancelFirst ? old : cancellation, !cancelFirst));
+                assertFalse(engine.apply(cancellation, true));
+                TaskEngine reopened = replay(engine);
+                assertEquals(1, reopened.recorded(cancelledAt).size());
+                TaskEngine.Occurrence row = reopened.occurrence(original.occurrenceId(DATE), cancelledAt);
+                assertEquals(CANCELLED, row.status);
+                assertEquals(DATE, row.date);
+                assertEquals("create-a", row.revisionId);
+                assertEquals(12, row.task.pointsReward);
+                assertEquals(cancelFirst || kind == SUBMIT ? cancelledAt : actedAt, row.historyEnteredAt);
+                assertEquals(cancelledAt, row.outcomeAt);
+                assertNull(row.submission);
+                assertEquals(kind, reopened.action(old.id).kind);
+                assertTrue(reopened.pointsApprovals().isEmpty());
+                assertTrue(reopened.cancelled(original.id, movedDate));
+            }
+        }
+    }
+
+    @Test public void oneTimeCancellationCannotUseAnUnscheduledDateOrAnUnpinnedIdentityAlias() throws Exception {
+        TaskDefinition original = terms(definition(false, false), DATE, 9, 3_600_000,
+                EnumSet.noneOf(DayOfWeek.class), 12, false);
+        LocalDate movedDate = DATE.plusDays(3);
+        TaskDefinition replacement = terms(original, movedDate, 18, 7_200_000,
+                EnumSet.noneOf(DayOfWeek.class), 20, true);
+        long start = original.start(DATE).toEpochMilli();
+        TaskEngine engine = engine(original);
+        assertTrue(engine.apply(revision("move-offline-once", replacement, DATE, start - 1, "create-a"), true));
+        assertThrows(IllegalArgumentException.class, () -> engine.apply(
+                action("unknown-date", original, CANCEL_ONCE, DATE.plusDays(1), start, ""), true));
+        assertThrows(SecurityException.class, () -> engine.apply(
+                action("identity-date-only", original, CANCEL_ONCE, DATE, start, ""), true));
+        assertThrows(SecurityException.class, () -> engine.apply(
+                action("wrong-writer", original, CANCEL_ONCE, movedDate, start, ""), false));
+        assertFalse(engine.cancelled(original.id, movedDate));
+        assertTrue(engine.recorded(start).isEmpty());
+    }
+
     @Test public void oneTimeMoveEarlierUsesNewScheduleAndRetainsOriginalLedgerIdentity() throws Exception {
         TaskDefinition task = terms(definition(false, false), DATE.plusDays(3), 9, 3_600_000,
                 EnumSet.noneOf(DayOfWeek.class), 12, false);
