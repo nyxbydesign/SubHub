@@ -26,6 +26,7 @@ import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.util.PreferencePage;
 import com.subhub.app.util.PrimaryHeader;
+import com.subhub.app.util.SubHubNavigation;
 import com.subhub.app.util.StateToggle;
 import com.subhub.app.util.ThemedDialogs;
 import java.io.*;
@@ -97,6 +98,7 @@ public class ExportWorkspaceActivity extends PreferencePage {
         setContentView(binding.getRoot());
         page = binding.exportPage;
         PrimaryHeader.bindSecondary(binding.getRoot(), R.string.export_workspace_title, false);
+        SubHubNavigation.attachSecondary(this, binding.getRoot(), SubHubNavigation.Screen.CENSOR);
         PrimaryHeader.backButton(binding.getRoot()).setOnClickListener(view -> finish());
         pick = binding.buttonPickImages;
         pick.setOnClickListener(view -> picker.launch(new String[] {"image/*", "video/*"}));
@@ -577,7 +579,15 @@ public class ExportWorkspaceActivity extends PreferencePage {
             return ExportMedia.publish(this, store, store.items(temporaryJob).get(0), file, false);
         } finally { if (file.exists() && !file.delete()) file.deleteOnExit(); }
     }
-    @Override protected void onResume() { super.onResume(); if (binding != null) refreshSummary(); main.removeCallbacks(refresh); main.post(refresh); }
+    @Override protected void onResume() {
+        super.onResume();
+        if (binding != null) {
+            SubHubNavigation.bind(this, findViewById(android.R.id.content), SubHubNavigation.Screen.CENSOR);
+            refreshSummary();
+        }
+        main.removeCallbacks(refresh);
+        main.post(refresh);
+    }
     @Override protected void onPause() { main.removeCallbacks(refresh); super.onPause(); }
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putInt("preview_index", previewIndex);

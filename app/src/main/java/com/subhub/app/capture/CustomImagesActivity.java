@@ -6,6 +6,7 @@ import com.subhub.app.R;
 import com.subhub.app.databinding.ActivityCustomImagesBinding;
 import com.subhub.app.security.ControllerEditMode;
 import com.subhub.app.util.PrimaryHeader;
+import com.subhub.app.util.SubHubNavigation;
 
 /** Secondary library surface reusing the editor embedded in Censor settings. */
 public final class CustomImagesActivity extends AppCompatActivity {
@@ -17,6 +18,7 @@ public final class CustomImagesActivity extends AppCompatActivity {
         ActivityCustomImagesBinding binding = ActivityCustomImagesBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
         PrimaryHeader.bindSecondary(binding.getRoot(), R.string.custom_images_title, true);
+        SubHubNavigation.attachSecondary(this, binding.getRoot(), SubHubNavigation.Screen.CENSOR);
         images = new CensorImageEditor(this, binding.buttonAdd, binding.status, binding.imageList);
         PrimaryHeader.backButton(binding.getRoot()).setOnClickListener(view -> finish());
         editMode = ControllerEditMode.bind(this, PrimaryHeader.editLockButton(binding.getRoot()),
@@ -26,6 +28,7 @@ public final class CustomImagesActivity extends AppCompatActivity {
     @Override protected void onResume() {
         super.onResume();
         if (editMode != null) editMode.refresh();
+        SubHubNavigation.bind(this, findViewById(android.R.id.content), SubHubNavigation.Screen.CENSOR);
     }
 
     @Override protected void onDestroy() {

@@ -76,7 +76,11 @@ public final class KeyholderStatusAccessAndroidTest {
                 opened = (AuthenticatorActivity) instrumentation.waitForMonitorWithTimeout(monitor, 5000);
                 assertNotNull("Status inspection must not wait for the provider", opened);
                 AuthenticatorActivity page = opened;
-                instrumentation.runOnMainSync(() -> assertReadonly(page, R.string.keyholder_unavailable));
+                instrumentation.runOnMainSync(() -> {
+                    assertReadonly(page, R.string.keyholder_unavailable);
+                    assertTrue(page.findViewById(R.id.primary_header_settings).isShown());
+                    assertTrue(page.findViewById(R.id.bottom_navigation).isShown());
+                });
                 provider.release.countDown();
                 awaitStatus(page, R.string.keyholder_unavailable);
                 assertEquals(0, provider.mainReads.get());
@@ -109,7 +113,11 @@ public final class KeyholderStatusAccessAndroidTest {
                 try (ActivityScenario<AuthenticatorActivity> page = ActivityScenario.launch(AuthenticatorActivity.class)) {
                     assertTrue(provider.entered.await(5, TimeUnit.SECONDS));
                     awaitStatus(page, expected, failed ? "" : "Fixture Dom");
-                    page.onActivity(activity -> assertReadonly(activity, expected));
+                    page.onActivity(activity -> {
+                        assertReadonly(activity, expected);
+                        assertFalse(activity.findViewById(R.id.primary_header_settings).isShown());
+                        assertNull(activity.findViewById(R.id.bottom_navigation));
+                    });
                     page.recreate();
                     awaitStatus(page, expected, failed ? "" : "Fixture Dom");
                     page.onActivity(activity -> assertReadonly(activity, expected));

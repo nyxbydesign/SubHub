@@ -169,7 +169,8 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
         LinearLayout app = settingsCard(body, R.string.device_settings_app, "app");
         app.setTag("settings_app_actions");
         gagSetup = action(app, R.string.gag_keyboard_setup, () -> {
-            if (GagActivity.canSetUp(this)) startActivity(new Intent(this, GagActivity.class));
+            if (GagActivity.canSetUp(this)) startActivity(ordinarySettings()
+                    ? GagActivity.settingsIntent(this) : new Intent(this, GagActivity.class));
         });
         gagSetup.setTag("settings_gag_setup");
 
@@ -200,7 +201,13 @@ public final class GlobalSettingsActivity extends AppCompatActivity {
         if (assignedConnection && connectionProvider == com.subhub.app.people.People.keyholder()
                 && connectionRole == DeviceRolePreferences.get(this)
                 && !DeviceRolePreferences.isDomWorkspace(this) && ui != null) ui.openConnection(this, PersonId.LOCAL);
-        else startActivity(new Intent(this, com.subhub.app.security.AuthenticatorActivity.class));
+        else startActivity(ordinarySettings()
+                ? com.subhub.app.security.AuthenticatorActivity.settingsIntent(this)
+                : new Intent(this, com.subhub.app.security.AuthenticatorActivity.class));
+    }
+
+    private boolean ordinarySettings() {
+        return !"permissions".equals(getIntent().getStringExtra("settings_group"));
     }
 
     private void refreshConnection() {

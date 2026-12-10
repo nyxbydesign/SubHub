@@ -50,15 +50,14 @@ public final class DomActivityActivity extends AppCompatActivity {
 
     private void bindPage() {
         View root = findViewById(android.R.id.content);
+        PrimaryHeader.bindSecondary(root, feed.title(), true);
+        ControllerEditMode.renderButton(this, PrimaryHeader.editLockButton(root));
+        PrimaryHeader.editLockButton(root).setOnClickListener(view -> ControllerEditMode.switchWorkspace(this));
         SubHubNavigation.bind(this, root, SubHubNavigation.Screen.ACTIVITY);
         root.findViewById(R.id.nav_people).setOnClickListener(view -> {
             if (mayRead()) startActivity(new android.content.Intent(this, com.subhub.app.people.PeopleActivity.class)
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
         });
-        root.findViewById(R.id.primary_header_settings).setVisibility(View.GONE);
-        PrimaryHeader.bindSecondary(root, feed.title(), true);
-        ControllerEditMode.renderButton(this, PrimaryHeader.editLockButton(root));
-        PrimaryHeader.editLockButton(root).setOnClickListener(view -> ControllerEditMode.switchWorkspace(this));
     }
 
     @Override protected void onResume() {

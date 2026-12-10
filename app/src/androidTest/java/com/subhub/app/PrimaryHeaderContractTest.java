@@ -149,6 +149,8 @@ public final class PrimaryHeaderContractTest {
                 for (int title : titles) for (boolean controller : new boolean[] {false, true}) {
                     ViewGroup root = (ViewGroup) LayoutInflater.from(themed)
                             .inflate(R.layout.view_secondary_header, null, false);
+                    View settings = root.findViewById(R.id.primary_header_settings);
+                    settings.setVisibility(View.VISIBLE);
                     PrimaryHeader.bindSecondary(root, title, controller);
                     int availableWidth = dp(themed, width) - 2 * themed.getResources()
                             .getDimensionPixelSize(R.dimen.page_margin);
@@ -161,6 +163,13 @@ public final class PrimaryHeaderContractTest {
                     assertTextFits(header, PrimaryHeader.backButton(root));
                     assertTrue(PrimaryHeader.backButton(root).getHeight() >= dp(themed, 48));
                     assertTrue(PrimaryHeader.backButton(root).getWidth() >= dp(themed, 48));
+                    assertTrue(settings.getWidth() >= dp(themed, 48));
+                    assertTrue(settings.getHeight() >= dp(themed, 48));
+                    if (header.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) {
+                        assertEquals(header.getPaddingEnd(), settings.getLeft());
+                    } else {
+                        assertEquals(header.getWidth() - header.getPaddingEnd(), settings.getRight());
+                    }
                     assertEquals("", PrimaryHeader.backButton(root).getText().toString());
                     assertEquals(root.getResources().getString(R.string.back),
                             PrimaryHeader.backButton(root).getContentDescription());

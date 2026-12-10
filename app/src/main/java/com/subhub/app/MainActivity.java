@@ -650,9 +650,6 @@ public final class MainActivity extends AppCompatActivity {
         ControllerEditMode.renderButton(this, editLockButton);
         PrimaryHeader.backButton(binding.getRoot()).setVisibility(localSessionPage ? View.VISIBLE : View.GONE);
         PrimaryHeader.backButton(binding.getRoot()).setOnClickListener(view -> finish());
-        PrimaryHeader.bindPrimary(binding.getRoot(), localSessionPage
-                ? R.drawable.ic_nav_contract : R.drawable.ic_tab_home,
-                localSessionPage ? R.string.role_session : R.string.role_overview, 0);
         binding.subDashboard.setVisibility(View.GONE);
         // Both spaces use the floating bottom navigation. Keep the final home
         // content fully reachable above it instead of letting Sub Space cards
@@ -667,6 +664,9 @@ public final class MainActivity extends AppCompatActivity {
                 ? DeviceRolePreferences.supportsDom(this) && ControllerPinManager.isDomModeActive()
                         ? SubHubNavigation.Screen.PEOPLE : SubHubNavigation.Screen.CONTRACT
                 : SubHubNavigation.Screen.HOME);
+        PrimaryHeader.bindPrimary(binding.getRoot(), localSessionPage
+                ? R.drawable.ic_nav_contract : R.drawable.ic_tab_home,
+                localSessionPage ? R.string.role_session : R.string.role_overview, 0);
         if (!DeviceRolePreferences.supportsSub(this)) {
             findViewById(R.id.home_service_widget).setVisibility(View.GONE);
             binding.subDashboard.setVisibility(View.GONE);

@@ -3,6 +3,7 @@ package com.subhub.app.remote;
 import android.os.*;
 import com.subhub.app.R;
 import com.subhub.app.people.PersonUi;
+import com.subhub.app.util.SubHubNavigation;
 
 public final class RemoteConnectionActivity extends RemotePage {
     private boolean resumed;private long codeRequest,codeRevision;
@@ -19,6 +20,7 @@ public final class RemoteConnectionActivity extends RemotePage {
                     ||codeRevision!=com.subhub.app.security.ControllerPinManager.domWorkspaceRevision()))codeDialog.dismiss();
         });
         if(peer!=null && !isFinishing()){
+            SubHubNavigation.bind(this, findViewById(android.R.id.content), SubHubNavigation.Screen.CONTRACT);
             presenceObserver = RemoteUi.observePresence(() -> {
                 if (resumed && !isFinishing() && !isDestroyed() && body.isAttachedToWindow()) render();
             });

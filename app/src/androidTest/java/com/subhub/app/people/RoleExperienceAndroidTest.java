@@ -497,14 +497,13 @@ public final class RoleExperienceAndroidTest {
             try (ActivityScenario<MainActivity> home = ActivityScenario.launch(home())) {
                 home.onActivity(activity -> {
                     assertEquals(View.GONE, activity.findViewById(R.id.button_edit_lock).getVisibility());
-                    assertEquals(activity.getString(role == DeviceRolePreferences.Mode.DOM_ONLY
-                                    ? R.string.role_dom : R.string.role_sub),
-                            ((TextView) activity.findViewById(R.id.header_role_badge)).getText().toString());
+                    assertEquals(View.GONE, activity.findViewById(R.id.header_role_badge).getVisibility());
                 });
             }
             try (ActivityScenario<GlobalSettingsActivity> page = ActivityScenario.launch(GlobalSettingsActivity.class)) {
                 page.onActivity(activity -> {
                     assertEquals(View.GONE, activity.findViewById(R.id.button_edit_lock).getVisibility());
+                    assertEquals(View.GONE, activity.findViewById(R.id.header_role_badge).getVisibility());
                     assertEquals(role == DeviceRolePreferences.Mode.SUB_ONLY,
                             activity.findViewById(R.id.android_access_card).isShown());
                     assertEquals(role == DeviceRolePreferences.Mode.SUB_ONLY,

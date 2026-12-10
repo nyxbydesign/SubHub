@@ -217,6 +217,8 @@ public final class PointsActivity extends RolePage {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (destination == Page.EDITOR && intent.hasExtra(SubHubNavigation.EXTRA_SECTION_HOME)
+                && !DummySubPreview.isRequested(intent)) return;
         if (demoRoute || DummySubPreview.isRequested(intent)) {
             finish();
             startActivity(new Intent(intent).setFlags(0));
@@ -238,6 +240,8 @@ public final class PointsActivity extends RolePage {
         }
         openSectionHome();
     }
+
+    @Override public boolean hasSectionDraft() { return destination == Page.EDITOR; }
 
     private boolean canRedrawHome() {
         String generation = displayedHome == null ? selectedDemoGeneration : displayedHome.demoGeneration();
@@ -446,7 +450,7 @@ public final class PointsActivity extends RolePage {
         lock.setVisibility(secondary ? View.GONE : View.VISIBLE);
         if (!secondary) com.subhub.app.security.ControllerEditMode.renderButton(this, lock);
         View settings = root.findViewById(R.id.primary_header_settings);
-        if (settings != null) settings.setVisibility(secondary ? View.GONE : View.VISIBLE);
+        if (settings != null) settings.setVisibility(demoRoute ? View.GONE : View.VISIBLE);
         int heading = switch (destination) {
             case SHOP -> R.string.points_manage_shop;
             case CATALOG -> R.string.points_shop;
@@ -470,7 +474,7 @@ public final class PointsActivity extends RolePage {
             }
         }
         View nav = root.findViewById(R.id.bottom_navigation);
-        boolean present = !demoRoute && (destination == Page.HOME || destination == Page.SUB);
+        boolean present = !demoRoute;
         nav.setVisibility(present ? View.VISIBLE : View.GONE);
         View content = root.findViewById(R.id.role_page_content);
         int clearance = getResources().getDimensionPixelSize(present

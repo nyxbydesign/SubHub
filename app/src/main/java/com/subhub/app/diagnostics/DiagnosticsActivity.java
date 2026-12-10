@@ -1,6 +1,7 @@
 package com.subhub.app.diagnostics;
 
 import com.subhub.app.util.PrimaryHeader;
+import com.subhub.app.util.SubHubNavigation;
 
 import android.Manifest;
 import android.app.Activity;
@@ -126,6 +127,7 @@ public final class DiagnosticsActivity extends AppCompatActivity {
         binding = ActivityDiagnosticsBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
         PrimaryHeader.bindSecondary(binding.getRoot(), R.string.diagnostics_title, true);
+        SubHubNavigation.attachSecondary(this, binding.getRoot(), SubHubNavigation.Screen.SETTINGS);
         settings = new SettingsRepository(this);
         projectionManager = (MediaProjectionManager)
                 getSystemService(Context.MEDIA_PROJECTION_SERVICE);
@@ -208,6 +210,7 @@ public final class DiagnosticsActivity extends AppCompatActivity {
         nextPeerDiagnosticsRead = 0;
         authorityObservation = ControllerPinManager.observeSession(this::renderAuthority);
         renderAuthority();
+        SubHubNavigation.bind(this, findViewById(android.R.id.content), SubHubNavigation.Screen.SETTINGS);
         refreshHandler.removeCallbacks(refresh);
         refreshHandler.post(refresh);
     }

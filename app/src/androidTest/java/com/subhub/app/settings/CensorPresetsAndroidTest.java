@@ -18,9 +18,11 @@ import androidx.test.core.app.ActivityScenario;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import com.subhub.app.R;
 import com.subhub.app.capture.export.ExportSettings;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.ControllerWorkspaceTestFixture;
+import com.subhub.app.security.DeviceRolePreferences;
 import org.junit.*;
 import org.junit.runner.RunWith;
 import java.io.File;
@@ -45,11 +47,12 @@ public final class CensorPresetsAndroidTest {
         beforeExport = new LinkedHashMap<>(exported.getAll());
         beforeSaved = new LinkedHashMap<>(saved.getAll());
         wasDom = ControllerPinManager.isDomModeActive();
-        ControllerWorkspaceTestFixture.selectDom();
         saved.edit().clear().commit();
-        live.edit().clear().putString("detection_quality", "high")
+        assertTrue(live.edit().putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.BOTH.name())
+                .putString("detection_quality", "high")
                 .putString("censor_coverage", "whole_person").putString("capture_method", "screen_recording")
-                .putString("censor_type", "box").commit();
+                .putString("censor_type", "box").commit());
+        ControllerWorkspaceTestFixture.selectDom();
     }
 
     @After public void restore() {
@@ -121,8 +124,18 @@ public final class CensorPresetsAndroidTest {
         exported.edit().putString("censor_type", "blur").putString("detection_quality", "low").commit();
         Intent intent = new Intent(context, CensorPresetsActivity.class)
                 .putExtra(CensorPresetsActivity.EXTRA_EXPORT, true);
-        try (ActivityScenario<CensorPresetsActivity> ignored = ActivityScenario.launch(intent)) {
-            onView(withTagValue(is("look:builtin:lockpad"))).perform(scrollTo(), click());
+        try (ActivityScenario<CensorPresetsActivity> scenario = ActivityScenario.launch(intent)) {
+            scenario.onActivity(activity -> {
+                assertTrue("Fixture must preserve completed configuration migration",
+                        com.subhub.app.configuration.LegacyPackMigration.isReady(activity));
+                assertTrue("Fixture must reach the authorized export editor",
+                        com.subhub.app.configuration.FeatureEditorSession.canEdit(activity, "censor"));
+                assertTrue(activity.findViewById(R.id.primary_header_settings).isShown());
+                assertTrue(activity.findViewById(R.id.bottom_navigation).isShown());
+                assertTrue(activity.findViewById(R.id.button_back).isShown());
+            });
+            onView(withTagValue(is("look:builtin:lockpad")))
+                    .perform(com.subhub.app.NativeUiActions.revealAboveNavigation(), click());
             assertEquals("error_popup", exported.getString("censor_type", ""));
             assertEquals("low", exported.getString("detection_quality", ""));
             assertEquals("box", live.getString("censor_type", ""));

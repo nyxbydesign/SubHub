@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
+import android.view.View;
 import android.widget.LinearLayout;
 import com.subhub.app.R;
 import com.subhub.app.people.PersonId;
@@ -11,6 +12,7 @@ import com.subhub.app.people.PersonUi;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.util.PreferencePage;
+import com.subhub.app.util.SubHubNavigation;
 
 /** The authenticated paired Dom's Full Access view. */
 public final class FullAccessActivity extends PreferencePage {
@@ -44,12 +46,14 @@ public final class FullAccessActivity extends PreferencePage {
         revision = ControllerPinManager.domWorkspaceRevision();
         viewer = new FullAccessViewer(this, controls, new PersonId(peer), this::viewerCurrent);
         if (state != null) viewer.restoreNavigation(state.getString(SCOPE), state.getInt(SCROLL));
+        SubHubNavigation.attachSecondary(this, (View) page.getParent(), SubHubNavigation.Screen.PEOPLE);
     }
 
     @Override protected void onResume() {
         super.onResume();
         resumed = true;
         if (!viewerCurrent()) { finish(); return; }
+        SubHubNavigation.bind(this, findViewById(android.R.id.content), SubHubNavigation.Screen.PEOPLE);
         if (viewer != null) viewer.resume();
     }
 

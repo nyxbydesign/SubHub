@@ -40,9 +40,6 @@ public final class PrimaryHeader {
             title.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_FULL);
         }
         title.setText(titleRes);
-        TextView role = root.findViewById(R.id.header_role_badge);
-        if (role != null) role.setText(com.subhub.app.security.DeviceRolePreferences.isDomWorkspace(root.getContext())
-                ? R.string.role_dom : R.string.role_sub);
         subtitle.setText(subtitleRes == 0 ? "" : root.getResources().getString(subtitleRes));
         subtitle.setVisibility(subtitleRes == 0 ? View.GONE : View.VISIBLE);
         fitHeader(root, icon, title, iconRes != 0, keepIcon);
@@ -71,19 +68,22 @@ public final class PrimaryHeader {
         settings.setOnClickListener(view -> {
             if (!(activity instanceof com.subhub.app.settings.GlobalSettingsActivity))
                 activity.startActivity(new android.content.Intent(activity,
-                        com.subhub.app.settings.GlobalSettingsActivity.class));
+                        com.subhub.app.settings.GlobalSettingsActivity.class)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
         });
     }
 
-    private static void updateRoleVisibility(View root) {
+    static void updateRoleVisibility(View root) {
         View control = editLockButton(root);
         boolean canSwitch = ControllerEditMode.canSwitchWorkspace(root.getContext());
-        if (!canSwitch) control.setVisibility(View.GONE);
-        View settings = root.findViewById(R.id.primary_header_settings);
-        boolean singleRoleShell = !canSwitch && backButton(root).getVisibility() == View.GONE
-                && settings != null && settings.getVisibility() == View.VISIBLE;
-        View badge = root.findViewById(R.id.header_role_badge);
-        badge.setVisibility(control.getVisibility() == View.GONE && !singleRoleShell ? View.VISIBLE : View.GONE);
+        if (!canSwitch && control != null) control.setVisibility(View.GONE);
+        TextView badge = root.findViewById(R.id.header_role_badge);
+        if (badge != null) {
+            badge.setText(com.subhub.app.security.DeviceRolePreferences.isDomWorkspace(root.getContext())
+                    ? R.string.role_dom : R.string.role_sub);
+            badge.setVisibility(canSwitch && (control == null || control.getVisibility() == View.GONE)
+                    ? View.VISIBLE : View.GONE);
+        }
     }
 
     private static void fitHeader(View root, ImageView icon, TextView title, boolean hasIcon, boolean keepIcon) {
