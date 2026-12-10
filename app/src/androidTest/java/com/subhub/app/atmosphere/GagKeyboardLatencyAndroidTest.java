@@ -136,28 +136,46 @@ public final class GagKeyboardLatencyAndroidTest {
         assertTrue(BuildConfig.DEBUG && (Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish")));
         assertEquals(IME, secure(Settings.Secure.DEFAULT_INPUT_METHOD));
         assertTrue("Gag must be enabled and permitted in the fresh fixture", GagParticipation.allowed(context));
-        ui = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
-        AccessibilityServiceInfo info = ui.getServiceInfo();
-        info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
-        ui.setServiceInfo(info);
+        assertNotNull("Command-only automation must be available before connecting accessibility",
+                instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_USE_ACCESSIBILITY));
+        String services = secure(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+        String enabled = secure(Settings.Secure.ACCESSIBILITY_ENABLED);
+        assertFalse("Use a guest without another capture owner", ScreenshotAccessibilityService.isRunning()
+                || "1".equals(enabled) && services != null
+                && (services.contains("ScreenshotAccessibilityService") || services.contains("ScreenCapture")));
+        try (AutoCloseable restore = () -> restoreAccessibility(services, enabled)) {
+            ui = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+            assertNotNull("Accessibility automation must connect", ui);
+            AccessibilityServiceInfo info = ui.getServiceInfo();
+            info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+            ui.setServiceInfo(info);
 
-        RemoteFeature remote = RemoteFeature.get(context);
-        assertTrue("The live configuration reader must be available", remote.recoveryReady());
-        try (TimedPairingFixture.GagPairing fixture = TimedPairingFixture.activeGag(remote.store, "q", "mmph")) {
-            assertTrue(shell("am start -W -f 0x10008000 -a " + GagEditorFixtureActivity.ACTION + " -n "
-                    + FIXTURE_PACKAGE + "/" + GagEditorFixtureActivity.class.getName()).contains("Status: ok"));
-            int editorWindowId = awaitEditor("", -1).windowId();
-            String prefix = awaitLiveReplacement(editorWindowId);
-            Rect letter = awaitKey("q", false).bounds();
-            Rect space = awaitKey(context.getString(R.string.gag_keyboard_space), true).bounds();
-            typeWhilePeerHoldsRuntimeLock(letter, space, prefix, editorWindowId);
+            RemoteFeature remote = RemoteFeature.get(context);
+            assertTrue("The live configuration reader must be available", remote.recoveryReady());
+            try (TimedPairingFixture.GagPairing fixture = TimedPairingFixture.activeGag(remote.store, "q", "mmph")) {
+                assertTrue(shell("am start -W -f 0x10008000 -a " + GagEditorFixtureActivity.ACTION + " -n "
+                        + FIXTURE_PACKAGE + "/" + GagEditorFixtureActivity.class.getName()).contains("Status: ok"));
+                int editorWindowId = awaitEditor("", -1).windowId();
+                String prefix = awaitLiveReplacement(editorWindowId);
+                Rect letter = awaitKey("q", false).bounds();
+                Rect space = awaitKey(context.getString(R.string.gag_keyboard_space), true).bounds();
+                typeWhilePeerHoldsRuntimeLock(letter, space, prefix, editorWindowId);
 
-            fixture.revoke();
-            String after = prefix + "mmph ";
-            tapForEditor(letter, editorWindowId, TIMEOUT_MS, after + "q");
-            tapForEditor(space, editorWindowId, TIMEOUT_MS, after + "q ");
-            awaitEditor(after + "q ", editorWindowId);
+                fixture.revoke();
+                String after = prefix + "mmph ";
+                tapForEditor(letter, editorWindowId, TIMEOUT_MS, after + "q");
+                tapForEditor(space, editorWindowId, TIMEOUT_MS, after + "q ");
+                awaitEditor(after + "q ", editorWindowId);
+            }
         }
+    }
+
+    private void restoreAccessibility(String services, String enabled) {
+        ui = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_USE_ACCESSIBILITY);
+        assertNotNull("Accessibility automation must disconnect before restoration", ui);
+        setAccessibility(services, enabled);
+        assertEquals("Exact enabled service list restored", services, secure(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES));
+        assertEquals("Exact Accessibility enabled state restored", enabled, secure(Settings.Secure.ACCESSIBILITY_ENABLED));
     }
 
     private String awaitLiveReplacement(int editorWindowId) throws TimeoutException {
