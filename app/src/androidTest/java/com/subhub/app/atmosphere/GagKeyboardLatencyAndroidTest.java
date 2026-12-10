@@ -27,6 +27,9 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.BuildConfig;
 import com.subhub.app.R;
 import com.subhub.app.appmode.AppModeManager;
+import com.subhub.app.appmode.RuntimeSessionIdentity;
+import com.subhub.app.remote.RemoteFeature;
+import com.subhub.app.remote.TimedPairingFixture;
 import com.subhub.app.service.ScreenshotAccessibilityService;
 import com.subhub.app.settings.CaptureMethod;
 import com.subhub.app.settings.SettingsRepository;
@@ -125,6 +128,119 @@ public final class GagKeyboardLatencyAndroidTest {
             SystemClock.sleep(20L);
         } while (SystemClock.uptimeMillis() < deadline);
         throw new AssertionError("The synthetic editor never entered its held prediction read");
+    }
+
+    @Test public void appliedGagKeysReachEditorWhilePeerRuntimeLockIsHeld() throws Exception {
+        Assume.assumeTrue("Explicit isolated-guest diagnostic", "true".equals(InstrumentationRegistry.getArguments()
+                .getString("gag_latency_fixture")));
+        assertTrue(BuildConfig.DEBUG && (Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish")));
+        assertEquals(IME, secure(Settings.Secure.DEFAULT_INPUT_METHOD));
+        assertTrue("Gag must be enabled and permitted in the fresh fixture", GagParticipation.allowed(context));
+        assertNotNull("Command-only automation must be available before connecting accessibility",
+                instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_USE_ACCESSIBILITY));
+        String services = secure(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+        String enabled = secure(Settings.Secure.ACCESSIBILITY_ENABLED);
+        assertFalse("Use a guest without another capture owner", ScreenshotAccessibilityService.isRunning()
+                || "1".equals(enabled) && services != null
+                && (services.contains("ScreenshotAccessibilityService") || services.contains("ScreenCapture")));
+        try (AutoCloseable restore = () -> restoreAccessibility(services, enabled)) {
+            ui = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+            assertNotNull("Accessibility automation must connect", ui);
+            AccessibilityServiceInfo info = ui.getServiceInfo();
+            info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+            ui.setServiceInfo(info);
+
+            RemoteFeature remote = RemoteFeature.get(context);
+            assertTrue("The live configuration reader must be available", remote.recoveryReady());
+            try (TimedPairingFixture.GagPairing fixture = TimedPairingFixture.activeGag(remote.store, "q", "mmph")) {
+                assertTrue(shell("am start -W -f 0x10008000 -a " + GagEditorFixtureActivity.ACTION + " -n "
+                        + FIXTURE_PACKAGE + "/" + GagEditorFixtureActivity.class.getName()).contains("Status: ok"));
+                int editorWindowId = awaitEditor("", -1).windowId();
+                String prefix = awaitLiveReplacement(editorWindowId);
+                Rect letter = awaitKey("q", false).bounds();
+                Rect space = awaitKey(context.getString(R.string.gag_keyboard_space), true).bounds();
+                typeWhilePeerHoldsRuntimeLock(letter, space, prefix, editorWindowId);
+
+                fixture.revoke();
+                String after = prefix + "mmph ";
+                tapForEditor(letter, editorWindowId, TIMEOUT_MS, after + "q");
+                tapForEditor(space, editorWindowId, TIMEOUT_MS, after + "q ");
+                awaitEditor(after + "q ", editorWindowId);
+            }
+        }
+    }
+
+    private void restoreAccessibility(String services, String enabled) {
+        ui = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_USE_ACCESSIBILITY);
+        assertNotNull("Accessibility automation must disconnect before restoration", ui);
+        setAccessibility(services, enabled);
+        assertEquals("Exact enabled service list restored", services, secure(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES));
+        assertEquals("Exact Accessibility enabled state restored", enabled, secure(Settings.Secure.ACCESSIBILITY_ENABLED));
+    }
+
+    private String awaitLiveReplacement(int editorWindowId) throws TimeoutException {
+        String prefix = "";
+        long deadline = SystemClock.uptimeMillis() + TIMEOUT_MS;
+        for (int attempt = 0; attempt < 8 && SystemClock.uptimeMillis() < deadline; attempt++) {
+            tapForEditor(awaitKey("q", false).bounds(), editorWindowId, TIMEOUT_MS, prefix + "q");
+            String changed = tapForEditor(awaitKey(context.getString(R.string.gag_keyboard_space), true).bounds(),
+                    editorWindowId, TIMEOUT_MS, prefix + "q ", prefix + "mmph ");
+            awaitEditor(changed, editorWindowId);
+            if (changed.endsWith("mmph ")) return changed;
+            prefix = changed;
+        }
+        throw new AssertionError("The real keyboard never applied the synthetic paired replacement");
+    }
+
+    private void typeWhilePeerHoldsRuntimeLock(Rect letter, Rect space, String prefix, int editorWindowId)
+            throws InterruptedException {
+        CountDownLatch acquired = new CountDownLatch(1), release = new CountDownLatch(1), releasing = new CountDownLatch(1);
+        Thread worker = new Thread(() -> {
+            synchronized (RuntimeSessionIdentity.LOCK) {
+                acquired.countDown();
+                try { release.await(TIMEOUT_MS, TimeUnit.MILLISECONDS); }
+                catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
+                finally { releasing.countDown(); }
+            }
+        }, "gag-test-peer-runtime");
+        String expected = prefix + "q";
+        TimeoutException delayed = null;
+        worker.start();
+        try {
+            assertTrue("The simulated peer transaction acquired the real runtime lock", acquired.await(3, TimeUnit.SECONDS));
+            try {
+                tapForEditor(letter, editorWindowId, 1_500L, expected);
+                expected = prefix + "mmph ";
+                tapForEditor(space, editorWindowId, 1_500L, expected);
+                assertEquals("Both editor events must arrive before the peer can release the lock", 1, releasing.getCount());
+            } catch (TimeoutException timeout) { delayed = timeout; }
+        } finally {
+            release.countDown();
+            worker.join(2_000L);
+            assertFalse("The simulated peer transaction finished", worker.isAlive());
+        }
+        awaitEditor(expected, editorWindowId);
+        if (delayed != null) throw new AssertionError("Touch reached the editor only after the runtime lock was released", delayed);
+    }
+
+    private String tapForEditor(Rect bounds, int editorWindowId, long timeoutMs, String... outcomes) throws TimeoutException {
+        long[] dispatched = new long[1];
+        AccessibilityEvent mutation = ui.executeAndWaitForEvent(() -> dispatched[0] = tap(bounds, false),
+                event -> event.getEventType() == AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED
+                        && event.getWindowId() == editorWindowId
+                        && FIXTURE_PACKAGE.contentEquals(event.getPackageName() == null ? "" : event.getPackageName())
+                        && matches(event, outcomes) != null, timeoutMs);
+        try {
+            assertTrue("The editor text event follows its touchscreen release", mutation.getEventTime() >= dispatched[0]);
+            return matches(mutation, outcomes);
+        } finally { mutation.recycle(); }
+    }
+
+    private static String matches(AccessibilityEvent event, String[] outcomes) {
+        for (String outcome : outcomes) {
+            if (event.getText().stream().anyMatch(outcome::contentEquals)) return outcome;
+        }
+        return null;
     }
 
     @Test public void actualKeyDeliveryAndNextWordsWhileCensorIsIdleOrActive() throws Exception {

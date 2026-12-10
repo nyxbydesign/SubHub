@@ -135,8 +135,9 @@ public final class RemoteConfigurationWriter {
                         for(Map.Entry<String,Object> value:entry.getValue().entrySet())put(editor,value.getKey(),value.getValue());
                         if(!committer.commit(entry.getKey(),editor))throw new IOException("Could not save configuration");
                     }
-                    store.commandResult(peer.identity,peer.generation,command,RemoteStore.CommandState.APPLIED,doc,"");
+                    // Retire keyboard snapshots before the receipt changes. A new read waits for this store boundary.
                     if(gagRulesChanged)gagChanged.run();
+                    store.commandResult(peer.identity,peer.generation,command,RemoteStore.CommandState.APPLIED,doc,"");
                     journal.delete();
                     if (!prior.isEmpty()) RemoteAppliedNotifications.configuration(context, current,
                             command.revision, prior, doc);

@@ -46,6 +46,7 @@ import com.subhub.app.R;
 import com.subhub.app.points.PointsFeaturePauses;
 import com.subhub.app.remote.RemoteFeature;
 import com.subhub.app.remote.RemoteUi;
+import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.settings.SettingsRepository;
 import static com.subhub.app.atmosphere.KeyboardOptions.Number.*;
 import static com.subhub.app.atmosphere.KeyboardOptions.Shade.*;
@@ -63,6 +64,7 @@ public final class GagKeyboardService extends InputMethodService {
     private static final int DELETE_CONFIRMATION_MS = 80;
     private static final int DELETION_BURST_IDLE_MS = 320;
     private static final int DELETION_HISTORY_LIFETIME_MS = 60_000;
+    private static final int[] RULE_READ_RETRY_MS = {250, 750, 2_000};
     private static final String[] ALTERNATE_ROWS = {"1234567890", "@#$–&-+()", "*\"':;!?"};
     private static final String[] SYMBOL_ROWS = {"1234567890", "@#$_&-+()/", "*\"':;!?"};
     private static final String[] MORE_SYMBOL_ROWS = {"~`|•√π÷×§Δ", "£¢€¥^°={}\\", "%©®™✓[]"};
@@ -83,6 +85,7 @@ public final class GagKeyboardService extends InputMethodService {
     // Starter and next-word predictions do not depend on loading a frequency table.
     private final java.util.concurrent.ThreadPoolExecutor lexiconWorker = newLexicalWorker("gag-lexicon");
     private final java.util.concurrent.ThreadPoolExecutor suggestionWorker = newLexicalWorker("gag-suggestions");
+    private final java.util.concurrent.ThreadPoolExecutor ruleWorker = newLexicalWorker("gag-rules");
     private final Runnable applyKeyboardSettings = this::applyKeyboardSettings;
     private final SharedPreferences.OnSharedPreferenceChangeListener keyboardSettingsChanged = (prefs, key) -> {
         main.removeCallbacks(applyKeyboardSettings);
@@ -123,6 +126,7 @@ public final class GagKeyboardService extends InputMethodService {
     private TextView clipboardBubbleText;
     private RemoteFeature backend;
     private AutoCloseable configurationObserver;
+    private AutoCloseable workspaceObserver;
     private SharedPreferences participation;
     private boolean keyboardAlreadyEnabled;
     private final SharedPreferences.OnSharedPreferenceChangeListener participationChanged =
@@ -130,10 +134,15 @@ public final class GagKeyboardService extends InputMethodService {
     private SharedPreferences runtimeSettings;
     private final SharedPreferences.OnSharedPreferenceChangeListener rulePauseChanged = this::onGagPauseChanged;
     private long requestedRevision = -1;
-    private long rulesRevision = -1;
-    private boolean rulesReadSuccessfully;
+    private long ruleRequest;
+    private int ruleReadFailures;
+    private java.util.concurrent.FutureTask<Void> ruleTask;
+    private final Runnable retryRules = () -> {
+        requestedRevision = -1;
+        refreshWorkspace();
+    };
     private long editorEpoch;
-    private GagRules rules;
+    private RuleObservation ruleObservation;
     private boolean shifted, capsLock, literalWord;
     private Page page = Page.LETTERS;
     private Page pageBeforeEmoji = Page.LETTERS;
@@ -180,12 +189,16 @@ public final class GagKeyboardService extends InputMethodService {
     private GagKeyPress repeatingDelete;
     private GagEmojiPicker emojiPicker;
     private int emojiReturnTargetRight;
-    private boolean subWorkspace;
     private boolean editorAllowed;
     private boolean keyPreviewAllowed;
 
     private record LetterKey(Button button, String letter, String alternate) {}
     private record KeyboardChoice(InputMethodInfo method, InputMethodSubtype subtype, CharSequence label) {}
+    private record RuleObservation(long revision, ControllerPinManager.SubWorkspaceObservation workspace, GagRules rules) {
+        boolean isCurrent(RemoteFeature feature) {
+            return feature != null && workspace.isCurrent() && revision == feature.gagRevision();
+        }
+    }
     private enum Page { LETTERS, SYMBOLS, MORE_SYMBOLS, NUMBERS, EMOJI }
 
     @Override public void onCreate() {
@@ -198,6 +211,7 @@ public final class GagKeyboardService extends InputMethodService {
                 .getLong(GagScreenshotClipboard.CLEARED_THROUGH, 0));
         backend = RemoteFeature.get(this);
         configurationObserver = RemoteUi.observeConfiguration(this::refreshWorkspace);
+        workspaceObserver = ControllerPinManager.observeSession(this::onWorkspaceChanged);
         participation = GagParticipation.preferences(this);
         participation.registerOnSharedPreferenceChangeListener(participationChanged);
         runtimeSettings = getSharedPreferences(SettingsRepository.PREFERENCES_NAME, MODE_PRIVATE);
@@ -213,6 +227,7 @@ public final class GagKeyboardService extends InputMethodService {
         GagClipboardFileProvider.retireAll(getApplicationContext());
         clipboardImages.shutdownNow();
         if (configurationObserver != null) try { configurationObserver.close(); } catch (Exception ignored) { }
+        if (workspaceObserver != null) try { workspaceObserver.close(); } catch (Exception ignored) { }
         participation.unregisterOnSharedPreferenceChangeListener(participationChanged);
         runtimeSettings.unregisterOnSharedPreferenceChangeListener(rulePauseChanged);
         settings.unlisten(keyboardSettingsChanged);
@@ -220,6 +235,8 @@ public final class GagKeyboardService extends InputMethodService {
         cancelLexicalTask(lexiconWorker, lexiconTask);
         lexiconWorker.shutdownNow();
         suggestionWorker.shutdownNow();
+        resetRuleRead();
+        ruleWorker.shutdownNow();
         main.removeCallbacksAndMessages(null);
         backend = null;
         clearComposingWord();
@@ -254,10 +271,8 @@ public final class GagKeyboardService extends InputMethodService {
         if (editorAllowed && settings.get(SUGGESTIONS)) loadLexicon();
         resetOpening(false);
         editorEpoch++;
-        requestedRevision = -1;
-        rulesRevision = -1;
-        rulesReadSuccessfully = false;
-        rules = null;
+        resetRuleRead();
+        ruleObservation = null;
         refreshWorkspace();
     }
 
@@ -313,10 +328,8 @@ public final class GagKeyboardService extends InputMethodService {
         clearSuggestions();
         editorAllowed = false;
         editorEpoch++;
-        requestedRevision = -1;
-        rulesRevision = -1;
-        rulesReadSuccessfully = false;
-        rules = null;
+        resetRuleRead();
+        ruleObservation = null;
         super.onFinishInput();
     }
 
@@ -364,48 +377,90 @@ public final class GagKeyboardService extends InputMethodService {
     private void refreshWorkspace() {
         RemoteFeature feature = backend;
         if (feature == null) return;
-        subWorkspace = GagActivity.canSetUp(this);
+        boolean allowed = mayReadRules();
+        if (!allowed && requestedRevision != -1) editorEpoch++;
+        if (ruleObservation != null && (!allowed || !ruleObservation.isCurrent(feature))) {
+            if (ruleObservation.rules() != null) finishWordBeforeRuleChange();
+            ruleObservation = null;
+            resetRuleRead();
+        }
+        if (!allowed) {
+            if (requestedRevision != -1) resetRuleRead();
+            return;
+        }
         long revision = feature.gagRevision();
-        boolean allowed = subWorkspace && GagParticipation.allowed(participation, keyboardAlreadyEnabled);
-        boolean paused = observeGagPause();
-        if (!allowed || !editorAllowed || rulesRevision != revision) {
-            if (rules != null && word.length() != 0 && !rulePause.bypasses(paused)) {
-                leaveWordLiteral();
-                literalWord = true;
-                resetOpening(false);
-            }
-            rules = null;
-            rulesRevision = -1;
-            rulesReadSuccessfully = false;
+        if (ruleObservation != null || requestedRevision == revision) return;
+        if (requestedRevision != -1) resetRuleRead();
+        requestedRevision = revision;
+        long request = ++ruleRequest;
+        long epoch = editorEpoch;
+        try {
+            ruleTask = runLexicalTask(ruleWorker, () -> readRules(feature, revision, request, epoch));
+        } catch (java.util.concurrent.RejectedExecutionException unavailable) {
+            retryRuleRead();
         }
-        if (!allowed || !editorAllowed) {
-            if (requestedRevision != -1) editorEpoch++;
-            requestedRevision = -1;
-        } else if (requestedRevision != revision) {
-            requestedRevision = revision;
-            long requestEpoch = editorEpoch;
-            feature.readAppliedGag().whenComplete((value, failure) -> main.post(() -> {
-                if (backend != feature || !editorAllowed || !GagActivity.canSetUp(this)
-                        || !GagParticipation.allowed(participation, keyboardAlreadyEnabled)
-                        || editorEpoch != requestEpoch || requestedRevision != revision
-                        || revision != feature.gagRevision()) return;
-                rulesRevision = revision;
-                if (failure == null) {
-                    try {
-                        GagSettings settings = value == null ? null : GagSettings.from(value);
-                        boolean enabled = settings != null && settings.enabled();
-                        if (enabled && word.length() != 0 && !rulePause.bypasses(observeGagPause())) {
-                            leaveWordLiteral();
-                            literalWord = true;
-                            resetOpening(false);
-                        }
-                        rules = enabled ? settings.rules() : null;
-                        rulesReadSuccessfully = true;
-                        if (!enabled && word.length() != 0) scheduleSuggestions();
-                    } catch (org.json.JSONException | IllegalArgumentException ignored) { }
-                }
-            }));
+    }
+
+    private boolean mayReadRules() {
+        return editorAllowed && GagParticipation.allowed(participation, keyboardAlreadyEnabled);
+    }
+
+    private void onWorkspaceChanged() {
+        if (ruleObservation == null && ruleTask == null && requestedRevision != -1) resetRuleRead();
+        refreshWorkspace();
+    }
+
+    private void finishWordBeforeRuleChange() {
+        if (word.length() == 0 || rulePause.bypasses(observeGagPause())) return;
+        leaveWordLiteral();
+        literalWord = true;
+        resetOpening(false);
+    }
+
+    private void resetRuleRead() {
+        ruleRequest++;
+        cancelLexicalTask(ruleWorker, ruleTask);
+        ruleTask = null;
+        main.removeCallbacks(retryRules);
+        requestedRevision = -1;
+        ruleReadFailures = 0;
+    }
+
+    private void readRules(RemoteFeature feature, long revision, long request, long epoch) {
+        RuleObservation observed = null;
+        try {
+            var workspace = ControllerPinManager.captureSubWorkspace(this);
+            var value = workspace.allowed && revision == feature.gagRevision() ? feature.readAppliedGag() : null;
+            GagSettings loaded = value == null ? null : GagSettings.from(value);
+            observed = new RuleObservation(revision, workspace, loaded != null && loaded.enabled() ? loaded.rules() : null);
+        } catch (org.json.JSONException | RuntimeException unavailable) {
+            // Typed text stays literal until a current authoritative read succeeds.
         }
+        RuleObservation result = observed;
+        main.post(() -> publishRules(feature, revision, request, epoch, result));
+    }
+
+    private void publishRules(RemoteFeature feature, long revision, long request, long epoch, RuleObservation result) {
+        if (backend != feature || ruleRequest != request || editorEpoch != epoch) return;
+        ruleTask = null;
+        if (!mayReadRules() || revision != feature.gagRevision() || (result != null && !result.isCurrent(feature))) {
+            resetRuleRead();
+            refreshWorkspace();
+            return;
+        }
+        if (result == null) {
+            retryRuleRead();
+            return;
+        }
+        ruleReadFailures = 0;
+        if (result.rules() != null) finishWordBeforeRuleChange();
+        ruleObservation = result;
+        if (result.rules() == null && word.length() != 0) scheduleSuggestions();
+    }
+
+    private void retryRuleRead() {
+        if (ruleReadFailures < RULE_READ_RETRY_MS.length)
+            main.postDelayed(retryRules, RULE_READ_RETRY_MS[ruleReadFailures++]);
     }
 
     private void onGagPauseChanged(SharedPreferences preferences, String key) {
@@ -523,7 +578,7 @@ public final class GagKeyboardService extends InputMethodService {
         }
         String original = word.toString();
         String proposed = suggestion == null ? original : suggestion;
-        GagRules active = subWorkspace && !rulePause.bypasses(observeGagPause()) ? rules : null;
+        GagRules active = rulePause.bypasses(observeGagPause()) ? null : currentRules();
         clearComposingWord();
         String completed = applyGag(active, original, proposed);
         boolean committed = suggestion == null ? input.commitText(completed + suffix, 1)
@@ -591,8 +646,12 @@ public final class GagKeyboardService extends InputMethodService {
     }
 
     private GagRules activeGagRules() {
-        boolean paused = observeGagPause();
-        return subWorkspace && !paused ? rules : null;
+        return observeGagPause() ? null : currentRules();
+    }
+
+    private GagRules currentRules() {
+        RuleObservation observation = ruleObservation;
+        return observation != null && observation.isCurrent(backend) && mayReadRules() ? observation.rules() : null;
     }
 
     private static String applyGag(GagRules active, String original, String proposed) {
@@ -878,11 +937,7 @@ public final class GagKeyboardService extends InputMethodService {
 
     private void refreshReplacementAuthority() {
         observeGagPause();
-        // The literal path cannot replace text. Lifecycle and configuration changes still load
-        // rules, and every key that could use them rechecks the current authority.
-        RemoteFeature feature = backend;
-        if (rules != null || (feature != null && requestedRevision != feature.gagRevision()))
-            refreshWorkspace();
+        refreshWorkspace();
     }
 
     @Override public View onCreateInputView() {
@@ -2171,9 +2226,8 @@ public final class GagKeyboardService extends InputMethodService {
     private boolean phraseRepairAllowed() {
         // A phrase would change how a contract matches or counts the active token.
         return rulePause.bypasses(observeGagPause())
-                || !subWorkspace || !GagParticipation.allowed(participation, keyboardAlreadyEnabled)
-                || (rules == null && rulesReadSuccessfully && backend != null
-                        && rulesRevision == backend.gagRevision());
+                || !mayReadRules()
+                || (ruleObservation != null && ruleObservation.isCurrent(backend) && ruleObservation.rules() == null);
     }
 
     private List<String> nextWords(String before, String language) {

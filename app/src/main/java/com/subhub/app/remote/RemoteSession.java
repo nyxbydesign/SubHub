@@ -61,6 +61,7 @@ public final class RemoteSession {
         default boolean gagRulesSupported() { return false; }
         default boolean gagPairsSupported() { return false; }
         default boolean gagPairOptionsSupported() { return false; }
+        /** Invalidate an in-memory rules snapshot without I/O before capability metadata changes. */
         default void gagCapabilityChanged(RemoteStore.Peer peer) { }
         default void extraTime(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception { }
         default void extraTime(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline,
@@ -1254,24 +1255,24 @@ public final class RemoteSession {
                 && RemoteProtocol.integer(frame, "gagPairsVersion") == 1;
         boolean options = pairs && hooks.gagPairOptionsSupported() && frame.has("gagPairOptionsVersion")
                 && RemoteProtocol.integer(frame, "gagPairOptionsVersion") == 1;
-        String value = supported ? "1" : "0";
-        boolean changed = !value.equals(store.metadata(peer.identity, peer.generation, GagContractFields.VERSION, "0"));
-        if (changed) {
-            store.putMetadata(peer.identity, peer.generation, GagContractFields.VERSION, value);
-        }
+        String version = supported ? "1" : "0";
         String pairsValue = pairs ? "1" : "0";
-        if (!pairsValue.equals(store.metadata(peer.identity, peer.generation, GagContractFields.PAIRS_VERSION, "0"))) {
-            store.putMetadata(peer.identity, peer.generation, GagContractFields.PAIRS_VERSION, pairsValue);
-            changed = true;
-        }
         String optionsValue = options ? "1" : "0";
-        if (!optionsValue.equals(store.metadata(peer.identity, peer.generation, GagContractFields.PAIR_OPTIONS_VERSION, "0"))) {
-            store.putMetadata(peer.identity, peer.generation, GagContractFields.PAIR_OPTIONS_VERSION, optionsValue);
-            changed = true;
-        }
-        if (changed) {
-            hooks.gagCapabilityChanged(peer);
-            RemoteUi.configurationChanged();
+        boolean invalidated = false;
+        try {
+            synchronized (store) {
+                boolean versionChanged = !version.equals(store.metadata(peer.identity, peer.generation, GagContractFields.VERSION, "0"));
+                boolean pairsChanged = !pairsValue.equals(store.metadata(peer.identity, peer.generation, GagContractFields.PAIRS_VERSION, "0"));
+                boolean optionsChanged = !optionsValue.equals(store.metadata(peer.identity, peer.generation, GagContractFields.PAIR_OPTIONS_VERSION, "0"));
+                if (!versionChanged && !pairsChanged && !optionsChanged) return supported;
+                hooks.gagCapabilityChanged(peer);
+                invalidated = true;
+                if (versionChanged) store.putMetadata(peer.identity, peer.generation, GagContractFields.VERSION, version);
+                if (pairsChanged) store.putMetadata(peer.identity, peer.generation, GagContractFields.PAIRS_VERSION, pairsValue);
+                if (optionsChanged) store.putMetadata(peer.identity, peer.generation, GagContractFields.PAIR_OPTIONS_VERSION, optionsValue);
+            }
+        } finally {
+            if (invalidated) RemoteUi.configurationChanged();
         }
         return supported;
     }

@@ -399,8 +399,17 @@ public class RemoteConfigurationAndroidTest {
         RemoteStore.Peer owner=sub.peer(DOM,generation);
         RemoteStore.Command command=deliver(doc);
         assertNull(GagContractFields.applied(sub,owner));
-        assertTrue(writer().apply(owner,command,assets,Set.of()));
+        int[] invalidations = {0};
+        RemoteConfigurationWriter writer = new RemoteConfigurationWriter(context, sub, () -> {
+            assertTrue(Thread.holdsLock(sub));
+            assertEquals("", sub.metadata(DOM, generation, "applied_configuration", ""));
+            invalidations[0]++;
+        });
+        assertTrue(writer.apply(owner,command,assets,Set.of()));
+        assertEquals(1, invalidations[0]);
         assertTrue(GagContractFields.applied(sub,owner).getBoolean("enabled"));
+        assertTrue(writer.apply(owner,command,assets,Set.of()));
+        assertEquals(1, invalidations[0]);
         assertNull(GagContractFields.applied(dom,dom.peer(SUB,generation)));
         sub.revoke(DOM,generation);
         assertNull(GagContractFields.applied(sub,owner));
