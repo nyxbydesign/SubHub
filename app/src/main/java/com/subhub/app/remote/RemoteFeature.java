@@ -392,8 +392,12 @@ public final class RemoteFeature {
     private void invalidateGag() { gagRevision.incrementAndGet(); }
     public long gagRevision() { return gagRevision.get(); }
 
-    public CompletableFuture<JSONObject> readAppliedGag() {
-        return submit(() -> com.subhub.app.people.ProfileStore.mayEdit(context,false) ? observedGag() : null);
+    /** The keyboard's reader owns scheduling. Keep its local read out of the peer operation queue. */
+    public JSONObject readAppliedGag() {
+        return store.authorityAccess(() -> {
+            if (stopped || !recoveryReady()) throw new IllegalStateException("Gag rules are unavailable");
+            return com.subhub.app.people.ProfileStore.mayEdit(context,false) ? observedGag() : null;
+        });
     }
 
     /** Called by the contract projection on its background reader. */
@@ -2787,6 +2791,7 @@ public final class RemoteFeature {
     }
     synchronized void shutdownForTest() throws Exception {
         stopped=true;
+        invalidateGag();
         deviceDataWake.close();
         if(deviceDataObserver!=null){deviceDataObserver.close();deviceDataObserver=null;}
         appPresence.close();

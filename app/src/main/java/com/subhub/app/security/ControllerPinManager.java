@@ -114,6 +114,29 @@ public final class ControllerPinManager {
             return new InternalStartWitness(workspaceRevision, internalStartEpoch);
         }
     }
+
+    /** A local Sub workspace read for input handling, with no session or configuration grant. */
+    public static final class SubWorkspaceObservation {
+        private final com.subhub.app.runtime.RuntimeAdmissionAuthority.Revocation retirement;
+        public final boolean allowed;
+        private SubWorkspaceObservation(
+                com.subhub.app.runtime.RuntimeAdmissionAuthority.Revocation retirement, boolean allowed) {
+            this.retirement = retirement;
+            this.allowed = allowed;
+        }
+        public boolean isCurrent() { return !retirement.isRevoked(); }
+    }
+
+    /** Capture on a worker; consumers recheck the same retirement bit without the runtime lock. */
+    public static SubWorkspaceObservation captureSubWorkspace(Context context) {
+        synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
+            if (roleMutations.blocked() || workspaceWriteUncertain)
+                throw new IllegalStateException("Workspace persistence needs acknowledgment");
+            boolean allowed = com.subhub.app.people.ProfileStore.mayEdit(context, false);
+            return new SubWorkspaceObservation(internalStartEpoch, allowed);
+        }
+    }
+
     private static void retireInternalStarts() {
         internalStartEpoch.revoke();
         internalStartEpoch = new com.subhub.app.runtime.RuntimeAdmissionAuthority.Revocation();

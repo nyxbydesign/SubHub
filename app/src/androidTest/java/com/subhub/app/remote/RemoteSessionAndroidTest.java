@@ -118,6 +118,28 @@ public class RemoteSessionAndroidTest {
         assertTrue(sub.peer(dt.localIdentity(),generation).lastSyncedAt>0);
     }
 
+    @Test public void gagNegotiationInvalidatesSnapshotBeforeChangingMetadata() throws Exception {
+        GagContractFields.Capability off = GagContractFields.Capability.NONE;
+        GagContractFields.Capability on = GagContractFields.Capability.PAIR_OPTIONS;
+        RemoteStore.Peer owner = sub.peer(dt.localIdentity(), generation);
+        List<GagContractFields.Capability> before = new java.util.ArrayList<>();
+        sh.beforeGagChange = () -> {
+            assertTrue(Thread.holdsLock(sub));
+            before.add(GagContractFields.capability(sub, owner));
+        };
+
+        dh.gag = sh.gag = true;
+        exchange(true, false);
+        assertEquals(on, GagContractFields.capability(sub, owner));
+        exchange(false, false);
+        assertEquals(List.of(off), before);
+
+        dh.gag = false;
+        exchange(false, false);
+        assertEquals(off, GagContractFields.capability(sub, owner));
+        assertEquals(List.of(off, on), before);
+    }
+
     @Test public void controlsFollowAppliedCoreBeforeHistoricalAndAssetBacklogForEitherInitiator() throws Exception {
         dh.controls=sh.controls=true;
         dom.publish(st.localIdentity(),generation,RemoteProtocol.Stream.CONFIGURATION,"desired",new JSONObject().put("revision",1),false,1);
@@ -1732,6 +1754,12 @@ public class RemoteSessionAndroidTest {
     private static byte[] seed(){byte[] value=new byte[32];new SecureRandom().nextBytes(value);return value;}
 
     private static final class FixtureHooks implements RemoteSession.Hooks {
+        boolean gag;
+        Runnable beforeGagChange = () -> {};
+        @Override public boolean gagRulesSupported() { return gag; }
+        @Override public boolean gagPairsSupported() { return gag; }
+        @Override public boolean gagPairOptionsSupported() { return gag; }
+        @Override public void gagCapabilityChanged(RemoteStore.Peer peer) { beforeGagChange.run(); }
         Boolean foregroundPresence, backgroundSync;
         long presenceSequence;
         int presenceReceipts;

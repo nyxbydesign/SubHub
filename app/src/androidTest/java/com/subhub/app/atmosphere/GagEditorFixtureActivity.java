@@ -10,6 +10,7 @@ import android.content.IntentFilter;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -27,7 +28,6 @@ import android.view.inputmethod.InputMethodManager;
 import android.view.inputmethod.SurroundingText;
 import android.widget.EditText;
 
-import androidx.core.content.ContextCompat;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import java.io.IOException;
@@ -211,9 +211,14 @@ public final class GagEditorFixtureActivity extends Activity {
 
         HeldSuggestionRead(String token) {
             control.start();
-            ContextCompat.registerReceiver(GagEditorFixtureActivity.this, this,
-                    new IntentFilter(SUGGESTION_READ_CONTROL + token), "android.permission.DUMP",
-                    new Handler(control.getLooper()), ContextCompat.RECEIVER_EXPORTED);
+            IntentFilter filter = new IntentFilter(SUGGESTION_READ_CONTROL + token);
+            Handler handler = new Handler(control.getLooper());
+            String permission = "android.permission.DUMP";
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(this, filter, permission, handler, Context.RECEIVER_EXPORTED);
+            } else {
+                registerReceiver(this, filter, permission, handler);
+            }
         }
 
         void awaitReleaseOnce() {
