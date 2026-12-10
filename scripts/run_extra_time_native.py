@@ -377,6 +377,7 @@ DEVICE_PASS_SOURCE_ONLY = {
         "bothDomHeaderSurvivesDetailBackAndRecreation",
         "subRequestsCompletionWithNativeTextThenDomAcceptsTheExactSubmission",
         "outsideRequestCanBeDeniedWithNativeReviewControls",
+        "expiredOptInCanSubmitAndKeepsSeparateLateBadgeAfterReview",
         "refuseOneOccurrenceThenCancelARecurringSeriesWithNativeTaps",
         "resumeRevalidatesRoleAndDropsAnAuthorDraft",
         "localSubOwnsOptOutAcrossRecreationAndDomCannotEditIt",
