@@ -56,13 +56,19 @@ public final class TaskRuntime {
 
     boolean journalSupported(String scope, boolean cancellation, boolean edit, boolean refusalCosts,
             boolean revisions, boolean pointsRewards, boolean noDeadline) {
-        if (cancellation && edit && refusalCosts && revisions && pointsRewards && noDeadline) return true;
+        return journalSupported(scope, cancellation, edit, refusalCosts, revisions, pointsRewards, noDeadline, false);
+    }
+
+    boolean journalSupported(String scope, boolean cancellation, boolean edit, boolean refusalCosts,
+            boolean revisions, boolean pointsRewards, boolean noDeadline, boolean lateSubmissions) {
+        if (cancellation && edit && refusalCosts && revisions && pointsRewards && noDeadline && lateSubmissions) return true;
         try {
             TaskEngine engine = store.load(scope);
             return (cancellation || !engine.hasCancellations()) && (edit || !engine.hasEdits())
                     && (refusalCosts || !engine.hasPricedRefusals()) && (revisions || !engine.hasRevisions())
                     && (pointsRewards || !engine.hasPublishedPositiveRewards())
-                    && (noDeadline || !engine.hasTermsWithoutDeadline());
+                    && (noDeadline || !engine.hasTermsWithoutDeadline())
+                    && (lateSubmissions || !engine.hasTermsAllowingLateSubmission());
         }
         catch (org.json.JSONException invalid) { throw new IllegalStateException("Task history unavailable", invalid); }
     }
@@ -71,6 +77,7 @@ public final class TaskRuntime {
         RemoteStore.Peer peer = target.peer;
         return peer == null || (!engine.hasRevisions() || TaskPeer.revisionsSupported(authorityLock(), peer))
                 && (!engine.hasTermsWithoutDeadline() || TaskPeer.noDeadlineSupported(authorityLock(), peer))
+                && (!engine.hasTermsAllowingLateSubmission() || TaskPeer.lateSubmissionsSupported(authorityLock(), peer))
                 && (!engine.hasPublishedPositiveRewards() || "1".equals(authorityLock().metadata(
                         peer.identity, peer.generation, com.subhub.app.points.PointsPeer.CAPABILITY, "0")));
     }
@@ -160,12 +167,18 @@ public final class TaskRuntime {
 
     long receiveDomPage(TaskRepository.Target target, JSONArray actions, boolean edits, boolean refusalCosts,
             boolean revisions, boolean pointsRewards, boolean noDeadline) throws JSONException {
+        return receiveDomPage(target, actions, edits, refusalCosts, revisions, pointsRewards, noDeadline, false);
+    }
+
+    long receiveDomPage(TaskRepository.Target target, JSONArray actions, boolean edits, boolean refusalCosts,
+            boolean revisions, boolean pointsRewards, boolean noDeadline, boolean lateSubmissions) throws JSONException {
         if (target.peer == null || target.peer.localRole != RemoteProtocol.Role.DOM
                 || !Thread.holdsLock(SubFeaturePolicy.LOCK) || !Thread.holdsLock(authorityLock()))
             throw new IllegalStateException("Task receipt authority required");
         synchronized (RuntimeSessionIdentity.LOCK) {
             if (!DeviceRolePreferences.supportsDom(context)) throw new SecurityException("Dom workspace changed");
-            return store.receive(target.scope, actions, false, true, edits, refusalCosts, revisions, pointsRewards, noDeadline);
+            return store.receive(target.scope, actions, false, true, edits, refusalCosts, revisions, pointsRewards,
+                    noDeadline, lateSubmissions);
         }
     }
 
@@ -350,9 +363,9 @@ public final class TaskRuntime {
                 if (target.peer != null && target.peer.localRole != RemoteProtocol.Role.SUB) { store.done(target.scope, effect); continue; }
                 TaskEngine.Occurrence row = engine.occurrence(effect.action.taskId, effect.action.date, System.currentTimeMillis());
                 // A prepared forgiveness owns the exact failure until the Wallet decision settles.
-                if (row.failed() && engine.pointsForgivenessReserved(row.id)) continue;
+                if (engine.needsFailureAssessment(row) && engine.pointsForgivenessReserved(row.id)) continue;
                 long resumeAfter = context.getSharedPreferences(SubFeaturePolicy.STORE, 0).getLong("tasks_resume_after", 0);
-                if (row.failed() && row.task.failureTribute && effect.action.at > resumeAfter)
+                if (engine.shouldAssessFailure(row, effect.action, resumeAfter))
                     new com.subhub.app.penance.PenanceManager(context).recordTaskFailure(target.scope + ":" + effect.id, System.currentTimeMillis());
             }
             store.done(target.scope, effect);

@@ -245,12 +245,13 @@ final class TasksUi {
                 new int[] {context.getColor(R.color.text_muted), context.getColor(R.color.background)}));
     }
 
-    /** Replaces Tasks navigation only while a schedule editor is on screen. */
+    /** Keeps Save above the shared navigation while a schedule editor is on screen. */
     static final class ScheduleFooter {
         private final View scroll, content, navigation;
         private final FrameLayout root;
         private final Window window;
         private final LinearLayout bar;
+        private final View.OnLayoutChangeListener railLayout;
         private final int oldMargin, oldPadding, oldNavigation, oldSoftInputAdjust;
 
         ScheduleFooter(Activity activity) {
@@ -269,14 +270,14 @@ final class TasksUi {
             bar.setBackgroundColor(activity.getColor(R.color.background));
             int margin = activity.getResources().getDimensionPixelSize(R.dimen.page_margin);
             bar.setPaddingRelative(margin, 0, margin, 0);
-            bar.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
-                    updateViewport(ViewCompat.getRootWindowInsets(root)));
+            railLayout = (view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) ->
+                    updateViewport(ViewCompat.getRootWindowInsets(root));
+            bar.addOnLayoutChangeListener(railLayout);
+            navigation.addOnLayoutChangeListener(railLayout);
             ViewCompat.setOnApplyWindowInsetsListener(bar, (view, insets) -> {
                 updateViewport(insets);
                 return insets;
             });
-            setBottomPadding(activity.getResources().getDimensionPixelSize(R.dimen.page_content_tail_gap));
-            navigation.setVisibility(View.GONE);
             root.addView(bar, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
             setSoftInputAdjust(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
             updateViewport(ViewCompat.getRootWindowInsets(root));
@@ -284,8 +285,10 @@ final class TasksUi {
         }
 
         LinearLayout actions() { return bar; }
+        void refresh() { updateViewport(ViewCompat.getRootWindowInsets(root)); }
 
         void close() {
+            navigation.removeOnLayoutChangeListener(railLayout);
             root.removeView(bar);
             navigation.setVisibility(oldNavigation);
             setBottomMargin(oldMargin);
@@ -294,13 +297,26 @@ final class TasksUi {
         }
 
         private void updateViewport(WindowInsetsCompat insets) {
-            boolean typing = insets != null && insets.isVisible(WindowInsetsCompat.Type.ime());
+            int keyboard = insets != null && insets.isVisible(WindowInsetsCompat.Type.ime())
+                    ? insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
+                            - insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()).bottom
+                    : 0;
+            boolean typing = keyboard > 0;
             bar.setVisibility(typing ? View.INVISIBLE : View.VISIBLE);
-            // The app content already reserves the system bars. Reserve only the IME area beyond them.
-            int obstruction = typing ? insets.getInsets(WindowInsetsCompat.Type.ime()).bottom
-                    - insets.getInsets(WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()).bottom
-                    : bar.getHeight();
-            setBottomMargin(Math.max(0, obstruction));
+            if (oldNavigation == View.VISIBLE) navigation.setVisibility(typing ? View.INVISIBLE : View.VISIBLE);
+            int rail = 0;
+            if (oldNavigation == View.VISIBLE) {
+                FrameLayout.LayoutParams size = (FrameLayout.LayoutParams) navigation.getLayoutParams();
+                rail = size.bottomMargin + Math.max(navigation.getHeight(),
+                        root.getResources().getDimensionPixelSize(R.dimen.bottom_nav_height));
+            }
+            FrameLayout.LayoutParams barSize = (FrameLayout.LayoutParams) bar.getLayoutParams();
+            if (barSize.bottomMargin != rail) {
+                barSize.bottomMargin = rail;
+                bar.setLayoutParams(barSize);
+            }
+            setBottomPadding(root.getResources().getDimensionPixelSize(R.dimen.page_content_tail_gap));
+            setBottomMargin(typing ? keyboard : bar.getHeight() + rail);
         }
 
         private FrameLayout.LayoutParams scrollSize() { return (FrameLayout.LayoutParams) scroll.getLayoutParams(); }
@@ -313,7 +329,8 @@ final class TasksUi {
         }
 
         private void setBottomPadding(int padding) {
-            content.setPaddingRelative(content.getPaddingStart(), content.getPaddingTop(), content.getPaddingEnd(), padding);
+            if (content.getPaddingBottom() != padding)
+                content.setPaddingRelative(content.getPaddingStart(), content.getPaddingTop(), content.getPaddingEnd(), padding);
         }
 
         private void setSoftInputAdjust(int adjust) {

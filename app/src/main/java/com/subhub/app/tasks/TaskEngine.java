@@ -23,19 +23,30 @@ public final class TaskEngine {
         public final long historyEnteredAt;
         /** Recorded time of this outcome. */
         public final long outcomeAt;
+        private final boolean lateSubmissionBlocked;
         Occurrence(TaskDefinition task, LocalDate date, Status status, TaskAction submission, TaskAction review,
                 long historyEnteredAt, long outcomeAt) {
-            this(task, date, task.occurrenceId(date), status, submission, review, historyEnteredAt, outcomeAt, "");
+            this(task, date, task.occurrenceId(date), status, submission, review, historyEnteredAt, outcomeAt, "", false);
         }
         private Occurrence(TaskDefinition task, LocalDate date, String id, Status status, TaskAction submission, TaskAction review,
-                long historyEnteredAt, long outcomeAt, String revisionId) {
+                long historyEnteredAt, long outcomeAt, String revisionId, boolean lateSubmissionBlocked) {
             this.task = task; this.date = date; this.id = id; this.status = status;
             this.revisionId = revisionId;
             this.submission = submission; this.review = review;
             this.historyEnteredAt = historyEnteredAt; this.outcomeAt = outcomeAt;
+            this.lateSubmissionBlocked = lateSubmissionBlocked;
         }
         public boolean canEdit(long now) {
             return (status == Status.SCHEDULED || status == Status.ACTIVE) && !task.isExpired(date, now);
+        }
+        public boolean canSubmit(long now) {
+            if (now < task.start(date).toEpochMilli()) return false;
+            if (!task.isExpired(date, now)) return status == Status.ACTIVE;
+            return task.allowLateSubmission && !lateSubmissionBlocked
+                    && (status == Status.ACTIVE || status == Status.TIMED_OUT);
+        }
+        public boolean lateSubmission() {
+            return submission != null && task.isExpired(date, submission.at);
         }
         public boolean failed() { return status == Status.DENIED || status == Status.TIMED_OUT; }
         public boolean completed() { return status == Status.ACCEPTED || status == Status.FORGIVEN; }
@@ -51,6 +62,7 @@ public final class TaskEngine {
     private final Map<String, TaskAction> recordedRevisions = new HashMap<>(), cancelledRevisions = new HashMap<>();
     private final Set<String> publishedRewardRevisions = new HashSet<>();
     private boolean hasEdits, hasPricedRefusals, hasRevisions, hasPublishedPositiveRewards, hasTermsWithoutDeadline;
+    private boolean hasTermsAllowingLateSubmission;
     private final Map<String, Status> states = new HashMap<>();
     private final Map<String, Long> historyEntries = new HashMap<>();
     private final Map<String, TaskAction> submissions = new HashMap<>();
@@ -61,6 +73,7 @@ public final class TaskEngine {
     private final List<TaskAction> pointsApprovals = new ArrayList<>();
     private final List<TaskAction> pointsRefusals = new ArrayList<>();
     private final Set<String> failedOccurrences = new HashSet<>();
+    private final Set<String> missedDeadlines = new HashSet<>();
     private final Map<String, PointsForgiveness> pointsForgiveness = new LinkedHashMap<>();
     private final Set<String> forgivenessRequests = new HashSet<>();
 
@@ -164,6 +177,7 @@ public final class TaskEngine {
     boolean hasEdits() { return hasEdits; }
     public boolean hasRevisions() { return hasRevisions; }
     public boolean hasTermsWithoutDeadline() { return hasTermsWithoutDeadline; }
+    public boolean hasTermsAllowingLateSubmission() { return hasTermsAllowingLateSubmission; }
     boolean hasPublishedPositiveRewards() { return hasPublishedPositiveRewards; }
     public boolean hasPublishedReward(String revisionId) { return publishedRewardRevisions.contains(revisionId); }
     boolean publishesReward(TaskAction action) {
@@ -181,7 +195,8 @@ public final class TaskEngine {
         return revision.id.equals(pending.revisionId) && authored.autoApprove && authored.occursOn(pending.date)
                 && authored.pointsReward == pending.task.pointsReward
                 && authored.start(pending.date).equals(pending.task.start(pending.date))
-                && authored.durationMillis == pending.task.durationMillis;
+                && authored.durationMillis == pending.task.durationMillis
+                && authored.allowLateSubmission == pending.task.allowLateSubmission;
     }
     boolean hasPricedRefusals() { return hasPricedRefusals; }
     public TaskAction action(String id) { return seen.get(id); }
@@ -222,12 +237,16 @@ public final class TaskEngine {
         if (state == null) state = refusedSeries.contains(id) ? Status.REFUSED
                 : now < task.start(date).toEpochMilli() ? Status.SCHEDULED : Status.ACTIVE;
         TaskAction submission = state == Status.CANCELLED ? null : submissions.get(key);
+        TaskAction review = submission == null ? null : reviews.get(submission.id);
         long historyEnteredAt = historyEntries.getOrDefault(key, 0L);
-        long outcomeAt = state == Status.CANCELLED
-                ? cancelledOccurrences.getOrDefault(key, cancelledSeries.get(id))
-                : state == Status.FORGIVEN ? forgiveness.appliedAt : historyEnteredAt;
-        return new Occurrence(task, date, key, state, submission,
-                submission == null ? null : reviews.get(submission.id), historyEnteredAt, outcomeAt, revision.id);
+        long outcomeAt = switch (state) {
+            case CANCELLED -> cancelledOccurrences.getOrDefault(key, cancelledSeries.get(id));
+            case FORGIVEN -> forgiveness.appliedAt;
+            case PENDING -> 0;
+            default -> review == null ? historyEnteredAt : review.at;
+        };
+        return new Occurrence(task, date, key, state, submission, review, historyEnteredAt, outcomeAt, revision.id,
+                forgiveness != null || refusedSeries.contains(id));
     }
 
     /** A series cancellation closes the task without relabelling a settled History entry. */
@@ -243,8 +262,10 @@ public final class TaskEngine {
             outcomeAt = forgiveness.appliedAt;
         }
         TaskAction submission = submissions.get(row.id);
-        return new Occurrence(row.task, row.date, row.id, settled, submission,
-                submission == null ? null : reviews.get(submission.id), row.historyEnteredAt, outcomeAt, row.revisionId);
+        TaskAction review = submission == null ? null : reviews.get(submission.id);
+        if (settled != Status.FORGIVEN && review != null) outcomeAt = review.at;
+        return new Occurrence(row.task, row.date, row.id, settled, submission, review, row.historyEnteredAt,
+                outcomeAt, row.revisionId, true);
     }
 
     private NavigableMap<LocalDate, TaskAction> timeline(String taskId) {
@@ -335,7 +356,21 @@ public final class TaskEngine {
     private void recordState(String key, Status status, long at) {
         states.put(key, status);
         if (status == Status.DENIED || status == Status.TIMED_OUT) failedOccurrences.add(key);
+        if (status == Status.TIMED_OUT) missedDeadlines.add(key);
         if (status != Status.PENDING) historyEntries.putIfAbsent(key, at);
+    }
+
+    /** A local Sub cannot create late work for a deadline missed while Tasks were suspended. */
+    void requireCompletionPolicy(TaskAction action, long resumeAfter, boolean lateSubmissionsSupported) {
+        if (seen.containsKey(action.id) || action.kind != TaskAction.Kind.SUBMIT && action.kind != TaskAction.Kind.OUTSIDE)
+            return;
+        TaskDefinition task = observedRevision(action.taskId, action.date, action.revisionId).definition;
+        if (!task.allowLateSubmission || !task.isExpired(action.date, action.at)) return;
+        if (!lateSubmissionsSupported)
+            throw new SecurityException("Update both devices to use late submissions");
+        if (states.get(occurrenceKey(action.taskId, action.date)) != Status.TIMED_OUT
+                && task.end(action.date).toEpochMilli() <= resumeAfter)
+            throw new IllegalStateException("Task is not accepting completion requests");
     }
     /** A duplicate exact action is acknowledged without repeating its state transition or effects. */
     public boolean apply(TaskAction action, boolean actorDom) throws JSONException {
@@ -411,9 +446,14 @@ public final class TaskEngine {
                 }
             } else if (!cancelled(task.id, action.date)) switch (action.kind) {
                 case SUBMIT: case OUTSIDE:
-                    if (occurrence.status != Status.ACTIVE || action.at < quoted.start(action.date).toEpochMilli()
-                            || quoted.isExpired(action.date, action.at))
+                    if (!occurrence.canSubmit(action.at) || !occurrence.revisionId.equals(observed.id))
                         throw new IllegalStateException("Task is not accepting completion requests");
+                    if (quoted.isExpired(action.date, action.at)) {
+                        // The proof may win the scheduler race. The missed deadline still owns one failure.
+                        missedDeadlines.add(key);
+                        failedOccurrences.add(key);
+                        historyEntries.putIfAbsent(key, quoted.end(action.date).toEpochMilli());
+                    }
                     recordState(key, Status.PENDING, action.at); submissions.put(key, action); break;
                 case ACCEPT: case DENY:
                     if (occurrence.status != Status.PENDING || occurrence.submission == null
@@ -421,7 +461,8 @@ public final class TaskEngine {
                         throw new IllegalStateException("Completion request is no longer pending");
                     recordState(key, action.kind == TaskAction.Kind.ACCEPT ? Status.ACCEPTED : Status.DENIED, action.at);
                     reviews.put(action.submissionId, action);
-                    if (action.kind == TaskAction.Kind.ACCEPT && task.pointsReward > 0) pointsApprovals.add(action);
+                    if (action.kind == TaskAction.Kind.ACCEPT && task.pointsReward > 0 && !occurrence.lateSubmission())
+                        pointsApprovals.add(action);
                     break;
                 case REFUSE_ONCE: case REFUSE_SERIES:
                     if (!quoted.allowRefusal) throw new SecurityException("Task refusal is not enabled");
@@ -447,6 +488,7 @@ public final class TaskEngine {
                 recordedRevisions.putIfAbsent(key, observed);
         }
         hasTermsWithoutDeadline |= action.definition != null && !action.definition.hasDeadline();
+        hasTermsAllowingLateSubmission |= action.definition != null && action.definition.allowLateSubmission;
         seen.put(action.id, action);
         for (TaskAttachment attachment : attachments) media.putIfAbsent(attachment.hash, attachment);
         return true;
@@ -457,7 +499,7 @@ public final class TaskEngine {
         // A valid earlier Sub action can arrive after a Dom cancellation. Preserve its
         // descriptive revision without changing the existing cancellation or its effects.
         return switch (action.kind) {
-            case SUBMIT, OUTSIDE -> action.at >= task.start(action.date).toEpochMilli() && !expired;
+            case SUBMIT, OUTSIDE -> action.at >= task.start(action.date).toEpochMilli() && (!expired || task.allowLateSubmission);
             case REFUSE_ONCE, REFUSE_SERIES -> task.allowRefusal && !expired;
             case TIMEOUT, SKIP -> expired;
             default -> false;
@@ -471,6 +513,18 @@ public final class TaskEngine {
     List<TaskAction> pointsApprovals() { return Collections.unmodifiableList(pointsApprovals); }
     List<TaskAction> pointsRefusals() { return Collections.unmodifiableList(pointsRefusals); }
     java.util.Collection<TaskAction> actions() { return Collections.unmodifiableCollection(seen.values()); }
+
+    boolean needsFailureAssessment(Occurrence row) {
+        return row.task.failureTribute && row.status != Status.FORGIVEN
+                && (row.failed() || row.lateSubmission() && missedDeadlines.contains(row.id));
+    }
+
+    boolean shouldAssessFailure(Occurrence row, TaskAction source, long resumeAfter) {
+        if (!needsFailureAssessment(row) || pointsForgivenessReserved(row.id)) return false;
+        // A TIMEOUT or a local late proof already passed the deadline's resume boundary at admission.
+        // A later suspension cannot undo the owed tribute while that effect awaits delivery.
+        return row.task.allowLateSubmission && missedDeadlines.contains(row.id) || source.at > resumeAfter;
+    }
 
     private Occurrence pointsOccurrence(String occurrenceId, long now) {
         try {

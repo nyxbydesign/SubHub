@@ -99,7 +99,7 @@ public final class TaskRepository {
         return target.peer == null || "1".equals(authority.metadata(target.peer.identity, target.peer.generation, "tasks_version", "0"))
                 && runtime().journalSupported(target.scope, cancellationSupported(), editsSupported(target),
                         refusalCostsSupported(target), revisionsSupported(target), pointsSupported(target),
-                        noDeadlineSupported(target));
+                        noDeadlineSupported(target), lateSubmissionsSupported(target));
     }
     public boolean allowed() {
         if (internal != null) { target(); return true; }
@@ -150,7 +150,7 @@ public final class TaskRepository {
             for (LocalDate date = engine.nextOccurrenceDate(task.id, first); date != null;
                     date = engine.nextOccurrenceDate(task.id, date.plusDays(1))) {
                 TaskEngine.Occurrence row = engine.occurrence(task.id, date, now);
-                if (!row.task.isExpired(row.date, now) && present.add(row.id)) result.add(row);
+                if ((!row.task.isExpired(row.date, now) || row.canSubmit(now)) && present.add(row.id)) result.add(row);
                 // Include one upcoming occurrence. The schedule strip can request the following dates.
                 if (date.isAfter(today) || row.task.start(row.date).toEpochMilli() > now) break;
             }
@@ -187,6 +187,12 @@ public final class TaskRepository {
 
     private boolean noDeadlineSupported(Target target) {
         return target.peer == null || TaskPeer.noDeadlineSupported(authority, target.peer);
+    }
+
+    public boolean lateSubmissionsSupported() { return lateSubmissionsSupported(target()); }
+
+    private boolean lateSubmissionsSupported(Target target) {
+        return target.peer == null || TaskPeer.lateSubmissionsSupported(authority, target.peer);
     }
 
     private boolean refusalCostsSupported(Target target) {
@@ -389,7 +395,9 @@ public final class TaskRepository {
                         && (pricedEdit || runtime.store.load(live.scope)
                                 .occurrence(action.taskId, action.date, action.at).task.pointsRefusalCost > 0))
                     throw new SecurityException("Update both devices to use task refusal points");
-                runtime.store.append(target.scope, action, dom, target.peer == null && !dom);
+                long resumeAfter = context.getSharedPreferences(SubFeaturePolicy.STORE, 0).getLong("tasks_resume_after", 0);
+                runtime.store.append(target.scope, action, dom, target.peer == null && !dom,
+                        resumeAfter, lateSubmissionsSupported(live));
                 runtime.effects(target); runtime.changed(target.peer);
             }
         }
@@ -456,6 +464,8 @@ public final class TaskRepository {
     private void requireDeadlineSupport(Target target, TaskDefinition definition) {
         if (!definition.hasDeadline() && !noDeadlineSupported(target))
             throw new SecurityException("Update both devices to use tasks without a deadline");
+        if (definition.allowLateSubmission && !lateSubmissionsSupported(target))
+            throw new SecurityException("Update both devices to use late submissions");
     }
 
     private void requirePointsTerms(Target target, TaskDefinition definition) {

@@ -21,6 +21,8 @@ public final class TaskPeer {
     public static final String REFUSAL_COST_CAPABILITY = "tasks_refusal_cost_version";
     public static final int NO_DEADLINE_VERSION = 1;
     public static final String NO_DEADLINE_CAPABILITY = "tasks_no_deadline_version";
+    public static final int LATE_SUBMISSION_VERSION = 1;
+    public static final String LATE_SUBMISSION_CAPABILITY = "tasks_late_submission_version";
     private static final int MAX_WANTS = 16, MAX_CHUNKS = 64;
     private static final long EXTENDED_BULK_BYTES = RemoteAssets.MAX_ASSET_BYTES;
     private static final int EXTENDED_BULK_CHUNKS = (int) (EXTENDED_BULK_BYTES / RemoteAssets.CHUNK_BYTES) + MAX_WANTS;
@@ -35,7 +37,7 @@ public final class TaskPeer {
     private Runnable mediaPending = () -> {};
     private boolean extendedMediaBurst;
     private boolean syncBlocks;
-    private boolean edits, refusalCosts, revisions, pointsRewards, noDeadline;
+    private boolean edits, refusalCosts, revisions, pointsRewards, noDeadline, lateSubmissions;
     private TaskPeer(Context context, PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) {
         this(TaskRuntime.get(context), connection, peer, deadline);
     }
@@ -100,10 +102,18 @@ public final class TaskPeer {
     }
 
     public static boolean noDeadlineSupported(RemoteStore store, RemoteStore.Peer peer) {
+        return authoringCapabilitySupported(store, peer, NO_DEADLINE_CAPABILITY, NO_DEADLINE_VERSION);
+    }
+
+    public static boolean lateSubmissionsSupported(RemoteStore store, RemoteStore.Peer peer) {
+        return authoringCapabilitySupported(store, peer, LATE_SUBMISSION_CAPABILITY, LATE_SUBMISSION_VERSION);
+    }
+
+    private static boolean authoringCapabilitySupported(RemoteStore store, RemoteStore.Peer peer,
+            String capability, int version) {
         if (peer == null || peer.state != RemoteStore.State.ACTIVE) return false;
         synchronized (store) {
-            if (!Integer.toString(NO_DEADLINE_VERSION).equals(store.metadata(peer.identity, peer.generation,
-                    NO_DEADLINE_CAPABILITY, "0"))
+            if (!Integer.toString(version).equals(store.metadata(peer.identity, peer.generation, capability, "0"))
                     || !"1".equals(store.metadata(peer.identity, peer.generation, "tasks_version", "0"))) return false;
             RemoteStore.Peer current = store.peer(peer.identity, peer.generation);
             return current != null && current.state == RemoteStore.State.ACTIVE && current.localRole == peer.localRole;
@@ -121,13 +131,15 @@ public final class TaskPeer {
         refusalCosts = refusalCostsSupported(runtime.authorityLock(), target.peer);
         revisions = revisionsSupported(runtime.authorityLock(), target.peer);
         noDeadline = noDeadlineSupported(runtime.authorityLock(), target.peer);
+        lateSubmissions = lateSubmissionsSupported(runtime.authorityLock(), target.peer);
         pointsRewards = "1".equals(runtime.authorityLock().metadata(target.peer.identity, target.peer.generation,
                 PointsPeer.CAPABILITY, "0"));
         boolean localAllowed = projection != null && (!projection.hasCancellations()
                 || "1".equals(runtime.authorityLock().metadata(target.peer.identity, target.peer.generation, "tasks_cancel_version", "0")))
                 && (edits || !projection.hasEdits()) && (refusalCosts || !projection.hasPricedRefusals())
                 && (revisions || !projection.hasRevisions()) && (pointsRewards || !projection.hasPublishedPositiveRewards())
-                && (noDeadline || !projection.hasTermsWithoutDeadline());
+                && (noDeadline || !projection.hasTermsWithoutDeadline())
+                && (lateSubmissions || !projection.hasTermsAllowingLateSubmission());
         long localThrough = localAllowed ? runtime.store.received(target.scope) : 0;
         JSONObject status = frame("tasks_status").put("allowed", localAllowed).put("received", localThrough);
         long outgoingThrough = 0;
@@ -195,7 +207,7 @@ public final class TaskPeer {
         synchronized (SubFeaturePolicy.LOCK) {
             check();
             actions = lane.updates ? runtime.store.outgoing(target.scope, through, refusalCosts, !skipPage,
-                    revisions, pointsRewards, noDeadline) : new JSONArray();
+                    revisions, pointsRewards, noDeadline, lateSubmissions) : new JSONArray();
             if (skipPage) return runtime.store.hasOutgoingAfter(target.scope, through);
         }
         if (lane.updates) {
@@ -445,8 +457,10 @@ public final class TaskPeer {
         boolean localDom = target.peer.localRole == RemoteProtocol.Role.DOM;
         boolean mayQueueReply = localDom && actions.length() != 0;
         long outgoingBefore = mayQueueReply ? runtime.store.outgoingThrough(target.scope) : 0;
-        long through = localDom ? runtime.receiveDomPage(target, actions, edits, refusalCosts, revisions, pointsRewards, noDeadline)
-                : runtime.store.receive(target.scope, actions, true, false, edits, refusalCosts, revisions, pointsRewards, noDeadline);
+        long through = localDom
+                ? runtime.receiveDomPage(target, actions, edits, refusalCosts, revisions, pointsRewards, noDeadline, lateSubmissions)
+                : runtime.store.receive(target.scope, actions, true, false, edits, refusalCosts, revisions,
+                        pointsRewards, noDeadline, lateSubmissions);
         // The Dom sent its page before consuming Sub work. A new review must not wait for the slow poll.
         boolean queuedReply = mayQueueReply && through > before && runtime.store.hasOutgoingAfter(target.scope, outgoingBefore);
         return new ReceiveProgress(before, through, queuedReply);
