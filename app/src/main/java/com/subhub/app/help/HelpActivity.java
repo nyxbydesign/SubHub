@@ -1,6 +1,7 @@
 package com.subhub.app.help;
 
 import com.subhub.app.util.PrimaryHeader;
+import com.subhub.app.util.SubHubNavigation;
 
 import android.Manifest;
 import android.content.Intent;
@@ -53,12 +54,13 @@ public final class HelpActivity extends AppCompatActivity {
         binding = ActivityHelpBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
         PrimaryHeader.bindSecondary(binding.getRoot(), R.string.help_title, true);
+        SubHubNavigation.attachSecondary(this, binding.getRoot(), SubHubNavigation.Screen.SETTINGS);
         binding.getRoot().setFocusableInTouchMode(true);
         binding.getRoot().requestFocus();
         PrimaryHeader.backButton(binding.getRoot()).setOnClickListener(view -> finish());
         binding.buttonFixPermissions.setOnClickListener(view -> repairNextPermission());
         binding.buttonAccessibility.setOnClickListener(view ->
-                startActivity(new Intent(this, PermissionSetupActivity.class)));
+                startActivity(PermissionSetupActivity.fromHelp(this)));
         binding.buttonLanguage.setOnClickListener(view -> showLanguageChooser());
         binding.buttonUpdates.setOnClickListener(view ->
                 startActivity(new Intent(this, UpdatesActivity.class)));
@@ -203,6 +205,7 @@ public final class HelpActivity extends AppCompatActivity {
 
     private void renderEditableActions() {
         ControllerEditMode.renderButton(this, PrimaryHeader.editLockButton(binding.getRoot()));
+        SubHubNavigation.bind(this, findViewById(android.R.id.content), SubHubNavigation.Screen.SETTINGS);
         binding.buttonFixPermissions.setVisibility(View.VISIBLE);
         binding.buttonLanguage.setVisibility(View.VISIBLE);
     }
@@ -229,7 +232,7 @@ public final class HelpActivity extends AppCompatActivity {
     private void repairNextPermission() {
         if (new com.subhub.app.settings.FeatureModuleManager(this).hasRuntimeFeature()
                 && !new com.subhub.app.appmode.AppModeManager(this).isAccessibilityEnabled()) {
-            startActivity(new Intent(this, PermissionSetupActivity.class));
+            startActivity(PermissionSetupActivity.fromHelp(this));
             return;
         }
         if (!Settings.canDrawOverlays(this)) {

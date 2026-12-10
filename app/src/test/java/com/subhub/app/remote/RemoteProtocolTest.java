@@ -44,6 +44,33 @@ public class RemoteProtocolTest {
                 () -> RemoteSession.taskNoDeadlineNegotiated(frame.put("taskNoDeadlineVersion", JSONObject.NULL), true, 1));
     }
 
+    @Test public void lateTaskSubmissionsNeedMatchingVersionsOnBothTaskPeers() throws Exception {
+        JSONObject legacy = new JSONObject().put("tasksVersion", 1).put("taskNoDeadlineVersion", 1);
+        assertFalse(RemoteSession.taskLateSubmissionNegotiated(legacy, true, 1));
+
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        RemoteProtocol.write(output, legacy.put("version", 1).put("taskLateSubmissionVersion", 1));
+        JSONObject modern = RemoteProtocol.read(new ByteArrayInputStream(output.toByteArray()));
+        assertTrue(RemoteSession.taskLateSubmissionNegotiated(modern, true, 1));
+        assertFalse(RemoteSession.taskLateSubmissionNegotiated(modern, false, 1));
+        assertFalse(RemoteSession.taskLateSubmissionNegotiated(modern, true, 0));
+        assertFalse(RemoteSession.taskLateSubmissionNegotiated(modern, true, 2));
+        assertFalse(RemoteSession.taskLateSubmissionNegotiated(modern.put("taskLateSubmissionVersion", 2), true, 1));
+    }
+
+    @Test public void lateTaskSubmissionsRejectInvalidAdvertisedVersions() throws Exception {
+        JSONObject frame = new JSONObject();
+        String version = "taskLateSubmissionVersion";
+        assertThrows(SecurityException.class,
+                () -> RemoteSession.taskLateSubmissionNegotiated(frame.put(version, 0), true, 1));
+        assertThrows(SecurityException.class,
+                () -> RemoteSession.taskLateSubmissionNegotiated(frame.put(version, -1), false, 1));
+        assertThrows(JSONException.class,
+                () -> RemoteSession.taskLateSubmissionNegotiated(frame.put(version, "1"), true, 1));
+        assertThrows(JSONException.class,
+                () -> RemoteSession.taskLateSubmissionNegotiated(frame.put(version, JSONObject.NULL), true, 1));
+    }
+
     @Test public void canonicalDigestSurvivesObjectKeyOrdering() throws Exception {
         RemoteProtocol.Batch a = batch("{\"b\":2,\"a\":{\"z\":3,\"c\":4}}");
         RemoteProtocol.Batch b = batch("{\"a\":{\"c\":4,\"z\":3},\"b\":2}");

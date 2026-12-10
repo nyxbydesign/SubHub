@@ -132,9 +132,12 @@ public class SettingsGroupsAndroidTest {
             onView(withTagValue(org.hamcrest.Matchers.is((Object)"settings_gag_setup")))
                     .perform(revealAboveNavigation(), click());
             com.subhub.app.atmosphere.GagActivity keyboard = resumed(com.subhub.app.atmosphere.GagActivity.class);
-            InstrumentationRegistry.getInstrumentation().runOnMainSync(() ->
-                    assertTrue(keyboard.findViewById(R.id.local_keyboard_options)
-                            .findViewWithTag("keyboard_tab:0").isSelected()));
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                assertTrue(keyboard.findViewById(R.id.local_keyboard_options)
+                        .findViewWithTag("keyboard_tab:0").isSelected());
+                assertTrue(keyboard.findViewById(R.id.primary_header_settings).isShown());
+                assertTrue(keyboard.findViewById(R.id.bottom_navigation).isShown());
+            });
             androidx.test.espresso.Espresso.pressBack();resumed(GlobalSettingsActivity.class);awaitFocusedFrame(page);
             onView(withTagValue(org.hamcrest.Matchers.is((Object)"settings_language"))).perform(revealAboveNavigation());
             com.subhub.app.UiRefreshWitness.capture(resumed(GlobalSettingsActivity.class), "sub-settings-language");

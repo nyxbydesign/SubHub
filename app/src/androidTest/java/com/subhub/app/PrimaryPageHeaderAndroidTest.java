@@ -8,6 +8,7 @@ import static org.junit.Assert.*;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -59,17 +60,33 @@ public final class PrimaryPageHeaderAndroidTest {
     @Rule public final UiAutomationStateRule automation = new UiAutomationStateRule();
     private final Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
     private Map<String, ?> achievements;
+    private SharedPreferences rolePreferences;
+    private String previousMode;
 
     @Before public void prepare() {
         assertFalse(new AppModeManager(context).isArmed());
         assertFalse(com.subhub.app.people.LocalSessionControls.isActive(context));
         achievements = new LinkedHashMap<>(context.getSharedPreferences("betablocker_achievements", 0).getAll());
         OnboardingState.complete(context);
+        SharedPreferences preferences = new SettingsRepository(context).preferences();
+        previousMode = preferences.getString(DeviceRolePreferences.KEY_MODE, null);
+        rolePreferences = preferences;
+        assertTrue(preferences.edit().putString(DeviceRolePreferences.KEY_MODE, Mode.BOTH.name()).commit());
         assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
         new AchievementManager(context).takePendingNotifications();
     }
     @After public void restore() {
-        SharedPreferenceTestRestore.restore(context.getSharedPreferences("betablocker_achievements", 0), achievements);
+        try {
+            if (rolePreferences != null) {
+                SharedPreferences.Editor restore = rolePreferences.edit();
+                if (previousMode == null) restore.remove(DeviceRolePreferences.KEY_MODE);
+                else restore.putString(DeviceRolePreferences.KEY_MODE, previousMode);
+                assertTrue(restore.commit());
+            }
+        } finally {
+            if (achievements != null) SharedPreferenceTestRestore.restore(
+                    context.getSharedPreferences("betablocker_achievements", 0), achievements);
+        }
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
@@ -226,8 +243,9 @@ public final class PrimaryPageHeaderAndroidTest {
             assertTrue(record.toString(),actual>0);assertEquals(View.VISIBLE,symbol.getVisibility());assertTrue(record.toString(),painted);
             assertEquals(a.getString(title),label.getText().toString());textFits(label);textFits(a.findViewById(R.id.primary_header_brand));
             TextView control=PrimaryHeader.editLockButton(a.findViewById(android.R.id.content));
+            TextView badge=a.findViewById(R.id.header_role_badge);
             if(control.getVisibility()==View.VISIBLE)textFits(control);
-            else textFits(a.findViewById(R.id.header_role_badge));
+            else if(badge.getVisibility()==View.VISIBLE)textFits(badge);
         });
         return gap.get();
     }

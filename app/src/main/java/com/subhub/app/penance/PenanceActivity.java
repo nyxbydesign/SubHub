@@ -188,7 +188,15 @@ public final class PenanceActivity extends AppCompatActivity {
     @Override protected void onResume() {
         super.onResume();
         if (binding == null || isFinishing()) return;
-        if (FeatureEditorSession.remote(this)) { if (!FeatureEditorSession.canView(this, "wallet")) finish(); return; }
+        if (FeatureEditorSession.remote(this)) {
+            if (!FeatureEditorSession.canView(this, "wallet")) {
+                finish();
+                return;
+            }
+            SubHubNavigation.bind(this, binding.getRoot(), SubHubNavigation.Screen.MONEY);
+            FeatureEditorSession.decorate(this);
+            return;
+        }
         if (manager != null) manager.recoverUnsubmittedAutomaticCheckout();
         applyEditState();
         connection.onResume();

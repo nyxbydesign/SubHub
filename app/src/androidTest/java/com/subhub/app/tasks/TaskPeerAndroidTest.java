@@ -7,10 +7,14 @@ import android.app.NotificationManager;
 import android.content.Context;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.notifications.NotificationPreferences;
+import com.subhub.app.penance.PenanceEvent;
+import com.subhub.app.penance.PenanceInfraction;
 import com.subhub.app.penance.PenanceManager;
 import com.subhub.app.remote.*;
 import com.subhub.app.security.SubFeaturePolicy;
+import com.subhub.app.settings.SettingsRepository;
 import org.json.*;
 import org.junit.*;
 import org.junit.runner.RunWith;
@@ -711,6 +715,166 @@ public class TaskPeerAndroidTest {
         }
     }
 
+    @Test public void lateTaskTermsAndProofWaitForCompatibleReconnectWithoutPayingReward() throws Exception {
+        AtomicInteger calls = new AtomicInteger();
+        RemoteSession.Hooks modern = hooks(true, calls, true, false, true);
+        RemoteSession.Hooks legacy = hooks(true, calls, true);
+        session(modern, modern, null);
+        assertTrue(TaskPeer.lateSubmissionsSupported(store, domPeer));
+        assertTrue(TaskPeer.lateSubmissionsSupported(store, subPeer));
+
+        TaskDefinition late = new TaskDefinition(task.id, task.title, task.text, task.firstStart, task.zone,
+                60_000, task.weekdays, task.allowRefusal, false, null, 25, 0, false, true);
+        TaskAction create = new TaskAction("late-create", late.id, TaskAction.Kind.CREATE, null,
+                start - 1_000, "", "", List.of(), late);
+        assertTrue(runtime.store.append(domScope, create, true, false));
+        JSONArray unsupported = new JSONArray().put(new JSONObject().put("seq", 1).put("action", create.wireJson()));
+        assertThrows(SecurityException.class, () -> runtime.store.outgoing(domScope, 0));
+        assertThrows(SecurityException.class, () -> runtime.store.receive(subScope, unsupported, true, false));
+
+        var frames = Collections.synchronizedList(new ArrayList<String>());
+        session(modern, legacy, frames);
+        assertOnlyTaskStatus(frames);
+        try (TaskStore reopened = new TaskStore(context)) {
+            assertEquals(1, reopened.pendingPeerActions(domScope));
+            assertEquals(0, reopened.received(subScope));
+            assertTrue(reopened.load(subScope).definitions().isEmpty());
+        }
+
+        session(modern, modern, null);
+        assertTrue(TaskPeer.lateSubmissionsSupported(store, domPeer));
+        assertTrue(TaskPeer.lateSubmissionsSupported(store, subPeer));
+        LocalDate date = late.firstStart.toLocalDate();
+        long afterDeadline = late.end(date).toEpochMilli() + 1_000;
+        TaskEngine.Occurrence terms = runtime.store.load(subScope).occurrence(late.id, date, afterDeadline);
+        assertTrue(terms.task.allowLateSubmission);
+        TaskAction proof = new TaskAction("late-proof", late.id, TaskAction.Kind.SUBMIT, date,
+                afterDeadline, "Completed after the deadline", "", List.of(), null);
+        assertTrue(runtime.store.append(subScope, proof, false, false));
+
+        frames.clear();
+        session(legacy, modern, frames);
+        assertOnlyTaskStatus(frames);
+        assertThrows(SecurityException.class, () -> runtime.store.outgoing(subScope, 0));
+        assertEquals(1, runtime.store.pendingPeerActions(subScope));
+        assertEquals(0, runtime.store.received(domScope));
+
+        session(modern, modern, null);
+        session(modern, modern, null);
+        TaskEngine.Occurrence pending = runtime.store.load(domScope).occurrence(late.id, date, afterDeadline);
+        assertEquals(TaskEngine.Status.PENDING, pending.status);
+        assertEquals(proof.id, pending.submission.id);
+        assertTrue(pending.lateSubmission());
+        TaskAction accept = new TaskAction("late-approve", late.id, TaskAction.Kind.ACCEPT, date,
+                System.currentTimeMillis(), "", proof.id, List.of(), null);
+        assertTrue(runtime.store.append(domScope, accept, true, false));
+        session(modern, modern, null);
+        session(modern, modern, null);
+        try (TaskStore reopened = new TaskStore(context)) {
+            assertEquals(0, reopened.pendingPeerActions(domScope));
+            assertEquals(0, reopened.pendingPeerActions(subScope));
+            assertEquals(1, reopened.received(domScope));
+            assertEquals(2, reopened.received(subScope));
+            TaskEngine.Occurrence accepted = reopened.load(subScope).occurrence(late.id, date, accept.at);
+            assertEquals(TaskEngine.Status.ACCEPTED, accepted.status);
+            assertTrue(accepted.lateSubmission());
+            TaskEngine author = reopened.load(domScope);
+            assertEquals(25, author.occurrence(late.id, date, accept.at).task.pointsReward);
+            assertTrue(TaskRuntime.approvedPoints(author).isEmpty());
+        }
+    }
+
+    private void assertOnlyTaskStatus(List<String> frames) {
+        assertFalse(TaskPeer.lateSubmissionsSupported(store, domPeer));
+        assertFalse(TaskPeer.lateSubmissionsSupported(store, subPeer));
+        assertEquals(List.of("tasks_status", "tasks_status"),
+                frames.stream().filter(type -> type.startsWith("tasks_"))
+                        .collect(java.util.stream.Collectors.toList()));
+    }
+
+    @Test public void acceptedLateTaskDrainsFullFailureTributeOnce() throws Exception {
+        muteSweepNotices();
+        assertTrue(context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, Context.MODE_PRIVATE).edit()
+                .putBoolean(AppModeManager.KEY_ARMED, true).commit());
+        int configuredCents = 275;
+        PenanceManager wallet = new PenanceManager(context);
+        wallet.configure(true, Map.of(PenanceInfraction.TASK_FAILURE, configuredCents), 1_000, 1_000, 10, 10, 1);
+        taskCapability("tasks_version", "1");
+        taskCapability(TaskPeer.LATE_SUBMISSION_CAPABILITY, Integer.toString(TaskPeer.LATE_SUBMISSION_VERSION));
+
+        // A live TaskPeer turn drains effects. Transfer durable pages here to model acceptance arriving
+        // while the Sub's already-queued missed-deadline effect is still waiting for its worker.
+        TaskDefinition late = new TaskDefinition(task.id, task.title, task.text, task.firstStart, task.zone,
+                60_000, task.weekdays, task.allowRefusal, true, null, 25, 0, false, true);
+        assertTrue(runtime.store.append(domScope, sweepCreate(late), true, false));
+        transferLatePage(domScope, subScope, 0, true);
+        LocalDate date = late.firstStart.toLocalDate();
+        long afterDeadline = late.end(date).toEpochMilli() + 1_000;
+        TaskAction proof = new TaskAction("tribute-late-proof", late.id, TaskAction.Kind.SUBMIT, date,
+                afterDeadline, "Completed after the deadline", "", List.of(), null);
+        assertTrue(runtime.store.append(subScope, proof, false, false));
+        String occurrenceId = runtime.store.load(subScope).occurrence(late.id, date, afterDeadline).id;
+        try (TaskStore reopened = new TaskStore(context)) {
+            assertPendingFailure(reopened, occurrenceId, proof.id);
+        }
+        assertEquals(0, taskFailureReceipts());
+
+        transferLatePage(subScope, domScope, 0, false);
+        TaskAction accept = new TaskAction("tribute-late-accept", late.id, TaskAction.Kind.ACCEPT, date,
+                System.currentTimeMillis(), "", proof.id, List.of(), null);
+        assertTrue(runtime.store.append(domScope, accept, true, false));
+        JSONArray acceptedPage = transferLatePage(domScope, subScope, 1, true);
+        try (TaskStore reopened = new TaskStore(context)) {
+            TaskEngine.Occurrence accepted = reopened.load(subScope).occurrence(late.id, date, accept.at);
+            assertEquals(TaskEngine.Status.ACCEPTED, accepted.status);
+            assertTrue(accepted.lateSubmission());
+            assertPendingFailure(reopened, occurrenceId, proof.id);
+            assertTrue(TaskRuntime.approvedPoints(reopened.load(domScope)).isEmpty());
+        }
+        assertEquals(0, taskFailureReceipts());
+        assertTrue(wallet.snapshot(accept.at).getEvents().isEmpty());
+
+        TaskRepository.Target sub = new TaskRepository.Target(subScope, subPeer);
+        runtime.store.close();
+        runtime.effects(sub);
+        String receipt = "task_failure_receipt_" + UUID.nameUUIDFromBytes(
+                (subScope + ":" + occurrenceId).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        assertTrue(context.getSharedPreferences(PenanceManager.PREFS_NAME, Context.MODE_PRIVATE).getBoolean(receipt, false));
+        assertEquals(2, runtime.store.receive(subScope, acceptedPage, true, false, false, false, false, false, false, true));
+        runtime.sweep(sub);
+        runtime.effects(sub);
+
+        var events = new PenanceManager(context).snapshot(System.currentTimeMillis()).getEvents();
+        assertEquals(1, events.size());
+        PenanceEvent debit = events.get(0);
+        assertEquals(receipt, debit.getId());
+        assertEquals(PenanceInfraction.TASK_FAILURE, debit.getInfraction());
+        assertEquals(PenanceEvent.Status.OPEN, debit.getStatus());
+        assertEquals(configuredCents, debit.getAmountCents());
+        assertEquals(1, taskFailureReceipts());
+        assertEquals(1, sweepRows("SELECT COUNT(*) FROM effects WHERE scope=? AND kind='failure' AND done=1", subScope));
+        assertTrue(runtime.store.pending(subScope).isEmpty());
+        assertEquals(PenanceManager.CheckoutMode.NONE, wallet.getActiveCheckoutMode());
+        assertEquals("", wallet.getActiveOrderId());
+    }
+
+    private JSONArray transferLatePage(String from, String to, long after, boolean fromDom) throws JSONException {
+        JSONArray page = runtime.store.outgoing(from, after, false, true, false, false, false, true);
+        assertEquals(1, page.length());
+        assertEquals(after + 1,
+                runtime.store.receive(to, page, fromDom, !fromDom, false, false, false, false, false, true));
+        return page;
+    }
+
+    private void assertPendingFailure(TaskStore reopened, String occurrenceId, String originalActionId)
+            throws JSONException {
+        var failure = reopened.pending(subScope);
+        assertEquals(1, failure.size());
+        assertEquals("failure", failure.get(0).kind);
+        assertEquals(occurrenceId, failure.get(0).id);
+        assertEquals(originalActionId, failure.get(0).action.id);
+    }
+
     @Test public void offlineCancellationWinsLateProofAndLegacyPeerNeverReceivesUnknownActions() throws Exception {
         create(); session(true, new AtomicInteger());
         assertEquals("1", store.metadata(domPeer.identity, generation, "tasks_cancel_version", "0"));
@@ -1314,11 +1478,18 @@ public class TaskPeerAndroidTest {
         return hooks(support, calls, reportContinuation, false);
     }
     private RemoteSession.Hooks hooks(boolean support, AtomicInteger calls, boolean reportContinuation, boolean noDeadlineSupport) {
+        return hooks(support, calls, reportContinuation, noDeadlineSupport, false);
+    }
+    private RemoteSession.Hooks hooks(boolean support, AtomicInteger calls, boolean reportContinuation,
+            boolean noDeadlineSupport, boolean lateSubmissionSupport) {
         return new RemoteSession.Hooks() {
             @Override public int tasksVersion() { return support ? 1 : 0; }
             @Override public int taskCancelVersion() { return support && cancelSupport ? 1 : 0; }
             @Override public int taskNoDeadlineVersion() {
                 return support && noDeadlineSupport ? TaskPeer.NO_DEADLINE_VERSION : 0;
+            }
+            @Override public int taskLateSubmissionVersion() {
+                return support && lateSubmissionSupport ? TaskPeer.LATE_SUBMISSION_VERSION : 0;
             }
             @Override public boolean tasks(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception {
                 calls.incrementAndGet();

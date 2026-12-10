@@ -21,9 +21,11 @@ import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonRoutes;
 import com.subhub.app.people.PersonUi;
 import com.subhub.app.remote.ExtraTimeRequests;
+import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.util.AsyncUiScope;
 import com.subhub.app.util.ForegroundSnackbar;
 import com.subhub.app.util.PreferencePage;
+import com.subhub.app.util.SubHubNavigation;
 
 import java.text.DateFormat;
 import java.text.NumberFormat;
@@ -105,6 +107,11 @@ public final class ExtraTimeActivity extends PreferencePage {
     @Override protected void onResume() {
         super.onResume();
         if (data == null) return;
+        if (snapshot != null && !ControllerPinManager.isDomWorkspaceUnlocked()) {
+            finish();
+            return;
+        }
+        SubHubNavigation.bind(this, findViewById(android.R.id.content), SubHubNavigation.Screen.LIMITS);
         resumed = true;
         observeAppIcons();
         clock.removeCallbacks(refreshTick);
@@ -168,6 +175,9 @@ public final class ExtraTimeActivity extends PreferencePage {
 
     private void render(ExtraTimeRequests.Snapshot value) {
         if (!value.dom) { finish(); return; }
+        if (snapshot == null) {
+            SubHubNavigation.attachSecondary(this, (View) page.getParent(), SubHubNavigation.Screen.LIMITS);
+        }
         snapshot = value;
         String signature = signature(value) + pendingActions;
         if (signature.equals(rendered)) return;

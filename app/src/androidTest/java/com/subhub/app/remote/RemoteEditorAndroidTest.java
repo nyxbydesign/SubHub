@@ -658,8 +658,9 @@ public class RemoteEditorAndroidTest {
                 assertTrue(destination.getSimpleName(),com.subhub.app.configuration.FeatureEditorSession.remote(a));
                 assertNull(a.findViewById(android.R.id.content).findViewWithTag("feature_editor_apply"));
                 assertNotNull(a.findViewById(android.R.id.content).findViewWithTag("remote_configuration_save_status"));
-                View navigation=a.findViewById(R.id.bottom_navigation);
-                assertTrue(navigation==null || navigation.getVisibility()==View.GONE);
+                assertTrue(a.findViewById(R.id.bottom_navigation).isShown());
+                assertTrue(a.findViewById(R.id.primary_header_settings).isShown());
+                assertTrue(a.findViewById(R.id.nav_people).isSelected());
                 if (a instanceof com.subhub.app.appmode.AppModeActivity) {
                     assertEquals(View.GONE, a.findViewById(R.id.timer_card).getVisibility());
                     assertEquals(View.GONE, a.findViewById(R.id.limits_combined_usage).getVisibility());
@@ -760,7 +761,9 @@ public class RemoteEditorAndroidTest {
             await(() -> statsContains(page, R.string.daily_unavailable) && statsContains(page, R.string.role_stale_data));
             page.onActivity(a -> {
                 assertNotNull(a.findViewById(R.id.daily_statistics_panel));
-                assertEquals(View.GONE, a.findViewById(R.id.bottom_navigation).getVisibility());
+                assertTrue(a.findViewById(R.id.bottom_navigation).isShown());
+                assertTrue(a.findViewById(R.id.primary_header_settings).isShown());
+                assertTrue(a.findViewById(R.id.nav_people).isSelected());
                 assertNotNull(find(a.findViewById(R.id.stats_lifetime_summary), a.getString(R.string.role_unknown_data)));
             });
             String day = java.time.LocalDate.now().toString();

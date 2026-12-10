@@ -37,18 +37,25 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry;
 import androidx.test.runner.lifecycle.Stage;
 
+import com.subhub.app.activity.DomActivityActivity;
 import com.subhub.app.appmode.AppModeActivity;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.atmosphere.AtmosphereActivity;
 import com.subhub.app.diagnostics.DiagnosticsActivity;
+import com.subhub.app.people.ProfileActivity;
+import com.subhub.app.people.ProfileEditorActivity;
 import com.subhub.app.penance.PenanceActivity;
+import com.subhub.app.security.AuthenticatorActivity;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.ControllerWorkspaceTestFixture;
+import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.HardcoreModeManager;
 import com.subhub.app.settings.FeatureModuleManager;
 import com.subhub.app.settings.GlobalSettingsActivity;
 import com.subhub.app.settings.SettingsActivity;
+import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.stats.StatsRepository;
+import com.subhub.app.update.UpdatesActivity;
 import com.subhub.app.util.PrimaryHeader;
 import com.subhub.app.util.SubHubNavigation;
 
@@ -301,6 +308,74 @@ public final class SubHubNavigationTest {
             onView(withId(R.id.nav_home)).perform(click());
             assertDestination(MainActivity.class, R.id.nav_home, R.id.primary_header_settings);
         }
+    }
+
+    @Test public void fixedRoleSecondaryPagesKeepSettingsAndTabs() {
+        Context context = ApplicationProvider.getApplicationContext();
+        android.content.SharedPreferences preferences = new SettingsRepository(context).preferences();
+        String key = DeviceRolePreferences.KEY_MODE;
+        String previousMode = preferences.getString(key, null);
+        try {
+            for (DeviceRolePreferences.Mode mode : new DeviceRolePreferences.Mode[]{
+                    DeviceRolePreferences.Mode.SUB_ONLY, DeviceRolePreferences.Mode.DOM_ONLY}) {
+                assertTrue(preferences.edit().putString(key, mode.name()).commit());
+                boolean dom = mode == DeviceRolePreferences.Mode.DOM_ONLY;
+                if (dom) ControllerWorkspaceTestFixture.selectDom();
+                else ControllerPinManager.enterSubMode();
+                try (ActivityScenario<UpdatesActivity> page = ActivityScenario.launch(UpdatesActivity.class)) {
+                    page.onActivity(activity -> assertFixedRoleSecondaryShell(activity, mode));
+                    onView(withId(R.id.primary_header_settings)).perform(click());
+                    assertDestination(GlobalSettingsActivity.class, R.id.primary_header_settings, R.id.nav_home);
+                    androidx.test.espresso.Espresso.pressBack();
+                    onView(withId(R.id.nav_stats)).perform(click());
+                    assertDestination(ProfileActivity.class, R.id.nav_stats, R.id.nav_home);
+                    androidx.test.espresso.Espresso.pressBack();
+                }
+
+                Class<? extends Activity> destination = dom ? DomActivityActivity.class : ProfileEditorActivity.class;
+                try (ActivityScenario<? extends Activity> page = ActivityScenario.launch(destination)) {
+                    page.onActivity(activity -> {
+                        assertFixedRoleSecondaryShell(activity, mode);
+                        ViewGroup navigation = activity.findViewById(R.id.bottom_navigation);
+                        for (int index = 0; index < navigation.getChildCount(); index++) {
+                            View tab = navigation.getChildAt(index);
+                            if (tab.getVisibility() != View.VISIBLE) continue;
+                            assertEquals(destination.getSimpleName() + " tab " + tab.getContentDescription(),
+                                    dom && tab.getId() == R.id.nav_people, tab.isSelected());
+                        }
+                    });
+                }
+            }
+        } finally {
+            android.content.SharedPreferences.Editor restore = preferences.edit();
+            if (previousMode == null) restore.remove(key); else restore.putString(key, previousMode);
+            assertTrue(restore.commit());
+            ControllerWorkspaceTestFixture.selectDom();
+        }
+    }
+
+    @Test public void authenticatorSetupRemainsAnIsolatedFlow() {
+        try (ActivityScenario<AuthenticatorActivity> page = ActivityScenario.launch(AuthenticatorActivity.class)) {
+            page.onActivity(activity -> {
+                assertTrue(activity.findViewById(R.id.button_back).isShown());
+                assertFalse(activity.findViewById(R.id.primary_header_settings).isShown());
+                View navigation = activity.findViewById(R.id.bottom_navigation);
+                assertTrue(navigation == null || !navigation.isShown());
+            });
+        }
+    }
+
+    private static void assertFixedRoleSecondaryShell(Activity activity, DeviceRolePreferences.Mode mode) {
+        assertEquals(mode, DeviceRolePreferences.get(activity));
+        assertTrue(activity.findViewById(R.id.button_back).isShown());
+        assertEquals(View.GONE, activity.findViewById(R.id.header_role_badge).getVisibility());
+        assertEquals(View.GONE, activity.findViewById(R.id.button_edit_lock).getVisibility());
+        View settings = activity.findViewById(R.id.primary_header_settings);
+        assertTrue(settings.isShown() && settings.isEnabled() && settings.hasOnClickListeners());
+        assertTrue(activity.findViewById(R.id.bottom_navigation).isShown());
+        assertVisibleTabOrder(activity.findViewById(android.R.id.content), R.id.nav_home,
+                mode == DeviceRolePreferences.Mode.DOM_ONLY ? R.id.nav_people : R.id.nav_contract,
+                R.id.nav_tasks, R.id.nav_points, R.id.nav_stats);
     }
 
     @Test public void activitySectionRejectsItsStaleDomClickAfterEnteringSubSpace() {

@@ -71,7 +71,9 @@ final class InternalTaskBackend {
     TaskEngine engine(String generation,long controller){return edit(generation,controller,access->store.load(DATA_SCOPE));}
     void append(String generation,long controller,TaskAction action,boolean dom){
         edit(generation,controller,access->{
-            access.requireCurrent();store.appendInternal(DATA_SCOPE,action,dom);return null;
+            access.requireCurrent();
+            store.appendInternal(DATA_SCOPE, action, dom, access.record().tasksResumeAfterMillis);
+            return null;
         });
         InternalTaskRuntime.changed(physical, data, generation);
     }
@@ -111,7 +113,7 @@ final class InternalTaskBackend {
                 return owned.pendingEffects(DATA_SCOPE,failures,after,limit,access::requireCurrent);
             }
             public boolean discard(TaskStore.Effect effect) {
-                if (effect.action.at <= access.resumeAfterMillis()
+                if (!failure(effect) && effect.action.at <= access.resumeAfterMillis()
                         || engine.cancelled(effect.action.taskId, effect.action.date) && !effect.action.cancellation())
                     return true;
                 if (!"sub_started".equals(effect.kind)) return false;
@@ -122,7 +124,7 @@ final class InternalTaskBackend {
             public boolean failure(TaskStore.Effect effect) { return "failure".equals(effect.kind); }
             public void assess(TaskStore.Effect effect) {
                 TaskEngine.Occurrence row = engine.occurrence(effect.action.taskId, effect.action.date, observed.at);
-                if (row.failed() && row.task.failureTribute && !engine.pointsForgivenessReserved(row.id)) {
+                if (engine.shouldAssessFailure(row, effect.action, access.resumeAfterMillis())) {
                     com.subhub.app.penance.OwnerPenanceLedger.Result result = access.assessTaskFailure(DATA_SCOPE + ":" + effect.id, observed);
                     if (result.status != com.subhub.app.penance.OwnerPenanceLedger.Status.ACKNOWLEDGED)
                         throw new IllegalStateException("Internal task assessment was not acknowledged");

@@ -104,6 +104,11 @@
     <string name="tasks_due_window_error">Choose a deadline within 30 days of the start.</string>
     <string name="tasks_auto_approve">Auto-approve on submission</string>
     <string name="tasks_auto_approve_help">Outside-app requests still need your review.</string>
+    <string name="tasks_allow_late">Allow late submissions</string>
+    <string name="tasks_allow_late_help">Any configured failure tribute still applies at the deadline. Late submissions earn no points.</string>
+    <string name="tasks_submit_late">Submit late</string>
+    <string name="tasks_late">Late</string>
+    <string name="tasks_late_no_points">Submissions after the deadline earn no points.</string>
     <string name="tasks_points_reward_approval">Points on approval</string>
     <string name="tasks_instructions_and_attachments">Instructions and attachments</string>
     <plurals name="tasks_points_short">

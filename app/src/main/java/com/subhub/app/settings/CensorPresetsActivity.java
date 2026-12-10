@@ -17,6 +17,7 @@ import com.subhub.app.security.ControllerEditMode;
 import com.subhub.app.util.PreferencePage;
 import com.subhub.app.util.PrimaryHeader;
 import com.subhub.app.util.SelectionGrid;
+import com.subhub.app.util.SubHubNavigation;
 import com.subhub.app.util.ThemedDialogs;
 import com.subhub.app.util.UiIdentity;
 import org.json.JSONException;
@@ -29,14 +30,16 @@ public final class CensorPresetsActivity extends PreferencePage {
     public static final String EXTRA_EXPORT = "export_editor";
     private CensorLookStore store;
     private SharedPreferences target;
+    private boolean exportEditor;
     private int scrollPosition;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         if (!FeatureEditorSession.attach(this, "censor", state)) return;
         store = new CensorLookStore(FeatureEditorSession.context(this));
-        target = !FeatureEditorSession.remote(this) && getIntent().getBooleanExtra(EXTRA_EXPORT, false)
-                ? ExportSettings.preferences(this) : new SettingsRepository(FeatureEditorSession.context(this)).preferences();
+        exportEditor = !FeatureEditorSession.remote(this) && getIntent().getBooleanExtra(EXTRA_EXPORT, false);
+        target = exportEditor ? ExportSettings.preferences(this)
+                : new SettingsRepository(FeatureEditorSession.context(this)).preferences();
         scrollPosition = state == null ? 0 : state.getInt("preset_scroll", 0);
     }
 
@@ -44,7 +47,7 @@ public final class CensorPresetsActivity extends PreferencePage {
 
     private void render() {
         if (isFinishing() || isDestroyed()) return;
-        if (com.subhub.app.people.DummySubPreview.isRequested(getIntent())
+        if ((FeatureEditorSession.remote(this) || com.subhub.app.people.DummySubPreview.isRequested(getIntent()))
                 && !FeatureEditorSession.canView(this, "censor")) { finish(); return; }
         if (page != null && page.getParent() instanceof android.widget.ScrollView)
             scrollPosition = ((android.widget.ScrollView) page.getParent()).getScrollY();
@@ -56,8 +59,11 @@ public final class CensorPresetsActivity extends PreferencePage {
             if (FeatureEditorSession.remote(this)) return;
             ControllerEditMode.switchWorkspace(this, this::render);
         });
-        if (getIntent().getBooleanExtra(EXTRA_EXPORT, false))
+        if (exportEditor)
             fieldLabel(page, getString(R.string.export_appearance_title));
+        if (!com.subhub.app.people.DummySubPreview.isRequested(getIntent()) && (!exportEditor || editing()))
+            SubHubNavigation.attachSecondary(this, (View) page.getParent(), exportEditor
+                    ? SubHubNavigation.Screen.SECONDARY : SubHubNavigation.Screen.CENSOR);
         Button save = button(page, getString(R.string.censor_preset_save), () -> nameDialog(null));
         save.setTag("preset:save");
         save.setEnabled(editing());

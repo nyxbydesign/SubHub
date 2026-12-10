@@ -484,8 +484,19 @@ public final class ProfileAndroidTest {
             assertTrue(DeviceRolePreferences.isDomWorkspace(context));
             capture(scenario, "dom-only-profile").recycle();
             onView(tag("profile_edit")).perform(revealAboveNavigation(), click());
-            onView(withId(R.id.header_role_badge)).check(
-                    androidx.test.espresso.assertion.ViewAssertions.matches(withText(R.string.role_dom)));
+            ProfileEditorActivity editor = resumed(ProfileEditorActivity.class);
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                assertEquals(View.GONE, editor.findViewById(R.id.header_role_badge).getVisibility());
+                assertTrue(editor.findViewById(R.id.primary_header_settings).isShown());
+                ViewGroup navigation = editor.findViewById(R.id.bottom_navigation);
+                assertTrue(navigation.isShown());
+                for (int index = 0; index < navigation.getChildCount(); index++) {
+                    View tab = navigation.getChildAt(index);
+                    if (tab.getVisibility() == View.VISIBLE) {
+                        assertFalse("Profile Editor selected " + tab.getContentDescription(), tab.isSelected());
+                    }
+                }
+            });
             onView(tag("profile_name:dom")).perform(revealAboveNavigation(), replaceText("Updated own Dom"), closeSoftKeyboard());
             onView(tag("profile_save")).perform(revealAboveNavigation(), click());
             assertSelf(scenario, true, "Updated own Dom");

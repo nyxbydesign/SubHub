@@ -492,6 +492,9 @@ public final class DevUpdatesAndroidTest {
             assertTrue(state.devUpdates());
             scenario.recreate();
             scenario.onActivity(activity -> {
+                assertTrue(activity.findViewById(R.id.primary_header_settings).isShown());
+                assertTrue(activity.findViewById(R.id.primary_header_settings).isSelected());
+                assertTrue(activity.findViewById(R.id.bottom_navigation).isShown());
                 assertTrue(((CompoundButton) activity.findViewById(R.id.dev_updates)).isChecked());
                 assertTrue(((CompoundButton) activity.findViewById(R.id.automatic_checks)).isChecked());
                 assertEquals(activity.getString(R.string.update_dev_help),

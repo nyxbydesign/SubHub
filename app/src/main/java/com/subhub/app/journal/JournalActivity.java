@@ -35,6 +35,7 @@ import com.subhub.app.util.AsyncUiScope;
 import com.subhub.app.util.InputFocusPolicy;
 import com.subhub.app.util.PreferencePage;
 import com.subhub.app.util.PrimaryHeader;
+import com.subhub.app.util.SubHubNavigation;
 import java.io.File;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -109,6 +110,7 @@ public final class JournalActivity extends PreferencePage {
         });
         page(R.string.journal_title);
         PrimaryHeader.backButton(page).setOnClickListener(view -> back());
+        SubHubNavigation.attachSecondary(this, (View) page.getParent(), SubHubNavigation.Screen.SECONDARY);
         content = PersonUi.column(this); page.addView(content, new LinearLayout.LayoutParams(-1, -2));
         JournalUi.text(content, getString(R.string.journal_loading), 14, false).setTag("journal_loading");
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -134,6 +136,7 @@ public final class JournalActivity extends PreferencePage {
         super.onResume(); if (content == null) return;
         try { model.runtime.requireScreen(model.dom); }
         catch (SecurityException unavailable) { finish(); return; }
+        SubHubNavigation.bind(this, findViewById(android.R.id.content), SubHubNavigation.Screen.SECONDARY);
         resumed = true; handler.post(poll);
         if (model.editing) renderEditor(); else refresh();
         if (pendingRecord) { pendingRecord = false; startRecording(); }

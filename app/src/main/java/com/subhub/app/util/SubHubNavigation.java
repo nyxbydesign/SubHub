@@ -6,6 +6,7 @@ import android.content.res.ColorStateList;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.GridLayout;
 import android.widget.ImageView;
 import android.widget.ScrollView;
@@ -14,6 +15,7 @@ import android.widget.TextView;
 import androidx.core.view.AccessibilityDelegateCompat;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
+import androidx.core.widget.NestedScrollView;
 import androidx.core.widget.ImageViewCompat;
 
 import com.subhub.app.MainActivity;
@@ -33,11 +35,12 @@ import java.util.List;
 /** Role-specific primary destinations; feature editors belong to a person's contracts. */
 public final class SubHubNavigation {
     public static final String EXTRA_SECTION_HOME = "subhub.navigation.section_home";
-    public enum Screen { HOME, PEOPLE, CONTRACT, TASKS, POINTS, ACTIVITY, STATS, PROFILE, CENSOR, LIMITS, MONEY, ATMOSPHERE, SETTINGS }
+    public enum Screen { HOME, PEOPLE, CONTRACT, TASKS, POINTS, ACTIVITY, STATS, PROFILE, CENSOR, LIMITS, MONEY, ATMOSPHERE, SETTINGS, SECONDARY }
 
     /** Resets presentation within an already selected primary destination. */
     public interface SectionHome {
         void showSectionHome();
+        default boolean hasSectionDraft() { return false; }
     }
 
     private static final AccessibilityDelegateCompat TAB_ACCESSIBILITY =
@@ -72,20 +75,73 @@ public final class SubHubNavigation {
     /** Promotes an existing read-only detail page into a primary role destination. */
     public static void attachToPage(Activity activity, android.widget.LinearLayout content, Screen active) {
         View scroll = (View) content.getParent();
-        ((ViewGroup) scroll.getParent()).removeView(scroll);
-        android.widget.FrameLayout root = new android.widget.FrameLayout(activity);
-        root.setBackgroundResource(R.drawable.bg_main);
-        root.addView(scroll, new android.widget.FrameLayout.LayoutParams(-1, -1));
-        activity.getLayoutInflater().inflate(R.layout.view_bottom_pill_nav, root, true);
-        activity.setContentView(root);
-        TextView role = PrimaryHeader.editLockButton(root);
+        TextView role = PrimaryHeader.editLockButton(scroll);
         ControllerEditMode.renderButton(activity, role);
         role.setOnClickListener(view -> ControllerEditMode.switchWorkspace(activity));
+        attachPage(activity, scroll, active, true);
+    }
+
+    /** Adds the standard rail to an attached ordinary page without replacing its Back or role actions. */
+    public static void attachSecondary(Activity activity, View pageRoot, Screen active) {
+        attachPage(activity, pageRoot, active, false);
+    }
+
+    private static void attachPage(Activity activity, View pageRoot, Screen active, boolean workspaceSwitch) {
+        View root = activity.findViewById(android.R.id.content);
+        if (root.findViewById(R.id.bottom_navigation) == null) {
+            FrameLayout shell;
+            // ScrollView and NestedScrollView also extend FrameLayout but allow only one child.
+            if (pageRoot.getClass() == FrameLayout.class && pageRoot.getParent() == root) {
+                shell = (FrameLayout) pageRoot;
+            } else {
+                ((ViewGroup) pageRoot.getParent()).removeView(pageRoot);
+                shell = new FrameLayout(activity);
+                shell.setBackgroundResource(R.drawable.bg_main);
+                shell.addView(pageRoot, new FrameLayout.LayoutParams(-1, -1));
+                activity.setContentView(shell);
+            }
+            activity.getLayoutInflater().inflate(R.layout.view_bottom_pill_nav, shell, true);
+        }
         bind(activity, root, active);
+        if (activity instanceof androidx.lifecycle.LifecycleOwner owner) {
+            View navigation = root.findViewById(R.id.bottom_navigation);
+            if (root.getTag(R.id.bottom_navigation) instanceof SecondaryNavigation binding) {
+                binding.navigation = navigation;
+                binding.active = active;
+                binding.workspaceSwitch = workspaceSwitch;
+            } else {
+                SecondaryNavigation binding = new SecondaryNavigation(activity, root, navigation, active, workspaceSwitch);
+                root.setTag(R.id.bottom_navigation, binding);
+                owner.getLifecycle().addObserver(binding);
+            }
+        }
+    }
+
+    private static final class SecondaryNavigation implements androidx.lifecycle.DefaultLifecycleObserver {
+        private final Activity activity;
+        private final View root;
+        private View navigation;
+        private Screen active;
+        private boolean workspaceSwitch;
+
+        private SecondaryNavigation(Activity activity, View root, View navigation, Screen active, boolean workspaceSwitch) {
+            this.activity = activity;
+            this.root = root;
+            this.navigation = navigation;
+            this.active = active;
+            this.workspaceSwitch = workspaceSwitch;
+        }
+
+        @Override public void onResume(androidx.lifecycle.LifecycleOwner owner) {
+            if (activity.isFinishing() || root.findViewById(R.id.bottom_navigation) != navigation) return;
+            if (workspaceSwitch) ControllerEditMode.renderButton(activity, PrimaryHeader.editLockButton(root));
+            bind(activity, root, active);
+        }
     }
 
     public static void bind(Activity activity, View root, Screen active) {
         View navigation = root.findViewById(R.id.bottom_navigation);
+        if (navigation == null) return;
         // A preview reuses native screens, but never subscribes to the real activity feed
         // or offers a route from its synthetic identity into the user's live workspace.
         if (com.subhub.app.people.DummySubPreview.isRequested(activity.getIntent())
@@ -95,6 +151,7 @@ public final class SubHubNavigation {
             if (settings != null) { settings.setOnClickListener(null); settings.setVisibility(View.GONE); }
             View role = PrimaryHeader.editLockButton(root);
             if (role != null) { role.setOnClickListener(null); role.setVisibility(View.GONE); }
+            PrimaryHeader.updateRoleVisibility(root);
             View people = root.findViewById(R.id.nav_people);
             if (people != null && people.getTag(R.id.nav_activity) instanceof ActivityUnread)
                 ((ActivityUnread) people.getTag(R.id.nav_activity)).bind(false);
@@ -356,8 +413,8 @@ public final class SubHubNavigation {
                 .getDimensionPixelSize(R.dimen.page_content_tail_gap);
         for (int index = 0; index < page.getChildCount(); index++) {
             View child = page.getChildAt(index);
-            if (!(child instanceof ScrollView)) continue;
-            ScrollView scroll = (ScrollView) child;
+            if (!(child instanceof ScrollView) && !(child instanceof NestedScrollView)) continue;
+            ViewGroup scroll = (ViewGroup) child;
             if (scroll.getChildCount() == 0) continue;
             if (scroll.getPaddingBottom() != 0) {
                 scroll.setPaddingRelative(scroll.getPaddingStart(), scroll.getPaddingTop(),
@@ -414,8 +471,9 @@ public final class SubHubNavigation {
         tab.setOnClickListener(view -> {
             if (destination == Screen.ACTIVITY && (!ControllerPinManager.isDomWorkspaceUnlocked()
                     || !com.subhub.app.security.DeviceRolePreferences.supportsDom(activity))) return;
+            if (selected && activity instanceof SectionHome page && page.hasSectionDraft()) return;
             if (selected && target.isInstance(activity)) {
-                if (activity instanceof SectionHome) ((SectionHome) activity).showSectionHome();
+                if (activity instanceof SectionHome page) page.showSectionHome();
                 else scrollToTop(activity.findViewById(android.R.id.content));
                 return;
             }

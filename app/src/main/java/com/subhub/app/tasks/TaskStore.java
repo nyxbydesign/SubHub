@@ -101,17 +101,26 @@ public final class TaskStore extends SQLiteOpenHelper {
         }
     }
     public boolean append(String scope, TaskAction action, boolean actorDom, boolean notifyDom) throws JSONException {
-        return append(scope, action, actorDom, notifyDom, false);
+        return append(scope, action, actorDom, notifyDom, 0, true);
+    }
+
+    boolean append(String scope, TaskAction action, boolean actorDom, boolean notifyDom,
+            long resumeAfter, boolean lateSubmissionsSupported) throws JSONException {
+        return append(scope, action, actorDom, notifyDom, false, resumeAfter, lateSubmissionsSupported);
     }
 
     boolean appendInternal(String scope, TaskAction action, boolean actorDom) throws JSONException {
+        return appendInternal(scope, action, actorDom, 0);
+    }
+
+    boolean appendInternal(String scope, TaskAction action, boolean actorDom, long resumeAfter) throws JSONException {
         if (internalDatabase == null || !InternalTaskBackend.DATA_SCOPE.equals(scope))
             throw new SecurityException("Internal Task store required");
-        return append(scope, action, actorDom, !actorDom, !actorDom);
+        return append(scope, action, actorDom, !actorDom, !actorDom, resumeAfter, true);
     }
 
     private boolean append(String scope, TaskAction action, boolean actorDom, boolean notifyDom,
-            boolean automaticApproval) throws JSONException {
+            boolean automaticApproval, long resumeAfter, boolean lateSubmissionsSupported) throws JSONException {
         synchronized (lock) {
             SQLiteDatabase db = getWritableDatabase(); db.beginTransaction();
             boolean committed = false;
@@ -120,6 +129,7 @@ public final class TaskStore extends SQLiteOpenHelper {
                 if ((action.kind == TaskAction.Kind.EDIT || action.kind == TaskAction.Kind.REVISE)
                         && engine.action(action.id) == null)
                     engine.requireEditable(action, System.currentTimeMillis());
+                if (!actorDom) engine.requireCompletionPolicy(action, resumeAfter, lateSubmissionsSupported);
                 if (!engine.apply(action, actorDom)) { db.setTransactionSuccessful(); return false; }
                 appendJournal(db, scope, engine, action);
                 if (automaticApproval) autoApprove(db, scope, engine, action);
@@ -173,6 +183,12 @@ public final class TaskStore extends SQLiteOpenHelper {
 
     long receive(String scope, JSONArray rows, boolean actorDom, boolean notifyDom, boolean edits,
             boolean refusalCosts, boolean revisions, boolean pointsRewards, boolean noDeadline) throws JSONException {
+        return receive(scope, rows, actorDom, notifyDom, edits, refusalCosts, revisions, pointsRewards, noDeadline, false);
+    }
+
+    long receive(String scope, JSONArray rows, boolean actorDom, boolean notifyDom, boolean edits,
+            boolean refusalCosts, boolean revisions, boolean pointsRewards, boolean noDeadline, boolean lateSubmissions)
+            throws JSONException {
         if (rows.length() > PAGE_SIZE) throw new JSONException("Too many task actions");
         synchronized (lock) {
             SQLiteDatabase db = getWritableDatabase(); db.beginTransaction();
@@ -189,10 +205,16 @@ public final class TaskStore extends SQLiteOpenHelper {
                     throw new SecurityException("Task reward terms were not negotiated");
                 if (!noDeadline && engine.hasTermsWithoutDeadline())
                     throw new SecurityException("Tasks without a deadline were not negotiated");
+                if (!lateSubmissions && engine.hasTermsAllowingLateSubmission())
+                    throw new SecurityException("Late task submissions were not negotiated");
                 for (int i = 0; i < rows.length(); i++) {
                     JSONObject row = rows.getJSONObject(i);
                     long seq = RemoteProtocol.integer(row, "seq");
-                    String canonical = RemoteProtocol.canonical(row.getJSONObject("action"));
+                    JSONObject body = row.getJSONObject("action");
+                    JSONObject definition = body.optJSONObject("definition");
+                    if (!lateSubmissions && definition != null && definition.has("allowLateSubmission"))
+                        throw new SecurityException("Late task submissions were not negotiated");
+                    String canonical = RemoteProtocol.canonical(body);
                     if (seq > 0 && seq <= through) {
                         try (Cursor c = db.rawQuery("SELECT body FROM receipts WHERE scope=? AND seq=?", new String[]{scope, Long.toString(seq)})) {
                             if (!c.moveToFirst() || !canonical.equals(c.getString(0))) throw new SecurityException("Conflicting task replay");
@@ -200,7 +222,7 @@ public final class TaskStore extends SQLiteOpenHelper {
                         continue;
                     }
                     if (seq != through + 1) throw new SecurityException("Task sequence gap or unrequested replay");
-                    TaskAction action = TaskAction.parse(row.getJSONObject("action"));
+                    TaskAction action = TaskAction.parse(body);
                     if (action.editWire() && !edits) throw new SecurityException("Task edits were not negotiated");
                     if (action.kind == TaskAction.Kind.REVISE && !revisions)
                         throw new SecurityException("Task schedule revisions were not negotiated");
@@ -280,8 +302,10 @@ public final class TaskStore extends SQLiteOpenHelper {
             effect(db, scope, action.id, "sub_notification", action.json());
         if (action.date != null) {
             TaskEngine.Occurrence occurrence = engine.occurrence(action.taskId, action.date, action.at);
-            if (occurrence.failed() && occurrence.task.failureTribute)
-                effect(db, scope, occurrence.id, "failure", action.json());
+            if (engine.needsFailureAssessment(occurrence)) {
+                TaskAction source = occurrence.lateSubmission() ? occurrence.submission : action;
+                effect(db, scope, occurrence.id, "failure", source.json());
+            }
         }
     }
     private static void effect(SQLiteDatabase db, String scope, String id, String kind, JSONObject body) {
@@ -332,8 +356,15 @@ public final class TaskStore extends SQLiteOpenHelper {
 
     JSONArray outgoing(String scope, long remoteThrough, boolean refusalCosts, boolean offerPage, boolean revisions,
             boolean pointsRewards, boolean noDeadline) throws JSONException {
+        return outgoing(scope, remoteThrough, refusalCosts, offerPage, revisions, pointsRewards, noDeadline, false);
+    }
+
+    JSONArray outgoing(String scope, long remoteThrough, boolean refusalCosts, boolean offerPage, boolean revisions,
+            boolean pointsRewards, boolean noDeadline, boolean lateSubmissions) throws JSONException {
         synchronized (lock) {
             SQLiteDatabase db = getWritableDatabase();
+            if (!lateSubmissions && load(db, scope).hasTermsAllowingLateSubmission())
+                throw new SecurityException("Late task submissions were not negotiated");
             long acknowledged = cursor(db, scope, "acked");
             if (remoteThrough < acknowledged || remoteThrough > cursor(db, scope, "offered")
                     || remoteThrough > outgoingThrough(db, scope))
@@ -356,6 +387,8 @@ public final class TaskStore extends SQLiteOpenHelper {
                         if (!noDeadline && definition != null
                                 && RemoteProtocol.integer(definition, "duration") == TaskDefinition.NO_DURATION_MILLIS)
                             throw new SecurityException("Tasks without a deadline were not negotiated");
+                        if (!lateSubmissions && definition != null && definition.has("allowLateSubmission"))
+                            throw new SecurityException("Late task submissions were not negotiated");
                         JSONObject row = new JSONObject().put("seq", seq).put("action", action);
                         int size = RemoteProtocol.recordBytes(row);
                         if (rows.length() > 0 && bytes + size > RemoteProtocol.UPDATE_PAGE_BYTES) break;

@@ -206,6 +206,22 @@ public final class TasksAndroidTest {
             edit("tasks_date", LocalDate.now(ZoneId.systemDefault()).plusDays(1).toString());
             edit("tasks_start_time", "12:00");
             edit("tasks_due_time", "12:45");
+            onView(withTagValue(is("tasks_allow_late")))
+                    .check(matches(org.hamcrest.Matchers.not(androidx.test.espresso.matcher.ViewMatchers.isChecked())));
+            tap("tasks_allow_late");
+            assertAuthorFooterAboveNavigation(page);
+            tapTaskControl(page, R.id.nav_tasks);
+            awaitTag(page, "tasks_save");
+            onView(androidx.test.espresso.matcher.ViewMatchers.withId(R.id.primary_header_settings))
+                    .perform(NativeUiActions.revealAboveNavigation());
+            awaitNativeTaskControl(page, R.id.primary_header_settings);
+            tapTaskControl(page, R.id.primary_header_settings);
+            onView(androidx.test.espresso.matcher.ViewMatchers.withId(R.id.primary_header_title))
+                    .check(matches(withText(R.string.global_settings_title)));
+            androidx.test.espresso.Espresso.pressBack();
+            awaitTag(page, "tasks_save");
+            onView(withTagValue(is("tasks_title"))).check(matches(withText(titlePrefix + "created")));
+            assertAuthorFooterAboveNavigation(page);
             selectCustomWeekdays();
             tap("tasks_day_1"); tap("tasks_day_5"); tap("tasks_refusal");
             tap("tasks_tribute");
@@ -243,6 +259,7 @@ public final class TasksAndroidTest {
             onView(withTagValue(is("tasks_refusal"))).check(matches(androidx.test.espresso.matcher.ViewMatchers.isChecked()));
             onView(withTagValue(is("tasks_tribute"))).check(matches(androidx.test.espresso.matcher.ViewMatchers.isChecked()));
             onView(withTagValue(is("tasks_auto_approve"))).check(matches(androidx.test.espresso.matcher.ViewMatchers.isChecked()));
+            onView(withTagValue(is("tasks_allow_late"))).check(matches(androidx.test.espresso.matcher.ViewMatchers.isChecked()));
             tap("tasks_tribute");
             onView(withTagValue(is("tasks_refusal"))).check(matches(androidx.test.espresso.matcher.ViewMatchers.isChecked()));
             onView(withTagValue(is("tasks_zone"))).check(doesNotExist());
@@ -261,6 +278,7 @@ public final class TasksAndroidTest {
             assertEquals(EnumSet.of(DayOfWeek.MONDAY, DayOfWeek.FRIDAY), created.weekdays);
             assertTrue(created.allowRefusal);
             assertTrue(created.autoApprove);
+            assertTrue(created.allowLateSubmission);
             assertFalse(created.failureTribute);
             assertEquals(ZoneId.systemDefault(), created.zone);
             try {
@@ -428,14 +446,15 @@ public final class TasksAndroidTest {
             View settings = root.findViewById(R.id.primary_header_settings);
             android.widget.TextView control = root.findViewById(R.id.button_edit_lock);
             android.widget.TextView badge = root.findViewById(R.id.header_role_badge);
-            boolean canSwitchWorkspace = !detail && mode == DeviceRolePreferences.Mode.BOTH;
+            boolean both = mode == DeviceRolePreferences.Mode.BOTH;
+            boolean canSwitchWorkspace = !detail && both;
             assertEquals(detail ? View.VISIBLE : View.GONE, back.getVisibility());
             assertEquals(detail ? View.GONE : View.VISIBLE,
                     root.findViewById(R.id.primary_header_icon).getVisibility());
-            assertEquals(detail ? View.GONE : View.VISIBLE, settings.getVisibility());
+            assertEquals(View.VISIBLE, settings.getVisibility());
             assertEquals(canSwitchWorkspace ? View.VISIBLE : View.GONE, control.getVisibility());
-            assertEquals(canSwitchWorkspace ? View.GONE : View.VISIBLE, badge.getVisibility());
-            assertEquals("Exactly one role indicator", 1,
+            assertEquals(detail && both ? View.VISIBLE : View.GONE, badge.getVisibility());
+            assertEquals("Only Both mode shows a role indicator", both ? 1 : 0,
                     (badge.isShown() ? 1 : 0) + (control.isShown() ? 1 : 0));
             View body = activity.findViewById(R.id.role_page_body);
             assertFalse("No manual refresh control", containsText(body, "Refresh"));
@@ -501,13 +520,16 @@ public final class TasksAndroidTest {
         assertNotEquals(android.os.Looper.getMainLooper(), android.os.Looper.myLooper());
         AtomicReference<float[]> target = new AtomicReference<>();
         page.onActivity(activity -> {
+            String name = activity.getResources().getResourceEntryName(controlId);
             View control = activity.findViewById(controlId);
+            assertNotNull(name + " must be mounted", control);
             android.graphics.Rect visible = new android.graphics.Rect();
-            assertTrue(control.hasWindowFocus());
-            assertTrue(control.isShown() && control.isEnabled() && control.isClickable());
-            assertTrue(control.getGlobalVisibleRect(visible));
-            assertEquals(control.getWidth(), visible.width());
-            assertEquals(control.getHeight(), visible.height());
+            assertTrue(name + " must have window focus", control.hasWindowFocus());
+            assertTrue(name + " must be shown, enabled and clickable",
+                    control.isShown() && control.isEnabled() && control.isClickable());
+            assertTrue(name + " must have global visible bounds", control.getGlobalVisibleRect(visible));
+            assertEquals(name + " visible width in " + visible, control.getWidth(), visible.width());
+            assertEquals(name + " visible height in " + visible, control.getHeight(), visible.height());
             int[] origin = new int[2]; control.getLocationOnScreen(origin);
             target.set(new float[]{origin[0] + control.getWidth() / 2f, origin[1] + control.getHeight() / 2f});
         });
@@ -747,6 +769,53 @@ public final class TasksAndroidTest {
             assertSubmissionVerdict(page, id, submission, R.string.tasks_denied);
             onView(withTagValue(is("cancel_task:" + id))).check(doesNotExist());
             capture("submission-denied");
+        }
+    }
+
+    @Test public void expiredOptInCanSubmitAndKeepsSeparateLateBadgeAfterReview() throws Exception {
+        ZoneId zone = ZoneId.systemDefault();
+        LocalDateTime start = LocalDateTime.now(zone).minusMinutes(5).withSecond(0).withNano(0);
+        TaskDefinition task = new TaskDefinition(UUID.randomUUID().toString(), titlePrefix + "late proof",
+                "Synthetic late proof instructions", start, zone, 60_000L, Set.of(),
+                false, false, null, 17, 0, false, true);
+        assertTrue(store.append(scope, new TaskAction(UUID.randomUUID().toString(), task.id, TaskAction.Kind.CREATE,
+                null, task.start(start.toLocalDate()).toEpochMilli() - 60_000L, "", "", List.of(), task), true, false));
+        assertTrue(store.append(scope, historyAction(task, TaskAction.Kind.TIMEOUT,
+                task.end(start.toLocalDate()).toEpochMilli(), ""), false, false));
+        ControllerPinManager.enterSubMode();
+
+        String id = occurrenceId(task);
+        String late = "task_late:" + id;
+        try (ActivityScenario<TasksActivity> page = launch()) {
+            awaitTag(page, "tasks_history_open");
+            tap("tasks_history_open");
+            openTask(page, task);
+            onView(withTagValue(is("request:" + id))).check(matches(withText(R.string.tasks_submit_late)));
+            awaitTag(page, "outside:" + id);
+            tap("request:" + id);
+            awaitTag(page, late);
+            onView(withTagValue(is("task_points_reward:" + id))).check(doesNotExist());
+            edit("tasks_text", "Synthetic proof submitted after the deadline.");
+            tap("tasks_send");
+            await(() -> row(task).status == TaskEngine.Status.PENDING);
+            assertTrue(row(task).lateSubmission());
+            String submission = row(task).submission.id;
+
+            switchRole(page, true);
+            openTask(page, task);
+            awaitTag(page, late);
+            onView(withTagValue(is("task_points_reward:" + id))).check(doesNotExist());
+            tap("accept:" + id);
+            await(() -> row(task).status == TaskEngine.Status.ACCEPTED);
+            assertSubmissionVerdict(page, id, submission, R.string.tasks_approved);
+            page.onActivity(activity -> {
+                View detail = activity.findViewById(R.id.role_page_body).findViewWithTag("task_detail:" + id);
+                View proof = activity.findViewById(R.id.role_page_body).findViewWithTag("task_submission:" + id);
+                android.widget.TextView badge = proof.findViewWithTag(late);
+                assertNotNull(badge);
+                assertEquals(activity.getString(R.string.tasks_late), badge.getText().toString());
+                assertNull(detail.findViewWithTag(late));
+            });
         }
     }
 
@@ -2143,6 +2212,22 @@ public final class TasksAndroidTest {
         if (stickySave.get()) target.check(matches(isDisplayed())).perform(click());
         else target.perform(NativeUiActions.revealAboveNavigation(), click());
         instrumentation.waitForIdleSync();
+    }
+
+    private void assertAuthorFooterAboveNavigation(ActivityScenario<TasksActivity> page) throws Exception {
+        await(() -> {
+            AtomicBoolean separated = new AtomicBoolean();
+            page.onActivity(activity -> {
+                View save = activity.findViewById(android.R.id.content).findViewWithTag("tasks_save");
+                View navigation = activity.findViewById(R.id.bottom_navigation);
+                android.graphics.Rect saveBounds = new android.graphics.Rect();
+                android.graphics.Rect navigationBounds = new android.graphics.Rect();
+                separated.set(save != null && save.isShown() && save.getGlobalVisibleRect(saveBounds)
+                        && navigation.isShown() && navigation.getGlobalVisibleRect(navigationBounds)
+                        && saveBounds.bottom <= navigationBounds.top);
+            });
+            return separated.get();
+        });
     }
 
     private void selectCustomWeekdays() {

@@ -461,9 +461,16 @@ public final class FeatureEditorSession {
         RemoteStore.Peer current=scope.internal?null:scope.feature.store.peer(scope.peer.identity,scope.peer.generation);
         if(scope.internal){if(subtitle!=null){subtitle.setText(scope.internalData.acknowledged().profile.name+" · "+activity.getString(R.string.internal_sub_device));subtitle.setVisibility(View.VISIBLE);}}
         else if(subtitle!=null){subtitle.setText((current==null?scope.peer.name:current.name)+" · "+ProfileViews.targetDiscriminator(activity,scope.person,""));subtitle.setVisibility(View.VISIBLE);}
-        View nav=root.findViewById(R.id.bottom_navigation);if(nav!=null)nav.setVisibility(View.GONE);
+        View settings = root.findViewById(R.id.primary_header_settings);
+        if (scope.internal) {
+            View nav = root.findViewById(R.id.bottom_navigation);
+            if (nav != null) nav.setVisibility(View.GONE);
+            if (settings != null) { settings.setOnClickListener(null); settings.setVisibility(View.GONE); }
+        }
         View edit=PrimaryHeader.editLockButton(root);if(edit!=null){edit.setOnClickListener(null);edit.setVisibility(View.GONE);}
         View back=PrimaryHeader.backButton(root);if(back!=null){back.setVisibility(View.VISIBLE);if(!(scope.internal&&activity instanceof PersonActivity))back.setOnClickListener(v->activity.finish());}
+        if (!scope.internal && settings != null && settings.getVisibility() == View.VISIBLE)
+            PrimaryHeader.settings(activity, root, false);
     }
     private static LinearLayout body(View root){
         if(root instanceof ScrollView){View child=((ScrollView)root).getChildAt(0);if(child instanceof LinearLayout)return (LinearLayout)child;}

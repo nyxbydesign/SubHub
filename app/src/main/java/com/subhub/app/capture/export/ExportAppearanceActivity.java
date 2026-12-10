@@ -2,6 +2,7 @@ package com.subhub.app.capture.export;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.View;
 import android.widget.*;
 import com.subhub.app.R;
 import com.subhub.app.security.ControllerPinManager;
@@ -9,6 +10,7 @@ import com.subhub.app.settings.CensorAppearance;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.util.ColorPickerDialog;
 import com.subhub.app.util.PreferencePage;
+import com.subhub.app.util.SubHubNavigation;
 import com.subhub.app.util.ThemedDialogs;
 import java.util.*;
 
@@ -60,7 +62,8 @@ public final class ExportAppearanceActivity extends PreferencePage {
                 categories();
             }
         } else if (access == ControllerPinManager.LocalProtectionAccess.PENDING) {
-            if (rendering) page(R.string.export_appearance_title);
+            if (rendering || findViewById(R.id.bottom_navigation) != null)
+                page(R.string.export_appearance_title);
             rendering = false;
             if (!waitingForAuthority) {
                 waitingForAuthority = true;
@@ -84,6 +87,7 @@ public final class ExportAppearanceActivity extends PreferencePage {
         if (isDestroyed() || isFinishing()) return;
         settings = SettingsRepository.forPreferences(ExportSettings.preferences(this));
         page(R.string.export_appearance_title);
+        SubHubNavigation.attachSecondary(this, (View) page.getParent(), SubHubNavigation.Screen.CENSOR);
         fieldHelp(page, getString(R.string.export_independent_help));
         CensorAppearance appearance = settings.loadExportAppearance();
         button(page, getString(R.string.censor_presets_title), () -> startActivity(

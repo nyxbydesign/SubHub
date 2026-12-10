@@ -202,6 +202,8 @@ class NativeSuiteInventoryTest(unittest.TestCase):
                  "subWeekShowsTheSelectedOccurrenceAndKeepsThatDayAfterRecreation"),
                 ("com.subhub.app.tasks.TasksAndroidTest",
                  "proofDraftKeepsItsObservedDateAcrossOneTimeReschedule"),
+                ("com.subhub.app.tasks.TasksAndroidTest",
+                 "expiredOptInCanSubmitAndKeepsSeparateLateBadgeAfterReview"),
             ),
             "dummy-preview": (
                 (remote_editor, censor_dropdown),

@@ -72,6 +72,147 @@ public class TaskEngineTest {
                 reward, task.pointsRefusalCost, autoApprove);
     }
 
+    private static TaskDefinition lateTerms(boolean enabled) {
+        TaskDefinition task = definition(true, true);
+        return new TaskDefinition(task.id, task.title, task.text, task.firstStart, task.zone,
+                task.durationMillis, task.weekdays, task.allowRefusal, task.failureTribute, null, 12, 0, true, enabled);
+    }
+
+    @Test public void lateProofAfterTimeoutRetainsFailureAndNeverCreditsEitherVerdict() throws Exception {
+        TaskDefinition task = lateTerms(true);
+        long due = task.end(DATE).toEpochMilli();
+        for (TaskAction.Kind verdict : List.of(ACCEPT, DENY)) {
+            TaskEngine engine = engine(task);
+            TaskAction timeout = action("expired", task, TIMEOUT, due);
+            engine.apply(timeout, false);
+            assertTrue(engine.occurrence(task.id, DATE, due).canSubmit(due));
+            TaskAction proof = action("late-proof", task, SUBMIT, due + 1);
+            engine.requireCompletionPolicy(proof, due + 1, true); // A later resume does not close an eligible miss.
+            assertTrue(engine.apply(proof, false));
+            assertFalse(engine.apply(proof, false));
+            TaskEngine.Occurrence pending = engine.occurrence(task.id, DATE, due + 1);
+            assertTrue(pending.lateSubmission());
+            assertEquals(PENDING, pending.status);
+            assertEquals(0, pending.outcomeAt);
+            assertTrue(engine.canAutoApprove(pending));
+            assertTrue(engine.shouldAssessFailure(pending, timeout, due + 1));
+
+            TaskAction review = action("review", task, verdict, DATE, due + 2, proof.id);
+            assertTrue(engine.apply(review, true));
+            assertFalse(engine.apply(review, true));
+            TaskEngine restored = replay(engine);
+            TaskEngine.Occurrence finished = restored.occurrence(task.id, DATE, due + 90_000);
+            assertEquals(verdict == ACCEPT ? ACCEPTED : DENIED, finished.status);
+            assertTrue(finished.lateSubmission());
+            assertFalse(finished.canSubmit(due + 3));
+            assertEquals(due, finished.historyEnteredAt);
+            assertEquals(review.at, finished.outcomeAt);
+            assertTrue(restored.shouldAssessFailure(finished, timeout, due + 3));
+            assertTrue(restored.pointsApprovals().isEmpty());
+            assertThrows(IllegalStateException.class,
+                    () -> restored.apply(action("second-proof", task, SUBMIT, due + 3), false));
+        }
+    }
+
+    @Test public void proofBeforeSweepCreatesSameDeadlineFailureAndUsesItsRecordedTime() throws Exception {
+        TaskDefinition task = lateTerms(true);
+        long due = task.end(DATE).toEpochMilli();
+        TaskEngine engine = engine(task);
+        TaskAction proof = action("proof-first", task, SUBMIT, due);
+        assertThrows(IllegalStateException.class, () -> engine.requireCompletionPolicy(proof, due, true));
+        assertThrows(SecurityException.class, () -> engine.requireCompletionPolicy(proof, due - 1, false));
+        engine.requireCompletionPolicy(proof, due - 1, true);
+        engine.apply(proof, false);
+        TaskAction timeout = action("sweep-after-proof", task, TIMEOUT, due + 1);
+        engine.apply(timeout, false);
+        assertFalse(engine.apply(timeout, false));
+        TaskEngine.Occurrence pending = replay(engine).occurrence(task.id, DATE, due + 1);
+        assertEquals(PENDING, pending.status);
+        assertEquals(due, pending.historyEnteredAt);
+        assertTrue(pending.lateSubmission());
+        assertTrue(engine.shouldAssessFailure(pending, proof, due + 1));
+
+        engine.apply(action("accepted-proof-first", task, ACCEPT, DATE, due + 2, proof.id), true);
+        TaskEngine restored = replay(engine);
+        TaskEngine.Occurrence accepted = restored.occurrence(task.id, DATE, due + 99_000);
+        assertEquals(ACCEPTED, accepted.status);
+        assertTrue(accepted.lateSubmission());
+        assertTrue(restored.shouldAssessFailure(accepted, proof, due + 1));
+        assertEquals(List.of(), restored.pointsApprovals());
+    }
+
+    @Test public void timelyProofUsesTheSameCreditAndDenialRulesEvenWhenReviewedLate() throws Exception {
+        TaskDefinition task = lateTerms(true);
+        long due = task.end(DATE).toEpochMilli();
+        for (TaskAction.Kind verdict : List.of(ACCEPT, DENY)) {
+            TaskEngine engine = engine(task);
+            TaskAction proof = action("timely", task, SUBMIT, due - 1);
+            engine.apply(proof, false);
+            engine.apply(action("ignored-sweep", task, TIMEOUT, due), false);
+            TaskAction review = action("review-timely", task, verdict, DATE, due + 1, proof.id);
+            engine.apply(review, true);
+            TaskEngine restored = replay(engine);
+            TaskEngine.Occurrence finished = restored.occurrence(task.id, DATE, due + 2);
+            assertFalse(finished.lateSubmission());
+            assertEquals(verdict == ACCEPT ? 1 : 0, restored.pointsApprovals().size());
+            assertEquals(verdict == DENY, restored.shouldAssessFailure(finished, review, due));
+            assertFalse(restored.shouldAssessFailure(finished, review, due + 1));
+        }
+    }
+
+    @Test public void latePermissionCannotReopenLegacySkippedCancelledOrForgivenessReservedOccurrences() throws Exception {
+        TaskDefinition legacy = lateTerms(false);
+        long due = legacy.end(DATE).toEpochMilli();
+        TaskEngine old = replay(engine(legacy));
+        assertFalse(old.hasTermsAllowingLateSubmission());
+        assertFalse(legacy.json().has("allowLateSubmission"));
+        assertThrows(IllegalStateException.class, () -> old.apply(action("no-late", legacy, SUBMIT, due), false));
+
+        TaskDefinition task = lateTerms(true);
+        for (TaskAction.Kind terminal : List.of(SKIP, CANCEL_ONCE, REFUSE_ONCE)) {
+            TaskEngine engine = engine(task);
+            engine.apply(action("closed", task, terminal, terminal == REFUSE_ONCE ? due - 1 : due), terminal == CANCEL_ONCE);
+            assertFalse(engine.occurrence(task.id, DATE, due).canSubmit(due));
+            TaskAction proof = action("late-closed", task, SUBMIT, due + 1);
+            if (terminal == CANCEL_ONCE) {
+                engine.apply(proof, false); // Acknowledged, without reopening a cancelled occurrence.
+                assertEquals(CANCELLED, engine.occurrence(task.id, DATE, due + 1).status);
+            } else assertThrows(IllegalStateException.class, () -> engine.apply(proof, false));
+        }
+
+        TaskEngine reserved = engine(task);
+        TaskAction timeout = action("timed-out-reserved", task, TIMEOUT, due);
+        reserved.apply(timeout, false);
+        assertTrue(reserved.recordPointsForgiveness(task.occurrenceId(DATE), "forgiveness", due, false, false));
+        TaskEngine restored = replay(reserved);
+        TaskEngine.Occurrence occurrence = restored.occurrence(task.id, DATE, due);
+        assertFalse(occurrence.canSubmit(due));
+        assertFalse(restored.shouldAssessFailure(occurrence, timeout, 0));
+        assertThrows(IllegalStateException.class, () -> restored.apply(action("late-reserved", task, SUBMIT, due), false));
+    }
+
+    @Test public void lateWireOptInStaysWithThePinnedOccurrenceAfterScheduleChanges() throws Exception {
+        TaskDefinition task = lateTerms(true);
+        TaskDefinition next = lateTerms(false);
+        long due = task.end(DATE).toEpochMilli();
+        TaskEngine engine = engine(TaskDefinition.parse(task.json()));
+        assertTrue(create(task).wireJson().getJSONObject("definition").getBoolean("allowLateSubmission"));
+        assertFalse(create(task).wireJson().getJSONObject("definition").has("autoApprove"));
+        assertThrows(RuntimeException.class, () -> TaskDefinition.parse(task.json().put("allowLateSubmission", "true")));
+        engine.apply(revision("disable-late-tomorrow", next, DATE.plusDays(1), due, "create-a"), true);
+        engine.apply(action("missed-today", task, TIMEOUT, due), false);
+        TaskAction outside = action("late-outside", task, OUTSIDE, due + 1);
+        engine.apply(outside, false);
+        assertFalse(engine.canAutoApprove(engine.occurrence(task.id, DATE, due + 1)));
+        engine.apply(action("accepted-outside", task, ACCEPT, DATE, due + 2, outside.id), true);
+        TaskEngine restored = replay(engine);
+        assertTrue(restored.hasTermsAllowingLateSubmission());
+        assertTrue(restored.occurrence(task.id, DATE, due + 2).lateSubmission());
+        assertFalse(restored.occurrence(task.id, DATE.plusDays(1), task.end(DATE.plusDays(1)).toEpochMilli())
+                .canSubmit(task.end(DATE.plusDays(1)).toEpochMilli()));
+        assertEquals(List.of(), restored.pointsApprovals());
+    }
+
     @Test public void oneTimeTaskWithoutDeadlineAcceptsLateProofButRejectsTimeoutAndSkip() throws Exception {
         TaskDefinition task = terms(definition(true, true), DATE, 9, TaskDefinition.NO_DURATION_MILLIS,
                 Collections.emptySet(), 12, true);

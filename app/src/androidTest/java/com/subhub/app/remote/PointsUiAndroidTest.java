@@ -195,6 +195,12 @@ public final class PointsUiAndroidTest {
                 onView(withTagValue(is((Object) rowTag))).perform(NativeUiActions.revealAboveNavigation(), click());
                 onView(withText("Choose a film")).perform(replaceText("Choose our next film"));
                 androidx.test.espresso.Espresso.closeSoftKeyboard();
+                onView(withId(R.id.nav_points)).perform(click());
+                onView(withText("Choose our next film")).check(matches(isDisplayed()));
+                onView(withId(R.id.primary_header_settings)).perform(click());
+                onView(withId(R.id.primary_header_title)).check(matches(withText(R.string.global_settings_title)));
+                onView(withId(R.id.nav_points)).perform(click());
+                expectReason(scenario, "Choose our next film");
                 onView(withText(R.string.points_icon_movie)).perform(NativeUiActions.revealAboveNavigation(), click());
                 Uri image = FileProvider.getUriForFile(context, context.getPackageName() + ".updates", source);
                 Intents.init();

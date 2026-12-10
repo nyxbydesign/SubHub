@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -26,8 +27,10 @@ import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.util.InputFocusPolicy;
 import com.subhub.app.util.PrimaryHeader;
 import com.subhub.app.util.StateToggle;
+import com.subhub.app.util.SubHubNavigation;
 
 public final class GagActivity extends AppCompatActivity {
+    private static final String FROM_SETTINGS = "gag_from_settings";
     private static final String WORKSPACE = "gag_editor_workspace";
     private static final String DICTIONARY_EXPANDED = "gag_dictionary_expanded";
     private static final String EDITOR_STATE = "gag_rules_editor_state";
@@ -47,6 +50,10 @@ public final class GagActivity extends AppCompatActivity {
 
     public static boolean canSetUp(Context context) { return ProfileStore.mayEdit(context, false); }
 
+    public static Intent settingsIntent(Context context) {
+        return new Intent(context, GagActivity.class).putExtra(FROM_SETTINGS, true);
+    }
+
     static Intent editorIntent(AppCompatActivity activity) {
         return FeatureEditorSession.child(activity, GagActivity.class)
                 .putExtra(WORKSPACE, ControllerPinManager.domWorkspaceRevision());
@@ -58,7 +65,9 @@ public final class GagActivity extends AppCompatActivity {
         if (!localSetup && !currentWorkspace()) { finish(); return; }
         if (!localSetup && !FeatureEditorSession.attach(this, GagContractFields.SECTION, state)) return;
         if (!requireRole()) return;
-        setContentView(localSetup ? R.layout.activity_gag_setup : R.layout.activity_gag);
+        View root = getLayoutInflater().inflate(localSetup ? R.layout.activity_gag_setup : R.layout.activity_gag,
+                (ViewGroup) findViewById(android.R.id.content), false);
+        setContentView(root);
         View content = findViewById(R.id.gag_content);
         PrimaryHeader.bindSecondary(content, localSetup ? R.string.gag_keyboard_setup : R.string.gag_title, false);
         PrimaryHeader.backButton(content).setOnClickListener(view -> finish());
@@ -69,12 +78,16 @@ public final class GagActivity extends AppCompatActivity {
             keyboardPanel = new KeyboardSettingsPanel(findViewById(R.id.local_keyboard_options),
                     findViewById(R.id.gag_setup_tools), this::requireRole, state == null ? 0 : state.getInt(KEYBOARD_TAB));
             bindDictionary(state != null && state.getBoolean(DICTIONARY_EXPANDED));
+            if (getIntent().getBooleanExtra(FROM_SETTINGS, false))
+                SubHubNavigation.attachSecondary(this, root, SubHubNavigation.Screen.SETTINGS);
         } else {
             Bundle retained = state != null && (!FeatureEditorSession.internal(this)
                     || FeatureEditorSession.restoreInternalWidgets(this, state)) ? state.getBundle(EDITOR_STATE) : null;
             try {
                 editor = new GagRulesEditor(this, findViewById(R.id.gag_rules_settings), retained);
             } catch (Exception unavailable) { finish(); return; }
+            if (!DummySubPreview.isRequested(getIntent()))
+                SubHubNavigation.attachSecondary(this, root, SubHubNavigation.Screen.CENSOR);
             FeatureEditorSession.bind(this, findViewById(android.R.id.content), GagContractFields.SECTION, editor::flush);
         }
         InputFocusPolicy.openActivityForReading(this);
@@ -83,6 +96,8 @@ public final class GagActivity extends AppCompatActivity {
     @Override protected void onResume() {
         super.onResume();
         if (requireRole() && keyboardAction != null) {
+            if (getIntent().getBooleanExtra(FROM_SETTINGS, false))
+                SubHubNavigation.bind(this, findViewById(android.R.id.content), SubHubNavigation.Screen.SETTINGS);
             refreshKeyboardStatus();
             if (dictionaryContent.getVisibility() == View.VISIBLE) refreshDictionary();
         }

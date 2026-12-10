@@ -328,7 +328,8 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
         }
         if (isFinishing()) return;
         com.subhub.app.util.SubHubNavigation.bind(this, findViewById(android.R.id.content),
-                com.subhub.app.util.SubHubNavigation.Screen.STATS);
+                remote != null ? com.subhub.app.util.SubHubNavigation.Screen.PEOPLE
+                        : com.subhub.app.util.SubHubNavigation.Screen.STATS);
         boolean targetProfile = getIntent().hasExtra(com.subhub.app.people.PersonRoutes.EXTRA_PERSON_ID);
         boolean dom = workspace == AchievementRole.DOM && targetProfile;
         android.view.View root = findViewById(android.R.id.content);
@@ -348,7 +349,6 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
                 com.subhub.app.people.PersonSnapshot person = remote.person();
                 com.subhub.app.util.PrimaryHeader.subtitle(root).setText(person.name + " · " + com.subhub.app.people.ProfileViews.targetDiscriminator(this, person));
                 com.subhub.app.util.PrimaryHeader.subtitle(root).setVisibility(android.view.View.VISIBLE);
-                android.view.View nav = root.findViewById(R.id.bottom_navigation); if (nav != null) nav.setVisibility(android.view.View.GONE);
             } catch (Exception unavailable) { finish(); return; }
         } else if (internalSource != null) {
             android.view.View nav=root.findViewById(R.id.bottom_navigation); if(nav!=null)nav.setVisibility(android.view.View.GONE);
