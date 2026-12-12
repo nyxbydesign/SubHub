@@ -43,4 +43,6 @@
     <color name="text_primary">#F8F1FC</color>
     <color name="text_secondary">#C9BFCE</color>
     <color name="text_muted">#B0A0BC</color>
+    <color name="tasks_reward_unavailable_surface">#343237</color>
+    <color name="tasks_reward_unavailable_text">#BCB9BF</color>
 </resources>

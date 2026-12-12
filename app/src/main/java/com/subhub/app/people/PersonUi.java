@@ -63,9 +63,11 @@ public final class PersonUi {
         }
         LinearLayout copy = column(context);
         row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView label = text(copy, title, true);
-        label.setPadding(0, 0, 0, 0);
-        ViewCompat.setAccessibilityHeading(label, false);
+        if (title != null) {
+            TextView label = text(copy, title, true);
+            label.setPadding(0, 0, 0, 0);
+            ViewCompat.setAccessibilityHeading(label, false);
+        }
         if (detail != null && detail.length() > 0) {
             TextView description = text(copy, detail, false);
             description.setPadding(0, dp(context, 4), 0, 0);
