@@ -1,5 +1,6 @@
 <resources>
     <string name="tasks_completed">Completed</string>
+    <string name="tasks_failed">Failed</string>
     <string name="tasks_overview_empty">No Sub profiles yet</string>
     <string name="tasks_no_open">No open tasks</string>
     <string name="tasks_no_history">No task history</string>
@@ -55,6 +56,7 @@
     <string name="tasks_edit_one_time">Edit one-time</string>
     <string name="tasks_edit_named">Edit %1$s</string>
     <string name="tasks_today">Today</string>
+    <string name="tasks_selected_day">Selected day</string>
     <string name="tasks_previous_week">Previous week</string>
     <string name="tasks_next_week">Next week</string>
     <string name="tasks_week">Task week</string>
@@ -65,7 +67,7 @@
     <string name="tasks_awaiting_review">Awaiting review</string>
     <string name="tasks_open_until">Open until %1$s</string>
     <string name="tasks_no_deadline">No deadline</string>
-    <string name="tasks_starts_no_deadline">Starts %1$s · No deadline</string>
+    <string name="tasks_starts_no_deadline">%1$s · No deadline</string>
     <string name="tasks_started_no_deadline">Started %1$s · No deadline</string>
     <string name="tasks_no_deadline_update">Update both devices to leave the deadline blank.</string>
     <string name="tasks_no_recurring_day">No recurring tasks this day.</string>
@@ -109,6 +111,7 @@
     <string name="tasks_submit_late">Submit late</string>
     <string name="tasks_late">Late</string>
     <string name="tasks_late_no_points">Submissions after the deadline earn no points.</string>
+    <string name="tasks_reward_unavailable">Reward unavailable</string>
     <string name="tasks_late_window_closed">The late submission window has closed.</string>
     <string name="tasks_points_reward_approval">Points on approval</string>
     <string name="tasks_instructions_and_attachments">Instructions and attachments</string>
