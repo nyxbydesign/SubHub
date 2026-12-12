@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Require a published release candidate before a public stable release run."""
+"""Require a 48-hour-old release candidate before a public stable release run."""
 
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
+from datetime import datetime, timedelta
 import hashlib
 import json
 import re
@@ -16,6 +16,9 @@ if __package__:
 else:
     from dev_release_cycle import SHA, STABLE_TAG, WORKFLOW, api, git, github, pages, timestamp, trusted_run
     from release_version import MAX_ANDROID_CODE, parse_version
+
+
+MINIMUM_RC_AGE = timedelta(hours=48)
 
 
 def positive_integer(value: object) -> bool:
@@ -65,7 +68,7 @@ def stable_run(prefix: str, repository_id: int, run_id: int, tag: str, head: str
     return utc_timestamp(current.get("created_at"))
 
 
-def prior_candidates(prefix: str, stable_tag: str, cutoff: datetime) -> list[dict]:
+def latest_published_candidate(prefix: str, stable_tag: str) -> tuple[dict, datetime]:
     family = re.compile(rf"{re.escape(stable_tag)}-rc([1-9][0-9]*)")
     matches = []
     seen_tags = set()
@@ -82,11 +85,17 @@ def prior_candidates(prefix: str, stable_tag: str, cutoff: datetime) -> list[dic
             raise ValueError("Ambiguous release candidate in the GitHub release listing")
         seen_tags.add(tag)
         seen_ids.add(identifier)
-        if (release.get("draft") is False and release.get("prerelease") is True
-                and release.get("immutable") is True and utc_timestamp(release.get("published_at")) < cutoff):
-            number = candidate[1]
-            matches.append(((len(number), number), release))
-    return [release for _, release in sorted(matches, key=lambda match: match[0], reverse=True)]
+        if release.get("draft") is True:
+            continue
+        if (release.get("draft") is not False or release.get("prerelease") is not True
+                or release.get("immutable") is not True):
+            raise ValueError(f"{tag} must be a correctly classified immutable published release candidate")
+        number = candidate[1]
+        matches.append(((len(number), number), release, utc_timestamp(release.get("published_at"))))
+    if not matches:
+        raise ValueError(f"No matching immutable published RC for {stable_tag}")
+    _, release, published_at = max(matches, key=lambda match: match[0])
+    return release, published_at
 
 
 def github_tag_commit(prefix: str, tag: str) -> str:
@@ -167,15 +176,20 @@ def resolve(repository: str, run_id: int, stable_tag: str) -> tuple[str, str]:
     if not isinstance(canonical, str) or canonical.lower() != repository.lower() or not positive_integer(repo.get("id")):
         raise ValueError("GitHub did not identify the exact Release repository")
     cutoff = stable_run(prefix, repo["id"], run_id, stable_tag, head)
-    for release in prior_candidates(prefix, stable_tag, cutoff):
-        tag = release["tag_name"]
-        commit = github_tag_commit(prefix, tag)
-        if commit != local_tag_commit(tag):
-            raise ValueError("Local release candidate tag does not match GitHub")
-        if is_ancestor(commit, head):
-            verify_manifest(canonical, prefix, release, commit)
-            return tag, commit
-    raise ValueError("No matching immutable published RC ancestor predates the original stable Release run")
+    release, published_at = latest_published_candidate(prefix, stable_tag)
+    tag = release["tag_name"]
+    if cutoff - published_at < MINIMUM_RC_AGE:
+        raise ValueError(
+            f"{tag} must be published at least 48 hours before the original stable Release run "
+            f"(published {published_at.isoformat()}, run created {cutoff.isoformat()})"
+        )
+    commit = github_tag_commit(prefix, tag)
+    if commit != local_tag_commit(tag):
+        raise ValueError("Local release candidate tag does not match GitHub")
+    if not is_ancestor(commit, head):
+        raise ValueError(f"The stable source must include the latest published release candidate {tag}")
+    verify_manifest(canonical, prefix, release, commit)
+    return tag, commit
 
 
 def main() -> None:
@@ -188,7 +202,7 @@ def main() -> None:
         tag, commit = resolve(args.repository, args.run_id, args.stable_tag)
     except (AttributeError, KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
         parser.exit(1, f"Stable release refused: {error}\n")
-    print(f"Verified prior published release candidate {tag} at {commit}.")
+    print(f"Verified 48-hour-old release candidate {tag} at {commit}.")
 
 
 if __name__ == "__main__":

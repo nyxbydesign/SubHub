@@ -29,28 +29,50 @@ jobs:
         with:
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Classify changes
+        id: scope
+        shell: bash
+        env:
+          BASE_REVISION: ${{ github.event.pull_request.base.sha }}
+          HEAD_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          scope=android
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            scope="$(python3 scripts/android_change_scope.py pull_request "$BASE_REVISION" "$HEAD_REVISION")"
+          fi
+          case "$scope" in
+            docs|tooling|android) echo "change_scope=$scope" >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
+          echo "Change scope: $scope"
       - uses: actions/setup-java@v4
+        if: steps.scope.outputs.change_scope == 'android'
         with:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
+        if: steps.scope.outputs.change_scope == 'android'
       - name: Verify version metadata
+        if: steps.scope.outputs.change_scope == 'android'
         run: python3 scripts/release_version.py
       - name: Check the release tag for a dev merge
-        if: github.event_name == 'pull_request' && github.base_ref == 'dev'
+        if: steps.scope.outputs.change_scope == 'android' && github.event_name == 'pull_request' && github.base_ref == 'dev'
         env:
           GH_TOKEN: ${{ github.token }}
           BASE_REVISION: ${{ github.event.pull_request.base.sha }}
         run: |
           python3 scripts/require_active_rc.py --repository "$GITHUB_REPOSITORY" \
             --resolve-dev-candidate --previous-revision "$BASE_REVISION"
-      - name: Test release-note generation
+      - name: Check pipeline tooling
+        if: steps.scope.outputs.change_scope != 'docs'
         env:
           RELEASE_NOTES_REF: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          python3 -m unittest scripts.test_generate_release_notes scripts.test_release_version scripts.test_release_candidate_policy scripts.test_require_active_rc scripts.test_require_published_rc scripts.test_analyze_replacement_trace scripts.test_verify_canonical_ci scripts.test_sanitize_gradle_failure scripts.test_native_ci_policy scripts.test_native_preprovisioned scripts.test_run_extra_time_native scripts.test_extra_time_native_inventory
+          python3 -m unittest scripts.test_android_change_scope scripts.test_generate_release_notes scripts.test_release_version scripts.test_release_candidate_policy scripts.test_require_active_rc scripts.test_require_published_rc scripts.test_analyze_replacement_trace scripts.test_verify_canonical_ci scripts.test_sanitize_gradle_failure scripts.test_native_ci_policy scripts.test_native_preprovisioned scripts.test_run_extra_time_native scripts.test_extra_time_native_inventory
           python3 scripts/generate_release_notes.py --tag "$RELEASE_NOTES_REF" --check-only
       - name: Test, lint, and build universal APK
+        if: steps.scope.outputs.change_scope == 'android'
         shell: bash
         run: |
           # Consume raw diagnostics in memory; publish only fixed allowlisted labels.
@@ -75,10 +97,12 @@ jobs:
           fi
           exit "${pipeline_status[1]}"
       - name: Record exact-source canonical qualification
+        if: steps.scope.outputs.change_scope == 'android'
         env:
           QUALIFIED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: python3 scripts/verify_canonical_ci.py record --output build/reports/qualification.json
       - uses: actions/upload-artifact@v4
+        if: steps.scope.outputs.change_scope == 'android'
         with:
           name: SubHub-canonical-ci
           path: build/reports/qualification.json
@@ -86,6 +110,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - name: Stage universal APK
+        if: steps.scope.outputs.change_scope == 'android'
         shell: bash
         run: |
           set -euo pipefail
@@ -95,6 +120,7 @@ jobs:
           mkdir -p dist
           cp "$apk" "dist/SubHub-${version}-universal-debug.apk"
       - uses: actions/upload-artifact@v4
+        if: steps.scope.outputs.change_scope == 'android'
         with:
           name: SubHub-universal-debug
           path: dist/*.apk

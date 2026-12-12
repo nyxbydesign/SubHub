@@ -89,11 +89,18 @@ its draw identity, expected pixel and observed pixel before asserting.
 After dismissing a native authentication dialog, await the underlying Activity's window focus
 before interacting with it again. Main-thread idleness does not establish dialog-window removal.
 
-Before merging, canonical Android CI must pass for the exact source commit. It runs
+Before merging Android changes, canonical Android CI must pass for the exact source commit. It runs
 `./gradlew testDebugUnitTest lintDebug assembleDebug` once on the pull-request head;
 a manual workflow run can qualify that same source when necessary. Use focused local
 checks for changed contracts and reuse unchanged passing evidence instead of repeating
 the full suite locally or on an integration-branch push.
+
+The Android CI `build` check classifies the complete PR diff. Documentation-only
+changes finish after classification. Changes limited to GitHub configuration,
+scripts, standalone tools, or model training run the pipeline tests without
+building an APK. Android sources, Gradle inputs, version metadata, mixed changes
+that include those paths, and unclassified changes run canonical Android CI.
+Manual Android CI always runs the full qualification.
 
 Public releases require the latest passing canonical run and its matching source-tree,
 run-attempt and default-profile receipt. A `dev` merge can reuse its canonical PR run when
@@ -321,15 +328,17 @@ At a live renderer callback, verify actual Surface-use and drawing-lease counts.
 2. Verify the command above and review the staged diff for secrets or unrelated files.
 3. Push the tested commit to `master`.
 4. Create and push the exact version tag, for example `git tag -a v0.2.0 -m "SubHub 0.2.0"` followed by `git push origin v0.2.0`.
-5. Before signing a stable release, `.github/workflows/release.yml` requires an already published immutable RC for the same version whose source is in the stable commit's history. It also checks tag/version parity and exact-source canonical CI, checks the release variant, and stages the signed APKs and checksums as a draft. It verifies the complete asset set before publishing. Immutable releases reject later uploads and permanently consume a tag even if deleted.
+5. Before signing or publishing a stable release, `.github/workflows/release.yml` checks that the latest published immutable RC for the same version is in the stable commit's history and was published at least 48 hours before the original Release run started. A retry of that run retains the original cutoff. The workflow also checks tag/version parity and exact-source canonical CI, checks the release variant, and stages the signed APKs and checksums as a draft. It verifies the complete asset set before publishing. Immutable releases reject later uploads and permanently consume a tag even if deleted.
 6. `scripts/generate_release_notes.py` categorizes every commit since the previous tag, places those changes in both the GitHub release and updater manifest, and keeps APK-selection guidance in its own release section. The release fails instead of publishing an empty changelog when a commit lacks a supported type prefix.
 
 Release signing is supplied only through the repository Actions secrets named in the workflow. Do not weaken signing or manufacture a different key for a later release; Android updates require the same key.
 
 ## Development releases
 
-Only pushes to `dev` build the exact pushed commit and publish a signed GitHub
-prerelease. Merging a PR into `dev` starts that workflow automatically. Ordinary prereleases
+Pushes to `dev` that include Android changes build the exact pushed commit and publish
+a signed GitHub prerelease. Merging a PR into `dev` starts the workflow automatically.
+Documentation-only and pipeline-only pushes finish after classification, without
+signing an APK, publishing a release, or selecting the next RC. Ordinary prereleases
 are named `v<VERSION_NAME>-dev.<cycle number>`. The cycle starts at 1 after the
 latest immutable stable publication and counts dev push runs only, including failed slots
 so retries reuse the same label. Ordinary development releases use the checked-in
@@ -345,7 +354,7 @@ as the candidate code. For example, `RELEASE_CANDIDATE=0.9-rc1` sets the APK ver
 and release title to `0.9-rc1`. The update manifest and tag use `0.9.0-rc1` so existing
 updaters can read them. The RC keeps the same Android code sequence. Leave `VERSION_NAME`
 and `VERSION_CODE` at their development values until preparing the stable version. While a
-published RC series is open, a dev PR must select its next numbered RC, for example
+published RC series is open, a dev PR that changes the app must select its next numbered RC, for example
 `RELEASE_CANDIDATE=0.9-rc2`. Signing and publication admit the next RC or the matching
 stable version. The stable publication closes the series and ordinary dev releases resume.
 Retry a candidate that failed before publication using the same expected RC number.

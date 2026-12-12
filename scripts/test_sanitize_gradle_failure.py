@@ -550,7 +550,7 @@ class CanonicalShellTest(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/android-ci.yml").read_text(encoding="utf-8")
         block = workflow.split("      - name: Test, lint, and build universal APK\n", 1)[1]
         block = block.split("      - name: Record exact-source canonical qualification\n", 1)[0]
-        self.assertTrue(block.startswith("        shell: bash\n        run: |\n"))
+        self.assertIn("        shell: bash\n        run: |\n", block)
         self.assertEqual(1, workflow.count("./gradlew "))
         self.assertIn("scripts.test_sanitize_gradle_failure", workflow)
         self.assertNotIn("continue-on-error", block)

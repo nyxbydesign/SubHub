@@ -39,22 +39,40 @@ class NativeCiPolicyTest(unittest.TestCase):
         self.assertNotIn("native_suite", build)
         self.assertNotIn("continue-on-error:", self.ci)
         self.assertEqual(1, build.count("testDebugUnitTest lintDebug assembleDebug"))
+        scope_step = next(step for step in build.split("      - ") if "name: Classify changes" in step)
+        self.assertIn("scope=android", scope_step)
+        self.assertIn('if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then', scope_step)
+        self.assertIn('android_change_scope.py pull_request "$BASE_REVISION" "$HEAD_REVISION"', scope_step)
+        android_only = "if: steps.scope.outputs.change_scope == 'android'"
         compile_step = next(step for step in build.split("      - ") if "name: Test, lint, and build universal APK" in step)
-        self.assertNotRegex(compile_step, r"(?m)^        if:")
+        self.assertIn(android_only, compile_step)
         self.assertIn("ref: ${{ github.event.pull_request.head.sha || github.sha }}", build)
         self.assertIn("QUALIFIED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}", build)
         receipt_step = next(step for step in build.split("      - ") if "name: Record exact-source canonical qualification" in step)
-        self.assertNotIn("if:", receipt_step)
+        self.assertIn(android_only, receipt_step)
         self.assertIn("verify_canonical_ci.py record --output build/reports/qualification.json", receipt_step)
         upload = next(step for step in build.split("      - ") if "name: SubHub-canonical-ci" in step)
-        self.assertNotIn("if:", upload)
+        self.assertIn(android_only, upload)
         self.assertIn("path: build/reports/qualification.json", upload)
         self.assertIn("if-no-files-found: error", upload)
         self.assertIn("retention-days: 90", upload)
         self.assertLess(build.index("testDebugUnitTest lintDebug assembleDebug"), build.index("Record exact-source canonical qualification"))
         self.assertLess(build.index("Record exact-source canonical qualification"), build.index("name: SubHub-canonical-ci"))
-        for test in ("scripts.test_native_ci_policy", "scripts.test_native_preprovisioned", "scripts.test_run_extra_time_native", "scripts.test_extra_time_native_inventory"):
+        for test in ("scripts.test_android_change_scope", "scripts.test_native_ci_policy", "scripts.test_native_preprovisioned", "scripts.test_run_extra_time_native", "scripts.test_extra_time_native_inventory"):
             self.assertIn(test, build)
+
+    def test_release_scope_precedes_write_access_and_signing(self):
+        release = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        self.assertIn("permissions:\n  contents: read\n", release.split("\njobs:", 1)[0])
+        steps = jobs(release)
+        scope = steps["scope"]
+        self.assertIn("steps.scope.outputs.change_scope", scope)
+        self.assertIn('android_change_scope.py dev_push "$PUSH_BEFORE" "$GITHUB_SHA"', scope)
+        self.assertIn('if [[ "$DEV_PUSH" == "true" ]]; then', scope)
+        self.assertNotIn("contents: write", scope)
+        self.assertNotIn("secrets.", scope)
+        self.assertIn("needs: scope\n    if: needs.scope.outputs.change_scope == 'android'", steps["release"])
+        self.assertIn("contents: write", steps["release"])
 
     def test_native_requires_successful_canonical_build_and_uses_same_immutable_source(self):
         job = self.jobs["native"]

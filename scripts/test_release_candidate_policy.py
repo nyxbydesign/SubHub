@@ -71,7 +71,7 @@ class ReleaseCandidatePolicyTest(unittest.TestCase):
         release = (root / '.github/workflows/release.yml').read_text(encoding='utf-8')
         guard = 'scripts/require_active_rc.py --repository "$GITHUB_REPOSITORY" --tag '
         preview = ci.split('      - name: Check the release tag for a dev merge\n', 1)[1].split('      - name:', 1)[0]
-        self.assertIn("if: github.event_name == 'pull_request' && github.base_ref == 'dev'", preview)
+        self.assertIn("if: steps.scope.outputs.change_scope == 'android' && github.event_name == 'pull_request' && github.base_ref == 'dev'", preview)
         self.assertIn('BASE_REVISION: ${{ github.event.pull_request.base.sha }}', preview)
         self.assertIn('scripts/require_active_rc.py --repository "$GITHUB_REPOSITORY"', preview)
         self.assertIn('--resolve-dev-candidate --previous-revision "$BASE_REVISION"', preview)
@@ -82,7 +82,10 @@ class ReleaseCandidatePolicyTest(unittest.TestCase):
         signing = release.split('      - name: Enforce the active release candidate series\n', 1)[1].split('      - name:', 1)[0]
         self.assertIn("if: env.PUBLISH_RELEASE == 'true'", signing)
         self.assertIn(guard + '"$RELEASE_TAG"', signing)
-        self.assertIn(guard + '"$RELEASE_TAG"\n          gh release edit "${RELEASE_TAG}" --draft=false', release)
+        final = release.split(guard + '"$RELEASE_TAG"', 2)[2].split('gh release edit "${RELEASE_TAG}" --draft=false', 1)[0]
+        self.assertIn('if [[ "$DEV_BUILD" != "true" ]]; then', final)
+        self.assertIn('scripts/require_published_rc.py --repository "$GITHUB_REPOSITORY"', final)
+        self.assertIn('--run-id "$GITHUB_RUN_ID" --stable-tag "$RELEASE_TAG"', final)
 
     def test_every_public_experimental_combination_is_rejected(self):
         for event in ('push', 'workflow_dispatch'):

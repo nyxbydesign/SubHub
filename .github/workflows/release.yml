@@ -35,17 +35,50 @@ on:
         type: boolean
 
 permissions:
-  contents: write
-  actions: read
-  pull-requests: read
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
-  release:
+  scope:
     runs-on: ubuntu-latest
+    outputs:
+      change_scope: ${{ steps.scope.outputs.change_scope }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Classify changes
+        id: scope
+        shell: bash
+        env:
+          DEV_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          scope=android
+          if [[ "$DEV_PUSH" == "true" ]]; then
+            scope="$(python3 scripts/android_change_scope.py dev_push "$PUSH_BEFORE" "$GITHUB_SHA")"
+          fi
+          case "$scope" in
+            docs|tooling|android) echo "change_scope=$scope" >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
+          echo "Change scope: $scope"
+
+  release:
+    needs: scope
+    if: needs.scope.outputs.change_scope == 'android'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
     env:
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
       BUILD_REF: ${{ inputs.build_ref || inputs.release_tag || github.sha }}
@@ -346,6 +379,10 @@ jobs:
           PY
 
           python3 scripts/require_active_rc.py --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG"
+          if [[ "$DEV_BUILD" != "true" ]]; then
+            python3 scripts/require_published_rc.py --repository "$GITHUB_REPOSITORY" \
+              --run-id "$GITHUB_RUN_ID" --stable-tag "$RELEASE_TAG"
+          fi
           gh release edit "${RELEASE_TAG}" --draft=false
 
       - name: Record private signed-build provenance
