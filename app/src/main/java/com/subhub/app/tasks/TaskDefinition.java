@@ -93,6 +93,12 @@ public final class TaskDefinition {
     public boolean hasDeadline() { return durationMillis != NO_DURATION_MILLIS; }
     /** Returns the deadline, or null when the task has no time limit. */
     public Instant end(LocalDate date) { return hasDeadline() ? start(date).plusMillis(durationMillis) : null; }
+    /** The exclusive end of the deadline's calendar day in the saved schedule zone. */
+    public Instant lateSubmissionCutoff(LocalDate date) {
+        if (!allowLateSubmission || !hasDeadline()) return null;
+        LocalDate dueDate = end(date).atZone(zone).toLocalDate();
+        return dueDate.plusDays(1).atStartOfDay(zone).toInstant();
+    }
     public boolean isExpired(LocalDate date, long now) { return hasDeadline() && now >= end(date).toEpochMilli(); }
     public String occurrenceId(LocalDate date) {
         if (!occursOn(date)) throw new IllegalArgumentException("Not a scheduled task day");

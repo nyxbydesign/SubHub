@@ -6,6 +6,7 @@ import org.json.JSONObject;
 import org.junit.Test;
 
 import java.time.DayOfWeek;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.Arrays;
@@ -76,6 +77,58 @@ public class TaskEngineTest {
         TaskDefinition task = definition(true, true);
         return new TaskDefinition(task.id, task.title, task.text, task.firstStart, task.zone,
                 task.durationMillis, task.weekdays, task.allowRefusal, task.failureTribute, null, 12, 0, true, enabled);
+    }
+
+    @Test public void proofAndOutsideRequestsCloseAtTheExclusiveMidnightCutoff() throws Exception {
+        TaskDefinition task = lateTerms(true);
+        long due = task.end(DATE).toEpochMilli();
+        long midnight = DATE.plusDays(1).atStartOfDay(task.zone).toInstant().toEpochMilli();
+        assertEquals(midnight, task.lateSubmissionCutoff(DATE).toEpochMilli());
+        for (TaskAction.Kind kind : List.of(SUBMIT, OUTSIDE)) {
+            TaskEngine engine = engine(task);
+            assertFalse(engine.occurrence(task.id, DATE, due - 1).lateSubmissionOpen(due - 1));
+            assertTrue(engine.occurrence(task.id, DATE, due).lateSubmissionOpen(due));
+            TaskAction timeout = action("expired", task, TIMEOUT, due);
+            assertTrue(engine.apply(timeout, false));
+            assertTrue(engine.occurrence(task.id, DATE, midnight - 1).lateSubmissionOpen(midnight - 1));
+            TaskEngine.Occurrence closed = engine.occurrence(task.id, DATE, midnight);
+            assertFalse(closed.lateSubmissionOpen(midnight));
+            assertFalse(closed.canSubmit(midnight));
+            assertThrows(IllegalStateException.class,
+                    () -> engine.apply(action("after-cutoff", task, kind, midnight), false));
+            assertEquals(TIMED_OUT, engine.occurrence(task.id, DATE, midnight).status);
+
+            TaskAction proof = action("last-moment", task, kind, midnight - 1);
+            assertTrue(engine.apply(proof, false));
+            assertFalse(engine.apply(proof, false));
+            assertTrue(engine.occurrence(task.id, DATE, midnight).lateSubmission());
+            assertTrue(engine.apply(action("review-next-day", task, ACCEPT, DATE, midnight + 1, proof.id), true));
+            TaskEngine restored = replay(engine);
+            TaskEngine.Occurrence accepted = restored.occurrence(task.id, DATE, midnight + 1);
+            assertEquals(ACCEPTED, accepted.status);
+            assertTrue(restored.shouldAssessFailure(accepted, timeout, due + 1));
+            assertTrue(restored.pointsApprovals().isEmpty());
+        }
+    }
+
+    @Test public void overnightTaskUsesTheDeadlineDayInItsSavedZoneAcrossTheDstGap() throws Exception {
+        LocalDate scheduled = LocalDate.of(2026, 3, 28);
+        TaskDefinition task = new TaskDefinition("overnight", "Task", "", scheduled.atTime(23, 0),
+                ZoneId.of("Europe/Berlin"), 4 * 3_600_000L, Collections.emptySet(), false, false,
+                null, 0, 0, false, true);
+        Instant deadline = Instant.parse("2026-03-29T02:00:00Z");
+        Instant cutoff = Instant.parse("2026-03-29T22:00:00Z");
+        assertEquals(deadline, task.end(scheduled));
+        assertEquals(cutoff, task.lateSubmissionCutoff(scheduled));
+        TaskEngine engine = new TaskEngine();
+        assertTrue(engine.apply(new TaskAction("create-overnight", task.id, CREATE, null,
+                task.start(scheduled).toEpochMilli() - 1, "", "", List.of(), task), true));
+        long timely = deadline.toEpochMilli() - 1;
+        TaskEngine.Occurrence open = engine.occurrence(task.id, scheduled, timely);
+        assertTrue(open.canSubmit(timely));
+        assertFalse(open.lateSubmissionOpen(timely));
+        assertTrue(open.lateSubmissionOpen(cutoff.toEpochMilli() - 1));
+        assertFalse(open.canSubmit(cutoff.toEpochMilli()));
     }
 
     @Test public void lateProofAfterTimeoutRetainsFailureAndNeverCreditsEitherVerdict() throws Exception {

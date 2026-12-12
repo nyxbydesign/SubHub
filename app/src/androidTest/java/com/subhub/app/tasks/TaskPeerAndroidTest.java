@@ -792,6 +792,44 @@ public class TaskPeerAndroidTest {
                         .collect(java.util.stream.Collectors.toList()));
     }
 
+    @Test public void existingLateJournalReceiptSurvivesMidnightCutoff() throws Exception {
+        LocalDate date = LocalDate.of(2026, 10, 19);
+        TaskDefinition late = new TaskDefinition(task.id, task.title, task.text, date.atTime(9, 0), task.zone,
+                60_000, Set.of(), false, true, null, 25, 0, false, true);
+        TaskAction create = new TaskAction("legacy-late-create", late.id, TaskAction.Kind.CREATE, null,
+                late.start(date).toEpochMilli() - 1, "", "", List.of(), late);
+        assertTrue(runtime.store.append(domScope, create, true, false));
+        transferLatePage(domScope, subScope, 0, true);
+
+        long afterCutoff = late.lateSubmissionCutoff(date).toEpochMilli() + 1;
+        TaskAction proof = new TaskAction("legacy-late-proof", late.id, TaskAction.Kind.SUBMIT, date,
+                afterCutoff, "Recorded before the upgrade", "", List.of(), null);
+        assertThrows(IllegalStateException.class, () -> runtime.store.append(subScope, proof, false, false));
+        assertEquals(0, runtime.store.pendingPeerActions(subScope));
+        JSONArray alreadyRecordedByOldPeer = new JSONArray().put(new JSONObject().put("seq", 1).put("action", proof.wireJson()));
+        assertEquals(1, runtime.store.receive(domScope, alreadyRecordedByOldPeer, false, false,
+                false, false, false, false, false, true));
+        try (TaskStore reopened = new TaskStore(context)) {
+            assertEquals(1, reopened.receive(domScope, alreadyRecordedByOldPeer, false, false,
+                    false, false, false, false, false, true));
+            TaskEngine.Occurrence pending = reopened.load(domScope).occurrence(late.id, date, afterCutoff);
+            assertEquals(TaskEngine.Status.PENDING, pending.status);
+            assertEquals(proof.id, pending.submission.id);
+            assertTrue(pending.lateSubmission());
+            assertFalse(pending.canSubmit(afterCutoff));
+
+            TaskAction review = new TaskAction("legacy-late-review", late.id, TaskAction.Kind.ACCEPT, date,
+                    afterCutoff + 1, "", proof.id, List.of(), null);
+            assertTrue(reopened.append(domScope, review, true, false));
+            TaskEngine reviewed = reopened.load(domScope);
+            TaskEngine.Occurrence accepted = reviewed.occurrence(late.id, date, afterCutoff + 1);
+            assertEquals(TaskEngine.Status.ACCEPTED, accepted.status);
+            assertTrue(accepted.lateSubmission());
+            assertTrue(reviewed.needsFailureAssessment(accepted));
+            assertTrue(TaskRuntime.approvedPoints(reviewed).isEmpty());
+        }
+    }
+
     @Test public void acceptedLateTaskDrainsFullFailureTributeOnce() throws Exception {
         muteSweepNotices();
         assertTrue(context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, Context.MODE_PRIVATE).edit()

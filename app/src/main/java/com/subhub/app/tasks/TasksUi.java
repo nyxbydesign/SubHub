@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.graphics.Typeface;
 import android.content.res.ColorStateList;
+import android.graphics.drawable.RotateDrawable;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
@@ -41,12 +42,6 @@ final class TasksUi {
         TextView title = PersonUi.text(card, task.title, true);
         title.setTextSize(24);
         ViewCompat.setAccessibilityHeading(title, true);
-        boolean inline = statusLabel != 0 && switch (occurrence.status) {
-            case ACTIVE, SCHEDULED, TIMED_OUT, CANCELLED -> true;
-            default -> false;
-        };
-        if (statusLabel != 0 && !inline) badge(card, context.getString(statusLabel));
-
         ZonedDateTime start = task.start(occurrence.date).atZone(task.zone);
         DateTimeFormatter dateTime = shortDateTime(context);
         String schedule;
@@ -61,8 +56,9 @@ final class TasksUi {
         if (task.recurring()) {
             schedule = context.getString(R.string.tasks_window_with_days, schedule, scheduleDays(context, task.weekdays));
         }
-        TextView window = inline
-                ? inlineTiming(card, context.getString(statusLabel), schedule, "task_detail_status:" + occurrence.id)
+        TextView window = statusLabel != 0
+                ? inlineTiming(card, occurrence.id, statusLabel == R.string.tasks_late ? null : context.getString(statusLabel),
+                        schedule, "task_detail_status:" + occurrence.id, statusLabel == R.string.tasks_late, false)
                 : PersonUi.text(card, schedule, false);
         window.setTag("task_window:" + occurrence.id);
         window.setTextColor(context.getColor(R.color.accent_text));
@@ -121,7 +117,7 @@ final class TasksUi {
     record DayProgress(int completed, int total) { }
 
     static void week(LinearLayout parent, String heading, String headingDate, LocalDate first, LocalDate selected,
-            Map<LocalDate, DayProgress> progress, Consumer<LocalDate> open) {
+            LocalDate today, LocalDate earliestWeek, Map<LocalDate, DayProgress> progress, Consumer<LocalDate> open) {
         Context context = parent.getContext();
         Locale locale = context.getResources().getConfiguration().getLocales().get(0);
         DateTimeFormatter dateLabel = DateTimeFormatter.ofPattern("EEE d", locale);
@@ -132,6 +128,29 @@ final class TasksUi {
         OverviewUi.HomeHeader header = OverviewUi.homeHeader(card, heading);
         header.setTag("tasks_selected_day");
         header.detail(headingDate);
+        LocalDate currentWeek = today.minusDays(today.getDayOfWeek().getValue() - 1L);
+        boolean older = first.isBefore(currentWeek);
+        if (older || first.isAfter(earliestWeek)) {
+            LinearLayout controls = new LinearLayout(context);
+            boolean rtl = context.getResources().getConfiguration().getLayoutDirection() == View.LAYOUT_DIRECTION_RTL;
+            if (first.isAfter(earliestWeek)) {
+                ImageButton previous = iconButton(context, R.drawable.ic_overview_chevron,
+                        context.getString(R.string.tasks_previous_week), () -> open.accept(first.minusDays(1)));
+                previous.setTag("tasks_previous_week");
+                if (!rtl) rotateArrow(previous);
+                controls.addView(previous);
+            }
+            if (older) {
+                LocalDate nextWeek = first.plusWeeks(1);
+                ImageButton next = iconButton(context, R.drawable.ic_overview_chevron,
+                        context.getString(R.string.tasks_next_week), () -> open.accept(nextWeek));
+                next.setTag("tasks_next_week");
+                if (rtl) rotateArrow(next);
+                controls.addView(next);
+                header.action(R.string.tasks_today, () -> open.accept(today)).setTag("tasks_jump_today");
+            }
+            header.trailing(controls);
+        }
         var config = context.getResources().getConfiguration();
         boolean wrap = config.screenWidthDp < 378 || config.fontScale >= 1.3f;
         LinearLayout strip = null;
@@ -175,6 +194,16 @@ final class TasksUi {
         }
     }
 
+    private static void rotateArrow(ImageButton button) {
+        // Keep the touch target's coordinate transform identical in both layout directions.
+        RotateDrawable arrow = new RotateDrawable();
+        arrow.setDrawable(button.getDrawable());
+        arrow.setFromDegrees(180f);
+        arrow.setToDegrees(180f);
+        button.setImageDrawable(arrow);
+        button.setImageLevel(10_000);
+    }
+
     static void titleWithReward(LinearLayout parent, String id, String label, String reward, int size) {
         Context context = parent.getContext();
         LinearLayout row = new LinearLayout(context);
@@ -214,28 +243,17 @@ final class TasksUi {
         row.addView(image, placement);
     }
 
-    static void cardTiming(LinearLayout copy, String id, String status, String timing, boolean done) {
-        Context context = copy.getContext();
-        LinearLayout row = copy;
-        if (status != null && timing != null) {
-            row = new InlineTiming(context);
-            copy.addView(row, new LinearLayout.LayoutParams(-1, -2));
+    static void cardTiming(LinearLayout copy, String id, String status, String timing, boolean late, boolean done) {
+        if (status != null || late) {
+            inlineTiming(copy, id, status, timing, "task_preview_status:" + id, late, done)
+                    .setTag("task_preview_timing:" + id);
+            return;
         }
-        if (status != null) {
-            TextView state = OverviewUi.text(context, status, 13, true);
-            state.setTag("task_preview_status:" + id);
-            state.setTextColor(context.getColor(done ? R.color.control_checked_text : R.color.accent_text));
-            LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(-2, -2);
-            if (row == copy) placement.topMargin = PersonUi.dp(context, 4);
-            row.addView(state, placement);
-        }
-        if (timing != null) {
-            TextView detail = OverviewUi.text(context, timing, 13, false);
-            detail.setTag("task_preview_timing:" + id);
-            LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(-2, -2);
-            if (row == copy) placement.topMargin = PersonUi.dp(context, 4);
-            row.addView(detail, placement);
-        }
+        TextView detail = OverviewUi.text(copy.getContext(), timing, 13, false);
+        detail.setTag("task_preview_timing:" + id);
+        LinearLayout.LayoutParams placement = new LinearLayout.LayoutParams(-2, -2);
+        placement.topMargin = PersonUi.dp(copy.getContext(), 4);
+        copy.addView(detail, placement);
     }
 
     static void prominentAction(TextView button) {
@@ -399,21 +417,44 @@ final class TasksUi {
     }
 
     static void previewTiming(LinearLayout copy, String id, String status, String timing) {
-        inlineTiming(copy, status, timing, "task_preview_status:" + id).setTag("task_preview_timing:" + id);
+        previewTiming(copy, id, status, timing, false);
     }
 
-    private static TextView inlineTiming(LinearLayout parent, String status, String timing, String badgeTag) {
+    static void previewTiming(LinearLayout copy, String id, String status, String timing, boolean late) {
+        inlineTiming(copy, id, status, timing, "task_preview_status:" + id, late, false)
+                .setTag("task_preview_timing:" + id);
+    }
+
+    private static TextView inlineTiming(LinearLayout parent, String id, String status, String timing,
+            String badgeTag, boolean late, boolean done) {
         LinearLayout row = new InlineTiming(parent.getContext());
         parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
-        TextView badge = badge(row, status);
-        badge.setTag(badgeTag);
-        LinearLayout.LayoutParams badgeSize = (LinearLayout.LayoutParams) badge.getLayoutParams();
-        badgeSize.topMargin = 0;
-        badgeSize.bottomMargin = 0;
-        TextView date = PersonUi.text(row, timing, false);
-        date.setPadding(0, 0, 0, 0);
-        date.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
+        statusPills(row, id, status, badgeTag, late, done);
+        TextView date = OverviewUi.text(parent.getContext(), timing, 13, false);
+        row.addView(date, new LinearLayout.LayoutParams(-2, -2));
         return date;
+    }
+
+    static void statusPills(LinearLayout parent, String id, String status, String badgeTag, boolean late, boolean done) {
+        LinearLayout pills = parent;
+        if (late && status != null) {
+            pills = new LinearLayout(parent.getContext());
+            pills.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            parent.addView(pills, new LinearLayout.LayoutParams(-2, -2));
+        }
+        if (late) addStatusPill(pills, parent.getContext().getString(R.string.tasks_late),
+                "task_late:" + id, false, false);
+        if (status != null) addStatusPill(pills, status, badgeTag, late, done);
+    }
+
+    private static void addStatusPill(LinearLayout row, String text, String tag, boolean spaced, boolean done) {
+        TextView pill = badge(row, text);
+        pill.setTag(tag);
+        if (done) pill.setTextColor(row.getContext().getColor(R.color.control_checked_text));
+        LinearLayout.LayoutParams size = (LinearLayout.LayoutParams) pill.getLayoutParams();
+        size.topMargin = 0;
+        size.bottomMargin = 0;
+        if (spaced) size.setMarginStart(PersonUi.dp(row.getContext(), 4));
     }
 
     /** Keep the badge beside the date unless the date needs more than two lines at that width. */
@@ -425,7 +466,7 @@ final class TasksUi {
             inlineGap = PersonUi.dp(context, 8);
             stackedGap = PersonUi.dp(context, 4);
             setPadding(0, stackedGap, 0, 0);
-            setGravity(Gravity.START | Gravity.TOP);
+            setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         }
 
         @Override protected void onMeasure(int widthSpec, int heightSpec) {
