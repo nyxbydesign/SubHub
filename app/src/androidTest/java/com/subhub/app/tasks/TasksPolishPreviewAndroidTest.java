@@ -164,7 +164,9 @@ public final class TasksPolishPreviewAndroidTest {
 
     private record Preview(LocalDate today, LocalDate alternate, TaskDefinition featured, TaskDefinition laterActive,
             TaskDefinition pending, TaskDefinition done, TaskDefinition oneTime, TaskDefinition doneOnce,
-            TaskDefinition planning) { }
+            TaskDefinition planning) {
+        int failedCount() { return alternate.isBefore(today) ? 1 : 0; }
+    }
 
     private record CategoryDay(LocalDate today, LocalDate alternate, List<TaskDefinition> recurring,
             List<TaskDefinition> oneTime) { }
@@ -272,6 +274,7 @@ public final class TasksPolishPreviewAndroidTest {
         recordSubmission(pending, today, false);
         recordSubmission(done, today, true);
         recordSubmission(doneOnce, today, true);
+        if (alternate.isBefore(today)) recordTerminal(planning, alternate, TaskAction.Kind.TIMEOUT);
         return new Preview(today, alternate, featured, laterActive, pending, done, oneTime, doneOnce, planning);
     }
 
@@ -308,7 +311,7 @@ public final class TasksPolishPreviewAndroidTest {
             awaitTag(page, "task_featured:" + lead);
             page.onActivity(activity -> {
                 ViewGroup body = activity.findViewById(R.id.role_page_body);
-                assertSummaryLast(body);
+                assertSummaryLast(body, 2, 0);
                 assertDay(body, day.today, true, activity.getString(R.string.tasks_day_progress, 2, 5));
                 View recurring = assertCategory(body, "recurring", R.string.tasks_recurring, day.recurring, day.today);
                 assertCategory(body, "one_time", R.string.tasks_one_time, day.oneTime, day.today);
@@ -349,7 +352,7 @@ public final class TasksPolishPreviewAndroidTest {
             awaitTag(page, "task:" + id(day.recurring.get(0), day.today));
             page.onActivity(activity -> {
                 ViewGroup body = activity.findViewById(R.id.role_page_body);
-                assertSummaryLast(body, "0");
+                assertSummaryLast(body, 0, 4);
                 View recurring = assertCategory(body, "recurring", R.string.tasks_recurring, day.recurring, day.today);
                 View oneTime = assertCategory(body, "one_time", R.string.tasks_one_time, day.oneTime, day.today);
                 assertRowStatus(recurring, day.recurring.get(0), day.today, R.string.tasks_timed_out);
@@ -410,7 +413,7 @@ public final class TasksPolishPreviewAndroidTest {
             awaitTag(page, "task_points:" + id(preview.featured, preview.today));
             page.onActivity(activity -> {
                 ViewGroup body = activity.findViewById(R.id.role_page_body);
-                assertSummaryLast(body);
+                assertSummaryLast(body, 2, preview.failedCount());
                 assertDay(body, preview.today, true, activity.getString(R.string.tasks_day_progress, 2, TASKS_TODAY));
                 assertDone(body, "recurring", id(preview.done, preview.today));
                 assertDone(body, "one_time", id(preview.doneOnce, preview.today));
@@ -429,7 +432,7 @@ public final class TasksPolishPreviewAndroidTest {
             }
             page.onActivity(activity -> {
                 ViewGroup body = activity.findViewById(R.id.role_page_body);
-                assertSummaryLast(body);
+                assertSummaryLast(body, 2, preview.failedCount());
                 String ratio = text(body, "tasks_date_progress:" + preview.alternate).getText().toString();
                 assertNotEquals(activity.getString(R.string.tasks_day_progress, 2, TASKS_TODAY), ratio);
                 assertDay(body, preview.alternate, true, ratio);
@@ -500,7 +503,7 @@ public final class TasksPolishPreviewAndroidTest {
             awaitTag(page, routineEdit);
             page.onActivity(activity -> {
                 ViewGroup body = activity.findViewById(R.id.role_page_body);
-                assertSummaryLast(body);
+                assertSummaryLast(body, 2, preview.failedCount());
                 View pending = body.findViewWithTag("tasks_group:pending");
                 assertNotNull("Pending card should be populated", pending);
                 assertNotNull(pending.findViewWithTag("task_open:" + id(preview.pending, preview.today)));
@@ -514,17 +517,18 @@ public final class TasksPolishPreviewAndroidTest {
         }
     }
 
-    private static void assertSummaryLast(ViewGroup body) {
-        assertSummaryLast(body, "2");
-    }
-
-    private static void assertSummaryLast(ViewGroup body, String completed) {
+    private static void assertSummaryLast(ViewGroup body, int completed, int failed) {
         View summary = body.findViewWithTag("tasks_summary");
         assertNotNull("The overall stats card is on the page", summary);
         assertSame("Overall stats should be the last Tasks card", summary, body.getChildAt(body.getChildCount() - 1));
         LinearLayout row = summary.findViewWithTag("tasks_counts");
-        assertEquals("The existing four overall statistics are visible", 4, row.getChildCount());
-        assertEquals(completed, ((TextView) ((ViewGroup) row.getChildAt(3)).getChildAt(0)).getText().toString());
+        assertEquals("Five overall statistics are visible", 5, row.getChildCount());
+        ViewGroup completedCell = (ViewGroup) row.getChildAt(3);
+        assertEquals(Integer.toString(completed), ((TextView) completedCell.getChildAt(0)).getText().toString());
+        ViewGroup failedCell = (ViewGroup) row.getChildAt(4);
+        assertEquals(Integer.toString(failed), ((TextView) failedCell.getChildAt(0)).getText().toString());
+        assertEquals(body.getContext().getString(R.string.tasks_failed),
+                ((TextView) failedCell.getChildAt(1)).getText().toString());
         var config = body.getResources().getConfiguration();
         if (config.screenWidthDp >= 390 && config.fontScale < 1.3f)
             assertEquals("The stats fit a single row at a normal phone width", LinearLayout.HORIZONTAL, row.getOrientation());
