@@ -234,7 +234,7 @@ public final class TaskStore extends SQLiteOpenHelper {
                         throw new SecurityException("Task refusal points were not negotiated");
                     if (!noDeadline && action.definition != null && !action.definition.hasDeadline())
                         throw new SecurityException("Tasks without a deadline were not negotiated");
-                    if (engine.apply(action, actorDom)) {
+                    if (engine.applyJournalAction(action, actorDom)) {
                         if (!actorDom && notifyDom) autoApprove(db, scope, engine, action);
                         effects(db, scope, action, engine, notifyDom);
                     }

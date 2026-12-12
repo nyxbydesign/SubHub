@@ -774,6 +774,9 @@ public final class TasksAndroidTest {
 
     @Test public void expiredOptInCanSubmitAndKeepsSeparateLateBadgeAfterReview() throws Exception {
         ZoneId zone = ZoneId.systemDefault();
+        var local = java.time.ZonedDateTime.now(zone);
+        if (local.toLocalTime().isBefore(java.time.LocalTime.of(0, 10)))
+            zone = java.time.ZoneOffset.ofTotalSeconds(local.getOffset().getTotalSeconds() + 3_600);
         LocalDateTime start = LocalDateTime.now(zone).minusMinutes(5).withSecond(0).withNano(0);
         TaskDefinition task = new TaskDefinition(UUID.randomUUID().toString(), titlePrefix + "late proof",
                 "Synthetic late proof instructions", start, zone, 60_000L, Set.of(),
@@ -787,15 +790,15 @@ public final class TasksAndroidTest {
         String id = occurrenceId(task);
         String late = "task_late:" + id;
         try (ActivityScenario<TasksActivity> page = launch()) {
-            awaitTag(page, "tasks_history_open");
-            tap("tasks_history_open");
+            awaitTag(page, late);
+            onView(withTagValue(is("task_preview_status:" + id))).check(doesNotExist());
             openTask(page, task);
             onView(withTagValue(is("request:" + id))).check(matches(withText(R.string.tasks_submit_late)));
             awaitTag(page, "outside:" + id);
             tap("request:" + id);
             awaitTag(page, late);
             onView(withTagValue(is("task_points_reward:" + id))).check(doesNotExist());
-            edit("tasks_text", "Synthetic proof submitted after the deadline.");
+            onView(withTagValue(is("tasks_text"))).perform(replaceText("Synthetic proof submitted after the deadline."));
             tap("tasks_send");
             await(() -> row(task).status == TaskEngine.Status.PENDING);
             assertTrue(row(task).lateSubmission());
@@ -814,6 +817,7 @@ public final class TasksAndroidTest {
                 android.widget.TextView badge = proof.findViewWithTag(late);
                 assertNotNull(badge);
                 assertEquals(activity.getString(R.string.tasks_late), badge.getText().toString());
+                assertInlinePills(proof, late, "task_submission_verdict:" + submission, R.string.tasks_approved);
                 assertNull(detail.findViewWithTag(late));
             });
         }
@@ -994,11 +998,11 @@ public final class TasksAndroidTest {
         java.util.Collections.sort(tied); expected.addAll(tied);
         expected.add(occurrenceId(expired));
         try (ActivityScenario<TasksActivity> page = launch()) {
-            assertCompactTaskTiming(page, scheduled, R.string.tasks_starts,
+            assertCompactTaskTiming(page, scheduled, R.string.tasks_scheduled, R.string.tasks_starts,
                     scheduled.start(scheduled.firstStart.toLocalDate()));
-            assertCompactTaskTiming(page, running, R.string.tasks_due,
+            assertCompactTaskTiming(page, running, R.string.tasks_active, R.string.tasks_due,
                     running.end(running.firstStart.toLocalDate()));
-            assertCompactTaskTiming(page, approved, 0, Instant.ofEpochMilli(approvedProof.at));
+            assertCompactTaskTiming(page, approved, R.string.tasks_pending, 0, Instant.ofEpochMilli(approvedProof.at));
             page.onActivity(activity -> {
                 ViewGroup body = activity.findViewById(R.id.role_page_body);
                 assertGroupedTask(body, "one_time", running);
@@ -1238,11 +1242,11 @@ public final class TasksAndroidTest {
     }
 
     private void assertCompactTaskTiming(ActivityScenario<TasksActivity> page, TaskDefinition task,
-            int dateLabel, Instant instant) throws Exception {
+            int statusLabel, int dateLabel, Instant instant) throws Exception {
         String id = occurrenceId(task);
         String time = taskTime(instant, task.zone, context.getResources().getConfiguration().getLocales().get(0));
         assertLayoutText(page, "task_preview_timing:" + id, dateLabel == 0 ? time : context.getString(dateLabel, time));
-        onView(withTagValue(is("task_preview_status:" + id))).check(doesNotExist());
+        assertLayoutText(page, "task_preview_status:" + id, context.getString(statusLabel));
     }
 
     private void assertPreviewTiming(ActivityScenario<TasksActivity> page, TaskDefinition task,
@@ -2033,11 +2037,55 @@ public final class TasksAndroidTest {
         store.append(scope, new TaskAction(UUID.randomUUID().toString(), task.id, TaskAction.Kind.CREATE,
                 null, Math.min(System.currentTimeMillis(), task.start(monday).toEpochMilli() - 1),
                 "", "", List.of(), task), true, false);
+        LocalDate yesterday = today.minusDays(1);
+        TaskDefinition pending = datedLateFixture(zone, yesterday, "late pending", true, true);
+        TaskDefinition expired = datedLateFixture(zone, yesterday, "late expired", true, false);
+        TaskDefinition oneTime = datedLateFixture(zone, yesterday, "late one-time pending", false, true);
+        LocalDate oldDate = monday.minusDays(8);
+        TaskDefinition older = datedLateFixture(zone, oldDate, "late pending last Sunday", true, true);
+        String pendingId = pending.occurrenceId(yesterday);
+        String expiredId = expired.occurrenceId(yesterday);
+        String oneTimeId = oneTime.occurrenceId(yesterday);
+        String olderId = older.occurrenceId(oldDate);
         ControllerPinManager.enterSubMode();
         String day = "tasks_date:" + alternate;
         try (ActivityScenario<TasksActivity> page = launch()) {
             awaitTag(page, "tasks_week");
+            awaitTag(page, "tasks_history_open");
+            onView(withTagValue(is("task:" + pendingId))).check(doesNotExist());
+            onView(withTagValue(is("task:" + oneTimeId))).check(doesNotExist());
+            onView(withTagValue(is("task:" + olderId))).check(doesNotExist());
+            onView(withTagValue(is("task_history_preview:" + expiredId))).check(doesNotExist());
+            if (today.equals(monday)) previousWeek(page, yesterday);
+            else {
+                tap("tasks_date:" + yesterday);
+                assertSelectedDay(page, yesterday);
+            }
+            awaitTag(page, "task:" + pendingId);
+            awaitTag(page, "task:" + expiredId);
+            awaitTag(page, "task:" + oneTimeId);
+            page.onActivity(activity -> {
+                View body = activity.findViewById(R.id.role_page_body);
+                View pendingCard = body.findViewWithTag("task:" + pendingId);
+                assertInlinePills(pendingCard, "task_late:" + pendingId,
+                        "task_preview_status:" + pendingId, R.string.tasks_awaiting_review);
+                View expiredCard = body.findViewWithTag("task:" + expiredId);
+                assertNull(expiredCard.findViewWithTag("task_late:" + expiredId));
+                assertTrue(containsText(expiredCard, context.getString(R.string.tasks_timed_out)));
+            });
+            openTask(page, expired);
+            onView(withTagValue(is("request:" + expiredId))).check(doesNotExist());
+            onView(withTagValue(is("outside:" + expiredId))).check(doesNotExist());
+            androidx.test.espresso.Espresso.pressBack();
+            assertSelectedDay(page, yesterday);
+            if (!today.equals(monday)) previousWeek(page, monday.minusDays(1));
+            previousWeek(page, oldDate);
+            awaitTag(page, "task:" + olderId);
+            onView(withTagValue(is("task:" + pendingId))).check(doesNotExist());
+            tap("tasks_jump_today");
+            assertSelectedDay(page, today);
             tap(day);
+            assertSelectedDay(page, alternate);
             awaitTag(page, "task_open:" + task.occurrenceId(alternate));
             page.recreate();
             awaitTag(page, day);
@@ -2051,6 +2099,54 @@ public final class TasksAndroidTest {
                 assertEquals(activity.getColor(R.color.surface_card), fill.getDefaultColor());
             });
         }
+    }
+
+    private void previousWeek(ActivityScenario<TasksActivity> page, LocalDate selected) throws Exception {
+        // The same arrow tag is shared across weeks. Confirm each tap before using the next arrow.
+        var target = onView(withTagValue(is("tasks_previous_week")));
+        target.perform(NativeUiActions.revealAboveNavigation());
+        target.check((view, missing) -> {
+            if (missing != null) throw missing;
+            assertTrue("Only the arrow graphic is mirrored", view.getMatrix().isIdentity());
+            android.graphics.Rect visible = new android.graphics.Rect();
+            assertTrue("The rendered arrow has a visible center", view.getLocalVisibleRect(visible)
+                    && visible.contains(view.getWidth() / 2, view.getHeight() / 2));
+        }).perform(click());
+        assertSelectedDay(page, selected);
+    }
+
+    private void assertSelectedDay(ActivityScenario<TasksActivity> page, LocalDate date) throws Exception {
+        String tag = "tasks_date:" + date;
+        awaitTag(page, tag);
+        onView(withTagValue(is(tag))).check(matches(androidx.test.espresso.matcher.ViewMatchers.isSelected()));
+    }
+
+    private TaskDefinition datedLateFixture(ZoneId zone, LocalDate date, String suffix, boolean recurring, boolean submit)
+            throws Exception {
+        TaskDefinition task = new TaskDefinition(UUID.randomUUID().toString(), titlePrefix + suffix,
+                "Synthetic dated task", date.atTime(8, 0), zone, 60_000L,
+                recurring ? EnumSet.of(date.getDayOfWeek()) : Set.of(), false, false, null, 0, 0, false, true);
+        assertTrue(store.append(scope, new TaskAction(UUID.randomUUID().toString(), task.id, TaskAction.Kind.CREATE,
+                null, task.start(date).toEpochMilli() - 60_000L, "", "", List.of(), task), true, false));
+        long due = task.end(date).toEpochMilli();
+        assertTrue(store.append(scope, historyAction(task, TaskAction.Kind.TIMEOUT, due, ""), false, false));
+        if (submit) assertTrue(store.append(scope, historyAction(task, TaskAction.Kind.SUBMIT, due + 60_000L, ""), false, false));
+        return task;
+    }
+
+    private void assertInlinePills(View card, String lateTag, String statusTag, int statusText) {
+        android.widget.TextView late = card.findViewWithTag(lateTag);
+        android.widget.TextView status = card.findViewWithTag(statusTag);
+        assertNotNull(late);
+        assertNotNull(status);
+        assertNotNull(late.getBackground());
+        assertNotNull(status.getBackground());
+        assertEquals(context.getString(R.string.tasks_late), late.getText().toString());
+        assertEquals(context.getString(statusText), status.getText().toString());
+        ViewGroup group = (ViewGroup) late.getParent();
+        assertSame(group, status.getParent());
+        assertTrue(group.indexOfChild(late) < group.indexOfChild(status));
+        assertTrue(late.getTop() < status.getBottom() && status.getTop() < late.getBottom());
     }
 
     @Test public void proofDraftKeepsItsObservedDateAcrossOneTimeReschedule() throws Exception {

@@ -40,8 +40,18 @@ public final class TaskEngine {
             return (status == Status.SCHEDULED || status == Status.ACTIVE) && !task.isExpired(date, now);
         }
         public boolean canSubmit(long now) {
+            return task.isExpired(date, now) ? lateSubmissionOpen(now)
+                    : status == Status.ACTIVE && now >= task.start(date).toEpochMilli();
+        }
+        public boolean lateSubmissionOpen(long now) {
+            return acceptsLateSubmission() && task.isExpired(date, now)
+                    && now < task.lateSubmissionCutoff(date).toEpochMilli();
+        }
+        private boolean canRecordSubmission(long now) {
             if (now < task.start(date).toEpochMilli()) return false;
-            if (!task.isExpired(date, now)) return status == Status.ACTIVE;
+            return task.isExpired(date, now) ? acceptsLateSubmission() : status == Status.ACTIVE;
+        }
+        private boolean acceptsLateSubmission() {
             return task.allowLateSubmission && !lateSubmissionBlocked
                     && (status == Status.ACTIVE || status == Status.TIMED_OUT);
         }
@@ -374,6 +384,15 @@ public final class TaskEngine {
     }
     /** A duplicate exact action is acknowledged without repeating its state transition or effects. */
     public boolean apply(TaskAction action, boolean actorDom) throws JSONException {
+        return apply(action, actorDom, false);
+    }
+
+    /** The v1 peer journal also carries submissions already recorded under the earlier late policy. */
+    boolean applyJournalAction(TaskAction action, boolean actorDom) throws JSONException {
+        return apply(action, actorDom, true);
+    }
+
+    private boolean apply(TaskAction action, boolean actorDom, boolean reconcileJournal) throws JSONException {
         if (actorDom != action.domAction()) throw new SecurityException("Wrong task author");
         TaskAction previous = seen.get(action.id);
         if (previous != null) {
@@ -427,6 +446,11 @@ public final class TaskEngine {
             }
             TaskDefinition task = occurrence.task;
             TaskDefinition quoted = observed == null ? task : observed.definition;
+            if (!reconcileJournal && (action.kind == TaskAction.Kind.SUBMIT || action.kind == TaskAction.Kind.OUTSIDE)) {
+                Instant cutoff = quoted.lateSubmissionCutoff(action.date);
+                if (cutoff != null && action.at >= cutoff.toEpochMilli())
+                    throw new IllegalStateException("Task is not accepting completion requests");
+            }
             if ((action.kind == TaskAction.Kind.TIMEOUT || action.kind == TaskAction.Kind.SKIP) && !quoted.hasDeadline())
                 throw new IllegalStateException("Task has no deadline");
             if (action.cancellation()) {
@@ -446,7 +470,7 @@ public final class TaskEngine {
                 }
             } else if (!cancelled(task.id, action.date)) switch (action.kind) {
                 case SUBMIT: case OUTSIDE:
-                    if (!occurrence.canSubmit(action.at) || !occurrence.revisionId.equals(observed.id))
+                    if (!occurrence.canRecordSubmission(action.at) || !occurrence.revisionId.equals(observed.id))
                         throw new IllegalStateException("Task is not accepting completion requests");
                     if (quoted.isExpired(action.date, action.at)) {
                         // The proof may win the scheduler race. The missed deadline still owns one failure.
@@ -581,7 +605,8 @@ public final class TaskEngine {
         TaskEngine result = new TaskEngine(); JSONArray actions = value.getJSONArray("actions");
         if (actions.length() > MAX_ACTIONS) throw new JSONException("Task history is full");
         for (int i = 0; i < actions.length(); i++) {
-            TaskAction action = TaskAction.parse(actions.getJSONObject(i)); result.apply(action, action.domAction());
+            TaskAction action = TaskAction.parse(actions.getJSONObject(i));
+            result.applyJournalAction(action, action.domAction());
         }
         if (value.has("pointsForgiveness")) {
             JSONArray rows = value.getJSONArray("pointsForgiveness");

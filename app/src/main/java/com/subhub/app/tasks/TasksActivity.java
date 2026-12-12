@@ -88,6 +88,7 @@ public final class TasksActivity extends RolePage {
     private final Map<String, TaskRow> taskRows = new java.util.HashMap<>();
     private final Set<String> shownRows = new HashSet<>();
     private final Handler clock = new Handler(Looper.getMainLooper());
+    private static final long REFRESH_INTERVAL_MS = 30_000;
     private final Runnable checkRouteAuthority = new Runnable() {
         @Override public void run() {
             if (!resumed || mainTarget == null && !com.subhub.app.people.DummySubPreview.ID.equals(person)) return;
@@ -98,10 +99,17 @@ public final class TasksActivity extends RolePage {
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             if (!resumed) return;
-            if (!model.busy && model.form.isEmpty()) refresh();
-            clock.postDelayed(this, 30_000);
+            if (!model.busy) {
+                if (model.form.isEmpty()) refresh();
+                else if (model.snapshot != null && isProofForm()) {
+                    ProofDraft current = proofDraft(model.snapshot);
+                    if (current == null || current.late != renderedProofLate || current.closed != renderedProofClosed) render();
+                }
+            }
+            scheduleTick();
         }
     };
+    private boolean renderedProofLate, renderedProofClosed;
     private final ActivityResultLauncher<Intent> documents = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(), result -> {
                 if (model == null) return;
@@ -165,6 +173,7 @@ public final class TasksActivity extends RolePage {
         if (repository != null) taskObservation = repository.observe(this::refresh);
         if (model != null) model.changed = () -> {
             render();
+            scheduleTick();
             if (taskDataDirty && !model.loading && !model.busy) {
                 taskDataDirty = false;
                 refresh();
@@ -174,7 +183,28 @@ public final class TasksActivity extends RolePage {
             if (resumed && !isFinishing() && !model.busy) refresh();
         });
         super.onResume();
-        if (model != null) { clock.postDelayed(tick, 30_000); clock.post(checkRouteAuthority); }
+        if (model != null) { scheduleTick(); clock.post(checkRouteAuthority); }
+    }
+
+    private boolean isProofForm() {
+        return !model.form.isEmpty() && !"create".equals(model.form) && !EDIT_FORM.equals(model.form);
+    }
+
+    private void scheduleTick() {
+        clock.removeCallbacks(tick);
+        if (!resumed || model == null) return;
+        long now = System.currentTimeMillis();
+        long delay = REFRESH_INTERVAL_MS;
+        Snapshot state = model.snapshot;
+        if (state != null) {
+            long boundary = state.nextPresentationAt;
+            if (isProofForm()) {
+                ProofDraft draft = proofDraft(state);
+                if (draft != null) boundary = Snapshot.nextTaskTransition(draft.task, draft.date, now);
+            }
+            if (boundary > now) delay = Math.min(delay, boundary - now);
+        }
+        clock.postDelayed(tick, delay);
     }
 
     @Override protected void onPause() {
@@ -413,7 +443,7 @@ public final class TasksActivity extends RolePage {
                 else closeChangedForm(R.string.tasks_edit_changed);
             } else {
                 ProofDraft observed = proofDraft(state);
-                if (observed != null) proof(observed);
+                if (observed != null) { proof(observed); scheduleTick(); }
                 else closeChangedForm(R.string.tasks_changed);
             }
             return;
@@ -487,15 +517,17 @@ public final class TasksActivity extends RolePage {
         List<TaskEngine.Occurrence> oneTime = new ArrayList<>();
         for (TaskEngine.Occurrence row : state.rows) {
             if (row.task.recurring() || state.dom && row.status == TaskEngine.Status.PENDING) continue;
-            if (!state.dom && !selected.equals(state.today) && !row.date.equals(selected)) continue;
-            if (!row.inHistory() || state.retainOutcomeInWeek(row)) oneTime.add(row);
+            boolean dated = !state.dom && datedLateRow(state, row);
+            if (!state.dom && (dated || !selected.equals(state.today)) && !row.date.equals(selected)) continue;
+            if (!row.inHistory() || (dated ? categoryOutcome(state.displayOccurrence(row)) : state.retainOutcomeInWeek(row)))
+                oneTime.add(row);
         }
         oneTime.sort(CATEGORY_ORDER);
         Set<String> visibleCategoryHistory = new HashSet<>();
         if (state.dom) {
             reviewQueue(state, lists.pending());
             recurringAuthorRows(state, lists, visibleCategoryHistory);
-        } else recurringSubRows(state, lists, selected, visibleCategoryHistory);
+        } else recurringSubRows(state, selected, visibleCategoryHistory);
 
         LinearLayout group = categoryBubble("one_time");
         OverviewUi.HomeHeader heading = OverviewUi.homeHeader(group, R.string.tasks_one_time);
@@ -518,7 +550,7 @@ public final class TasksActivity extends RolePage {
             section(state, "upcoming", R.string.tasks_upcoming, more);
         }
 
-        historyPreview(state, lists.history(), visibleCategoryHistory);
+        historyPreview(state, lists.history(), visibleCategoryHistory, selected);
         SummaryCounterCard.addWrapping(body, "tasks_counts",
                 new SummaryCounterCard.Counter(Integer.toString(lists.scheduled().size()), R.string.tasks_scheduled),
                 new SummaryCounterCard.Counter(Integer.toString(lists.active().size()), R.string.tasks_active),
@@ -670,7 +702,7 @@ public final class TasksActivity extends RolePage {
         String line = target.status == TaskEngine.Status.ACTIVE && !target.task.hasDeadline() && !target.date.equals(state.today)
                 ? activeNoDeadline(state, target) : getString(R.string.tasks_window_with_days, days, window);
         boolean complete = display.completed();
-        int reward = display.inHistory() || display.lateSubmission()
+        int reward = display.inHistory() || displaysLate(state, display)
                 ? displayReward(state, display) : state.pointsReward(future, series.schedule.revisionId());
         LinearLayout card = PersonUi.column(this);
         card.setTag("tasks_routine:" + future.id);
@@ -683,8 +715,7 @@ public final class TasksActivity extends RolePage {
         LinearLayout copy = PersonUi.column(this);
         row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
         TasksUi.titleWithReward(copy, target.id, terms.title, reward > 0 ? shortReward(reward) : null, 16);
-        TasksUi.cardTiming(copy, target.id, null, line, false);
-        if (display.lateSubmission()) lateBadge(copy, target.id);
+        TasksUi.cardTiming(copy, target.id, null, line, false, false);
         UiIdentity.bindClick(row, () -> openOccurrence(target));
         row.setTag(target.status == TaskEngine.Status.PENDING ? "task_series_open:" + future.id
                 : "task_open:" + target.id);
@@ -708,45 +739,39 @@ public final class TasksActivity extends RolePage {
         if (!stacked) daysSize.setMarginEnd(PersonUi.dp(this, 10));
         footer.addView(daysRow, daysSize);
         TasksUi.weekdays(daysRow, terms.weekdays, state.today.getDayOfWeek());
-        stateText(footer, display, stacked);
+        statePills(footer, state, display, target.id);
     }
 
-    private void stateText(LinearLayout footer, TaskEngine.Occurrence row, boolean stacked) {
+    private void statePills(LinearLayout footer, Snapshot state, TaskEngine.Occurrence row, String id) {
         DateTimeFormatter when = TasksUi.shortTime(this).withZone(row.task.zone);
-        String text = row.completed() ? getString(R.string.tasks_done) : switch (row.status) {
+        String text = row.lateSubmissionOpen(state.now) ? null
+                : row.completed() && !row.lateSubmission() ? getString(R.string.tasks_done) : switch (row.status) {
             case ACTIVE -> row.task.hasDeadline() ? getString(R.string.tasks_open_until, when.format(row.task.end(row.date)))
                     : getString(R.string.tasks_no_deadline);
             case PENDING -> getString(R.string.tasks_awaiting_review);
             default -> getString(statusLabel(row.status));
         };
-        TextView status = OverviewUi.text(this, text, 12, true);
-        status.setTag("tasks_routine_status:" + row.task.id);
-        status.setTextColor(getColor(row.completed() ? R.color.control_checked_text : R.color.accent_text));
-        footer.addView(status, new LinearLayout.LayoutParams(stacked ? -1 : -2, -2));
+        // The footer is horizontal at regular widths and stacks weekdays above these pills at large scales.
+        LinearLayout metadata = new LinearLayout(this);
+        footer.addView(metadata, new LinearLayout.LayoutParams(-2, -2));
+        TasksUi.statusPills(metadata, id, text, "tasks_routine_status:" + row.task.id,
+                displaysLate(state, row), row.completed());
     }
 
-    private void recurringSubRows(Snapshot state, TaskLists lists, LocalDate selected, Set<String> visibleCategoryHistory) {
+    private void recurringSubRows(Snapshot state, LocalDate selected, Set<String> visibleCategoryHistory) {
         boolean today = selected.equals(state.today);
         var locale = getResources().getConfiguration().getLocales().get(0);
         String date = DateTimeFormatter.ofPattern(today ? "EEE d MMM" : "d MMM", locale).format(selected);
         String label = today ? getString(R.string.tasks_today) : DateTimeFormatter.ofPattern("EEEE", locale).format(selected);
-        TasksUi.week(body, label, date, state.weekStart, selected, state.weekProgress, day -> {
-            if (model.busy || model.loading || !samePerson()) return;
+        TasksUi.week(body, label, date, state.selectedWeek(selected), selected, state.today, state.earliestWeek,
+                state.weekProgress, day -> {
+            if (model.busy || !samePerson()) return;
             model.selectedDay = day.toString();
             render();
             scrollTop();
         });
         List<TaskEngine.Occurrence> entries = new ArrayList<>(state.weekRows.getOrDefault(selected, List.of()));
         entries.removeIf(row -> row.inHistory() && !categoryOutcome(state.displayOccurrence(row)));
-        if (today) {
-            for (TaskEngine.Occurrence row : lists.active())
-                if (row.task.recurring() && !entries.contains(row)) entries.add(row);
-            for (TaskEngine.Occurrence row : lists.pending())
-                if (row.task.recurring() && !entries.contains(row)) entries.add(row);
-            for (TaskEngine.Occurrence row : lists.history()) {
-                if (row.task.recurring() && state.retainOutcomeToday(row) && !entries.contains(row)) entries.add(row);
-            }
-        }
         entries.sort(CATEGORY_ORDER);
         LinearLayout group = categoryBubble("recurring");
         OverviewUi.homeHeader(group, R.string.tasks_recurring);
@@ -754,7 +779,8 @@ public final class TasksActivity extends RolePage {
             PersonUi.text(group, getString(R.string.tasks_no_recurring_day), false);
             return;
         }
-        if (entries.get(0).status == TaskEngine.Status.ACTIVE) featuredTask(group, state, entries.remove(0));
+        if (entries.get(0).status == TaskEngine.Status.ACTIVE && !entries.get(0).lateSubmissionOpen(state.now))
+            featuredTask(group, state, entries.remove(0));
         appendTaskRows(group, state, entries, RowStyle.SECTION);
         addVisibleCategoryHistory(entries, visibleCategoryHistory);
     }
@@ -776,20 +802,28 @@ public final class TasksActivity extends RolePage {
             java.time.ZonedDateTime end = occurrence.task.end(occurrence.date).atZone(occurrence.task.zone);
             DateTimeFormatter dueTime = end.toLocalDate().equals(occurrence.date)
                     ? TasksUi.shortTime(this) : TasksUi.shortDateTime(this);
-            timing = getString(R.string.tasks_open_now_due, dueTime.format(end));
+            timing = getString(R.string.tasks_due, dueTime.format(end));
         } else {
-            timing = occurrence.date.equals(state.today) ? getString(R.string.tasks_open_now_no_deadline)
-                    : activeNoDeadline(state, occurrence);
+            timing = activeNoDeadline(state, occurrence);
         }
-        TasksUi.cardTiming(lead, occurrence.id, null, timing, false);
+        TasksUi.cardTiming(lead, occurrence.id, getString(R.string.tasks_active), timing, false, false);
         TextView open = action(lead, R.string.tasks_open_task, "task_open:" + occurrence.id,
                 () -> openOccurrence(occurrence), true);
         TasksUi.prominentAction(open);
     }
 
     private int displayReward(Snapshot state, TaskEngine.Occurrence occurrence) {
-        return occurrence.lateSubmission() || occurrence.inHistory() && occurrence.status != TaskEngine.Status.ACCEPTED ? 0
+        return displaysLate(state, occurrence) || occurrence.inHistory() && occurrence.status != TaskEngine.Status.ACCEPTED ? 0
                 : state.pointsReward(occurrence.task, occurrence.revisionId);
+    }
+
+    private static boolean displaysLate(Snapshot state, TaskEngine.Occurrence occurrence) {
+        return occurrence.lateSubmission() || occurrence.lateSubmissionOpen(state.now);
+    }
+
+    private static boolean datedLateRow(Snapshot state, TaskEngine.Occurrence row) {
+        return row.task.allowLateSubmission && row.task.hasDeadline()
+                && (row.submission != null || row.inHistory() || row.lateSubmissionOpen(state.now));
     }
 
     private static boolean categoryOutcome(TaskEngine.Occurrence row) {
@@ -815,7 +849,8 @@ public final class TasksActivity extends RolePage {
         appendTaskRows(group, state, visible, RowStyle.SECTION);
     }
 
-    private void historyPreview(Snapshot state, List<TaskEngine.Occurrence> rows, Set<String> visibleCategoryHistory) {
+    private void historyPreview(Snapshot state, List<TaskEngine.Occurrence> rows, Set<String> visibleCategoryHistory,
+            LocalDate selected) {
         LinearLayout card = PersonUi.card(body);
         card.setTag("tasks_history_preview");
         OverviewUi.HomeHeader heading = OverviewUi.homeHeader(card, sectionTitle(R.string.tasks_history, rows.size()));
@@ -826,6 +861,7 @@ public final class TasksActivity extends RolePage {
         setHistoryEnabled(card);
         List<TaskEngine.Occurrence> preview = new ArrayList<>();
         for (TaskEngine.Occurrence row : rows) {
+            if (!state.dom && (row.task.recurring() || datedLateRow(state, row)) && !row.date.equals(selected)) continue;
             if (!visibleCategoryHistory.contains(row.id)) preview.add(row);
             if (preview.size() == HISTORY_PREVIEW_ROWS) break;
         }
@@ -864,7 +900,9 @@ public final class TasksActivity extends RolePage {
         for (TaskEngine.Occurrence row : visible) {
             TaskEngine.Occurrence occurrence = state.displayOccurrence(row);
             DateTimeFormatter display = dateTime.withZone(occurrence.task.zone);
-            String timing = switch (occurrence.status) {
+            boolean lateOpen = occurrence.lateSubmissionOpen(state.now);
+            boolean late = displaysLate(state, occurrence);
+            String timing = lateOpen ? display.format(occurrence.task.end(occurrence.date)) : switch (occurrence.status) {
                 case SCHEDULED -> getString(R.string.tasks_starts, display.format(occurrence.task.start(occurrence.date)));
                 case ACTIVE -> occurrence.task.hasDeadline()
                         ? getString(R.string.tasks_due, display.format(occurrence.task.end(occurrence.date)))
@@ -874,7 +912,7 @@ public final class TasksActivity extends RolePage {
             };
             int reward = history ? 0 : displayReward(state, occurrence);
             List<Object> signature = java.util.Arrays.asList(state.scope, state.dom,
-                    occurrence.task.title, timing, occurrence.status, reward, occurrence.lateSubmission());
+                    occurrence.task.title, timing, occurrence.status, reward, lateOpen, late);
             String cacheId = style.name() + ':' + occurrence.id;
             shownRows.add(cacheId);
             if (needsDivider) OverviewUi.divider(group);
@@ -889,20 +927,19 @@ public final class TasksActivity extends RolePage {
             cell.setTag((preview ? "task_history_preview:" : "task:") + occurrence.id);
             group.addView(cell, new LinearLayout.LayoutParams(-1, -2));
             taskRows.put(cacheId, new TaskRow(cell, signature));
-            String status = getString(statusLabel(occurrence.status));
+            String status = lateOpen ? null : getString(statusLabel(occurrence.status));
             Runnable open = preview ? null : () -> openOccurrence(occurrence);
             if (history) {
                 View taskRow = PersonUi.row(cell, R.drawable.ic_nav_tasks, occurrence.task.title, "", open, copy -> {
-                    TasksUi.previewTiming(copy, occurrence.id, status, timing);
-                    if (occurrence.lateSubmission()) lateBadge(copy, occurrence.id);
+                    TasksUi.previewTiming(copy, occurrence.id, status, timing, late);
                 });
                 if (!preview) taskRow.setTag("task_open:" + occurrence.id);
-            } else compactTask(cell, occurrence, timing, reward, style == RowStyle.REVIEW, open);
+            } else compactTask(cell, occurrence, status, timing, reward, late, style == RowStyle.REVIEW, open);
         }
     }
 
-    private void compactTask(LinearLayout cell, TaskEngine.Occurrence occurrence, String timing,
-            int reward, boolean review, Runnable open) {
+    private void compactTask(LinearLayout cell, TaskEngine.Occurrence occurrence, String status, String timing,
+            int reward, boolean late, boolean review, Runnable open) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(android.view.Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(PersonUi.dp(this, 50));
@@ -914,11 +951,9 @@ public final class TasksActivity extends RolePage {
         LinearLayout copy = PersonUi.column(this);
         row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
         TasksUi.titleWithReward(copy, occurrence.id, occurrence.task.title, reward > 0 ? shortReward(reward) : null, 15);
-        String status = done ? getString(R.string.tasks_done)
-                : occurrence.inHistory() ? getString(statusLabel(occurrence.status))
-                : occurrence.status == TaskEngine.Status.PENDING && !review ? getString(R.string.tasks_awaiting_review) : null;
-        TasksUi.cardTiming(copy, occurrence.id, status, timing, done);
-        if (occurrence.lateSubmission()) lateBadge(copy, occurrence.id);
+        if (done && !late) status = getString(R.string.tasks_done);
+        if (occurrence.status == TaskEngine.Status.PENDING && !review) status = getString(R.string.tasks_awaiting_review);
+        TasksUi.cardTiming(copy, occurrence.id, status, timing, late, done);
         row.setTag("task_open:" + occurrence.id);
         UiIdentity.bindClick(row, open);
         if (review) {
@@ -954,6 +989,8 @@ public final class TasksActivity extends RolePage {
             LinearLayout submission = PersonUi.card(body);
             submission.setTag("task_submission:" + occurrence.id);
             LinearLayout heading = TasksUi.requestHeading(submission);
+            if (displayed.lateSubmission()) TasksUi.inlineBadge(heading, getString(R.string.tasks_late))
+                    .setTag("task_late:" + occurrence.id);
             if (review != null && proof.id.equals(review.submissionId)
                     && (review.kind == TaskAction.Kind.ACCEPT || review.kind == TaskAction.Kind.DENY))
                 TasksUi.inlineBadge(heading, getString(statusLabel(review.kind == TaskAction.Kind.ACCEPT
@@ -961,8 +998,6 @@ public final class TasksActivity extends RolePage {
                         .setTag("task_submission_verdict:" + proof.id);
             else if (occurrence.status == TaskEngine.Status.PENDING)
                 TasksUi.inlineBadge(heading, getString(R.string.tasks_pending));
-            if (displayed.lateSubmission()) TasksUi.inlineBadge(heading, getString(R.string.tasks_late))
-                    .setTag("task_late:" + occurrence.id);
             completionTime(submission, displayed);
             int headerChildren = submission.getChildCount();
             TasksUi.divider(submission);
@@ -1187,7 +1222,7 @@ public final class TasksActivity extends RolePage {
     }
 
     private record ProofDraft(String occurrenceId, TaskDefinition task, LocalDate date, String revision,
-            int reward, boolean late) { }
+            int reward, boolean late, boolean closed) { }
 
     private ProofDraft proofDraft(Snapshot state) {
         if (state == null || state.dom || !state.allowed || !state.supported) return null;
@@ -1209,11 +1244,13 @@ public final class TasksActivity extends RolePage {
             long now = System.currentTimeMillis();
             if (!task.occursOn(date) || now < task.start(date).toEpochMilli()) return null;
             boolean late = task.isExpired(date, now);
+            Instant cutoff = task.lateSubmissionCutoff(date);
+            boolean closed = late && cutoff != null && now >= cutoff.toEpochMilli();
             if (late && (!task.allowLateSubmission || current == null || !revision.equals(current.revisionId)
-                    || !current.canSubmit(now))) return null;
+                    || !closed && !current.canSubmit(now))) return null;
             if (!late && current != null && current.status == TaskEngine.Status.TIMED_OUT) return null;
             return new ProofDraft(model.form, task, date, revision,
-                    late ? 0 : model.draft.getInt("proofReward", state.pointsReward(task, revision)), late);
+                    late ? 0 : model.draft.getInt("proofReward", state.pointsReward(task, revision)), late && !closed, closed);
         } catch (org.json.JSONException | RuntimeException invalid) {
             return null;
         }
@@ -1285,17 +1322,14 @@ public final class TasksActivity extends RolePage {
     }
 
     private void details(LinearLayout card, TaskEngine.Occurrence occurrence) {
-        int status = occurrence.status == TaskEngine.Status.FORGIVEN
+        Snapshot state = model.snapshot;
+        int status = occurrence.lateSubmissionOpen(state.now) ? R.string.tasks_late : occurrence.status == TaskEngine.Status.FORGIVEN
                 ? R.string.tasks_forgiven : (occurrence.submission != null
                 || occurrence.status == TaskEngine.Status.ACCEPTED
                 || occurrence.status == TaskEngine.Status.DENIED) ? 0 : statusLabel(occurrence.status);
         TasksUi.occurrenceHeader(card, occurrence, occurrence.task, status);
-        if (!occurrence.inHistory() && !occurrence.lateSubmission())
-            rewardNote(card, occurrence.id, model.snapshot.pointsReward(occurrence.task, occurrence.revisionId));
-    }
-
-    private void lateBadge(LinearLayout card, String occurrence) {
-        TasksUi.badge(card, getString(R.string.tasks_late)).setTag("task_late:" + occurrence);
+        if (!occurrence.inHistory() && !displaysLate(state, occurrence))
+            rewardNote(card, occurrence.id, state.pointsReward(occurrence.task, occurrence.revisionId));
     }
 
     private void rewardNote(LinearLayout card, String occurrence, int reward) {
@@ -1856,15 +1890,24 @@ public final class TasksActivity extends RolePage {
     }
 
     private void proof(ProofDraft observed) {
+        renderedProofLate = observed.late;
+        renderedProofClosed = observed.closed;
         LinearLayout terms = PersonUi.card(body);
         TaskEngine.Occurrence visible = new TaskEngine.Occurrence(observed.task, observed.date,
-                observed.late ? TaskEngine.Status.TIMED_OUT : TaskEngine.Status.ACTIVE, null, null, 0, 0);
+                observed.late || observed.closed ? TaskEngine.Status.TIMED_OUT : TaskEngine.Status.ACTIVE, null, null, 0, 0);
         TasksUi.occurrenceHeader(terms, visible, observed.task,
-                observed.late ? R.string.tasks_timed_out : R.string.tasks_active);
+                observed.closed ? R.string.tasks_timed_out : observed.late ? R.string.tasks_late : R.string.tasks_active);
         rewardNote(terms, observed.occurrenceId, observed.reward);
         LinearLayout card = PersonUi.card(body);
         PersonUi.text(card, getString(R.string.tasks_submission_heading), true);
-        if (observed.late) lateBadge(card, observed.occurrenceId);
+        if (observed.closed) {
+            PersonUi.text(card, getString(R.string.tasks_late_window_closed), false);
+            String draft = model.draft.getString("text", "");
+            if (!draft.isEmpty()) PersonUi.text(card, draft, false);
+            for (TaskAttachment attachment : attachments(model.draft)) PersonUi.text(card, mediaLabel(this, attachment), false);
+            action(card, R.string.tasks_cancel, "tasks_cancel", () -> { model.closeForm(); render(); }, false);
+            return;
+        }
         if (observed.task.allowLateSubmission && observed.task.hasDeadline())
             PersonUi.text(card, getString(R.string.tasks_late_no_points), false);
         PersonUi.text(card, getString(R.string.tasks_proof_help), false);
@@ -1877,6 +1920,7 @@ public final class TasksActivity extends RolePage {
                 closeChangedForm(R.string.tasks_changed);
                 return;
             }
+            if (active.closed) { render(); return; }
             String copy = text.getText().toString();
             List<TaskAttachment> media = attachments(model.draft);
             if (copy.trim().isEmpty() && media.isEmpty()) {
@@ -2058,7 +2102,8 @@ public final class TasksActivity extends RolePage {
     private static final class Snapshot {
         String scope, name;
         ZoneId zone;
-        LocalDate today, weekStart;
+        LocalDate today, weekStart, earliestWeek;
+        long now, nextPresentationAt;
         boolean valid = true, dom, allowed, chosen, canCreate, canEdit, canRevise,
                 canOptOut, supported, canCancel, canAwardPoints, internal;
         boolean canPriceRefusal, canSetNoDeadline, canSetLate;
@@ -2084,9 +2129,13 @@ public final class TasksActivity extends RolePage {
         LocalDate selectedDate(String key) {
             if (!key.isEmpty()) {
                 LocalDate date = LocalDate.parse(key);
-                if (!date.isBefore(weekStart) && date.isBefore(weekStart.plusDays(7))) return date;
+                if (!date.isBefore(earliestWeek) && date.isBefore(weekStart.plusDays(7))) return date;
             }
             return today;
+        }
+
+        LocalDate selectedWeek(LocalDate date) {
+            return date.minusDays(date.getDayOfWeek().getValue() - 1L);
         }
 
         TaskEngine.Occurrence displayOccurrence(TaskEngine.Occurrence row) {
@@ -2122,8 +2171,12 @@ public final class TasksActivity extends RolePage {
         }
 
         private void plan(TaskEngine engine, long now) {
-            today = Instant.ofEpochMilli(now).atZone(zone == null ? ZoneId.systemDefault() : zone).toLocalDate();
-            weekStart = today.minusDays(today.getDayOfWeek().getValue() - 1L);
+            this.now = now;
+            ZoneId presentationZone = zone == null ? ZoneId.systemDefault() : zone;
+            today = Instant.ofEpochMilli(now).atZone(presentationZone).toLocalDate();
+            weekStart = selectedWeek(today);
+            earliestWeek = weekStart;
+            nextPresentationAt = today.plusDays(1).atStartOfDay(presentationZone).toInstant().toEpochMilli();
             Map<String, TaskEngine.Occurrence> open = new HashMap<>();
             Map<String, TaskEngine.Occurrence> pending = new HashMap<>();
             for (TaskEngine.Occurrence row : rows) {
@@ -2135,7 +2188,10 @@ public final class TasksActivity extends RolePage {
                 if (dom && row.task.recurring() && retainOutcomeToday(row)) {
                     settledToday.merge(row.task.id, row, (a, b) -> a.date.isAfter(b.date) ? a : b);
                 }
-                if (!dom && row.task.recurring() && inWeek(row.date)) addToWeek(row);
+                if (!dom && (row.task.recurring() || datedLateRow(this, row))) {
+                    if (row.date.isBefore(earliestWeek)) earliestWeek = selectedWeek(row.date);
+                    if (row.task.recurring()) addToWeek(row);
+                }
             }
             for (TaskDefinition original : engine.definitions()) {
                 String id = original.id;
@@ -2167,12 +2223,21 @@ public final class TasksActivity extends RolePage {
             if (!dom) {
                 for (TaskEngine.Occurrence row : byId.values()) {
                     TaskEngine.Occurrence display = displayOccurrence(row);
-                    if (!inWeek(row.date) || display.status == TaskEngine.Status.CANCELLED) continue;
+                    if (display.status == TaskEngine.Status.CANCELLED) continue;
                     TasksUi.DayProgress count = weekProgress.getOrDefault(row.date, new TasksUi.DayProgress(0, 0));
                     int complete = count.completed() + (display.completed() ? 1 : 0);
                     weekProgress.put(row.date, new TasksUi.DayProgress(complete, count.total() + 1));
                 }
             }
+        }
+
+        private static long nextTaskTransition(TaskDefinition task, LocalDate date, long now) {
+            long start = task.start(date).toEpochMilli();
+            if (start > now) return start;
+            Instant deadline = task.end(date);
+            if (deadline != null && deadline.toEpochMilli() > now) return deadline.toEpochMilli();
+            Instant cutoff = task.lateSubmissionCutoff(date);
+            return cutoff != null && cutoff.toEpochMilli() > now ? cutoff.toEpochMilli() : Long.MAX_VALUE;
         }
 
         private void addToWeek(TaskEngine.Occurrence row) {
@@ -2223,8 +2288,12 @@ public final class TasksActivity extends RolePage {
             projection.sort(Comparator.comparing(row -> row.id));
             for (TaskEngine.Occurrence row : projection) {
                 TaskEngine.Occurrence displayed = value.displayOccurrence(row);
+                if (row.status == TaskEngine.Status.SCHEDULED || row.status == TaskEngine.Status.ACTIVE
+                        || row.lateSubmissionOpen(now))
+                    value.nextPresentationAt = Math.min(value.nextPresentationAt, nextTaskTransition(row.task, row.date, now));
                 List<Object> fields = java.util.Arrays.asList(row.id, row.revisionId, row.status, row.historyEnteredAt,
                         displayed.status, displayed.outcomeAt, row.canSubmit(now), displayed.lateSubmission(),
+                        displayed.lateSubmissionOpen(now),
                         row.task.json().toString(), value.pointsReward(row.task, row.revisionId),
                         displayed.submission == null ? null : displayed.submission.json().toString(),
                         displayed.review == null ? null : displayed.review.json().toString());
