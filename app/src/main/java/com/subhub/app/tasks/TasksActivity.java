@@ -686,12 +686,12 @@ public final class TasksActivity extends RolePage {
     private void recurringAuthorRow(LinearLayout group, Snapshot state, Series series, TaskEngine.Occurrence target) {
         TaskEngine.Occurrence display = state.displayOccurrence(target);
         TaskDefinition future = series.schedule.definition();
-        TaskDefinition terms = display.inHistory() ? display.task : future;
+        TaskDefinition terms = display.task;
         String days = terms.weekdays.size() == 7 ? getString(R.string.tasks_every_day)
                 : TasksUi.scheduleDays(this, terms.weekdays);
         String line = getString(R.string.tasks_window_with_days, days, rowTiming(display));
         boolean complete = display.completed();
-        int reward = state.pointsReward(display.task, display.revisionId);
+        int reward = state.pointsReward(terms, display.revisionId);
         LinearLayout card = PersonUi.column(this);
         card.setTag("tasks_routine:" + future.id);
         group.addView(card, new LinearLayout.LayoutParams(-1, -2));

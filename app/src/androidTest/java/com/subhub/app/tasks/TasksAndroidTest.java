@@ -7,10 +7,12 @@ import static androidx.test.espresso.action.ViewActions.closeSoftKeyboard;
 import static androidx.test.espresso.action.ViewActions.replaceText;
 import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
+import static androidx.test.espresso.matcher.ViewMatchers.isChecked;
 import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withTagValue;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.not;
 import static org.junit.Assert.*;
 
 import android.app.Activity;
@@ -2018,7 +2020,8 @@ public final class TasksAndroidTest {
             awaitTag(page, "tasks_save_edit");
             onView(withTagValue(is("tasks_title"))).check(matches(withText(task.title)));
             onView(withTagValue(is("tasks_text"))).check(matches(withText(task.text)));
-            onView(withText(R.string.tasks_edit_recurring)).check(matches(isDisplayed()));
+            onView(withText(R.string.tasks_edit_recurring)).perform(NativeUiActions.revealAboveNavigation())
+                    .check(matches(isDisplayed()));
             for (String fixedField : List.of("tasks_date", "tasks_refusal", "tasks_tribute"))
                 onView(withTagValue(is(fixedField))).check(doesNotExist());
             tap("tasks_save_edit");
@@ -2039,7 +2042,11 @@ public final class TasksAndroidTest {
             edit("tasks_due_time", "01:00");
             LocalDate tomorrow = LocalDate.now(task.zone).plusDays(1);
             selectCustomWeekdays();
-            tap("tasks_day_" + tomorrow.getDayOfWeek().getValue());
+            for (DayOfWeek day : DayOfWeek.values()) {
+                String tag = "tasks_day_" + day.getValue();
+                onView(withTagValue(is(tag))).check(matches(isChecked()));
+                if (day != tomorrow.getDayOfWeek()) tap(tag);
+            }
             tap("tasks_auto_approve");
             page.recreate();
             awaitTag(page, "tasks_save_edit");
@@ -2047,7 +2054,11 @@ public final class TasksAndroidTest {
             onView(withTagValue(is("tasks_text"))).check(matches(withText(changedInstructions)));
             onView(withTagValue(is("tasks_start_time"))).check(matches(withText("20:30")));
             onView(withTagValue(is("tasks_due_time"))).check(matches(withText("01:00")));
-            onView(withTagValue(is("tasks_auto_approve"))).check(matches(androidx.test.espresso.matcher.ViewMatchers.isChecked()));
+            onView(withTagValue(is("tasks_auto_approve"))).check(matches(isChecked()));
+            for (DayOfWeek day : DayOfWeek.values()) {
+                onView(withTagValue(is("tasks_day_" + day.getValue())))
+                        .check(matches(day == tomorrow.getDayOfWeek() ? isChecked() : not(isChecked())));
+            }
             tap("tasks_save_edit");
             await(() -> changedTitle.equals(store.load(scope).schedule(task.id).definition().title));
             awaitTag(page, detail);
@@ -2058,17 +2069,44 @@ public final class TasksAndroidTest {
             assertEquals(task.text, today.task.text);
             assertEquals(task.durationMillis, today.task.durationMillis);
             assertFalse(today.task.autoApprove);
-            TaskDefinition future = store.load(scope).occurrence(task.id, tomorrow, System.currentTimeMillis()).task;
+            TaskEngine saved = store.load(scope);
+            assertEquals(Set.of(tomorrow.getDayOfWeek()), saved.schedule(task.id).definition().weekdays);
+            TaskDefinition future = saved.occurrence(task.id, tomorrow, System.currentTimeMillis()).task;
             assertEquals(task.id, future.id);
             assertEquals(changedTitle, future.title);
             assertEquals(changedInstructions, future.text);
             assertEquals(task.zone, future.zone);
             assertEquals(java.time.LocalTime.of(20, 30), future.firstStart.toLocalTime());
             assertEquals(270 * 60_000L, future.durationMillis);
-            assertEquals(Set.of(tomorrow.getDayOfWeek()), future.weekdays);
             assertEquals(task.allowRefusal, future.allowRefusal);
             assertEquals(task.failureTribute, future.failureTribute);
+            assertEquals(task.pointsReward, future.pointsReward);
             assertTrue(future.autoApprove);
+
+            androidx.test.espresso.Espresso.pressBack();
+            String routineEdit = "task_edit_routine:" + task.id;
+            awaitTag(page, routineEdit);
+            page.onActivity(activity -> {
+                View card = activity.findViewById(R.id.role_page_body).findViewWithTag("tasks_routine:" + task.id);
+                assertNotNull(card);
+                TextView title = card.findViewWithTag("task_title:" + occurrence);
+                assertNotNull(title);
+                assertEquals(task.title, title.getText().toString());
+                TextView timing = card.findViewWithTag("task_preview_timing:" + occurrence);
+                assertNotNull(timing);
+                assertEquals(activity.getString(R.string.tasks_window_with_days,
+                        activity.getString(R.string.tasks_every_day), expectedTaskWindow(activity, task)),
+                        timing.getText().toString());
+                ViewGroup weekdays = card.findViewWithTag("tasks_repeat_days");
+                assertNotNull(weekdays);
+                assertEquals(activity.getString(R.string.tasks_all_week), weekdays.getContentDescription().toString());
+                assertEquals(task.weekdays.size(), weekdays.getChildCount());
+                for (int day = 0; day < weekdays.getChildCount(); day++)
+                    assertNotNull(weekdays.getChildAt(day).getBackground());
+                assertNull(card.findViewWithTag("task_points:" + occurrence));
+                assertEquals(activity.getString(R.string.tasks_edit_named, changedTitle),
+                        card.findViewWithTag(routineEdit).getContentDescription().toString());
+            });
         }
 
         ControllerPinManager.enterSubMode();
