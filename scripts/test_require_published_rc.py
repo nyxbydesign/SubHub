@@ -15,6 +15,7 @@ STABLE = "v0.9.0"
 TAG = f"{STABLE}-rc1"
 RUN_ID = 101
 CUTOFF = "2026-12-03T12:00:00Z"
+OLDEST_REQUIRED_PUBLICATION = "2026-12-01T12:00:00Z"
 
 
 class PublishedReleaseCandidateTest(unittest.TestCase):
@@ -49,7 +50,7 @@ class PublishedReleaseCandidateTest(unittest.TestCase):
         name = f"SubHub-{tag[1:]}-update.json"
         release = {
             "id": identifier, "tag_name": tag, "draft": False, "prerelease": True, "immutable": True,
-            "published_at": "2026-12-03T11:59:59Z",
+            "published_at": OLDEST_REQUIRED_PUBLICATION,
             "assets": [{"id": 1000 + identifier, "state": "uploaded", "name": name,
                         "browser_download_url": f"https://github.com/{REPO}/releases/download/{tag}/{name}"}],
         }
@@ -124,9 +125,45 @@ class PublishedReleaseCandidateTest(unittest.TestCase):
         self.assertEqual((f"{STABLE}-rc10", RC), self.resolve())
         self.assertIn(f"{PREFIX}/releases?per_page=100&page=2", self.requests)
 
-    def test_unrelated_later_rc_uses_the_prior_verified_ancestor(self):
-        self.add_release(f"{STABLE}-rc2", OTHER, 74)
+    def test_latest_rc_must_be_an_ancestor_even_when_an_older_rc_is_one(self):
+        next_tag = f"{STABLE}-rc2"
+        self.add_release(next_tag, OTHER, 74)
+        with self.assertRaisesRegex(ValueError, f"stable source must include.*{next_tag}"):
+            self.resolve()
+
+    def test_draft_does_not_restart_the_wait(self):
+        draft = self.add_release(f"{STABLE}-rc2", OTHER, 74)
+        draft.update(draft=True, immutable=False, published_at=None)
         self.assertEqual((TAG, RC), self.resolve())
+
+    def test_exact_48_hour_boundary(self):
+        cases = (
+            ("2026-12-01T12:00:01Z", False),
+            ("2026-12-01T12:00:00.000001Z", False),
+            (OLDEST_REQUIRED_PUBLICATION, True),
+            ("2026-12-01T11:59:59Z", True),
+        )
+        for published_at, eligible in cases:
+            with self.subTest(published_at=published_at), patch.dict(self.release, published_at=published_at):
+                if eligible:
+                    self.assertEqual((TAG, RC), self.resolve())
+                else:
+                    with self.assertRaisesRegex(ValueError, f"{TAG} must be published at least 48 hours"):
+                        self.resolve()
+
+    def test_newer_publication_blocks_an_older_rc_even_after_the_run_starts(self):
+        next_tag = f"{STABLE}-rc2"
+        newer = self.add_release(next_tag, RC, 74)
+        for published_at in ("2026-12-03T11:00:00Z", "2026-12-03T12:01:00Z"):
+            with self.subTest(published_at=published_at), patch.dict(newer, published_at=published_at):
+                with self.assertRaisesRegex(ValueError, f"{next_tag} must be published at least 48 hours"):
+                    self.resolve()
+
+    def test_retry_does_not_change_the_original_cutoff(self):
+        self.release["published_at"] = "2026-12-01T12:00:01Z"
+        self.run.update(run_attempt=2, run_started_at="2026-12-04T12:00:00Z")
+        with self.assertRaisesRegex(ValueError, "at least 48 hours before the original stable Release run"):
+            self.resolve()
 
     def test_refuses_missing_or_noncanonical_release_family(self):
         self.releases.clear()
@@ -141,11 +178,13 @@ class PublishedReleaseCandidateTest(unittest.TestCase):
             with self.subTest(tag=tag), self.assertRaisesRegex(ValueError, "canonical stable"):
                 guard.resolve(REPO, RUN_ID, tag)
 
-    def test_refuses_draft_mutable_stable_flag_and_non_prior_rc(self):
-        for field, rejected in (("draft", True), ("immutable", False), ("prerelease", False),
-                                ("published_at", CUTOFF), ("published_at", "2026-12-03T12:01:00Z")):
-            with self.subTest(field=field, rejected=rejected), patch.dict(self.release, {field: rejected}):
-                with self.assertRaisesRegex(ValueError, "No matching"):
+    def test_refuses_missing_or_invalid_latest_published_rc(self):
+        with patch.dict(self.release, draft=True), self.assertRaisesRegex(ValueError, "No matching"):
+            self.resolve()
+        newer = self.add_release(f"{STABLE}-rc2", RC, 74)
+        for field, rejected in (("draft", None), ("immutable", False), ("prerelease", False)):
+            with self.subTest(field=field, rejected=rejected), patch.dict(newer, {field: rejected}):
+                with self.assertRaisesRegex(ValueError, "immutable published release candidate"):
                     self.resolve()
 
     def test_refuses_incomplete_provider_timestamps(self):
@@ -189,7 +228,7 @@ class PublishedReleaseCandidateTest(unittest.TestCase):
         with patch.dict(self.tags, {TAG: OTHER}), self.assertRaisesRegex(ValueError, "does not match GitHub"):
             self.resolve()
         self.ancestors.remove((RC, HEAD))
-        with self.assertRaisesRegex(ValueError, "No matching"):
+        with self.assertRaisesRegex(ValueError, "must include the latest published release candidate"):
             self.resolve()
         self.annotated[ANNOTATED]["object"] = {"type": "tag", "sha": ANNOTATED}
         with self.assertRaisesRegex(ValueError, "peel unambiguously"):
