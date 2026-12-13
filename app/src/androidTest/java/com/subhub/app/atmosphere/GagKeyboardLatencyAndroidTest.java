@@ -126,15 +126,20 @@ public final class GagKeyboardLatencyAndroidTest {
         assertEquals(IME, secure(Settings.Secure.DEFAULT_INPUT_METHOD));
         assertTrue(new KeyboardPreferences(context).get(KeyboardOptions.Toggle.SUGGESTIONS));
 
-        ui = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
-        AccessibilityServiceInfo info = ui.getServiceInfo();
-        info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
-        ui.setServiceInfo(info);
+        String services = secure(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+        String enabled = secure(Settings.Secure.ACCESSIBILITY_ENABLED);
         String token = Long.toUnsignedString(System.nanoTime(), 16);
         String control = "am broadcast --receiver-foreground -a " + GagEditorFixtureActivity.SUGGESTION_READ_CONTROL
                 + token + " -p " + FIXTURE_PACKAGE;
         String counters = control + " --ez report_counters true";
+        boolean launchRequested = false;
         try {
+            ui = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+            assertNotNull("Accessibility automation must connect", ui);
+            AccessibilityServiceInfo info = ui.getServiceInfo();
+            info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+            ui.setServiceInfo(info);
+            launchRequested = true;
             assertTrue(shell("am start -W -f 0x10008000 -a " + GagEditorFixtureActivity.ACTION + " -n "
                     + FIXTURE_PACKAGE + "/" + GagEditorFixtureActivity.class.getName() + " --es "
                     + GagEditorFixtureActivity.HOLD_SUGGESTION_READ + " " + token + " --ez "
@@ -168,7 +173,11 @@ public final class GagKeyboardLatencyAndroidTest {
             awaitPredictionFixtureCounter(counters, 2, "A word separator must allow next-word prediction again");
             awaitEditor(word + " ", editorWindowId);
         } finally {
-            shell(control + " --ez release true");
+            try {
+                if (launchRequested) shell(control + " --ez release true");
+            } finally {
+                restoreAccessibility(services, enabled);
+            }
         }
     }
 

@@ -77,6 +77,7 @@ public final class GagKeyboardService extends InputMethodService {
     private final GagRulePause rulePause = new GagRulePause();
     private final StringBuilder sentenceOpening = new StringBuilder();
     private boolean collectOpening;
+    private boolean initialOpeningPending;
     private int openingWords;
     private String previousLearnedWord;
     private GagPersonalDictionary personalDictionary;
@@ -270,6 +271,7 @@ public final class GagKeyboardService extends InputMethodService {
         keyPreviewAllowed = previewAllowed;
         if (editorAllowed && settings.get(SUGGESTIONS)) loadLexicon();
         resetOpening(false);
+        initialOpeningPending = !restarting;
         editorEpoch++;
         resetRuleRead();
         ruleObservation = null;
@@ -278,12 +280,15 @@ public final class GagKeyboardService extends InputMethodService {
 
     @Override public void onStartInputView(EditorInfo editor, boolean restarting) {
         super.onStartInputView(editor, restarting);
+        // Showing a hidden keyboard again can reuse the same EditorInfo without starting input.
+        boolean freshInitialText = initialOpeningPending;
+        initialOpeningPending = false;
         clipboardVisible = true;
         if (editorAllowed && settings.get(CLIPBOARD)) startClipboard();
         refreshWorkspace();
         if (keyboard != null) renderKeysIfNeeded(editor);
         if (editorAllowed) {
-            if (!restarting) resetOpening(initiallyEmptyEditor(editor));
+            if (!restarting) resetOpening(initiallyEmptyEditor(editor, freshInitialText));
             scheduleSuggestions();
         }
     }
@@ -327,6 +332,7 @@ public final class GagKeyboardService extends InputMethodService {
         resetOpening(false);
         clearSuggestions();
         editorAllowed = false;
+        initialOpeningPending = false;
         editorEpoch++;
         resetRuleRead();
         ruleObservation = null;
@@ -2277,11 +2283,11 @@ public final class GagKeyboardService extends InputMethodService {
         scheduleSuggestions();
     }
 
-    private boolean initiallyEmptyEditor(EditorInfo editor) {
+    private boolean initiallyEmptyEditor(EditorInfo editor, boolean freshInitialText) {
         // The editor already supplied its initial surrounding text on modern Android. Avoid three
         // synchronous requests to its main thread while showing the keyboard.
         if (Build.VERSION.SDK_INT < 30) return isEmptyEditor(getCurrentInputConnection());
-        if (editor == null || editor.initialSelStart != 0 || editor.initialSelEnd != 0) return false;
+        if (!freshInitialText || editor == null || editor.initialSelStart != 0 || editor.initialSelEnd != 0) return false;
         CharSequence after = editor.getInitialTextAfterCursor(1, 0);
         return after != null && after.length() == 0;
     }
