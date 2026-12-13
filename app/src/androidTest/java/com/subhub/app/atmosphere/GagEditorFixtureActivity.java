@@ -35,6 +35,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /** Shell-only synthetic editor in the instrumentation APK's separate package. */
@@ -45,6 +46,7 @@ public final class GagEditorFixtureActivity extends Activity {
     static final String PASSWORD_LAYOUT = "gag_password_layout";
     static final String WEB_TEXT = "gag_web_text";
     static final String HOLD_SUGGESTION_READ = "gag_hold_suggestion_read";
+    static final String DROP_COMPOSING = "gag_drop_composing";
     static final String SUGGESTION_READ_CONTROL = ACTION + ".READ.";
     static final String PASSWORD_SAMPLE_MATCHED = EDITOR + " synthetic password input matched";
     static final String BATCHED_SEPARATOR = EDITOR + " batched separator";
@@ -94,7 +96,8 @@ public final class GagEditorFixtureActivity extends Activity {
                 }
                 : getIntent().getBooleanExtra(RECEIVE_IMAGE, false)
                         ? createImageEditor() : readToken != null && readToken.matches("[0-9a-f]{1,16}")
-                                ? createHeldReadEditor(readToken) : new EditText(this);
+                                ? createHeldReadEditor(readToken, getIntent().getBooleanExtra(DROP_COMPOSING, false))
+                                : new EditText(this);
         editor.setSingleLine(!longClipboard);
         String passwordLayout = getIntent().getStringExtra(PASSWORD_LAYOUT);
         if (passwordLayout == null) {
@@ -186,7 +189,7 @@ public final class GagEditorFixtureActivity extends Activity {
         };
     }
 
-    private EditText createHeldReadEditor(String token) {
+    private EditText createHeldReadEditor(String token, boolean dropComposing) {
         HeldSuggestionRead hold = new HeldSuggestionRead(token);
         heldRead = hold;
         return new EditText(this) {
@@ -194,9 +197,29 @@ public final class GagEditorFixtureActivity extends Activity {
                 InputConnection input = super.onCreateInputConnection(outAttrs);
                 if (input == null) return null;
                 return new InputConnectionWrapper(input, false) {
+                    @Override public boolean setComposingText(CharSequence text, int newCursorPosition) {
+                        if (!dropComposing) return super.setComposingText(text, newCursorPosition);
+                        // Keep the text but discard its composing span before reporting selection.
+                        super.beginBatchEdit();
+                        try {
+                            boolean accepted = super.setComposingText(text, newCursorPosition);
+                            if (accepted && super.finishComposingText()) hold.compositionDrops.incrementAndGet();
+                            return accepted;
+                        } finally {
+                            super.endBatchEdit();
+                        }
+                    }
+
                     @Override public SurroundingText getSurroundingText(int before, int after, int flags) {
-                        if (before == GagNextWords.CONTEXT_LIMIT && after == 1 && TextUtils.equals("hello ", getText()))
-                            hold.awaitReleaseOnce();
+                        if (before == GagNextWords.CONTEXT_LIMIT && after == 1) {
+                            Editable text = getText();
+                            boolean boundary = TextUtils.equals("hello ", text);
+                            if (!dropComposing && boundary) hold.awaitReleaseOnce();
+                            if (dropComposing && hold.armed.get() && hold.compositionDrops.get() != 0) {
+                                if (boundary) hold.boundaryReads.incrementAndGet();
+                                else if (text.length() >= 2) hold.awaitReleaseOnce();
+                            }
+                        }
                         return super.getSurroundingText(before, after, flags);
                     }
                 };
@@ -207,6 +230,9 @@ public final class GagEditorFixtureActivity extends Activity {
     private final class HeldSuggestionRead extends BroadcastReceiver {
         private final CountDownLatch release = new CountDownLatch(1);
         private final AtomicLong enteredAt = new AtomicLong();
+        private final AtomicBoolean armed = new AtomicBoolean();
+        private final AtomicLong compositionDrops = new AtomicLong();
+        private final AtomicLong boundaryReads = new AtomicLong();
         private final HandlerThread control = new HandlerThread("gag-fixture-read-control");
 
         HeldSuggestionRead(String token) {
@@ -234,8 +260,11 @@ public final class GagEditorFixtureActivity extends Activity {
 
         @Override public void onReceive(Context context, Intent intent) {
             if (intent.getBooleanExtra("release", false)) release.countDown();
+            if (intent.getBooleanExtra("arm", false)) armed.set(true);
             long entered = enteredAt.get();
-            if (entered > 0) setResultData(Long.toString(entered));
+            if (intent.getBooleanExtra("report_counters", false)) {
+                setResultData("drops=" + compositionDrops.get() + ";boundary=" + boundaryReads.get());
+            } else if (entered > 0) setResultData(Long.toString(entered));
             setResultCode(release.getCount() == 0 ? 2 : entered > 0 ? 1 : 0);
         }
 
