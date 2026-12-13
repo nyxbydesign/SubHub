@@ -119,6 +119,70 @@ public final class GagKeyboardLatencyAndroidTest {
         }
     }
 
+    @Test public void literalLettersReachEditorWithoutPredictionReadAhead() throws Exception {
+        Assume.assumeTrue("Explicit isolated-guest diagnostic", "true".equals(InstrumentationRegistry.getArguments()
+                .getString("gag_latency_fixture")));
+        assertTrue(BuildConfig.DEBUG && (Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish")));
+        assertEquals(IME, secure(Settings.Secure.DEFAULT_INPUT_METHOD));
+        assertTrue(new KeyboardPreferences(context).get(KeyboardOptions.Toggle.SUGGESTIONS));
+
+        ui = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+        AccessibilityServiceInfo info = ui.getServiceInfo();
+        info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+        ui.setServiceInfo(info);
+        String token = Long.toUnsignedString(System.nanoTime(), 16);
+        String control = "am broadcast --receiver-foreground -a " + GagEditorFixtureActivity.SUGGESTION_READ_CONTROL
+                + token + " -p " + FIXTURE_PACKAGE;
+        String counters = control + " --ez report_counters true";
+        try {
+            assertTrue(shell("am start -W -f 0x10008000 -a " + GagEditorFixtureActivity.ACTION + " -n "
+                    + FIXTURE_PACKAGE + "/" + GagEditorFixtureActivity.class.getName() + " --es "
+                    + GagEditorFixtureActivity.HOLD_SUGGESTION_READ + " " + token + " --ez "
+                    + GagEditorFixtureActivity.DROP_COMPOSING + " true").contains("Status: ok"));
+            int editorWindowId = awaitEditor("", -1).windowId();
+            String word = "hello";
+            Rect[] letters = new Rect[word.length()];
+            for (int i = 0; i < word.length(); i++)
+                letters[i] = awaitKey(String.valueOf(word.charAt(i)), false).bounds();
+            Rect space = awaitKey(context.getString(R.string.gag_keyboard_space), true).bounds();
+
+            tapForEditor(letters[0], editorWindowId, TIMEOUT_MS, word.substring(0, 1));
+            awaitPredictionFixtureCounter(counters, 1, "The synthetic editor must strip a live composing span");
+            assertTrue("Arm the held read after initial editor setup and composition",
+                    shell(control + " --ez arm true").contains("result=0"));
+            for (int i = 1; i < word.length(); i++) {
+                // Leave room for the previous letter's 45 ms deferred prediction to reach the client.
+                SystemClock.sleep(120L);
+                try {
+                    tapForEditor(letters[i], editorWindowId, 1_500L, word.substring(0, i + 1));
+                } catch (TimeoutException delayed) {
+                    assertFalse("An optional prediction read blocked a literal letter in the editor",
+                            shell(control).contains("result=1"));
+                    throw delayed;
+                }
+            }
+            SystemClock.sleep(120L);
+            assertTrue("Unfinished literal text must not trigger the armed next-word read",
+                    shell(control).contains("result=0"));
+            tapForEditor(space, editorWindowId, 1_500L, word + " ");
+            awaitPredictionFixtureCounter(counters, 2, "A word separator must allow next-word prediction again");
+            awaitEditor(word + " ", editorWindowId);
+        } finally {
+            shell(control + " --ez release true");
+        }
+    }
+
+    private void awaitPredictionFixtureCounter(String control, int group, String failure) throws Exception {
+        Pattern counts = Pattern.compile("data=\"drops=([0-9]+);boundary=([0-9]+)\"");
+        long deadline = SystemClock.uptimeMillis() + TIMEOUT_MS;
+        do {
+            var result = counts.matcher(shell(control));
+            if (result.find() && Long.parseLong(result.group(group)) > 0) return;
+            SystemClock.sleep(20L);
+        } while (SystemClock.uptimeMillis() < deadline);
+        throw new AssertionError(failure);
+    }
+
     private long awaitHeldRead(String control) throws Exception {
         Pattern held = Pattern.compile("result=1, data=\"([0-9]+)\"");
         long deadline = SystemClock.uptimeMillis() + TIMEOUT_MS;
