@@ -2135,7 +2135,7 @@ final class AccessibilityLegacyPipeline {
                 QualityInferenceFrame qualityFrame = new QualityInferenceFrame(
                         qualitySource, releaseQuality, requestedEpoch, sourceScrollX, sourceScrollY,
                         inferenceMotionGeneration, pixelWidth, pixelHeight,
-                        inferenceResolution, capturePhase.screenshotUptimeMillis,
+                        inferenceResolution, captureTime,
                         submittedFastSequence, inferenceDocumentEpoch, inferenceSurfaceKey,
                         inferenceSurfaceTelemetryToken, !capturePhase.phaseUncertain,
                         captureViewport.width(), captureViewport.height(), requestedWindowId, scene, projection);
@@ -2869,12 +2869,20 @@ final class AccessibilityLegacyPipeline {
                     stamp, null, readyAtUptime, Collections.emptyList());
         }
 
+        // Events can arrive after the screenshot callback but belong to its source interval.
+        // Only historical world matching uses this correction. The original generation still
+        // fences presentation, contradictions and durable cache writes below.
+        CaptureCamera.Pose origin = cameraState.backfillOrigin(candidate.captureTime,
+                candidate.scrollX, candidate.scrollY, candidate.motionGeneration);
+        if (origin == null) {
+            return qualityBackfillCoordinator.observe(stamp, null, readyAtUptime, Collections.emptyList());
+        }
         List<QualityBackfillCoordinator.BackfillRegion> regions = new ArrayList<>();
         if (detections != null) {
             for (Detection detection : detections) {
                 if (detection == null) continue;
                 BBox worldBox = ContentSpaceRegionCache.screenToWorld(
-                        detection.getBox(), candidate.scrollX, candidate.scrollY,
+                        detection.getBox(), origin.x(), origin.y(),
                         candidate.sourceWidth, candidate.sourceHeight,
                         candidate.viewportWidth, candidate.viewportHeight);
                 if (worldBox == null || worldBox.getArea() <= 0L) continue;
@@ -6900,6 +6908,7 @@ final class AccessibilityLegacyPipeline {
 
     private static final class QualityInferenceFrame {
         private final CaptureViewport projection;
+        private final CaptureTimeReference captureTime;
         private RenderSourceReference renderReference = RenderSourceReference.UNKNOWN;
         private Bitmap sourceFrame;
         private Runnable releaseSource;
@@ -6931,7 +6940,7 @@ final class AccessibilityLegacyPipeline {
                 int sourceWidth,
                 int sourceHeight,
                 int inferenceResolution,
-                long capturedAtUptimeMillis,
+                CaptureTimeReference captureTime,
                 long fastSubmissionSequence,
                 long visualDocumentEpoch,
                 String scrollSurfaceKey,
@@ -6951,7 +6960,8 @@ final class AccessibilityLegacyPipeline {
             this.sourceWidth = sourceWidth;
             this.sourceHeight = sourceHeight;
             this.inferenceResolution = inferenceResolution;
-            this.capturedAtUptimeMillis = capturedAtUptimeMillis;
+            this.captureTime = captureTime;
+            this.capturedAtUptimeMillis = captureTime.reportedUptimeMillis;
             this.fastSubmissionSequence = fastSubmissionSequence;
             this.visualDocumentEpoch = visualDocumentEpoch;
             this.scrollSurfaceKey = scrollSurfaceKey == null ? "" : scrollSurfaceKey;

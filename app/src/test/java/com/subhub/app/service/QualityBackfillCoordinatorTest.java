@@ -12,6 +12,50 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class QualityBackfillCoordinatorTest {
+    @Test public void lateMotionCorrectsOnlyTheOriginalTileBeforeIndependentConfirmation() {
+        var camera = new CaptureCamera();
+        var request = new CaptureCamera.Request(1, 1, 7, 100, camera.pose());
+        var time = CaptureTimeReference.accessibility(true, 100, 145, 150);
+        camera.move(-12, -60, null, 120, 130);
+        var atCallback = camera.resolve(request, time);
+        camera.move(12, -1880, null, 145, 165);
+        camera.move(0, 1000, null, 160, 170);
+        var origin = camera.backfillOrigin(time, atCallback.scrollX, atCallback.scrollY,
+                atCallback.motionGeneration);
+        assertEquals(new CaptureCamera.Pose(0, 1940, 2), origin);
+        assertEquals(camera.resolve(request, time).scrollY, origin.y());
+        assertEquals(new CaptureCamera.Pose(0, 940, 3), camera.pose());
+        assertTrue(!AccessibilityLegacyPipeline.isQualityCacheGenerationCurrent(
+                atCallback.motionGeneration, camera.pose().generation()));
+        var coordinator = new QualityBackfillCoordinator<String>();
+        var box = ContentSpaceRegionCache.screenToWorld(new BBox(10, 100, 100, 100),
+                origin.x(), origin.y(), 1344, 2992, 1344, 2992);
+        var first = coordinator.observe(stamp(1, 145, atCallback.motionGeneration, 1), context(),
+                220, List.of(region("face", "face", box.getX(), box.getY())));
+        assertEquals(0, first.newlyPromoted());
+        var other = coordinator.observe(stamp(1, 240, 3, 2), context(),
+                260, List.of(region("face", "face", 22, 160)));
+        assertEquals(0, other.newlyPromoted());
+        var match = coordinator.observe(stamp(1, 280, 3, 3), context(),
+                300, List.of(region("face", "face", 10, 2040)));
+        assertEquals(1, match.newlyPromoted());
+    }
+
+    @Test public void delayedOriginRejectsAmbiguousOrLostHistory() {
+        var camera = new CaptureCamera();
+        var time = CaptureTimeReference.accessibility(true, 100, 145, 150);
+        camera.move(0, 7, null, 160, 170);
+        assertEquals(new CaptureCamera.Pose(0, 0, 0), camera.backfillOrigin(time, 0, 0, 0));
+        camera.move(0, 11, null, 140, 180);
+        assertEquals(null, camera.backfillOrigin(time, 0, 0, 0));
+        var reset = camera.reset();
+        assertEquals(null, camera.backfillOrigin(time, 0, 0, 0));
+        assertEquals(null, camera.backfillOrigin(CaptureTimeReference.accessibility(true, 100, 99, 150),
+                0, 0, reset.generation()));
+        for (int i = 0; i < 250; i++) camera.move(0, 1, null, 120, 180);
+        assertEquals(null, camera.backfillOrigin(time, 0, 0, reset.generation()));
+    }
+
     @Test public void mailboxKeepsLatestAndClosesReplacedFrameExactlyOnce() {
         AtomicInteger released = new AtomicInteger();
         QualityBackfillCoordinator<String> coordinator = new QualityBackfillCoordinator<>();

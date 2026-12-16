@@ -58,6 +58,10 @@ final class CaptureScrollTimeline {
                 time);
     }
 
+    synchronized boolean retainsFrom(long generation) {
+        return motions.isEmpty() || motions.getFirst().motionGeneration - 1 <= generation;
+    }
+
     synchronized void clear() {
         motions.clear();
         lastEffectiveUptimeMillis = 0L;
