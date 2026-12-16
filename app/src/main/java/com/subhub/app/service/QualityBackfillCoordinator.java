@@ -288,11 +288,21 @@ final class QualityBackfillCoordinator<T> implements AutoCloseable {
         return victim;
     }
 
-    private void expirePending(long nowUptimeMillis) {
-        if (pendingFrame != null && !isFresh(pendingFrame.stamp, nowUptimeMillis)) {
-            pendingFrame.close();
-            pendingFrame = null;
-        }
+    /** The last eligible millisecond is inclusive. A stale wake can see a newer offer. */
+    synchronized long pendingLifetimeMillis(long nowUptimeMillis) {
+        if (pendingFrame == null) return Long.MAX_VALUE;
+        long age = Math.max(0L, nowUptimeMillis - pendingFrame.stamp.captureUptimeMillis);
+        if (age > maxAgeMillis) return 0L;
+        long remaining = maxAgeMillis - age;
+        return remaining == Long.MAX_VALUE ? remaining : remaining + 1L;
+    }
+
+    synchronized boolean expirePending(long nowUptimeMillis) {
+        if (pendingLifetimeMillis(nowUptimeMillis) != 0L) return false;
+        BackfillFrame<T> expired = pendingFrame;
+        pendingFrame = null;
+        expired.close();
+        return true;
     }
 
     private void expireCandidates(long nowUptimeMillis) {

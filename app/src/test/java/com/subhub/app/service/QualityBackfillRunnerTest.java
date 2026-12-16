@@ -62,6 +62,61 @@ public final class QualityBackfillRunnerTest {
         }
     }
 
+    @Test public void dutyCannotKeepAnExpiredSourceOrClaimItsReplacement() {
+        var mailbox = new QualityBackfillCoordinator<Payload>();
+        AtomicLong clock = new AtomicLong(1000);
+        var runner = new QualityBackfillRunner<>(mailbox,
+                new QualityBackfillRunner.Policy(0, 5000, 100, 100, 0), clock::get);
+        AtomicInteger releases = new AtomicInteger(), permits = new AtomicInteger();
+        runner.offer(frame(new Payload(1), 1000, 1, 1, releases), 1000);
+        runner.runOne(context(), clock::get, () -> new Permit(permits),
+                (value, stamp) -> clock.set(1100));
+        runner.offer(frame(new Payload(2), 1200, 2, 2, releases), 1200);
+        var deferred = runner.runOne(context(), () -> 1500, () -> new Permit(permits),
+                (value, stamp) -> { throw new AssertionError(); });
+        assertEquals(QualityBackfillRunner.RunStatus.DEFERRED_DUTY, deferred.status());
+        assertEquals(2201, runner.nextWakeDelay(deferred, 1500, 1700, 48));
+        assertTrue(deferred.retryAfterMillis() > mailbox.pendingLifetimeMillis(1500));
+        assertEquals(1, mailbox.pendingLifetimeMillis(3700));
+        assertEquals(1, releases.get());
+        var expired = runner.runOne(context(), () -> 3701, () -> new Permit(permits),
+                (value, stamp) -> { throw new AssertionError(); });
+        assertEquals(QualityBackfillRunner.RunStatus.EXPIRED, expired.status());
+        assertEquals(Long.MAX_VALUE, runner.nextWakeDelay(expired, 3701, 0, 48));
+        assertEquals(2, releases.get());
+        assertEquals(1, permits.get());
+        assertEquals(0, runner.pendingCount());
+        runner.offer(frame(new Payload(3), 3800, 3, 3, releases), 3800);
+        assertEquals(0, runner.nextWakeDelay(expired, 3800, 0, 48));
+        assertEquals(QualityBackfillRunner.RunStatus.DEFERRED_DUTY, runner.runOne(context(),
+                () -> 3701, () -> new Permit(permits), (value, stamp) -> { throw new AssertionError(); }).status());
+        assertEquals(1, runner.pendingCount());
+        runner.resetPolicyState();
+        assertTrue(runner.runOne(context(), () -> 3801, () -> new Permit(permits),
+                (value, stamp) -> assertEquals(3L, value.capturedCamera)).ran());
+        assertEquals(3, releases.get());
+    }
+
+    @Test public void denialAtExpiryRechecksTheActualPendingOwner() {
+        for (boolean replace : new boolean[]{false, true}) {
+            var runner = newRunner(QualityBackfillRunner.Policy.unbounded());
+            AtomicInteger releases = new AtomicInteger();
+            AtomicLong now = new AtomicLong(2600);
+            runner.offer(frame(new Payload(1), 100, 1, 1, releases), 100);
+            var outcome = runner.runOne(context(), now::get, () -> {
+                now.incrementAndGet();
+                if (replace) runner.offer(frame(new Payload(2), now.get(), 2, 2, releases), now.get());
+                return null;
+            }, (value, stamp) -> { throw new AssertionError(); });
+            assertEquals(replace ? QualityBackfillRunner.RunStatus.DEFERRED_ADMISSION
+                    : QualityBackfillRunner.RunStatus.EXPIRED, outcome.status());
+            assertEquals(1, releases.get());
+            assertEquals(replace ? 1 : 0, runner.pendingCount());
+            runner.close();
+            assertEquals(replace ? 2 : 1, releases.get());
+        }
+    }
+
     @Test public void deniedPermitLeavesOneSourcePendingForLaterAttempt() {
         AtomicInteger released = new AtomicInteger();
         QualityBackfillRunner<Payload> runner = newRunner(
@@ -74,6 +129,9 @@ public final class QualityBackfillRunnerTest {
                 context(), () -> 150L, () -> null,
                 (value, stamp) -> { throw new AssertionError("denied source ran"); });
         assertEquals(QualityBackfillRunner.RunStatus.DEFERRED_ADMISSION, denied.status());
+        assertEquals(48, runner.nextWakeDelay(denied, 150, 500, 48));
+        assertEquals(10, runner.nextWakeDelay(denied, 150, 160, 48));
+        assertEquals(2451, runner.nextWakeDelay(denied, 150, 0, 48));
         assertEquals(1, runner.pendingCount());
         assertEquals(0, released.get());
 

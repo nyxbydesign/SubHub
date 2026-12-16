@@ -66,6 +66,17 @@ final class QualityBackfillRunner<T> implements AutoCloseable {
         return mailbox.pendingCount();
     }
 
+    /** Delay from drain completion. A terminal result cannot consume a replacement's wake. */
+    long nextWakeDelay(RunResult result, long now, long reservedUntil, long retryMillis) {
+        long lifetime = mailbox.pendingLifetimeMillis(now);
+        if (lifetime == Long.MAX_VALUE || result == null || result.status() == RunStatus.BUSY) return lifetime;
+        if (!result.deferred()) return 0L;
+        if (result.retryAfterMillis() > 0) return Math.min(lifetime, result.retryAfterMillis());
+        // After the reservation, stop polling for a permit but still release expired pixels.
+        if (now >= reservedUntil) return lifetime;
+        return Math.min(lifetime, Math.min(retryMillis, reservedUntil - now));
+    }
+
     synchronized boolean isRunning() {
         return runReserved;
     }
@@ -125,6 +136,8 @@ final class QualityBackfillRunner<T> implements AutoCloseable {
             if (closed || mailbox.isClosed()) return RunResult.of(RunStatus.CLOSED);
             if (runReserved) return RunResult.of(RunStatus.BUSY);
             if (mailbox.pendingCount() == 0) return RunResult.of(RunStatus.EMPTY);
+            // A denied permit or a long duty pause must not keep an expired screenshot.
+            if (mailbox.expirePending(now)) return RunResult.of(RunStatus.EXPIRED);
             RunResult policyDeferral = policyDeferral(now);
             if (policyDeferral != null) return policyDeferral;
             // Reserve before calling out so concurrent drain triggers cannot claim two permits.
@@ -144,7 +157,10 @@ final class QualityBackfillRunner<T> implements AutoCloseable {
                 openCircuit(now);
                 return finishFailure(now, 0L, failure);
             }
-            if (permit == null) return finishDeferred(RunStatus.DEFERRED_ADMISSION);
+            if (permit == null) {
+                return finishDeferred(mailbox.expirePending(safeNow(uptimeMillis.getAsLong()))
+                        ? RunStatus.EXPIRED : RunStatus.DEFERRED_ADMISSION);
+            }
 
             synchronized (this) {
                 if (closed || mailbox.isClosed()) return finishDeferred(RunStatus.CLOSED);

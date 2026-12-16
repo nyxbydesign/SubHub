@@ -2499,18 +2499,9 @@ final class AccessibilityLegacyPipeline {
                 wakeCaptureAt(now);
             }
             if (running && qualityBackfillRunner.pendingCount() > 0) {
-                long policyDelay = lastResult != null && lastResult.deferred()
-                        ? lastResult.retryAfterMillis() : 0L;
-                if (policyDelay > 0L) {
-                    // Duty/cadence eligibility cannot improve on a 48 ms poll. Sleep until the
-                    // runner's exact boundary while newer captures continue replacing the one
-                    // pending source.
-                    scheduleQualityInference(policyDelay);
-                } else if (now < qualityReservationUntilUptime.get()) {
-                    // Transient admission can change when the current fast drain completes.
-                    scheduleQualityInference(Math.min(QUALITY_RETRY_MS,
-                            Math.max(1L, qualityReservationUntilUptime.get() - now)));
-                }
+                long delay = qualityBackfillRunner.nextWakeDelay(lastResult, now,
+                        qualityReservationUntilUptime.get(), QUALITY_RETRY_MS);
+                if (delay != Long.MAX_VALUE) scheduleQualityInference(delay);
             }
         }
     }
