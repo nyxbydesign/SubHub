@@ -456,7 +456,10 @@ public final class AccessibilityTextSmutDetector {
         }
         String viewId = node.getViewIdResourceName();
         String className = node.getClassName() == null ? "" : node.getClassName().toString();
-        return "a11y:text:" + (viewId == null ? "" : viewId) + ':' + className + ':'
+        // Repeated rows can share both the resource name and caption. Android's node
+        // hash follows the source across refreshed copies, independent of screen position.
+        return "a11y:text:" + Integer.toUnsignedString(node.hashCode(), 36) + ':'
+                + (viewId == null ? "" : viewId) + ':' + className + ':'
                 + textIdentity;
     }
 
