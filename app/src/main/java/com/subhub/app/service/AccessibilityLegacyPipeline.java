@@ -6388,15 +6388,18 @@ final class AccessibilityLegacyPipeline {
         // Missing unknown-producer deltas cannot be coalesced or silently treated as zero motion.
         // Reset document/camera evidence and require a fresh capture rather than replaying a hole.
         synchronized (sceneLifecycleLock) {
-            synchronized (worldCacheLock) {
-                if (!scrollLookupExternalCurrent(origin)
-                        || origin.documentEpoch != visualDocumentEpoch.get()) {
-                    traceScrollLookup(origin, "stale", 0L);
-                    return;
+            // Match inference commit order. Reset reenters both locks while retiring the document.
+            synchronized (scrollStateLock) {
+                synchronized (worldCacheLock) {
+                    if (!scrollLookupExternalCurrent(origin)
+                            || origin.documentEpoch != visualDocumentEpoch.get()) {
+                        traceScrollLookup(origin, "stale", 0L);
+                        return;
+                    }
+                    CensorLabLog.i(TAG, "SCROLL_LOOKUP_GAP reason=" + reason);
+                    resetScrollCompensation();
+                    if (tracker != null) tracker.clear();
                 }
-                CensorLabLog.i(TAG, "SCROLL_LOOKUP_GAP reason=" + reason);
-                resetScrollCompensation();
-                if (tracker != null) tracker.clear();
             }
         }
         if (overlay != null) overlay.clear();
