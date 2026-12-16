@@ -1984,7 +1984,9 @@ final class AccessibilityLegacyPipeline {
             // Once motion settles both engines may observe this exact screenshot, but only the
             // fast lane owns presentation. Quality is opportunistic shadow/cache evidence and
             // cannot delay tracking or create a later visible scene wave.
-            boolean qualityRefine = streamingFast && streamingQualityReady
+            // The QUALITY stamp keeps its original phase even if FAST later resolves more
+            // motion. An uncertain stamp can never pass the backfill worker's source check.
+            boolean qualityRefine = streamingFast && streamingQualityReady && !capturePhase.phaseUncertain
                     && !textRefreshRunning.get()
                     && qualityBackfillRunner.circuitAllows(nowUptime)
                     && qualityCircuitAllows(

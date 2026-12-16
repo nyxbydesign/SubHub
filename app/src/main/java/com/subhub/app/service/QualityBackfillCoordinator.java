@@ -69,6 +69,11 @@ final class QualityBackfillCoordinator<T> implements AutoCloseable {
             frame.close();
             return OfferResult.rejected(OfferStatus.REJECTED_CLOSED);
         }
+        if (!frame.stamp.phaseCertain) {
+            // Do not evict a usable pending source for one that no context can claim.
+            frame.close();
+            return OfferResult.rejected(OfferStatus.REJECTED_UNCERTAIN);
+        }
         if (!isFresh(frame.stamp, nowUptimeMillis)) {
             frame.close();
             return OfferResult.rejected(OfferStatus.REJECTED_STALE);
@@ -398,6 +403,7 @@ final class QualityBackfillCoordinator<T> implements AutoCloseable {
         REJECTED_NULL,
         REJECTED_STALE,
         REJECTED_OLDER,
+        REJECTED_UNCERTAIN,
         REJECTED_CLOSED
     }
 

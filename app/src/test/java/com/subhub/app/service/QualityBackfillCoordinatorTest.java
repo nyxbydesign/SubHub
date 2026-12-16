@@ -36,6 +36,33 @@ public final class QualityBackfillCoordinatorTest {
                 coordinator.poll(context(), 250L).status());
     }
 
+    @Test public void uncertainSourceCannotTakeTheSlotOrEvictUsableWork() {
+        for (var stamp : List.of(
+                new QualityBackfillCoordinator.BackfillStamp(
+                        1, 1, "surface", 1, 1, false, 200, 2, 2),
+                QualityBackfillCoordinator.BackfillStamp.currentOnly(
+                        1, 1, 7, 1, 1, false, 200, 2, 0, 0, 2))) {
+            var coordinator = new QualityBackfillCoordinator<String>();
+            AtomicInteger released = new AtomicInteger();
+            for (int pending : new int[]{0, 1}) {
+                if (pending == 1) coordinator.offer(frame("usable", 1, 100, 1, released), 200);
+                var uncertain = new QualityBackfillCoordinator.BackfillFrame<>(
+                        "uncertain", stamp, ignored -> released.incrementAndGet());
+                assertEquals(QualityBackfillCoordinator.OfferStatus.REJECTED_UNCERTAIN,
+                        coordinator.offer(uncertain, 200).status());
+                assertTrue(uncertain.isClosed());
+                uncertain.close();
+                assertEquals(pending + 1, released.get());
+                assertEquals(pending, coordinator.pendingCount());
+            }
+            var result = coordinator.poll(context(), 250);
+            assertTrue(result.ready());
+            assertEquals("usable", result.frame().resource());
+            result.frame().close();
+            assertEquals(3, released.get());
+        }
+    }
+
     @Test public void outOfOrderOlderFrameCannotReplacePendingNewerFrame() {
         AtomicInteger released = new AtomicInteger();
         QualityBackfillCoordinator<String> coordinator = new QualityBackfillCoordinator<>();
