@@ -45,6 +45,53 @@ public final class QualityPresentationAlignerTest {
         assertSame(old, result.detections().get(0).getRenderSourceReference());
     }
 
+    @Test public void opposingLandmarksCannotShiftAnUnmatchedMaskOrRelabelItsSource() throws Exception {
+        RenderSourceReference old = RenderSourceReference.known(ORIGIN, 10, 0, 0);
+        RenderSourceReference fresh = RenderSourceReference.known(ORIGIN, 20, 0, 3);
+        List<Detection> quality = List.of(detection(100, 100, 80, 80).withRenderSourceReference(old),
+                detection(300, 100, 80, 80).withRenderSourceReference(old),
+                detection(500, 100, 80, 80).withRenderSourceReference(old));
+        List<TrackedObject> live = List.of(
+                track(1, detection(100, 94, 80, 80).withRenderSourceReference(fresh)),
+                track(2, detection(300, 112, 80, 80).withRenderSourceReference(fresh)));
+        var result = QualityPresentationAligner.align(quality, live, 1000, 2000);
+        assertEquals(2, result.matched());
+        assertEquals(9, result.medianResidualPx());
+        assertEquals(0, result.dy());
+        assertEquals(3, result.detections().size());
+        for (int i = 0; i < quality.size(); i++) assertSame(quality.get(i), result.detections().get(i));
+    }
+
+    @Test public void unrelatedOrUnmeasuredBasisCannotBorrowTheLiveOrigin() throws Exception {
+        var fresh = RenderSourceReference.known(ORIGIN, 30, 0, 10);
+        var other = RenderSourceReference.known(
+                new RenderSourceReference.Origin(1, 2, 4, 1000, 2000, 4), 20, 0, 10);
+        var live = List.of(track(1, detection(100, 110, 80, 80).withRenderSourceReference(fresh)),
+                track(2, detection(300, 110, 80, 80).withRenderSourceReference(fresh)));
+        for (var foreign : List.of(other, RenderSourceReference.UNKNOWN)) {
+            for (var matched : List.of(fresh, foreign)) {
+                var quality = List.of(detection(100, 100, 80, 80).withRenderSourceReference(matched),
+                        detection(300, 100, 80, 80).withRenderSourceReference(matched),
+                        detection(500, 100, 80, 80).withRenderSourceReference(foreign));
+                var result = QualityPresentationAligner.align(quality, live, 1000, 2000);
+                assertEquals(0, result.dy());
+                assertSame(foreign, result.detections().get(2).getRenderSourceReference());
+                assertSame(quality.get(2), result.detections().get(2));
+            }
+        }
+    }
+
+    @Test public void coherentTranslationSurvivesSmallDisagreementInBothDirections() throws Exception {
+        for (int sign : new int[]{-1, 1}) {
+            var result = QualityPresentationAligner.align(
+                    List.of(detection(100, 100, 80, 80), detection(300, 100, 80, 80)),
+                    List.of(track(1, 100, 100 + sign * 18, 80, 80),
+                            track(2, 300, 100 + sign * 22, 80, 80)), 1000, 2000);
+            assertEquals(20 * sign, result.dy());
+            assertEquals(2, result.medianResidualPx());
+        }
+    }
+
     @Test public void zeroShiftRetainsOffscreenGeometry() throws Exception {
         QualityPresentationAligner.Result result = QualityPresentationAligner.align(
                 List.of(detection(100, 100, 80, 80), detection(300, 100, 80, 80),

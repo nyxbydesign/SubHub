@@ -71,12 +71,23 @@ final class QualityPresentationAligner {
             return new Result(copy(quality), dxValues.size(), 0, 0, 0);
         }
         if (!compatibleTargets) return new Result(copy(quality), 0, 0, 0, 0);
-        int dx = clampCorrection(median(dxValues));
-        int dy = clampCorrection(median(dyValues));
-        boolean referenced = targetBasis.isKnown();
-        for (Detection detection : quality) referenced |= detection != null
-                && detection.getRenderSourceReference().isKnown();
-        if (referenced && (dx != median(dxValues) || dy != median(dyValues))) {
+        // A correction applies to the whole plane, including unmatched regions.
+        // No member may inherit another window's origin or a measured basis
+        // inferred solely from an unreferenced observation.
+        RenderSourceReference source = null;
+        for (Detection detection : quality) {
+            if (detection == null) continue;
+            RenderSourceReference reference = detection.getRenderSourceReference();
+            if (source == null) source = reference;
+            if (!source.sameBasis(reference) || source.sourceUptimeMillis() != reference.sourceUptimeMillis()
+                    || reference.isKnown() != targetBasis.isKnown()
+                    || reference.isKnown() && !reference.sameOrigin(targetBasis)) {
+                return new Result(copy(quality), 0, 0, 0, 0);
+            }
+        }
+        int proposedX = median(dxValues), proposedY = median(dyValues);
+        int dx = clampCorrection(proposedX), dy = clampCorrection(proposedY);
+        if (targetBasis.isKnown() && (dx != proposedX || dy != proposedY)) {
             // A partial clamped shift cannot claim to have reached the target coordinate basis.
             return new Result(copy(quality), 0, 0, 0, 0);
         }
@@ -86,12 +97,10 @@ final class QualityPresentationAligner {
                     + Math.abs(dyValues.get(index) - dy));
         }
         int residual = median(residuals);
-        if (dx == 0 && dy == 0) {
-            List<Detection> unchanged = new ArrayList<>(quality.size());
-            for (Detection detection : quality) if (detection != null) {
-                unchanged.add(detection.withRenderSourceReference(targetBasis));
-            }
-            return new Result(Collections.unmodifiableList(unchanged), dxValues.size(), 0, 0, residual);
+        // Different crop sizes produce different centers even on a stationary
+        // page. Require displacement larger than the landmarks' disagreement.
+        if (Math.abs(dx) + Math.abs(dy) <= residual) {
+            return new Result(copy(quality), dxValues.size(), 0, 0, residual);
         }
         List<Detection> aligned = new ArrayList<>(quality.size());
         for (Detection detection : quality) {
