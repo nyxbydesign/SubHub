@@ -47,6 +47,7 @@ public final class TextDetectionStabilizer {
             List<Detection> detections, boolean bridgeConfirmedMiss, ScanScope scope) {
         boolean canBridge = bridgeConfirmedMiss && java.util.Objects.equals(previousScope, scope);
         previousScope = scope;
+        reconcileOcrLines(detections);
         List<Detection> stable = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         int pending = 0;
@@ -132,10 +133,52 @@ public final class TextDetectionStabilizer {
         previousScope = null;
     }
 
+    private static boolean unanchoredOcr(Detection detection) {
+        return detection.getSource() == Detection.ObservationSource.OCR
+                && (detection.getAnchorKey() == null || detection.getAnchorKey().isEmpty());
+    }
+
+    // Exact geometry wins. A shifted OCR line can inherit only a unique, mutual
+    // majority overlap. Collect both directions first so scan order cannot break ties.
+    private void reconcileOcrLines(List<Detection> detections) {
+        if (detections == null || detections.isEmpty() || observations.isEmpty()) return;
+        Map<String, Detection> lines = null;
+        for (Detection detection : detections) {
+            if (detection == null || !unanchoredOcr(detection)) continue;
+            if (lines == null) lines = new HashMap<>();
+            lines.put(key(detection), detection);
+        }
+        if (lines == null) return;
+        Map<String, String> predecessor = new HashMap<>();
+        Map<String, String> successor = new HashMap<>();
+        for (var line : lines.entrySet()) {
+            if (observations.containsKey(line.getKey())) continue;
+            Detection fresh = line.getValue();
+            for (var entry : observations.entrySet()) {
+                Observation old = entry.getValue();
+                if (old.state == State.BRIDGED || lines.containsKey(entry.getKey())
+                        || !unanchoredOcr(old.detection)
+                        || !fresh.getClassName().equals(old.detection.getClassName())
+                        || fresh.getBox().intersectionOverUnion(old.detection.getBox()) <= .5f) continue;
+                predecessor.merge(line.getKey(), entry.getKey(), (a, b) -> "");
+                successor.merge(entry.getKey(), line.getKey(), (a, b) -> "");
+            }
+        }
+        for (var match : predecessor.entrySet()) {
+            if (match.getKey().equals(successor.get(match.getValue()))) {
+                observations.put(match.getKey(), observations.remove(match.getValue()));
+            }
+        }
+    }
+
     private static String key(Detection detection) {
         String anchor = detection.getAnchorKey();
         if (anchor != null && !anchor.isEmpty()) return detection.getClassName() + '|' + anchor;
         BBox box = detection.getBox();
+        if (unanchoredOcr(detection)) {
+            return "ocr|" + detection.getClassName() + '|' + box.getX() + '|' + box.getY()
+                    + '|' + box.getWidth() + '|' + box.getHeight();
+        }
         return detection.getClassName() + '|' + box.getCenterX() / 48 + '|'
                 + box.getCenterY() / 32 + '|' + box.getWidth() / 48 + '|'
                 + box.getHeight() / 16;

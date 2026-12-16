@@ -162,6 +162,39 @@ public final class TextDetectionStabilizerTest {
         assertTrue(restored.needsConfirmation());
     }
 
+    @Test public void disjointOcrLinesInOneBucketCannotConfirmEachOther() {
+        var s = new TextDetectionStabilizer();
+        var upper = ocr(86);
+        var lower = ocr(110);
+        assertTrue(s.update(Collections.singletonList(upper)).isEmpty());
+        assertTrue(s.update(Collections.singletonList(lower)).isEmpty());
+        assertEquals(1, s.update(Arrays.asList(upper, lower)).size());
+        var both = s.update(Arrays.asList(lower, upper));
+        assertEquals(2, both.size());
+        assertTrue(both.contains(upper));
+        assertTrue(both.contains(lower));
+    }
+
+    @Test public void pixelJitterAcrossBucketBoundaryKeepsFreshOcrGeometry() {
+        var s = new TextDetectionStabilizer();
+        var first = ocr(117);
+        var next = ocr(118);
+        assertTrue(s.update(Arrays.asList(first, first)).isEmpty());
+        assertEquals(Collections.singletonList(next), s.update(Collections.singletonList(next)));
+        assertEquals(Collections.singletonList(first), s.update(Collections.singletonList(first)));
+    }
+
+    @Test public void oneOcrObservationCannotConfirmTwoAmbiguousSuccessors() {
+        var s = new TextDetectionStabilizer();
+        s.update(Collections.singletonList(ocr(120)));
+        assertTrue(s.update(Arrays.asList(ocr(115), ocr(125))).isEmpty());
+    }
+
+    private static Detection ocr(int top) {
+        return new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut", .95f,
+                new BBox(30, top, 180, 20), true, false);
+    }
+
     private static Detection text(String anchor, int top) {
         return new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", 0.9f,
                 new BBox(20, top, 300, 40), true, false,
