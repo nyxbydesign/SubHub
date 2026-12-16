@@ -11,6 +11,12 @@ public final class AppModePolicy {
     public static boolean shouldRecognize(boolean armed,
             Set<String> includedPackages,
             String foregroundPackage, String ownPackage, String inputMethodPackage) {
+        return participates(armed, foregroundPackage, ownPackage, inputMethodPackage)
+                && includedPackages != null && includedPackages.contains(clean(foregroundPackage));
+    }
+
+    public static boolean participates(boolean armed, String foregroundPackage, String ownPackage,
+            String inputMethodPackage) {
         if (!armed) return false;
         String foreground = clean(foregroundPackage);
         if ("com.android.settings".equals(foreground)
@@ -19,19 +25,29 @@ public final class AppModePolicy {
                 || foreground.equals(clean(ownPackage)) || foreground.equals(clean(inputMethodPackage))) {
             return false;
         }
-        return !foreground.isEmpty() && includedPackages != null
-                && includedPackages.contains(foreground);
+        return !foreground.isEmpty();
     }
 
     /** Never enforce time limits on device escape and permission surfaces. */
     public static boolean shouldLimit(boolean armed,
             Set<String> includedPackages,
             String foregroundPackage, String ownPackage, String inputMethodPackage, String homePackage) {
+        return shouldLimit(armed, includedPackages != null && includedPackages.contains(clean(foregroundPackage)),
+                foregroundPackage, ownPackage, inputMethodPackage, homePackage);
+    }
+
+    public static boolean shouldLimit(boolean armed, boolean included,
+            String foregroundPackage, String ownPackage, String inputMethodPackage, String homePackage) {
         String foreground = clean(foregroundPackage);
-        if (foreground.equals(clean(homePackage)) || isTransientSystemSurface(foreground)
-                || "com.android.settings".equals(foreground) || "com.google.android.settings".equals(foreground)) return false;
-        return shouldRecognize(armed, includedPackages, foreground,
-                ownPackage, inputMethodPackage);
+        return included && !foreground.equals(clean(homePackage))
+                && participates(armed, foreground, ownPackage, inputMethodPackage);
+    }
+
+    public static boolean isAppVisit(String foregroundPackage, String ownPackage, String inputMethodPackage,
+            String homePackage) {
+        String foreground = clean(foregroundPackage);
+        return !foreground.equals(clean(homePackage)) && !foreground.equals(clean(ownPackage))
+                && shouldAcceptLiveForegroundPackage(foreground, inputMethodPackage);
     }
 
     public static boolean shouldAcceptForegroundEvent(

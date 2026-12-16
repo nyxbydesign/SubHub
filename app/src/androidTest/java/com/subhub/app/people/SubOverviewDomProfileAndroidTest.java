@@ -21,6 +21,7 @@ import com.subhub.app.relationships.RelationshipPanel;
 import com.subhub.app.relationships.RelationshipUi;
 import com.subhub.app.remote.RemoteUnpairedUiFixture;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.security.KeyholderProvider;
@@ -86,8 +87,8 @@ public final class SubOverviewDomProfileAndroidTest {
             originalJournalState = journalStates.remove(journalKey);
         }
         assertTrue(context.getSharedPreferences(JOURNAL, 0).edit().clear().commit());
-        assertTrue(ControllerPinManager.setPin(context, "5729"));
-        assertTrue(ControllerPinManager.verify(context, "5729"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "5729"));
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "5729"));
         assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.BOTH));
         OnboardingState.complete(context);
         ControllerPinManager.enterSubMode();

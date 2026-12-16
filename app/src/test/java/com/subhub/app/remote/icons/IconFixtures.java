@@ -83,10 +83,14 @@ final class IconFixtures {
     static final class Authority implements AppIconExchange.Authority {
         volatile boolean active = true, published = true, mirrored = true;
         List<String> wants = Collections.singletonList(PACKAGE);
+        final java.util.Set<String> settled = java.util.concurrent.ConcurrentHashMap.newKeySet();
         @Override public boolean current(RemoteStore.Peer peer) { return active; }
         @Override public boolean published(RemoteStore.Peer peer, String name) { return published && wants.contains(name); }
         @Override public boolean mirrored(RemoteStore.Peer peer, String name) { return mirrored && wants.contains(name); }
         @Override public List<String> wanted(RemoteStore.Peer peer) { return wants; }
+        @Override public boolean settled(RemoteStore.Peer peer, String name) {
+            return active && mirrored && wants.contains(name) && settled.add(name);
+        }
     }
     interface Action { void run(Connection connection, long deadline) throws Exception; }
     static final class Outcome {

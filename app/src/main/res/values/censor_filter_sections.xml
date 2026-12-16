@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="censor_media_heading">Media</string>
+    <string name="censor_text_heading">Text</string>
+</resources>

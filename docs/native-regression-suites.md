@@ -8,8 +8,8 @@ is `none` by default. Selecting a fixed native suite adds one dependent native j
 on a fresh GitHub-hosted Linux x64 runner. PRs never opt into native execution via
 labels. There are no feature-specific native workflow files.
 
-The selectable suites are `extra-time` (21 methods), `subhub-pass` (52),
-`reconnect` (6), `battery` (34), `device-pass` (60), and `dummy-preview` (226).
+The selectable suites are `extra-time` (25 methods), `subhub-pass` (49),
+`reconnect` (6), `battery` (35), `device-pass` (62), and `dummy-preview` (228).
 These are exact inventories, not wildcards or class-wide selections. This workflow
 runs the complete selected suite; it does not accept a method-subset input.
 The retained producer's standalone selector parsing remains available to existing

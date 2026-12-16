@@ -7,6 +7,7 @@ on:
     tags:
       - "v*"
       - "!v*-dev.*"
+      - "!v*-rc*"
   workflow_dispatch:
     inputs:
       release_tag:
@@ -34,16 +35,50 @@ on:
         type: boolean
 
 permissions:
-  contents: write
-  actions: read
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
-  release:
+  scope:
     runs-on: ubuntu-latest
+    outputs:
+      change_scope: ${{ steps.scope.outputs.change_scope }}
+    steps:
+      - uses: actions/checkout@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Classify changes
+        id: scope
+        shell: bash
+        env:
+          DEV_PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          scope=android
+          if [[ "$DEV_PUSH" == "true" ]]; then
+            scope="$(python3 scripts/android_change_scope.py dev_push "$PUSH_BEFORE" "$GITHUB_SHA")"
+          fi
+          case "$scope" in
+            docs|tooling|android) echo "change_scope=$scope" >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
+          echo "Change scope: $scope"
+
+  release:
+    needs: scope
+    if: needs.scope.outputs.change_scope == 'android'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
     env:
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
       BUILD_REF: ${{ inputs.build_ref || inputs.release_tag || github.sha }}
@@ -69,8 +104,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          resolved_rc="$(python3 scripts/require_active_rc.py --repository "$GITHUB_REPOSITORY" \
+            --resolve-dev-candidate --previous-revision "$PUSH_BEFORE")"
           dev_sequence="$(python3 scripts/dev_release_cycle.py \
             --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" --run-number "$CI_RUN_NUMBER")"
+          echo "RESOLVED_RC=$resolved_rc" >> "$GITHUB_ENV"
           echo "DEV_SEQUENCE=$dev_sequence" >> "$GITHUB_ENV"
       - name: Verify tag and version metadata
         id: version
@@ -86,6 +124,7 @@ jobs:
           if [[ "$DEV_BUILD" == "true" ]]; then
             python3 scripts/release_version.py \
               --ci-run-number "$CI_RUN_NUMBER" --dev-build --dev-sequence "$DEV_SEQUENCE" \
+              --resolved-release-candidate "$RESOLVED_RC" \
               --github-output "${GITHUB_OUTPUT}"
           elif [[ "$PUBLISH_RELEASE" == "true" ]]; then
             # A stable tag must identify the tested source on master, never an arbitrary branch.
@@ -110,7 +149,19 @@ jobs:
           if [[ "$DEV_BUILD" == "true" ]]; then
             echo "RELEASE_TAG=$EFFECTIVE_TAG" >> "$GITHUB_ENV"
           fi
-      - name: Require exact-source canonical CI
+      - name: Enforce the active release candidate series
+        if: env.PUBLISH_RELEASE == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/require_active_rc.py --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG"
+      - name: Require a published release candidate before stable signing
+        if: env.PUBLISH_RELEASE == 'true' && env.DEV_BUILD != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 scripts/require_published_rc.py --repository "$GITHUB_REPOSITORY" \
+            --run-id "$GITHUB_RUN_ID" --stable-tag "$RELEASE_TAG"
+      - name: Require canonical CI for release content
         if: env.PUBLISH_RELEASE == 'true'
         timeout-minutes: 15
         env:
@@ -118,7 +169,7 @@ jobs:
         run: |
           wait_args=()
           if [[ "$DEV_BUILD" == "true" ]]; then
-            wait_args+=(--wait-for-dev-ci)
+            wait_args+=(--wait-for-dev-ci --allow-same-tree-pr-ci)
           fi
           python3 scripts/verify_canonical_ci.py verify --repository "$GITHUB_REPOSITORY" "${wait_args[@]}"
       - name: Test private candidate tooling
@@ -136,19 +187,27 @@ jobs:
           SUBHUB_SIGNING_STORE_PASSWORD: ${{ secrets.SUBHUB_SIGNING_STORE_PASSWORD }}
           SUBHUB_SIGNING_KEY_ALIAS: ${{ secrets.SUBHUB_SIGNING_KEY_ALIAS }}
           SUBHUB_SIGNING_KEY_PASSWORD: ${{ secrets.SUBHUB_SIGNING_KEY_PASSWORD }}
+          APK_VERSION_NAME: ${{ steps.version.outputs.display_version_name }}
+          EXPECTED_VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          RELEASE_CANDIDATE: ${{ steps.version.outputs.release_candidate }}
         run: |
           test -n "$SUBHUB_SIGNING_STORE_PASSWORD"
           test -n "$SUBHUB_SIGNING_KEY_ALIAS"
           test -n "$SUBHUB_SIGNING_KEY_PASSWORD"
           build_args=("-PimmediateQualityExperiment=${IMMEDIATE_QUALITY_EXPERIMENT}" "-PreplacementLabCandidate=${REPLACEMENT_LAB_CANDIDATE}" "-PdevBuild=$DEV_BUILD")
+          bundled_candidate=false
           if [[ "$PUBLISH_RELEASE" == "true" || "$REPLACEMENT_LAB_CANDIDATE" == "true" ]]; then
             build_args+=("-PciRunNumber=$CI_RUN_NUMBER")
           fi
           if [[ "$DEV_BUILD" == "true" ]]; then
             build_args+=("-PdevSequence=$DEV_SEQUENCE")
+            if [[ -n "$RELEASE_CANDIDATE" ]]; then
+              build_args+=("-PciReleaseCandidate=$RELEASE_CANDIDATE")
+              bundled_candidate=true
+            fi
           fi
           if [[ "$PUBLISH_RELEASE" == "true" ]]; then
-            # Canonical CI already checked this exact default-profile source; only the release variant remains.
+            # Canonical CI already checked this default-profile tree; only the release variant remains.
             ./gradlew --max-workers=2 --stacktrace lintRelease assembleRelease "${build_args[@]}"
           else
             # Private experimental flags change the tested configuration and require their own qualification.
@@ -158,9 +217,11 @@ jobs:
             app/build/generated/source/buildConfig/release/com/subhub/app/BuildConfig.java
           grep -F "REPLACEMENT_LAB_CANDIDATE = ${REPLACEMENT_LAB_CANDIDATE};" \
             app/build/generated/source/buildConfig/release/com/subhub/app/BuildConfig.java
-          grep -F "VERSION_CODE = ${{ steps.version.outputs.version_code }};" \
+          grep -F "BUNDLED_RELEASE_CANDIDATE = ${bundled_candidate};" \
             app/build/generated/source/buildConfig/release/com/subhub/app/BuildConfig.java
-          grep -F 'VERSION_NAME = "${{ steps.version.outputs.version_name }}";' \
+          grep -F "VERSION_CODE = ${EXPECTED_VERSION_CODE};" \
+            app/build/generated/source/buildConfig/release/com/subhub/app/BuildConfig.java
+          grep -F "VERSION_NAME = \"${APK_VERSION_NAME}\";" \
             app/build/generated/source/buildConfig/release/com/subhub/app/BuildConfig.java
       - name: Verify release signatures
         shell: bash
@@ -256,7 +317,7 @@ jobs:
         if: env.PUBLISH_RELEASE == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          DISPLAY_VERSION_NAME: ${{ steps.version.outputs.display_version_name }}
         run: |
           set -euo pipefail
 
@@ -268,7 +329,7 @@ jobs:
             fi
             gh release edit "${RELEASE_TAG}" \
               --notes-file dist/release-notes.md \
-              --title "SubHub ${VERSION_NAME}"
+              --title "SubHub ${DISPLAY_VERSION_NAME}"
           else
             if [[ "$DEV_BUILD" == "true" ]]; then
               tag_status=0
@@ -276,11 +337,11 @@ jobs:
               test "$tag_status" -eq 2
               gh release create "$RELEASE_TAG" --draft --prerelease --latest=false \
                 --target "$(git rev-parse HEAD)" --notes-file dist/release-notes.md \
-                --title "SubHub ${VERSION_NAME}"
+                --title "SubHub ${DISPLAY_VERSION_NAME}"
             else
               gh release create "${RELEASE_TAG}" \
                 --draft --verify-tag --notes-file dist/release-notes.md \
-                --title "SubHub ${VERSION_NAME}"
+                --title "SubHub ${DISPLAY_VERSION_NAME}"
             fi
           fi
 
@@ -317,6 +378,11 @@ jobs:
               raise SystemExit(f"Release asset mismatch: expected {expected}, got {actual}")
           PY
 
+          python3 scripts/require_active_rc.py --repository "$GITHUB_REPOSITORY" --tag "$RELEASE_TAG"
+          if [[ "$DEV_BUILD" != "true" ]]; then
+            python3 scripts/require_published_rc.py --repository "$GITHUB_REPOSITORY" \
+              --run-id "$GITHUB_RUN_ID" --stable-tag "$RELEASE_TAG"
+          fi
           gh release edit "${RELEASE_TAG}" --draft=false
 
       - name: Record private signed-build provenance

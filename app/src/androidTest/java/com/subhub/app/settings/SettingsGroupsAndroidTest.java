@@ -15,6 +15,7 @@ import androidx.test.uiautomator.UiDevice;
 import androidx.test.uiautomator.Until;
 import com.subhub.app.R;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import org.junit.*;
 import java.util.*;
 
@@ -30,9 +31,9 @@ public class SettingsGroupsAndroidTest {
         consentBefore=new HashMap<>(context.getSharedPreferences(com.subhub.app.security.SubFeaturePolicy.STORE,0).getAll());
         new SettingsRepository(InstrumentationRegistry.getInstrumentation().getTargetContext()).preferences().edit()
                 .remove(com.subhub.app.security.DeviceRolePreferences.KEY_MODE).commit();
-        ControllerPinManager.setPin(
+        ControllerWorkspaceTestFixture.setPin(
                 InstrumentationRegistry.getInstrumentation().getTargetContext(), "2468");
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
     }
 
     @After
@@ -48,7 +49,8 @@ public class SettingsGroupsAndroidTest {
             scenario.onActivity(a -> {
                 List<String> keys = new ArrayList<>();
                 collect(a.findViewById(android.R.id.content), keys);
-                assertEquals(Arrays.asList("settings:privacy", "settings:notifications", "settings:permissions", "settings:help"), keys);
+                assertEquals(Arrays.asList("settings:device", "settings:connections", "settings:privacy",
+                        "settings:notifications", "settings:permissions", "settings:app", "settings:help"), keys);
                 assertTrue(a.findViewById(R.id.settings_connections_security).isShown());
                 assertNull(a.findViewById(R.id.settings_connection));
                 assertNull(a.findViewById(R.id.apps_card));
@@ -58,12 +60,24 @@ public class SettingsGroupsAndroidTest {
                 assertTrue(a.findViewById(R.id.privacy_discreet_toggle).isShown());
                 assertTrue(a.findViewById(R.id.button_help).isShown());
                 assertTrue(a.findViewById(R.id.android_access_card).isShown());
+                View discreet = (View) a.findViewById(R.id.privacy_discreet_toggle).getParent();
+                View appLock = (View) a.findViewById(R.id.privacy_lock_toggle).getParent();
+                assertEquals("Privacy switches have a small gap between their rows",
+                        a.getResources().getDimensionPixelSize(R.dimen.ui_gap_control),
+                        appLock.getTop() - discreet.getBottom());
                 int[] privacy = new int[2], permission = new int[2];
                 a.findViewById(R.id.privacy_discreet_toggle).getLocationOnScreen(privacy);
                 a.findViewById(R.id.android_access_card).getLocationOnScreen(permission);
                 assertTrue(permission[1] > privacy[1]);
-                for (String key : keys)
-                    assertFalse(a.findViewById(android.R.id.content).findViewWithTag(key).isClickable());
+                for (String key : keys) {
+                    View heading = a.findViewById(android.R.id.content).findViewWithTag(key);
+                    assertTrue(heading instanceof com.subhub.app.people.OverviewUi.HomeHeader);
+                    assertSame(heading, ((ViewGroup) heading.getParent()).getChildAt(0));
+                    assertNotNull(heading.findViewWithTag("home_card_underline"));
+                    assertTrue(androidx.core.view.ViewCompat.isAccessibilityHeading(
+                            heading.findViewWithTag("home_card_title")));
+                    assertFalse(heading.isClickable());
+                }
             });
             scenario.recreate();
             scenario.onActivity(a -> {
@@ -105,7 +119,26 @@ public class SettingsGroupsAndroidTest {
                 assertTrue(a.findViewById(R.id.button_accessibility_settings).isEnabled());
                 assertNotNull(a.findViewById(R.id.switch_hardcore_mode));
                 assertTrue(a.findViewById(R.id.switch_hardcore_mode).isEnabled());
+                View hardcoreCard = a.findViewById(R.id.hardcore_card);
+                assertTrue(hardcoreCard.findViewWithTag("home_card_header") instanceof com.subhub.app.people.OverviewUi.HomeHeader);
+                assertNotNull(hardcoreCard.findViewWithTag("home_card_underline"));
             });
+            page.onActivity(a -> {
+                View root = a.findViewById(android.R.id.content);
+                View app = root.findViewWithTag("settings_app_actions");
+                assertTrue(app.findViewWithTag("settings_gag_setup").isShown());
+                assertNull(a.findViewById(R.id.android_access_card).findViewWithTag("settings_gag_setup"));
+            });
+            onView(withTagValue(org.hamcrest.Matchers.is((Object)"settings_gag_setup")))
+                    .perform(revealAboveNavigation(), click());
+            com.subhub.app.atmosphere.GagActivity keyboard = resumed(com.subhub.app.atmosphere.GagActivity.class);
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                assertTrue(keyboard.findViewById(R.id.local_keyboard_options)
+                        .findViewWithTag("keyboard_tab:0").isSelected());
+                assertTrue(keyboard.findViewById(R.id.primary_header_settings).isShown());
+                assertTrue(keyboard.findViewById(R.id.bottom_navigation).isShown());
+            });
+            androidx.test.espresso.Espresso.pressBack();resumed(GlobalSettingsActivity.class);awaitFocusedFrame(page);
             onView(withTagValue(org.hamcrest.Matchers.is((Object)"settings_language"))).perform(revealAboveNavigation());
             com.subhub.app.UiRefreshWitness.capture(resumed(GlobalSettingsActivity.class), "sub-settings-language");
             onView(withTagValue(org.hamcrest.Matchers.is((Object)"settings_language"))).perform(click());
@@ -190,7 +223,7 @@ public class SettingsGroupsAndroidTest {
         for (com.subhub.app.security.DeviceRolePreferences.Mode mode : com.subhub.app.security.DeviceRolePreferences.Mode.values()) {
             new SettingsRepository(context).preferences().edit().putString(
                     com.subhub.app.security.DeviceRolePreferences.KEY_MODE, mode.name()).commit();
-            ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
             try (ActivityScenario<GlobalSettingsActivity> page = ActivityScenario.launch(GlobalSettingsActivity.class)) {
                 assertNoProfileControls(page); page.recreate(); assertNoProfileControls(page);
             }
@@ -240,7 +273,6 @@ public class SettingsGroupsAndroidTest {
                     .check(androidx.test.espresso.assertion.ViewAssertions.matches(androidx.test.espresso.matcher.ViewMatchers.isDisplayed()));
             assertFalse(ControllerPinManager.isDomModeActive());
             onView(androidx.test.espresso.matcher.ViewMatchers.withText(android.R.string.cancel)).perform(click());
-            assertFalse(com.subhub.app.security.SubFeaturePolicy.hardcoreOverride(InstrumentationRegistry.getInstrumentation().getTargetContext()));
         }
     }
     @Test @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
@@ -306,7 +338,6 @@ public class SettingsGroupsAndroidTest {
             assertEquals("A detached observer must not finish the synthetic flow", revision,
                     settings.getLong("sub_feature_policy_revision", 0));
             assertFalse(new com.subhub.app.security.HardcoreModeManager(context).isRequested());
-            assertFalse(com.subhub.app.security.SubFeaturePolicy.hardcoreOverride(context));
         }
     }
 

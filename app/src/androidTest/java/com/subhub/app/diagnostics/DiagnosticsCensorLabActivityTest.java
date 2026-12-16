@@ -19,6 +19,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 
 import com.subhub.app.R;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 
 import org.junit.Before;
 import org.junit.Assume;
@@ -32,9 +33,9 @@ public final class DiagnosticsCensorLabActivityTest {
     @Before public void resetSession() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
         if (!ControllerPinManager.isConfigured(context)) {
-            ControllerPinManager.setPin(context, "2468");
+            ControllerWorkspaceTestFixture.setPin(context, "2468");
         }
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         if (CensorLabRecorder.isActive()) CensorLabRecorder.stop(context);
     }
 

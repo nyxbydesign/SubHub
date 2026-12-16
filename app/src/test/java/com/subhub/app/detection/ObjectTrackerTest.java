@@ -10,6 +10,25 @@ import java.util.Collections;
 import java.util.List;
 
 public final class ObjectTrackerTest {
+    @Test public void visualRetirementPreservesExactTextTrackIdentityAndAge() {
+        ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder().build());
+        Detection visual = detection(new BBox(10, 10, 50, 50));
+        Detection text = new Detection("explicit_language", "text_smut", 0.99f,
+                new BBox(120, 150, 120, 20), false, false).withObservation(
+                        Detection.ObservationSource.ACCESSIBILITY, Detection.GeometryQuality.EXACT,
+                        "synthetic:paragraph");
+        List<TrackedObject> tracks = tracker.update(java.util.Arrays.asList(visual, text), 1_000_000_000L);
+        TrackedObject originalText = tracks.stream().filter(track -> "text_smut".equals(track.getCategory()))
+                .findFirst().get();
+        int id = originalText.getId();
+        assertEquals(1, tracker.clearVisualTracks());
+        assertEquals(1, tracker.activeTracks().size());
+        assertTrue(originalText == tracker.activeTracks().get(0));
+        assertEquals(id, tracker.activeTracks().get(0).getId());
+        assertEquals(1_000_000_000L, tracker.activeTracks().get(0).getLastSeenNanos());
+        assertEquals(0, tracker.clearVisualTracks());
+    }
+
     @Test
     public void nearbyDetectionsRetainTrackIdentity() {
         DetectorConfig config = DetectorConfig.builder().trackingSmoothing(0.5f).build();

@@ -27,6 +27,7 @@ public enum PenanceInfraction {
     public String preferenceKey() { return preferenceKey; }
     public int defaultCents() { return defaultCents; }
     public boolean enabledByDefault() { return enabledByDefault; }
+    public boolean retired() { return this == WATCHED_APP_OPEN; }
 
     @StringRes int historyLabel() {
         return switch (this) {

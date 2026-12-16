@@ -17,6 +17,7 @@ import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.view.ViewCompat;
 import com.subhub.app.R;
 import com.subhub.app.people.FeatureConsentView;
 import com.subhub.app.people.InternalSubData;
@@ -29,16 +30,20 @@ import com.subhub.app.util.AsyncUiScope;
 import com.subhub.app.util.StateToggle;
 import com.subhub.app.util.ThemedDialogs;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.function.BooleanSupplier;
 
-/** Inline profile switch. Only an explicit enable starts the ordered Android permission flow. */
+/** Inline profile switch. Allow the sharing phone to finish an interrupted Android permission flow. */
 public final class FullAccessSetup {
     private static final List<String> STEPS = List.of("contacts", "notifications", "sms", "apps", "files", "screen");
     private final AppCompatActivity host;
     private final Context app;
     private final LinearLayout panel;
+    private final LinearLayout demoToggleSlot;
+    private boolean initialPaintPending;
+    private boolean hardcoreBlocked;
     private final FeatureConsentView features;
     private final BooleanSupplier allowed;
     private final DemoFullAccess demo;
@@ -71,6 +76,8 @@ public final class FullAccessSetup {
                 ControllerPinManager.domWorkspaceRevision()) : null;
         hardcore = demo == null ? new HardcoreModeManager(app) : null;
         hardcoreSettings = demo == null ? app.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0) : null;
+        demoToggleSlot = demo == null ? null : PersonUi.column(host);
+        if (demoToggleSlot != null) parent.addView(demoToggleSlot, new LinearLayout.LayoutParams(-1, -2));
         panel = PersonUi.column(host);
         parent.addView(panel, new LinearLayout.LayoutParams(-1, -2));
         work = AsyncUiScope.forPage(host);
@@ -104,6 +111,35 @@ public final class FullAccessSetup {
             List<String> steps = state.getStringArrayList("full_access_steps");
             if (steps != null) remaining.addAll(steps);
         }
+        if (allowed.getAsBoolean() && !showable()) {
+            renderHardcoreUnavailable();
+        } else if (allowed.getAsBoolean()) {
+            // Seed the actual control from the saved local choice before the editor can draw.
+            // Pairing and permission discovery remain on the existing worker.
+            installToggle(demo == null ? FullAccessGrant.hasLocalChoice(app) : demo.current());
+            featureToggle.setEnabled(false);
+            deferInitialPaint();
+        }
+    }
+
+    private void deferInitialPaint() {
+        initialPaintPending = true;
+        View root = host.findViewById(android.R.id.content);
+        root.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                if (initialPaintPending) return false;
+                root.getViewTreeObserver().removeOnPreDrawListener(this);
+                return true;
+            }
+        });
+        // Do not hold the whole editor indefinitely if the local state worker is slow.
+        root.postDelayed(this::releaseInitialPaint, 350);
+    }
+
+    private void releaseInitialPaint() {
+        if (!initialPaintPending) return;
+        initialPaintPending = false;
+        host.findViewById(android.R.id.content).invalidate();
     }
 
     public void resume() {
@@ -115,6 +151,7 @@ public final class FullAccessSetup {
 
     public void pause() {
         resumed = false;
+        releaseInitialPaint();
         if (hardcoreSettings != null) hardcoreSettings.unregisterOnSharedPreferenceChangeListener(hardcoreChange);
     }
 
@@ -131,32 +168,48 @@ public final class FullAccessSetup {
     private void refresh() {
         if (!resumed || !allowed.getAsBoolean()) return;
         if (!showable()) {
-            hide();
+            renderHardcoreUnavailable();
             return;
         }
+        if (hardcoreBlocked) featureToggle.setEnabled(false);
         work.load("profile-full-access-state", () -> {
             if (demo != null) return new State(demo.current(), demo.available(), "", "", 0,
-                    FullAccessFiles.setupState(app, true, 0), DemoFullAccess.notificationChoice(app));
+                    FullAccessFiles.setupState(app, true, 0), DemoFullAccess.notificationChoice(app), List.of(), false);
             long epoch = FullAccessGrant.epoch(app);
-            return new State(epoch >= 0, FullAccessGrant.eligible(app), FullAccessGrant.pairedDom(app),
-                    FullAccessGrant.pairedDomKey(app), epoch, FullAccessFiles.setupState(app, false, epoch), FullAccessDataSources.notificationChoice(app));
+            if (current(epoch)) FullAccessDataSources.reconcileGrantedScopes(app, epoch);
+            return new State(FullAccessGrant.hasLocalChoice(app), FullAccessGrant.eligible(app),
+                    FullAccessGrant.pairedDom(app),
+                    FullAccessGrant.pairedDomKey(app), epoch, FullAccessFiles.setupState(app, false, epoch),
+                    FullAccessDataSources.notificationChoice(app), unfinishedPermissions(epoch),
+                    FullAccessGrant.deviceStatusSince(app, epoch) > 0);
         }, state -> {
             if (!resumed || !allowed.getAsBoolean()) return;
-            if (showable()) render(state);
-            else hide();
-        }, failure -> { if (resumed) notice(R.string.full_access_unavailable); });
+            try {
+                if (showable()) render(state);
+                else renderHardcoreUnavailable();
+            } finally {
+                releaseInitialPaint();
+            }
+        }, failure -> {
+            releaseInitialPaint();
+            if (resumed) notice(R.string.full_access_unavailable);
+        });
     }
 
     private boolean showable() { return demo != null || hardcore.isEnabled(); }
 
-    private void hide() {
+    private void renderHardcoreUnavailable() {
         work.cancel("profile-full-access-state");
-        if (featureToggle != null) {
-            features.removeView((View) featureToggle.getParent());
-            featureToggle = null;
-        }
+        hardcoreBlocked = true;
+        CompoundButton toggle = installToggle(false);
+        toggle.setOnCheckedChangeListener(null);
+        toggle.setChecked(false);
+        toggle.setEnabled(true);
+        ((View) toggle.getParent()).setAlpha(0.55f);
+        ViewCompat.setStateDescription(toggle, host.getString(R.string.full_access_requires_hardcore));
         if (confirmation != null) confirmation.dismiss();
         panel.removeAllViews();
+        releaseInitialPaint();
         remaining.clear();
         pending = null;
         launched = false;
@@ -165,23 +218,35 @@ public final class FullAccessSetup {
         exportEpoch = -1;
     }
 
-    private void render(State state) {
-        panel.removeAllViews();
-        CompoundButton toggle;
+    private CompoundButton installToggle(boolean enabled) {
+        if (featureToggle != null) return featureToggle;
         if (features != null) {
-            if (featureToggle == null)
-                featureToggle = features.editable("blackmail", R.string.full_access_title, state.enabled);
-            toggle = featureToggle;
+            featureToggle = features.editable("blackmail", R.string.full_access_title, enabled,
+                    () -> hardcoreBlocked || !showable(), () -> {
+                        if (!showable()) notice(R.string.full_access_requires_hardcore);
+                        else refresh();
+                    });
         } else {
-            toggle = (StateToggle) host.getLayoutInflater().inflate(R.layout.view_form_toggle, panel, false);
+            StateToggle toggle = (StateToggle) host.getLayoutInflater()
+                    .inflate(R.layout.view_form_toggle, demoToggleSlot, false);
             toggle.setText(R.string.full_access_title);
             toggle.setTag("full_access_toggle");
-            panel.addView(toggle, new LinearLayout.LayoutParams(-1, -2));
+            toggle.setChecked(enabled);
+            demoToggleSlot.addView(toggle, new LinearLayout.LayoutParams(-1, -2));
+            featureToggle = toggle;
         }
+        return featureToggle;
+    }
+
+    private void render(State state) {
+        panel.removeAllViews();
+        CompoundButton toggle = installToggle(state.enabled);
         toggle.setOnCheckedChangeListener(null);
+        hardcoreBlocked = false;
+        if (features != null) ((View) toggle.getParent()).setAlpha(1f);
         toggle.setChecked(state.enabled);
-        toggle.setEnabled((state.enabled || state.eligible) && pending == null && remaining.isEmpty()
-                && !work.isPending("profile-full-access-switch"));
+        toggle.setEnabled(canChangeGrant(state.enabled, state.eligible, pending != null || !remaining.isEmpty(),
+                work.isPending("profile-full-access-switch")));
         toggle.setOnCheckedChangeListener((button, next) -> {
             toggle.setEnabled(false);
             if (next) confirm(state);
@@ -189,9 +254,11 @@ public final class FullAccessSetup {
         });
         if (!state.enabled && !state.eligible && demo == null)
             PersonUi.text(panel, host.getString(R.string.full_access_pair_needed), false);
-        if (state.enabled && pending == null && remaining.isEmpty()) {
-            boolean reviewNotifications = state.notifications != null && state.notifications.textSince() == 0
-                    && FullAccessDataSources.hasNotificationAccess(app);
+        if (state.enabled && state.epoch >= 0 && pending == null && remaining.isEmpty()) {
+            if (demo == null && !state.unfinished.isEmpty())
+                PersonUi.action(panel, R.string.full_access_finish_permissions, () -> resumePermissions(state), false);
+            boolean reviewNotifications = FullAccessDataSources.hasNotificationAccess(app)
+                    && (state.notifications == null ? demo != null : state.notifications.textSince() == 0);
             boolean reviewFiles = state.files == FullAccessFiles.Setup.PAIRED_REVIEW;
             if (reviewNotifications || reviewFiles) {
                 int title = reviewNotifications && reviewFiles ? R.string.blackmail_access_review
@@ -213,7 +280,8 @@ public final class FullAccessSetup {
                 }, false);
             }
         }
-        if (state.enabled && pending == null && remaining.isEmpty() && !FullAccessDataSources.hasSmsAccess(app)) {
+        if (state.enabled && state.epoch >= 0 && pending == null && remaining.isEmpty()
+                && !FullAccessDataSources.hasSmsAccess(app)) {
             PersonUi.action(panel, demo == null ? R.string.full_access_import_sms : R.string.demo_full_access_sms_import,
                     () -> {
                         if (!resumed || !allowed.getAsBoolean() || exportEpoch >= 0) return;
@@ -225,6 +293,37 @@ public final class FullAccessSetup {
                         }
                     }, false);
         }
+    }
+
+    // An Android permission flow must not disable the existing local revoke control.
+    static boolean canChangeGrant(boolean enabled, boolean eligible, boolean setupRunning, boolean saving) {
+        return !saving && (enabled || eligible && !setupRunning);
+    }
+
+    private List<String> unfinishedPermissions(long epoch) {
+        if (epoch < 0) return List.of();
+        List<String> steps = new ArrayList<>();
+        if (!FullAccessDataSources.isScopeEnabled(app, "apps")
+                || Build.VERSION.SDK_INT >= 28 && !FullAccessDataSources.hasUsageAccess(app)) steps.add("apps");
+        for (String scope : List.of("contacts", "notifications", "sms")) {
+            boolean ready = FullAccessDataSources.isScopeEnabled(app, scope)
+                    && "ok".equals(FullAccessDataSources.permissionState(app, scope));
+            if (!ready && (!"sms".equals(scope) || FullAccessDataSources.hasSmsAccess(app)
+                    || app.getPackageManager().hasSystemFeature(PackageManager.FEATURE_TELEPHONY)
+                            && FullAccessDataSources.canRequestSmsPermission(app))) steps.add(scope);
+        }
+        return steps;
+    }
+
+    private void resumePermissions(State state) {
+        if (!resumed || !showable() || !allowed.getAsBoolean() || demo != null || confirmation != null
+                || pending != null || !remaining.isEmpty() || work.isPending("profile-full-access-switch")
+                || work.isPending("profile-full-access-write")) return;
+        flow = state.epoch;
+        notificationsDisclosed = state.notificationsPreviouslyDisclosed;
+        remaining.addAll(state.unfinished);
+        advance();
+        refresh();
     }
 
     private void reviewAccess(State state, int title, boolean notifications, boolean files) {
@@ -260,8 +359,7 @@ public final class FullAccessSetup {
             return;
         }
         work.loadSerial("profile-full-access-write", () -> current(state.epoch)
-                && (demo == null ? FullAccessDataSources.renewNotifications(app, state.notifications)
-                : demo.renewNotifications(state.notifications)), saved -> {
+                && approveNotificationReview(state), saved -> {
             if (!saved) notice(R.string.full_access_setup_failed);
             else FullAccessNotificationListener.reconcileIfConnected();
             advance();
@@ -271,6 +369,12 @@ public final class FullAccessSetup {
             advance();
             refresh();
         });
+    }
+
+    private boolean approveNotificationReview(State state) {
+        if (demo == null) return FullAccessDataSources.renewNotifications(app, state.notifications);
+        if (state.notifications == null) return demo.enableNotifications(true);
+        return demo.renewNotifications(state.notifications);
     }
 
     private void confirm(State state) {
@@ -290,12 +394,28 @@ public final class FullAccessSetup {
 
     private void switchGrant(State state, boolean next) {
         if (!resumed || !allowed.getAsBoolean() || !showable()) { refresh(); return; }
+        if (!next) {
+            // A late Android result or worker callback must not resume a canceled setup.
+            work.cancel("profile-full-access-advance");
+            work.cancel("profile-full-access-state");
+            remaining.clear();
+            pending = null;
+            flow = -1;
+            launched = false;
+            exportEpoch = -1;
+            notificationsDisclosed = false;
+        }
         work.loadSerial("profile-full-access-switch", () -> {
             if (!allowed.getAsBoolean() || !showable()) return -1L;
             if (demo != null) return demo.setEnabled(next) ? 0L : -1L;
             if (!ProfileStore.mayEdit(app, false)) return -1L;
             if (!next) return FullAccessGrant.disable(app) ? 0L : -1L;
-            return FullAccessGrant.enable(app, state.pairKey) ? FullAccessGrant.epoch(app) : -1L;
+            if (!FullAccessGrant.enable(app, state.pairKey)) return -1L;
+            long epoch = FullAccessGrant.epoch(app);
+            // The installed-app list has no Android Usage Access dependency. Save its existing
+            // setup choice before any unrelated permission screen can interrupt the flow.
+            if (current(epoch)) FullAccessDataSources.enableScope(app, "apps", false);
+            return epoch;
         }, epoch -> {
             if (epoch < 0) notice(R.string.full_access_setup_failed);
             if (next && epoch >= 0) {
@@ -435,5 +555,6 @@ public final class FullAccessSetup {
     }
 
     private record State(boolean enabled, boolean eligible, String paired, String pairKey,
-            long epoch, FullAccessFiles.Setup files, FullAccessNotificationListener.Choice notifications) { }
+            long epoch, FullAccessFiles.Setup files, FullAccessNotificationListener.Choice notifications,
+            List<String> unfinished, boolean notificationsPreviouslyDisclosed) { }
 }

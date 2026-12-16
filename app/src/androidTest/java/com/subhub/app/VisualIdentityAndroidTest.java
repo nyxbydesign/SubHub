@@ -35,6 +35,7 @@ import com.subhub.app.penance.PayPalCredentialStore;
 import com.subhub.app.penance.PenanceInfraction;
 import com.subhub.app.penance.PenanceManager;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
 
@@ -67,8 +68,8 @@ public final class VisualIdentityAndroidTest {
             before.put(prefs, prefs.getAll());
         }
         OnboardingState.complete(context);
-        ControllerPinManager.setPin(context, "2468");
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.setPin(context, "2468");
+        ControllerWorkspaceTestFixture.selectDom();
         context.getSharedPreferences("subhub_privacy", 0).edit().putBoolean("app_lock", false).commit();
         context.getPackageManager().getApplicationInfo("com.android.chrome", 0);
         context.getPackageManager().getApplicationInfo("com.android.settings", 0);
@@ -107,13 +108,13 @@ public final class VisualIdentityAndroidTest {
 
     @Test public void secondaryPagesUseReadableLayoutsAndFullTouchTargets() throws Exception {
         for (String page : new String[] {"help.HelpActivity", "help.PermissionSetupActivity",
-                "settings.SetupAppsActivity", "people.LocalAppsActivity", "people.ServiceDurationActivity", "security.AuthenticatorActivity",
-                "privacy.PrivacyActivity", "stats.StatsActivity", "stats.AchievementsActivity",
+                "people.LocalAppsActivity", "security.AuthenticatorActivity",
+                "stats.StatsActivity", "stats.AchievementsActivity",
                 "subliminal.SubliminalSettingsActivity", "popup.PopupStormActivity",
                 "capture.CustomImagesActivity", "capture.ExportActivity",
                 "capture.export.ExportAppearanceActivity",
                 "diagnostics.DiagnosticsActivity",
-                "update.UpdatesActivity", "people.ServiceDurationActivity"}) review(page);
+                "update.UpdatesActivity"}) review(page);
         finishReview("secondary");
     }
 
@@ -129,7 +130,7 @@ public final class VisualIdentityAndroidTest {
         }
         try (ActivityScenario<OnboardingActivity> page = ActivityScenario.launch(
                 new Intent(context, OnboardingActivity.class).putExtra(OnboardingActivity.REPLAY, true))) {
-            String[] setupPages = {"sub_apps", "sub_allowed_features", "sub_hardcore", "dom_wallet", "dom_censor", "device_permissions"};
+            String[] setupPages = {"sub_allowed_features", "sub_hardcore", "dom_wallet", "dom_censor", "device_permissions"};
             for (int step = 0; step < setupPages.length; step++) {
                 com.subhub.app.onboarding.OnboardingTestSupport.goTo(page, setupPages[step]);
                 settle();
@@ -244,8 +245,7 @@ public final class VisualIdentityAndroidTest {
         Class<? extends Activity> type = (Class<? extends Activity>) Class.forName("com.subhub.app." + name);
         Intent intent = new Intent(context, type);
         if (type == MainActivity.class) intent.setAction(Intent.ACTION_MAIN);
-        if (type == com.subhub.app.people.LocalAppsActivity.class
-                || type == com.subhub.app.people.ServiceDurationActivity.class)
+        if (type == com.subhub.app.people.LocalAppsActivity.class)
             intent.putExtra(com.subhub.app.people.PersonRoutes.EXTRA_PERSON_ID,
                     com.subhub.app.people.PersonId.LOCAL.value());
         try (ActivityScenario<? extends Activity> page = ActivityScenario.launch(intent)) {

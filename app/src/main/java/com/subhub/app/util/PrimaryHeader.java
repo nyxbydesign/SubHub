@@ -10,6 +10,7 @@ import androidx.annotation.StringRes;
 import androidx.core.view.ViewCompat;
 
 import com.subhub.app.R;
+import com.subhub.app.security.ControllerEditMode;
 
 /** Shared, accessible header geometry for primary destinations and secondary pages. */
 public final class PrimaryHeader {
@@ -39,9 +40,6 @@ public final class PrimaryHeader {
             title.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_FULL);
         }
         title.setText(titleRes);
-        TextView role = root.findViewById(R.id.header_role_badge);
-        if (role != null) role.setText(com.subhub.app.security.DeviceRolePreferences.isDomWorkspace(root.getContext())
-                ? R.string.role_dom : R.string.role_sub);
         subtitle.setText(subtitleRes == 0 ? "" : root.getResources().getString(subtitleRes));
         subtitle.setVisibility(subtitleRes == 0 ? View.GONE : View.VISIBLE);
         fitHeader(root, icon, title, iconRes != 0, keepIcon);
@@ -58,6 +56,7 @@ public final class PrimaryHeader {
         ImageView settings = root.findViewById(R.id.primary_header_settings);
         if (settings == null) return;
         settings.setVisibility(View.VISIBLE);
+        updateRoleVisibility(root);
         settings.setSelected(selected);
         ViewCompat.setAccessibilityDelegate(settings, new androidx.core.view.AccessibilityDelegateCompat() {
             @Override public void onInitializeAccessibilityNodeInfo(View host,
@@ -69,11 +68,26 @@ public final class PrimaryHeader {
         settings.setOnClickListener(view -> {
             if (!(activity instanceof com.subhub.app.settings.GlobalSettingsActivity))
                 activity.startActivity(new android.content.Intent(activity,
-                        com.subhub.app.settings.GlobalSettingsActivity.class));
+                        com.subhub.app.settings.GlobalSettingsActivity.class)
+                        .addFlags(android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
         });
     }
 
+    static void updateRoleVisibility(View root) {
+        View control = editLockButton(root);
+        boolean canSwitch = ControllerEditMode.canSwitchWorkspace(root.getContext());
+        if (!canSwitch && control != null) control.setVisibility(View.GONE);
+        TextView badge = root.findViewById(R.id.header_role_badge);
+        if (badge != null) {
+            badge.setText(com.subhub.app.security.DeviceRolePreferences.isDomWorkspace(root.getContext())
+                    ? R.string.role_dom : R.string.role_sub);
+            badge.setVisibility(canSwitch && (control == null || control.getVisibility() == View.GONE)
+                    ? View.VISIBLE : View.GONE);
+        }
+    }
+
     private static void fitHeader(View root, ImageView icon, TextView title, boolean hasIcon, boolean keepIcon) {
+        updateRoleVisibility(root);
         TextView control = editLockButton(root);
         ViewGroup header = (ViewGroup) view(root);
         float density = root.getResources().getDisplayMetrics().density;
@@ -84,7 +98,6 @@ public final class PrimaryHeader {
         control.setSingleLine(false);
         control.setEllipsize(null);
         TextView badge = root.findViewById(R.id.header_role_badge);
-        badge.setVisibility(control.getVisibility() == View.GONE ? View.VISIBLE : View.GONE);
         TextView back = backButton(root);
         back.setText("");
         back.setContentDescription(root.getResources().getString(R.string.back));
@@ -125,6 +138,7 @@ public final class PrimaryHeader {
             case PEOPLE: return R.drawable.ic_nav_people;
             case CONTRACT: return R.drawable.ic_nav_contract;
             case TASKS: return R.drawable.ic_nav_tasks;
+            case POINTS: return R.drawable.ic_nav_points;
             case ACTIVITY: return R.drawable.ic_shell_activity;
             case STATS: return R.drawable.ic_nav_stats;
             case PROFILE: return R.drawable.ic_nav_profile;

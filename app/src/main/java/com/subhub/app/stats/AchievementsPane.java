@@ -43,7 +43,7 @@ final class AchievementsPane extends android.content.ContextWrapper {
     private static final String[] CATEGORY_ORDER = {
             "dom_subs", "dom_sessions", "dom_time", "dom_phrases", "dom_censor", "dom_appearance",
             "app_mode", "limits", "wallet_setup", "dom_wallet", "dom_hardcore",
-            "sessions", "time", "streaks", "pact", "hardcore",
+            "sessions", "time", "streaks", "hardcore",
             "blocks", "peaks", "censor", "appearance", "phrases", "packs", "custom",
             "export", "subliminal", "wallet_payments", "wallet",
             "control", "hidden"
@@ -276,11 +276,10 @@ final class AchievementsPane extends android.content.ContextWrapper {
                 return "dom_appearance";
             case "text_filter_enabled": case "text_filter_catalog": return "dom_censor";
             case "first_custom_phrase": case "phrase_library": return "dom_phrases";
-            case "paypal_vault": return "dom_wallet";
             case "dom_tribute_10": case "dom_tribute_250":
             case "dom_tribute_1000": case "dom_tribute_10000": return "dom_wallet";
             case "pack_curator": return "packs";
-            case "wallet_paid_10": case "wallet_paid_100":
+            case "paypal_vault": case "wallet_paid_10": case "wallet_paid_100":
             case "wallet_paid_500": case "wallet_paid_1000": return "wallet_payments";
             default: return achievement.getCategory();
         }
@@ -582,8 +581,7 @@ final class AchievementsPane extends android.content.ContextWrapper {
             AchievementManager.Progress progress) {
         if (!progress.isKnown()) return getString(R.string.dom_progress_unavailable);
         String category = achievement.getCategory();
-        if ("time".equals(category) || "dom_time".equals(category)
-                || "pact_long_haul".equals(achievement.getId())) {
+        if ("time".equals(category) || "dom_time".equals(category)) {
             return compactDuration(progress.getCurrent()) + " / "
                     + compactDuration(progress.getTarget());
         }
@@ -626,7 +624,6 @@ final class AchievementsPane extends android.content.ContextWrapper {
             case "export": return R.string.achievement_category_export;
             case "app_mode": return R.string.achievement_category_app_mode;
             case "limits": return R.string.achievement_category_limits;
-            case "pact": return R.string.achievement_category_pacts;
             case "hardcore": return R.string.achievement_category_hardcore;
             case "censor": return R.string.achievement_category_text_filter;
             case "control": return R.string.achievement_category_control;

@@ -36,6 +36,9 @@ import com.subhub.app.remote.RemoteExtraTimeUiFixture;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.time.ZonedDateTime;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
@@ -67,6 +70,7 @@ public final class ExtraTimeUiAndroidTest {
         assertTrue("Normal-font contract", context.getResources().getConfiguration().fontScale < 1.4f);
         try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context);
                 ExtraTimeOverviewUiFixture overview = new ExtraTimeOverviewUiFixture(context)) {
+            seedExpandedOverview(fixture);
             String firstId;
             fixture.setSubAppTimeSupport(false);
             try (UiPage<com.subhub.app.MainActivity> home = openHome(false, null)) {
@@ -74,7 +78,7 @@ public final class ExtraTimeUiAndroidTest {
                 overview.assertKnownContact();
                 home.onActivity(this::assertYourDomIdentityWithoutPresence);
                 home.onActivity(a -> assertNull(tagged(a, "extra_time_inline_submit:" + fixture.firstPackage)));
-                capture(home, text(R.string.role_app_time), "extra-time-overview-collapsed");
+                capture(home, text(R.string.app_mode_title), "extra-time-overview-collapsed");
                 tap("home_usage_all");
                 await(home, a -> tagged(a, "extra_time_inline_submit:" + fixture.firstPackage) != null);
                 home.onActivity(a -> {
@@ -152,6 +156,14 @@ public final class ExtraTimeUiAndroidTest {
                 home.onActivity(a -> assertNull(tagged(a, "extra_time_inline_submit:" + fixture.firstPackage)));
                 tap("home_usage_all");
                 await(home, a -> hasText(a, a.getString(R.string.extra_time_approved, 25)));
+                home.onActivity(a -> {
+                    View row = tagged(a, "home_app_time:" + fixture.firstPackage);
+                    assertNotNull(row);
+                    assertTrue(hasText(row, a.getString(R.string.role_allowance_usage, 5L, 30)));
+                    assertTrue(hasText(row, a.getString(R.string.extra_time_approved, 25)));
+                    assertFalse(hasText(row, a.getString(R.string.extra_time_bonus_today, 25)));
+                    assertFalse(hasText(row, a.getString(R.string.extra_time_remaining, 25L)));
+                });
                 capture(home, tag("extra_time_inline_status:" + fixture.firstPackage), "extra-time-overview-approved");
             }
             String secondId;
@@ -431,7 +443,8 @@ public final class ExtraTimeUiAndroidTest {
                 sub.onActivity(a -> {
                     TextView button = (TextView) tagged(a, tag);
                     assertFalse(button.isEnabled());
-                    assertEquals(a.getString(R.string.extra_time_request_unavailable), button.getText().toString());
+                    assertRequestLabel(button, R.string.extra_time_request_unavailable,
+                            a.getString(R.string.extra_time_no_tribute));
                     assertEquals(0.5f, button.getAlpha(), 0.01f);
                     TextView reason = (TextView) tagged(a, "extra_time_inline_unavailable_reason:" + fixture.firstPackage);
                     assertNotNull("Explain the disabled control next to the control", reason);
@@ -447,7 +460,7 @@ public final class ExtraTimeUiAndroidTest {
                 await(sub, a -> tagged(a, tag) != null && tagged(a, tag).isEnabled());
                 sub.onActivity(a -> {
                     TextView button = (TextView) tagged(a, tag);
-                    assertEquals(a.getString(R.string.extra_time_request), button.getText().toString());
+                    assertRequestLabel(button, R.string.extra_time_request, oneUnitTribute(a));
                     assertEquals(1f, button.getAlpha(), 0.01f);
                     assertNull(tagged(a, "extra_time_inline_unavailable_reason:" + fixture.firstPackage));
                 });
@@ -466,21 +479,25 @@ public final class ExtraTimeUiAndroidTest {
         assertTrue("Normal-font contract", context.getResources().getConfiguration().fontScale < 1.4f);
         try (RemoteExtraTimeUiFixture fixture = RemoteExtraTimeUiFixture.setupSub(context);
                 ExtraTimeOverviewUiFixture overview = new ExtraTimeOverviewUiFixture(context)) {
+            new AppTimerManager(context).updateAllowances(Map.of(fixture.secondPackage, 30));
             assertTrue(context.getSharedPreferences(com.subhub.app.penance.PenanceManager.PREFS_NAME, 0)
                     .edit().putBoolean("rule_extra_time_request_enabled", false).commit());
             fixture.setSubAppTimeSupport(false);
             String tag = "extra_time_inline_submit:" + fixture.firstPackage;
-            try (UiPage<com.subhub.app.MainActivity> sub = openHome(true, fixture.firstPackage)) {
+            try (UiPage<com.subhub.app.MainActivity> sub = openHome(false, null)) {
+                await(sub, a -> tagged(a, "home_usage_all") != null);
+                sub.onActivity(a -> assertNull(tagged(a, tag)));
+                tap("home_usage_all");
                 await(sub, a -> tagged(a, tag) != null);
                 sub.onActivity(a -> {
                     TextView button = (TextView) tagged(a, tag);
                     assertFalse(button.isEnabled());
-                    assertEquals(a.getString(R.string.extra_time_request_unavailable), button.getText().toString());
+                    assertRequestLabel(button, R.string.extra_time_request_unavailable,
+                            a.getString(R.string.extra_time_no_tribute));
                     TextView reason = (TextView) tagged(a, "extra_time_inline_unavailable_reason:" + fixture.firstPackage);
                     assertNotNull(reason);
                     assertEquals("App-time request support has not been confirmed. Reconnect with your Dom and check that both apps are up to date.",
                             reason.getText().toString());
-                    assertTrue(hasText(a, a.getString(R.string.extra_time_no_tribute)));
                 });
                 capture(sub, value -> ("extra_time_inline_unavailable_reason:" + fixture.firstPackage).equals(value.getTag()),
                         "extra-time-overview-support-unconfirmed");
@@ -488,8 +505,11 @@ public final class ExtraTimeUiAndroidTest {
                 // A freshly confirmed supported handshake, not a tap, makes submission available.
                 fixture.setSubAppTimeSupport(true);
                 await(sub, a -> tagged(a, tag) != null && tagged(a, tag).isEnabled());
+                sub.onActivity(a -> assertRequestLabel((TextView) tagged(a, tag), R.string.extra_time_request,
+                        a.getString(R.string.extra_time_no_tribute)));
                 tap(tag);
-                await(sub, a -> hasText(a, a.getString(R.string.extra_time_pending)));
+                await(sub, a -> hasText(a, a.getString(R.string.extra_time_pending))
+                        && tagged(a, "home_usage_all") == null);
                 ExtraTimeRequests.Snapshot result = fixture.subRequests().snapshot(System.currentTimeMillis());
                 assertEquals(1, result.requests.size());
                 assertEquals(0, result.requests.get(0).tributeCents);
@@ -497,6 +517,21 @@ public final class ExtraTimeUiAndroidTest {
                         .snapshot(System.currentTimeMillis()).getEvents().isEmpty());
             }
         }
+    }
+
+    private void seedExpandedOverview(RemoteExtraTimeUiFixture fixture) {
+        var packages = new LinkedHashSet<>(List.of(fixture.firstPackage, fixture.secondPackage));
+        var manager = context.getPackageManager();
+        List<String> extra = manager.getInstalledApplications(0).stream()
+                .map(app -> app.packageName)
+                .filter(name -> !name.equals(context.getPackageName()) && !packages.contains(name))
+                .filter(name -> manager.getLaunchIntentForPackage(name) != null)
+                .sorted().limit(2).collect(java.util.stream.Collectors.toList());
+        assertEquals("Two extra launcher apps are required for expand and collapse", 2, extra.size());
+        packages.addAll(extra);
+        new AppModeManager(context).saveTimeLimitSelectedPackages(packages);
+        new AppTimerManager(context).saveAllowances(packages, Map.of(
+                fixture.firstPackage, 5, fixture.secondPackage, 10, extra.get(0), 30, extra.get(1), 45));
     }
 
     @Test @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
@@ -511,8 +546,23 @@ public final class ExtraTimeUiAndroidTest {
                 home.onActivity(a -> {
                     View block = tagged(a, "home_app_time:" + fixture.firstPackage);
                     View progress = tagged(a, progressTag);
-                    assertSame(block, progress.getParent());
-                    assertTrue(((ViewGroup) block).getChildAt(0).getBottom() <= progress.getTop());
+                    View icon = tagged(a, "home_app_icon:" + fixture.firstPackage);
+                    ViewGroup details = (ViewGroup) progress.getParent();
+                    View nameAndTime = details.getChildAt(0);
+                    assertSame(icon.getParent(), details.getParent());
+                    assertSame(block, ((View) icon.getParent()).getParent());
+                    assertTrue(nameAndTime.getBottom() <= progress.getTop());
+                    assertEquals(nameAndTime.getLeft(), progress.getLeft());
+                    assertEquals(nameAndTime.getRight(), progress.getRight());
+                    assertEquals(icon.getHeight(), icon.getWidth());
+                    assertEquals(progress.getBottom() - nameAndTime.getTop(), icon.getHeight());
+                    assertTrue("App icon is vertically centered in the usage row",
+                            Math.abs(icon.getTop() + icon.getBottom() - ((View) icon.getParent()).getHeight()) <= 1);
+                    assertEquals(android.widget.ImageView.ScaleType.FIT_CENTER,
+                            ((android.widget.ImageView) icon).getScaleType());
+                    com.subhub.app.NativeUiActions.assertCenteredDrawableAtSize((android.widget.ImageView) icon,
+                            com.subhub.app.people.PersonUi.dp(a, 32) + progress.getHeight()
+                                    - com.subhub.app.people.PersonUi.dp(a, 2));
                     assertTrue(hasText(block, a.getString(R.string.role_allowance_usage, 5L, 5L)));
                     readable(block);
                 });
@@ -532,6 +582,11 @@ public final class ExtraTimeUiAndroidTest {
                     assertYourDomIdentityWithoutPresence(a);
                     View block = tagged(a, "home_app_time:" + fixture.firstPackage);
                     assertNotNull(block);
+                    TextView button = block.findViewWithTag("extra_time_inline_submit:" + fixture.firstPackage);
+                    assertRequestLabel(button, R.string.extra_time_request, oneUnitTribute(a));
+                    View icon = tagged(a, "home_app_icon:" + fixture.firstPackage);
+                    assertEquals(com.subhub.app.people.PersonUi.dp(a, 24), icon.getWidth());
+                    assertEquals(icon.getWidth(), icon.getHeight());
                     assertFalse(hasText(block, a.getString(R.string.role_allowance_usage, 5L, 5)));
                     assertFalse("No inactive individual-budget progress", hasProgress(block));
                 });
@@ -893,6 +948,38 @@ public final class ExtraTimeUiAndroidTest {
         }
         if (view instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) view).getChildCount(); i++)
             readable(((ViewGroup) view).getChildAt(i));
+    }
+
+    private static void assertRequestLabel(TextView button, int title, String note) {
+        assertNotNull(button);
+        String action = button.getContext().getString(title);
+        assertEquals(action + "\n" + note, button.getText().toString());
+        assertTrue(button.getText() instanceof android.text.Spanned);
+        android.text.Spanned label = (android.text.Spanned) button.getText();
+        android.text.style.RelativeSizeSpan[] spans = label.getSpans(0, label.length(),
+                android.text.style.RelativeSizeSpan.class);
+        assertEquals(1, spans.length);
+        assertEquals(action.length() + 1, label.getSpanStart(spans[0]));
+        assertEquals(label.length(), label.getSpanEnd(spans[0]));
+        assertTrue(spans[0].getSizeChange() >= 0.8f && spans[0].getSizeChange() < 1f);
+        android.text.style.ForegroundColorSpan[] colors = label.getSpans(0, label.length(),
+                android.text.style.ForegroundColorSpan.class);
+        assertEquals(1, colors.length);
+        assertEquals(button.getContext().getColor(R.color.text_primary), button.getCurrentTextColor());
+        assertEquals(button.getContext().getColor(R.color.text_secondary), colors[0].getForegroundColor());
+        assertEquals(action.length() + 1, label.getSpanStart(colors[0]));
+        assertEquals(label.length(), label.getSpanEnd(colors[0]));
+        View row = (View) button.getParent();
+        assertFalse(hasText(row, note));
+        assertFalse(hasText(row, "Limit reached"));
+        assertFalse(hasText(row, "Combined daily limit reached"));
+    }
+
+    private static String oneUnitTribute(Context context) {
+        String currency = new com.subhub.app.penance.PenanceManager(context).getCurrency();
+        java.text.NumberFormat money = java.text.NumberFormat.getCurrencyInstance();
+        money.setCurrency(java.util.Currency.getInstance(currency));
+        return context.getString(R.string.extra_time_request_tribute, money.format(1));
     }
 
     private static boolean hasProgress(View view) {

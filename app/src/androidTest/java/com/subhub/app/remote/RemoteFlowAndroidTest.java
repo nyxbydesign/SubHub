@@ -23,6 +23,8 @@ import com.subhub.app.R;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.people.*;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
+import com.subhub.app.settings.SettingsActivity;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.stats.StatsRepository;
 import com.google.zxing.*;
@@ -45,7 +47,7 @@ public class RemoteFlowAndroidTest {
         String run=InstrumentationRegistry.getArguments().getString("flow_run");assertNotNull(run);UUID.fromString(run);
         directory=new File(context.getFilesDir(),"remote-flow/"+run);assertTrue(directory.isDirectory()||directory.mkdirs());
         feature=RemoteFeature.get(context);
-        if(People.keyholder().state()==com.subhub.app.security.KeyholderProvider.State.NONE){assertTrue(ControllerPinManager.verify(context,"2468"));ControllerPinManager.enterDomMode();}
+        if(People.keyholder().state()==com.subhub.app.security.KeyholderProvider.State.NONE){assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,"2468"));ControllerWorkspaceTestFixture.selectDom();}
         else {assertEquals(com.subhub.app.security.KeyholderProvider.State.READY,People.keyholder().state());ControllerPinManager.enterSubMode();}
         assertTrue(feature.recoveryReady());
     }
@@ -87,8 +89,7 @@ public class RemoteFlowAndroidTest {
         write("dom-state","baseline-synced");PersonSnapshot baseline=repository.load(id);assertEquals(2,baseline.allowances.size());assertNotEquals(baseline.allowances.get(0).dailyMinutes,baseline.allowances.get(1).dailyMinutes);
         assertEquals(42,feature.store.mirrored(sub.identity,sub.generation,RemoteProtocol.Stream.STATS,"summary").getLong("censors"));
         assertFalse(new AppModeManager(context).isArmed());
-        int existingArtwork=0;JSONArray baselineAssets=feature.contracts.current(sub).getJSONObject("contract").getJSONArray("assets");
-        for(int index=0;index<baselineAssets.length();index++)if(baselineAssets.getJSONObject(index).getString("path").startsWith("assets/censor/"))existingArtwork++;
+        int expectedArtwork=censorArtworkCount(feature.contracts.current(sub))+1;
         ContentValues values=new ContentValues();String name="subhub-flow-"+directory.getName()+".png";values.put(MediaStore.Images.Media.DISPLAY_NAME,name);values.put(MediaStore.Images.Media.MIME_TYPE,"image/png");values.put(MediaStore.Images.Media.RELATIVE_PATH,"Pictures/");
         try(android.database.Cursor existing=context.getContentResolver().query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 new String[]{MediaStore.Images.Media._ID},MediaStore.Images.Media.DISPLAY_NAME+"=?",new String[]{name},null)) {
@@ -96,9 +97,10 @@ public class RemoteFlowAndroidTest {
         }
         if(image==null){image=context.getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values);assertNotNull(image);
             try(OutputStream output=context.getContentResolver().openOutputStream(image)){Bitmap bitmap=Bitmap.createBitmap(48,48,Bitmap.Config.ARGB_8888);bitmap.eraseColor(0xffd19bff);assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,output));bitmap.recycle();}}
-        try(ActivityScenario<RemoteContractActivity> editor=ActivityScenario.launch(new Intent(context,RemoteContractActivity.class).putExtra(PersonRoutes.EXTRA_PERSON_ID,id.value()).putExtra("section","censor"))) {
-            awaitEditor(editor);write("dom-state","editor-open");name(editor,"Shared contract");
-            tap(editor,context.getString(R.string.remote_add_censor_image));
+        try(ActivityScenario<SettingsActivity> editor=openCensorEditor(id)) {
+            write("dom-state","editor-open");
+            onView(withId(R.id.radio_custom)).perform(scrollTo(),click());
+            onView(withId(R.id.button_add_censor_images)).perform(scrollTo(),click());
             device.waitForIdle();
             androidx.test.uiautomator.UiObject2 roots=device.wait(Until.findObject(By.desc("Show roots")),5000);assertNotNull(roots);roots.click();device.waitForIdle();
             androidx.test.uiautomator.UiObject2 recent=device.wait(Until.findObject(By.res("android:id/title").text("Recent")),5000);assertNotNull(recent);recent.click();
@@ -106,16 +108,23 @@ public class RemoteFlowAndroidTest {
             BySelector imageTile=By.descStartsWith(name+", ");
             if(!device.wait(Until.hasObject(imageTile),10_000)){device.dumpWindowHierarchy(new File(directory,"picker-failure.xml"));fail("Synthetic image tile not visible in document picker");}
             device.findObject(imageTile).click();assertTrue(device.wait(Until.gone(By.pkg("com.google.android.documentsui").depth(0)),5000));instrument.waitForIdleSync();
-            try { awaitText(editor,context.getString(R.string.remote_artwork_count,existingArtwork+1)); }
+            try {
+                await(()->{
+                    AtomicReference<Boolean> imported=new AtomicReference<>(false);
+                    editor.onActivity(activity->{
+                        TextView status=activity.findViewById(R.id.censor_images_status);
+                        imported.set(context.getString(R.string.custom_images_added,1).contentEquals(status.getText()));
+                    });
+                    return imported.get();
+                },15_000);
+            }
             catch(AssertionError failure) { capture("picker-return-failure.png");device.dumpWindowHierarchy(new File(directory,"picker-return-failure.xml"));throw failure; }
             write("dom-state","image-selected");
-            toggleFirst(editor,false);capture("remote-contract-editor.png");write("dom-state","automatic-sync-requested");
+            capture("remote-contract-editor.png");write("dom-state","automatic-sync-requested");
         }
         await(()->{RemoteStore.Command command=feature.store.latestCommand(sub.identity,sub.generation);if(command==null||command.state!=RemoteStore.CommandState.APPLIED)return false;
             JSONObject current=new JSONObject(command.body).getJSONObject("configuration");
-            return "Shared contract".equals(current.getJSONObject("contract").getString("name"))
-                    && !current.getJSONObject("contract").getJSONObject("sections").getJSONObject("modules").getBoolean("module_censor_enabled")
-                    && current.getJSONObject("contract").getJSONArray("assets").length()>0;},90_000);
+            return "custom".equals(censorStyle(current))&&censorArtworkCount(current)==expectedArtwork;},90_000);
         await(()->{try{return repository.load(id).can(PersonSnapshot.Capability.END_SESSION);}catch(Exception waiting){return false;}},90_000);
         new AppModeManager(context).setArmed(true);String expected=repository.load(id).sessionIdentity;assertFalse(expected.isEmpty());
         try(ActivityScenario<RemoteEndActivity> end=ActivityScenario.launch(new Intent(context,RemoteEndActivity.class).putExtra(PersonRoutes.EXTRA_PERSON_ID,id.value()).putExtra("expectedSession",expected))) {
@@ -128,7 +137,7 @@ public class RemoteFlowAndroidTest {
             onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).perform(replaceText("2468"),closeSoftKeyboard());
             onView(withText(R.string.controller_pin_unlock)).inRoot(isDialog()).perform(click());instrument.waitForIdleSync();
             BySelector code=By.text(java.util.regex.Pattern.compile("[0-9]{6}"));if(!device.wait(Until.hasObject(code),10_000)){
-                AtomicReference<String> witness=new AtomicReference<>();connection.onActivity(a->{try{java.lang.reflect.Field shown=RemoteConnectionActivity.class.getDeclaredField("codeDialog");shown.setAccessible(true);androidx.appcompat.app.AlertDialog dialog=(androidx.appcompat.app.AlertDialog)shown.get(a);witness.set("dialog="+(dialog!=null&&dialog.isShowing())+", dom="+ControllerPinManager.isDomModeActive()+", authority="+People.keyholder().state()+", credential="+ControllerPinManager.hasCredentials(context));}catch(Exception invalid){throw new AssertionError(invalid);}});fail("Protected code was not observable: "+witness.get());}
+                AtomicReference<String> witness=new AtomicReference<>();connection.onActivity(a->{try{java.lang.reflect.Field shown=RemoteConnectionActivity.class.getDeclaredField("codeDialog");shown.setAccessible(true);androidx.appcompat.app.AlertDialog dialog=(androidx.appcompat.app.AlertDialog)shown.get(a);witness.set("dialog="+(dialog!=null&&dialog.isShowing())+", dom="+ControllerPinManager.isDomModeActive()+", authority="+People.keyholder().state()+", credential="+ControllerPinManager.isConfigured(context));}catch(Exception invalid){throw new AssertionError(invalid);}});fail("Protected code was not observable: "+witness.get());}
             connection.onActivity(a->{try{java.lang.reflect.Field shown=RemoteConnectionActivity.class.getDeclaredField("codeDialog");shown.setAccessible(true);androidx.appcompat.app.AlertDialog dialog=(androidx.appcompat.app.AlertDialog)shown.get(a);assertNotNull(dialog);assertTrue((dialog.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)!=0);}catch(Exception invalid){throw new AssertionError(invalid);}});
             write("keyholder-code",device.findObject(code).getText());write("dom-state","code-shared");
             await(()->"ready-offline".equals(read("sub-state")),30_000);
@@ -137,12 +146,12 @@ public class RemoteFlowAndroidTest {
         }
         write("dom-state","ready-offline");
         await(()->"yes".equals(read("offline-confirmed")),60_000);
-        try(ActivityScenario<RemoteContractActivity> editor=ActivityScenario.launch(new Intent(context,RemoteContractActivity.class).putExtra(PersonRoutes.EXTRA_PERSON_ID,id.value()).putExtra("section","censor"))) {
-            awaitEditor(editor);name(editor,"Queued offline");
+        try(ActivityScenario<SettingsActivity> editor=openCensorEditor(id)) {
+            onView(withId(R.id.radio_blur)).perform(scrollTo(),click());
         }
-        await(()->{RemoteStore.Command command=feature.store.latestCommand(sub.identity,sub.generation);return command!=null&&new JSONObject(command.body).getJSONObject("configuration").getJSONObject("contract").optString("name").equals("Queued offline")&&command.pending();},10_000);Thread.sleep(1500);
+        await(()->{RemoteStore.Command command=feature.store.latestCommand(sub.identity,sub.generation);return command!=null&&"blur".equals(censorStyle(new JSONObject(command.body).getJSONObject("configuration")))&&command.pending();},10_000);Thread.sleep(1500);
         assertTrue(feature.store.latestCommand(sub.identity,sub.generation).pending());write("dom-state","queued-offline");
-        await(()->{RemoteStore.Command command=feature.store.latestCommand(sub.identity,sub.generation);return command!=null&&new JSONObject(command.body).getJSONObject("configuration").getJSONObject("contract").optString("name").equals("Queued offline")&&command.state==RemoteStore.CommandState.APPLIED;},100_000);
+        await(()->{RemoteStore.Command command=feature.store.latestCommand(sub.identity,sub.generation);return command!=null&&"blur".equals(censorStyle(new JSONObject(command.body).getJSONObject("configuration")))&&command.state==RemoteStore.CommandState.APPLIED;},100_000);
         await(()->"second-applied".equals(read("sub-state")),60_000);
         try(ActivityScenario<RemoteConnectionActivity> connection=ActivityScenario.launch(new Intent(context,RemoteConnectionActivity.class).putExtra(PersonRoutes.EXTRA_PERSON_ID,id.value()))) {
             tap(connection,context.getString(R.string.remote_unpair));await(()->feature.store.peer(sub.identity,sub.generation).state==RemoteStore.State.REVOKED,10_000);
@@ -180,7 +189,7 @@ public class RemoteFlowAndroidTest {
             onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).perform(replaceText("2468"),closeSoftKeyboard());
             onView(withText(R.string.controller_pin_unlock)).inRoot(isDialog()).perform(click());instrument.waitForIdleSync();
             BySelector code=By.text(java.util.regex.Pattern.compile("[0-9]{6}"));if(!device.wait(Until.hasObject(code),10_000)){
-                AtomicReference<String> witness=new AtomicReference<>();connection.onActivity(a->{try{java.lang.reflect.Field shown=RemoteConnectionActivity.class.getDeclaredField("codeDialog");shown.setAccessible(true);androidx.appcompat.app.AlertDialog dialog=(androidx.appcompat.app.AlertDialog)shown.get(a);witness.set("dialog="+(dialog!=null&&dialog.isShowing())+", dom="+ControllerPinManager.isDomModeActive()+", authority="+People.keyholder().state()+", credential="+ControllerPinManager.hasCredentials(context));}catch(Exception invalid){throw new AssertionError(invalid);}});fail("Protected code was not observable: "+witness.get());}
+                AtomicReference<String> witness=new AtomicReference<>();connection.onActivity(a->{try{java.lang.reflect.Field shown=RemoteConnectionActivity.class.getDeclaredField("codeDialog");shown.setAccessible(true);androidx.appcompat.app.AlertDialog dialog=(androidx.appcompat.app.AlertDialog)shown.get(a);witness.set("dialog="+(dialog!=null&&dialog.isShowing())+", dom="+ControllerPinManager.isDomModeActive()+", authority="+People.keyholder().state()+", credential="+ControllerPinManager.isConfigured(context));}catch(Exception invalid){throw new AssertionError(invalid);}});fail("Protected code was not observable: "+witness.get());}
             connection.onActivity(a->{try{java.lang.reflect.Field shown=RemoteConnectionActivity.class.getDeclaredField("codeDialog");shown.setAccessible(true);androidx.appcompat.app.AlertDialog dialog=(androidx.appcompat.app.AlertDialog)shown.get(a);assertNotNull(dialog);assertTrue((dialog.getWindow().getAttributes().flags&WindowManager.LayoutParams.FLAG_SECURE)!=0);}catch(Exception invalid){throw new AssertionError(invalid);}});
             write("keyholder-code",device.findObject(code).getText());write("dom-state","code-shared");
             await(()->"code-accepted".equals(read("sub-state")),30_000);new File(directory,"keyholder-code").delete();
@@ -195,13 +204,13 @@ public class RemoteFlowAndroidTest {
         SharedPreferences main=context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME,0);boolean censor=main.getBoolean("module_censor_enabled",false);
         Set<String> apps=new HashSet<>(new AppModeManager(context).getSelectedPackages());
         try(ActivityScenario<RemoteConnectionActivity> connection=ActivityScenario.launch(new Intent(context,RemoteConnectionActivity.class).putExtra(PersonRoutes.EXTRA_PERSON_ID,RemotePersonRepository.id(dom).value()))) {
-            assertEquals(com.subhub.app.security.KeyholderProvider.State.READY,People.keyholder().state());assertFalse(ControllerPinManager.verify(context,"2468"));
+            assertEquals(com.subhub.app.security.KeyholderProvider.State.READY,People.keyholder().state());assertFalse(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,"2468"));
             ControllerPinManager.enterSubMode();feature.changed();write("sub-state","awaiting-code");await(()->read("keyholder-code").matches("[0-9]{6}"),30_000);
-            String code=read("keyholder-code");com.subhub.app.security.ControllerAuthenticator auth=new com.subhub.app.security.ControllerAuthenticator(context);
-            assertEquals(com.subhub.app.security.ControllerAuthenticator.Result.SUCCESS,auth.verify(code));assertTrue(ControllerPinManager.isDomModeActive());assertFalse(People.isLocalConfigurationAllowed());
-            assertEquals(com.subhub.app.security.ControllerAuthenticator.Result.INVALID,auth.verify(code));new File(directory,"keyholder-code").delete();ControllerPinManager.enterSubMode();write("sub-state","code-accepted");
+            String code=read("keyholder-code");
+            assertEquals(com.subhub.app.security.ControllerAuthenticator.Result.SUCCESS,People.keyholder().verifyCode(code));assertTrue(ControllerPinManager.isDomModeActive());assertFalse(People.isLocalConfigurationAllowed());
+            assertEquals(com.subhub.app.security.ControllerAuthenticator.Result.INVALID,People.keyholder().verifyCode(code));new File(directory,"keyholder-code").delete();ControllerPinManager.enterSubMode();write("sub-state","code-accepted");
             await(()->feature.store.peer(dom.identity,dom.generation).state==RemoteStore.State.REVOKED,90_000);
-            assertEquals(com.subhub.app.security.KeyholderProvider.State.NONE,People.keyholder().state());assertTrue(People.isLocalConfigurationAllowed());assertTrue(ControllerPinManager.verify(context,"2468"));
+            assertEquals(com.subhub.app.security.KeyholderProvider.State.NONE,People.keyholder().state());assertTrue(People.isLocalConfigurationAllowed());assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,"2468"));
             assertNull(new RemoteSecrets(context).controllerSecret(RemoteProtocol.Role.SUB,dom.identity,dom.generation));
             assertEquals(censor,main.getBoolean("module_censor_enabled",false));assertEquals(apps,new AppModeManager(context).getSelectedPackages());write("sub-state","complete");
         }
@@ -229,28 +238,27 @@ public class RemoteFlowAndroidTest {
     private void subWaitForFirstApply()throws Exception {
         SharedPreferences main=context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME,0);
             RemoteStore.Peer dom=peer(RemoteProtocol.Role.SUB);
-            await(()->!main.getBoolean("module_censor_enabled",true)
-                    && "Shared contract".equals(feature.contracts.current(dom).getJSONObject("contract").getString("name"))
+            await(()->"custom".equals(censorStyle(feature.contracts.current(dom)))
                     && !main.getString(com.subhub.app.capture.CustomImageManager.PACK_DIR_KEY,"").isEmpty(),90_000);
-            assertFalse(main.getBoolean("module_censor_enabled",true));assertEquals("kept-local",main.getString("paypal_secret_fixture",""));
+            assertTrue(main.getBoolean("module_censor_enabled",false));assertEquals("kept-local",main.getString("paypal_secret_fixture",""));
             String folder=main.getString(com.subhub.app.capture.CustomImageManager.PACK_DIR_KEY,"");File[] files=new File(folder).listFiles();assertNotNull(files);assertEquals(1,files.length);assertNotNull(android.graphics.BitmapFactory.decodeFile(files[0].getPath()));
-            assertEquals("Shared contract",feature.contracts.current(dom).getJSONObject("contract").getString("name"));
+            assertEquals("custom",censorStyle(feature.contracts.current(dom)));
             new AppModeManager(context).setArmed(true);String before=com.subhub.app.appmode.RuntimeSessionIdentity.current(context);assertFalse(before.isEmpty());feature.changed();write("sub-state","first-applied");
-            await(()->!new AppModeManager(context).isArmed(),90_000);assertFalse(ControllerPinManager.verify(context,"2468"));assertEquals(com.subhub.app.security.KeyholderProvider.State.READY,People.keyholder().state());
+            await(()->!new AppModeManager(context).isArmed(),90_000);assertFalse(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,"2468"));assertEquals(com.subhub.app.security.KeyholderProvider.State.READY,People.keyholder().state());
             ControllerPinManager.enterSubMode();write("sub-state","awaiting-code");await(()->read("keyholder-code").matches("[0-9]{6}"),30_000);
-            String code=read("keyholder-code");com.subhub.app.security.ControllerAuthenticator authenticator=new com.subhub.app.security.ControllerAuthenticator(context);
-            assertEquals(com.subhub.app.security.ControllerAuthenticator.Result.SUCCESS,authenticator.verify(code));assertTrue(ControllerPinManager.isDomModeActive());assertFalse(People.isLocalConfigurationAllowed());
-            assertEquals(com.subhub.app.security.ControllerAuthenticator.Result.INVALID,authenticator.verify(code));new File(directory,"keyholder-code").delete();ControllerPinManager.enterSubMode();
+            String code=read("keyholder-code");
+            assertEquals(com.subhub.app.security.ControllerAuthenticator.Result.SUCCESS,People.keyholder().verifyCode(code));assertTrue(ControllerPinManager.isDomModeActive());assertFalse(People.isLocalConfigurationAllowed());
+            assertEquals(com.subhub.app.security.ControllerAuthenticator.Result.INVALID,People.keyholder().verifyCode(code));new File(directory,"keyholder-code").delete();ControllerPinManager.enterSubMode();
             assertEquals("kept-local",main.getString("paypal_secret_fixture",""));write("sub-state","ready-offline");
     }
     @Test public void subResumesQueuedConfigurationAndRetainsItAfterRevocation()throws Exception {
         RemoteStore.Peer dom=peer(RemoteProtocol.Role.SUB);assertNotNull(dom);assertEquals(RemoteStore.State.ACTIVE,dom.state);
         try(ActivityScenario<RemoteConnectionActivity> connection=ActivityScenario.launch(new Intent(context,RemoteConnectionActivity.class).putExtra(PersonRoutes.EXTRA_PERSON_ID,RemotePersonRepository.id(dom).value()))) {
-            feature.changed();await(()->"Queued offline".equals(feature.contracts.current(dom).getJSONObject("contract").getString("name")),90_000);
-            assertEquals("Queued offline",feature.contracts.current(dom).getJSONObject("contract").getString("name"));write("sub-state","second-applied");
+            feature.changed();await(()->"blur".equals(censorStyle(feature.contracts.current(dom))),90_000);
+            assertEquals("blur",censorStyle(feature.contracts.current(dom)));write("sub-state","second-applied");
             await(()->feature.store.peer(dom.identity,dom.generation).state==RemoteStore.State.REVOKED,90_000);
-            assertEquals("Queued offline",feature.contracts.localApplied().getJSONObject("contract").getString("name"));assertTrue(People.isLocalConfigurationAllowed());
-            assertEquals(com.subhub.app.security.KeyholderProvider.State.NONE,People.keyholder().state());assertNull(new RemoteSecrets(context).controllerSecret(RemoteProtocol.Role.SUB,dom.identity,dom.generation));assertTrue(ControllerPinManager.verify(context,"2468"));
+            assertEquals("blur",censorStyle(feature.contracts.localApplied()));assertTrue(People.isLocalConfigurationAllowed());
+            assertEquals(com.subhub.app.security.KeyholderProvider.State.NONE,People.keyholder().state());assertNull(new RemoteSecrets(context).controllerSecret(RemoteProtocol.Role.SUB,dom.identity,dom.generation));assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,"2468"));
             assertEquals("kept-local",context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME,0).getString("paypal_secret_fixture",""));write("sub-state","complete");
         }
     }
@@ -258,12 +266,27 @@ public class RemoteFlowAndroidTest {
         assertTrue(device.wait(Until.hasObject(By.text(context.getString(R.string.remote_pair_question))),5000));
         assertTrue(device.wait(Until.hasObject(By.res("android:id/button1")),5000));device.findObject(By.res("android:id/button1")).click();instrument.waitForIdleSync();
     }
-    private void awaitEditor(ActivityScenario<RemoteContractActivity> scenario)throws Exception {
-        await(()->{AtomicReference<Boolean> value=new AtomicReference<>(false);scenario.onActivity(activity->value.set(first(activity.findViewById(R.id.role_page_body),EditText.class)!=null));return value.get();},15_000);
+    private ActivityScenario<SettingsActivity> openCensorEditor(PersonId person) {
+        ActivityScenario<SettingsActivity> page=ActivityScenario.launch(new Intent(context,SettingsActivity.class)
+                .putExtra(PersonRoutes.EXTRA_PERSON_ID,person.value()));
+        try {
+            onView(withId(R.id.button_appearance_details)).perform(scrollTo(),click());
+            return page;
+        } catch (RuntimeException|AssertionError failure) {
+            page.close();
+            throw failure;
+        }
     }
-    private void name(ActivityScenario<RemoteContractActivity> scenario,String value){scenario.onActivity(activity->{EditText name=first(activity.findViewById(R.id.role_page_body),EditText.class);assertNotNull(name);name.setText(value);});instrument.waitForIdleSync();}
-    private void toggleFirst(ActivityScenario<RemoteContractActivity> scenario,boolean desired)throws Exception {
-        AtomicReference<View> target=new AtomicReference<>();scenario.onActivity(activity->{Switch toggle=first(activity.findViewById(R.id.role_page_body),Switch.class);assertNotNull(toggle);if(toggle.isChecked()!=desired)target.set(toggle);});if(target.get()!=null)tapView(target.get());
+    private static String censorStyle(JSONObject configuration)throws JSONException {
+        return configuration.getJSONObject("contract").getJSONObject("sections").getJSONObject("censor").getString("censor_type");
+    }
+    private static int censorArtworkCount(JSONObject configuration)throws JSONException {
+        JSONArray assets=configuration.getJSONObject("contract").getJSONArray("assets");
+        int count=0;
+        for(int index=0;index<assets.length();index++) {
+            if(assets.getJSONObject(index).getString("path").startsWith("assets/censor/"))count++;
+        }
+        return count;
     }
     private <T extends Activity> void tap(ActivityScenario<T> scenario,String copy)throws Exception {
         AtomicReference<View> target=new AtomicReference<>();scenario.onActivity(activity->target.set(find(activity.findViewById(R.id.role_page_body),copy)));assertNotNull("Missing action: "+copy,target.get());tapView(target.get());

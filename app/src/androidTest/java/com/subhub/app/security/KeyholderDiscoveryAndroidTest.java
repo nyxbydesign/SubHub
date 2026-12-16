@@ -1,6 +1,5 @@
 package com.subhub.app.security;
 
-import static com.subhub.app.NativeUiActions.assertNoViewWithResourceId;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.*;
 import static androidx.test.espresso.assertion.ViewAssertions.*;
@@ -43,10 +42,10 @@ public class KeyholderDiscoveryAndroidTest {
     }
     @Test public void dismissedIntroductionStaysDismissedAndRitualsStaysDomOnly() {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        com.subhub.app.onboarding.OnboardingState.complete(context);
         context.getSharedPreferences("subhub_home", 0).edit().remove("keyholder_intro_dismissed").commit();
         new com.subhub.app.settings.SettingsRepository(context).preferences().edit().remove("controller_pin_salt").remove("controller_pin_hash").commit();
         context.getSharedPreferences("subhub_controller_auth", 0).edit().clear().commit();
-        assertTrue(ControllerPinManager.useWithoutKeyholder(context));
         ControllerPinManager.enterSubMode();
         try (ActivityScenario<MainActivity> home = ActivityScenario.launch(new Intent(context, MainActivity.class).setAction(Intent.ACTION_MAIN))) {
             home.onActivity(a->{
@@ -61,13 +60,12 @@ public class KeyholderDiscoveryAndroidTest {
             });
         } finally { context.getSharedPreferences("subhub_home", 0).edit().remove("keyholder_intro_dismissed").commit(); }
     }
-    @Test public void directKeyholderEntryOffersSetupWithoutChangingRole() {
+    @Test public void directKeyholderEntryOffersPairingWithoutChangingRole() throws Exception {
         ControllerPinManager.enterSubMode();
         try (ActivityScenario<AuthenticatorActivity> page = ActivityScenario.launch(AuthenticatorActivity.class)) {
+            KeyholderPresentationAndroidTest.awaitRendered(page, KeyholderPresentationAndroidTest::pairingRendered);
             page.onActivity(a -> {
-                assertNotNull(a.findViewById(R.id.keyholder_pin_change_button));
-                assertNotNull(a.findViewById(R.id.keyholder_pair_device));
-                assertNoViewWithResourceId(a, "authenticator_pairing_qr");
+                KeyholderPresentationAndroidTest.assertPairingOnly(a);
                 assertFalse(a.findViewById(R.id.button_edit_lock).isShown());
             });
             assertFalse(ControllerPinManager.isDomModeActive());

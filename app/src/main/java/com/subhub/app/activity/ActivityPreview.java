@@ -12,6 +12,7 @@ import androidx.lifecycle.DefaultLifecycleObserver;
 import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleOwner;
 import com.subhub.app.R;
+import com.subhub.app.people.OverviewUi;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonRoutes;
 import com.subhub.app.people.PersonUi;
@@ -34,7 +35,22 @@ public final class ActivityPreview {
     }
 
     public static void addOverview(LinearLayout parent, AsyncUiScope data, String jobKey) {
-        add(parent, null, 2, data, jobKey, true, false);
+        addOverview(parent, data, jobKey, null);
+    }
+
+    public record Initial(ActivityRepository source, long revision, List<ActivityEntry> rows) {}
+
+    public static Initial loadOverview(Context context) {
+        ActivityRepository source = ActivitySources.repository();
+        long revision = ActivitySources.authorityRevision();
+        if (!DeviceRolePreferences.supportsDom(context) || !ControllerPinManager.isDomWorkspaceUnlocked()
+                || !source.supports(null)) return null;
+        try { return new Initial(source, revision, List.copyOf(source.recent(null, 2))); }
+        catch (Exception unavailable) { return null; }
+    }
+
+    public static void addOverview(LinearLayout parent, AsyncUiScope data, String jobKey, Initial initial) {
+        add(parent, null, 2, data, jobKey, true, false, initial);
     }
 
     public static void addSubs(LinearLayout parent, AsyncUiScope data, String jobKey) {
@@ -43,10 +59,17 @@ public final class ActivityPreview {
 
     private static void add(LinearLayout parent, PersonId person, int limit, AsyncUiScope data, String jobKey,
             boolean overview, boolean subs) {
+        add(parent, person, limit, data, jobKey, overview, subs, null);
+    }
+
+    private static void add(LinearLayout parent, PersonId person, int limit, AsyncUiScope data, String jobKey,
+            boolean overview, boolean subs, Initial initial) {
         if (limit < 1 || limit > 10 || jobKey == null || jobKey.isEmpty()) {
             throw new IllegalArgumentException("Invalid activity preview bounds");
         }
         Preview preview = new Preview(parent.getContext(), person, limit, data, jobKey, overview, subs);
+        if (initial != null && preview.allowed() && initial.source == ActivitySources.repository()
+                && initial.revision == ActivitySources.authorityRevision()) preview.render(initial.rows);
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
         size.bottomMargin = PersonUi.dp(parent.getContext(), overview || subs ? 10 : 14);
         parent.addView(preview, size);
@@ -93,20 +116,16 @@ public final class ActivityPreview {
             setTag("activity_preview:" + (person == null ? "all" : person.value()));
             setBackgroundResource(overview || subs ? R.drawable.bg_overview_card : R.drawable.bg_card);
             com.subhub.app.util.UiIdentity.cardPadding(this);
-            if (subs) com.subhub.app.people.OverviewUi.heading(this, R.string.overview_activity, 0, null);
-            else if (overview) {
-                com.subhub.app.people.OverviewUi.heading(this, R.string.overview_activity, R.string.dom_activity_view_all, this::openAll);
-                android.view.ViewGroup header = (android.view.ViewGroup) getChildAt(getChildCount() - 1);
-                header.getChildAt(header.getChildCount() - 1).setTag("activity_preview_view_all:" + (person == null ? "all" : person.value()));
-            } else PersonUi.text(this, context.getString(ActivitySources.repository().localOnly()
-                    ? R.string.dom_activity_recent_local : R.string.dom_activity_recent), true);
+            int title = R.string.overview_activity;
+            if (!overview && !subs) title = ActivitySources.repository().localOnly()
+                    ? R.string.dom_activity_recent_local : R.string.dom_activity_recent;
+            OverviewUi.homeHeader(this, title)
+                    .action(subs ? R.string.view_activity : R.string.dom_activity_view_all, this::openAll)
+                    .setTag(subs ? "people_activity_open"
+                            : "activity_preview_view_all:" + (person == null ? "all" : person.value()));
             rows = PersonUi.column(context);
             addView(rows, new LayoutParams(-1, -2));
             PersonUi.text(rows, context.getString(R.string.role_loading), false);
-            if (subs) com.subhub.app.people.OverviewUi.row(this, R.drawable.ic_shell_activity,
-                    context.getString(R.string.people_show_all_activity), "", this::openAll).setTag("people_activity_open");
-            else if (!overview) PersonUi.action(this, R.string.dom_activity_view_all, this::openAll, false)
-                    .setTag("activity_preview_view_all:" + (person == null ? "all" : person.value()));
         }
 
         private void openAll() {

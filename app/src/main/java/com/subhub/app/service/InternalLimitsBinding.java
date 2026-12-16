@@ -11,7 +11,7 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.accessibility.AccessibilityWindowInfo;
-import com.subhub.app.appmode.AppModeManager;
+import com.subhub.app.appmode.AppFeatureScopes;
 import com.subhub.app.appmode.AppModePolicy;
 import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.internal.InternalOwnerDataBroker;
@@ -218,8 +218,8 @@ public final class InternalLimitsBinding {
                         if (!current(pending)) { finishOnMain(pending); return; }
                         boolean enabled = AppTimerManager.forConfiguration(pending.configuration.main).loadSettings().anyEnabled();
                         boolean protectedNow = protectionEligible.getAsBoolean();
-                        Set<String> scope = included(pending.configuration);
-                        boolean selected = AppModePolicy.shouldLimit(protectedNow, scope, sample.packageName,
+                        boolean inScope = AppFeatureScopes.includesTimeLimits(pending.configuration.main, sample.packageName);
+                        boolean selected = AppModePolicy.shouldLimit(protectedNow, inScope, sample.packageName,
                                 sample.ownPackage, sample.inputMethod, sample.homePackage);
                         InternalLimitsAdmission.Observation<RuntimeConfiguration> observed = admission.observe(
                                 pending.configuration, pending.epoch, sample.packageName, sample.windowId,
@@ -414,11 +414,6 @@ public final class InternalLimitsBinding {
     private void requireConfiguration(RuntimeConfiguration configuration) {
         if (configuration == null || !runtime.identity().equals(configuration.owner))
             throw new SecurityException("Different Limits configuration owner");
-    }
-    private static Set<String> included(RuntimeConfiguration configuration) {
-        Set<String> selected = configuration.main.getStringSet(AppModeManager.KEY_INCLUDED_PACKAGES, Collections.emptySet());
-        return AppModePolicy.sanitizePackages(configuration.main.getBoolean(AppModeManager.KEY_ALL_APPS, false)
-                ? configuration.main.getStringSet("app_include_all_packages_v1", selected) : selected);
     }
     private static final class CapturedUsage implements AppTimerManager.OwnerUsage {
         final InternalOwnerDataBroker.Session data;

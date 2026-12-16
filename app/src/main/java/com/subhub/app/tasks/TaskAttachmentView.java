@@ -17,7 +17,6 @@ import androidx.appcompat.app.AppCompatActivity;
 import com.subhub.app.R;
 import com.subhub.app.people.PersonUi;
 import com.subhub.app.util.AsyncUiScope;
-import java.io.IOException;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
@@ -35,13 +34,14 @@ final class TaskAttachmentView extends LinearLayout implements AutoCloseable {
     private final Runnable observe = this::observe;
     private final Runnable progress = this::updateProgress;
     private TaskMediaActivity.Loaded loaded;
+    private TaskAttachmentProgress pendingProgress;
     private ImageView image;
     private Player player;
     private Button play;
     private SeekBar seek;
     private TextView position;
     private long generation;
-    private boolean closed, started, ready;
+    private boolean closed, started, ready, mediaChangedDuringLoad, requestedMedia;
     private TaskStore.Observation taskObservation;
 
     TaskAttachmentView(AppCompatActivity activity, AsyncUiScope data, TaskRepository repository,
@@ -57,7 +57,9 @@ final class TaskAttachmentView extends LinearLayout implements AutoCloseable {
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         if (!closed) taskObservation = TaskRuntime.get(getContext()).store.observe(() -> {
-            if (!closed && loaded == null && !data.isPending(jobs + "-load")) load();
+            if (closed || loaded != null) return;
+            if (data.isPending(jobs + "-load")) mediaChangedDuringLoad = true;
+            else load();
         });
         if (!started && !closed) { started = true; load(); }
     }
@@ -75,12 +77,15 @@ final class TaskAttachmentView extends LinearLayout implements AutoCloseable {
 
     private void load() {
         if (!live()) { deny(); return; }
+        mediaChangedDuringLoad = false;
         clearContent();
         long token = ++generation;
         PersonUi.text(this, TasksActivity.mediaLabel(getContext(), attachment), false).setTag("task_inline_loading");
         TaskRepository repo = repository; TaskAttachment media = attachment;
         String expected = scope; boolean mode = dom; Context app = getContext().getApplicationContext();
-        data.load(jobs + "-load", () -> TaskMediaActivity.load(repo, media, expected, mode, app), result -> {
+        boolean requestMedia = !requestedMedia;
+        requestedMedia = true;
+        data.load(jobs + "-load", () -> TaskMediaActivity.load(repo, media, expected, mode, app, requestMedia), result -> {
             if (closed || token != generation) { result.close(); return; }
             if (!live()) { result.close(); deny(); return; }
             loaded = result; removeAllViews();
@@ -123,7 +128,7 @@ final class TaskAttachmentView extends LinearLayout implements AutoCloseable {
                 addView(seek, new LayoutParams(-1, -2));
                 position = PersonUi.text(this, "", false); position.setTag("task_inline_position");
                 PersonUi.text(this, label, false).setTag("task_inline_loading");
-                player.setOnErrorListener((mp, what, extra) -> { if (token == generation && !closed) failure(false); return true; });
+                player.setOnErrorListener((mp, what, extra) -> { if (token == generation && !closed) failure(); return true; });
                 player.setOnCompletionListener(mp -> { if (live() && token == generation) { play.setText(R.string.tasks_media_play); updateProgress(); } });
                 player.setOnPreparedListener(mp -> {
                     if (token != generation || closed) return;
@@ -139,7 +144,12 @@ final class TaskAttachmentView extends LinearLayout implements AutoCloseable {
         }, error -> {
             if (closed || token != generation) return;
             if (error instanceof SecurityException || !live()) deny();
-            else failure(error instanceof IOException);
+            else if (mediaChangedDuringLoad) load();
+            else if (error instanceof TaskMediaActivity.PendingSyncException pending) {
+                clearContent();
+                pendingProgress = new TaskAttachmentProgress(this, repository, attachment, pending, "task_inline_pending",
+                        this::live, () -> { requestedMedia = false; load(); });
+            } else failure();
         });
     }
 
@@ -166,7 +176,7 @@ final class TaskAttachmentView extends LinearLayout implements AutoCloseable {
             if (offset >= 0) requested.seekTo(offset);
             if (start) { requested.startAuthorized(); play.setText(R.string.tasks_media_pause); }
             updateProgress();
-        }, error -> { if (!closed && token == generation) { if (error instanceof SecurityException || !live()) deny(); else failure(false); } });
+        }, error -> { if (!closed && token == generation) { if (error instanceof SecurityException || !live()) deny(); else failure(); } });
     }
 
     void pause() {
@@ -211,10 +221,10 @@ final class TaskAttachmentView extends LinearLayout implements AutoCloseable {
         label.setTag(tag); label.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
     }
 
-    private void failure(boolean offline) {
+    private void failure() {
         clearContent();
         if (closed) return;
-        status(offline ? R.string.tasks_media_offline : R.string.tasks_media_unavailable, "task_inline_error");
+        status(R.string.tasks_media_unavailable, "task_inline_error");
     }
 
     private void deny() {
@@ -226,6 +236,7 @@ final class TaskAttachmentView extends LinearLayout implements AutoCloseable {
     }
 
     private void clearContent() {
+        if (pendingProgress != null) { pendingProgress.close(); pendingProgress = null; }
         clock.removeCallbacksAndMessages(null);
         data.cancel(jobs + "-play"); data.cancel(jobs + "-observe");
         ready = false;

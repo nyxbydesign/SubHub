@@ -11,8 +11,11 @@ import androidx.core.view.ViewCompat;
 import androidx.lifecycle.ViewModel;
 import androidx.lifecycle.ViewModelProvider;
 import com.subhub.app.R;
+import com.subhub.app.activity.ActivityPreview;
+import com.subhub.app.appmode.ExtraTimeEntry;
 import com.subhub.app.help.HelpActivity;
 import com.subhub.app.journal.JournalPreview;
+import com.subhub.app.remote.ExtraTimeRequests;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderProvider;
@@ -25,6 +28,7 @@ import java.util.List;
 
 /** Person-focused overviews share the existing service controls and identity-bound routes. */
 public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecycleObserver, View.OnAttachStateChangeListener {
+    private static final int TIME_LIMIT_PREVIEW_ROWS = 3;
     private final AppCompatActivity activity;
     private final AsyncUiScope data;
     private final LinearLayout domBody, subBody, relationship;
@@ -55,6 +59,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
     private AssignedDom subDom;
     private boolean subFormal, subRelationshipUnavailable;
     private com.subhub.app.relationships.RelationshipPresentation.Access homeAccess;
+    private PersonId soleTasksTarget;
 
     public static final class HomeSelection extends ViewModel {
         boolean allUsage;
@@ -76,17 +81,13 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
         relationship = PersonUi.column(activity);
         relationship.setId(R.id.home_assigned_dom);
         relationship.setVisibility(View.GONE);
-        LinearLayout content = (LinearLayout) service.getParent();
-        LinearLayout.LayoutParams relationshipParams = new LinearLayout.LayoutParams(-1, -2);
-        relationshipParams.topMargin = activity.getResources().getDimensionPixelSize(R.dimen.primary_header_content_gap);
-        content.addView(relationship, content.indexOfChild(service), relationshipParams);
         View status = activity.findViewById(R.id.protection_status_row);
         ((android.view.ViewGroup) status.getParent()).removeView(status);
         ((LinearLayout) service).addView(status, 0, new LinearLayout.LayoutParams(-1, -2));
         status.setVisibility(View.VISIBLE);
         reparent(activity.findViewById(R.id.sub_wallet_pay));
         reparent(activity.findViewById(R.id.sub_wallet_pause));
-        session = new OverviewSession(activity);
+        session = new OverviewSession(activity, relationship, this::openSubContract);
         domBody.addOnAttachStateChangeListener(this); subBody.addOnAttachStateChangeListener(this);
         activity.getLifecycle().addObserver(this);
         extraTime.changes().observe(activity, ignored -> {
@@ -156,18 +157,20 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
         domBody.setVisibility(dom && !sessionPage ? View.VISIBLE : View.GONE);
         subBody.setVisibility(!dom && !sessionPage ? View.VISIBLE : View.GONE);
         updateSessionVisibility(dom);
-        if (dom || sessionPage) relationship.setVisibility(View.GONE);
+        if (dom || sessionPage) {
+            relationship.setVisibility(View.GONE);
+            session.paired(false);
+        }
         oldDashboard.setVisibility(View.GONE);
         if (dom && !ControllerPinManager.isDomWorkspaceUnlocked()) {
             data.cancel("role-home");
             domPeople = null;
             domAchievements = null;
             resetDomSignatures();
-            if (domBody.findViewWithTag("home_dom_unlock") == null) {
+            if (domBody.findViewWithTag("home_dom_unavailable") == null) {
                 domBody.removeAllViews();
-                PersonUi.action(domBody, R.string.home_dom_locked, () ->
-                        com.subhub.app.security.ControllerPinGate.unlockDomWorkspace(activity, () -> refresh(true), false), true)
-                        .setTag("home_dom_unlock");
+                PersonUi.text(domBody, activity.getString(R.string.role_person_unavailable), false)
+                        .setTag("home_dom_unavailable");
             }
             return;
         }
@@ -182,7 +185,6 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
             renderedUsage = null;
             force = true;
         }
-        if (dom) ensureDomSections();
         if (data.isPending("role-home")) {
             if (force || dom != displayedDom) refreshQueued = true;
             return;
@@ -198,6 +200,8 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
         java.util.Locale locale = activity.getResources().getConfiguration().getLocales().get(0);
         long controllerRevision = ControllerPinManager.domWorkspaceRevision();
         long requestRevision = extraTime.revision();
+        AssignedDom previousDom = subDom;
+        boolean firstDomComposition = dom && (domPeople == null || domPeople.getParent() != domBody);
         boolean firstSubComposition = !dom && (subAchievements == null || subAchievements.getParent() != subBody);
         data.load("role-home", () -> {
             List<PersonSnapshot> values = new ArrayList<>();
@@ -219,18 +223,21 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
             }
             AssignedDom assigned = dom || access == null ? null : access.legacy
                     ? assignedDom(application) : formalAssignedDom(application, access.snapshot, values.get(0));
+            if (assigned != null && assigned.profile != null)
+                assigned = assigned.withPortrait(previousDom);
             com.subhub.app.remote.ExtraTimeRequests.Snapshot requests = null;
             if (!dom) try {
                 requests = new com.subhub.app.remote.ExtraTimeRequests(application, PersonId.LOCAL)
                         .snapshot(System.currentTimeMillis());
             } catch (Exception unavailable) { /* The Overview remains readable when request availability cannot be read. */ }
-            JournalPreview.Initial journal = firstSubComposition
-                    ? JournalPreview.loadInitial(application, false, PersonId.LOCAL) : null;
+            JournalPreview.Initial journal = firstDomComposition || firstSubComposition
+                    ? JournalPreview.loadInitial(application, dom, PersonId.LOCAL) : null;
+            ActivityPreview.Initial activityPreview = firstDomComposition ? ActivityPreview.loadOverview(application) : null;
             HomeAchievementPreview achievements = null;
-            if (firstSubComposition) try { achievements = HomeAchievementPreview.load(application, null); }
+            if (firstDomComposition || firstSubComposition) try { achievements = HomeAchievementPreview.load(application, null); }
             catch (RuntimeException unavailable) { /* The rest of Overview does not depend on achievement history. */ }
             return new HomeData(values, assigned, dom ? null : TaskSummary.read(application),
-                    access, relationshipUnavailable, generation, requests, requestRevision, journal, achievements);
+                    access, relationshipUnavailable, generation, requests, requestRevision, journal, activityPreview, achievements);
         }, loaded -> {
             try {
                 if (iconSource != com.subhub.app.relationships.RelationshipUi.provider() || authoritySource != People.keyholder()
@@ -248,7 +255,12 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
                         renderDomUnavailable(R.string.relationships_unavailable);
                         return;
                     }
+                    soleTasksTarget = loaded.people.size() == 1 ? loaded.people.get(0).id : null;
+                    ensureDomSections(loaded.journal, loaded.activityPreview);
                     renderDom(loaded.people);
+                    if (loaded.achievements != null) domAchievements.render(loaded.achievements);
+                    else if (firstDomComposition) domAchievements.unavailable();
+                    else domAchievements.load(data, "home-achievement-preview");
                 }
                 else if (!loaded.people.isEmpty()) {
                     extraTime.accept(loaded.requests, loaded.requestRevision);
@@ -268,6 +280,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
                         || dom != domWorkspace()
                         || dom && !ControllerPinManager.isDomWorkspaceUnlocked()) return;
                 relationship.setVisibility(View.GONE);
+                session.paired(false);
                 if (dom) {
                     renderDomUnavailable(failure instanceof RelationshipUnavailable
                             ? R.string.relationships_unavailable : R.string.role_person_unavailable);
@@ -297,7 +310,9 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
     }
 
     private void renderDomUnavailable(int message) {
+        ensureDomSections(null, null);
         homeAccess = null;
+        soleTasksTarget = null;
         resetDomSignatures();
         // Relationship observations own these slots, not the independent journal and local previews.
         domFavorite.removeAllViews();
@@ -311,9 +326,16 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
         return DeviceRolePreferences.supportsDom(activity) && DeviceRolePreferences.isDomWorkspace(activity);
     }
 
+    public Intent singleSubTasksIntent() {
+        if (soleTasksTarget == null || !domWorkspace() || !ControllerPinManager.isDomWorkspaceUnlocked()
+                || homeAccess == null || !homeAccess.current(com.subhub.app.relationships.RelationshipUi::provider)
+                || homeControllerRevision != ControllerPinManager.domWorkspaceRevision()
+                || !InternalRoster.current(activity, internalGeneration)) return null;
+        return com.subhub.app.tasks.TasksOverviewActivity.singleSubIntent(
+                activity, homeAccess, soleTasksTarget, internalGeneration, homeControllerRevision);
+    }
+
     private void renderDom(List<PersonSnapshot> people) {
-        ensureDomSections();
-        domAchievements.load(data, "home-achievement-preview");
         PersonSnapshot favorite = favorites.resolve(people);
         List<Object> signature = favorite == null ? java.util.Collections.singletonList(favorites.identity())
                 : personSignature(favorite, true);
@@ -322,7 +344,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
             domFavorite.removeAllViews();
             if (favorite == null) {
                 LinearLayout empty = OverviewUi.card(domFavorite);
-                OverviewUi.heading(empty, R.string.home_favorite_title, 0, null);
+                OverviewUi.homeHeader(empty, R.string.home_favorite_title);
                 PersonUi.action(empty, R.string.home_favorite_choose, () -> {
                 if (domWorkspace() && ControllerPinManager.isDomWorkspaceUnlocked())
                     activity.startActivity(new Intent(activity, PeopleActivity.class));
@@ -346,7 +368,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
             domRecent.removeAllViews();
             if (!recent.isEmpty()) {
                 LinearLayout recentCard = OverviewUi.card(domRecent);
-                OverviewUi.heading(recentCard, R.string.home_recent_additions, R.string.overview_view_subs, () -> {
+                OverviewUi.homeHeader(recentCard, R.string.home_recent_additions).action(R.string.overview_view_subs, () -> {
                     if (domWorkspace() && ControllerPinManager.isDomWorkspaceUnlocked())
                         activity.startActivity(new Intent(activity, PeopleActivity.class));
                 });
@@ -446,7 +468,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
         return tile;
     }
 
-    private void ensureDomSections() {
+    private void ensureDomSections(JournalPreview.Initial journal, ActivityPreview.Initial recentActivity) {
         if (domPeople != null && domPeople.getParent() == domBody
                 && domFavorite != null && domFavorite.getParent() == domPeople) return;
         domBody.removeAllViews();
@@ -457,11 +479,10 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
         domFavorite = PersonUi.column(activity); domSummary = PersonUi.column(activity); domRecent = PersonUi.column(activity);
         for (LinearLayout slot : new LinearLayout[]{domFavorite, domSummary})
             domPeople.addView(slot, new LinearLayout.LayoutParams(-1, -2));
-        com.subhub.app.journal.JournalPreview.addOverview(OverviewUi.card(domPeople), true,
-                () -> com.subhub.app.journal.JournalRoutes.own(activity, true));
+        JournalPreview.addOverview(OverviewUi.card(domPeople), true,
+                () -> com.subhub.app.journal.JournalRoutes.own(activity, true), journal);
         domPeople.addView(domRecent, new LinearLayout.LayoutParams(-1, -2));
-        PersonUi.text(domFavorite, activity.getString(R.string.role_data_unknown), false);
-        com.subhub.app.activity.ActivityPreview.addOverview(domBody, data, "home-activity-preview");
+        ActivityPreview.addOverview(domBody, data, "home-activity-preview", recentActivity);
         domAchievements = achievementPreview(domBody);
         helpSafety(domBody, "home_help:dom");
     }
@@ -487,8 +508,8 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
     private void favoriteOverview(PersonSnapshot person) {
         LinearLayout card = OverviewUi.card(domFavorite);
         card.setTag("home_favorite:" + person.id.value());
-        card.setBackgroundResource(R.drawable.bg_home_favorite);
-        OverviewUi.heading(card, R.string.home_favorite_title, R.string.overview_view_profile, () -> openPerson(person));
+        card.setBackgroundResource(R.drawable.bg_home_composition_person);
+        OverviewUi.homeHeader(card, R.string.home_favorite_title).action(R.string.overview_view_profile, () -> openPerson(person));
         LinearLayout identity = identityHeader(card, person, true);
         identity.setTag("home_favorite_identity:" + person.id.value());
         LinearLayout copy = identity.findViewWithTag("home_identity_copy");
@@ -520,7 +541,10 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
                 + person.id.value(), person.id, person.connection);
         identity.copy.setTag("home_identity_copy");
         identity.name.setTag((favorite ? "home_favorite_name:" : "home_recent_name:") + person.id.value());
-        if (person.connection != PersonSnapshot.Connection.LOCAL) {
+        if (favorite && person.connection == PersonSnapshot.Connection.CONNECTED
+                && ProfileViews.remoteContactTarget(person.id)) {
+            androidx.core.view.ViewCompat.setStateDescription(identity.view, PersonUi.connection(activity, person));
+        } else if (person.connection != PersonSnapshot.Connection.LOCAL) {
             TextView connection = OverviewUi.text(activity, PersonUi.connection(activity, person), 12, false);
             connection.setTag("home_recent_connection:" + person.id.value());
             if (person.connection == PersonSnapshot.Connection.CONNECTED)
@@ -574,33 +598,31 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
             renderedRelationship = relationSignature;
             relationship.removeAllViews();
             if (subRelationshipUnavailable) {
-                LinearLayout unavailable = OverviewUi.card(relationship);
-                PersonUi.text(unavailable, activity.getString(R.string.relationships_unavailable), false);
-                PersonUi.action(unavailable, R.string.role_retry, () -> refresh(true), false);
+                PersonUi.text(relationship, activity.getString(R.string.relationships_unavailable), false);
+                PersonUi.action(relationship, R.string.role_retry, () -> refresh(true), false);
             } else if (assigned) {
-                LinearLayout linked = OverviewUi.card(relationship);
-                Runnable open = () -> { if (!domWorkspace()) activity.startActivity(new Intent(activity, ContractActivity.class)); };
-                OverviewUi.heading(linked, R.string.overview_your_dom, R.string.overview_open_contract, open, true);
                 // Formal delivery has already selected an identity-bound source; never cross-feed a legacy profile.
                 ProfileData profile = subFormal ? dom.profile
                         : dom != null && dom.profile != null ? dom.profile : person.contractDom;
                 if (profile == null) profile = ProfileData.empty(dom == null
                         ? activity.getString(R.string.role_unknown_data) : dom.name);
-                OverviewUi.Identity identity = OverviewUi.identity(linked, profile, true, "home_contract_dom");
+                OverviewUi.Identity identity = OverviewUi.identity(relationship, profile, true, "home_contract_dom",
+                        subFormal ? dom.portrait : null);
                 if (!profile.about.isEmpty()) {
                     TextView about = OverviewUi.text(activity, profile.about, 13, false);
                     about.setMaxLines(2); about.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     about.setTag("home_dom_about"); identity.copy.addView(about);
                 }
-                OverviewUi.click(identity.view, open);
+                OverviewUi.click(identity.view, this::openSubContract);
                 identity.view.setTag("home_assigned_dom_connection");
-                if (person.sync.hasPendingConfiguration()) PersonUi.text(linked, activity.getString(R.string.role_changes_pending), false);
-                if (person.sync.contract != PersonSnapshot.Freshness.CURRENT) PersonUi.text(linked,
+                if (person.sync.hasPendingConfiguration()) PersonUi.text(relationship, activity.getString(R.string.role_changes_pending), false);
+                if (person.sync.contract != PersonSnapshot.Freshness.CURRENT) PersonUi.text(relationship,
                         activity.getString(person.sync.contract == PersonSnapshot.Freshness.STALE
                                 ? R.string.role_stale_data : R.string.role_unknown_data), false);
             }
         }
         relationship.setVisibility(assigned || subRelationshipUnavailable ? View.VISIBLE : View.GONE);
+        session.paired(assigned && !subRelationshipUnavailable);
         String subtitle = taskSubtitle();
         if (!android.text.TextUtils.equals(subTasksDetail.getText(), subtitle)) subTasksDetail.setText(subtitle);
         List<Object> usageSignature = new ArrayList<>();
@@ -613,6 +635,10 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
             renderedUsage = usageSignature; subUsage.removeAllViews(); usage(person);
         }
         observeRemoteChanges();
+    }
+
+    private void openSubContract() {
+        if (!domWorkspace()) activity.startActivity(new Intent(activity, ContractActivity.class));
     }
 
     private void ensureSubSections(JournalPreview.Initial journal) {
@@ -637,7 +663,7 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
     }
 
     private com.subhub.app.stats.AchievementPreviewView achievementPreview(LinearLayout parent) {
-        com.subhub.app.stats.AchievementPreviewView preview = new com.subhub.app.stats.AchievementPreviewView(activity, true);
+        com.subhub.app.stats.AchievementPreviewView preview = new com.subhub.app.stats.AchievementPreviewView(activity, 0);
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
         size.bottomMargin = activity.getResources().getDimensionPixelSize(R.dimen.ui_gap_group);
         parent.addView(preview, size);
@@ -649,30 +675,34 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
         if (person.allowances.isEmpty()) return;
         LinearLayout card = OverviewUi.card(subUsage); card.setTag("home_app_time");
         List<PersonSnapshot.Allowance> values = new ArrayList<>(person.allowances);
-        com.subhub.app.remote.ExtraTimeRequests.Snapshot requests = extraTime.snapshot();
-        if (selection.allUsage && requests != null) for (com.subhub.app.remote.ExtraTimeRequests.App app : requests.apps) {
+        ExtraTimeRequests.Snapshot requests = extraTime.snapshot();
+        if (requests != null) for (ExtraTimeRequests.App app : requests.apps) {
+            if (com.subhub.app.settings.InstalledAppCatalog.displayLabel(app.packageName, app.label) == null) continue;
             boolean included = false;
             for (PersonSnapshot.Allowance value : values) if (app.packageName.equals(value.packageName)) included = true;
             if (!included) values.add(new PersonSnapshot.Allowance(app.packageName, app.label, app.usedMillis,
                     app.dailyMinutes, null, app.dailyMinutes > 0 ? app.budgetMillis : 0));
         }
-        values = PersonSnapshot.Allowance.ordered(values);
-        OverviewUi.heading(card, R.string.role_app_time, selection.allUsage
-                ? R.string.profile_show_less : R.string.overview_show_all, () -> {
-                    selection.allUsage = !selection.allUsage;
-                    selection.requestedUsagePackage = null;
-                    renderSub(subPerson, subDom);
-                });
-        android.view.ViewGroup header = (android.view.ViewGroup) card.getChildAt(0);
-        header.getChildAt(header.getChildCount() - 1).setTag("home_usage_all");
-        int shown = selection.allUsage ? values.size() : Math.min(3, values.size());
+        boolean hasMoreRows = values.size() > TIME_LIMIT_PREVIEW_ROWS;
+        boolean canExpand = hasMoreRows || values.stream().anyMatch(value -> hasExtraTimeRequestControl(value));
+        boolean showAllRows = !hasMoreRows || selection.allUsage;
+        values = PersonSnapshot.Allowance.ordered(showAllRows ? values : person.allowances);
+        OverviewUi.HomeHeader header = OverviewUi.homeHeader(card, R.string.app_mode_title);
+        if (canExpand) {
+            header.action(selection.allUsage ? R.string.profile_show_less : R.string.overview_show_all, () -> {
+                selection.allUsage = !selection.allUsage;
+                selection.requestedUsagePackage = null;
+                renderSub(subPerson, subDom);
+            }).setTag("home_usage_all");
+        }
+        int shown = showAllRows ? values.size() : Math.min(TIME_LIMIT_PREVIEW_ROWS, values.size());
         for (int index = 0; index < shown; index++) {
             PersonSnapshot.Allowance value = values.get(index);
             if (index > 0) OverviewUi.divider(card);
             LinearLayout block = PersonUi.column(activity);
             block.setTag("home_app_time:" + value.packageName);
             card.addView(block, new LinearLayout.LayoutParams(-1, -2));
-            com.subhub.app.remote.ExtraTimeRequests.App app = extraTime.app(value.packageName);
+            ExtraTimeRequests.App app = extraTime.app(value.packageName);
             long usedMillis = value.usedMillis;
             boolean hasIndividualBudget = app == null || app.dailyMinutes > 0;
             String copy = !hasIndividualBudget
@@ -680,27 +710,26 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
                     : usedMillis < 0
                     ? activity.getString(R.string.role_allowance_unknown, value.displayMinutes())
                     : activity.getString(R.string.role_allowance_usage, usedMillis / 60_000L, value.displayMinutes());
-            LinearLayout row = OverviewUi.row(block, R.drawable.ic_nav_limits, value.label, copy, null);
-            row.setMinimumHeight(dp(32)); row.setPadding(0, dp(4), 0, dp(4));
+            android.widget.ImageView icon;
+            if (hasIndividualBudget && usedMillis >= 0) {
+                icon = OverviewUi.appTimeRow(block, value, copy, true);
+            } else {
+                LinearLayout row = OverviewUi.row(block, R.drawable.ic_nav_limits, value.label, copy, null);
+                row.setMinimumHeight(dp(32)); row.setPadding(0, dp(4), 0, dp(4));
+                icon = (android.widget.ImageView) row.getChildAt(0);
+            }
             int fallback = value.packageName.isEmpty() ? R.drawable.ic_nav_limits : R.drawable.ic_settings_apps;
-            row.getChildAt(0).setTag("home_app_icon:" + value.packageName);
+            icon.setTag("home_app_icon:" + value.packageName);
             if (value.appIcon != null || !person.id.isLocal())
-                com.subhub.app.remote.RemoteUi.bindAppIcon((android.widget.ImageView) row.getChildAt(0), value.appIcon, fallback);
-            else com.subhub.app.util.AppIcons.bind((android.widget.ImageView) row.getChildAt(0), value.packageName, fallback);
-            if (hasIndividualBudget) com.subhub.app.appmode.AllowanceProgress.add(block, value);
-            if (!selection.allUsage || value.packageName.isEmpty()) continue;
+                com.subhub.app.remote.RemoteUi.bindAppIcon(icon, value.appIcon, fallback);
+            else com.subhub.app.util.AppIcons.bind(icon, value.packageName, fallback);
+            if ((canExpand && !selection.allUsage) || value.packageName.isEmpty()) continue;
             if (app != null && requests != null) {
-                if (app.bonusMinutes > 0) PersonUi.text(block,
-                        activity.getString(R.string.extra_time_bonus_today, app.bonusMinutes), false);
-                if (app.exhausted) PersonUi.text(block, activity.getString(app.combinedLimitReached
-                        ? R.string.extra_time_total_reached : R.string.extra_time_reached), false);
-                else if (app.remainingMillis > 0) PersonUi.text(block, activity.getString(R.string.extra_time_remaining,
-                        (app.remainingMillis + 59_999L) / 60_000L), false);
-                com.subhub.app.appmode.ExtraTimeEntry.inline(block, requests, app, extraTime.operation(app.packageName),
+                ExtraTimeEntry.inline(block, requests, app, extraTime.operation(app.packageName),
                         () -> extraTime.submit(activity.getApplicationContext(), data, app.packageName,
                                 requests.scope, requests.tributeCents, requests.currency));
-            } else if (value.dailyMinutes > 0 && value.usedMillis >= value.budgetMillis) {
-                com.subhub.app.appmode.ExtraTimeEntry.unavailable(block, value.packageName, extraTime.readFailed());
+            } else if (atIndividualLimit(value)) {
+                ExtraTimeEntry.unavailable(block, value.packageName, extraTime.readFailed());
             }
         }
         if (selection.allUsage && selection.requestedUsagePackage != null) {
@@ -715,6 +744,15 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
                 });
             }
         }
+    }
+
+    private boolean hasExtraTimeRequestControl(PersonSnapshot.Allowance value) {
+        ExtraTimeRequests.App app = extraTime.app(value.packageName);
+        return app != null && ExtraTimeEntry.hasRequestControl(app, extraTime.operation(value.packageName));
+    }
+
+    private static boolean atIndividualLimit(PersonSnapshot.Allowance value) {
+        return value.dailyMinutes > 0 && value.usedMillis >= value.budgetMillis;
     }
 
     private static AssignedDom assignedDom(android.content.Context context) {
@@ -741,14 +779,17 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
             if (participant.role == com.subhub.app.relationships.RelationshipUi.Role.SUB
                     && participant.ref.equals(edge.subParticipantRef)) localSub = true;
         if (person.id.isLocal() && localSub) {
-            if (edge.delivery == com.subhub.app.relationships.RelationshipUi.Delivery.PEER) {
+            profile = snapshot.governingDomProfile;
+            if (profile == null && edge.delivery == com.subhub.app.relationships.RelationshipUi.Delivery.PEER) {
                 // personId includes the peer generation, independently of the formal relationship generation.
                 if (!edge.personId.isLocal() && edge.personId.equals(person.contractDomId))
                     profile = person.contractDom;
-            } else if (edge.personId.isLocal()) {
+            } else if (profile == null && edge.personId.isLocal()) {
                 for (com.subhub.app.relationships.RelationshipUi.Participant participant : snapshot.localParticipants)
                     if (participant.role == com.subhub.app.relationships.RelationshipUi.Role.DOM
                             && participant.ref.equals(edge.domParticipantRef)) profile = participant.profile;
+                if (profile == null && LocalPersonRepository.LOCAL_CONTRACT_DOM_ID.equals(person.contractDomId))
+                    profile = person.contractDom;
             }
         }
         return new AssignedDom(profile == null ? context.getString(R.string.role_unknown_data) : profile.name,
@@ -761,9 +802,21 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
         final String name;
         final int status;
         final ProfileData profile;
+        final android.graphics.Bitmap portrait;
         AssignedDom(String name, int status) { this(name, status, null); }
         AssignedDom(String name, int status, ProfileData profile) {
-            this.name = name; this.status = status; this.profile = profile;
+            this(name, status, profile, null);
+        }
+        private AssignedDom(String name, int status, ProfileData profile, android.graphics.Bitmap portrait) {
+            this.name = name;
+            this.status = status;
+            this.profile = profile;
+            this.portrait = portrait;
+        }
+        AssignedDom withPortrait(AssignedDom previous) {
+            android.graphics.Bitmap next = previous != null && previous.profile != null
+                    && previous.profile.avatar.equals(profile.avatar) ? previous.portrait : ProfileImages.decode(profile.avatar);
+            return new AssignedDom(name, status, profile, next);
         }
     }
 
@@ -797,16 +850,17 @@ public final class RoleHomePresenter implements androidx.lifecycle.DefaultLifecy
         final com.subhub.app.remote.ExtraTimeRequests.Snapshot requests;
         final long requestRevision;
         final JournalPreview.Initial journal;
+        final ActivityPreview.Initial activityPreview;
         final HomeAchievementPreview achievements;
         HomeData(List<PersonSnapshot> people, AssignedDom dom, TaskSummary tasks,
                 com.subhub.app.relationships.RelationshipPresentation.Access access, boolean relationshipUnavailable,
                 String internalGeneration, com.subhub.app.remote.ExtraTimeRequests.Snapshot requests, long requestRevision,
-                JournalPreview.Initial journal, HomeAchievementPreview achievements) {
+                JournalPreview.Initial journal, ActivityPreview.Initial activityPreview, HomeAchievementPreview achievements) {
             this.people = people; this.dom = dom; this.tasks = tasks;
             this.access = access; this.relationshipUnavailable = relationshipUnavailable;
             this.internalGeneration = internalGeneration;
             this.requests = requests; this.requestRevision = requestRevision;
-            this.journal = journal; this.achievements = achievements;
+            this.journal = journal; this.activityPreview = activityPreview; this.achievements = achievements;
         }
     }
 }

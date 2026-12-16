@@ -11,6 +11,23 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 
 public final class ConfigurationSettingCatalogTest {
+    @Test public void activeCensorPhrasesAreProjectedForLegacyPeersWithoutChangingTheWireField() throws Exception {
+        JSONObject censor = ConfigurationSettingCatalog.complete("censor", new JSONObject().put("show_text", false));
+        assertFalse(censor.getBoolean("show_text"));
+        ConfigurationSettingCatalog.projectLegacyCensorPhraseToggle(censor);
+        assertTrue(censor.getBoolean("show_text"));
+        censor.put("enabled_phrase_categories", new JSONArray());
+        censor.put("custom_phrases", new JSONArray().put("\t \u00A0"));
+        ConfigurationSettingCatalog.projectLegacyCensorPhraseToggle(censor);
+        assertFalse(censor.getBoolean("show_text"));
+        assertEquals(0, censor.getJSONArray("enabled_phrase_categories").length());
+        censor.put("custom_phrases", new JSONArray().put("Keep waiting"));
+        ConfigurationSettingCatalog.projectLegacyCensorPhraseToggle(censor);
+        assertTrue(censor.getBoolean("show_text"));
+        assertEquals("Keep waiting", censor.getJSONArray("custom_phrases").getString(0));
+        assertTrue(ConfigurationSettingCatalog.isRetired("show_text"));
+    }
+
     @Test public void everyConfigurationFieldHasUniqueTypedDefaultAndRoundTripsJson() throws Exception {
         Set<String> keys = new LinkedHashSet<>();
 

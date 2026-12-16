@@ -207,6 +207,8 @@ public final class ProductCensorSessionAndroidTest {
                 .putBoolean(SettingsRepository.KEY_TEXT_SMUT_ENABLED, false).putString(SettingsRepository.KEY_CENSOR_TYPE, "box")
                 .putInt(SettingsRepository.KEY_CENSOR_INTENSITY, 100).putFloat(SettingsRepository.KEY_CENSOR_SIZE_PADDING, 0)
                 .putBoolean(SettingsRepository.KEY_SHOW_BORDER, false).putBoolean(SettingsRepository.KEY_SHOW_TEXT, false)
+                .putStringSet(SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES, Collections.emptySet())
+                .putStringSet(SettingsRepository.KEY_CUSTOM_PHRASES, Collections.emptySet())
                 .putBoolean(SettingsRepository.KEY_REVERSE_MODE, false).putString(SettingsRepository.paletteKey(CensorAppearance.Type.BOX, 1), "#FFFF0080")
                 .putBoolean(AppTimerManager.KEY_PER_APP_ENABLED, false).putBoolean(AppTimerManager.KEY_TOTAL_ENABLED, false)
                 .putBoolean(HardcoreModeManager.KEY_REQUESTED, false).putBoolean(FeatureModuleManager.KEY_SUBLIMINAL_ENABLED, false)
@@ -2626,7 +2628,7 @@ public final class ProductCensorSessionAndroidTest {
                 .putLong(com.subhub.app.subliminal.SubliminalSettingsRepository.KEY_MAX_INTERVAL_MS, 300000L).commit());
         StatsRepository ownedStats = new StatsRepository(context); ownedStats.startSession();
         String ownedIdentity = ownedStats.activeSessionIdentity(); assertFalse(ownedIdentity.isEmpty());
-        long ownedStart = context.getSharedPreferences(StatsRepository.PREFS_NAME, Context.MODE_PRIVATE).getLong("active_session_start_ms", 0);
+        long ownedStart = ownedStats.activeSessionStartedAt(ownedIdentity);
         assertTrue(ownedStart > 0);
         StatsRepository.SessionStamp ownedStamp = ownedStats.sessionStamp();
         assertNotNull(ownedStamp);
@@ -2646,14 +2648,15 @@ public final class ProductCensorSessionAndroidTest {
                         : previousServices + ":" + component.flattenToString();
                 secure(owned, 1); awaitElapsed("Legacy service binds with display off", ScreenshotAccessibilityService::isRunning);
                 barrier(); Object first = boundCensorService(); assertLegacyOff(first);
+                assertLegacyHeartbeatParkedAtStartup(first);
                 assertEquals(Boolean.FALSE, censorField(first, "productQualificationRoute")); assertFalse(whispersEligible(first));
-                assertSame("An off-screen bind preserves the logical device session", ownedStamp, ownedStats.sessionStamp());
-                assertEquals(ownedIdentity, ownedStats.activeSessionIdentity());
+                assertEquals("Screen off preserves the logical session origin", ownedStart, ownedStats.activeSessionStartedAt(ownedIdentity));
                 secure(previousServices, previousEnabled); awaitElapsed("Only the owned legacy service unbinds", () -> !ScreenshotAccessibilityService.isRunning());
                 secure(owned, 1); awaitElapsed("Legacy service rebinds with display still off", ScreenshotAccessibilityService::isRunning);
                 barrier(); Object rebound = boundCensorService(); assertNotSame(first, rebound); assertLegacyOff(rebound);
+                assertLegacyHeartbeatParkedAtStartup(rebound);
                 assertEquals(Boolean.FALSE, censorField(rebound, "productQualificationRoute")); assertFalse(whispersEligible(rebound));
-                assertSame(ownedStamp, ownedStats.sessionStamp()); assertEquals(ownedIdentity, ownedStats.activeSessionIdentity());
+                assertEquals("Rebinding while off preserves the logical session origin", ownedStart, ownedStats.activeSessionStartedAt(ownedIdentity));
                 try (IsolatedScreenLimits limits = installIsolatedScreenLimits(rebound)) {
                     assertEquals(0, limits.observe().usedMillis);
                     device.wakeUp();
@@ -2661,40 +2664,43 @@ public final class ProductCensorSessionAndroidTest {
                             && keyguard.isKeyguardLocked());
                     barrier(); assertFalse("Interactive keyguard cannot resume Censor", ScreenshotAccessibilityService.isCensorRuntimeActive());
                     assertFalse("Whispers stays suspended on the actual keyguard", whispersEligible(rebound));
-                    assertSame("Keyguard keeps the logical session intact", ownedStamp, ownedStats.sessionStamp());
+                    assertEquals("Keyguard preserves the logical session origin", ownedStart, ownedStats.activeSessionStartedAt(ownedIdentity));
                     long firstUnlockAt = SystemClock.elapsedRealtime(); shellScreenUnlock();
                     awaitElapsed("Unlocked unchanged foreground resumes real legacy capture", () -> ScreenshotAccessibilityService.isCensorRuntimeActive()
                             && legacyHasCapture(rebound) && whispersEligible(rebound));
                     LimitsObservation firstCharge = limits.awaitCharge(0);
                     assertTrue("Actual Limits qualification takes at least five elapsed seconds", firstCharge.elapsed - firstUnlockAt >= 5000);
+                    assertTrue("Unlock resumed the heartbeat", firstCharge.heartbeatRuns > 0);
                     assertTrue("The real foreground session qualified", firstCharge.qualified); assertTrue(firstCharge.usedMillis >= 5000);
                     assertSame(rebound, boundCensorService());
-                    assertEquals("Unlock keeps the original logical session start", ownedStart,
-                            context.getSharedPreferences(StatsRepository.PREFS_NAME, Context.MODE_PRIVATE).getLong("active_session_start_ms", 0));
-                    assertEquals(ownedIdentity, ownedStats.activeSessionIdentity());
+                    assertEquals("Unlock preserves the logical session origin", ownedStart, ownedStats.activeSessionStartedAt(ownedIdentity));
                     device.sleep(); awaitElapsed("Active legacy capture suspends without its High grace", () -> !ScreenshotAccessibilityService.isCensorRuntimeActive()
                             && legacyOff(rebound) && !whispersEligible(rebound));
                     assertTrue("Suspension preserves the service authority", ScreenshotAccessibilityService.isRunning());
-                    assertSame(ownedStamp, ownedStats.sessionStamp()); assertEquals(ownedIdentity, ownedStats.activeSessionIdentity());
+                    assertEquals("Screen-off suspension preserves the logical session origin", ownedStart, ownedStats.activeSessionStartedAt(ownedIdentity));
                     // Sample after actual OFF, so a legitimate final awake boundary cannot look like off usage.
-                    long offBaseline = limits.observe().usedMillis;
-                    limits.holdUnchanged(offBaseline, 3200, false);
+                    LimitsObservation suspended = limits.observe();
+                    long offBaseline = suspended.usedMillis;
+                    limits.holdUnchanged(suspended, 3200, false);
                     device.wakeUp();
                     awaitElapsed("Second actual wake retains the nonsecure keyguard", () -> context.getSystemService(android.os.PowerManager.class).isInteractive()
                             && keyguard.isKeyguardLocked());
-                    limits.holdUnchanged(offBaseline, 3200, true);
-                    assertEquals(ownedIdentity, ownedStats.activeSessionIdentity()); assertTrue(ScreenshotAccessibilityService.isRunning());
+                    limits.holdUnchanged(suspended, 3200, true);
+                    assertEquals(ownedStart, ownedStats.activeSessionStartedAt(ownedIdentity)); assertTrue(ScreenshotAccessibilityService.isRunning());
                     long resumeAt = SystemClock.elapsedRealtime(); shellScreenUnlock();
                     limits.holdFreshQualification(offBaseline, 2000);
                     LimitsObservation resumed = limits.awaitCharge(offBaseline);
+                    assertTrue("The same pipeline resumes scheduling after the second unlock",
+                            resumed.heartbeatRuns > suspended.heartbeatRuns);
                     assertTrue("Same-app unlock needs a fresh five-second qualification", resumed.elapsed - resumeAt >= 5000);
                     assertTrue(resumed.qualified); assertTrue(resumed.usedMillis - offBaseline >= 5000);
                     assertTrue("No screen-off or locked interval is backfilled", resumed.usedMillis - offBaseline <= resumed.elapsed - resumeAt);
                     assertSame(rebound, boundCensorService()); assertEquals(TARGET, censorField(rebound, "foregroundPackage"));
-                    assertEquals(ownedIdentity, ownedStats.activeSessionIdentity()); assertTrue(preferences.getBoolean(AppModeManager.KEY_ARMED, false));
+                    assertEquals(ownedStart, ownedStats.activeSessionStartedAt(ownedIdentity)); assertTrue(preferences.getBoolean(AppModeManager.KEY_ARMED, false));
                     limits.history.flush();
                     assertTrue("Owned daily app history retains the real measured charge", limits.history.entries().stream()
                             .anyMatch(entry -> TARGET.equals(entry.packageName) && entry.millis >= resumed.usedMillis));
+                    limits.verifyHeartbeatRecoversUnavailableScreenSample();
                 }
             } finally {
                 try { device.wakeUp(); shellScreenUnlock(); }
@@ -2761,7 +2767,9 @@ public final class ProductCensorSessionAndroidTest {
         AppTimerManager timers;
         boolean attached, closed, cleanupQuarantined;
 
+        private final Object actualService;
         IsolatedScreenLimits(Object actualService) throws Exception {
+            this.actualService = actualService;
             this.actualLimits = censorField(actualService, "limits");
             assertFalse("Fixture setup leaves ordinary budgets disabled", preferences.getBoolean(AppTimerManager.KEY_PER_APP_ENABLED, false));
             assertFalse(preferences.getBoolean(AppTimerManager.KEY_TOTAL_ENABLED, false));
@@ -2805,7 +2813,9 @@ public final class ProductCensorSessionAndroidTest {
                     Object usage = censorField(actualLimits, "usageSession");
                     observed.set(new LimitsObservation(timers.snapshot(TARGET, System.currentTimeMillis()).appUsedMillis,
                             SystemClock.elapsedRealtime(), (Long) censorField(usage, "lastObserved"),
-                            (Long) censorField(usage, "pendingMillis"), (Boolean) censorField(usage, "qualified")));
+                            (Long) censorField(usage, "pendingMillis"), (Boolean) censorField(usage, "qualified"),
+                            (Long) censorField(actualService, "timerTickRuns"),
+                            censorField(actualService, "pendingTimerTick") != null));
                 } catch (Exception failure) { throw new AssertionError(failure); }
             });
             return observed.get();
@@ -2820,7 +2830,7 @@ public final class ProductCensorSessionAndroidTest {
             return value;
         }
 
-        void holdUnchanged(long baseline, long duration, boolean lockedWake) throws Exception {
+        void holdUnchanged(LimitsObservation baseline, long duration, boolean lockedWake) throws Exception {
             long until = SystemClock.elapsedRealtime() + duration;
             do {
                 android.os.PowerManager power = context.getSystemService(android.os.PowerManager.class);
@@ -2828,11 +2838,16 @@ public final class ProductCensorSessionAndroidTest {
                 if (lockedWake) { assertTrue(power.isInteractive()); assertTrue(keyguard.isKeyguardLocked()); }
                 else assertFalse(power.isInteractive());
                 LimitsObservation value = observe();
-                assertEquals("Multiple natural one-second timer deadlines cannot charge off/locked usage: " + value, baseline, value.usedMillis);
+                assertEquals("Off/locked foreground accrues no usage: " + value, baseline.usedMillis, value.usedMillis);
+                assertEquals("No heartbeat callback runs off or locked", baseline.heartbeatRuns, value.heartbeatRuns);
+                assertFalse("No heartbeat callback remains scheduled off or locked", value.heartbeatPending);
                 assertFalse(value.qualified); assertEquals(-1, value.lastObserved); assertEquals(0, value.pendingMillis);
                 Thread.sleep(100);
             } while (SystemClock.elapsedRealtime() < until);
-            assertEquals(baseline, observe().usedMillis);
+            LimitsObservation terminal = observe();
+            assertEquals(baseline.usedMillis, terminal.usedMillis);
+            assertEquals(baseline.heartbeatRuns, terminal.heartbeatRuns);
+            assertFalse(terminal.heartbeatPending);
         }
 
         void holdFreshQualification(long baseline, long duration) throws Exception {
@@ -2844,6 +2859,45 @@ public final class ProductCensorSessionAndroidTest {
                 assertTrue(value.pendingMillis >= 0 && value.pendingMillis < 5000);
                 Thread.sleep(100);
             } while (SystemClock.elapsedRealtime() < until);
+        }
+
+        void verifyHeartbeatRecoversUnavailableScreenSample() throws Exception {
+            CensorScreenState screen = (CensorScreenState) censorField(actualService, "censorScreen");
+            java.lang.reflect.Field sampler = CensorScreenState.class.getDeclaredField("sample");
+            sampler.setAccessible(true);
+            BooleanSupplier originalSampler = (BooleanSupplier) sampler.get(screen);
+            AtomicBoolean sampleAvailable = new AtomicBoolean(false);
+            switchScreenSampler(sampler, screen, () -> {
+                if (!sampleAvailable.get()) throw new IllegalStateException("Unavailable platform");
+                return originalSampler.getAsBoolean();
+            });
+            try {
+                awaitElapsed("The awake heartbeat suspends effects on an unavailable sample",
+                        () -> screen.needsReconciliation() && legacyOff(actualService) && !whispersEligible(actualService));
+                LimitsObservation unavailable = observe();
+                assertTrue("Unknown keeps one heartbeat scheduled", unavailable.heartbeatPending);
+                awaitElapsed("Unknown state receives another reconciliation heartbeat",
+                        () -> observe().heartbeatRuns > unavailable.heartbeatRuns);
+                LimitsObservation retried = observe();
+                assertEquals("Unknown screen accrues no foreground usage", unavailable.usedMillis, retried.usedMillis);
+                assertFalse(retried.qualified);
+                assertTrue("The display stayed awake and unlocked", CensorScreenState.interactiveUnlocked(context));
+                sampleAvailable.set(true);
+                awaitElapsed("A fresh sample resumes the awake heartbeat and effects",
+                        () -> observe().heartbeatRuns > retried.heartbeatRuns
+                                && ScreenshotAccessibilityService.isCensorRuntimeActive() && whispersEligible(actualService));
+                LimitsObservation recovered = awaitCharge(retried.usedMillis);
+                assertTrue("Recovered foreground qualifies again", recovered.qualified);
+            } finally {
+                switchScreenSampler(sampler, screen, originalSampler);
+            }
+        }
+
+        private void switchScreenSampler(java.lang.reflect.Field sampler, CensorScreenState screen, BooleanSupplier sample) {
+            main(() -> {
+                try { sampler.set(screen, sample); }
+                catch (Exception failure) { throw new AssertionError(failure); }
+            });
         }
 
         @Override public void close() throws Exception {
@@ -2899,9 +2953,12 @@ public final class ProductCensorSessionAndroidTest {
     }
     private static final class LimitsObservation {
         final long usedMillis, elapsed, lastObserved, pendingMillis;
-        final boolean qualified;
-        LimitsObservation(long used, long elapsed, long last, long pending, boolean qualified) {
+        final long heartbeatRuns;
+        final boolean qualified, heartbeatPending;
+        LimitsObservation(long used, long elapsed, long last, long pending, boolean qualified,
+                long heartbeatRuns, boolean heartbeatPending) {
             usedMillis = used; this.elapsed = elapsed; lastObserved = last; pendingMillis = pending; this.qualified = qualified;
+            this.heartbeatRuns = heartbeatRuns; this.heartbeatPending = heartbeatPending;
         }
         @Override public String toString() {
             return "used=" + usedMillis + ",elapsed=" + elapsed + ",last=" + lastObserved + ",pending=" + pendingMillis + ",qualified=" + qualified;
@@ -2990,6 +3047,14 @@ public final class ProductCensorSessionAndroidTest {
         } catch (Exception failure) { throw new AssertionError(failure); }
     }
     private static void assertLegacyOff(Object service) { assertTrue("No legacy warm model or active capture while off", legacyOff(service)); }
+    private static void assertLegacyHeartbeatParkedAtStartup(Object service) {
+        main(() -> {
+            try {
+                assertEquals("Binding off does not run the heartbeat", 0L, (long) censorField(service, "timerTickRuns"));
+                assertNull("Binding off does not schedule a heartbeat", censorField(service, "pendingTimerTick"));
+            } catch (Exception failure) { throw new AssertionError(failure); }
+        });
+    }
     private static void awaitElapsed(String label, BooleanSupplier condition) throws Exception {
         long until = SystemClock.elapsedRealtime() + 15000;
         while (!condition.getAsBoolean()) { assertTrue(label, SystemClock.elapsedRealtime() < until); Thread.sleep(10); }

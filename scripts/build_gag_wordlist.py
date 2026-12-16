@@ -29,13 +29,22 @@ def main():
     parser.add_argument("english", type=Path)
     parser.add_argument("german", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--split", action="store_true", help="Also write language-specific tables")
     args = parser.parse_args()
     words = {}
-    for path, expected in zip((args.english, args.german), INPUTS.values()):
+    for lang, path, expected in zip(("en", "de"), (args.english, args.german), INPUTS.values()):
+        local = {}
         for word, count in read_words(path, expected):
+            local[word] = max(count, local.get(word, 0))
             words[word] = max(count, words.get(word, 0))
+        if args.split:
+            write_table(args.output.with_name(f"words-{lang}.tsv.gz"), local)
+    write_table(args.output, words)
+
+
+def write_table(output, words):
     payload = "".join(f"{word}\t{count}\n" for word, count in sorted(words.items())).encode("utf-8")
-    args.output.write_bytes(gzip.compress(payload, mtime=0))
+    output.write_bytes(gzip.compress(payload, mtime=0))
 
 
 if __name__ == "__main__":

@@ -11,7 +11,7 @@ import java.util.Objects;
 /** Stable owned data namespace. Visibility generations never change the storage location. */
 public final class InternalStorageScope {
     public static final String TARGET_ID = "dummy_sub_preview";
-    public enum Area { FILES, ASSETS, TASKS, HISTORY, CACHE }
+    public enum Area { FILES, ASSETS, TASKS, HISTORY, CACHE, POINTS }
     private final Path root;
 
     InternalStorageScope(Path root) throws IOException {

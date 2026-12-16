@@ -11,6 +11,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.people.People;
 import com.subhub.app.security.ControllerAuthenticator;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.KeyholderProvider;
 import com.subhub.app.security.Totp;
 import com.subhub.app.settings.SettingsRepository;
@@ -65,7 +66,7 @@ public final class RemoteKeyholderAndroidTest {
 
     @After public void cleanup() throws Exception {
         People.installKeyholder(original);
-        if (originalMode) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+        if (originalMode) com.subhub.app.security.ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
         domStore.close();
         subStore.close();
         KeyStore keys = KeyStore.getInstance("AndroidKeyStore");
@@ -143,7 +144,7 @@ public final class RemoteKeyholderAndroidTest {
         ExecutorService worker = Executors.newSingleThreadExecutor();
         Thread activation = new Thread(() -> {
             attemptingActivation.countDown();
-            subStore.activate(DOM, subPeer.generation);
+            TimedPairingFixture.activate(subStore, invite, DOM);
             ControllerPinManager.lockNow();
             assignmentFinished.set(sequence.incrementAndGet());
         }, "keyholder-activation-fixture");
@@ -156,7 +157,6 @@ public final class RemoteKeyholderAndroidTest {
                     Thread.currentThread().interrupt();
                     return false;
                 }
-                ControllerPinManager.enterDomMode();
                 admissionFinished.set(sequence.incrementAndGet());
                 return true;
             }));
@@ -184,33 +184,27 @@ public final class RemoteKeyholderAndroidTest {
         }
     }
 
-    @Test public void pairedAuthorityDeniesLegacyPinAndAuthenticatorMutationsWithoutChangingTheirBytes() throws Exception {
+    @Test public void pairedAuthorityDeniesPinMutationsWithoutChangingStoredBytes() throws Exception {
         ready();
         People.installKeyholder(sub);
         SharedPreferences pins = context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0);
         SharedPreferences legacy = context.getSharedPreferences("subhub_controller_auth", 0);
         Map<String, ?> pinBefore = pins.getAll(), legacyBefore = legacy.getAll();
-        ControllerPinManager.enterDomMode();
-        assertTrue(ControllerPinManager.hasCredentials(context));
-        assertFalse(ControllerPinManager.setPin(context, "123456"));
-        assertFalse(ControllerPinManager.verify(context, "123456"));
-        assertFalse(ControllerPinManager.removePin(context));
-        assertFalse(ControllerPinManager.useWithoutKeyholder(context));
-        ControllerAuthenticator authenticator = new ControllerAuthenticator(context);
-        assertEquals(ControllerAuthenticator.Result.UNAVAILABLE, authenticator.pair(Totp.newSecret(), "000000"));
-        assertFalse(authenticator.remove());
+        assertEquals(KeyholderProvider.State.READY, sub.state());
+        assertFalse(ControllerPinManager.enableBoth(context, "123456"));
+        assertFalse(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "123456"));
         assertEquals(pinBefore, pins.getAll());
         assertEquals(legacyBefore, legacy.getAll());
     }
 
-    @Test public void legacyVerifierDelegatesOnlyToAssignedRelationshipAndNeverFallsBack() throws Exception {
+    @Test public void pairedVerifierUnlocksOnlyTheAssignedRelationshipAndRevocationRetiresAuthorization() throws Exception {
         String secret = ready();
         People.installKeyholder(sub);
         ControllerPinManager.enterSubMode();
-        ControllerAuthenticator authenticator = new ControllerAuthenticator(context);
-        assertEquals(ControllerAuthenticator.Result.SUCCESS, authenticator.verify(current(secret)));
-        assertTrue(ControllerPinManager.isDomModeActive());
-        assertEquals(ControllerAuthenticator.Result.INVALID, authenticator.verify(current(secret)));
+        assertEquals(ControllerAuthenticator.Result.SUCCESS, sub.verifyCode(current(secret)));
+        assertTrue(ControllerPinManager.isSessionUnlocked());
+        assertFalse(ControllerPinManager.isDomWorkspaceUnlocked());
+        assertEquals(ControllerAuthenticator.Result.INVALID, sub.verifyCode(current(secret)));
         subStore.revoke(DOM, subPeer.generation);
         sub.revoked(DOM, subPeer.generation);
         assertFalse(ControllerPinManager.isDomModeActive());
@@ -218,6 +212,39 @@ public final class RemoteKeyholderAndroidTest {
         assertEquals(ControllerAuthenticator.Result.UNAVAILABLE, sub.verifyCode(current(secret)));
         assertNull(subSecrets.controllerSecret(RemoteProtocol.Role.SUB, DOM, subPeer.generation));
         assertThrows(SecurityException.class, () -> sub.provisionSub(subPeer, SUB));
+    }
+
+    @Test public void workspacePinAuthorizationConsumesFreshAssignedCodeWithoutUnlockingProtection() throws Exception {
+        String secret = ready();
+        String code = current(secret);
+        AtomicInteger writes = new AtomicInteger();
+
+        People.installKeyholder(dom);
+        assertEquals(ControllerAuthenticator.Result.UNAVAILABLE,
+                sub.verifyCodeForLocalWorkspaceSetup(code, () -> writes.incrementAndGet() == 1));
+        assertEquals(0, writes.get());
+
+        People.installKeyholder(sub);
+        assertEquals(ControllerAuthenticator.Result.SUCCESS, sub.verifyCodeForLocalWorkspaceSetup(code, () -> {
+            assertTrue(Thread.holdsLock(subStore));
+            assertTrue(Thread.holdsLock(com.subhub.app.appmode.RuntimeSessionIdentity.LOCK));
+            assertFalse(subStore.hasCurrentFormalTransaction());
+            assertFalse(ControllerPinManager.isSessionUnlocked());
+            return writes.incrementAndGet() == 1;
+        }));
+        assertFalse(ControllerPinManager.isSessionUnlocked());
+        assertEquals(ControllerAuthenticator.Result.INVALID,
+                sub.verifyCodeForLocalWorkspaceSetup(code, () -> writes.incrementAndGet() == 1));
+        assertEquals(1, writes.get());
+
+        wall.addAndGet(Totp.STEP_MILLIS);
+        elapsed.addAndGet(Totp.STEP_MILLIS);
+        String newCode = current(secret);
+        assertEquals(ControllerAuthenticator.Result.UNAVAILABLE,
+                sub.verifyCodeForLocalWorkspaceSetup(newCode, () -> false));
+        assertEquals(ControllerAuthenticator.Result.INVALID, sub.verifyCode(newCode));
+        assertFalse(ControllerPinManager.isSessionUnlocked());
+        assertEquals(1, writes.get());
     }
 
     @Test public void wrappingKeyLossAndMissingCiphertextFailClosedWithoutReplacingTheSeed() throws Exception {
@@ -241,7 +268,10 @@ public final class RemoteKeyholderAndroidTest {
         People.installKeyholder(sub);
         ControllerPinManager.enterSubMode();
         assertThrows(SecurityException.class, () -> dom.code(domPeer));
-        ControllerPinManager.enterDomMode();
+        assertEquals(ControllerAuthenticator.Result.SUCCESS, sub.verifyCode(current(secret)));
+        assertTrue(ControllerPinManager.isSessionUnlocked());
+        assertThrows(SecurityException.class, () -> dom.code(domPeer));
+        com.subhub.app.security.ControllerWorkspaceTestFixture.selectDom();
         RemoteKeyholder.Code code = dom.code(domPeer);
         assertEquals(current(secret), code.value);
         assertTrue(code.expiresAt > wall.get());
@@ -253,7 +283,7 @@ public final class RemoteKeyholderAndroidTest {
                 return ControllerAuthenticator.Result.UNAVAILABLE;
             }
         });
-        assertThrows(GeneralSecurityException.class, () -> dom.code(domPeer));
+        assertEquals(current(secret), dom.code(domPeer).value);
         People.installKeyholder(sub);
         assertThrows(SecurityException.class, () -> sub.code(subPeer));
         domStore.revoke(SUB, domPeer.generation);
@@ -284,18 +314,19 @@ public final class RemoteKeyholderAndroidTest {
     private String current(String secret) throws GeneralSecurityException {
         return Totp.code(secret, wall.get() / Totp.STEP_MILLIS);
     }
+    private PairingInvite invite;
+
     private void pending() throws Exception {
-        PairingInvite invite = PairingInvite.create(DOM, "fixture-route", 1000);
-        domStore.saveInvite(invite);
-        domStore.bindInvite(invite.id, SUB, invite.tokenHash(), 1001);
-        domStore.approveInvite(invite.id, SUB, "Sub fixture", 1002);
-        subStore.acceptInvite(invite, "Dom fixture");
+        invite = PairingInvite.create(DOM, "fixture-route", 1000);
+        TimedPairingFixture.stageDom(domStore, invite, SUB, "Sub fixture", "");
+        TimedPairingFixture.stageSub(subStore, invite, "Dom fixture");
+        TimedPairingFixture.approveSub(subStore, invite, SUB);
         domPeer = domStore.peer(SUB, invite.id);
         subPeer = subStore.peer(DOM, invite.id);
     }
     private void activate() {
-        domStore.activate(SUB, domPeer.generation);
-        subStore.activate(DOM, subPeer.generation);
+        TimedPairingFixture.activate(domStore, invite, SUB);
+        TimedPairingFixture.activate(subStore, invite, DOM);
     }
     private String ready() throws Exception {
         pending();

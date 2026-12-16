@@ -18,6 +18,7 @@ public final class UpdateScheduler {
     static final long DEV_INTERVAL_MILLIS = TimeUnit.MINUTES.toMillis(15);
     static final String PERIODIC_NAME = "subhub-release-check";
     static final String IMMEDIATE_NAME = "subhub-release-check-now";
+    static final String VISIBLE_CHECK_TAG = "subhub-visible-release-check";
 
     public static final long FOREGROUND_INTERVAL_MILLIS = TimeUnit.MINUTES.toMillis(1);
     private static boolean installed;
@@ -59,7 +60,12 @@ public final class UpdateScheduler {
         synchronize(context, true);
     }
 
-    /** A channel toggle already performs its own foreground check. */
+    /** A cold process may have started for a receiver or service without a visible activity. */
+    public static void restoreBackgroundSchedule(Context context) {
+        synchronize(context, false);
+    }
+
+    /** Application startup only restores the periodic schedule. Channel toggles check directly. */
     static void synchronize(Context context, boolean checkIfStale) {
         UpdateStateStore state = new UpdateStateStore(context);
         WorkManager manager = WorkManager.getInstance(context);
@@ -93,7 +99,7 @@ public final class UpdateScheduler {
         Constraints network = new Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED).build();
         OneTimeWorkRequest request = new OneTimeWorkRequest.Builder(UpdateCheckWorker.class)
-                .setConstraints(network).build();
+                .setConstraints(network).addTag(VISIBLE_CHECK_TAG).build();
         WorkManager.getInstance(context).enqueueUniqueWork(
                 IMMEDIATE_NAME, ExistingWorkPolicy.KEEP, request);
     }

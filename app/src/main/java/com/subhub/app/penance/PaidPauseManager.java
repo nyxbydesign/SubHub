@@ -8,7 +8,8 @@ import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.appmode.RuntimeSessionIdentity;
 import com.subhub.app.appmode.SessionExpiryAlarms;
 import com.subhub.app.appmode.SessionExpiryEffects;
-import com.subhub.app.remote.RemoteSessionClock;
+import com.subhub.app.appmode.SessionPauses;
+import com.subhub.app.stats.StatsRepository;
 import com.subhub.app.commitment.CommitmentManager;
 import com.subhub.app.security.HardcoreModeManager;
 import com.subhub.app.service.ScreenCaptureService;
@@ -30,6 +31,7 @@ public final class PaidPauseManager implements PaidPauseRuleSettings {
     private static final String KEY_ACTIVE_UNTIL = "paid_pause_active_until";
     private static final String KEY_REARM = "paid_pause_rearm";
     private static final String KEY_SETTLEMENT = "paid_pause_settlement_v1";
+    private static final String KEY_PERMANENT_SESSION = "paid_pause_permanent_session";
 
     private final Context context;
     private final SharedPreferences preferences;
@@ -69,6 +71,11 @@ public final class PaidPauseManager implements PaidPauseRuleSettings {
             if (until <= 0L) return false;
             identity = preferences.getString("paid_pause_session_identity", "");
         }
+        if (!preferences.getString(KEY_PERMANENT_SESSION, "").isEmpty()
+                && !matchesPermanentTarget(context, preferences)) {
+            finishMatching(identity, until, false);
+            return false;
+        }
         if (until <= System.currentTimeMillis()) {
             finishMatching(identity, until, true);
             return false;
@@ -87,7 +94,44 @@ public final class PaidPauseManager implements PaidPauseRuleSettings {
     /** A history read must not call finish(), re-arm capture or cancel payment state. */
     public boolean observedActive() {
         return preferences.getLong(KEY_ACTIVE_UNTIL, 0L) > System.currentTimeMillis()
-                && PenanceManager.observedEnabled(context);
+                && matchesPermanentTarget(context, preferences) && PenanceManager.observedEnabled(context);
+    }
+
+    public static boolean matchesPermanentTarget(Context context, SharedPreferences stored) {
+        String target = stored.getString(KEY_PERMANENT_SESSION, "");
+        return target.isEmpty() || (context.getSharedPreferences(
+                com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME, 0)
+                .getBoolean(AppModeManager.KEY_ARMED, false)
+                && target.equals(context.getSharedPreferences(StatsRepository.PREFS_NAME, 0)
+                        .getString("active_session_identity", "")));
+    }
+
+    /** Observation used by physical runtime reads. It neither ends nor restores a session. */
+    public static String activePermanentTarget(Context context) {
+        SharedPreferences stored = context.getSharedPreferences(PenanceManager.PREFS_NAME, 0);
+        String target = stored.getString(KEY_PERMANENT_SESSION, "");
+        return !target.isEmpty() && stored.getLong(KEY_ACTIVE_UNTIL, 0L) > System.currentTimeMillis()
+                && PenanceManager.observedEnabled(context) ? target : "";
+    }
+
+    public static boolean hasPermanentPause(Context context) {
+        return !context.getSharedPreferences(PenanceManager.PREFS_NAME, 0)
+                .getString(KEY_PERMANENT_SESSION, "").isEmpty();
+    }
+
+    /** -1 means no effective Paid Pause, 0 means the shared expiry worker can retire the receipt. */
+    public static long permanentRemainingMillis(Context context) {
+        SharedPreferences stored = context.getSharedPreferences(PenanceManager.PREFS_NAME, 0);
+        if (stored.getString(KEY_PERMANENT_SESSION, "").isEmpty()) return -1L;
+        long remaining = stored.getLong(KEY_ACTIVE_UNTIL, 0L) - System.currentTimeMillis();
+        if (remaining <= 0L) return 0L;
+        return matchesPermanentTarget(context, stored) && PenanceManager.observedEnabled(context) ? remaining : -1L;
+    }
+
+    public void finishPermanentIfDue() {
+        synchronized (RuntimeSessionIdentity.LOCK) {
+            if (hasPermanentPause(context)) finishMatching(null, 0L, true);
+        }
     }
 
     public long remainingMillis() {
@@ -109,19 +153,19 @@ public final class PaidPauseManager implements PaidPauseRuleSettings {
     public boolean activate() {
         synchronized (RuntimeSessionIdentity.LOCK) {
             if (!AppRuntimeGateway.legacyMutationAllowed()) return false;
-            if (!com.subhub.app.remote.RemoteSessionNative.beforeLocalStart(context)) return false;
+            if (!com.subhub.app.remote.RemoteSessionNative.reconcile(context)) return false;
             if (!canPurchase()) return false;
-            boolean rearm = isProtectionRunning();
+            String permanent = SessionPauses.currentPermanentSessionLocked(context);
+            boolean rearm = permanent.isEmpty() && isProtectionRunning();
             long until = System.currentTimeMillis() + getDurationMinutes() * 60_000L;
             String retired = preferences.getString("paid_pause_session_identity", "");
             String identity = java.util.UUID.randomUUID().toString();
             ScreenCaptureService.StopTarget capture = ScreenCaptureService.observedStopTarget(context);
             if (!preferences.edit().putLong(KEY_ACTIVE_UNTIL, until)
-                    .putString("paid_pause_session_identity", identity).putBoolean(KEY_REARM, rearm).remove(KEY_SETTLEMENT).commit()) return false;
+                    .putString("paid_pause_session_identity", identity).putBoolean(KEY_REARM, rearm)
+                    .putString(KEY_PERMANENT_SESSION, permanent).remove(KEY_SETTLEMENT).commit()) return false;
             RuntimeSessionIdentity.changed();
-            new AppModeManager(context).setArmed(false);
-            SessionExpiryAlarms.update(context, SessionExpiryAlarms.Kind.PAUSE, retired, identity, until);
-            SessionExpiryEffects.post(context, RuntimeSessionIdentity.componentObservation(context), capture, false, false);
+            beginRuntimePause(identity, retired, until, capture);
             return true;
         }
     }
@@ -137,12 +181,14 @@ public final class PaidPauseManager implements PaidPauseRuleSettings {
     /** The verified Wallet transaction owns both its paid rows and the exact pause grant in this store. */
     SettlementActivation prepareSettlement(String settlement, SharedPreferences.Editor completion) {
         if (!Thread.holdsLock(RuntimeSessionIdentity.LOCK)) throw new IllegalStateException("Runtime transaction required");
-        if (!com.subhub.app.remote.RemoteSessionNative.beforeLocalStart(context) || !canPurchase()) return null;
+        if (!com.subhub.app.remote.RemoteSessionNative.reconcile(context) || !canPurchase()) return null;
         String identity = java.util.UUID.randomUUID().toString();
         String retired = preferences.getString("paid_pause_session_identity", "");
         long until = System.currentTimeMillis() + getDurationMinutes() * 60_000L;
+        String permanent = SessionPauses.currentPermanentSessionLocked(context);
         completion.putLong(KEY_ACTIVE_UNTIL, until).putString("paid_pause_session_identity", identity)
-                .putBoolean(KEY_REARM, isProtectionRunning()).putString(KEY_SETTLEMENT, settlement);
+                .putBoolean(KEY_REARM, permanent.isEmpty() && isProtectionRunning())
+                .putString(KEY_PERMANENT_SESSION, permanent).putString(KEY_SETTLEMENT, settlement);
         return new SettlementActivation(identity, retired, until, ScreenCaptureService.observedStopTarget(context));
     }
     void finishSettlement(SettlementActivation activation) {
@@ -150,10 +196,18 @@ public final class PaidPauseManager implements PaidPauseRuleSettings {
         if (!activation.identity.equals(preferences.getString("paid_pause_session_identity", ""))
                 || activation.until != preferences.getLong(KEY_ACTIVE_UNTIL, 0)) return;
         RuntimeSessionIdentity.changed();
-        new AppModeManager(context).setArmed(false);
-        SessionExpiryAlarms.update(context, SessionExpiryAlarms.Kind.PAUSE, activation.retired, activation.identity, activation.until);
-        SessionExpiryEffects.post(context, RuntimeSessionIdentity.componentObservation(context), activation.capture, false, false);
+        beginRuntimePause(activation.identity, activation.retired, activation.until, activation.capture);
     }
+    private void beginRuntimePause(String identity, String retired, long until, ScreenCaptureService.StopTarget capture) {
+        if (!preferences.getString(KEY_PERMANENT_SESSION, "").isEmpty()) {
+            SessionPauses.runtimeChanged(context);
+            return;
+        }
+        SessionExpiryAlarms.update(context, SessionExpiryAlarms.Kind.PAUSE, retired, identity, until);
+        new AppModeManager(context).setArmed(false);
+        SessionExpiryEffects.post(context, RuntimeSessionIdentity.componentObservation(context), capture, false, false);
+    }
+
     /** Reuse the acknowledged grant; a replay never chooses a new identity or extends its original deadline. */
     void reconcileSettlement(String settlement) {
         synchronized (RuntimeSessionIdentity.LOCK) {
@@ -164,6 +218,12 @@ public final class PaidPauseManager implements PaidPauseRuleSettings {
     }
 
     public void applyBootPolicy() {
+        synchronized (RuntimeSessionIdentity.LOCK) {
+            if (!preferences.getString(KEY_PERMANENT_SESSION, "").isEmpty()) {
+                if (isActive()) SessionPauses.runtimeChanged(context);
+                return;
+            }
+        }
         try (AppRuntimeGateway.LegacyWork admitted = AppRuntimeGateway.tryBeginLegacyWork(context)) {
             if (admitted == null) return;
             if (!isActive()) return;
@@ -206,8 +266,10 @@ public final class PaidPauseManager implements PaidPauseRuleSettings {
                 return preferences.edit().putString("remote_native_pause_fence", java.util.UUID.randomUUID().toString()).commit();
             }
             if (expectedIdentity.isEmpty() || !expectedIdentity.equals(current)) return false;
+            boolean permanent = !preferences.getString(KEY_PERMANENT_SESSION, "").isEmpty();
             boolean saved = preferences.edit().remove("paid_pause_session_identity")
-                    .remove(KEY_ACTIVE_UNTIL).remove(KEY_REARM).commit();
+                    .remove(KEY_ACTIVE_UNTIL).remove(KEY_REARM).remove(KEY_PERMANENT_SESSION).commit();
+            if (permanent) SessionPauses.runtimeChanged(context);
             RuntimeSessionIdentity.changed();
             if (saved) SessionExpiryAlarms.update(context, SessionExpiryAlarms.Kind.PAUSE, expectedIdentity, "", 0L);
             return saved;
@@ -215,6 +277,16 @@ public final class PaidPauseManager implements PaidPauseRuleSettings {
     }
 
     private boolean finishMatching(String expectedIdentity, long expectedUntil, boolean dueOnly) {
+        synchronized (RuntimeSessionIdentity.LOCK) {
+            if (!preferences.getString(KEY_PERMANENT_SESSION, "").isEmpty()) {
+                String identity = preferences.getString("paid_pause_session_identity", "");
+                long until = preferences.getLong(KEY_ACTIVE_UNTIL, 0L);
+                if (until <= 0L || expectedIdentity != null && !expectedIdentity.equals(identity)
+                        || expectedUntil > 0L && expectedUntil != until
+                        || dueOnly && until > System.currentTimeMillis()) return false;
+                return finishNativeStop(identity);
+            }
+        }
         try (AppRuntimeGateway.LegacyWork admitted = AppRuntimeGateway.tryBeginLegacyWork(context)) {
             if (admitted == null) return false;
             Boolean hardcore = null;
@@ -230,6 +302,14 @@ public final class PaidPauseManager implements PaidPauseRuleSettings {
         }
     }
 
+    public static void recordRetiredServicePause(Context context, SharedPreferences.Editor main,
+            String keyIdentity, String keyUntil) {
+        if (!Thread.holdsLock(RuntimeSessionIdentity.LOCK)) throw new IllegalStateException("Runtime transaction required");
+        SharedPreferences pause = context.getSharedPreferences(PenanceManager.PREFS_NAME, 0);
+        main.putString(keyIdentity, pause.getString("paid_pause_session_identity", ""))
+                .putLong(keyUntil, pause.getLong(KEY_ACTIVE_UNTIL, 0));
+    }
+
     private boolean finishLocked(String expectedIdentity, long expectedUntil, boolean dueOnly, Boolean hardcore) {
         String identity = preferences.getString("paid_pause_session_identity", "");
         long until = preferences.getLong(KEY_ACTIVE_UNTIL, 0L);
@@ -239,20 +319,21 @@ public final class PaidPauseManager implements PaidPauseRuleSettings {
         if (com.subhub.app.remote.RemoteSessionNative.requiresNonRearmingPauseCleanup(context, identity)) {
             return finishNativeStop(identity) && com.subhub.app.remote.RemoteSessionNative.reconcile(context);
         }
-        boolean rearm = preferences.getBoolean(KEY_REARM, false);
+        boolean rearm = CommitmentManager.retireLegacyTimedSession(context)
+                && !CommitmentManager.suppressRetiredPauseRearm(context, identity, until)
+                && preferences.getBoolean(KEY_REARM, false);
         boolean saved = preferences.edit().remove("paid_pause_session_identity")
                 .remove(KEY_ACTIVE_UNTIL).remove(KEY_REARM).commit();
         RuntimeSessionIdentity.changed();
         if (!saved) return false;
         SessionExpiryAlarms.update(context, SessionExpiryAlarms.Kind.PAUSE, identity, "", 0L);
-        boolean pact = RuntimeSessionIdentity.observe(context, RemoteSessionClock.local()).pact;
         boolean observedHardcore = Boolean.TRUE.equals(hardcore)
                 && context.getSharedPreferences(com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME, 0)
                         .getBoolean(HardcoreModeManager.KEY_REQUESTED, false);
-        boolean arm = rearm && (pact || observedHardcore);
+        boolean arm = rearm && observedHardcore;
         if (arm) new AppModeManager(context).setArmed(true);
         SessionExpiryEffects.post(context, RuntimeSessionIdentity.componentObservation(context), null,
-                rearm && !pact && hardcore == null, arm);
+                rearm && hardcore == null, arm);
         return true;
     }
 

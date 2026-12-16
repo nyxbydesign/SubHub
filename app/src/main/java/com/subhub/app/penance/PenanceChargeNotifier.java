@@ -22,7 +22,7 @@ public final class PenanceChargeNotifier {
     /** Recheck source eligibility on actual UI delivery, not only while preparing the message. */
     public static void show(Context context, PenanceManager manager,
             PenanceInfraction infraction, int amountCents, long nowMillis, BooleanSupplier stillEligible) {
-        if (context == null || manager == null || infraction == null || amountCents <= 0) return;
+        if (context == null || manager == null || infraction == null || infraction.retired() || amountCents <= 0) return;
         PenanceSnapshot snapshot = manager.snapshot(nowMillis);
         int unsettledCents = snapshot.getDueCents()
                 + snapshot.getMercyCents()
@@ -47,9 +47,6 @@ public final class PenanceChargeNotifier {
         }
         if (infraction == PenanceInfraction.CENSORED_TAP) {
             return context.getString(R.string.penance_history_tap);
-        }
-        if (infraction == PenanceInfraction.WATCHED_APP_OPEN) {
-            return context.getString(R.string.penance_history_app_open);
         }
         if (infraction == PenanceInfraction.TAMPER_ATTEMPT) {
             return context.getString(R.string.penance_history_tamper);

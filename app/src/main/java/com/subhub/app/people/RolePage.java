@@ -1,15 +1,12 @@
 package com.subhub.app.people;
 
-import android.content.Intent;
 import android.os.Bundle;
 import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.appcompat.app.AppCompatActivity;
-import com.subhub.app.MainActivity;
 import com.subhub.app.R;
 import com.subhub.app.security.ControllerEditMode;
-import com.subhub.app.security.ControllerPinGate;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.util.AsyncUiScope;
 import com.subhub.app.util.PrimaryHeader;
@@ -75,24 +72,24 @@ public abstract class RolePage extends AppCompatActivity implements SubHubNaviga
         }
         if (body == null) return;
         if (domOnly && !ControllerPinManager.isDomWorkspaceUnlocked()) {
-            if (DummySubPreview.isRequested(getIntent())) { finish(); return; }
-            ControllerEditMode.enterSubMode(this);
+            body.removeAllViews();
+            finish();
             return;
         }
-        PrimaryHeader.bindPrimary(findViewById(android.R.id.content), headerIcon(), pageTitle, 0);
-        TextView role = PrimaryHeader.editLockButton(findViewById(android.R.id.content));
+        bindRoleNavigation();
+        refresh();
+    }
+
+    protected final void bindRoleNavigation() {
+        View root = findViewById(android.R.id.content);
+        TextView role = PrimaryHeader.editLockButton(root);
         ControllerEditMode.renderButton(this, role);
         role.setOnClickListener(v -> {
-            if (DummySubPreview.isRequested(getIntent())) return;
-            if (ControllerPinManager.isDomWorkspaceUnlocked()) ControllerEditMode.enterSubMode(this);
-            else ControllerPinGate.unlockDomWorkspace(this, () -> {
-                startActivity(new Intent(this, MainActivity.class)
-                        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
-                finish();
-            }, false);
+            if (DummySubPreview.isRequested(getIntent()) && !allowsPrimaryDemoNavigation()) return;
+            ControllerEditMode.switchWorkspace(this);
         });
-        SubHubNavigation.bind(this, findViewById(android.R.id.content), screen);
-        refresh();
+        SubHubNavigation.bind(this, root, screen);
+        PrimaryHeader.bindPrimary(root, headerIcon(), pageTitle, 0);
     }
 
     protected final void title(int title) {
@@ -105,17 +102,13 @@ public abstract class RolePage extends AppCompatActivity implements SubHubNaviga
                 ? 0 : PrimaryHeader.icon(screen);
     }
 
+    protected boolean allowsPrimaryDemoNavigation() { return false; }
+
     protected abstract void refresh();
 
     @Override public void showSectionHome() {
         resetPagePosition();
         SubHubNavigation.scrollToTop(findViewById(android.R.id.content));
-    }
-
-    protected final void loading() {
-        // A background refresh must not collapse a populated page while its read is pending.
-        if (body.getChildCount() != 0) return;
-        PersonUi.text(body, getString(R.string.role_data_unknown), false);
     }
 
     protected final void unavailable() {
@@ -130,5 +123,6 @@ public abstract class RolePage extends AppCompatActivity implements SubHubNaviga
         back.setVisibility(View.VISIBLE);
         back.setOnClickListener(v -> action.run());
         PrimaryHeader.editLockButton(findViewById(android.R.id.content)).setVisibility(View.GONE);
+        title(pageTitle);
     }
 }

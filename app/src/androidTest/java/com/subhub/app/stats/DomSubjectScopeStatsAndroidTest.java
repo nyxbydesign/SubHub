@@ -12,6 +12,7 @@ import com.subhub.app.people.*;
 import com.subhub.app.relationships.*;
 import com.subhub.app.remote.*;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.SettingsRepository;
 import java.io.File;
 import java.lang.reflect.Field;
@@ -39,7 +40,7 @@ public final class DomSubjectScopeStatsAndroidTest {
         context = new Scoped(InstrumentationRegistry.getInstrumentation().getTargetContext());
         assertTrue(context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
                 .putString(com.subhub.app.security.DeviceRolePreferences.KEY_MODE, "BOTH").commit());
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         previousProvider = RelationshipUi.provider(); RelationshipUi.install(provider);
         DailyStatsStore.awaitWrites();
         dailyField = DailyStatsStore.class.getDeclaredField("instance"); dailyField.setAccessible(true);

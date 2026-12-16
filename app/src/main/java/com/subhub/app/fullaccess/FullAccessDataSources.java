@@ -20,6 +20,8 @@ public final class FullAccessDataSources {
     static final int PAGE_SIZE = 12;
     private static final int FIRST_PAGE_SIZE = 8;
     static final int DETAIL_BATCH_SIZE = 6;
+    private static final java.util.List<String> DASHBOARD_SCOPES =
+            java.util.List.of("device_status", "sms", "notifications", "contacts", "apps");
     private static final String SMS_SOURCE = "sms_source";
     private static final String DIRECT_SMS = "direct";
     private static final String EXPORTED_SMS = "export";
@@ -35,7 +37,7 @@ public final class FullAccessDataSources {
             case "notifications" -> hasNotificationAccess(context) ? "ok" : "permission_required";
             case "sms" -> hasSmsAccess(context) || FullAccessSmsExport.available(context) ? "ok"
                     : canRequestSmsPermission(context) ? "permission_required" : "unavailable";
-            case "apps" -> "ok";
+            case "apps", "device_status" -> "ok";
             default -> "unavailable";
         };
     }
@@ -68,14 +70,21 @@ public final class FullAccessDataSources {
         return epoch >= 0 && recognized(scope) && chosenAt(context, scope, epoch) > 0;
     }
 
-    /** Called only after the Sub takes the explicit setup action for the selected scope. */
+    /** Record setup for a scope already authorized on the sharing phone. */
     public static boolean enableScope(Context context, String scope, boolean notificationsDisclosed) {
-        if (!recognized(scope) || !"ok".equals(permissionState(context, scope))) return false;
+        return enableScope(context, scope, notificationsDisclosed, currentEpoch(context), false);
+    }
+
+    private static boolean enableScope(Context context, String scope, boolean notificationsDisclosed,
+            long expectedEpoch, boolean onlyIfMissing) {
+        if (!recognized(scope) || "device_status".equals(scope)
+                || !"ok".equals(permissionState(context, scope))) return false;
         long observedChange = scopeChange();
         long epoch = currentEpoch(context);
-        if (epoch < 0) return false;
+        if (epoch < 0 || epoch != expectedEpoch) return false;
         synchronized (LOCAL_HISTORY_LOCK) {
             if (scopeChange != observedChange) return false;
+            if (onlyIfMissing && chosenAt(context, scope, epoch) > 0) return true;
             if ("sms".equals(scope)) {
                 if (!hasSmsAccess(context)) return false;
                 if (chosenAt(context, scope, epoch) > 0 && DIRECT_SMS.equals(smsSource(context))) return true;
@@ -95,8 +104,19 @@ public final class FullAccessDataSources {
         }
     }
 
+    // Only the local profile setup calls this after checking edit authority. No remote request
+    // or Android grant can stand in for the existing, explicitly confirmed pairing grant.
+    static void reconcileGrantedScopes(Context context, long epoch) {
+        if (FullAccessGrant.deviceStatusSince(context, epoch) <= 0) return;
+        for (String scope : new String[]{"apps", "contacts", "notifications", "sms"}) {
+            if (chosenAt(context, scope, epoch) > 0) continue;
+            if ("sms".equals(scope) && !hasSmsAccess(context)) continue;
+            enableScope(context, scope, true, epoch, true);
+        }
+    }
+
     public static void disableScope(Context context, String scope) {
-        if (!recognized(scope)) return;
+        if (!recognized(scope) || "device_status".equals(scope)) return;
         synchronized (LOCAL_HISTORY_LOCK) {
             scopeChange++;
             SharedPreferences.Editor choice = settings(context).edit().remove(scope + "_epoch").remove(scope + "_since");
@@ -197,6 +217,8 @@ public final class FullAccessDataSources {
                         ? FullAccessContactsSource.photos(context, node)
                         : FullAccessContactsSource.page(context, cursor(cursor, 0, Long.MAX_VALUE), count,
                                 !"contact_rows".equals(operation));
+                case "device_status" -> cursor.isEmpty()
+                        ? FullAccessDeviceStatus.snapshot(context, enabledAt, now) : response("unavailable", new JSONArray());
                 case "apps" -> {
                     FullAccessAppsSource.Reader apps = session == null ? new FullAccessAppsSource.Reader() : session.apps;
                     if ("app_usage".equals(operation)) yield apps.usagePage(context, node, now);
@@ -250,15 +272,64 @@ public final class FullAccessDataSources {
         permission = permissionState(context, scope);
         if (!"ok".equals(permission)) return response(permission, new JSONArray());
         boolean usageAllowed = "apps".equals(scope) && hasUsageAccess(context);
-        if ("apps".equals(scope) && !usageAllowed) FullAccessAppsSource.removeUsage(result);
+        if ("apps".equals(scope) && !usageAllowed) FullAccessAppsSource.removeUsage(context, result);
         if (session == null) return result;
         String status = result.optString("status");
         if (!"ok".equals(status) && !"unavailable".equals(status)) return result;
         // A viewer can retain rows only on a same-authority provider failure, never on a lost channel.
-        String revision = Long.toUnsignedString(epoch, 36) + ":" + enabledAt + ":" + smsSource + ":"
-                + smsContactsSince + ":" + textSince + ":" + usageAllowed;
+        String revision = readRevision(epoch, enabledAt, smsSource, smsContactsSince, textSince, usageAllowed);
         result.put("scopeRevision", revision);
         return "unavailable".equals(status) ? result.put("status", "temporarily_unavailable") : result;
+    }
+
+    /** A dashboard contains the same authorized head rows shown by the individual views. */
+    public static JSONObject dashboard(Context context) throws JSONException {
+        JSONObject pages = new JSONObject();
+        ReadSession session = new ReadSession();
+        for (String scope : DASHBOARD_SCOPES) {
+            String operation = switch (scope) {
+                case "sms" -> "conversations";
+                case "notifications" -> "groups";
+                case "contacts" -> "contact_rows";
+                case "apps" -> "app_rows";
+                default -> "page";
+            };
+            JSONObject page = page(context, scope, operation, "", "", session);
+            JSONArray items = page.optJSONArray("items");
+            if (items != null && items.length() > 3) {
+                JSONArray preview = new JSONArray();
+                for (int i = 0; i < 3; i++) preview.put(items.get(i));
+                page.put("items", preview);
+            }
+            pages.put(scope, page);
+        }
+        return pages;
+    }
+
+    /** Check every source again before publishing the joined response. */
+    public static boolean dashboardCurrent(Context context, JSONObject pages) {
+        long epoch = currentEpoch(context);
+        if (epoch < 0) return false;
+        for (String scope : DASHBOARD_SCOPES) {
+            JSONObject page = pages.optJSONObject(scope);
+            if (page == null || !"ok".equals(page.optString("status"))) continue;
+            long since = chosenAt(context, scope, epoch);
+            if (since <= 0 || !"ok".equals(permissionState(context, scope))) return false;
+            String sms = "sms".equals(scope) ? smsSource(context) : "";
+            if (DIRECT_SMS.equals(sms) && !hasSmsAccess(context)
+                    || EXPORTED_SMS.equals(sms) && !FullAccessSmsExport.available(context)) return false;
+            long contacts = DIRECT_SMS.equals(sms) ? contactsSharedSince(context, epoch) : 0;
+            long text = "notifications".equals(scope) ? notificationTextSince(context) : 0;
+            boolean usage = "apps".equals(scope) && hasUsageAccess(context);
+            if (!readRevision(epoch, since, sms, contacts, text, usage).equals(page.optString("scopeRevision"))
+                    || page.has("foregroundApp") && !hasUsageAccess(context)) return false;
+        }
+        return true;
+    }
+
+    private static String readRevision(long epoch, long enabledAt, String sms, long contacts, long text, boolean usage) {
+        return Long.toUnsignedString(epoch, 36) + ":" + enabledAt + ":" + sms + ":"
+                + contacts + ":" + text + ":" + usage;
     }
 
     private static long contactsSharedSince(Context context, long epoch) {
@@ -362,7 +433,8 @@ public final class FullAccessDataSources {
     }
 
     private static boolean recognized(String scope) {
-        return "contacts".equals(scope) || "notifications".equals(scope) || "sms".equals(scope) || "apps".equals(scope);
+        return "contacts".equals(scope) || "notifications".equals(scope) || "sms".equals(scope) || "apps".equals(scope)
+                || "device_status".equals(scope);
     }
 
     static SharedPreferences settings(Context context) {
@@ -370,6 +442,7 @@ public final class FullAccessDataSources {
     }
 
     private static long chosenAt(Context context, String scope, long epoch) {
+        if ("device_status".equals(scope)) return FullAccessGrant.deviceStatusSince(context, epoch);
         SharedPreferences chosen = settings(context);
         return epoch == chosen.getLong(scope + "_epoch", -1) ? chosen.getLong(scope + "_since", 0) : 0;
     }

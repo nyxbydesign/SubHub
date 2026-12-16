@@ -39,7 +39,10 @@ public final class RemoteSessionBootRebootAndroidTest {
     private final Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
     private static final List<String> MAIN = Arrays.asList(AppModeManager.KEY_ARMED, "media_projection_session_desired",
             "commitment_session_identity", "commitment_started_at", "commitment_ends_at", "commitment_duration",
-            "commitment_hide_countdown", "commitment_range_min", "commitment_range_max", "commitment_ends_elapsed", "commitment_boot");
+            "commitment_hide_countdown", "commitment_range_min", "commitment_range_max", "commitment_ends_elapsed", "commitment_boot",
+            "retired_timed_session_pending_v1", "retired_timed_session_pact_v1", "retired_timed_session_device_v1",
+            "retired_timed_session_stats_v1", "retired_timed_session_stats_start_v1", "retired_timed_session_end_v1",
+            "retired_timed_session_pause_v1", "retired_timed_session_pause_until_v1");
     private static final List<String> STATS = Arrays.asList("active_session_identity", "active_session_start_ms");
     private static final List<String> PAUSE = Arrays.asList("paid_pause_session_identity", "paid_pause_active_until", "paid_pause_rearm", PaidPauseManager.KEY_ENABLED);
     private SharedPreferences main() { return context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0); }
@@ -135,10 +138,10 @@ public final class RemoteSessionBootRebootAndroidTest {
             assertTrue("Existing synthetic wallet consent required", SubFeaturePolicy.chosen(context, "wallet"));
             assertTrue("Existing wallet migration must already be complete", pause().getBoolean(PenanceManager.KEY_RULE_PARTICIPATION_MIGRATED, false));
         }
-        String identity = UUID.randomUUID().toString(), statistics = UUID.randomUUID().toString();
+        String identity = UUID.randomUUID().toString();
         long duration = kind == SessionExpiryAlarms.Kind.PACT ? 3600000 : 900000, ends = now.wall + duration;
         JSONObject saved = new JSONObject().put("schema", 1).put("kind", kindName).put("identity", identity).put("endsAt", ends)
-                .put("boot", now.boot).put("pid", android.os.Process.myPid()).put("statsIdentity", kind == SessionExpiryAlarms.Kind.PACT ? statistics : "")
+                .put("boot", now.boot).put("pid", android.os.Process.myPid())
                 .put("statsDigest", digest(stats())).put("main", capture(main(), MAIN)).put("stats", capture(stats(), STATS))
                 .put("pause", capture(pause(), PAUSE)).put("phase", "BACKED_UP");
         write(file, saved); boolean complete = false;
@@ -153,11 +156,10 @@ public final class RemoteSessionBootRebootAndroidTest {
                             .putLong("commitment_ends_at", ends).putLong("commitment_duration", duration)
                             .putLong("commitment_ends_elapsed", now.elapsed + duration).putInt("commitment_boot", now.boot)
                             .putBoolean("commitment_hide_countdown", false).putLong("commitment_range_min", duration).putLong("commitment_range_max", duration);
-                    stats.putString("active_session_identity", statistics).putLong("active_session_start_ms", now.wall);
                 } else pause.putString("paid_pause_session_identity", identity).putLong("paid_pause_active_until", ends)
                         .putBoolean("paid_pause_rearm", false).putBoolean(PaidPauseManager.KEY_ENABLED, true);
                 assertTrue(pause.commit()); assertTrue(stats.commit()); assertTrue(main.commit()); RuntimeSessionIdentity.changed();
-                SessionExpiryAlarms.update(context, kind, "", identity, kind == SessionExpiryAlarms.Kind.PACT ? now.elapsed + duration : ends);
+                if (kind == SessionExpiryAlarms.Kind.PAUSE) SessionExpiryAlarms.update(context, kind, "", identity, ends);
             }
             SessionExpiryAlarms.whenIdle().get(5, TimeUnit.SECONDS);
             saved.put("phase", "SEEDED"); write(file, saved);
@@ -174,14 +176,20 @@ public final class RemoteSessionBootRebootAndroidTest {
             assertNotEquals(saved.getInt("pid"), android.os.Process.myPid()); assertTrue(now.boot > saved.getInt("boot"));
             SessionExpiryAlarms.Kind kind = SessionExpiryAlarms.Kind.valueOf(saved.getString("kind"));
             assertFalse(ScreenCaptureService.isRunning()); assertFalse(ScreenshotAccessibilityService.isRunning());
-            assertEquals(saved.getString("identity"), (kind == SessionExpiryAlarms.Kind.PACT ? main() : pause())
-                    .getString(kind == SessionExpiryAlarms.Kind.PACT ? "commitment_session_identity" : "paid_pause_session_identity", ""));
-            assertEquals(saved.getLong("endsAt"), (kind == SessionExpiryAlarms.Kind.PACT ? main() : pause())
-                    .getLong(kind == SessionExpiryAlarms.Kind.PACT ? "commitment_ends_at" : "paid_pause_active_until", 0));
-            assertEquals(saved.getString("statsIdentity"), stats().getString("active_session_identity", ""));
-            assertNotNull("Actual cold boot must install the scoped token before the observer starts",
-                    PendingIntent.getBroadcast(context, kind == SessionExpiryAlarms.Kind.PACT ? 8317 : 8349,
-                            SessionExpiryAlarms.intent(context, kind, saved.getString("identity")), PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE));
+            assertEquals("", stats().getString("active_session_identity", ""));
+            PendingIntent token = PendingIntent.getBroadcast(context, kind == SessionExpiryAlarms.Kind.PACT ? 8317 : 8349,
+                    SessionExpiryAlarms.intent(context, kind, saved.getString("identity")),
+                    PendingIntent.FLAG_NO_CREATE | PendingIntent.FLAG_IMMUTABLE);
+            if (kind == SessionExpiryAlarms.Kind.PACT) {
+                assertFalse(main().contains("commitment_session_identity"));
+                assertFalse(main().contains("commitment_ends_at"));
+                assertFalse(main().getBoolean(AppModeManager.KEY_ARMED, true));
+                assertNull(token);
+            } else {
+                assertEquals(saved.getString("identity"), pause().getString("paid_pause_session_identity", ""));
+                assertEquals(saved.getLong("endsAt"), pause().getLong("paid_pause_active_until", 0));
+                assertNotNull("Cold boot restores only the existing paid pause token", token);
+            }
             android.os.Bundle status = new android.os.Bundle(); status.putString("boot_fixture", "recovered"); status.putInt("boot_counter", now.boot);
             InstrumentationRegistry.getInstrumentation().sendStatus(42, status);
         } finally { restoreFixture(file, saved); }

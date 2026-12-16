@@ -8,6 +8,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.CompoundButton;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.SeekBar;
@@ -15,6 +16,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.view.ViewCompat;
 
 import com.subhub.app.R;
 import com.subhub.app.capture.CensorImageEditor;
@@ -23,8 +25,9 @@ import com.subhub.app.detection.DetectionPreset;
 import com.subhub.app.detection.DetectorConfig;
 import com.subhub.app.detection.text.TextSmutConfig;
 import com.subhub.app.overlay.CensorPhrases;
+import com.subhub.app.people.OverviewUi;
+import com.subhub.app.people.PersonUi;
 import com.subhub.app.security.ControllerEditMode;
-import com.subhub.app.security.ControllerPinGate;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.stats.StatsRepository;
 import com.subhub.app.util.PrimaryHeader;
@@ -36,10 +39,15 @@ import java.util.function.IntConsumer;
 
 /** Styled, source-native editor for live detector and censor preferences. */
 public final class SettingsActivity extends AppCompatActivity {
+    private static final String APPS_EXPANDED = "censor_apps_expanded";
+
     private ActivitySettingsBinding binding;
     private SettingsRepository repository;
     private StatsRepository stats;
     private CensorImageEditor images;
+    private LinearLayout censorAppsHeader;
+    private AppSelectionPanel censorApps;
+    private TextView appScopeUpdate;
     private boolean bindingValues;
 
     @Override
@@ -63,6 +71,8 @@ public final class SettingsActivity extends AppCompatActivity {
         bindDisclosures();
         bindValues();
         attachListeners();
+        if (savedInstanceState != null && savedInstanceState.getBoolean(APPS_EXPANDED))
+            showCensorApps(true);
         binding.buttonCensorPresets.setOnClickListener(view -> {
             if (FeatureEditorSession.canView(this, "censor"))
                 startActivity(FeatureEditorSession.child(this, CensorPresetsActivity.class));
@@ -76,13 +86,9 @@ public final class SettingsActivity extends AppCompatActivity {
     }
 
     private void toggleEditSession() {
-        if (FeatureEditorSession.remote(this) || FeatureEditorSession.preview(this)) return;
-        if (ControllerPinManager.isDomModeActive()) {
-            saveCustomPhrases();
-            FeatureEditorSession.leaveEditor(this);
-        } else {
-            ControllerPinGate.unlock(this, this::applyLockState, false);
-        }
+        if (FeatureEditorSession.remote(this) || !ControllerEditMode.canSwitchWorkspace(this)) return;
+        if (ControllerPinManager.isDomModeActive()) saveCustomPhrases();
+        ControllerEditMode.switchWorkspace(this);
     }
 
     private void arrangeCensorSections() {
@@ -90,13 +96,63 @@ public final class SettingsActivity extends AppCompatActivity {
         page.removeView(binding.censorFilterRules);
         page.addView(binding.censorFilterRules, page.indexOfChild(binding.censorAppearance));
         binding.censorFilterRules.removeView(binding.censorCaptureSection);
-        binding.censorFilterRules.addView(binding.censorCaptureSection);
-        com.subhub.app.people.PersonUi.row(page, R.drawable.ic_tab_export,
-                getString(R.string.export_workspace_title), "", () -> {
-                    if (FeatureEditorSession.canEdit(SettingsActivity.this, "censor")
-                            && com.subhub.app.people.PersonRoutes.isLocalTarget(getIntent()))
-                        startActivity(new android.content.Intent(this, com.subhub.app.capture.ExportActivity.class));
-                }).setId(R.id.censor_photo_tools);
+        if (FeatureEditorSession.remote(this)) {
+            // Keep the paired editor's three primary groups directly reachable, before the long filter list.
+            int first = page.indexOfChild(binding.censorFilterRules);
+            page.removeView(binding.censorAppearance);
+            page.addView(binding.censorAppearance, first);
+            LinearLayout capture = com.subhub.app.people.PersonUi.card(page);
+            page.removeView(capture);
+            page.addView(capture, first + 1);
+            capture.addView(binding.censorCaptureSection, new LinearLayout.LayoutParams(-1, -2));
+        } else {
+            binding.censorFilterRules.addView(binding.censorCaptureSection);
+            com.subhub.app.people.PersonUi.row(page, R.drawable.ic_tab_export,
+                    getString(R.string.export_workspace_title), "", () -> {
+                        if (FeatureEditorSession.canEdit(SettingsActivity.this, "censor")
+                                && com.subhub.app.people.PersonRoutes.isLocalTarget(getIntent()))
+                            startActivity(new android.content.Intent(this, com.subhub.app.capture.ExportActivity.class));
+                    }).setId(R.id.censor_photo_tools);
+        }
+        addCensorAppsDropdown(page);
+    }
+
+    private void addCensorAppsDropdown(LinearLayout page) {
+        LinearLayout card = PersonUi.card(page);
+        page.removeView(card);
+        page.addView(card, page.indexOfChild(binding.censorAppearance));
+        censorApps = new AppSelectionPanel(this);
+        censorApps.setId(R.id.person_apps_panel);
+        censorApps.useDropdownViewport();
+        censorApps.bind(this, FeatureEditorSession.context(this), AppSelectionPanel.Scope.CENSOR,
+                () -> FeatureEditorSession.canEdit(this, "censor")
+                        && FeatureEditorSession.canEditAppScope(this),
+                this::refreshCensorAppsSummary);
+        censorAppsHeader = OverviewUi.row(card, R.drawable.ic_settings_apps,
+                getString(R.string.person_apps_title), censorApps.selectionSummary(), () -> {
+                    if (FeatureEditorSession.canView(this, "censor"))
+                        showCensorApps(censorApps.getVisibility() != View.VISIBLE);
+                });
+        censorAppsHeader.setTag("censor_apps_settings");
+        appScopeUpdate = PersonUi.text(censorApps, getString(R.string.app_scope_update_peer), false);
+        censorApps.removeView(appScopeUpdate);
+        censorApps.addView(appScopeUpdate, 0);
+        card.addView(censorApps, new LinearLayout.LayoutParams(-1, -2));
+        showCensorApps(false);
+    }
+
+    private void showCensorApps(boolean expanded) {
+        censorApps.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        ImageView arrow = (ImageView) censorAppsHeader.getChildAt(censorAppsHeader.getChildCount() - 1);
+        arrow.setRotation(expanded ? -90 : 90);
+        ViewCompat.setStateDescription(censorAppsHeader, getString(expanded
+                ? R.string.section_expanded : R.string.section_collapsed));
+        if (expanded) censorApps.load();
+    }
+
+    private void refreshCensorAppsSummary() {
+        TextView value = censorAppsHeader.findViewWithTag("overview_row_value");
+        if (value != null) value.setText(censorApps.selectionSummary());
     }
 
     private void bindDisclosures() {
@@ -197,7 +253,6 @@ public final class SettingsActivity extends AppCompatActivity {
         binding.paddingSeek.setProgress(padding);
         binding.paddingValue.setText(percent(padding));
         binding.switchBorder.setChecked(appearance.isShowBorder());
-        binding.switchText.setChecked(appearance.isShowText());
         binding.switchAnimateBorder.setChecked(appearance.isAnimateBorder());
         binding.borderEffectGroup.check(radioFor(appearance.getBorderEffect()));
         binding.switchReverse.setChecked(appearance.isReverseMode());
@@ -210,13 +265,15 @@ public final class SettingsActivity extends AppCompatActivity {
         binding.borderPreview.setAppearance(appearance);
 
         DetectionPreset preset = repository.loadDetectionPreset();
-        binding.presetGroup.check(new FeatureModuleManager(FeatureEditorSession.context(this)).isCensorEnabled()
+        binding.presetGroup.check(repository.isMediaCensorEnabled()
+                && new FeatureModuleManager(FeatureEditorSession.context(this)).isCensorEnabled()
                 ? radioFor(preset) : R.id.radio_preset_off);
         DetectorConfig detector = repository.loadDetectorConfig();
         int confidence = Math.round(detector.getConfidenceThreshold() * 100);
         binding.confidenceSeek.setProgress(confidence);
         binding.confidenceValue.setText(percent(confidence));
-        Set<String> categories = detector.getEnabledCategories();
+        Set<String> categories = detector.getEnabledCategories().isEmpty()
+                ? rememberedMediaCategories() : detector.getEnabledCategories();
         binding.switchGenitalsFemale.setChecked(categories.contains("genitals_female"));
         binding.switchGenitalsMale.setChecked(categories.contains("genitals_male"));
         binding.switchBreasts.setChecked(categories.contains("breasts"));
@@ -239,9 +296,7 @@ public final class SettingsActivity extends AppCompatActivity {
         binding.switchSmutSolicitation.setChecked(
                 smutCategories.contains(TextSmutConfig.CATEGORY_SOLICITATION));
 
-        Set<String> phraseCategories = repository.preferences().getStringSet(
-                SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES,
-                CensorPhrases.DEFAULT_ENABLED);
+        Set<String> phraseCategories = repository.phraseCategories();
         binding.switchPhraseShort.setChecked(phraseCategories.contains("short"));
         binding.switchPhraseDenial.setChecked(phraseCategories.contains("denial"));
         binding.switchPhraseHumiliation.setChecked(phraseCategories.contains("humiliation"));
@@ -249,9 +304,7 @@ public final class SettingsActivity extends AppCompatActivity {
         binding.switchPhraseFindom.setChecked(phraseCategories.contains("findom"));
         binding.switchPhraseNtr.setChecked(phraseCategories.contains("ntr"));
         binding.switchPhraseGooner.setChecked(phraseCategories.contains("gooner"));
-        Set<String> customPhrases = repository.preferences().getStringSet(
-                SettingsRepository.KEY_CUSTOM_PHRASES, new LinkedHashSet<>());
-        binding.customPhrases.setText(joinLines(customPhrases));
+        binding.customPhrases.setText(joinLines(repository.customPhrases()));
         bindingValues = false;
     }
 
@@ -280,20 +333,7 @@ public final class SettingsActivity extends AppCompatActivity {
                 applyLockState();
                 return;
             }
-            if (checkedId == R.id.radio_preset_off) {
-                new FeatureModuleManager(FeatureEditorSession.context(this)).setCensorEnabled(false);
-                SubHubNavigation.bind(this, binding.getRoot(), SubHubNavigation.Screen.CENSOR);
-                return;
-            }
-            DetectionPreset preset = presetFor(checkedId);
-            repository.saveDetectionPreset(preset);
-            bindingValues = true;
-            int confidence = Math.round(preset.getConfidence() * 100);
-            binding.confidenceSeek.setProgress(confidence);
-            binding.confidenceValue.setText(percent(confidence));
-            bindingValues = false;
-            saveAll();
-            new FeatureModuleManager(FeatureEditorSession.context(this)).setCensorEnabled(true);
+            saveMediaPreset(checkedId);
         });
         binding.intensitySeek.setOnSeekBarChangeListener(new SavingSeekListener() {
             @Override public void update(int progress, boolean fromUser) {
@@ -324,7 +364,6 @@ public final class SettingsActivity extends AppCompatActivity {
             saveAll();
             syncBorderControlState();
         });
-        binding.switchText.setOnCheckedChangeListener(changed);
         binding.switchAnimateBorder.setOnCheckedChangeListener(changed);
         binding.switchReverse.setOnCheckedChangeListener(changed);
         binding.switchGenitalsFemale.setOnCheckedChangeListener(changed);
@@ -344,13 +383,17 @@ public final class SettingsActivity extends AppCompatActivity {
         binding.switchSmutExplicit.setOnCheckedChangeListener(changed);
         binding.switchSmutFetish.setOnCheckedChangeListener(changed);
         binding.switchSmutSolicitation.setOnCheckedChangeListener(changed);
-        binding.switchPhraseShort.setOnCheckedChangeListener(changed);
-        binding.switchPhraseDenial.setOnCheckedChangeListener(changed);
-        binding.switchPhraseHumiliation.setOnCheckedChangeListener(changed);
-        binding.switchPhraseEdge.setOnCheckedChangeListener(changed);
-        binding.switchPhraseFindom.setOnCheckedChangeListener(changed);
-        binding.switchPhraseNtr.setOnCheckedChangeListener(changed);
-        binding.switchPhraseGooner.setOnCheckedChangeListener(changed);
+        CompoundButton.OnCheckedChangeListener phrasesChanged = (button, checked) -> {
+            if (bindingValues || !FeatureEditorSession.canEdit(this, "censor")) return;
+            repository.savePhraseCategories(selectedPhraseCategories());
+        };
+        binding.switchPhraseShort.setOnCheckedChangeListener(phrasesChanged);
+        binding.switchPhraseDenial.setOnCheckedChangeListener(phrasesChanged);
+        binding.switchPhraseHumiliation.setOnCheckedChangeListener(phrasesChanged);
+        binding.switchPhraseEdge.setOnCheckedChangeListener(phrasesChanged);
+        binding.switchPhraseFindom.setOnCheckedChangeListener(phrasesChanged);
+        binding.switchPhraseNtr.setOnCheckedChangeListener(phrasesChanged);
+        binding.switchPhraseGooner.setOnCheckedChangeListener(phrasesChanged);
         binding.buttonSavePhrases.setOnClickListener(view -> {
             saveCustomPhrases();
             saveAll();
@@ -382,13 +425,16 @@ public final class SettingsActivity extends AppCompatActivity {
 
     private void applyLockState() {
         boolean editing = FeatureEditorSession.canEdit(SettingsActivity.this, "censor");
+        censorApps.refresh();
+        refreshCensorAppsSummary();
+        appScopeUpdate.setVisibility(FeatureEditorSession.canEditAppScope(this) ? View.GONE : View.VISIBLE);
         ControllerEditMode.renderButton(this, PrimaryHeader.editLockButton(binding.getRoot()));
         setEnabledRecursive(binding.styleGroup,
                 editing);
         setEnabledRecursive(binding.captureMethodGroup,
                 editing);
-        setEnabledRecursive(binding.coverageGroup,
-                editing);
+        boolean mediaEditing = editing && binding.presetGroup.getCheckedRadioButtonId() != R.id.radio_preset_off;
+        setEnabledRecursive(binding.coverageGroup, mediaEditing);
         binding.intensitySeek.setEnabled(
                 editing);
         binding.paddingSeek.setEnabled(
@@ -397,8 +443,6 @@ public final class SettingsActivity extends AppCompatActivity {
                 editing);
         boolean paletteEnabled = editing;
         setEnabledRecursive(binding.effectPaletteGroup, paletteEnabled);
-        binding.switchText.setEnabled(
-                editing);
         syncBorderControlState();
         binding.switchReverse.setEnabled(
                 editing);
@@ -407,16 +451,13 @@ public final class SettingsActivity extends AppCompatActivity {
         images.refresh();
         setEnabledRecursive(binding.presetGroup,
                 editing);
-        binding.confidenceSeek.setEnabled(
-                editing);
-        boolean categoriesEnabled =
-                editing;
+        binding.confidenceSeek.setEnabled(mediaEditing);
         CompoundButton[] categories = {
                 binding.switchGenitalsFemale, binding.switchGenitalsMale, binding.switchBreasts,
                 binding.switchButtocks, binding.switchFaces,
                 binding.switchMaleChest, binding.switchBelly, binding.switchFeet,
                 binding.switchArmpits, binding.switchCovered};
-        for (CompoundButton category : categories) category.setEnabled(categoriesEnabled);
+        for (CompoundButton category : categories) category.setEnabled(mediaEditing);
         binding.switchSmutText.setEnabled(
                 editing);
         boolean smutDetailsEnabled = editing && binding.switchSmutText.isChecked();
@@ -597,8 +638,7 @@ public final class SettingsActivity extends AppCompatActivity {
         repository.saveAppearance(
                 typeFor(checkedStyleId()),
                 binding.intensitySeek.getProgress(),
-                binding.switchBorder.isChecked(),
-                binding.switchText.isChecked());
+                binding.switchBorder.isChecked());
         repository.preferences().edit()
                 .putFloat(SettingsRepository.KEY_CENSOR_SIZE_PADDING,
                         binding.paddingSeek.getProgress() / 100f)
@@ -609,8 +649,6 @@ public final class SettingsActivity extends AppCompatActivity {
                 .putBoolean(SettingsRepository.KEY_REVERSE_MODE, binding.switchReverse.isChecked())
                 .putFloat(SettingsRepository.KEY_REVERSE_STRENGTH,
                         binding.reverseStrengthSeek.getProgress() / 100f)
-                .putStringSet(SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES,
-                        selectedPhraseCategories())
                 .apply();
 
         Set<String> categories = new LinkedHashSet<>();
@@ -632,7 +670,8 @@ public final class SettingsActivity extends AppCompatActivity {
             categories.add("feet_covered");
             categories.add("armpits_covered");
         }
-        repository.saveDetection(binding.confidenceSeek.getProgress(), categories);
+        if (binding.presetGroup.getCheckedRadioButtonId() != R.id.radio_preset_off)
+            repository.saveDetection(binding.confidenceSeek.getProgress(), categories);
         Set<String> smutCategories = new LinkedHashSet<>();
         if (binding.switchSmutExplicit.isChecked()) {
             smutCategories.add(TextSmutConfig.CATEGORY_EXPLICIT);
@@ -654,16 +693,41 @@ public final class SettingsActivity extends AppCompatActivity {
         refreshSectionSummaries();
     }
 
+    private void saveMediaPreset(int checkedId) {
+        Set<String> categories = repository.loadMediaCategories();
+        if (checkedId == R.id.radio_preset_off) {
+            if (!categories.isEmpty()) {
+                mediaEditorState().edit().putStringSet(FeatureEditorSession.localEditorStateKey(this), categories).apply();
+                // Empty is a supported wire selection, including on peers predating the Media control.
+                repository.preferences().edit().putStringSet(SettingsRepository.KEY_ENABLED_CATEGORIES, Set.of()).apply();
+            }
+        } else {
+            repository.saveDetectionPreset(presetFor(checkedId), categories.isEmpty()
+                    ? rememberedMediaCategories() : categories);
+            // Selecting a non-Off preset preserves the explicit opt-in path for old master-off profiles.
+            new FeatureModuleManager(FeatureEditorSession.context(this)).setCensorEnabled(true);
+        }
+        bindValues();
+        applyLockState();
+    }
+
+    private android.content.SharedPreferences mediaEditorState() {
+        return getSharedPreferences("censor_media_editor_state", MODE_PRIVATE);
+    }
+
+    private Set<String> rememberedMediaCategories() {
+        return mediaEditorState().getStringSet(FeatureEditorSession.localEditorStateKey(this),
+                com.subhub.app.detection.NudeNetClassCatalog.DEFAULT_ENABLED);
+    }
+
     private void saveCustomPhrases() {
         if (!FeatureEditorSession.canEdit(this, "censor")) return;
         Set<String> values = new LinkedHashSet<>();
         for (String line : binding.customPhrases.getText().toString().split("\\R")) {
-            String phrase = line.trim();
-            if (!phrase.isEmpty()) values.add(phrase.length() > 80 ? phrase.substring(0, 80) : phrase);
+            String phrase = CensorPhrases.cleanCustomPhrase(line);
+            if (!phrase.isEmpty()) values.add(phrase);
         }
-        repository.preferences().edit()
-                .putStringSet(SettingsRepository.KEY_CUSTOM_PHRASES, values)
-                .apply();
+        repository.saveCustomPhrases(values);
         if (!FeatureEditorSession.remote(this)) stats.setCustomPhrasesCount(values.size());
     }
 
@@ -785,13 +849,14 @@ public final class SettingsActivity extends AppCompatActivity {
         super.onResume();
         if (binding == null || isFinishing()) return;
         if (!FeatureEditorSession.canView(SettingsActivity.this, "censor")) {
-            FeatureEditorSession.leaveEditor(this);
+            finish();
             return;
         }
         SubHubNavigation.bind(this, binding.getRoot(), SubHubNavigation.Screen.CENSOR);
         if (binding != null) {
             bindValues();
             applyLockState();
+            if (censorApps.getVisibility() == View.VISIBLE) censorApps.reload();
             FeatureEditorSession.decorate(this);
         }
     }
@@ -813,13 +878,14 @@ public final class SettingsActivity extends AppCompatActivity {
     }
     @Override protected void onSaveInstanceState(Bundle state) {
         FeatureEditorSession.saveState(this, state);
+        if (censorApps != null) state.putBoolean(APPS_EXPANDED, censorApps.getVisibility() == View.VISIBLE);
         super.onSaveInstanceState(state);
     }
 
     @Override protected void onRestoreInstanceState(Bundle state) {
         // Retain raw input only for the same current internal draft; stale widget bundles cannot write newer state.
-        if ((!FeatureEditorSession.internal(this) || FeatureEditorSession.restoreInternalWidgets(this, state))
-                && !FeatureEditorSession.preview(this)) super.onRestoreInstanceState(state);
+        if (!FeatureEditorSession.internal(this) || FeatureEditorSession.restoreInternalWidgets(this, state))
+            super.onRestoreInstanceState(state);
     }
 
 }

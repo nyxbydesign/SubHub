@@ -17,12 +17,13 @@ public final class ContractFeatureDetails {
     public static PersonSnapshot.Section section(Context context, String key, JSONObject fields) throws JSONException {
         int title = switch (key) {
             case "censor" -> R.string.sub_censor_title;
-            case "limits" -> R.string.sub_limits_title;
+            case "limits" -> R.string.app_mode_title;
             case "wallet" -> R.string.sub_wallet_title;
             default -> throw new IllegalArgumentException("Unsupported contract section");
         };
         List<String> lines = new ArrayList<>();
         for (ConfigurationSettingCatalog.Field field : ConfigurationSettingCatalog.fields(key)) {
+            if (ConfigurationSettingCatalog.isRetired(field.key)) continue;
             lines.add(context.getString(field.label) + ": " + display(context, field, fields.get(field.key)));
         }
         return new PersonSnapshot.Section(key, context.getString(title), "", String.join("\n", lines));

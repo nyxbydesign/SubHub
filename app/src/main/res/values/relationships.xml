@@ -4,6 +4,8 @@
     <string name="relationships_review_title">Review link</string>
     <string name="relationships_review">Review</string>
     <string name="relationships_link">Link</string>
+    <string name="relationships_unlink">Unlink</string>
+    <string name="relationships_unlink_confirm">Unlink this relationship?</string>
     <string name="relationships_resume">Resume</string>
     <string name="relationships_retry">Retry</string>
     <string name="relationships_preparing">Preparing link</string>

@@ -22,6 +22,11 @@ public final class RemoteUi implements ConnectionUi {
         });
     };
 
+    static void prepareCachedAppIcons() {
+        RemoteAppIconIntegration provider = iconProvider;
+        if (provider != null) provider.prepareCachedForDisplay();
+    }
+
     /** Memory-only lookup. Missing images retain the complete remote scope, never local package authority. */
     public static com.subhub.app.util.RemoteAppIcon appIcon(android.content.Context context,String peer,String generation,String packageName){
         if(packageName==null||packageName.isEmpty())return null;
@@ -39,6 +44,8 @@ public final class RemoteUi implements ConnectionUi {
                 public void addInvalidationListener(Runnable listener){}public void removeInvalidationListener(Runnable listener){}
             });
         }
+        RemoteAppIconIntegration provider=iconProvider;
+        if(identity!=null&&provider!=null)identity=provider.currentIdentity(identity);
         iconBinder.bind(view,identity==null?unavailableIcon:identity,fallback);
     }
     public static AutoCloseable observeAppIcons(Runnable observer){
@@ -74,6 +81,23 @@ public final class RemoteUi implements ConnectionUi {
             for (var observer : runtimeObservers) {
                 try { observer.accept(person); } catch (RuntimeException ignored) { /* Observer owns its state. */ }
             }
+        });
+    }
+
+    private static final java.util.concurrent.CopyOnWriteArrayList<java.util.function.Consumer<PersonId>>
+            notificationSignalObservers = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    /** Foreground viewer opt-in; signals contain no data and carry the exact selected pairing. */
+    public static AutoCloseable observeNotificationSignal(java.util.function.Consumer<PersonId> observer) {
+        notificationSignalObservers.addIfAbsent(java.util.Objects.requireNonNull(observer));
+        return () -> notificationSignalObservers.remove(observer);
+    }
+
+    static void notificationSignalReceived(PersonId person) {
+        if (notificationSignalObservers.isEmpty()) return;
+        iconMain.post(() -> {
+            for (var observer : notificationSignalObservers) try { observer.accept(person); }
+            catch (RuntimeException ignored) { /* Observer owns its state. */ }
         });
     }
 
@@ -117,8 +141,17 @@ public final class RemoteUi implements ConnectionUi {
                 try{return feature.store.authorityObservation(feature.keyholder::assignedDomName);}catch(RuntimeException unavailable){return "";}
             }
             public com.subhub.app.security.ControllerAuthenticator.Result verifyCode(String code){
-                try{return feature.recoveryReady()?feature.store.authorityAccess(()->feature.keyholder.verifyCode(code)):com.subhub.app.security.ControllerAuthenticator.Result.UNAVAILABLE;}
+                try{return feature.recoveryReady()?feature.store.authorityAccess(()->feature.keyholder.verifyCode(code,this)):com.subhub.app.security.ControllerAuthenticator.Result.UNAVAILABLE;}
                 catch(RuntimeException unavailable){return com.subhub.app.security.ControllerAuthenticator.Result.UNAVAILABLE;}
+            }
+            public com.subhub.app.security.ControllerAuthenticator.Result verifyCodeForLocalWorkspaceSetup(
+                    String code, java.util.function.BooleanSupplier save) {
+                try {
+                    return feature.recoveryReady() ? feature.keyholder.verifyCodeForLocalWorkspaceSetup(code, this, save)
+                            : com.subhub.app.security.ControllerAuthenticator.Result.UNAVAILABLE;
+                } catch (RuntimeException unavailable) {
+                    return com.subhub.app.security.ControllerAuthenticator.Result.UNAVAILABLE;
+                }
             }
         };
     }
@@ -138,9 +171,7 @@ public final class RemoteUi implements ConnectionUi {
     public void openStats(Activity activity,PersonId id){open(activity,id,com.subhub.app.stats.StatsActivity.class);}
     @Override public boolean bindSessionControls(Activity activity,android.widget.LinearLayout parent,PersonSnapshot person) {
         if (person.id.isLocal()) return false;
-        RemoteDurationControls duration = new RemoteDurationControls(activity,parent,person);
-        new RemoteSessionControls(activity,parent,person,duration::hasUnappliedDraft).bind();
-        duration.bind();
+        new RemoteSessionControls(activity, parent, person, null).bind();
         return true;
     }
     @Override public boolean canEditSection(PersonId id, String section) {

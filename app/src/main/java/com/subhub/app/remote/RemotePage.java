@@ -36,15 +36,17 @@ public abstract class RemotePage extends AppCompatActivity {
     protected boolean mayEdit() {
         RemoteStore.Peer current=peer==null?null:feature.store.peer(peer.identity,peer.generation);
         return feature.recoveryReady() && DeviceRolePreferences.supportsDom(this) && current!=null && current.localRole==RemoteProtocol.Role.DOM && current.state==RemoteStore.State.ACTIVE
-                && ControllerPinManager.isDomWorkspaceUnlocked() && (ControllerPinManager.isLocalDomWorkspaceUnlocked()||ControllerPinManager.hasCredentials(this));
+                && ControllerPinManager.isDomWorkspaceUnlocked();
     }
     protected void authorize(Runnable action) {
-        if((requiresDom()||peer!=null&&peer.localRole==RemoteProtocol.Role.DOM)&&!DeviceRolePreferences.supportsDom(this)){notice(R.string.remote_read_only);return;}
-        if(!((requiresDom()||peer!=null&&peer.localRole==RemoteProtocol.Role.DOM)&&ControllerPinManager.canUnlockLocalDomWorkspace(this))&&!ControllerPinManager.hasCredentials(this)){notice(R.string.remote_credentials);return;}
-        if(requiresDom()||peer!=null&&peer.localRole==RemoteProtocol.Role.DOM)
-            ControllerPinGate.unlockDomWorkspace(this,()->{if(ControllerPinManager.isDomWorkspaceUnlocked()
-                    &&DeviceRolePreferences.supportsDom(this))action.run();},false);
-        else ControllerPinGate.unlock(this,()->{if(ControllerPinManager.isSessionUnlocked())action.run();},false);
+        if (requiresDom() || peer != null && peer.localRole == RemoteProtocol.Role.DOM) {
+            if (DeviceRolePreferences.supportsDom(this) && ControllerPinManager.isDomWorkspaceUnlocked()) action.run();
+            else notice(R.string.remote_read_only);
+            return;
+        }
+        ControllerPinGate.unlockPaired(this, () -> {
+            if (ControllerPinManager.isSessionUnlocked()) action.run();
+        }, false);
     }
     protected <T> void work(Callable<T> action,Consumer<T> success) { work(action,success,()->notice(R.string.remote_failure)); }
     protected <T> void work(Callable<T> action,Consumer<T> success,Runnable failure) {
@@ -64,9 +66,6 @@ public abstract class RemotePage extends AppCompatActivity {
     protected void notice(int text){Toast.makeText(this,text,Toast.LENGTH_LONG).show();}
     protected TextView text(LinearLayout target,CharSequence value,boolean heading){return PersonUi.text(target,value,heading);}
     protected TextView button(LinearLayout target,int label,Runnable action){return PersonUi.action(target,label,action,false);}
-    protected EditText input(LinearLayout target,int label,String value) {
-        return input(target,label,value,com.subhub.app.util.InputBounds.DEFAULT_TEXT);
-    }
     protected EditText input(LinearLayout target,int label,String value,int maximum) {
         TextView caption = text(target, getString(label), false);
         EditText editor = new EditText(this);
@@ -74,10 +73,6 @@ public abstract class RemotePage extends AppCompatActivity {
         caption.setLabelFor(editor.getId());
         com.subhub.app.util.InputBounds.limit(editor,maximum);editor.setText(value);
         editor.setSaveEnabled(false);editor.setSingleLine(false);target.addView(editor,new LinearLayout.LayoutParams(-1,-2));return editor;
-    }
-    protected void target(){
-        text(body,peer.name,true);
-        text(body,ProfileViews.targetDiscriminator(this,RemotePersonRepository.id(peer),""),false);
     }
     protected String observed(RemoteProtocol.Stream stream) {
         long time=Long.parseLong(feature.store.metadata(peer.identity,peer.generation,"confirmed_"+stream.name(),"0"));

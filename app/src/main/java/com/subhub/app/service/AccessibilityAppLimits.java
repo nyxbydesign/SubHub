@@ -85,7 +85,7 @@ final class AccessibilityAppLimits {
         if (elapsed > 0L) timers.recordUsage(observed, elapsed, selected, nowMillis);
     }
 
-    private String resolveUsageForegroundPackage(String inputMethodPackage) {
+    String resolveUsageForegroundPackage(String inputMethodPackage) {
         PowerManager power = host.getSystemService(PowerManager.class);
         KeyguardManager keyguard = host.getSystemService(KeyguardManager.class);
         boolean interactive = power != null && power.isInteractive();
@@ -153,7 +153,7 @@ final class AccessibilityAppLimits {
     private boolean appTimerRuntimeActive(long nowMillis) {
         if (CensorLabCensorSession.isActive()) return false;
         boolean armed = new AppModeManager(host).isEffectivelyArmed(nowMillis);
-        boolean limitsEnabled = new FeatureModuleManager(host).isLimitsEnabled();
+        boolean limitsEnabled = new AppModeManager(host).limitsRuntimeEnabled();
         return AppTimerRuntimePolicy.shouldRun(armed, limitsEnabled);
     }
 }

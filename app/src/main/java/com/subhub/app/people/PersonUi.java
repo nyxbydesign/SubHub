@@ -63,9 +63,11 @@ public final class PersonUi {
         }
         LinearLayout copy = column(context);
         row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
-        TextView label = text(copy, title, true);
-        label.setPadding(0, 0, 0, 0);
-        ViewCompat.setAccessibilityHeading(label, false);
+        if (title != null) {
+            TextView label = text(copy, title, true);
+            label.setPadding(0, 0, 0, 0);
+            ViewCompat.setAccessibilityHeading(label, false);
+        }
         if (detail != null && detail.length() > 0) {
             TextView description = text(copy, detail, false);
             description.setPadding(0, dp(context, 4), 0, 0);
@@ -104,20 +106,20 @@ public final class PersonUi {
         if (values.isEmpty()
                 && !com.subhub.app.security.DeviceRolePreferences.isDomWorkspace(parent.getContext())) return;
         LinearLayout card = parent;
-        UiIdentity.sectionIcon(text(card, parent.getContext().getString(R.string.role_app_time_daily), true),
-                R.drawable.ic_nav_limits);
+        OverviewUi.homeHeader(card, R.string.role_app_time_daily, R.drawable.ic_nav_limits);
         for (PersonSnapshot.Allowance value : PersonSnapshot.Allowance.ordered(values)) {
-            LinearLayout app = row(card, R.drawable.ic_nav_limits, value.label,
-                    value.usedMillis < 0 ? parent.getContext().getString(R.string.role_allowance_unknown, value.dailyMinutes)
-                            : parent.getContext().getString(R.string.role_allowance_usage,
-                                    value.usedMillis / 60_000L, value.displayMinutes()), null);
+            Context context = card.getContext();
+            ImageView icon = value.usedMillis < 0
+                    ? (ImageView) row(card, R.drawable.ic_nav_limits, value.label,
+                            context.getString(R.string.role_allowance_unknown, value.dailyMinutes), null).getChildAt(0)
+                    : OverviewUi.appTimeRow(card, value,
+                            context.getString(R.string.role_allowance_usage, value.usedMillis / 60_000L,
+                                    value.displayMinutes()), false);
             int fallback = value.packageName.isEmpty() ? R.drawable.ic_nav_limits : R.drawable.ic_settings_apps;
-            app.getChildAt(0).setTag("allowance_app_icon:" + value.packageName);
+            icon.setTag("allowance_app_icon:" + value.packageName);
             if (value.appIcon != null || !id.isLocal() && !DummySubPreview.ID.equals(id))
-                com.subhub.app.remote.RemoteUi.bindAppIcon((ImageView) app.getChildAt(0), value.appIcon, fallback);
-            else com.subhub.app.util.AppIcons.bind((ImageView) app.getChildAt(0), value.packageName, fallback);
-            if (value.usedMillis < 0) continue;
-            com.subhub.app.appmode.AllowanceProgress.add(card, value);
+                com.subhub.app.remote.RemoteUi.bindAppIcon(icon, value.appIcon, fallback);
+            else com.subhub.app.util.AppIcons.bind(icon, value.packageName, fallback);
         }
         com.subhub.app.appmode.ExtraTimeEntry.review(card, id);
     }

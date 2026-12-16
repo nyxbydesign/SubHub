@@ -8,11 +8,15 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
+import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.CompoundButton;
 import android.widget.EditText;
+import android.widget.LinearLayout;
+import androidx.appcompat.app.AlertDialog;
+import androidx.lifecycle.Lifecycle;
 import androidx.annotation.StringRes;
 import androidx.appcompat.app.AppCompatActivity;
 
@@ -24,14 +28,17 @@ import com.subhub.app.security.ControllerEditMode;
 import com.subhub.app.security.ControllerPinGate;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.util.ForegroundSnackbar;
+import com.subhub.app.util.InputBounds;
 import com.subhub.app.util.PrimaryHeader;
 import com.subhub.app.util.SubHubNavigation;
+import com.subhub.app.util.ThemedDialogs;
 import com.subhub.app.util.UiIdentity;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.net.URI;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -43,6 +50,8 @@ public final class PenanceActivity extends AppCompatActivity {
     private Snackbar walletMessage;
     private PenanceManager manager;
     private PenanceRuleSettings ruleSettings;
+    private List<RuleFields> ruleFields;
+    private RuleFields taskFailureRule;
     private PayPalCredentialStore paypalCredentials;
     private PayPalOrdersClient paypalClient;
     private String activeClientMetadataId = "";
@@ -80,6 +89,20 @@ public final class PenanceActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         if (!FeatureEditorSession.attach(this, "wallet", savedInstanceState)) return;
         binding = ActivityPenanceBinding.inflate(getLayoutInflater());
+        taskFailureRule = new RuleFields(PenanceInfraction.TASK_FAILURE,
+                binding.ruleTaskFailureEnabled, binding.ruleTaskFailureAmount, null);
+        ruleFields = List.of(
+                new RuleFields(PenanceInfraction.NEW_DETECTION,
+                        binding.ruleDetectionEnabled, binding.ruleDetectionAmount, binding.detectionBatch),
+                new RuleFields(PenanceInfraction.CENSORED_DWELL,
+                        binding.ruleDwellEnabled, binding.ruleDwellAmount, binding.dwellSeconds),
+                new RuleFields(PenanceInfraction.CENSORED_TAP,
+                        binding.ruleTapEnabled, binding.ruleTapAmount, null),
+                new RuleFields(PenanceInfraction.EXTRA_TIME_REQUEST,
+                        binding.ruleExtraTimeRequestEnabled, binding.ruleExtraTimeRequestAmount, null),
+                taskFailureRule,
+                new RuleFields(PenanceInfraction.TAMPER_ATTEMPT,
+                        binding.ruleTamperEnabled, binding.ruleTamperAmount, binding.tamperCooldownMinutes));
         setContentView(binding.getRoot());
         PrimaryHeader.bind(binding.getRoot(), R.drawable.ic_nav_money,
                 R.string.penance_title, 0);
@@ -165,7 +188,16 @@ public final class PenanceActivity extends AppCompatActivity {
     @Override protected void onResume() {
         super.onResume();
         if (binding == null || isFinishing()) return;
-        if (FeatureEditorSession.remote(this)) { if (!FeatureEditorSession.canView(this, "wallet")) finish(); return; }
+        if (FeatureEditorSession.remote(this)) {
+            if (!FeatureEditorSession.canView(this, "wallet")) {
+                finish();
+                return;
+            }
+            SubHubNavigation.bind(this, binding.getRoot(), SubHubNavigation.Screen.MONEY);
+            FeatureEditorSession.decorate(this);
+            return;
+        }
+        if (manager != null) manager.recoverUnsubmittedAutomaticCheckout();
         applyEditState();
         connection.onResume();
         showConnectionIfRequested();
@@ -336,11 +368,9 @@ public final class PenanceActivity extends AppCompatActivity {
     }
 
     private void toggleEditSession() {
-        if (ControllerPinManager.isDomModeActive()) {
-            // Flush the last edit before leaving the role that is allowed to save it.
-            commitRules(true);
-            FeatureEditorSession.leaveEditor(this);
-        } else ControllerPinGate.unlock(this, this::applyEditState, false);
+        if (FeatureEditorSession.remote(this) || !ControllerEditMode.canSwitchWorkspace(this)) return;
+        if (ControllerPinManager.isDomModeActive()) commitRules(true);
+        ControllerEditMode.switchWorkspace(this);
     }
 
     private void applyEditState() {
@@ -348,7 +378,7 @@ public final class PenanceActivity extends AppCompatActivity {
         boolean editing = FeatureEditorSession.canEdit(this, "wallet");
         ControllerEditMode.renderButton(this, PrimaryHeader.editLockButton(binding.getRoot()));
         PrimaryHeader.editLockButton(binding.getRoot())
-                .setVisibility(editing ? View.VISIBLE : View.GONE);
+                .setVisibility(editing && ControllerEditMode.canSwitchWorkspace(this) ? View.VISIBLE : View.GONE);
         PrimaryHeader.subtitle(binding.getRoot()).setText(com.subhub.app.people.ProfileNames.get(this, false));
         PrimaryHeader.subtitle(binding.getRoot()).setVisibility(
                 ControllerPinManager.isDomModeActive() ? View.VISIBLE : View.GONE);
@@ -358,7 +388,6 @@ public final class PenanceActivity extends AppCompatActivity {
                 binding.ruleDetectionAmount, binding.detectionBatch, binding.ruleDwellEnabled,
                 binding.ruleDwellAmount, binding.dwellSeconds,
                 binding.ruleTapEnabled, binding.ruleTapAmount,
-                binding.ruleAppOpenEnabled, binding.ruleAppOpenAmount,
                 binding.ruleExtraTimeRequestEnabled, binding.ruleExtraTimeRequestAmount, binding.dailyCap,
                 binding.ruleTamperEnabled, binding.ruleTamperAmount,
                 binding.tamperCooldownMinutes,
@@ -387,21 +416,13 @@ public final class PenanceActivity extends AppCompatActivity {
 
     private void populateRules() {
         populatingRules = true;
-        populateRule(PenanceInfraction.NEW_DETECTION,
-                binding.ruleDetectionEnabled, binding.ruleDetectionAmount,
-                binding.detectionBatch);
-        populateRule(PenanceInfraction.CENSORED_DWELL,
-                binding.ruleDwellEnabled, binding.ruleDwellAmount);
-        populateRule(PenanceInfraction.CENSORED_TAP,
-                binding.ruleTapEnabled, binding.ruleTapAmount);
-        populateRule(PenanceInfraction.WATCHED_APP_OPEN,
-                binding.ruleAppOpenEnabled, binding.ruleAppOpenAmount);
-        populateRule(PenanceInfraction.EXTRA_TIME_REQUEST,
-                binding.ruleExtraTimeRequestEnabled, binding.ruleExtraTimeRequestAmount);
-        populateRule(PenanceInfraction.TASK_FAILURE, binding.ruleTaskFailureEnabled, binding.ruleTaskFailureAmount);
-        populateRule(PenanceInfraction.TAMPER_ATTEMPT,
-                binding.ruleTamperEnabled, binding.ruleTamperAmount,
-                binding.tamperCooldownMinutes);
+        for (RuleFields rule : ruleFields) {
+            rule.toggle.setChecked(ruleSettings.isInfractionEnabled(rule.infraction));
+            rule.amount.setText(decimalEuros(ruleSettings.getInfractionCents(rule.infraction)));
+            // Dwell timing is synchronized by toggle changes and the edit-state pass.
+            syncRuleInputState(rule,
+                    rule.infraction == PenanceInfraction.CENSORED_DWELL ? null : rule.timing);
+        }
         binding.dailyCap.setText(decimalEuros(ruleSettings.getDailyCapCents()));
         binding.weeklyCap.setText(decimalEuros(ruleSettings.getWeeklyCapCents()));
         binding.mercyMinutes.setText(String.valueOf(ruleSettings.getMercyMinutes()));
@@ -417,25 +438,14 @@ public final class PenanceActivity extends AppCompatActivity {
         syncPaidPauseInputs();
     }
 
-    private void populateRule(
-            PenanceInfraction infraction,
-            CompoundButton toggle, EditText amount, View... dependents) {
-        toggle.setChecked(ruleSettings.isInfractionEnabled(infraction));
-        amount.setText(decimalEuros(ruleSettings.getInfractionCents(infraction)));
-        syncRuleInputState(toggle, amount, dependents);
-    }
+    private record RuleFields(PenanceInfraction infraction, CompoundButton toggle, EditText amount,
+                              EditText timing) {}
 
     private void syncRuleInputStates() {
-        syncRuleInputState(binding.ruleTaskFailureEnabled, binding.ruleTaskFailureAmount);
-        syncRuleInputState(binding.ruleDetectionEnabled, binding.ruleDetectionAmount,
-                binding.detectionBatch);
-        syncRuleInputState(binding.ruleDwellEnabled, binding.ruleDwellAmount,
-                binding.dwellSeconds);
-        syncRuleInputState(binding.ruleTapEnabled, binding.ruleTapAmount);
-        syncRuleInputState(binding.ruleAppOpenEnabled, binding.ruleAppOpenAmount);
-        syncRuleInputState(binding.ruleExtraTimeRequestEnabled, binding.ruleExtraTimeRequestAmount);
-        syncRuleInputState(binding.ruleTamperEnabled, binding.ruleTamperAmount,
-                binding.tamperCooldownMinutes);
+        syncRuleInputState(taskFailureRule, taskFailureRule.timing);
+        for (RuleFields rule : ruleFields) {
+            if (rule != taskFailureRule) syncRuleInputState(rule, rule.timing);
+        }
         syncPaidPauseInputs();
     }
 
@@ -447,28 +457,14 @@ public final class PenanceActivity extends AppCompatActivity {
         binding.paidPauseMinutes.setEnabled(editable);
     }
 
-    private void syncRuleInputState(CompoundButton toggle, EditText amount, View... dependents) {
-        boolean ruleEnabled = toggle.isChecked();
-        boolean editable = ruleEnabled && FeatureEditorSession.canEdit(this, "wallet");
-        amount.setEnabled(editable);
-        if (dependents == null) return;
-        for (View dependent : dependents) {
-            dependent.setEnabled(editable);
-        }
+    private void syncRuleInputState(RuleFields rule, EditText timing) {
+        boolean editable = rule.toggle.isChecked() && FeatureEditorSession.canEdit(this, "wallet");
+        rule.amount.setEnabled(editable);
+        if (timing != null) timing.setEnabled(editable);
     }
 
     private void attachRuleMathListeners() {
-        attachRuleToggle(PenanceInfraction.NEW_DETECTION, binding.ruleDetectionEnabled, binding.ruleDetectionAmount,
-                binding.detectionBatch);
-        attachRuleToggle(PenanceInfraction.CENSORED_DWELL, binding.ruleDwellEnabled, binding.ruleDwellAmount,
-                binding.dwellSeconds);
-        attachRuleToggle(PenanceInfraction.CENSORED_TAP, binding.ruleTapEnabled, binding.ruleTapAmount);
-        attachRuleToggle(PenanceInfraction.WATCHED_APP_OPEN, binding.ruleAppOpenEnabled, binding.ruleAppOpenAmount);
-        attachRuleToggle(PenanceInfraction.EXTRA_TIME_REQUEST,
-                binding.ruleExtraTimeRequestEnabled, binding.ruleExtraTimeRequestAmount);
-        attachRuleToggle(PenanceInfraction.TASK_FAILURE, binding.ruleTaskFailureEnabled, binding.ruleTaskFailureAmount);
-        attachRuleToggle(PenanceInfraction.TAMPER_ATTEMPT, binding.ruleTamperEnabled, binding.ruleTamperAmount,
-                binding.tamperCooldownMinutes);
+        for (RuleFields rule : ruleFields) attachRuleToggle(rule);
         binding.paidPauseEnabled.setOnCheckedChangeListener((button, checked) -> {
             if (!populatingRules && !FeatureEditorSession.canEdit(this, "wallet")) {
                 populateRules();
@@ -482,7 +478,7 @@ public final class PenanceActivity extends AppCompatActivity {
             scheduleRulesSave();
         });
         EditText[] inputs = {binding.ruleTaskFailureAmount, binding.ruleDetectionAmount, binding.detectionBatch,
-                binding.ruleDwellAmount, binding.ruleTapAmount, binding.ruleAppOpenAmount,
+                binding.ruleDwellAmount, binding.ruleTapAmount,
                 binding.ruleExtraTimeRequestAmount,
                 binding.ruleTamperAmount, binding.tamperCooldownMinutes,
                 binding.dailyCap, binding.weeklyCap, binding.mercyMinutes,
@@ -501,14 +497,14 @@ public final class PenanceActivity extends AppCompatActivity {
         }
     }
 
-    private void attachRuleToggle(PenanceInfraction rule, CompoundButton toggle, EditText amount, View... dependents) {
-        toggle.setOnCheckedChangeListener((button, checked) -> {
+    private void attachRuleToggle(RuleFields rule) {
+        rule.toggle.setOnCheckedChangeListener((button, checked) -> {
             if (!populatingRules && !FeatureEditorSession.canEdit(this, "wallet")) {
                 populateRules();
                 return;
             }
-            if (!populatingRules && !checked) ruleSettings.disableInfraction(rule);
-            syncRuleInputState(toggle, amount, dependents);
+            if (!populatingRules && !checked) ruleSettings.disableInfraction(rule.infraction);
+            syncRuleInputState(rule, rule.timing);
             renderRuleMathPreview();
             scheduleRulesSave();
         });
@@ -570,22 +566,15 @@ public final class PenanceActivity extends AppCompatActivity {
         if (binding == null || populatingRules || !FeatureEditorSession.canEdit(this, "wallet")) return false;
         if (!dirtyRules) return true;
         Map<PenanceInfraction, Integer> rules = new EnumMap<>(PenanceInfraction.class);
-        if (!readRule(rules, PenanceInfraction.NEW_DETECTION,
-                binding.ruleDetectionEnabled, binding.ruleDetectionAmount)
-                || !readRule(rules, PenanceInfraction.CENSORED_DWELL,
-                binding.ruleDwellEnabled, binding.ruleDwellAmount)
-                || !readRule(rules, PenanceInfraction.CENSORED_TAP,
-                binding.ruleTapEnabled, binding.ruleTapAmount)
-                || !readRule(rules, PenanceInfraction.WATCHED_APP_OPEN,
-                binding.ruleAppOpenEnabled, binding.ruleAppOpenAmount)
-                || !readRule(rules, PenanceInfraction.EXTRA_TIME_REQUEST,
-                binding.ruleExtraTimeRequestEnabled, binding.ruleExtraTimeRequestAmount)
-                || !readRule(rules, PenanceInfraction.TASK_FAILURE,
-                binding.ruleTaskFailureEnabled, binding.ruleTaskFailureAmount)
-                || !readRule(rules, PenanceInfraction.TAMPER_ATTEMPT,
-                binding.ruleTamperEnabled, binding.ruleTamperAmount)) {
-            if (showInvalid) showMessage(R.string.penance_rules_invalid);
-            return false;
+        for (RuleFields rule : ruleFields) {
+            if (!rule.toggle.isChecked()) continue;
+            Integer amount = parseEuros(rule.amount.getText().toString());
+            if (amount == null || amount < PenancePolicy.MIN_STRIKE_CENTS
+                    || amount > PenancePolicy.MAX_STRIKE_CENTS) {
+                if (showInvalid) showMessage(R.string.penance_rules_invalid);
+                return false;
+            }
+            rules.put(rule.infraction, amount);
         }
         boolean enabled = !rules.isEmpty();
         Integer daily = parseEuros(binding.dailyCap.getText().toString());
@@ -603,7 +592,7 @@ public final class PenanceActivity extends AppCompatActivity {
                 || detectionBatch == null
                 || tamperCooldown == null
                 || pausePrice == null || pauseMinutes == null
-                || (enabled && rules.isEmpty()) || daily < largestCost || weekly < daily
+                || daily < largestCost || weekly < daily
                 || daily > PenancePolicy.MAX_DAILY_CENTS
                 || weekly > PenancePolicy.MAX_WEEKLY_CENTS
                 || mercy < 0 || mercy > PenancePolicy.MAX_MERCY_MINUTES
@@ -627,17 +616,6 @@ public final class PenanceActivity extends AppCompatActivity {
         dirtyRules = false;
         if (!FeatureEditorSession.remote(this)) HardcoreAutoPayManager.schedule(this);
         render();
-        return true;
-    }
-
-    private boolean readRule(Map<PenanceInfraction, Integer> rules,
-            PenanceInfraction infraction,
-            CompoundButton toggle, EditText input) {
-        if (!toggle.isChecked()) return true;
-        Integer amount = parseEuros(input.getText().toString());
-        if (amount == null || amount < PenancePolicy.MIN_STRIKE_CENTS
-                || amount > PenancePolicy.MAX_STRIKE_CENTS) return false;
-        rules.put(infraction, amount);
         return true;
     }
 
@@ -734,6 +712,7 @@ public final class PenanceActivity extends AppCompatActivity {
     }
 
     private void openApprovalUrl() {
+        if (isAutomaticCheckout()) return;
         String approvalUrl = manager.getActiveApprovalUrl();
         if (!validExternalUrl(approvalUrl)) {
             showMessage(R.string.penance_payment_pending);
@@ -743,8 +722,8 @@ public final class PenanceActivity extends AppCompatActivity {
     }
 
     private void confirmPayment() {
-        if (manager.getActiveCheckoutMode() == PenanceManager.CheckoutMode.HARDCORE_AUTO) {
-            showMessage(R.string.paypal_auto_payment_processing);
+        if (isAutomaticCheckout()) {
+            reviewAutomaticPayment();
             return;
         }
         String settlementId = manager.getActiveSettlementId();
@@ -767,8 +746,79 @@ public final class PenanceActivity extends AppCompatActivity {
         render();
     }
 
+    private boolean isAutomaticCheckout() {
+        return manager.getActiveCheckoutMode() == PenanceManager.CheckoutMode.HARDCORE_AUTO;
+    }
+
+    private boolean canVerifyAutomaticPayment() {
+        return binding != null && !isFinishing() && !isDestroyed() && expandedWalletSection.isEmpty()
+                && getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.STARTED)
+                && !FeatureEditorSession.remote(this) && FeatureEditorSession.canEdit(this, "wallet");
+    }
+
+    private void reviewAutomaticPayment() {
+        if (checkoutBusy || !canVerifyAutomaticPayment()) return;
+        ControllerPinGate.require(this, () -> {
+            PenanceManager.AutomaticReceiptReview review = manager.reviewAutomaticReceipt();
+            if (review == null) {
+                showMessage(R.string.paypal_recovery_original_connection);
+                return;
+            }
+            long controllerRevision = ControllerPinManager.domWorkspaceRevision();
+            if (review.savedOrderId().isEmpty()) showAutomaticOrderIdDialog(review, controllerRevision);
+            else verifyAutomaticPayment(review, controllerRevision, review.savedOrderId());
+        }, false);
+    }
+
+    private void showAutomaticOrderIdDialog(PenanceManager.AutomaticReceiptReview review,
+            long controllerRevision) {
+        LinearLayout form = ThemedDialogs.formPanel(this);
+        EditText orderId = (EditText) getLayoutInflater().inflate(R.layout.view_preference_input, form, false);
+        orderId.setHint(R.string.paypal_recovery_order_id);
+        orderId.setSingleLine();
+        orderId.setSaveEnabled(false);
+        UiIdentity.inputType(orderId, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        InputBounds.limit(orderId, 72);
+        form.addView(orderId);
+        AlertDialog dialog = ThemedDialogs.builder(this)
+                .setTitle(R.string.paypal_recovery_verify)
+                .setMessage(R.string.paypal_recovery_order_help)
+                .setView(form)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.paypal_recovery_verify, null)
+                .create();
+        dialog.setOnShowListener(ignored -> {
+            ThemedDialogs.styleForm(dialog);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                String entered = orderId.getText().toString().trim();
+                if (!entered.matches("[A-Za-z0-9]{1,36}")) {
+                    orderId.setError(getText(R.string.paypal_recovery_order_invalid));
+                    return;
+                }
+                dialog.dismiss();
+                verifyAutomaticPayment(review, controllerRevision, entered);
+            });
+        });
+        dialog.show();
+    }
+
+    private void verifyAutomaticPayment(PenanceManager.AutomaticReceiptReview review,
+            long controllerRevision, String orderId) {
+        if (checkoutBusy || !canVerifyAutomaticPayment()
+                || controllerRevision != ControllerPinManager.domWorkspaceRevision()) return;
+        checkoutBusy = true;
+        render();
+        paypalClient.lookupCompletedAutomaticReceipt(paypalCredentials.load(), review, orderId, result -> {
+            checkoutBusy = false;
+            if (!canVerifyAutomaticPayment() || controllerRevision != ControllerPinManager.domWorkspaceRevision()) return;
+            boolean recorded = result.isSuccess() && manager.applyAutomaticReceipt(review, result.value());
+            showMessage(recorded ? R.string.penance_payment_complete : R.string.paypal_recovery_unverified);
+            render();
+        });
+    }
+
     private void capturePayPalPayment() {
-        if (checkoutBusy) return;
+        if (checkoutBusy || isAutomaticCheckout()) return;
         String settlementId = manager.getActiveSettlementId();
         String orderId = manager.getActiveOrderId();
         PenanceSnapshot snapshot = manager.snapshot(System.currentTimeMillis());
@@ -831,6 +881,7 @@ public final class PenanceActivity extends AppCompatActivity {
     }
 
     private void cancelCheckout() {
+        if (isAutomaticCheckout()) return;
         String settlementId = manager.getActiveSettlementId();
         manager.cancelSettlement(settlementId);
         showMessage(R.string.penance_cancelled);
@@ -873,8 +924,8 @@ public final class PenanceActivity extends AppCompatActivity {
         UiIdentity.setTextIfChanged(binding.checkoutAmount, ruleSettings.money(snapshot.getCheckoutCents()));
         UiIdentity.setTextIfChanged(binding.paidAmount, ruleSettings.money(snapshot.getPaidCents()));
         boolean checkout = snapshot.getCheckoutCents() > 0;
-        boolean automaticCheckout = checkout && manager.getActiveCheckoutMode()
-                == PenanceManager.CheckoutMode.HARDCORE_AUTO;
+        boolean automaticCheckout = checkout && isAutomaticCheckout();
+        boolean verificationNeeded = automaticCheckout && manager.hasAmbiguousAutomaticCheckout();
         boolean paypalReady = paypalCredentials.hasCredentials();
         boolean linkReady = validExternalUrl(manager.getPayPalLink());
         boolean paymentAvailable = paypalReady || linkReady;
@@ -900,14 +951,17 @@ public final class PenanceActivity extends AppCompatActivity {
         binding.buttonCancelCheckout.setVisibility(
                 checkout && !automaticCheckout ? View.VISIBLE : View.GONE);
         binding.buttonConfirmPayment.setVisibility(
-                checkout && !automaticCheckout ? View.VISIBLE : View.GONE);
+                checkout && (!automaticCheckout || verificationNeeded && canVerifyAutomaticPayment())
+                        ? View.VISIBLE : View.GONE);
         boolean sandboxOrder = checkout && paypalReady
                 && !manager.getActiveOrderId().isEmpty()
                 && !manager.getActiveOrderId().equals(manager.getActiveSettlementId());
-        UiIdentity.setTextIfChanged(binding.buttonConfirmPayment, getText(sandboxOrder
+        UiIdentity.setTextIfChanged(binding.buttonConfirmPayment, getText(verificationNeeded
+                ? R.string.paypal_recovery_verify : sandboxOrder
                 ? R.string.penance_confirm_paid : R.string.penance_confirm_link_paid));
         binding.buttonConfirmPayment.setEnabled(!checkoutBusy);
         CharSequence status = checkoutBusy ? getText(R.string.penance_checking)
+                : verificationNeeded ? getText(R.string.paypal_recovery_pending)
                 : automaticCheckout ? getText(R.string.paypal_auto_payment_processing)
                 : checkout ? getText(R.string.penance_payment_pending) : "";
         UiIdentity.setTextIfChanged(binding.paymentStatus, status);

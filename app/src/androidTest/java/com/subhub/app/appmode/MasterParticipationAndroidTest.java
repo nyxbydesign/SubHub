@@ -17,6 +17,7 @@ import com.subhub.app.R;
 import com.subhub.app.commitment.CommitmentManager;
 import com.subhub.app.popup.PopupStormSettings;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.CaptureMethod;
 import com.subhub.app.settings.FeatureModuleManager;
 import com.subhub.app.settings.GlobalSettingsActivity;
@@ -52,7 +53,7 @@ public final class MasterParticipationAndroidTest {
         // This policy fixture starts an already-configured session; milestone popovers are
         // tested separately and must not obscure the genuine Leave Service touch target.
         achievements.edit().putStringSet("unlocked", unlocked).remove("pending_notifications").commit();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         CommitmentManager.emergencyRelease(context);
         preferences.edit().putBoolean(com.subhub.app.security.HardcoreModeManager.KEY_REQUESTED, false).commit();
     }
@@ -96,7 +97,7 @@ public final class MasterParticipationAndroidTest {
             page.onActivity(activity -> {
                 activity.findViewById(android.R.id.content).findViewWithTag("wallet:rules").performClick();
                 for (int id : new int[] {R.id.rule_detection_enabled, R.id.rule_dwell_enabled,
-                        R.id.rule_tap_enabled, R.id.rule_app_open_enabled, R.id.rule_tamper_enabled})
+                        R.id.rule_tap_enabled, R.id.rule_tamper_enabled})
                     ((CompoundButton) activity.findViewById(id)).setChecked(false);
                 activity.findViewById(R.id.button_back).performClick();
                 activity.findViewById(android.R.id.content).findViewWithTag("wallet:pause").performClick();

@@ -9,7 +9,6 @@ import com.subhub.app.penance.InternalPenanceRules;
 import com.subhub.app.penance.PaidPauseRuleSettings;
 import com.subhub.app.stats.OwnerObservation;
 import com.subhub.app.stats.OwnerWriteQueue;
-import java.security.SecureRandom;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -60,12 +59,12 @@ public final class InternalSessionClockBinding {
                     @Override public InternalSessionClock.Sample now() { return new InternalSessionClock.Sample(
                             OwnerObservation.capture(System.currentTimeMillis()), SystemClock.elapsedRealtime()); }
                     @Override public long elapsed() { return SystemClock.elapsedRealtime(); }
-                }, new SecureRandom());
+                });
     }
     /** Same real assembly, with controlled queue/clock seams for host lifecycle diagnostics. */
     InternalSessionClockBinding(RuntimeExecution<RuntimeConfiguration> runtime, InternalOwnerDataBroker.Session data,
             OwnerWriteQueue writes, InternalSessionClock.Sample started, Supplier<RuntimeFenceObservation> firstFence,
-            Runnable eligibilityChanged, Dispatcher dispatcher, Clock clock, SecureRandom random) {
+            Runnable eligibilityChanged, Dispatcher dispatcher, Clock clock) {
         InternalRuntimePreferences.requireWorker();
         this.runtime = Objects.requireNonNull(runtime); this.data = Objects.requireNonNull(data);
         this.firstFence = Objects.requireNonNull(firstFence); this.eligibilityChanged = Objects.requireNonNull(eligibilityChanged);
@@ -74,16 +73,14 @@ public final class InternalSessionClockBinding {
                 || !runtime.identity().equals(writes.identity())) throw new SecurityException("Clock needs the exact INTERNAL owner");
         data.acknowledgedSessionStamp();
         adopted = runtime.configuration(); requireConfiguration(adopted); acknowledged = adopted;
-        selection(adopted);
         rules(adopted); // Reject malformed immutable rules before any durable clock initialization.
         component = runtime.registerComponent(COMPONENT);
         component.installConfigurationReceiver(new RuntimeExecution.ConfigurationReceiver<RuntimeConfiguration>() {
             @Override public void apply(RuntimeConfiguration configuration) {
-                requireConfiguration(configuration); selection(configuration); rules(configuration);
+                requireConfiguration(configuration); rules(configuration);
                 if (sealed.get() || configuration.configRevision < adopted.configRevision)
                     throw new SecurityException("Clock configuration is stale or closed");
-                // Ordinary duration selectors do not rewrite an existing pact's selected duration,
-                // bounds or hidden choice. Current pause grants likewise retain their original terms.
+                // An active simulated pause retains its original terms.
                 adopted = configuration;
             }
             @Override public void acknowledged(RuntimeConfiguration configuration) {
@@ -102,7 +99,7 @@ public final class InternalSessionClockBinding {
         }
         AtomicReference<InternalSessionClock.State> initialized = new AtomicReference<>();
         try {
-            writes.submitStartup(runtime.identity(), () -> initialized.set(data.initializeSessionClock(runtime, started, random)))
+            writes.submitStartup(runtime.identity(), () -> initialized.set(data.initializeSessionClock(runtime, started)))
                     .whenComplete((ignored, failure) -> {
                         try {
                             if (failure != null) {
@@ -234,9 +231,6 @@ public final class InternalSessionClockBinding {
                     state = saved;
                     InternalSessionClock.Snapshot observed = InternalSessionClock.live(saved, runtime.identity(), clock.now(), rules(configuration), true);
                     if (configuration == acknowledged && configuration == runtime.configuration()) snapshot = observed;
-                    if (observed.status == InternalSessionClock.Status.EXPIRED) {
-                        seal(); result.complete(observed); return;
-                    }
                     // Every posted notifier has its own closure obligation; it never borrows UI or
                     // effect authority from this completed write. No publication claims payment.
                     post(() -> { if (!sealed.get()) eligibilityChanged.run(); }, 0);
@@ -320,11 +314,6 @@ public final class InternalSessionClockBinding {
     }
     private void requireConfiguration(RuntimeConfiguration configuration) {
         if (configuration == null || !runtime.identity().equals(configuration.owner)) throw new SecurityException("Different clock configuration owner");
-    }
-    private static InternalSessionClock.Selection selection(RuntimeConfiguration configuration) {
-        return new InternalSessionClock.Selection(configuration.duration.getLong("duration", -1),
-                configuration.duration.getLong("minimum", 3_600_000), configuration.duration.getLong("maximum", 86_400_000),
-                configuration.duration.getBoolean("hidden", false));
     }
     private static InternalSessionClock.Rules rules(RuntimeConfiguration configuration) {
         InternalPenanceRules penance = new InternalPenanceRules(configuration.penance);

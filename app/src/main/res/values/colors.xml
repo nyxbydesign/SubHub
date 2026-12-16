@@ -27,6 +27,7 @@
     <color name="shadow_soft">#66000000</color>
     <color name="accent_glow">#66B76DDB</color>
     <color name="accent">#9860BE</color>
+    <color name="keyboard_accent">#A1E5A8FF</color>
     <color name="accent_mid">#AE68CF</color>
     <color name="accent_hot">#C17AE1</color>
     <!-- Text needs more contrast than decorative strokes on plum surfaces. -->
@@ -42,4 +43,6 @@
     <color name="text_primary">#F8F1FC</color>
     <color name="text_secondary">#C9BFCE</color>
     <color name="text_muted">#B0A0BC</color>
+    <color name="tasks_reward_unavailable_surface">#343237</color>
+    <color name="tasks_reward_unavailable_text">#BCB9BF</color>
 </resources>

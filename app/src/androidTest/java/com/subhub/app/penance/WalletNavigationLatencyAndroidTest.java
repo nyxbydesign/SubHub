@@ -11,6 +11,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.R;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
@@ -35,8 +36,8 @@ public final class WalletNavigationLatencyAndroidTest {
         }
         new AppModeManager(context).setArmed(false);
         new HardcoreAutoPayManager(context).disable();
-        ControllerPinManager.setPin(context, "2468");
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.setPin(context, "2468");
+        ControllerWorkspaceTestFixture.selectDom();
         JSONObject report = new JSONObject();
         try {
             for (boolean saved : new boolean[] {false, true}) {

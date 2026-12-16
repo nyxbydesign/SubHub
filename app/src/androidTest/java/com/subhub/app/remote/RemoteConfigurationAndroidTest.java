@@ -4,6 +4,7 @@ import static org.junit.Assert.*;
 import android.content.*;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import com.subhub.app.appmode.AppFeatureScopes;
 import com.subhub.app.configuration.*;
 import com.subhub.app.settings.SettingsRepository;
 import org.json.*;
@@ -30,8 +31,8 @@ public class RemoteConfigurationAndroidTest {
         assertTrue(com.subhub.app.configuration.LegacyPackMigration.recoverAndMigrate(context));
         dom=new RemoteStore(context,prefix+"dom.db");sub=new RemoteStore(context,prefix+"sub.db");
         PairingInvite invite=PairingInvite.create(DOM,"ticket",1000);generation=invite.id;
-        dom.saveInvite(invite);dom.bindInvite(generation,SUB,invite.tokenHash(),1001);dom.approveInvite(generation,SUB,"Sub",1001);dom.activate(SUB,generation);
-        sub.acceptInvite(invite,"Dom");sub.activate(DOM,generation);assets=new RemoteAssets(new File(root,"blobs"));
+        TimedPairingFixture.activeDom(dom, invite, SUB, "Sub");
+        TimedPairingFixture.activeSub(sub, invite, SUB, "Dom");assets=new RemoteAssets(new File(root,"blobs"));
     }
     @After public void cleanup() throws Exception {
         dom.close();sub.close();context.deleteDatabase(prefix+"dom.db");context.deleteDatabase(prefix+"sub.db");
@@ -40,6 +41,69 @@ public class RemoteConfigurationAndroidTest {
             for(java.nio.file.Path file:files.sorted(Comparator.reverseOrder()).toArray(java.nio.file.Path[]::new))java.nio.file.Files.delete(file);
         }
     }
+    @Test public void legacyCommandsPreserveIndependentAppScopesAndNeverReviveRetiredRule() throws Exception {
+        var censor = new AppFeatureScopes.Scope(false, Set.of("example.censor"));
+        var limits = new AppFeatureScopes.Scope(false, Set.of("example.timer"));
+        assertTrue(main().edit().putStringSet(AppFeatureScopes.CENSOR_PACKAGES, censor.selected())
+                .putBoolean(AppFeatureScopes.CENSOR_ALL_APPS, censor.all())
+                .putStringSet(AppFeatureScopes.TIME_LIMIT_PACKAGES, limits.selected())
+                .putBoolean(AppFeatureScopes.TIME_LIMIT_ALL_APPS, limits.all())
+                .putStringSet(AppFeatureScopes.LEGACY_PACKAGES, Set.of("example.old"))
+                .putStringSet(AppFeatureScopes.LEGACY_CATALOG_PACKAGES, Set.of("example.old")).commit());
+        JSONObject legacy = configuration();
+        JSONObject scoped = AppScopeContractFields.withScopes(legacy, censor, limits);
+        sub.putMetadata(DOM, generation, "initial_configuration", scoped.toString());
+        legacy.getJSONObject("contract").getJSONObject("sections").getJSONObject("wallet")
+                .put("rule_watched_app_open_enabled", true);
+
+        JSONObject body = new JSONObject().put("id", UUID.randomUUID().toString()).put("revision", 1)
+                .put("base", 0).put("configuration", legacy);
+        RemoteStore.Command old = sub.stageCommand(DOM, generation, body);
+        assertTrue(writer().apply(sub.peer(DOM, generation), old, assets, Set.of("example.installed")));
+        assertEquals(RemoteStore.CommandState.APPLIED, sub.command(DOM, generation, old.id).state);
+        assertEquals(censor, AppFeatureScopes.censor(main()));
+        assertEquals(limits, AppFeatureScopes.timeLimits(main()));
+        assertEquals(Set.of("example.old"), main().getStringSet(AppFeatureScopes.LEGACY_CATALOG_PACKAGES, Set.of()));
+        assertEquals(Set.of("example.old"), main().getStringSet(AppFeatureScopes.LEGACY_PACKAGES, Set.of()));
+        assertFalse(context.getSharedPreferences(ConfigurationSchema.preferenceStore("wallet"), 0)
+                .getBoolean("rule_watched_app_open_enabled", true));
+        assertTrue(new JSONObject(old.body).getJSONObject("configuration").getJSONObject("contract")
+                .getJSONObject("sections").getJSONObject("wallet").getBoolean("rule_watched_app_open_enabled"));
+        assertEquals(old.body, sub.stageCommand(DOM, generation, body).body);
+
+        legacy.getJSONObject("apps").getJSONArray("packages").put("example.installed");
+        RemoteStore.Command unsafe = sub.stageCommand(DOM, generation, new JSONObject()
+                .put("id", UUID.randomUUID().toString()).put("revision", 2).put("base", 1).put("configuration", legacy));
+        assertTrue(writer().apply(sub.peer(DOM, generation), unsafe, assets, Set.of("example.installed")));
+        assertEquals(RemoteStore.CommandState.CONFLICT, sub.command(DOM, generation, unsafe.id).state);
+        assertEquals(censor, AppFeatureScopes.censor(main()));
+        assertEquals(limits, AppFeatureScopes.timeLimits(main()));
+    }
+
+    @Test public void negotiatedAppScopesPersistIndependentlyAndConsentBlocksScopeChanges() throws Exception {
+        dom.putMetadata(SUB, generation, AppScopeContractFields.VERSION, "1");
+        sub.putMetadata(DOM, generation, AppScopeContractFields.VERSION, "1");
+        var censor = new AppFeatureScopes.Scope(false, Set.of("example.censor"));
+        var limits = new AppFeatureScopes.Scope(false, Set.of("example.timer"));
+        JSONObject initial = AppScopeContractFields.withScopes(configuration(), censor, limits);
+        RemoteStore.Command first = deliver(initial);
+        assertTrue(writer().apply(sub.peer(DOM, generation), first, assets, Set.of("example.censor", "example.timer")));
+        assertEquals(RemoteStore.CommandState.APPLIED, sub.command(DOM, generation, first.id).state);
+        assertEquals(censor, AppFeatureScopes.censor(main()));
+        assertEquals(limits, AppFeatureScopes.timeLimits(main()));
+
+        assertTrue(context.getSharedPreferences(com.subhub.app.security.SubFeaturePolicy.STORE, 0).edit()
+                .putBoolean("censor", false).commit());
+        JSONObject next = AppScopeContractFields.withScopes(initial,
+                new AppFeatureScopes.Scope(true, censor.selected()), limits);
+        RemoteStore.Command denied = sub.stageCommand(DOM, generation, new JSONObject().put("id", UUID.randomUUID().toString())
+                .put("revision", 2).put("base", 1).put("configuration", next));
+        assertTrue(writer().apply(sub.peer(DOM, generation), denied, assets, Set.of("example.censor", "example.timer")));
+        assertEquals(RemoteStore.CommandState.REJECTED, sub.command(DOM, generation, denied.id).state);
+        assertEquals(censor, AppFeatureScopes.censor(main()));
+        assertEquals(limits, AppFeatureScopes.timeLimits(main()));
+    }
+
     @Test public void appliedReceiptIsSeparateFromTransportAckAndReplay() throws Exception {
         seed();RemoteStore.Command command=deliver(configuration());
         assertEquals(RemoteStore.CommandState.SENT,dom.latestCommand(SUB,generation).state);
@@ -48,7 +112,7 @@ public class RemoteConfigurationAndroidTest {
         assertFalse(main().getBoolean("module_censor_enabled",true));
         assertEquals("credential",main().getString("paypal_secret_fixture",""));assertTrue(main().getBoolean("app_mode_armed",false));
         assertEquals(77L,main().getLong("commitment_end",0));
-        assertEquals(-1L,context.getSharedPreferences(RemoteConfiguration.DURATION_PREFS,0).getLong("duration",0));
+        assertFalse(context.getSharedPreferences(RemoteConfiguration.DURATION_PREFS,0).contains("duration"));
         assertEquals(RemoteStore.CommandState.APPLIED,sub.command(DOM,generation,command.id).state);
         RemoteProtocol.Batch receipt=sub.nextBatch(DOM,generation,RemoteProtocol.Stream.COMMAND_RESULT);dom.receive(SUB,receipt);
         dom.acceptResult(SUB,generation,new JSONObject(receipt.changes.get(0).body));
@@ -119,7 +183,10 @@ public class RemoteConfigurationAndroidTest {
     @Test public void staleRevisionUnavailableAppAndRevocationDoNotApply() throws Exception {
         seed();RemoteStore.Command first=deliver(configuration());sub.putMetadata(DOM,generation,"applied_revision","3");
         writer().apply(sub.peer(DOM,generation),first,assets,Set.of());assertEquals(RemoteStore.CommandState.CONFLICT,sub.command(DOM,generation,first.id).state);
-        JSONObject unknown=configuration();unknown.getJSONObject("apps").getJSONArray("packages").put("com.unknown.app");
+        var empty = new AppFeatureScopes.Scope(false, Set.of());
+        JSONObject unknown = AppScopeContractFields.withScopes(configuration(),
+                new AppFeatureScopes.Scope(false, Set.of("com.unknown.app")), empty);
+        sub.putMetadata(DOM, generation, AppScopeContractFields.VERSION, "1");
         JSONObject body=new JSONObject(first.body).put("id",UUID.randomUUID().toString()).put("revision",4).put("base",3).put("configuration",unknown);
         RemoteStore.Command next=sub.stageCommand(DOM,generation,body);writer().apply(sub.peer(DOM,generation),next,assets,Set.of());
         assertEquals(RemoteStore.CommandState.REJECTED,sub.command(DOM,generation,next.id).state);assertTrue(main().getBoolean("module_censor_enabled",false));
@@ -251,7 +318,6 @@ public class RemoteConfigurationAndroidTest {
         assertFalse(new com.subhub.app.penance.PenanceManager(context).isEnabled());
         assertFalse(com.subhub.app.popup.PopupStormSettings.load(context).isEnabled());
         assertTrue(main().getBoolean("module_censor_enabled",false));assertTrue(main().getBoolean("popup_storm_enabled",false));
-        assertFalse(com.subhub.app.security.SubFeaturePolicy.hardcoreOverride(context));
     }
     /** Persisted Hardcore state must not even be consulted to decide feature participation. */
     @Test public void hardcoreStateCannotOverrideAnySavedFeatureChoice() throws Exception {
@@ -263,7 +329,6 @@ public class RemoteConfigurationAndroidTest {
             assertFalse(feature,com.subhub.app.security.SubFeaturePolicy.allowed(policy,feature));
             assertFalse(feature,com.subhub.app.security.SubFeaturePolicy.chosen(policy,feature));
         }
-        assertFalse(com.subhub.app.security.SubFeaturePolicy.hardcoreOverride(policy));
         assertEquals(saved,context.getSharedPreferences(com.subhub.app.security.SubFeaturePolicy.STORE,0).getAll());
         assertTrue(com.subhub.app.security.SubFeaturePolicy.setAllowed(context,"wallet",true));
         assertTrue(com.subhub.app.security.SubFeaturePolicy.setAllowed(context,"tasks",true));
@@ -304,16 +369,15 @@ public class RemoteConfigurationAndroidTest {
         JSONObject doc=configuration();
         doc.getJSONObject("contract").getJSONObject("sections").getJSONObject("modules").put("hardcore_locally_consented",true);
         assertThrows(IllegalArgumentException.class,()->RemoteConfiguration.active(doc));
-        assertFalse(com.subhub.app.security.SubFeaturePolicy.hardcoreOverride(context));
     }
 
-    @Test public void optingOutOfOneFeatureStillAllowsAnUnrelatedDurationChange() throws Exception {
+    @Test public void legacyDurationDecodesButDoesNotChangeLocalPreferences() throws Exception {
         seed();JSONObject doc=configuration();doc.getJSONObject("contract").getJSONObject("sections").getJSONObject("modules").put("module_censor_enabled",true);
-        doc.getJSONObject("service").put("hidden",true);
+        doc.getJSONObject("service").put("duration",3_600_000L).put("hidden",true);
         assertTrue(com.subhub.app.security.SubFeaturePolicy.setAllowed(context,"censor",false));
         RemoteStore.Command command=deliver(doc);assertTrue(writer().apply(sub.peer(DOM,generation),command,assets,Set.of()));
         assertEquals(RemoteStore.CommandState.APPLIED,sub.command(DOM,generation,command.id).state);
-        assertTrue(context.getSharedPreferences(RemoteConfiguration.DURATION_PREFS,0).getBoolean("hidden",false));
+        assertFalse(context.getSharedPreferences(RemoteConfiguration.DURATION_PREFS,0).contains("hidden"));
         assertTrue(main().getBoolean("module_censor_enabled",false));
         assertFalse(new com.subhub.app.settings.FeatureModuleManager(context).isCensorEnabled());
     }
@@ -335,13 +399,22 @@ public class RemoteConfigurationAndroidTest {
         RemoteStore.Peer owner=sub.peer(DOM,generation);
         RemoteStore.Command command=deliver(doc);
         assertNull(GagContractFields.applied(sub,owner));
-        assertTrue(writer().apply(owner,command,assets,Set.of()));
+        int[] invalidations = {0};
+        RemoteConfigurationWriter writer = new RemoteConfigurationWriter(context, sub, () -> {
+            assertTrue(Thread.holdsLock(sub));
+            assertEquals("", sub.metadata(DOM, generation, "applied_configuration", ""));
+            invalidations[0]++;
+        });
+        assertTrue(writer.apply(owner,command,assets,Set.of()));
+        assertEquals(1, invalidations[0]);
         assertTrue(GagContractFields.applied(sub,owner).getBoolean("enabled"));
+        assertTrue(writer.apply(owner,command,assets,Set.of()));
+        assertEquals(1, invalidations[0]);
         assertNull(GagContractFields.applied(dom,dom.peer(SUB,generation)));
         sub.revoke(DOM,generation);
         assertNull(GagContractFields.applied(sub,owner));
         PairingInvite next=PairingInvite.create(DOM,"next",2000);
-        sub.acceptInvite(next,"Same Dom, new pairing"); sub.activate(DOM,next.id);
+        TimedPairingFixture.activeSub(sub, next, SUB, "Same Dom, new pairing");
         sub.putMetadata(DOM,next.id,GagContractFields.VERSION,"1");
         assertNull(GagContractFields.applied(sub,sub.peer(DOM,next.id)));
     }
@@ -359,8 +432,7 @@ public class RemoteConfigurationAndroidTest {
         com.subhub.app.people.ProfileData first = new com.subhub.app.people.ProfileData("Contract owner", "Owner bio", "");
         RemoteProfiles.receive(sub, owner, RemoteProfiles.encode(first, RemoteProtocol.Role.DOM));
         PairingInvite other = PairingInvite.create(SUB, "other", 1000);
-        sub.saveInvite(other); sub.bindInvite(other.id, repeat('c'), other.tokenHash(), 1001);
-        sub.approveInvite(other.id, repeat('c'), "Unrelated Sub", 1001); sub.activate(repeat('c'), other.id);
+        TimedPairingFixture.activeDom(sub, other, repeat('c'), "Unrelated Sub");
         RemoteProfiles.receive(sub, sub.peer(repeat('c'), other.id), RemoteProfiles.encode(
                 new com.subhub.app.people.ProfileData("Unrelated private profile", "Do not show", ""), RemoteProtocol.Role.SUB));
         RemoteStore.Command command = deliver(configuration());
@@ -388,7 +460,7 @@ public class RemoteConfigurationAndroidTest {
         assertEquals("Previous Dom", RemoteProfiles.contractDom(context, sub, contracts).name);
         sub.revoke(DOM, generation);
         PairingInvite next = PairingInvite.create(repeat('d'), "next", 2000);
-        sub.acceptInvite(next, "Next Dom"); sub.activate(repeat('d'), next.id);
+        TimedPairingFixture.activeSub(sub, next, SUB, "Next Dom");
         RemoteStore.Peer nextOwner = sub.peer(repeat('d'), next.id);
         RemoteProfiles.receive(sub, nextOwner, RemoteProfiles.encode(
                 new com.subhub.app.people.ProfileData("Next Dom", "Next private bio", ""), RemoteProtocol.Role.DOM));
@@ -402,7 +474,7 @@ public class RemoteConfigurationAndroidTest {
         assertEquals("Next private bio", RemoteProfiles.contractDom(context, sub, contracts).about);
         sub.revoke(repeat('d'), next.id);
         PairingInvite renewed = PairingInvite.create(repeat('d'), "renewed", 3000);
-        sub.acceptInvite(renewed, "Renewed Dom"); sub.activate(repeat('d'), renewed.id);
+        TimedPairingFixture.activeSub(sub, renewed, SUB, "Renewed Dom");
         RemoteProfiles.receive(sub, sub.peer(repeat('d'), renewed.id), RemoteProfiles.encode(
                 new com.subhub.app.people.ProfileData("Renewed Dom", "Fresh generation bio", ""), RemoteProtocol.Role.DOM));
         assertEquals("Dom", RemoteProfiles.contractDom(context, sub, contracts).name);
@@ -449,7 +521,7 @@ public class RemoteConfigurationAndroidTest {
         dom.saveConfigurationEdit(SUB,generation,RemoteProtocol.canonical(last));
         dom.close();dom=new RemoteStore(context,prefix+"dom.db");
         RemoteConfigurationEdits edits=new RemoteConfigurationEdits(context,dom);RemoteStore.Peer peer=dom.peer(SUB,generation);
-        assertTrue(RemoteConfigurationEdits.same(last,edits.editing(peer)));
+        assertTrue(RemoteConfigurationEdits.same(AppScopeContractFields.normalized(last), edits.editing(peer)));
         edits.drain(peer);assertEquals(command.id,dom.latestCommand(SUB,generation).id);
         dom.acceptResult(SUB,generation,new JSONObject().put("schema",1).put("id",command.id).put("revision",1)
                 .put("state","APPLIED").put("appliedRevision",1).put("reason",""));
@@ -540,7 +612,7 @@ public class RemoteConfigurationAndroidTest {
         dom.acceptResult(SUB,generation,new JSONObject().put("schema",1).put("id",command.id).put("revision",1)
                 .put("state","REJECTED").put("appliedRevision",0).put("reason","Invalid"));
         edits.drain(peer);assertEquals(command.id,dom.latestCommand(SUB,generation).id);
-        assertFalse(edits.failure(peer).isEmpty());assertTrue(RemoteConfigurationEdits.same(second,edits.editing(peer)));
+        assertFalse(edits.failure(peer).isEmpty());assertTrue(RemoteConfigurationEdits.same(AppScopeContractFields.normalized(second), edits.editing(peer)));
         dom.resetConfigurationEdits(SUB,generation);
         assertEquals("",dom.metadata(SUB,generation,"configuration_edit",""));
         assertEquals(RemoteStore.CommandState.REJECTED,dom.command(SUB,generation,command.id).state);
@@ -557,7 +629,7 @@ public class RemoteConfigurationAndroidTest {
         assertEquals(first.id,dom.latestCommand(SUB,generation).id);
         assertEquals("1",dom.metadata(SUB,generation,"desired_revision","0"));
         assertEquals("",dom.metadata(SUB,generation,"configuration_edit",""));
-        assertTrue(RemoteConfigurationEdits.same(snapshot,edits.editing(dom.peer(SUB,generation))));
+        assertTrue(RemoteConfigurationEdits.same(AppScopeContractFields.normalized(snapshot), edits.editing(dom.peer(SUB,generation))));
     }
 
     @Test public void explicitConflictReloadKeepsNextRevisionAboveTheReceiver() throws Exception {

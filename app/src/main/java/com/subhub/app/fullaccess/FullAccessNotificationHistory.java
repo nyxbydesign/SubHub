@@ -145,15 +145,44 @@ final class FullAccessNotificationHistory extends SQLiteOpenHelper {
         }
     }
 
+    /** Collapse rapid reposts in the shared history projection, not the underlying retained data. */
+    private static String displayText(String alias, String field) {
+        return "CASE WHEN s.text_since>0 AND " + alias + ".posted_at>=s.text_since AND ("
+                + alias + ".detail_title<>'' OR " + alias + ".detail_text<>'') THEN "
+                + alias + ".detail_" + field + " ELSE " + alias + ".public_" + field + " END";
+    }
+
+    static String visibleHistorySql() {
+        String title = displayText("n", "title"), body = displayText("n", "text");
+        return "WITH scope(epoch,since,text_since) AS (VALUES(CAST(? AS INTEGER),CAST(? AS INTEGER),CAST(? AS INTEGER))), "
+                + "visible_history AS (SELECT n.* FROM " + TABLE + " n, scope s "
+                + "WHERE n.epoch=s.epoch AND n.posted_at>=s.since AND ("
+                + "((" + title + ")='' AND (" + body + ")='') OR NOT EXISTS (SELECT 1 FROM " + TABLE + " d "
+                + "WHERE d.epoch=n.epoch AND d.pkg=n.pkg AND d.posted_at>=s.since "
+                + "AND d.posted_at BETWEEN n.posted_at-12000 AND n.posted_at "
+                + "AND (d.event_key=n.event_key OR d.posted_at>=n.posted_at-2000) "
+                + "AND (d.posted_at<n.posted_at OR d._id<n._id) "
+                + "AND (" + displayText("d", "title") + ")=(" + title + ") "
+                + "AND (" + displayText("d", "text") + ")=(" + body + ")))) ";
+    }
+
+    private String[] historyArgs(long epoch, long since, String... other) {
+        String[] result = new String[3 + other.length];
+        result[0] = Long.toString(epoch);
+        result[1] = Long.toString(since);
+        result[2] = Long.toString(textSince);
+        System.arraycopy(other, 0, result, 3, other.length);
+        return result;
+    }
+
     JSONObject page(Context context, long epoch, long beforeId, long since, long now, int limit) throws JSONException {
         SQLiteDatabase db = readDatabase(epoch, now);
         JSONArray rows = new JSONArray();
         long last = -1;
         String next = null;
-        try (Cursor cursor = db.query(TABLE, FIELDS,
-                "epoch=? AND _id<? AND posted_at>=?",
-                new String[]{Long.toString(epoch), Long.toString(beforeId), Long.toString(since)}, null, null,
-                "_id DESC", Integer.toString(limit + 1))) {
+        try (Cursor cursor = db.rawQuery(visibleHistorySql() + "SELECT " + String.join(",", FIELDS)
+                + " FROM visible_history WHERE _id<CAST(? AS INTEGER) ORDER BY _id DESC LIMIT ?",
+                historyArgs(epoch, since, Long.toString(beforeId), Integer.toString(limit + 1)))) {
             while (cursor.moveToNext()) {
                 if (rows.length() == limit) {
                     next = Long.toString(last);
@@ -176,24 +205,23 @@ final class FullAccessNotificationHistory extends SQLiteOpenHelper {
             before = FullAccessDataSources.cursor(pageCursor.substring(0, separator), Long.MAX_VALUE, Long.MAX_VALUE);
             afterPackage = requirePackage(pageCursor.substring(separator + 1));
         }
-        String epochKey = Long.toString(epoch);
         String beforeKey = Long.toString(before);
         SQLiteDatabase db = readDatabase(epoch, now);
         JSONArray rows = new JSONArray();
         String last = null;
         String next = null;
-        // The page is selected before retrieving previews. Timestamp ties sort by package, and the
-        // latest row ID picks the preview deterministically when one app posts at the same time.
-        String query = "WITH app_groups AS (SELECT pkg, COUNT(*) AS total, MAX(posted_at) AS latest "
-                + "FROM " + TABLE + " WHERE epoch=? AND posted_at>=? GROUP BY pkg "
+        // Count and paginate the exact same unique rows displayed inside each app group.
+        String query = visibleHistorySql()
+                + ", app_groups AS (SELECT pkg, COUNT(*) AS total, MAX(posted_at) AS latest "
+                + "FROM visible_history GROUP BY pkg "
                 + "HAVING latest<CAST(? AS INTEGER) OR (latest=CAST(? AS INTEGER) AND pkg>?) "
                 + "ORDER BY latest DESC, pkg ASC LIMIT ?) "
                 + "SELECT g.pkg, g.total, g.latest, n.category, n.public_title, n.public_text, "
                 + "n.detail_title, n.detail_text "
-                + "FROM app_groups g JOIN " + TABLE + " n ON n._id=(SELECT MAX(_id) FROM " + TABLE
-                + " WHERE epoch=? AND pkg=g.pkg AND posted_at=g.latest) ORDER BY g.latest DESC, g.pkg ASC";
-        try (Cursor cursor = db.rawQuery(query, new String[]{epochKey, Long.toString(since), beforeKey, beforeKey,
-                afterPackage, Integer.toString(limit + 1), epochKey})) {
+                + "FROM app_groups g JOIN visible_history n ON n._id=(SELECT MAX(_id) FROM visible_history "
+                + " WHERE pkg=g.pkg AND posted_at=g.latest) ORDER BY g.latest DESC, g.pkg ASC";
+        try (Cursor cursor = db.rawQuery(query, historyArgs(epoch, since, beforeKey, beforeKey,
+                afterPackage, Integer.toString(limit + 1)))) {
             while (cursor.moveToNext()) {
                 if (rows.length() == limit) {
                     next = last;
@@ -204,6 +232,8 @@ final class FullAccessNotificationHistory extends SQLiteOpenHelper {
                 JSONObject row = new JSONObject().put("id", packageName)
                         .put("title", FullAccessDataSources.appLabel(context, packageName))
                         .put("count", cursor.getInt(1)).put("time", time).put("detail", cursor.getString(3));
+                String appIcon = FullAccessNotificationListener.appIcon(context, packageName);
+                if (!appIcon.isEmpty()) row.put("appIcon", appIcon);
                 addPreview(row, cursor, time);
                 rows.put(row);
                 last = time + ":" + packageName;
@@ -229,10 +259,12 @@ final class FullAccessNotificationHistory extends SQLiteOpenHelper {
         String beforeKey = Long.toString(before);
         String last = null;
         String next = null;
-        try (Cursor cursor = db.query(TABLE, FIELDS,
-                "epoch=? AND pkg=? AND posted_at>=? AND (posted_at<? OR (posted_at=? AND _id<?))",
-                new String[]{Long.toString(epoch), packageName, Long.toString(since), beforeKey, beforeKey,
-                        Long.toString(beforeId)}, null, null, "posted_at DESC, _id DESC", Integer.toString(limit + 1))) {
+        try (Cursor cursor = db.rawQuery(visibleHistorySql() + "SELECT " + String.join(",", FIELDS)
+                + " FROM visible_history WHERE pkg=? AND "
+                + "(posted_at<CAST(? AS INTEGER) OR (posted_at=CAST(? AS INTEGER) AND _id<CAST(? AS INTEGER))) "
+                + "ORDER BY posted_at DESC, _id DESC LIMIT ?",
+                historyArgs(epoch, since, packageName, beforeKey, beforeKey, Long.toString(beforeId),
+                        Integer.toString(limit + 1)))) {
             while (cursor.moveToNext()) {
                 if (rows.length() == limit) {
                     next = last;

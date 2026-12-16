@@ -1,5 +1,7 @@
 package com.subhub.app.remote;
 
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
+
 import static org.junit.Assert.*;
 import com.subhub.app.relationships.RelationshipUi;
 import com.subhub.app.relationships.RelationshipRecoveryUi;
@@ -133,8 +135,8 @@ public final class LinkingRecoveryAndroidTest extends LinkingFixture {
                 }
                 RemoteSecrets secrets=new RemoteSecrets(owned,"owned-secrets","subhub.test.linking-process."+id);
                 com.subhub.app.people.People.installKeyholder(new RemoteKeyholder(owned,store,secrets));
-                if("seed".equals(phase))assertTrue(com.subhub.app.security.ControllerPinManager.setPin(owned,"624871"));
-                assertTrue(com.subhub.app.security.ControllerPinManager.verify(owned,"624871"));
+                if("seed".equals(phase))assertTrue(ControllerWorkspaceTestFixture.setPin(owned,"624871"));
+                assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(owned,"624871"));
                 provider=new FormalRelationshipProvider(owned,store);
                 java.io.File marker=new java.io.File(new java.io.File(owned.getNoBackupFilesDir(),"linking-"+LocalRelationshipAuthority.digest(store.resolvedDatabaseFile().getPath())),"current.json");
                 if("seed".equals(phase)){
@@ -172,7 +174,7 @@ public final class LinkingRecoveryAndroidTest extends LinkingFixture {
                 }
             }finally{
                 if(provider!=null)provider.close();if(store!=null)store.close();
-                com.subhub.app.people.People.installKeyholder(original);if(originalMode)com.subhub.app.security.ControllerPinManager.enterDomMode();else com.subhub.app.security.ControllerPinManager.enterSubMode();application.set(null,originalApplication);
+                com.subhub.app.people.People.installKeyholder(original);if(originalMode)ControllerWorkspaceTestFixture.selectDom();else com.subhub.app.security.ControllerPinManager.enterSubMode();application.set(null,originalApplication);
                 if(observed&&saved!=null){
                     java.io.File file=target.getDatabasePath(saved.getString("database")).getCanonicalFile();android.system.StructStat stat=android.system.Os.stat(file.getPath());assertEquals(saved.getLong("dev"),stat.st_dev);assertEquals(saved.getLong("inode"),stat.st_ino);
                     // Cleanup authority is this host-owned synthetic fixture manifest, never application bootstrap provenance.

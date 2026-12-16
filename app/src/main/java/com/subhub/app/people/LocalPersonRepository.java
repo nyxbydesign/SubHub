@@ -1,7 +1,6 @@
 package com.subhub.app.people;
 
 import android.content.Context;
-import android.content.pm.PackageManager;
 import android.os.Build;
 import com.subhub.app.R;
 import com.subhub.app.appmode.AppModeManager;
@@ -12,10 +11,12 @@ import com.subhub.app.penance.PaidPauseManager;
 import com.subhub.app.penance.PenanceManager;
 import com.subhub.app.popup.PopupStormSettings;
 import com.subhub.app.remote.ExtraTimeRequests;
+import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.SubFeaturePolicy;
 import com.subhub.app.service.ScreenCaptureService;
 import com.subhub.app.service.ScreenshotAccessibilityService;
 import com.subhub.app.settings.FeatureModuleManager;
+import com.subhub.app.settings.InstalledAppCatalog;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.stats.StatsRepository;
 import com.subhub.app.stats.StatsSnapshot;
@@ -28,6 +29,7 @@ import java.util.Set;
 
 /** Adapts the existing on-device stores; never supplies a remote identity. */
 public final class LocalPersonRepository implements PersonRepository {
+    static final PersonId LOCAL_CONTRACT_DOM_ID = new PersonId("journal_local_dom");
     private final Context context;
     public LocalPersonRepository(Context context) { this.context = context.getApplicationContext(); }
 
@@ -36,7 +38,8 @@ public final class LocalPersonRepository implements PersonRepository {
     @Override public PersonSnapshot loadSummary(PersonId id) {
         if (!PersonId.LOCAL.equals(id)) throw new IllegalArgumentException("Not this device");
         AppModeManager apps = new AppModeManager(context);
-        boolean paused = new PaidPauseManager(context).isActive();
+        boolean paused = new PaidPauseManager(context).isActive()
+                || com.subhub.app.appmode.SessionPauses.paused(context);
         boolean active = paused || CommitmentManager.isActive(context) || apps.isArmed()
                 || ScreenCaptureService.isRunning() || ScreenshotAccessibilityService.isRecognitionActive();
         String service = context.getString(paused ? R.string.role_service_paused
@@ -66,17 +69,18 @@ public final class LocalPersonRepository implements PersonRepository {
         SettingsRepository settings = new SettingsRepository(context);
         FeatureModuleManager modules = new FeatureModuleManager(context);
         AppModeManager apps = new AppModeManager(context);
-        Set<String> packages = includeContract ? apps.getIncludedPackages() : Set.of();
-        List<PersonSnapshot.Allowance> allowances = includeAllowances ? loadAllowances(packages) : List.of();
+        Set<String> timerPackages = includeContract || includeAllowances ? apps.getTimeLimitPackages() : Set.of();
+        List<PersonSnapshot.Allowance> allowances = includeAllowances ? loadAllowances(timerPackages) : List.of();
         PenanceManager wallet = new PenanceManager(context);
         List<PersonSnapshot.Section> sections = List.of();
         if (includeContract) {
-            int allowanceCount = includeAllowances ? allowances.size()
-                    : configuredAllowanceCount(packages, settings);
-            sections = contractSections(settings, modules, apps.isAllApps(), packages, allowanceCount, wallet, null);
+            int allowanceCount = includeAllowances ? allowances.size() : configuredAllowanceCount(timerPackages, settings);
+            sections = contractSections(settings, modules, apps.isCensorAllApps(), apps.getCensorSelectedPackages(),
+                    allowanceCount, wallet, null);
         }
         StatsSnapshot stats = new StatsRepository(context).load();
-        boolean paused = new PaidPauseManager(context).isActive();
+        boolean paused = new PaidPauseManager(context).isActive()
+                || com.subhub.app.appmode.SessionPauses.paused(context);
         boolean active = paused || CommitmentManager.isActive(context) || apps.isArmed()
                 || ScreenCaptureService.isRunning() || ScreenshotAccessibilityService.isRecognitionActive();
         String service = context.getString(paused ? R.string.role_service_paused
@@ -87,12 +91,11 @@ public final class LocalPersonRepository implements PersonRepository {
                 service, PersonSnapshot.Connection.LOCAL, PersonSnapshot.Freshness.CURRENT, 0,
                 capabilities, sections, allowances, wallet.getCurrency(),
                 stats.getTotalProtectedSeconds(), stats.getActivityEvents(), stats.getTributeCents(),
-                stats.getSessions(), active).withProfile(ProfileStore.load(context, false), localConsent(),
-                        com.subhub.app.security.SubFeaturePolicy.hardcoreOverride(context)), settings);
+                stats.getSessions(), active).withProfile(ProfileStore.load(context, false), localConsent()), settings);
     }
 
     public List<PersonSnapshot.Allowance> loadAllowances() {
-        return loadAllowances(new AppModeManager(context).getIncludedPackages());
+        return loadAllowances(new AppModeManager(context).getTimeLimitPackages());
     }
 
     /** Sub Overview uses the contract owner and app-time rows. Session has its own live controls. */
@@ -105,14 +108,21 @@ public final class LocalPersonRepository implements PersonRepository {
                 localCapabilities(), List.of(), loadAllowances(), "", 0, 0, 0, 0, false,
                 new PersonSnapshot.SyncState(PersonSnapshot.Freshness.CURRENT,
                         PersonSnapshot.Freshness.UNKNOWN, PersonSnapshot.Freshness.UNKNOWN, "", ""))
-                .withProfile(profile, localConsent(), SubFeaturePolicy.hardcoreOverride(context));
+                .withProfile(profile, localConsent());
         return withContractOwner(local, settings);
     }
 
     private int configuredAllowanceCount(Set<String> packages, SettingsRepository settings) {
-        if (packages.isEmpty() || !SubFeaturePolicy.allowed(context, "limits")) return 0;
-        AppTimerManager.Settings limits = AppTimerManager.forConfiguration(settings.preferences()).loadSettings();
-        return (limits.perAppEnabled ? packages.size() : 0) + (limits.totalEnabled ? 1 : 0);
+        if (!SubFeaturePolicy.allowed(context, "limits")) return 0;
+        return installedAllowanceCount(packages, AppTimerManager.forConfiguration(settings.preferences()).loadSettings());
+    }
+
+    private int installedAllowanceCount(Set<String> packages, AppTimerManager.Settings limits) {
+        if (packages.isEmpty()) return 0;
+        int visible = 0;
+        if (limits.perAppEnabled) for (String name : packages)
+            if (InstalledAppCatalog.installedLabel(context, name) != null) visible++;
+        return visible + (limits.totalEnabled ? 1 : 0);
     }
 
     private List<PersonSnapshot.Allowance> loadAllowances(Set<String> packages) {
@@ -125,9 +135,11 @@ public final class LocalPersonRepository implements PersonRepository {
         if (limits.perAppEnabled) {
             Map<String, ExtraTimeAllowance> credits = ExtraTimeRequests.allowances(context, packages, usageAt);
             for (String packageName : packages) {
+                String label = InstalledAppCatalog.installedLabel(context, packageName);
+                if (label == null) continue;
                 AppTimerManager.UsageSnapshot used = usage.get(packageName);
                 int minutes = timers.allowanceMinutes(packageName, limits);
-                allowances.add(new PersonSnapshot.Allowance(packageName, appLabel(packageName),
+                allowances.add(new PersonSnapshot.Allowance(packageName, label,
                         used == null ? 0 : used.appUsedMillis, minutes, null,
                         credits.getOrDefault(packageName, ExtraTimeAllowance.NONE)
                                 .individualBudget(minutes * 60_000L)));
@@ -149,11 +161,11 @@ public final class LocalPersonRepository implements PersonRepository {
         AppTimerManager timers = AppTimerManager.forConfiguration(settings.preferences());
         AppTimerManager.Settings limits = timers.loadSettings();
         AppModeManager apps = new AppModeManager(context);
-        Set<String> packages = apps.getIncludedPackages();
-        int allowances = (limits.perAppEnabled ? packages.size() : 0)
-                + (limits.totalEnabled && !packages.isEmpty() ? 1 : 0);
+        Set<String> packages = apps.getTimeLimitPackages();
+        int allowances = installedAllowanceCount(packages, limits);
         List<PersonSnapshot.Section> sections = contractSections(settings, new FeatureModuleManager(context),
-                apps.isAllApps(), packages, allowances, new PenanceManager(context), new SubLimits(timers, limits));
+                apps.isCensorAllApps(), apps.getCensorSelectedPackages(), allowances,
+                new PenanceManager(context), new SubLimits(timers, limits));
         return withContractOwner(new PersonSnapshot(PersonId.LOCAL, context.getString(R.string.header_subtitle_sub),
                 Build.MODEL, context.getString(R.string.role_local_configuration), "",
                 PersonSnapshot.Connection.LOCAL, PersonSnapshot.Freshness.CURRENT, 0, localCapabilities(), sections,
@@ -165,7 +177,10 @@ public final class LocalPersonRepository implements PersonRepository {
             SubLimits subLimits) {
         LocalContractDetails descriptions = new LocalContractDetails(context);
         List<PersonSnapshot.App> apps = new ArrayList<>();
-        if (!allApps) for (String name : packages) apps.add(new PersonSnapshot.App(name, appLabel(name)));
+        if (!allApps) for (String name : packages) {
+            String label = InstalledAppCatalog.installedLabel(context, name);
+            if (label != null) apps.add(new PersonSnapshot.App(name, label));
+        }
         apps.sort(java.util.Comparator.comparing(value -> value.label, String.CASE_INSENSITIVE_ORDER));
         List<String> names = new ArrayList<>();
         for (PersonSnapshot.App app : apps) names.add(app.label);
@@ -175,13 +190,7 @@ public final class LocalPersonRepository implements PersonRepository {
                         : context.getResources().getQuantityString(R.plurals.apps_included_count, apps.size(), apps.size()),
                 String.join("\n", names), apps));
 
-        Set<String> imageCategories = settings.loadDetectorConfig().getEnabledCategories();
-        com.subhub.app.detection.text.TextSmutConfig text = settings.loadTextSmutConfig();
-        int filterCount = imageCategories.size() + (text.isEnabled() ? text.getEnabledCategories().size() : 0);
-        sections.add(new PersonSnapshot.Section("censor", context.getString(R.string.sub_censor_title),
-                modules.isCensorEnabled() ? context.getString(R.string.role_filter_count, filterCount)
-                        : context.getString(R.string.role_disabled),
-                descriptions.forSection("censor")));
+        sections.add(descriptions.censorSection(settings, modules.isCensorEnabled()));
         boolean limitsEnabled = subLimits == null || (SubFeaturePolicy.allowed(context, "limits")
                 && settings.preferences().getBoolean(FeatureModuleManager.KEY_LIMITS_ENABLED, true)
                 && (subLimits.settings.perAppEnabled || subLimits.settings.totalEnabled));
@@ -221,8 +230,8 @@ public final class LocalPersonRepository implements PersonRepository {
                 && !settings.preferences().contains("remote_active_configuration");
         return person.withContractDom(localDomOwner ? ProfileStore.load(context, true)
                         : ProfileData.empty(context.getString(R.string.header_subtitle_dom)),
-                        localDomOwner && com.subhub.app.security.ControllerPinManager.isConfigured(context)
-                                ? new PersonId("journal_local_dom") : null);
+                        localDomOwner && DeviceRolePreferences.get(context) == DeviceRolePreferences.Mode.BOTH
+                                ? LOCAL_CONTRACT_DOM_ID : null);
     }
 
     private Map<String, Boolean> localConsent() {
@@ -230,13 +239,6 @@ public final class LocalPersonRepository implements PersonRepository {
         for (String key : com.subhub.app.security.SubFeaturePolicy.FEATURES)
             result.put(key, com.subhub.app.security.SubFeaturePolicy.allowed(context, key));
         return result;
-    }
-
-    private String appLabel(String packageName) {
-        try {
-            PackageManager manager = context.getPackageManager();
-            return manager.getApplicationLabel(manager.getApplicationInfo(packageName, 0)).toString();
-        } catch (PackageManager.NameNotFoundException ignored) { return packageName; }
     }
 
 }

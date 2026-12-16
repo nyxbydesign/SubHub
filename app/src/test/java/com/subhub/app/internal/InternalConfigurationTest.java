@@ -1,6 +1,7 @@
 package com.subhub.app.internal;
 
 import android.content.SharedPreferences;
+import com.subhub.app.appmode.AppFeatureScopes;
 import com.subhub.app.configuration.ConfigurationSchema;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.remote.GagContractFields;
@@ -19,6 +20,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.json.JSONObject;
+import org.json.JSONArray;
 import static org.junit.Assert.*;
 
 /** Canonical JUnit uses the real configuration catalog and JSON dependency, not substitute schemas. */
@@ -66,6 +69,25 @@ public final class InternalConfigurationTest {
         assertEquals("fixture", f.config.edit(f.config.read()).gagRules().getString("replacements"));
         assertFalse(f.config.edit(saved).preferences(SettingsRepository.PREFERENCES_NAME).getAll().containsKey("replacements"));
         assertFalse(draft.hasUnflushedChanges());
+    }
+
+    @Test public void demoPerWordRulesSurviveFlushAndCanReturnToTheLegacyShape() throws Exception {
+        Fixture f = new Fixture();
+        InternalConfigurationStore.EditorDraft draft = f.config.edit(f.config.read());
+        JSONObject authored = new JSONObject().put("one", "two").put("God", new JSONObject()
+                .put("caseSensitive", true).put("options", new JSONArray().put("Goddess").put("Demoness")));
+        JSONObject rules = GagContractFields.defaults().put("enabled", true).put("mode", "MATCH")
+                .put("replacements", "").put(GagContractFields.PAIRS, authored);
+        draft.editGagRules(rules);
+        f.config.flush(draft);
+        InternalConfigurationStore.EditorDraft reopened = f.config.edit(f.config.read());
+        JSONObject stored = reopened.gagRules().getJSONObject(GagContractFields.PAIRS);
+        assertEquals("two", stored.getString("one"));
+        assertTrue(stored.getJSONObject("God").getBoolean("caseSensitive"));
+        assertEquals("[\"Goddess\",\"Demoness\"]", stored.getJSONObject("God").getJSONArray("options").toString());
+        reopened.editGagRules(GagContractFields.defaults());
+        f.config.flush(reopened);
+        assertFalse(f.config.edit(f.config.read()).gagRules().has(GagContractFields.PAIRS));
     }
 
     @Test public void immutableRuntimeViewDoesNotBorrowLaterDraftOrDeviceState() {
@@ -163,6 +185,26 @@ public final class InternalConfigurationTest {
         assertThrows(IllegalArgumentException.class, () -> draft.preferences(InternalConfigurationStore.DURATION_PREFERENCES)
                 .edit().putLong("minimum", 9_000_000L).apply());
         assertEquals(3_600_000L, draft.preferences(InternalConfigurationStore.DURATION_PREFERENCES).getLong("minimum", 0));
+    }
+
+    @Test public void scopedEditorRetainsLegacyRecordsAndPersistsDifferentFeatureSelections() {
+        Fixture f = new Fixture();
+        InternalConfigurationStore.EditorDraft draft = f.config.edit(f.config.read());
+        SharedPreferences prefs = draft.preferences(SettingsRepository.PREFERENCES_NAME);
+        assertFalse(prefs.contains(AppFeatureScopes.CENSOR_PACKAGES));
+        assertThrows(IllegalArgumentException.class,
+                () -> prefs.edit().putStringSet(AppFeatureScopes.CENSOR_PACKAGES, Set.of("example.reader")).commit());
+        assertFalse(prefs.contains(AppFeatureScopes.CENSOR_PACKAGES));
+        assertTrue(prefs.edit().putStringSet(AppFeatureScopes.LEGACY_PACKAGES, Set.of("example.legacy"))
+                .putStringSet(AppFeatureScopes.CENSOR_PACKAGES, Set.of("example.reader"))
+                .putBoolean(AppFeatureScopes.CENSOR_ALL_APPS, false)
+                .putStringSet(AppFeatureScopes.TIME_LIMIT_PACKAGES, Set.of())
+                .putBoolean(AppFeatureScopes.TIME_LIMIT_ALL_APPS, false).commit());
+        InternalSubRecord saved = f.config.flush(draft);
+        SharedPreferences reread = f.config.snapshotPreferences(saved, SettingsRepository.PREFERENCES_NAME);
+        assertEquals(Set.of("example.reader"), AppFeatureScopes.censor(reread).selected());
+        assertEquals(Set.of(), AppFeatureScopes.timeLimits(reread).selected());
+        assertEquals(Set.of("example.legacy"), reread.getStringSet(AppFeatureScopes.LEGACY_PACKAGES, Set.of()));
     }
 
     @Test public void perAppAllowancesUseNormalKeysAndRetainExcludedApps() {

@@ -51,19 +51,17 @@ public final class SubOnboardingFlowTest {
             assertTrue(page.id, page.id.startsWith("sub_"));
             assertTrue("Duplicate resume identity: " + page.id, ids.add(page.id));
             assertEquals(page.id, Workspace.SUB, page.workspace);
-            assertNotEquals(page.id, Kind.PERMISSIONS, page.kind);
+            assertEquals(page.id, Kind.STORY, page.kind);
+            assertNotEquals(page.id, Scene.SECURITY, page.scene);
             assertNotEquals(page.id, Scene.PERMISSIONS, page.scene);
             assertNotEquals(page.id, Scene.CONNECT_SUB, page.scene);
             assertNotEquals(page.id, Scene.CREATE_TASK, page.scene);
             assertNotEquals(page.id, Scene.REVIEW_TASK, page.scene);
             text(page);
         }
-        assertEquals(0, pages.stream().filter(page -> page.kind == Kind.APPEARANCE).count());
-        assertEquals(0, pages.stream().filter(page -> page.kind == Kind.WALLET).count());
-        assertEquals(1, pages.stream().filter(page -> page.kind == Kind.APPS).count());
-        assertEquals(1, pages.stream().filter(page -> page.kind == Kind.SECURITY).count());
+        assertFalse(ids.contains("sub_apps"));
         assertTrue(indexOf(Scene.CONNECT_DOM) < indexOf(Scene.SUB_TASKS));
-        assertTrue(indexOf(Scene.SUB_TASKS) < indexOf("sub_apps"));
+        assertEquals(indexOf(Scene.SUB_TASKS) + 1, indexOf("sub_allowed_features"));
         assertTrue(indexOf("sub_allowed_features") < indexOf(Scene.HARDCORE));
         assertThrows(UnsupportedOperationException.class, () -> pages.remove(0));
     }
@@ -89,7 +87,7 @@ public final class SubOnboardingFlowTest {
                 "without in-app proof", "acceptance is still required");
     }
 
-    @Test public void optionalHardcoreRespectsFeatureChoicesAndExplainsReleaseAndSeparatePaymentConsent() {
+    @Test public void optionalHardcoreRespectsFeatureChoicesAndExplainsReleaseAndPermanentPaymentConsent() {
         OnboardingPage hardcore = scene(Scene.HARDCORE);
         assertEquals(Kind.STORY, hardcore.kind);
         assertEquals(Action.HARDCORE, hardcore.action);
@@ -99,7 +97,8 @@ public final class SubOnboardingFlowTest {
         contains(text(hardcore), "optional", "opt in locally", "accessibility", "device admin",
                 "does not start protection", "respects your allowed features",
                 "turning it off", "releases the guard", "deactivation", "separate consent",
-                "if already enabled", "active service lock", "within your caps");
+                "permanent session active", "repeated tribute payments", "daily and weekly caps",
+                "if you enabled auto-pay for timed sessions, review and enable it again");
         contains(text(page("sub_allowed_features")), "disable", "locally", "queued updates",
                 "cannot run", "accept changes from your dom");
     }
@@ -118,11 +117,6 @@ public final class SubOnboardingFlowTest {
                     || page.scene == Scene.HARDCORE && page.action == Action.HARDCORE);
         }
         assertEquals(2, actions);
-        OnboardingPage security = page("sub_security");
-        assertEquals(Kind.SECURITY, security.kind);
-        assertEquals(Scene.SECURITY, security.scene);
-        contains(text(security), "optional when unpaired", "keyholder code", "recovery",
-                "unpairing", "ordinary contract changes stay with your dom");
     }
 
     private static OnboardingPage scene(Scene scene) {

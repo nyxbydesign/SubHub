@@ -19,8 +19,11 @@ import android.widget.TextView;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.filters.SdkSuppress;
 import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.work.Constraints;
+import androidx.work.ExistingPeriodicWorkPolicy;
 import androidx.work.ListenableWorker;
 import androidx.work.NetworkType;
+import androidx.work.PeriodicWorkRequest;
 import androidx.work.WorkInfo;
 import androidx.work.WorkManager;
 import androidx.work.Worker;
@@ -30,9 +33,11 @@ import androidx.work.impl.WorkManagerImpl;
 import androidx.work.testing.SynchronousExecutor;
 import androidx.work.testing.WorkManagerTestInitHelper;
 
+import com.subhub.app.BuildConfig;
 import com.subhub.app.R;
 import com.subhub.app.censor.android.ProductCensorQualification;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.service.ScreenshotAccessibilityService;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
 
@@ -138,7 +143,7 @@ public final class DevelopmentUpdateScheduleAndroidTest {
             if (receiver != null) context.getPackageManager().setComponentEnabledSetting(
                     receiver, previousReceiver, android.content.pm.PackageManager.DONT_KILL_APP);
             if (ControllerPinManager.isDomModeActive() != previousDom) {
-                if (previousDom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+                if (previousDom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             }
         }
         boolean managerRestored = originalManager == null || WorkManager.getInstance(context) == originalManager;
@@ -210,37 +215,88 @@ public final class DevelopmentUpdateScheduleAndroidTest {
                 .put("devSixtyOneSecondsStale", true).put("fakeWorkerRuns", 1));
     }
 
+    @Test public void coldRestoreMigratesPeriodicJobWithoutQueueingImmediateCheck() throws Exception {
+        state.setAutomaticChecks(true);
+        state.setLastCheck(0L);
+        PeriodicWorkRequest legacy = new PeriodicWorkRequest.Builder(UpdateCheckWorker.class, 6, TimeUnit.HOURS)
+                .setConstraints(new Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .build();
+        manager.enqueueUniquePeriodicWork(UpdateScheduler.PERIODIC_NAME, ExistingPeriodicWorkPolicy.KEEP, legacy)
+                .getResult().get(5, TimeUnit.SECONDS);
+        assertInterval(periodic(), TimeUnit.HOURS.toMillis(6));
+
+        UpdateScheduler.restoreBackgroundSchedule(context);
+        WorkInfo restored = periodic();
+        assertEquals(legacy.getId(), restored.getId());
+        assertInterval(restored, TimeUnit.MINUTES.toMillis(15));
+        assertFalse(restored.getTags().contains(UpdateScheduler.VISIBLE_CHECK_TAG));
+        assertTrue(manager.getWorkInfosForUniqueWork(UpdateScheduler.IMMEDIATE_NAME).get(5, TimeUnit.SECONDS).isEmpty());
+        assertEquals(0, workerRuns.get());
+
+        try (ActivityScenario<UpdatesActivity> scenario = ActivityScenario.launch(UpdatesActivity.class)) {
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            List<WorkInfo> immediate = manager.getWorkInfosForUniqueWork(UpdateScheduler.IMMEDIATE_NAME)
+                    .get(5, TimeUnit.SECONDS);
+            assertEquals(1, immediate.size());
+            WorkInfo visible = immediate.get(0);
+            assertTrue(visible.getTags().contains(UpdateScheduler.VISIBLE_CHECK_TAG));
+            assertEquals(NetworkType.CONNECTED, visible.getConstraints().getRequiredNetworkType());
+            assertEquals(0, workerRuns.get());
+            WorkManagerTestInitHelper.getTestDriver(context).setAllConstraintsMet(visible.getId());
+            awaitState(visible.getId(), WorkInfo.State.SUCCEEDED);
+            assertEquals(1, workerRuns.get());
+        }
+        write("result.json", new JSONObject().put("migratedOriginalPeriodic", true)
+                .put("coldHasNoImmediateJob", true).put("visibleFakeWorkerRuns", workerRuns.get()));
+    }
+
     @Test public void nativeHistoryShowsPreviewTimeAndPreservesStableAndLegacyDates() throws Exception {
         state.setDevUpdates(true);
         state.setAutomaticChecks(true);
         state.setReleaseHistory(Arrays.asList(
                 item("0.6.5-dev.42", "2026-10-18T08:31:42Z", true),
                 item("0.6.4", "2026-10-07T23:11:12Z", false),
-                item("0.6.5-dev.41", "2026-10-08", true)));
+                item("0.6.5-dev.41", "2026-10-08", true),
+                item(BuildConfig.VERSION_NAME, "2026-10-19T08:31:42Z", true)));
         try (ActivityScenario<UpdatesActivity> scenario = ActivityScenario.launch(UpdatesActivity.class)) {
             scenario.onActivity(activity -> {
-                LinearLayout rows = activity.findViewById(R.id.release_history_list); assertEquals(3, rows.getChildCount());
+                LinearLayout rows = activity.findViewById(R.id.release_history_list); assertEquals(4, rows.getChildCount());
                 Locale locale = activity.getResources().getConfiguration().getLocales().get(0);
-                String timestamp = ReleaseTimestampFormatter.preview("2026-10-18T08:31:42Z", locale, ZoneId.systemDefault());
-                assertEquals(activity.getString(R.string.update_history_preview_date, timestamp), meta(rows, 0).getText().toString());
-                assertTrue(meta(rows, 0).getText().toString().contains("UTC"));
-                assertEquals(activity.getString(R.string.update_history_preview_date, "2026-10-08"), meta(rows, 1).getText().toString());
-                assertEquals("2026-10-07", meta(rows, 2).getText().toString());
+                ZoneId zone = ZoneId.systemDefault();
+                String installedTime = ReleaseTimestampFormatter.format("2026-10-19T08:31:42Z", locale, zone);
+                String previewTime = ReleaseTimestampFormatter.format("2026-10-18T08:31:42Z", locale, zone);
+                String stableTime = ReleaseTimestampFormatter.format("2026-10-07T23:11:12Z", locale, zone);
+                assertEquals(activity.getString(R.string.update_release_with_timestamp,
+                        activity.getString(R.string.update_history_installed), installedTime), meta(rows, 0).getText());
+                assertEquals(activity.getString(R.string.update_release_with_timestamp,
+                        activity.getString(R.string.update_history_preview), previewTime), meta(rows, 1).getText());
+                assertEquals(activity.getString(R.string.update_release_with_timestamp,
+                        activity.getString(R.string.update_history_preview), "2026-10-08"), meta(rows, 2).getText());
+                assertEquals(activity.getString(R.string.update_release_with_timestamp,
+                        activity.getString(R.string.update_history_stable), stableTime), meta(rows, 3).getText());
+                TextView installed = activity.findViewById(R.id.installed_version);
+                assertEquals(activity.getString(R.string.update_release_with_timestamp,
+                        activity.getString(R.string.update_installed_version,
+                                BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE), installedTime), installed.getText());
+                for (int index = 0; index < rows.getChildCount(); index++) {
+                    assertFalse(meta(rows, index).getText().toString().contains("UTC"));
+                }
                 assertEquals(activity.getString(R.string.update_automatic_dev_toggle),
-                        ((TextView) activity.findViewById(R.id.automatic_checks)).getText().toString());
-                assertReleaseDisclosure(activity, rows.getChildAt(0));
+                        ((TextView) activity.findViewById(R.id.automatic_checks_title)).getText().toString());
+                assertReleaseDisclosure(activity, rows.getChildAt(1));
             });
             InstrumentationRegistry.getInstrumentation().waitForIdleSync();
             scenario.onActivity(activity -> {
                 LinearLayout rows = activity.findViewById(R.id.release_history_list);
-                assertFits(meta(rows, 0));
+                assertFits(meta(rows, 1));
                 Configuration large = new Configuration(activity.getResources().getConfiguration()); large.fontScale = 1.3f;
                 Context themed = new ContextThemeWrapper(activity.createConfigurationContext(large), activity.getTheme());
                 View row = LayoutInflater.from(themed).inflate(R.layout.item_release_history, null, false);
                 ((TextView) row.findViewById(R.id.release_version)).setText("SubHub 0.6.5-dev.152");
                 TextView caption = row.findViewById(R.id.release_meta);
-                caption.setText(activity.getString(R.string.update_history_preview_date,
-                        ReleaseTimestampFormatter.preview("2026-10-18T08:31:42Z", Locale.GERMANY, ZoneId.of("Europe/Berlin"))));
+                caption.setText(activity.getString(R.string.update_release_with_timestamp,
+                        activity.getString(R.string.update_history_preview),
+                        ReleaseTimestampFormatter.format("2026-10-18T08:31:42Z", Locale.GERMANY, ZoneId.of("Europe/Berlin"))));
                 int width = Math.round(280 * themed.getResources().getDisplayMetrics().density);
                 row.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
                         View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
@@ -253,7 +309,7 @@ public final class DevelopmentUpdateScheduleAndroidTest {
             scenario.onActivity(activity -> {
                 assertFalse(state.devUpdates()); assertFalse(state.automaticChecks());
                 assertEquals(activity.getString(R.string.update_automatic_toggle),
-                        ((TextView) activity.findViewById(R.id.automatic_checks)).getText().toString());
+                        ((TextView) activity.findViewById(R.id.automatic_checks_title)).getText().toString());
                 assertFalse(((android.widget.CompoundButton) activity.findViewById(R.id.dev_updates)).isChecked());
                 assertFalse(((android.widget.CompoundButton) activity.findViewById(R.id.automatic_checks)).isChecked());
             });
@@ -261,13 +317,13 @@ public final class DevelopmentUpdateScheduleAndroidTest {
             scenario.onActivity(activity -> {
                 assertTrue(state.devUpdates()); assertTrue(state.automaticChecks());
                 assertEquals(activity.getString(R.string.update_automatic_dev_toggle),
-                        ((TextView) activity.findViewById(R.id.automatic_checks)).getText().toString());
+                        ((TextView) activity.findViewById(R.id.automatic_checks_title)).getText().toString());
                 assertTrue(((android.widget.CompoundButton) activity.findViewById(R.id.dev_updates)).isChecked());
                 assertTrue(((android.widget.CompoundButton) activity.findViewById(R.id.automatic_checks)).isChecked());
             });
         }
-        write("result.json", new JSONObject().put("localizedPreviewTime", true).put("explicitUtcOffset", true)
-                .put("stableDateUnchanged", true).put("legacyDateDoesNotInventTime", true).put("narrowLargeTextFit", true)
+        write("result.json", new JSONObject().put("localizedReleaseTimeWithoutOffset", true)
+                .put("installedAndStableUseSameFormat", true).put("legacyDateDoesNotInventTime", true).put("narrowLargeTextFit", true)
                 .put("durableChannelAndAutomaticStateSurviveRecreation", true));
     }
 

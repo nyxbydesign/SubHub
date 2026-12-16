@@ -33,6 +33,8 @@ final class AccessibilityCensoredTaps {
                 || (!recognitionActive && !ScreenCaptureService.isRunning())
                 || packageName.isEmpty() || !packageName.equals(foregroundPackage)
                 || penance == null || CensorLabCensorSession.isActive()
+                || com.subhub.app.points.PointsFeaturePauses.paused(host, com.subhub.app.points.PointsFeaturePauses.CENSOR)
+                || com.subhub.app.appmode.SessionPauses.paused(host)
                 || ControllerPinManager.isDomModeActive()) return;
         long nowUptime = SystemClock.uptimeMillis();
         long eventUptime = event.getEventTime();

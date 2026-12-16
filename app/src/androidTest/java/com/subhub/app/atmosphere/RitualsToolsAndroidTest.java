@@ -25,6 +25,7 @@ import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.people.PersonActivity;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonRoutes;
@@ -57,8 +58,8 @@ public final class RitualsToolsAndroidTest {
             original.put(prefs, new LinkedHashMap<>(prefs.getAll()));
         }
         OnboardingState.complete(app);
-        ControllerPinManager.setPin(app, "2468");
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.setPin(app, "2468");
+        ControllerWorkspaceTestFixture.selectDom();
         Set<String> selected = Set.of("com.android.chrome", "com.android.settings");
         for (String name : selected) app.getPackageManager().getApplicationInfo(name, 0);
         AppModeManager assignments = new AppModeManager(app);

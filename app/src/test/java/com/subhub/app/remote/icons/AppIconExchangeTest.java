@@ -24,6 +24,63 @@ import org.junit.rules.TemporaryFolder;
 public class AppIconExchangeTest {
     @Rule public TemporaryFolder temporary = new TemporaryFolder();
 
+    @Test public void completedEmptyPageDoesNotReportDemandProgress() throws Exception {
+        Authority dom = new Authority();
+        dom.wants = List.of();
+        AppIconExchange receiver = exchange(dom, (peer, name) -> null, domCache());
+        AppIconExchange sender = exchange(new Authority(), (peer, name) -> {
+            throw new AssertionError("An empty page must not request source bytes");
+        }, cache(temporary.newFolder()));
+        RemoteStore.Peer domPeer = peer(RemoteProtocol.Role.DOM), subPeer = peer(RemoteProtocol.Role.SUB);
+
+        Outcome result = duplex((connection, deadline) -> assertFalse(receiver.exchange(connection, domPeer, deadline)),
+                (connection, deadline) -> assertFalse(sender.exchange(connection, subPeer, deadline)));
+
+        assertNull(result.dom);
+        assertNull(result.sub);
+        assertEquals(0, result.fromDom.get(0).getJSONArray("packages").length());
+        assertTrue(dom.settled.isEmpty());
+    }
+
+    @Test public void fullPageReportsNewSettlementsAndReplayReportsNoProgress() throws Exception {
+        Authority dom = new Authority(), sub = new Authority();
+        List<String> names = new ArrayList<>();
+        List<RemoteAppIcon> references = new ArrayList<>();
+        for (int i = 0; i <= AppIconExchange.MAX_REQUESTS; i++) {
+            String name = "example.rotation" + i;
+            names.add(name);
+            references.add(new RemoteAppIcon(SUB, GENERATION, name, null));
+        }
+        AppIconCache cache = cache(temporary.newFolder());
+        cache.publishReferences(references);
+        dom.wants = names.subList(0, AppIconExchange.MAX_REQUESTS);
+        sub.wants = names;
+        AppIconExchange receiver = exchange(dom, (peer, name) -> null, cache);
+        byte[] image = png(8, 8, 15);
+        AppIconExchange sender = exchange(sub, (peer, name) -> name.equals(names.get(0)) ? null : image,
+                cache(temporary.newFolder()));
+        RemoteStore.Peer domPeer = peer(RemoteProtocol.Role.DOM), subPeer = peer(RemoteProtocol.Role.SUB);
+        Action serve = (connection, deadline) -> assertFalse(sender.exchange(connection, subPeer, deadline));
+
+        Outcome first = duplex((connection, deadline) -> assertTrue(receiver.exchange(connection, domPeer, deadline)), serve);
+        assertNull(first.dom);
+        assertNull(first.sub);
+        assertEquals(AppIconExchange.MAX_REQUESTS, dom.settled.size());
+        assertTrue("Definitive unavailability settles demand", dom.settled.contains(names.get(0)));
+
+        Outcome repeated = duplex((connection, deadline) -> assertFalse(receiver.exchange(connection, domPeer, deadline)), serve);
+        assertNull(repeated.dom);
+        assertNull(repeated.sub);
+
+        String last = names.get(AppIconExchange.MAX_REQUESTS);
+        dom.wants = List.of(last);
+        Outcome next = duplex((connection, deadline) -> assertTrue(receiver.exchange(connection, domPeer, deadline)), serve);
+        assertNull(next.dom);
+        assertNull(next.sub);
+        assertEquals(names.size(), dom.settled.size());
+        assertArrayEquals(image, cache.load(cache.snapshot().identity(SUB, GENERATION, last)));
+    }
+
     @Test public void actualDuplexTransfersPngAndSecondExchangeResumesCompleteWithoutChunks() throws Exception {
         AppIconCache domCache = domCache(), subCache = cache(temporary.newFolder());
         Authority dom = new Authority(), sub = new Authority(); byte[] png = png(128, 128, 1);
@@ -41,6 +98,28 @@ public class AppIconExchangeTest {
         assertArrayEquals(png, domCache.load(identity));
         assertEquals(2, resolutions.get()); // Current source is re-rasterized; cache is never source authority.
         assertNull(subCache.snapshot().identity(SUB, GENERATION, PACKAGE));
+    }
+
+    @Test public void binaryPngUsesCumulativeReceiptsAndReusesVerifiedBytes() throws Exception {
+        AppIconCache cache = domCache();
+        byte[] image = png(128, 128, 1);
+        AppIconExchange receiver = exchange(new Authority(), (peer, name) -> null, cache);
+        AppIconExchange sender = exchange(new Authority(), (peer, name) -> image, cache(temporary.newFolder()));
+        RemoteStore.Peer dom = peer(RemoteProtocol.Role.DOM), sub = peer(RemoteProtocol.Role.SUB);
+        Outcome first = duplex((connection, deadline) -> receiver.exchange(connection, dom, deadline, true),
+                (connection, deadline) -> sender.exchange(connection, sub, deadline, true));
+        assertNull(String.valueOf(first.dom), first.dom);
+        assertNull(String.valueOf(first.sub), first.sub);
+        long chunks = first.fromSub.stream().filter(row -> "icon_chunk".equals(row.optString("type"))).count();
+        long receipts = first.fromDom.stream().filter(row -> "icon_ack".equals(row.optString("type"))).count();
+        assertTrue(chunks >= 4);
+        assertEquals((chunks + 3) / 4 + 1, receipts);
+        assertArrayEquals(image, cache.load(cache.snapshot().identity(SUB, GENERATION, PACKAGE)));
+        Outcome cached = duplex((connection, deadline) -> receiver.exchange(connection, dom, deadline, true),
+                (connection, deadline) -> sender.exchange(connection, sub, deadline, true));
+        assertNull(String.valueOf(cached.dom), cached.dom);
+        assertNull(String.valueOf(cached.sub), cached.sub);
+        assertEquals(0, cached.fromSub.stream().filter(row -> "icon_chunk".equals(row.optString("type"))).count());
     }
 
     @Test public void unknownPublicationReturnsUnavailableWithoutSourceDiscoveryOrLocalFallback() throws Exception {

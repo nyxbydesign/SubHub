@@ -69,6 +69,35 @@ public final class GitHubReleaseRepository {
         }
     }
 
+    record HistoryPage(List<ReleaseHistoryItem> items, boolean hasNext, Failure failure) {
+        private static HistoryPage failed(Failure failure) {
+            return new HistoryPage(List.of(), false, failure);
+        }
+    }
+
+    static HistoryPage historyPage(int page) {
+        return historyPage(RELEASES_URL, page);
+    }
+
+    static HistoryPage historyPage(String releasesUrl, int page) {
+        try {
+            // The feed uses numbered pages. Read the relation, while retaining our fixed endpoint.
+            HttpResponse response = get(releasesUrl + "&page=" + page, "", MAX_RESPONSE);
+            if (response.code == 429 || (response.code == 403 && "0".equals(response.rateRemaining))) {
+                return HistoryPage.failed(Failure.RATE_LIMITED);
+            }
+            if (response.code != HttpURLConnection.HTTP_OK) return HistoryPage.failed(Failure.SERVER);
+            List<ReleaseHistoryItem> items = ReleaseHistoryCatalog.fromReleases(
+                    parseReleases(new JSONArray(response.body)));
+            boolean hasNext = response.link != null && response.link.contains("rel=\"next\"");
+            return new HistoryPage(items, hasNext, null);
+        } catch (java.io.IOException exception) {
+            return HistoryPage.failed(Failure.OFFLINE);
+        } catch (Exception exception) {
+            return HistoryPage.failed(Failure.INVALID_RELEASE);
+        }
+    }
+
     public GitHubReleaseRepository(Context context) {
         this(context, RELEASES_URL, LATEST_STABLE_URL);
     }
@@ -87,17 +116,38 @@ public final class GitHubReleaseRepository {
     private static String lastSource;
     private static long lastRevision;
 
+    private enum CheckTrigger { MANUAL, PERIODIC, VISIBLE }
+
     public Result check() {
+        return check(CheckTrigger.MANUAL);
+    }
+
+    Result checkAutomatically(boolean visible) {
+        return check(visible ? CheckTrigger.VISIBLE : CheckTrigger.PERIODIC);
+    }
+
+    private Result check(CheckTrigger trigger) {
         long observed = completedChecks;
         long revision = state.channelRevision();
         synchronized (CHECK_LOCK) {
-            if (observed != completedChecks && revision == state.channelRevision()
-                    && releasesUrl.equals(lastSource) && revision == lastRevision && lastResult != null) {
-                if (!lastResult.succeeded()) return lastResult;
-                UpdateCandidate current = state.candidate();
-                return Result.success(UpdateStateStore.sameCandidate(lastResult.candidate, current) ? current : null);
+            long runningRevision;
+            synchronized (UpdateStateStore.class) {
+                if (trigger != CheckTrigger.MANUAL && !state.automaticChecks()) return Result.success(null);
+                runningRevision = state.channelRevision();
+                // A periodic or manual check can finish after the visible job was enqueued.
+                // Recheck freshness at admission only for that one-shot. The periodic worker
+                // must still check when due, even if a visible check ran shortly before it.
+                if (trigger == CheckTrigger.VISIBLE && !UpdateScheduler.checkDue(
+                        System.currentTimeMillis(), state.lastCheck(), state.devUpdates())) {
+                    return Result.success(currentAvailableCandidate());
+                }
+                if (observed != completedChecks && revision == runningRevision
+                        && releasesUrl.equals(lastSource) && revision == lastRevision && lastResult != null) {
+                    if (!lastResult.succeeded()) return lastResult;
+                    UpdateCandidate current = state.candidate();
+                    return Result.success(UpdateStateStore.sameCandidate(lastResult.candidate, current) ? current : null);
+                }
             }
-            long runningRevision = state.channelRevision();
             Result result = checkRelease();
             lastResult = result;
             lastSource = releasesUrl;
@@ -105,6 +155,11 @@ public final class GitHubReleaseRepository {
             completedChecks++;
             return result;
         }
+    }
+
+    private UpdateCandidate currentAvailableCandidate() {
+        UpdateCandidate cached = state.candidate();
+        return cached != null && cached.manifest.versionCode > BuildConfig.VERSION_CODE ? cached : null;
     }
 
     private Result checkRelease() {
@@ -122,9 +177,7 @@ public final class GitHubReleaseRepository {
                 synchronized (UpdateStateStore.class) {
                     if (revision != state.channelRevision()) return Result.success(null);
                     state.setLastCheck(System.currentTimeMillis());
-                    UpdateCandidate cached = state.candidate();
-                    return Result.success(cached != null && cached.manifest.versionCode > BuildConfig.VERSION_CODE
-                            ? cached : null);
+                    return Result.success(currentAvailableCandidate());
                 }
             }
             if (response.code == 403 && "0".equals(response.rateRemaining)) {
@@ -257,13 +310,16 @@ public final class GitHubReleaseRepository {
         final String body;
         final String etag;
         final String rateRemaining;
+        final String link;
         final int bodyBytes;
         final String bodyDigest;
-        HttpResponse(int code, String body, String etag, String rateRemaining, int bodyBytes, String bodyDigest) {
+        HttpResponse(int code, String body, String etag, String rateRemaining, String link,
+                int bodyBytes, String bodyDigest) {
             this.code = code;
             this.body = body;
             this.etag = etag;
             this.rateRemaining = rateRemaining;
+            this.link = link;
             this.bodyBytes = bodyBytes;
             this.bodyDigest = bodyDigest;
         }
@@ -305,7 +361,7 @@ public final class GitHubReleaseRepository {
                 }
             }
             return new HttpResponse(code, body, connection.getHeaderField("ETag"),
-                    connection.getHeaderField("X-RateLimit-Remaining"), bodyBytes,
+                    connection.getHeaderField("X-RateLimit-Remaining"), connection.getHeaderField("Link"), bodyBytes,
                     digest == null ? "" : "sha256:" + LowercaseHex.encode(digest.digest()));
         } finally {
             connection.disconnect();

@@ -1,24 +1,17 @@
 package com.subhub.app.commitment;
 
+import static org.junit.Assert.assertThrows;
 import org.junit.Test;
-import java.security.SecureRandom;
-import static org.junit.Assert.*;
 
-public class PactDurationTest {
-    @Test public void parsesFractionalHoursAndValidatesRange() {
-        assertEquals(PactDuration.MIN, PactDuration.hours("0,5"));
-        assertEquals(PactDuration.MAX, PactDuration.hours("720"));
+public final class PactDurationTest {
+    @Test public void decodesSupportedLegacyBounds() {
+        PactDuration.validate(PactDuration.MIN, PactDuration.MAX);
+        PactDuration.validate(PactDuration.MAX, PactDuration.MAX);
     }
-    @Test public void drawsStayWithinAgreedBoundsAndFixedDurationsStayFixed() {
-        SecureRandom random = new SecureRandom();
-        for (int i = 0; i < 500; i++) {
-            long value = PactDuration.choose(PactDuration.MIN, PactDuration.MAX, random);
-            assertTrue(value >= PactDuration.MIN && value <= PactDuration.MAX);
-        }
-        assertEquals(PactDuration.MIN, PactDuration.choose(PactDuration.MIN, PactDuration.MIN, random));
+
+    @Test public void refusesInvalidLegacyBounds() {
+        assertThrows(IllegalArgumentException.class, () -> PactDuration.validate(PactDuration.MIN - 1, PactDuration.MAX));
+        assertThrows(IllegalArgumentException.class, () -> PactDuration.validate(PactDuration.MAX, PactDuration.MIN));
+        assertThrows(IllegalArgumentException.class, () -> PactDuration.validate(PactDuration.MIN, PactDuration.MAX + 1));
     }
-    @Test(expected = IllegalArgumentException.class) public void refusesReversedRange() {
-        PactDuration.validate(PactDuration.MAX, PactDuration.MIN);
-    }
-    @Test(expected = IllegalArgumentException.class) public void refusesExcessiveDuration() { PactDuration.hours("721"); }
 }

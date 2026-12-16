@@ -1,15 +1,5 @@
 <resources>
     <string name="keyholder_home_title">Keyholder</string>
-    <string name="keyholder_intro_body">Set a local PIN or pair with your Dom’s device.</string>
-    <string name="keyholder_intro_open">Set up Keyholder</string>
-    <string name="keyholder_pin_change">Change Dom PIN</string>
-    <item type="id" name="keyholder_pin_change_button" />
-    <item type="id" name="keyholder_pin_header" />
-    <item type="id" name="keyholder_remote_header" />
-    <string name="keyholder_remove_pin">Remove PIN</string>
-    <string name="keyholder_status_pin">PIN configured</string>
-    <string name="keyholder_status_auth">Authenticator configured</string>
-    <string name="keyholder_status_both">PIN and authenticator configured</string>
-    <item type="id" name="keyholder_remove_pin" />
-    <item type="id" name="keyholder_remove_authenticator" />
+    <string name="keyholder_intro_body">Pair with your Dom’s device.</string>
+    <string name="keyholder_intro_open">Open Keyholder</string>
 </resources>

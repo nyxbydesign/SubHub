@@ -5,6 +5,7 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 
 public final class UpdateManifestTest {
     private static final String HASH = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -24,6 +25,16 @@ public final class UpdateManifestTest {
         UpdateManifest manifest = UpdateManifest.parse(manifest(asset("universal", "universal.apk")));
         assertEquals("## What’s new\n\n- A useful fix", manifest.releaseNotes);
         assertEquals(manifest.releaseNotes, UpdateManifest.parse(manifest.json()).releaseNotes);
+    }
+
+    @Test public void releaseCandidateManifestStillRequiresCanonicalSemver() throws Exception {
+        String metadata = manifest(asset("universal", "SubHub-0.9.0-rc1-universal.apk"))
+                .replace("0.4.0", "0.9.0-rc1");
+        UpdateManifest candidate = UpdateManifest.parse(metadata);
+        assertEquals("v0.9.0-rc1", candidate.tag);
+        assertEquals("0.9.0-rc1", candidate.versionName);
+        assertThrows(IllegalArgumentException.class,
+                () -> UpdateManifest.parse(metadata.replace("0.9.0-rc1", "0.9-rc1")));
     }
 
     @Test public void returnsNullWithoutCompatibleAsset() throws Exception {

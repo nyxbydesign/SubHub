@@ -26,8 +26,7 @@ public final class DummyPreviewConfiguration {
             JSONObject apps=new JSONObject().put("all",false)
                     .put("packages",new JSONArray().put("preview.reader").put("preview.music"))
                     .put("allowances",new JSONObject().put("preview.reader",45).put("preview.music",60));
-            JSONObject service=new JSONObject().put("duration",-2L).put("minimum",3600000L)
-                    .put("maximum",86400000L).put("hidden",false);
+            JSONObject service=RemoteConfiguration.permanentService();
             return new JSONObject().put("schema",RemoteConfiguration.SCHEMA).put("contract",contract)
                     .put("apps",apps).put("service",service);
         }catch(JSONException invalid){throw new IllegalStateException("Invalid synthetic preview",invalid);}

@@ -33,10 +33,10 @@ public final class ControllerEditSessionTest {
     public void setUpControllerPin() {
         android.content.Context context = ApplicationProvider.getApplicationContext();
         if (!ControllerPinManager.isConfigured(context)) {
-            assertTrue(ControllerPinManager.setPin(context, "2468"));
+            assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
         }
         new FeatureModuleManager(context).save(true, true, true);
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
     }
 
     @Test
@@ -75,8 +75,7 @@ public final class ControllerEditSessionTest {
                         assertTrue(activity.findViewById(R.id.button_protection).isEnabled());
                         assertEquals(
                                 View.VISIBLE,
-                                activity.findViewById(R.id.commitment_card).getVisibility());
-                        assertTrue(activity.findViewById(R.id.home_service_widget).isShown());
+                                activity.findViewById(R.id.home_service_widget).getVisibility());
                     });
         }
     }
@@ -87,7 +86,7 @@ public final class ControllerEditSessionTest {
                 ActivityScenario.launch(homeIntent())) {
             scenario.onActivity(
                     activity -> {
-                        ControllerPinManager.enterDomMode();
+                        ControllerWorkspaceTestFixture.selectDom();
                         activity.recreate();
                     });
             scenario.onActivity(

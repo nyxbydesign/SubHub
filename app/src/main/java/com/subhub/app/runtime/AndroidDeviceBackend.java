@@ -77,8 +77,8 @@ final class AndroidDeviceBackend implements AppRuntimeGateway.Backend {
         return result;
     }
     @Override public CompletableFuture<Boolean> endLocalDevice(RuntimeSessionIdentity.ComponentObservation expected,
-            long controllerRevision) {
-        return factory.endLocalDevice(expected, controllerRevision);
+            long controllerRevision, boolean asSub) {
+        return factory.endLocalDevice(expected, controllerRevision, asSub);
     }
     @Override public CompletableFuture<AppRuntimeGateway.InternalStatus> internalStatus(
             AppRuntimeGateway.InternalStartSpec specification) {
@@ -91,6 +91,9 @@ final class AndroidDeviceBackend implements AppRuntimeGateway.Backend {
     @Override public CompletableFuture<com.subhub.app.people.InternalVisibilityBarrier.Permit> internalVisibility(
             android.content.Context context, com.subhub.app.people.InternalVisibilityBarrier.Request request) {
         return factory.prepare(context, request);
+    }
+    @Override public CompletableFuture<Boolean> retireDemoForLocalDomRemoval(com.subhub.app.people.InternalSubData expected) {
+        return factory.retireDemoForLocalDomRemoval(expected);
     }
     @Override public AppRuntimeGateway.DeviceMutationPermit admitManagedDeviceMutation(
             RuntimeLease.Identity expected, AppRuntimeGateway.Mutation mutation,

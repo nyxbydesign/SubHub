@@ -372,6 +372,7 @@ final class FormalRelationshipCoordinator {
                         }
                     }
                     List<RelationshipUi.Edge> eligible=new ArrayList<>();RelationshipUi.Edge governing=null;
+                    com.subhub.app.people.ProfileData governingProfile=null;
                     try(Cursor rows=db.rawQuery("SELECT id,generation,dom_ref,sub_ref,delivery,addition_order,remote_peer,remote_generation FROM formal_relationships WHERE state='ACTIVE' ORDER BY addition_order",null)){
                         while(rows.moveToNext()){
                             boolean local="LOCAL".equals(rows.getString(4));
@@ -379,7 +380,15 @@ final class FormalRelationshipCoordinator {
                             RelationshipUi.Edge edge=new RelationshipUi.Edge(rows.getString(0),rows.getString(1),rows.getString(2),rows.getString(3),local?RelationshipUi.Delivery.LOCAL:RelationshipUi.Delivery.PEER,"ACTIVE",rows.getLong(5),person,
                                     local&&sub!=null?RelationshipUi.Availability.AVAILABLE:RelationshipUi.Availability.UNKNOWN,local&&sub!=null?com.subhub.app.people.PersonSnapshot.Freshness.CURRENT:com.subhub.app.people.PersonSnapshot.Freshness.UNKNOWN);
                             if(domView&&domRef!=null&&domRef.equals(edge.domParticipantRef)&&(!local||sub!=null))eligible.add(edge);
-                            if(sub!=null&&subRef!=null&&subRef.equals(edge.subParticipantRef))governing=edge;
+                            if(sub!=null&&subRef!=null&&subRef.equals(edge.subParticipantRef)){
+                                governing=edge;
+                                governingProfile=null;
+                                if(!local) {
+                                    RemoteStore.Peer peer=store.peer(rows.getString(6),rows.getString(7));
+                                    governingProfile=peer!=null&&peer.localRole==RemoteProtocol.Role.SUB
+                                            &&peer.state==RemoteStore.State.ACTIVE?RemoteProfiles.read(store,peer):null;
+                                }
+                            }
                         }
                     }
                     List<RelationshipUi.Operation> operations=new ArrayList<>();List<RelationshipRecoveryUi.OperationSummary> summaries=new ArrayList<>();
@@ -389,7 +398,7 @@ final class FormalRelationshipCoordinator {
                                 summaries.add(new RelationshipRecoveryUi.OperationSummary(row.operation(),RelationshipRecoveryUi.OperationKind.LOCAL_LINK,RelationshipUi.Delivery.LOCAL,row.dom,row.sub,dom==null?null:dom.name,sub==null?null:sub.name));}
                         }
                     }
-                    RelationshipUi.Snapshot snapshot=new RelationshipUi.Snapshot(true,LinkingWitness.transactionRevision(db),participants,eligible,governing,operations);
+                    RelationshipUi.Snapshot snapshot=new RelationshipUi.Snapshot(true,LinkingWitness.transactionRevision(db),participants,eligible,governing,governingProfile,operations);
                     db.setTransactionSuccessful();return new RelationshipRecoveryUi.RecoverySnapshot(snapshot,summaries);
                 }finally{db.endTransaction();}
             }}}

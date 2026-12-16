@@ -10,9 +10,13 @@ import org.junit.Test;
 
 public class RemoteSessionCommandsTest {
     private static final String DOM = repeat("a"), SUB = repeat("b"), FENCE = repeat("c"), SESSION = repeat("d");
-    private static final Duration SERVICE = new Duration(3_600_000, MIN_DURATION_MILLIS, MAX_DURATION_MILLIS, false);
+    private static final Duration SERVICE = Duration.permanent();
+    private static final Duration LEGACY_FIXED = new Duration(3_600_000, MIN_DURATION_MILLIS, MAX_DURATION_MILLIS, false);
     private static String repeat(String value) { return String.join("", Collections.nCopies(64, value)); }
     private static Request start() { return Request.start("start", DOM, SUB, "generation", 1, 7, 1000, 121000, FENCE, SERVICE); }
+    private static Request startWith(Duration duration) {
+        return Request.start("start", DOM, SUB, "generation", 1, 7, 1000, 121000, FENCE, duration);
+    }
     private static Request stop() { return Request.stop("stop", DOM, SUB, "generation", 1, 7, 1000, 121000, SESSION); }
     private static Facts facts(boolean active, boolean hc, HardcoreConsent consent, String fence, String session,
             long revision, Readiness readiness) {
@@ -74,16 +78,33 @@ public class RemoteSessionCommandsTest {
         assertEquals(Reason.AUTHORITY_CHANGED, validateIncoming(start(),unauthenticated,1001));
     }
 
-    @Test public void acknowledgementIsNotApplicationAndNativeProofMustMatchDuration() throws Exception {
-        Result ack = new Result(start(),State.ACKNOWLEDGED,Reason.NONE,1001,null);
-        assertNull(Result.parse(start(),ack.json()).proof);
-        assertThrows(IllegalArgumentException.class, () -> new Result(start(),State.APPLIED,Reason.NONE,1001,null));
-        Proof wrong = new Proof(true,SESSION,1001,2001,1000);
-        assertThrows(IllegalArgumentException.class, () -> new Result(start(),State.APPLIED,Reason.NONE,1001,wrong));
-        Result applied = new Result(start(),State.APPLIED,Reason.NONE,1002,new Proof(true,SESSION,1001,3601001,3600000));
-        assertTrue(Result.parse(start(),applied.json()).proof.active);
-        assertThrows(Exception.class, () -> Result.parse(start(),applied.json().put("requestDigest",FENCE)));
-        assertThrows(IllegalArgumentException.class, () -> new Result(stop(),State.APPLIED,Reason.NONE,1002,applied.proof));
+    @Test public void mixedVersionFiniteStartsDecodeButOnlyPermanentStartAndExactStopApply() throws Exception {
+        Facts ready = facts(false, true, consent(), FENCE, "", 7, Readiness.APP_MODE_READY);
+        for (Duration oldChoice : new Duration[]{LEGACY_FIXED, new Duration(-2, MIN_DURATION_MILLIS, MAX_DURATION_MILLIS, true)}) {
+            Request oldStart = startWith(oldChoice);
+            Request decoded = Request.parse(oldStart.json());
+            assertEquals(oldStart.digest(), decoded.digest());
+            assertEquals(Reason.UNSUPPORTED, validateIncoming(decoded, ready, 1001));
+            assertThrows(IllegalArgumentException.class, () -> RemoteSessionNative.prepare(decoded,
+                    new RemoteSessionClock.Sample(1000, 10, 1)));
+        }
+        Request oldPermanent = startWith(new Duration(-1, MIN_DURATION_MILLIS, MAX_DURATION_MILLIS, true));
+        assertEquals(Reason.NONE, validateIncoming(Request.parse(oldPermanent.json()), ready, 1001));
+        assertEquals(Reason.NONE, validateIncoming(Request.parse(stop().json()),
+                facts(true, false, null, "", SESSION, 7, Readiness.UNAVAILABLE), 1001));
+    }
+
+    @Test public void acknowledgmentAndHistoricalFiniteProofRemainReadable() throws Exception {
+        Result ack = new Result(start(), State.ACKNOWLEDGED, Reason.NONE, 1001, null);
+        assertNull(Result.parse(start(), ack.json()).proof);
+        assertThrows(IllegalArgumentException.class, () -> new Result(start(), State.APPLIED, Reason.NONE, 1001, null));
+        Request oldStart = startWith(LEGACY_FIXED);
+        Proof oldProof = new Proof(true, SESSION, 1001, 3601001, 3600000);
+        assertThrows(IllegalArgumentException.class, () -> new Result(start(), State.APPLIED, Reason.NONE, 1001, oldProof));
+        Result oldApplied = new Result(oldStart, State.APPLIED, Reason.NONE, 1002, oldProof);
+        assertTrue(Result.parse(oldStart, oldApplied.json()).proof.active);
+        assertThrows(Exception.class, () -> Result.parse(oldStart, oldApplied.json().put("requestDigest", FENCE)));
+        assertThrows(IllegalArgumentException.class, () -> new Result(stop(), State.APPLIED, Reason.NONE, 1002, oldProof));
     }
 
     @Test public void resultsMoveForwardWithoutTerminalRewriteOrRetryClockRenewal() throws Exception {

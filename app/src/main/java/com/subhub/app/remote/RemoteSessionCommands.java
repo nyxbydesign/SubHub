@@ -30,7 +30,7 @@ public final class RemoteSessionCommands {
         EXPIRED, CLOCK_CHANGED, APPLICATION_FAILED, PROCESS_RESTARTED
     }
 
-    /** The same saved service selection used by the remote configuration editor. */
+    /** v1 wire shape. Finite selections remain decodable for historical receipts and rejection. */
     public static final class Duration {
         public final long duration, minimum, maximum;
         public final boolean hidden;
@@ -43,6 +43,9 @@ public final class RemoteSessionCommands {
                 throw new IllegalArgumentException("Invalid service range");
             this.duration = duration; this.minimum = minimum; this.maximum = maximum; this.hidden = hidden;
         }
+        static Duration permanent() { return new Duration(-1, 3_600_000, 86_400_000, false); }
+        boolean isPermanent() { return duration == -1; }
+
         public JSONObject json() throws JSONException {
             return new JSONObject().put("duration", duration).put("minimum", minimum)
                     .put("maximum", maximum).put("hidden", hidden);
@@ -89,6 +92,8 @@ public final class RemoteSessionCommands {
             return new Request(id, Action.START, sender, recipient, generation, sequence, revision, issuedAt,
                     expiresAt, idleFence, "", service);
         }
+        boolean isTimedStart() { return action == Action.START && !service.isPermanent(); }
+
         public static Request stop(String id, String sender, String recipient, String generation,
                 long sequence, long revision, long issuedAt, long expiresAt, String sessionIdentity) {
             return new Request(id, Action.STOP, sender, recipient, generation, sequence, revision, issuedAt,

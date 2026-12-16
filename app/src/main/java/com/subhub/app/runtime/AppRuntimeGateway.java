@@ -4,7 +4,6 @@ import android.app.Application;
 import android.content.Context;
 import android.content.Intent;
 import com.subhub.app.appmode.RuntimeSessionIdentity;
-import com.subhub.app.commitment.PactDuration;
 import com.subhub.app.people.InternalVisibilityBarrier;
 import com.subhub.app.settings.CaptureMethod;
 import java.util.Objects;
@@ -23,15 +22,14 @@ public final class AppRuntimeGateway {
     /** New managed physical lifecycle only; ordinary legacy rearm keeps its separate API. */
     public enum ManagedDevicePhase { STARTUP, CLEANUP }
 
-    /** User-selected duration/capture values; neither this object nor its fields grant authority. */
+    /** User-selected capture path. The specification grants no authority. */
     public static final class DeviceStartSpec {
         public final CaptureMethod capture;
-        public final long minimum, maximum;
-        public final boolean hidden;
-        public DeviceStartSpec(CaptureMethod capture, long minimum, long maximum, boolean hidden) {
+        private DeviceStartSpec(CaptureMethod capture) {
             this.capture = Objects.requireNonNull(capture);
-            if (minimum != 0 || maximum != 0) PactDuration.validate(minimum, maximum);
-            this.minimum = minimum; this.maximum = maximum; this.hidden = hidden;
+        }
+        public static DeviceStartSpec permanentService(CaptureMethod capture) {
+            return new DeviceStartSpec(capture);
         }
     }
     /** The factory derives these from the exact admitted DEVICE config, never from a peer/INTERNAL. */
@@ -129,7 +127,7 @@ public final class AppRuntimeGateway {
             return result;
         }
         default CompletableFuture<Boolean> endLocalDevice(RuntimeSessionIdentity.ComponentObservation expected,
-                long controllerRevision) { return CompletableFuture.completedFuture(false); }
+                long controllerRevision, boolean asSub) { return CompletableFuture.completedFuture(false); }
         default CompletableFuture<InternalStatus> internalStatus(InternalStartSpec specification) {
             return CompletableFuture.completedFuture(new InternalStatus(InternalPhase.UNAVAILABLE, null));
         }
@@ -141,6 +139,9 @@ public final class AppRuntimeGateway {
             CompletableFuture<InternalVisibilityBarrier.Permit> refused = new CompletableFuture<>();
             refused.completeExceptionally(new InternalVisibilityBarrier.UnavailableException());
             return refused;
+        }
+        default CompletableFuture<Boolean> retireDemoForLocalDomRemoval(com.subhub.app.people.InternalSubData expected) {
+            return CompletableFuture.completedFuture(false);
         }
         /**
          * expected is actual immutable component evidence, not authority or a caller-trusted string.
@@ -209,6 +210,25 @@ public final class AppRuntimeGateway {
         if (installed == null && BOOTSTRAP.legacyAdmissionOpen())
             com.subhub.app.service.ScreenshotAccessibilityService.resumeLegacySource(physical);
     }
+    /** Reconcile only the prior DEVICE owner linked to the persisted timed retirement. */
+    public static boolean verifyRetiredTimedDeviceOwner(Context context, String identity, boolean finishing) {
+        if (!Thread.holdsLock(RuntimeSessionIdentity.LOCK)) throw new IllegalStateException("Runtime transaction required");
+        if (!(context.getApplicationContext() instanceof Application) || current(context) != null || !legacyMutationAllowed()
+                || !com.subhub.app.commitment.CommitmentManager.matchesRetiredManagedDeviceOwner(context, identity, finishing))
+            return false;
+        try (SQLiteRuntimeOwnerBackend journal = new SQLiteRuntimeOwnerBackend(context.getApplicationContext())) {
+            RuntimeOwnerStore.Record record = journal.read();
+            if (record.phase == RuntimeOwnerStore.Phase.IDLE) return finishing;
+            if (record.owner.target.kind != RuntimeTarget.Kind.DEVICE || !identity.equals(record.owner.session)
+                    || record.owner.origin.kind != RuntimeOrigin.Kind.LOCAL_UI) return false;
+            if (!finishing) return true;
+            return journal.compareAndSet(record, RuntimeOwnerStore.Record.idle(Math.addExact(record.revision, 1)))
+                    == RuntimeOwnerStore.Outcome.COMMITTED;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
     /** For legacy transitions whose full synchronous body holds the shared session lock. */
     public static boolean legacyMutationAllowed() {
         if (!Thread.holdsLock(RuntimeSessionIdentity.LOCK)) throw new IllegalStateException("Runtime lock required");
@@ -220,6 +240,33 @@ public final class AppRuntimeGateway {
         AppRuntimeGateway gateway = physical == null ? null : current(physical);
         return gateway == null ? prepareInitialDemoVisibility(physical)
                 : gateway.backend.internalVisibility(physical, request);
+    }
+
+    public static CompletableFuture<Boolean> retireDemoForLocalDomRemoval(Context source,
+            com.subhub.app.people.InternalSubData expected) {
+        Context physical = source.getApplicationContext();
+        if (!(physical instanceof Application application)
+                || !com.subhub.app.security.DeviceRolePreferences.isLocalDomCleanupAuthorized(physical))
+            return CompletableFuture.completedFuture(false);
+        AppRuntimeGateway gateway = current(physical);
+        if (gateway != null) return gateway.backend.retireDemoForLocalDomRemoval(expected);
+        try {
+            return CompletableFuture.completedFuture(PHYSICAL_MUTEX.runtime(() -> {
+                if (current(physical) != null || !BOOTSTRAP.legacyAdmissionOpen()) return false;
+                var registry = physical.getSharedPreferences(RuntimeJournalMigration.REGISTRY, 0);
+                String original = registry.getString(RuntimeJournalMigration.ORIGINAL_GENERATION, "");
+                String receipt = registry.getString(RuntimeJournalMigration.RECEIPT, "");
+                if (RuntimeJournalMigration.matchesEstablishedReceipt(receipt, original)) {
+                    try (SQLiteRuntimeOwnerBackend journal = new SQLiteRuntimeOwnerBackend(physical)) {
+                        RuntimeOwnerStore.Record record = journal.read();
+                        return record.owner == null || record.owner.target.kind == RuntimeTarget.Kind.DEVICE;
+                    }
+                }
+                if (!receipt.isEmpty() && !RuntimeJournalMigration.firstCreationReceipt(original).equals(receipt)) return false;
+                try { SQLiteRuntimeOwnerBackend.requireNoOwnerEvidence(application); return true; }
+                catch (android.system.ErrnoException unavailable) { return false; }
+            }));
+        } catch (RuntimeException unavailable) { return CompletableFuture.completedFuture(false); }
     }
     private static synchronized void bindPhysicalApplication(Application application) {
         Objects.requireNonNull(application);
@@ -440,7 +487,12 @@ public final class AppRuntimeGateway {
     /** Completes true only when the exact local DEVICE owner has durably retired. */
     public CompletableFuture<Boolean> endLocalDevice(RuntimeSessionIdentity.ComponentObservation expected,
             long controllerRevision) {
-        return Objects.requireNonNull(backend.endLocalDevice(Objects.requireNonNull(expected), controllerRevision));
+        return Objects.requireNonNull(backend.endLocalDevice(Objects.requireNonNull(expected), controllerRevision, false));
+    }
+
+    public CompletableFuture<Boolean> endSubDevice(RuntimeSessionIdentity.ComponentObservation expected,
+            long controllerRevision) {
+        return Objects.requireNonNull(backend.endLocalDevice(Objects.requireNonNull(expected), controllerRevision, true));
     }
     public CompletableFuture<StartResult> rearmDevice(RearmReason reason,
             RuntimeSessionIdentity.ComponentObservation expected, Runnable admittedLegacyAction) {

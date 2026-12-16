@@ -20,12 +20,27 @@ import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Base64;
+import java.util.function.BooleanSupplier;
 import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
 @RunWith(AndroidJUnit4.class)
 public final class FullAccessDataPresentationAndroidTest {
+    public static void saveDemoLimitForNewApp(Context target, String generation, String packageName, int minutes,
+            BooleanSupplier live) {
+        DemoFullAccess source = new DemoFullAccess(target, generation, ControllerPinManager.domWorkspaceRevision());
+        long grant = source.grantRevision();
+        FullAccessAppActions.State before = source.testAppActions(packageName, null, null, grant, live);
+        assertTrue(before.limits());
+        assertTrue(before.needsInclusion());
+        FullAccessAppActions.State after = source.testAppActions(packageName, before, minutes, grant, live);
+        assertFalse(after.all());
+        assertTrue(after.included());
+        assertTrue(after.customMinutes());
+        assertEquals(minutes, after.minutes());
+    }
+
     public static AutoCloseable seedDemoTranscript(Context target, String generation, String[] lines) throws Exception {
         assertEquals("true", InstrumentationRegistry.getArguments().getString("blackmail_owned_guest"));
         assertFalse("A synthetic fixture must not replace a prior transcript", FullAccessSmsExport.demoAvailable(target));
@@ -112,6 +127,38 @@ public final class FullAccessDataPresentationAndroidTest {
         }
     }
 
+    @Test public void rapidRepostsCollapseAcrossPagesAndAppCounts() throws Exception {
+        Context target = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        File temporary = Files.createTempDirectory(target.getCacheDir().toPath(), "notification-dedupe-").toFile();
+        Context isolated = new ContextWrapper(target) {
+            @Override public File getNoBackupFilesDir() { return temporary; }
+        };
+        long now = System.currentTimeMillis(), since = now - 60_000;
+        String pkg = target.getPackageName();
+        var same = new FullAccessNotificationListener.Preview("Same track", "Artist");
+        var different = new FullAccessNotificationListener.Preview("Next track", "Artist");
+        try (FullAccessNotificationHistory history = new FullAccessNotificationHistory(isolated)) {
+            history.record(7, "player", pkg, "transport", now - 50_000, now, same);
+            history.record(7, "player", pkg, "transport", now - 45_000, now, same);
+            history.record(7, "another-id", pkg, "transport", now - 44_000, now, same);
+            history.record(7, "player", pkg, "transport", now - 37_000, now, different);
+            history.record(7, "player", pkg, "transport", now - 20_000, now, same);
+            JSONObject groups = history.groups(isolated, 7, "", since, now, 12);
+            JSONObject summary = groups.getJSONArray("items").getJSONObject(0);
+            assertEquals(3, summary.getInt("count"));
+            assertNotNull(BlackmailViews.decodeNotificationIcon(summary.getString("appIcon")));
+            JSONObject page = history.group(isolated, 7, pkg, "", since, now, 1);
+            assertEquals(now - 20_000, page.getJSONArray("items").getJSONObject(0).getLong("time"));
+            JSONObject older = history.group(isolated, 7, pkg, page.getString("nextCursor"), since, now, 12);
+            assertEquals(2, older.getJSONArray("items").length());
+            assertEquals(now - 50_000, older.getJSONArray("items").getJSONObject(1).getLong("time"));
+            assertFalse(older.has("nextCursor"));
+        } finally {
+            FullAccessNotificationHistory.clear(isolated);
+            Files.delete(temporary.toPath());
+        }
+    }
+
     @Test public void extractsExpandedAndCurrentMessagesWithinTheConsentWindow() {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         long now = System.currentTimeMillis();
@@ -145,6 +192,31 @@ public final class FullAccessDataPresentationAndroidTest {
         message.visibility = Notification.VISIBILITY_PUBLIC;
         message.flags |= Notification.FLAG_LOCAL_ONLY;
         assertTrue(FullAccessNotificationListener.preview(message, since, now).empty());
+    }
+
+    @Test public void liveNotificationTextDoesNotDependOnCategory() {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        long now = 100_000;
+        var choice = new FullAccessNotificationListener.Choice(7, "", 2, now - 100, now - 50);
+        var legacy = new FullAccessNotificationListener.Choice(7, "", 2, now - 100, 0);
+        Notification item = new Notification.Builder(context, "notification-fixture")
+                .setContentTitle("Lunch with Alex").setContentText("Meet by the window")
+                .setVisibility(Notification.VISIBILITY_PRIVATE).setOngoing(true).build();
+        var expected = new FullAccessNotificationListener.Preview("Lunch with Alex", "Meet by the window");
+        for (String category : new String[]{null, Notification.CATEGORY_EMAIL, "unrecognized"}) {
+            item.category = category;
+            assertEquals(expected, FullAccessNotificationListener.livePreview(item, choice, now, now));
+        }
+        assertTrue(FullAccessNotificationListener.livePreview(item, legacy, now, now).empty());
+        assertTrue(FullAccessNotificationListener.livePreview(item, choice, now - 51, now).empty());
+        item.visibility = Notification.VISIBILITY_SECRET;
+        assertTrue(FullAccessNotificationListener.livePreview(item, choice, now, now).empty());
+        item.visibility = Notification.VISIBILITY_PRIVATE;
+        item.flags |= Notification.FLAG_LOCAL_ONLY;
+        assertTrue(FullAccessNotificationListener.livePreview(item, choice, now, now).empty());
+        item.flags &= ~Notification.FLAG_LOCAL_ONLY;
+        item.extras.putCharSequence(Notification.EXTRA_TEXT, "Your verification code is 543842");
+        assertTrue(FullAccessNotificationListener.livePreview(item, choice, now, now).empty());
     }
 
     @Test public void notificationScopePreservesLegacyApprovalsAndFencesProspectiveText() throws Exception {
@@ -224,6 +296,50 @@ public final class FullAccessDataPresentationAndroidTest {
             target.deleteSharedPreferences(fixturePrefs);
             FullAccessNotificationHistory.clear(isolated);
             Files.delete(temporary.toPath());
+        }
+    }
+
+    /** Invoked by the owned Demo fixture after the real viewer closes on workspace lock. */
+    public static void assertLockedDemoCapture(Context context) throws Exception {
+        assertFalse(com.subhub.app.security.ControllerPinManager.isDomWorkspaceUnlocked());
+        var choice = DemoFullAccess.notificationChoice(context);
+        assertNotNull(choice);
+        assertFalse(new DemoFullAccess(context, choice.generation(), choice.revision()).available());
+        String pkg = "example.backgroundfixture";
+        String event = java.util.UUID.randomUUID().toString();
+        long postedAt = System.currentTimeMillis();
+        var preview = new FullAccessNotificationListener.Preview("Synthetic background notice", "Public fixture");
+        var detail = new FullAccessNotificationListener.Preview("Synthetic background notice", "Approved fixture");
+        var prefs = context.getSharedPreferences(com.subhub.app.remote.BackgroundSyncPreferences.STORE, 0);
+        var original = new java.util.LinkedHashMap<>(prefs.getAll());
+        String enabled = "enabled";
+        try {
+            assertTrue(prefs.edit().putBoolean(enabled, false).commit());
+            assertFalse(com.subhub.app.remote.BackgroundSyncPreferences.enabled(context));
+            DemoFullAccess.recordNotification(context, choice, event, pkg, "message", postedAt,
+                    preview, detail, "", false);
+            DemoFullAccess.recordNotification(context, choice, event, pkg, "message", postedAt,
+                    preview, detail, "", true); // Disabled after Android delivered the callback.
+            assertEquals(0, demoBackgroundRows(context, choice, pkg).length());
+            assertTrue(prefs.edit().putBoolean(enabled, true).commit());
+            assertTrue(com.subhub.app.remote.BackgroundSyncPreferences.enabled(context));
+            DemoFullAccess.recordNotification(context, choice, event, pkg, "message", postedAt,
+                    preview, detail, "", true);
+            var rows = demoBackgroundRows(context, choice, pkg);
+            assertEquals(1, rows.length());
+            assertEquals("Approved fixture", rows.getJSONObject(0).getString("notificationText"));
+            assertFalse("Collection must not unlock the viewer",
+                    new DemoFullAccess(context, choice.generation(), choice.revision()).available());
+        } finally {
+            com.subhub.app.settings.SharedPreferenceTestRestore.restore(prefs, original);
+        }
+    }
+
+    private static org.json.JSONArray demoBackgroundRows(Context context,
+            FullAccessNotificationListener.Choice choice, String pkg) throws Exception {
+        try (var history = new FullAccessNotificationHistory(context, true, choice.textSince())) {
+            return history.group(context, choice.since(), pkg, "", choice.since(),
+                    System.currentTimeMillis(), 12).getJSONArray("items");
         }
     }
 

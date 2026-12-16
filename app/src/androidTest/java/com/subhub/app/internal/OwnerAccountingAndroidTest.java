@@ -8,6 +8,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.penance.InternalPenanceRules;
 import com.subhub.app.penance.OwnerPenanceLedger;
+import com.subhub.app.penance.PenanceEvent;
 import com.subhub.app.penance.PenanceInfraction;
 import com.subhub.app.stats.AchievementManager;
 import com.subhub.app.stats.DailyAppUsageStore;
@@ -512,7 +513,7 @@ public final class OwnerAccountingAndroidTest {
         AchievementManager.OwnerFacts failing = new AchievementManager.OwnerFacts() {
             @Override public boolean isAccessible() { return true; }
             @Override public long current(String id) {
-                if ("pact_sealed".equals(id) && queries.incrementAndGet() == 2) {
+                if ("hardcore_guardian".equals(id) && queries.incrementAndGet() == 2) {
                     sawStagedReceipts.set(a.data.preferences("achievements").getStringSet("unlocked", Set.of()).contains("first_session"));
                     throw unavailable;
                 }
@@ -943,6 +944,32 @@ public final class OwnerAccountingAndroidTest {
         assertEquals(before, a.backend.read()); assertFalse(stamp.isCurrent()); assertEquals(1, a.persistenceFailures.size());
     }
 
+    @Test public void demoTaskWaiverKeepsOnlyTheExactAssessedRowForgivenAfterReopen() throws Exception {
+        Fixture owner = fresh();
+        long now = System.currentTimeMillis();
+        String selected = "internal_sub:points-selected", other = "internal_sub:points-other";
+        String notAssessed = "internal_sub:points-awaiting-assessment";
+        owner.run(() -> owner.owner.transaction(() ->
+                owner.rules.configure(true, Map.of(PenanceInfraction.TASK_FAILURE, 125), 1000, 2000, 10, 7, 1, 30)));
+        assertEquals(125, owner.call(() -> owner.ledger.recordTaskFailure(selected, now, () -> true)).chargedCents);
+        assertEquals(125, owner.call(() -> owner.ledger.recordTaskFailure(other, now + 1, () -> true)).chargedCents);
+        owner.run(() -> OwnerPenanceLedger.waiveTaskFailure(owner.owner, selected));
+        int writes = owner.backend.writes;
+        owner.run(() -> OwnerPenanceLedger.waiveTaskFailure(owner.owner, selected));
+        assertEquals(writes, owner.backend.writes);
+        owner.run(() -> OwnerPenanceLedger.waiveTaskFailure(owner.owner, notAssessed));
+        assertEquals(0, owner.call(() -> owner.ledger.recordTaskFailure(notAssessed, now + 2, () -> true)).chargedCents);
+        owner.close();
+
+        Fixture reopened = reopen(owner.scope);
+        List<PenanceEvent> audit = reopened.ledger.retainedEvents();
+        assertEquals(2, audit.size());
+        assertEquals(PenanceEvent.Status.FORGIVEN, audit.get(0).getStatus());
+        assertEquals(125, audit.get(0).getAmountCents());
+        assertEquals(PenanceEvent.Status.OPEN, audit.get(1).getStatus());
+        assertEquals(0, reopened.call(() -> reopened.ledger.recordTaskFailure(selected, now + 3, () -> true)).chargedCents);
+    }
+
     private static com.subhub.app.penance.PenanceRuleSettings capturedTapRules(String currency, int cents) {
         return new com.subhub.app.penance.PenanceRuleSettings() {
             @Override public String getCurrency() { return currency; }
@@ -977,7 +1004,7 @@ public final class OwnerAccountingAndroidTest {
             @Override public long current(String id) {
                 switch (id) {
                     case "app_mode_guardian": case "app_assignment_curator": case "limits_setter":
-                    case "limits_dual_guard": case "pact_sealed": case "pact_long_haul":
+                    case "limits_dual_guard":
                     case "hardcore_guardian": case "text_filter_enabled": case "text_filter_catalog":
                     case "wallet_keeper": case "tribute_rulesmith": case "paypal_vault": case "paid_pause":
                     case "wallet_paid_10": case "wallet_paid_100": case "wallet_paid_500": case "wallet_paid_1000":

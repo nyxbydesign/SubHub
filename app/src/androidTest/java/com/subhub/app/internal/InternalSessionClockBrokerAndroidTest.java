@@ -32,7 +32,7 @@ public final class InternalSessionClockBrokerAndroidTest {
         InternalOwnerDataBroker.Session session = f.broker.bindRuntime(runtime.lease.identity, runtime.queue);
         runtime.queue.submitStartup(runtime.lease.identity, () -> {
             session.beginSession(new StatsRepository.NativeSession(runtime.lease.identity.session, wall, "UTC"));
-            if (clock) session.initializeSessionClock(runtime.execution, sample(wall, 100), new java.security.SecureRandom());
+            if (clock) session.initializeSessionClock(runtime.execution, sample(wall, 100));
         }).get(10, TimeUnit.SECONDS);
         return session;
     }
@@ -63,13 +63,13 @@ public final class InternalSessionClockBrokerAndroidTest {
             InternalOwnerDataBroker.Session s = f.broker.bindRuntime(r.lease.identity, r.queue);
             r.queue.submitStartup(r.lease.identity, () -> {
                 s.beginSession(new StatsRepository.NativeSession(r.lease.identity.session, wall, "UTC"));
-                s.initializeSessionClock(r.execution, sample(wall, 100), new java.security.SecureRandom());
+                s.initializeSessionClock(r.execution, sample(wall, 100));
                 assertThrows(SecurityException.class, () -> s.tickSessionClock(r.configuration, sample(wall, 100)));
             }).get(10, TimeUnit.SECONDS);
             assertThrows(SecurityException.class, () -> s.simulateSessionPause(r.configuration, sample(wall, 100), 0, UUID.randomUUID().toString()));
             r.activate();
             s.executeNormal(() -> {
-                assertThrows(SecurityException.class, () -> s.initializeSessionClock(r.execution, sample(wall, 100), new java.security.SecureRandom()));
+                assertThrows(SecurityException.class, () -> s.initializeSessionClock(r.execution, sample(wall, 100)));
                 assertThrows(IllegalStateException.class, () -> s.simulateSessionPause(r.configuration, sample(wall, 100), 9, UUID.randomUUID().toString()));
             }).get(10, TimeUnit.SECONDS);
             assertEquals(0, disk(f).pauseSequence);

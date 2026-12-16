@@ -23,6 +23,7 @@ import com.subhub.app.BuildConfig;
 import com.subhub.app.R;
 import com.subhub.app.diagnostics.DiagnosticsActivity;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.update.UpdatesActivity;
 
 import org.junit.After;
@@ -34,7 +35,7 @@ import org.junit.runner.RunWith;
 @RunWith(AndroidJUnit4.class)
 public final class HelpReworkAndroidTest {
     @Before public void setUp() {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         Intents.init();
     }
 

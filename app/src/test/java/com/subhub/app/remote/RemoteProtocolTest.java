@@ -2,6 +2,7 @@ package com.subhub.app.remote;
 
 import static org.junit.Assert.*;
 
+import org.json.JSONException;
 import org.json.JSONObject;
 import org.junit.Test;
 
@@ -16,6 +17,59 @@ import java.util.zip.GZIPOutputStream;
 public class RemoteProtocolTest {
     private static final String DOM = String.join("", Collections.nCopies(64, "a"));
     private static final String SUB = String.join("", Collections.nCopies(64, "b"));
+
+    @Test public void taskNoDeadlineNeedsMatchingSupportFromBothTaskPeers() throws Exception {
+        JSONObject legacy = new JSONObject().put("tasksVersion", 1);
+        assertFalse(RemoteSession.taskNoDeadlineNegotiated(legacy, true, 1));
+
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        RemoteProtocol.write(output, new JSONObject(legacy.toString()).put("version", 1).put("taskNoDeadlineVersion", 1));
+        JSONObject modern = RemoteProtocol.read(new ByteArrayInputStream(output.toByteArray()));
+        assertTrue(RemoteSession.taskNoDeadlineNegotiated(modern, true, 1));
+        assertFalse(RemoteSession.taskNoDeadlineNegotiated(modern, false, 1));
+        assertFalse(RemoteSession.taskNoDeadlineNegotiated(modern, true, 0));
+        assertFalse(RemoteSession.taskNoDeadlineNegotiated(modern, true, 2));
+        assertFalse(RemoteSession.taskNoDeadlineNegotiated(modern.put("taskNoDeadlineVersion", 2), true, 1));
+    }
+
+    @Test public void taskNoDeadlineRejectsInvalidAdvertisedVersions() throws Exception {
+        JSONObject frame = new JSONObject();
+        assertThrows(SecurityException.class,
+                () -> RemoteSession.taskNoDeadlineNegotiated(frame.put("taskNoDeadlineVersion", 0), true, 1));
+        assertThrows(SecurityException.class,
+                () -> RemoteSession.taskNoDeadlineNegotiated(frame.put("taskNoDeadlineVersion", -1), false, 1));
+        assertThrows(JSONException.class,
+                () -> RemoteSession.taskNoDeadlineNegotiated(frame.put("taskNoDeadlineVersion", "1"), true, 1));
+        assertThrows(JSONException.class,
+                () -> RemoteSession.taskNoDeadlineNegotiated(frame.put("taskNoDeadlineVersion", JSONObject.NULL), true, 1));
+    }
+
+    @Test public void lateTaskSubmissionsNeedMatchingVersionsOnBothTaskPeers() throws Exception {
+        JSONObject legacy = new JSONObject().put("tasksVersion", 1).put("taskNoDeadlineVersion", 1);
+        assertFalse(RemoteSession.taskLateSubmissionNegotiated(legacy, true, 1));
+
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        RemoteProtocol.write(output, legacy.put("version", 1).put("taskLateSubmissionVersion", 1));
+        JSONObject modern = RemoteProtocol.read(new ByteArrayInputStream(output.toByteArray()));
+        assertTrue(RemoteSession.taskLateSubmissionNegotiated(modern, true, 1));
+        assertFalse(RemoteSession.taskLateSubmissionNegotiated(modern, false, 1));
+        assertFalse(RemoteSession.taskLateSubmissionNegotiated(modern, true, 0));
+        assertFalse(RemoteSession.taskLateSubmissionNegotiated(modern, true, 2));
+        assertFalse(RemoteSession.taskLateSubmissionNegotiated(modern.put("taskLateSubmissionVersion", 2), true, 1));
+    }
+
+    @Test public void lateTaskSubmissionsRejectInvalidAdvertisedVersions() throws Exception {
+        JSONObject frame = new JSONObject();
+        String version = "taskLateSubmissionVersion";
+        assertThrows(SecurityException.class,
+                () -> RemoteSession.taskLateSubmissionNegotiated(frame.put(version, 0), true, 1));
+        assertThrows(SecurityException.class,
+                () -> RemoteSession.taskLateSubmissionNegotiated(frame.put(version, -1), false, 1));
+        assertThrows(JSONException.class,
+                () -> RemoteSession.taskLateSubmissionNegotiated(frame.put(version, "1"), true, 1));
+        assertThrows(JSONException.class,
+                () -> RemoteSession.taskLateSubmissionNegotiated(frame.put(version, JSONObject.NULL), true, 1));
+    }
 
     @Test public void canonicalDigestSurvivesObjectKeyOrdering() throws Exception {
         RemoteProtocol.Batch a = batch("{\"b\":2,\"a\":{\"z\":3,\"c\":4}}");
@@ -60,6 +114,53 @@ public class RemoteProtocolTest {
         assertEquals(0,output.toByteArray()[4]);
     }
 
+    @Test public void largerBulkBatchUsesStrongerGzipWithoutChangingTheWireContract() throws Exception {
+        String text = "appName=Fixture;duration=123456;label=Sample setting;".repeat(500);
+        JSONObject message = new JSONObject().put("version", 1).put("type", "batch").put("text", text);
+        ByteArrayOutputStream ordinary = new ByteArrayOutputStream();
+        RemoteProtocol.write(ordinary, message);
+        ByteArrayOutputStream bulk = new ByteArrayOutputStream();
+        RemoteProtocol.writeBulkBatch(bulk, message);
+        assertTrue(bulk.size() < ordinary.size());
+        assertEquals(1, bulk.toByteArray()[4]);
+        assertEquals(text, RemoteProtocol.read(new ByteArrayInputStream(bulk.toByteArray())).getString("text"));
+
+        message.put("text", "fixture".repeat(128));
+        ordinary.reset();
+        bulk.reset();
+        RemoteProtocol.write(ordinary, message);
+        RemoteProtocol.writeBulkBatch(bulk, message);
+        assertArrayEquals(ordinary.toByteArray(), bulk.toByteArray());
+    }
+
+    @Test public void syncProgressCountsFramedAndBinaryBytesWithoutConsumingTheStream() throws Exception {
+        JSONObject header = new JSONObject().put("version", 1).put("type", "asset_chunk").put("offset", 0);
+        byte[] image = randomBytes(2048);
+        PeerSyncDiagnostics.Attempt progress = new PeerSyncDiagnostics.Attempt(PeerSyncDiagnostics.Phase.MEDIA);
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        PeerMediaFrame.write(progress.observe(bufferedMedia(null, output)), header, image, true);
+        assertEquals(new PeerSyncDiagnostics.Progress(PeerSyncDiagnostics.Phase.MEDIA, output.size(), 0), progress.snapshot());
+
+        try (PeerTransport.Connection incoming = progress.observe(bufferedMedia(new ByteArrayInputStream(output.toByteArray()), null))) {
+            assertEquals(SUB, incoming.authenticatedPeerIdentity());
+            assertTrue(incoming.isDirect());
+            assertArrayEquals(image, PeerMediaFrame.read(incoming, RemoteProtocol.read(incoming.input()), true));
+            assertEquals(-1, incoming.input().read());
+        }
+        assertEquals(new PeerSyncDiagnostics.Progress(PeerSyncDiagnostics.Phase.MEDIA, output.size(), output.size()), progress.snapshot());
+    }
+
+    @Test public void anOlderBulkCompletionCannotClearNewlyObservedRemoteWork() {
+        PeerSyncDiagnostics.Scope state = new PeerSyncDiagnostics.Scope();
+        state.expectBulk(true);
+        PeerSyncDiagnostics.BulkHint first = state.bulkHint();
+        state.expectBulk(true);
+        state.bulkCompleted(first, false);
+        assertTrue(state.bulkHint().expected());
+        state.bulkCompleted(state.bulkHint(), false);
+        assertFalse(state.bulkHint().expected());
+    }
+
     @Test public void compressionPolicyBenchmarkUsesBoundedIdenticalJsonFixtures() throws Exception {
         String[] names={"idle","runtime","contract","media"};
         JSONObject[] frames={new JSONObject().put("version",1).put("type","state_ack").put("phase",0),
@@ -85,6 +186,41 @@ public class RemoteProtocolTest {
 
     private static byte[] randomBytes(int size) {
         byte[] bytes=new byte[size];new java.util.Random(1701).nextBytes(bytes);return bytes;
+    }
+
+    @Test public void binaryMediaIsBoundedAndLeavesSubsequentFramesAligned() throws Exception {
+        byte[] image = randomBytes(RemoteAssets.CHUNK_BYTES);
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        PeerMediaFrame.write(bufferedMedia(null, output), new JSONObject().put("version", 1)
+                .put("type", "asset_chunk").put("offset", 0), image, true);
+        int binaryBytes = output.size();
+        assertTrue(binaryBytes - image.length < 100);
+        ByteArrayOutputStream base64 = new ByteArrayOutputStream();
+        PeerMediaFrame.write(bufferedMedia(null, base64), new JSONObject().put("version", 1)
+                .put("type", "asset_chunk").put("offset", 0), image, false);
+        assertTrue(binaryBytes < base64.size());
+
+        RemoteProtocol.write(output, new JSONObject().put("version", 1).put("type", "after_media"));
+        ByteArrayInputStream input = new ByteArrayInputStream(output.toByteArray());
+        JSONObject header = RemoteProtocol.read(input);
+        assertFalse(header.has("data"));
+        assertArrayEquals(image, PeerMediaFrame.read(bufferedMedia(input, null), header, true));
+        assertEquals("after_media", RemoteProtocol.read(input).getString("type"));
+        assertThrows(IOException.class, () -> PeerMediaFrame.read(bufferedMedia(input, null),
+                header.put("bytes", RemoteAssets.CHUNK_BYTES + 1), true));
+        assertThrows(java.io.EOFException.class, () -> PeerMediaFrame.read(bufferedMedia(input, null),
+                header.put("bytes", 1), true));
+    }
+
+    private static PeerTransport.Connection bufferedMedia(ByteArrayInputStream input, ByteArrayOutputStream output) {
+        return new PeerTransport.Connection() {
+            @Override public String authenticatedPeerIdentity() { return SUB; }
+            @Override public ByteArrayInputStream input() { return input; }
+            @Override public ByteArrayOutputStream output() { return output; }
+            @Override public void setReadTimeoutMillis(long timeout) { }
+            @Override public boolean isDirect() { return true; }
+            @Override public void close() { }
+        };
     }
 
     @Test public void refusesCompressionBombBeforeJsonParsing() throws Exception {

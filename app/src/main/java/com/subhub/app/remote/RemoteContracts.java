@@ -2,7 +2,7 @@ package com.subhub.app.remote;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import com.subhub.app.appmode.AppModeManager;
+import com.subhub.app.appmode.AppFeatureScopes;
 import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.capture.CustomImageManager;
 import com.subhub.app.configuration.*;
@@ -29,8 +29,9 @@ public final class RemoteContracts {
         return new RemoteAssets(new File(root,peer.identity+"/"+peer.generation));
     }
 
-    public void prepare(RemoteStore.Peer peer) throws Exception {
-        if(peer.localRole==RemoteProtocol.Role.DOM)return;
+    /** Reports whether the current baseline can be advertised to this peer. */
+    public boolean prepare(RemoteStore.Peer peer) throws Exception {
+        if(peer.localRole==RemoteProtocol.Role.DOM)return true;
         if(store.metadata(peer.identity,peer.generation,"initial_configuration","").isEmpty()) {
             JSONObject current=capture(peer);
             store.putMetadata(peer.identity,peer.generation,"initial_configuration",RemoteProtocol.canonical(current));
@@ -40,9 +41,19 @@ public final class RemoteContracts {
         JSONObject wire = com.subhub.app.tasks.TaskContractFields.forPeer(current,
                 "1".equals(store.metadata(peer.identity,peer.generation,"tasks_version","0")), false);
         wire = ExtraTimeContractFields.forPeer(wire,"1".equals(store.metadata(peer.identity,peer.generation,"extra_time_version","0")),false);
-        wire = GagContractFields.forPeer(wire,GagContractFields.supported(store,peer),false);
-        store.publish(peer.identity,peer.generation,RemoteProtocol.Stream.BASELINE,"active",wire,false,System.currentTimeMillis());
+        var gagCapability = GagContractFields.capability(store, peer);
+        boolean baselineAvailable = gagCapability.supportsPairs(GagContractFields.section(wire));
+        if (baselineAvailable) {
+            wire = GagContractFields.forPeer(wire, gagCapability, false);
+            wire = AppScopeContractFields.forPeer(wire, AppScopeContractFields.capability(store, peer), false);
+            // Legacy captures and old receipts remain intact, but a retired rule must never be advertised as active.
+            JSONObject sections = wire.getJSONObject("contract").getJSONObject("sections");
+            ConfigurationSettingCatalog.retireWatchedAppRule(sections.getJSONObject("wallet"));
+            ConfigurationSettingCatalog.projectLegacyCensorPhraseToggle(sections.getJSONObject("censor"));
+            store.publish(peer.identity,peer.generation,RemoteProtocol.Stream.BASELINE,"active",wire,false,System.currentTimeMillis());
+        }
         process(peer);writer.prunePrepared();
+        return baselineAvailable;
     }
 
     public synchronized JSONObject capture(RemoteStore.Peer peer) throws Exception {
@@ -77,18 +88,19 @@ public final class RemoteContracts {
                 refs.put(reference("assets/popup/image-"+(index++)+".png",hash,temporary.length()));
             } finally{com.subhub.app.storage.DisposableCache.releaseTemporary(temporary);}
         }
-        AppModeManager apps=new AppModeManager(context);Set<String> selected=apps.getSelectedPackages();JSONObject allowances=new JSONObject();
-        for(Map.Entry<String,Integer> allowance:new AppTimerManager(context).loadAllowances(selected).entrySet())allowances.put(allowance.getKey(),allowance.getValue());
-        JSONObject appDoc=new JSONObject().put("all",apps.isAllApps()).put("packages",new JSONArray(new TreeSet<>(selected))).put("allowances",allowances);
-        SharedPreferences duration=context.getSharedPreferences(RemoteConfiguration.DURATION_PREFS,0);
-        JSONObject service=new JSONObject().put("duration",duration.getLong("duration",-1)).put("minimum",duration.getLong("minimum",3_600_000))
-                .put("maximum",duration.getLong("maximum",86_400_000)).put("hidden",duration.getBoolean("hidden",false));
+        AppFeatureScopes.Scope censor = AppFeatureScopes.censor(main);
+        AppFeatureScopes.Scope timeLimits = AppFeatureScopes.timeLimits(main);
+        JSONObject allowances = new JSONObject();
+        for (Map.Entry<String, Integer> allowance : new AppTimerManager(context)
+                .loadAllowances(AppFeatureScopes.effective(main, timeLimits)).entrySet())
+            allowances.put(allowance.getKey(), allowance.getValue());
+        JSONObject appDoc = AppScopeContractFields.apps(censor, timeLimits, allowances);
         JSONObject remembered=localApplied();
         if(remembered!=null) {
             JSONObject previous=remembered.getJSONObject("contract");
             for(String key:new String[]{"id","origin","name","author","description","version","minimumAppVersion","createdAt"})metadata.put(key,previous.get(key));
         }
-        return RemoteConfiguration.active(RemoteConfiguration.fromSections(metadata,sections,refs,appDoc,service));
+        return RemoteConfiguration.active(RemoteConfiguration.fromSections(metadata,sections,refs,appDoc,RemoteConfiguration.permanentService()));
     }
 
     /** Retained settings remain the active contract after unpairing until a local edit replaces them. */
@@ -99,11 +111,9 @@ public final class RemoteContracts {
         JSONObject sections=doc.getJSONObject("contract").getJSONObject("sections");
         for(String section:ConfigurationSchema.SECTIONS)if(!sameSection(section,ConfigurationSchema.captureSection(context,section),sections.getJSONObject(section)))return null;
         JSONObject apps=doc.getJSONObject("apps");
-        if(apps.getBoolean("all")!=main.getBoolean(AppModeManager.KEY_ALL_APPS,false) || !RemoteConfiguration.selected(doc).equals(main.getStringSet(AppModeManager.KEY_INCLUDED_PACKAGES,Collections.emptySet())))return null;
+        if (!AppScopeContractFields.censor(doc).equals(AppFeatureScopes.censor(main))
+                || !AppScopeContractFields.timeLimits(doc).equals(AppFeatureScopes.timeLimits(main))) return null;
         JSONObject budgets=apps.getJSONObject("allowances");Iterator<String> names=budgets.keys();while(names.hasNext()){String name=names.next();if(budgets.getInt(name)!=main.getInt("app_timer_allowance_minutes:"+name,30))return null;}
-        JSONObject duration=doc.getJSONObject("service");SharedPreferences saved=context.getSharedPreferences(RemoteConfiguration.DURATION_PREFS,0);
-        for(String key:new String[]{"duration","minimum","maximum"})if(duration.getLong(key)!=saved.getLong(key,Long.MIN_VALUE))return null;
-        if(duration.getBoolean("hidden")!=saved.getBoolean("hidden",false))return null;
         String command=RemoteProtocol.identifier(main.getString("remote_active_command",""));
         File directory=new File(context.getNoBackupFilesDir(),"remote-configuration/assets/"+command);
         JSONArray assets=doc.getJSONObject("contract").getJSONArray("assets");boolean censor=false,popup=false;
@@ -131,7 +141,10 @@ public final class RemoteContracts {
                 List<String> before=editState(peer);
                 for(RemoteProtocol.Change row:store.mirror(peer.identity,peer.generation,RemoteProtocol.Stream.COMMAND_RESULT))if(!row.deleted)
                     store.acceptResult(peer.identity,peer.generation,new JSONObject(row.body));
-                try { edits.drain(peer); } catch(Exception blocked) {
+                try { edits.drain(peer); }
+                catch (AppScopeContractFields.UpdateRequired blocked) {
+                    store.putMetadata(peer.identity, peer.generation, "configuration_edit_failure", blocked.getMessage());
+                } catch (Exception blocked) {
                     store.putMetadata(peer.identity,peer.generation,"configuration_edit_failure","Changes saved; automatic sync is blocked");
                 }
                 if(!before.equals(editState(peer)))RemoteUi.configurationChanged();
@@ -186,6 +199,15 @@ public final class RemoteContracts {
     public JSONObject editing(RemoteStore.Peer peer)throws Exception {return edits.editing(peer);}
     public JSONObject saveEdit(RemoteStore.Peer peer,JSONObject expectedBase,JSONObject edited)throws Exception {JSONObject result=edits.save(peer,expectedBase,edited);RemoteUi.configurationChanged();return result;}
     public JSONObject saveEdit(RemoteStore.Peer peer,JSONObject expectedBase,JSONObject edited,long expectedWorkspaceRevision)throws Exception {JSONObject result=edits.save(peer,expectedBase,edited,expectedWorkspaceRevision);RemoteUi.configurationChanged();return result;}
+    public interface CurrentEdit {
+        JSONObject change(JSONObject current) throws Exception;
+    }
+    public JSONObject saveCurrentEdit(RemoteStore.Peer peer, long expectedWorkspaceRevision,
+            CurrentEdit action) throws Exception {
+        JSONObject result = edits.saveCurrent(peer, expectedWorkspaceRevision, action::change);
+        RemoteUi.configurationChanged();
+        return result;
+    }
     public JSONObject reloadEdits(RemoteStore.Peer peer)throws Exception {JSONObject result=edits.reload(peer);RemoteUi.configurationChanged();return result;}
     public JSONObject reloadEdits(RemoteStore.Peer peer,long expectedWorkspaceRevision)throws Exception {JSONObject result=edits.reload(peer,expectedWorkspaceRevision);RemoteUi.configurationChanged();return result;}
     public String editFailure(RemoteStore.Peer peer){return edits.failure(peer);}

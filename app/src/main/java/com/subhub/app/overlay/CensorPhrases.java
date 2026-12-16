@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /** Phrase library compatible with the recovered category/custom-phrase preference model. */
 public final class CensorPhrases {
@@ -16,6 +17,7 @@ public final class CensorPhrases {
             new LinkedHashSet<>(Arrays.asList("short", "denial")));
 
     private static final Map<String, List<String>> CATEGORIES = categories();
+    private static final Pattern WHITESPACE = Pattern.compile("[\\s\\p{Z}\\u0085]+");
 
     private CensorPhrases() {}
 
@@ -28,11 +30,10 @@ public final class CensorPhrases {
         }
         if (custom != null) {
             for (String phrase : custom) {
-                String normalized = normalize(phrase);
-                if (!normalized.isEmpty()) result.add(normalized);
+                String normalized = cleanCustomPhrase(phrase);
+                if (!normalized.isEmpty()) result.add(normalized.toUpperCase(Locale.ROOT));
             }
         }
-        if (result.isEmpty()) result.addAll(Arrays.asList("BLOCKED", "CENSORED", "DENIED"));
         return Collections.unmodifiableList(new ArrayList<>(result));
     }
 
@@ -146,10 +147,10 @@ public final class CensorPhrases {
         return value;
     }
 
-    private static String normalize(String value) {
+    public static String cleanCustomPhrase(String value) {
         if (value == null) return "";
-        String trimmed = value.trim().replaceAll("\\s+", " ");
+        String trimmed = WHITESPACE.matcher(value).replaceAll(" ").trim();
         if (trimmed.length() > 80) trimmed = trimmed.substring(0, 80);
-        return trimmed.toUpperCase(Locale.ROOT);
+        return trimmed;
     }
 }

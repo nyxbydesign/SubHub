@@ -26,6 +26,7 @@ import com.subhub.app.penance.CensorTapTracker;
 import com.subhub.app.penance.PenanceInfraction;
 import com.subhub.app.penance.PenanceManager;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.service.ScreenshotAccessibilityService;
 import com.subhub.app.service.AccessibilityPipelineFixture;
 import com.subhub.app.settings.CensorAppearance;
@@ -87,7 +88,7 @@ public final class CensorTapTributeAndroidTest {
             session.deliverNewClick();
             assertEquals(0, session.events());
             new AppModeManager(session.context).setArmed(true);
-            ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
             session.deliverNewClick();
             assertEquals(0, session.events());
             ControllerPinManager.enterSubMode();
@@ -166,7 +167,7 @@ public final class CensorTapTributeAndroidTest {
         } finally {
             isolated.restore();
             assertEquals("Detached fixtures never change real binding status", wasActive, ScreenshotAccessibilityService.isRecognitionActive());
-            if (wasDom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (wasDom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             CensorTapTracker.shared().clear();
         }
     }

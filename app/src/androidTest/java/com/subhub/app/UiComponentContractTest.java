@@ -26,6 +26,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.subhub.app.atmosphere.AtmosphereActivity;
 import com.subhub.app.penance.PenanceActivity;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -44,7 +45,7 @@ public final class UiComponentContractTest {
                 assertTrue(activity.findViewById(R.id.nav_stats).isSelected());
             });
         }
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<AtmosphereActivity> scenario = ActivityScenario.launch(AtmosphereActivity.class)) {
             scenario.onActivity(activity -> {
                 assertTrue(activity.findViewById(R.id.whispers_card).isShown());
@@ -78,7 +79,7 @@ public final class UiComponentContractTest {
                 LayoutInflater.from(context)
                         .inflate(R.layout.activity_subliminal_settings, null, false);
         int[] ids = {
-            R.id.preset_slider,
+            R.id.whispers_preset_slider,
             R.id.pack_obedience,
             R.id.pack_focus,
             R.id.pack_beta,
@@ -94,7 +95,6 @@ public final class UiComponentContractTest {
             assertTrue(choice.getMeasuredHeight() >= minimum);
         }
         int[][] dialogs = {
-            {R.layout.dialog_arrangement_details, R.id.arrangement_detail_close},
             {R.layout.dialog_achievement_details, R.id.achievement_detail_close}
         };
         for (int[] dialog : dialogs) {
@@ -111,45 +111,26 @@ public final class UiComponentContractTest {
 
     @Test
     public void atmosphereActionsHaveReadableTextAndFullTouchTargets() {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<AtmosphereActivity> scenario =
                 ActivityScenario.launch(AtmosphereActivity.class)) {
             scenario.onActivity(activity -> {
-                int[][] cards = {
-                    {R.id.whispers_card, R.id.button_whispers, R.id.whispers_status},
-                    {R.id.popup_storm_card, R.id.button_popup_storm, R.id.popup_storm_status},
-                    {R.id.gag_card, R.id.button_gag, R.id.gag_status}
-                };
-                for (int[] ids : cards) {
-                    View card = activity.findViewById(ids[0]);
-                    View arrow = card.findViewById(ids[1]);
-                    TextView status = card.findViewById(ids[2]);
-                    assertTrue(card.isClickable());
-                    assertTrue(card.isFocusable());
-                    assertTrue(ViewCompat.isScreenReaderFocusable(card));
-                    var node = AccessibilityNodeInfoCompat.wrap(card.createAccessibilityNodeInfo());
+                for (int id : new int[] {R.id.whispers_card, R.id.popup_storm_card, R.id.gag_card}) {
+                    TextView header = activity.findViewById(id);
+                    assertTrue(header.isClickable());
+                    assertTrue(header.isFocusable());
+                    assertTrue(ViewCompat.isAccessibilityHeading(header));
+                    var node = AccessibilityNodeInfoCompat.wrap(header.createAccessibilityNodeInfo());
                     assertEquals(Button.class.getName(), node.getClassName().toString());
-                    assertFalse(arrow.isClickable());
-                    assertFalse(arrow.isFocusable());
-                    assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO,
-                            arrow.getImportantForAccessibility());
-                    ViewGroup copy = (ViewGroup) status.getParent();
-                    ViewGroup content = (ViewGroup) copy.getParent();
-                    View icon = content.getChildAt(0);
-                    assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO,
-                            icon.getImportantForAccessibility());
-                    assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS,
-                            copy.getImportantForAccessibility());
-                    if (card.isShown()) {
-                        TextView title = (TextView) copy.getChildAt(0);
-                        assertReadable(title);
-                        assertReadable(status);
-                        assertEquals(activity.getString(R.string.atmosphere_card_description,
-                                title.getText(), status.getText()), node.getContentDescription().toString());
-                        assertTrue(card.getHeight() >= activity.getResources()
-                                .getDimensionPixelSize(R.dimen.control_min_height));
-                        assertTrue(arrow.isShown());
-                    }
+                    assertEquals(header.getText().toString(), node.getText().toString());
+                    assertEquals(activity.getString(id == R.id.whispers_card
+                            ? R.string.section_expanded : R.string.section_collapsed),
+                            ViewCompat.getStateDescription(header).toString());
+                    assertReadable(header);
+                    assertTrue(header.getHeight() >= activity.getResources()
+                            .getDimensionPixelSize(R.dimen.control_min_height));
+                    assertNotNull(header.getCompoundDrawablesRelative()[0]);
+                    assertNotNull(header.getCompoundDrawablesRelative()[2]);
                 }
             });
         }
@@ -157,7 +138,7 @@ public final class UiComponentContractTest {
 
     @Test
     public void moneyInputsHavePersistentLabelsAndReadableActions() {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<PenanceActivity> scenario =
                 ActivityScenario.launch(PenanceActivity.class)) {
             scenario.onActivity(

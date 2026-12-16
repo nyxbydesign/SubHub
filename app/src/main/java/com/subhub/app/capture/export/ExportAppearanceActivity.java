@@ -1,41 +1,95 @@
 package com.subhub.app.capture.export;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.View;
 import android.widget.*;
 import com.subhub.app.R;
-import com.subhub.app.security.ControllerPinGate;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.settings.CensorAppearance;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.util.ColorPickerDialog;
 import com.subhub.app.util.PreferencePage;
+import com.subhub.app.util.SubHubNavigation;
 import com.subhub.app.util.ThemedDialogs;
 import java.util.*;
 
 /** Export-only controls share the live appearance vocabulary without writing its preferences. */
 public final class ExportAppearanceActivity extends PreferencePage {
     public static final String EXTRA_SHOW_CATEGORIES = "export_show_categories";
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable authorityTimeout = this::closeIfLocked;
     private SettingsRepository settings;
-    @Override protected void onResume() {
-        super.onResume();
-        if (ControllerPinManager.isDomModeActive()) render();
-    }
+    private AutoCloseable authorityObservation;
+    private boolean rendering;
+    private boolean waitingForAuthority;
+
     @Override protected void onCreate(Bundle state) {
-        super.onCreate(state); page(R.string.export_appearance_title);
-        ControllerPinGate.require(this,
-                () -> {
-                    render();
-                    if (getIntent().getBooleanExtra(EXTRA_SHOW_CATEGORIES, false)) {
-                        getIntent().removeExtra(EXTRA_SHOW_CATEGORIES);
-                        categories();
-                    }
-                }, true);
+        super.onCreate(state);
+        page(R.string.export_appearance_title);
     }
+
+    @Override protected void onStart() {
+        super.onStart();
+        authorityObservation = ControllerPinManager.observeSession(this::renderAuthority);
+        renderAuthority();
+    }
+
+    @Override protected void onStop() {
+        main.removeCallbacks(authorityTimeout);
+        waitingForAuthority = false;
+        rendering = false;
+        if (authorityObservation != null) {
+            try { authorityObservation.close(); }
+            catch (Exception impossible) { throw new IllegalStateException(impossible); }
+            authorityObservation = null;
+        }
+        super.onStop();
+    }
+
+    private void renderAuthority() {
+        if (authorityObservation == null || isDestroyed() || isFinishing()) return;
+        ControllerPinManager.LocalProtectionAccess access = ControllerPinManager.isSessionUnlocked()
+                ? ControllerPinManager.LocalProtectionAccess.GRANTED : ControllerPinManager.localProtectionAccess();
+        if (access == ControllerPinManager.LocalProtectionAccess.GRANTED) {
+            main.removeCallbacks(authorityTimeout);
+            waitingForAuthority = false;
+            if (rendering) return;
+            rendering = true;
+            render();
+            if (getIntent().getBooleanExtra(EXTRA_SHOW_CATEGORIES, false)) {
+                getIntent().removeExtra(EXTRA_SHOW_CATEGORIES);
+                categories();
+            }
+        } else if (access == ControllerPinManager.LocalProtectionAccess.PENDING) {
+            if (rendering || findViewById(R.id.bottom_navigation) != null)
+                page(R.string.export_appearance_title);
+            rendering = false;
+            if (!waitingForAuthority) {
+                waitingForAuthority = true;
+                main.postDelayed(authorityTimeout, 5_000);
+            }
+        } else {
+            closeIfLocked();
+        }
+    }
+
+    private void closeIfLocked() {
+        if (authorityObservation == null || isDestroyed() || isFinishing()) return;
+        if (ControllerPinManager.isDomModeActive()) renderAuthority();
+        else {
+            notice(getString(R.string.controller_pin_unlock_title));
+            finish();
+        }
+    }
+
     private void render() {
         if (isDestroyed() || isFinishing()) return;
         settings = SettingsRepository.forPreferences(ExportSettings.preferences(this));
         page(R.string.export_appearance_title);
+        SubHubNavigation.attachSecondary(this, (View) page.getParent(), SubHubNavigation.Screen.CENSOR);
         fieldHelp(page, getString(R.string.export_independent_help));
-        CensorAppearance appearance = settings.loadAppearance();
+        CensorAppearance appearance = settings.loadExportAppearance();
         button(page, getString(R.string.censor_presets_title), () -> startActivity(
                 new android.content.Intent(this, com.subhub.app.settings.CensorPresetsActivity.class)
                         .putExtra(com.subhub.app.settings.CensorPresetsActivity.EXTRA_EXPORT, true)));
@@ -76,7 +130,7 @@ public final class ExportAppearanceActivity extends PreferencePage {
         if (ControllerPinManager.isDomModeActive()) settings.preferences().edit().putBoolean(key, value).apply();
     }
     private void colors() {
-        CensorAppearance appearance = settings.loadAppearance();
+        CensorAppearance appearance = settings.loadExportAppearance();
         String[] labels = {getString(R.string.export_color_one), getString(R.string.export_color_two), getString(R.string.export_color_three), getString(R.string.export_border_color)};
         int[] colors = {appearance.getEffectPalette().first(), appearance.getEffectPalette().second(), appearance.getEffectPalette().third(), appearance.getBorderColor()};
         ThemedDialogs.builder(this).setTitle(R.string.export_palette).setItems(labels, (dialog, which) ->

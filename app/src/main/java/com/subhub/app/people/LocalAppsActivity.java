@@ -5,21 +5,31 @@ import com.subhub.app.R;
 import com.subhub.app.configuration.FeatureEditorSession;
 import com.subhub.app.settings.AppSelectionPanel;
 
-/** The selected local contract owns its shared app scope. */
+/** Edits the Censor or Time Limits app scope for the selected contract. */
 public final class LocalAppsActivity extends ContractEditorPage {
+    public static final String EXTRA_TIME_LIMITS = "select_time_limit_apps";
     private AppSelectionPanel selection;
 
-    public LocalAppsActivity() {
-        super("apps", R.string.person_apps_title);
+    @Override protected String editorSection() {
+        return getIntent().getBooleanExtra(EXTRA_TIME_LIMITS, false) ? "limits" : "censor";
+    }
+
+    @Override protected int editorTitle(String section) {
+        return "limits".equals(section) ? R.string.limits_apps_title : R.string.person_apps_title;
     }
 
     @Override protected void createEditor() {
         selection = new AppSelectionPanel(this);
         selection.setId(R.id.person_apps_panel);
         selection.setTag("person_apps:" + personId().value());
+        if (!FeatureEditorSession.canEditAppScope(this))
+            PersonUi.text(body, getString(R.string.app_scope_update_peer), false);
         body.addView(selection, new LinearLayout.LayoutParams(-1, PersonUi.dp(this, 360)));
         selection.fillAvailableHeight();
-        selection.bind(this, FeatureEditorSession.context(this), this::mayEdit, () -> {});
+        AppSelectionPanel.Scope scope = "limits".equals(section())
+                ? AppSelectionPanel.Scope.TIME_LIMITS : AppSelectionPanel.Scope.CENSOR;
+        selection.bind(this, FeatureEditorSession.context(this), scope,
+                () -> mayEdit() && FeatureEditorSession.canEditAppScope(this), () -> {});
         bindEditor(() -> true);
         body.getViewTreeObserver().addOnGlobalLayoutListener(this::sizeAppViewport);
     }

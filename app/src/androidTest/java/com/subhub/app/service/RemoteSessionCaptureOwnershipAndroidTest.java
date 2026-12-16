@@ -425,7 +425,7 @@ public class RemoteSessionCaptureOwnershipAndroidTest {
         new AppModeManager(context).setArmed(true); assertNotEquals(originalStatistics, stats.activeSessionIdentity());
         seedReplacementWitness(); long beforePact = map.scope(); String sameStatistics = stats.activeSessionIdentity();
         try {
-            assertTrue(com.subhub.app.commitment.CommitmentManager.start(context, 3600000));
+            assertTrue(com.subhub.app.remote.RemoteSessionExpiryAndroidTest.seedLegacyTimedSession(context, 3600000, 3600000) != null);
             assertEquals(sameStatistics, stats.activeSessionIdentity()); assertTrue(map.scope() > beforePact);
             map.publishDisplayed(this, beforePact, List.of(new BBox(10, 10, 40, 40)), new BBox(0, 0, 100, 100), SystemClock.uptimeMillis(), false);
             assertFalse(map.matchesPoint(20, 20, 100, 100, SystemClock.uptimeMillis()));

@@ -25,6 +25,7 @@ import com.subhub.app.remote.RemoteProtocol;
 import com.subhub.app.remote.RemoteStore;
 import com.subhub.app.remote.RemoteTelemetry;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
@@ -74,7 +75,7 @@ public final class RoleAchievementsAndroidTest {
                 .putBoolean(com.subhub.app.appmode.AppModeManager.KEY_ARMED, false).commit();
         People.installRemoteRepository(null);
         People.installRemoteAuthority(() -> false);
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         OnboardingState.complete(context);
         assertCaptureIdle();
     }
@@ -107,7 +108,7 @@ public final class RoleAchievementsAndroidTest {
         saved.edit().putStringSet("unlocked", new LinkedHashSet<>(Collections.singletonList("first_session")))
                 .putStringSet("pending_notifications", new LinkedHashSet<>(Collections.singletonList("first_session"))).commit();
         AchievementManager dom = AchievementManager.forWorkspace(context);
-        assertEquals(25, dom.all().size());
+        assertEquals(31, dom.all().size());
         List<AchievementManager.Achievement> awarded = dom.checkDomAchievements(facts());
         assertFalse(awarded.isEmpty());
         long timestamp = dom.getUnlockedAt("dom_subs_1");
@@ -119,10 +120,10 @@ public final class RoleAchievementsAndroidTest {
         assertTrue(dom.all().isEmpty());
         assertTrue(dom.takePendingNotifications().isEmpty());
         AchievementManager sub = AchievementManager.forWorkspace(context);
-        assertEquals(49, sub.all().size()); assertTrue(sub.isUnlocked("first_session"));
+        assertEquals(41, sub.all().size()); assertTrue(sub.isUnlocked("first_session"));
         assertFalse(sub.isUnlocked("dom_subs_1"));
         assertEquals("first_session", sub.takePendingNotifications().get(0).getId());
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         assertTrue(AchievementManager.forWorkspace(context).isUnlocked("dom_subs_1"));
     }
 
@@ -168,13 +169,24 @@ public final class RoleAchievementsAndroidTest {
         for (String id : earned) edit.putLong("unlocked_at." + id, date);
         assertTrue(edit.commit());
         AchievementManager dom = AchievementManager.forWorkspace(context);
-        for (String id : earned) { assertTrue(dom.isUnlocked(id)); assertEquals(date, dom.getUnlockedAt(id)); }
+        assertFalse(dom.isUnlocked("paypal_vault"));
+        assertEquals(0, dom.getUnlockedAt("paypal_vault"));
+        for (String id : earned) {
+            if ("paypal_vault".equals(id)) continue;
+            assertTrue(dom.isUnlocked(id));
+            assertEquals(date, dom.getUnlockedAt(id));
+        }
         assertTrue(dom.checkDomAchievements(DomStatsSnapshot.empty()).isEmpty());
-        assertEquals(earned.size(), dom.takePendingNotifications().size());
+        assertEquals(earned.size() - 1, dom.takePendingNotifications().size());
         assertTrue(dom.takePendingNotifications().isEmpty());
         ControllerPinManager.enterSubMode();
         AchievementManager sub = AchievementManager.forWorkspace(context);
-        for (String id : earned) assertFalse(sub.isUnlocked(id));
+        assertTrue(sub.isUnlocked("paypal_vault"));
+        assertEquals(date, sub.getUnlockedAt("paypal_vault"));
+        for (String id : earned) if (!"paypal_vault".equals(id)) assertFalse(sub.isUnlocked(id));
+        List<AchievementManager.Achievement> pending = sub.takePendingNotifications();
+        assertEquals(1, pending.size());
+        assertEquals("paypal_vault", pending.get(0).getId());
         assertTrue(sub.takePendingNotifications().isEmpty());
         assertEquals(earned, saved.getStringSet("unlocked", Collections.emptySet()));
     }
@@ -227,9 +239,8 @@ public final class RoleAchievementsAndroidTest {
         assertTrue(dom.checkDomAchievements(DomStatsSnapshot.empty()).isEmpty());
     }
 
-    @Test public void liveStreakAndTimedLockProgressDoNotRequireSessionRestart() {
+    @Test public void liveStreakAndRetiredLockReceiptsRemainIndependent() {
         ControllerPinManager.enterSubMode();
-        long day = 24L * 60L * 60L * 1000L, now = System.currentTimeMillis();
         java.time.LocalDate firstDay = java.time.LocalDate.now().minusDays(6);
         long startedAt = firstDay.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
         String startDay = firstDay.toString();
@@ -238,58 +249,18 @@ public final class RoleAchievementsAndroidTest {
                 .putLong("active_session_start_ms", startedAt).commit());
         StatsSnapshot snapshot = new StatsRepository(context, false).retainedSnapshot();
         assertEquals(7, snapshot.getCurrentStreak());
-        SharedPreferences main = new SettingsRepository(context).preferences();
-        assertTrue(main.edit().remove("commitment_longest_elapsed_ms").remove("commitment_started_once")
-                .remove("commitment_started_at").remove("commitment_ends_at").remove("commitment_duration").commit());
+        SharedPreferences receipts = context.getSharedPreferences("betablocker_achievements", 0);
+        long earned = firstDay.atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+        assertTrue(receipts.edit().putStringSet("unlocked", Set.of("pact_sealed", "pact_long_haul"))
+                .putLong("unlocked_at.pact_sealed", earned).putLong("unlocked_at.pact_long_haul", earned).commit());
         AchievementManager manager = new AchievementManager(context);
+        assertEquals(0, manager.getUnlockedCount());
+        assertFalse(manager.all().stream().anyMatch(value -> "pact".equals(value.getCategory())));
         manager.checkRetainedAchievements(snapshot);
         assertTrue(manager.isUnlocked("streak_7"));
-        assertTrue(main.edit().putLong("commitment_started_at", now - 3 * day)
-                .putLong("commitment_ends_at", now + 7 * day).putLong("commitment_duration", 10 * day)
-                .remove("commitment_boot").remove("commitment_ends_elapsed").commit());
-        AchievementManager.Achievement lock = manager.all().stream()
-                .filter(value -> "pact_long_haul".equals(value.getId())).findFirst().get();
-        assertEquals(7 * day / 1000, manager.progress(lock, snapshot).getTarget());
-        assertTrue(manager.progress(lock, snapshot).getCurrent() >= 3 * day / 1000);
-        manager.checkRetainedAchievements(snapshot);
-        assertTrue(manager.isUnlocked("pact_sealed")); assertFalse(manager.isUnlocked("pact_long_haul"));
-        assertTrue(main.edit().putLong("commitment_started_at", now - 8 * day)
-                .putLong("commitment_ends_at", now + 2 * day).commit());
-        Map<String, ?> before = main.getAll();
-        manager.checkRetainedAchievements(snapshot);
-        assertTrue(manager.isUnlocked("pact_long_haul")); assertEquals(before, main.getAll());
-    }
-
-    @Test public void exactlySevenDayLockRemainsEarnableAfterExpiryAndLaterShortLocks() {
-        ControllerPinManager.enterSubMode();
-        long day = 24L * 60L * 60L * 1000L, now = System.currentTimeMillis();
-        SharedPreferences main = new SettingsRepository(context).preferences();
-        assertTrue(main.edit().putLong("commitment_started_at", now - 7 * day - 1)
-                .putLong("commitment_ends_at", now - 1).putLong("commitment_duration", 7 * day)
-                .remove("commitment_boot").remove("commitment_ends_elapsed")
-                .remove("commitment_longest_elapsed_ms").remove("commitment_started_once").commit());
-        // Both natural expiry and native/manual Stop use this same transactional clear.
-        synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
-            SharedPreferences.Editor edit = main.edit();
-            com.subhub.app.commitment.CommitmentManager.appendNativeStop(context, edit);
-            assertTrue(edit.commit());
-        }
-        assertFalse(main.contains("commitment_started_at"));
-        assertEquals(7 * day, com.subhub.app.commitment.CommitmentManager.observedElapsedMillis(context));
-        assertTrue(com.subhub.app.commitment.CommitmentManager.observedStarted(context));
-        assertTrue(main.edit().putLong("commitment_started_at", now)
-                .putLong("commitment_ends_at", now + day).putLong("commitment_duration", day).commit());
-        synchronized (com.subhub.app.appmode.RuntimeSessionIdentity.LOCK) {
-            SharedPreferences.Editor edit = main.edit();
-            com.subhub.app.commitment.CommitmentManager.appendNativeStop(context, edit);
-            assertTrue(edit.commit());
-        }
-        AchievementManager manager = new AchievementManager(context);
-        manager.checkRetainedAchievements(new StatsRepository(context, false).retainedSnapshot());
-        assertTrue(manager.isUnlocked("pact_sealed")); assertTrue(manager.isUnlocked("pact_long_haul"));
-        long earned = manager.getUnlockedAt("pact_long_haul");
-        manager.checkRetainedAchievements(new StatsRepository(context, false).retainedSnapshot());
-        assertEquals(earned, manager.getUnlockedAt("pact_long_haul"));
+        assertTrue(receipts.getStringSet("unlocked", Set.of()).containsAll(Set.of("pact_sealed", "pact_long_haul")));
+        assertEquals(earned, receipts.getLong("unlocked_at.pact_sealed", 0));
+        assertEquals(earned, receipts.getLong("unlocked_at.pact_long_haul", 0));
     }
 
     @Test public void retainedStatisticsIdentityRejectsWorkspaceAndAuthorityChanges() {
@@ -297,7 +268,7 @@ public final class RoleAchievementsAndroidTest {
         assertTrue(original.current());
         ControllerPinManager.enterSubMode();
         assertFalse(original.current());
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         assertFalse(original.current());
         StatisticsDisplayIdentity fresh = new StatisticsDisplayIdentity(context);
         assertTrue(fresh.current());
@@ -414,6 +385,8 @@ public final class RoleAchievementsAndroidTest {
             capture(scenario, "dom-statistics");
             scenario.onActivity(activity -> {
                 assertNotNull(activity.findViewById(android.R.id.content).findViewWithTag("dom_statistics"));
+                com.subhub.app.SummaryCounterLayoutWitness.assertResponsive(
+                        activity.findViewById(android.R.id.content).findViewWithTag("stats_lifetime_counters"), 3);
                 assertEquals("4", textAt(activity, "dom_stats_paired").trim());
                 assertTrue(textAt(activity, "dom_stats_hardcore").contains("2"));
                 assertTrue(textAt(activity, "dom_paid_EUR").contains(com.subhub.app.penance.WalletCurrency.format("EUR", 1250)));
@@ -452,7 +425,7 @@ public final class RoleAchievementsAndroidTest {
     @Test public void bothHomeCardsRouteToTheSameStatisticsAndAchievementsSections() throws Exception {
         seedUi();
         for (boolean dom : new boolean[]{true, false}) {
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             consumeNotifications();
             try (ActivityScenario<MainActivity> scenario = launch(MainActivity.class)) {
                 await(scenario, root -> {
@@ -496,7 +469,7 @@ public final class RoleAchievementsAndroidTest {
     public void bothStatisticsPagesShareCalendarLayoutAndRestoreMonthlySelection() throws Exception {
         seedUi(); seedDailyUi();
         for (boolean dom : new boolean[]{true, false}) {
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             try (ActivityScenario<StatsActivity> scenario = launch(StatsActivity.class)) {
                 await(scenario, root -> root.findViewById(com.subhub.app.R.id.daily_day_summary) != null
                         && ((ViewGroup)root.findViewById(com.subhub.app.R.id.stats_achievements)).getChildCount() > 0);
@@ -537,7 +510,7 @@ public final class RoleAchievementsAndroidTest {
     @Test public void statisticsSwitcherRetainsCalendarAndSectionAcrossRecreation() throws Exception {
         seedUi(); seedDailyUi();
         for (boolean dom : new boolean[] {true, false}) {
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             consumeNotifications();
             try (ActivityScenario<StatsActivity> scenario = launch(StatsActivity.class)) {
                 await(scenario, root -> root.findViewById(com.subhub.app.R.id.daily_range_year) != null);

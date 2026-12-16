@@ -7,7 +7,7 @@ import org.junit.Test;
 /** Data-only plan tests use the actual Android-facing gateway contract, not android.jar JVM stubs. */
 public final class DeviceConfigurationAndroidTest {
     private static AppRuntimeGateway.DeviceStartSpec spec(CaptureMethod capture) {
-        return new AppRuntimeGateway.DeviceStartSpec(capture, 0, 0, false);
+        return AppRuntimeGateway.DeviceStartSpec.permanentService(capture);
     }
     @Test public void ordinaryProjectionDoesNotAcquireUnrequestedAccessibilityRequirement() {
         DeviceConfiguration c = new DeviceConfiguration(1, spec(CaptureMethod.SCREEN_RECORDING), 33,

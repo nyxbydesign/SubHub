@@ -3,7 +3,7 @@ package com.subhub.app.remote;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.util.AtomicFile;
-import com.subhub.app.appmode.AppModeManager;
+import com.subhub.app.appmode.AppFeatureScopes;
 import com.subhub.app.capture.CustomImageManager;
 import com.subhub.app.configuration.ConfigurationSettingCatalog;
 import com.subhub.app.configuration.ConfigurationSchema;
@@ -60,7 +60,7 @@ public final class RemoteConfigurationWriter {
         }
     }
 
-    /** Returns false only while required content is still arriving. */
+    /** Returns false while required content or the paired app's capability is unavailable. */
     public synchronized boolean apply(RemoteStore.Peer peer,RemoteStore.Command command,RemoteAssets assets,Set<String> selectable) throws Exception {
         if(!com.subhub.app.configuration.LegacyPackMigration.isReady(context))throw new IOException("Configuration recovery is pending");
         if(!command.pending())return true;
@@ -81,6 +81,7 @@ public final class RemoteConfigurationWriter {
                     throw new SecurityException("Pairing is no longer authorized");
                 RemoteStore.Command latest=store.command(peer.identity,peer.generation,command.id);
                 if(latest==null || !latest.pending())return true;
+                if (!GagContractFields.capability(store, current).supportsPairs(GagContractFields.section(doc))) return false;
                 if(GagContractFields.section(doc)!=null && !GagContractFields.supported(store,current)) {
                     store.commandResult(peer.identity,peer.generation,command,RemoteStore.CommandState.REJECTED,null,"Gag is unsupported by the pairing");
                     return true;
@@ -91,15 +92,35 @@ public final class RemoteConfigurationWriter {
                 }
                 JSONObject priorGag=GagContractFields.applied(store,current);
                 boolean gagRulesChanged=!RemoteConfigurationEdits.same(priorGag,GagContractFields.section(doc));
-                Set<String> previous=new LinkedHashSet<>(preferences(SettingsRepository.PREFERENCES_NAME)
-                        .getStringSet(AppModeManager.KEY_INCLUDED_PACKAGES,Collections.emptySet()));
-                for(String name:RemoteConfiguration.selected(doc))if(!previous.contains(name) && !selectable.contains(name)) {
-                    store.commandResult(peer.identity,peer.generation,command,RemoteStore.CommandState.REJECTED,null,"An app is unavailable; reload the app list");return true;
-                }
-                String prior = preferences(SettingsRepository.PREFERENCES_NAME).getString("remote_active_configuration",
+                SharedPreferences main = preferences(SettingsRepository.PREFERENCES_NAME);
+                String prior = main.getString("remote_active_configuration",
                         store.metadata(peer.identity, peer.generation, "initial_configuration", ""));
+                JSONObject previous = prior.isEmpty() ? null : new JSONObject(prior);
+                AppFeatureScopes.Scope currentCensor = AppFeatureScopes.censor(main);
+                AppFeatureScopes.Scope currentLimits = AppFeatureScopes.timeLimits(main);
+                if (AppScopeContractFields.scoped(doc)) {
+                    if (!AppScopeContractFields.capability(store, current)) {
+                        store.commandResult(peer.identity, peer.generation, command,
+                                RemoteStore.CommandState.REJECTED, null, AppScopeContractFields.UPDATE_REQUIRED);
+                        return true;
+                    }
+                } else {
+                    try {
+                        doc = AppScopeContractFields.retainScopesOnLegacyEdit(doc, previous, currentCensor, currentLimits);
+                    } catch (AppScopeContractFields.UpdateRequired denied) {
+                        store.commandResult(peer.identity, peer.generation, command,
+                                RemoteStore.CommandState.CONFLICT, null, denied.getMessage());
+                        return true;
+                    }
+                }
+                if (!selectable(AppScopeContractFields.censor(doc), currentCensor, selectable)
+                        || !selectable(AppScopeContractFields.timeLimits(doc), currentLimits, selectable)) {
+                    store.commandResult(peer.identity, peer.generation, command, RemoteStore.CommandState.REJECTED,
+                            null, "An app is unavailable; reload the app list");
+                    return true;
+                }
                 try {
-                    RemoteFeaturePolicy.requireAllowed(context, doc, prior.isEmpty() ? null : new JSONObject(prior));
+                    RemoteFeaturePolicy.requireAllowed(context, doc, previous);
                 } catch (SecurityException denied) {
                     store.commandResult(peer.identity,peer.generation,command,RemoteStore.CommandState.REJECTED,null,"Feature disabled by Sub");
                     return true;
@@ -114,8 +135,9 @@ public final class RemoteConfigurationWriter {
                         for(Map.Entry<String,Object> value:entry.getValue().entrySet())put(editor,value.getKey(),value.getValue());
                         if(!committer.commit(entry.getKey(),editor))throw new IOException("Could not save configuration");
                     }
-                    store.commandResult(peer.identity,peer.generation,command,RemoteStore.CommandState.APPLIED,doc,"");
+                    // Retire keyboard snapshots before the receipt changes. A new read waits for this store boundary.
                     if(gagRulesChanged)gagChanged.run();
+                    store.commandResult(peer.identity,peer.generation,command,RemoteStore.CommandState.APPLIED,doc,"");
                     journal.delete();
                     if (!prior.isEmpty()) RemoteAppliedNotifications.configuration(context, current,
                             command.revision, prior, doc);
@@ -174,6 +196,13 @@ public final class RemoteConfigurationWriter {
         return directory;
     }
 
+    private static boolean selectable(AppFeatureScopes.Scope proposed, AppFeatureScopes.Scope previous,
+            Set<String> available) {
+        for (String name : proposed.selected())
+            if (!previous.selected().contains(name) && !available.contains(name)) return false;
+        return true;
+    }
+
     private Map<String,Map<String,Object>> writes(JSONObject doc,File prepared,Set<String> selectable) throws Exception {
         Map<String,Map<String,Object>> result=new LinkedHashMap<>();JSONObject sections=doc.getJSONObject("contract").getJSONObject("sections");
         for(String section:ConfigurationSchema.SECTIONS) {
@@ -192,8 +221,13 @@ public final class RemoteConfigurationWriter {
             }
         }
         Map<String,Object> main=result.get(SettingsRepository.PREFERENCES_NAME);JSONObject apps=doc.getJSONObject("apps");
-        main.put(AppModeManager.KEY_INCLUDED_PACKAGES,RemoteConfiguration.selected(doc));main.put(AppModeManager.KEY_ALL_APPS,apps.getBoolean("all"));
-        main.put("app_include_all_packages_v1",new LinkedHashSet<>(selectable));
+        AppFeatureScopes.Scope censorScope = AppScopeContractFields.censor(doc);
+        AppFeatureScopes.Scope timeLimits = AppScopeContractFields.timeLimits(doc);
+        main.put(AppFeatureScopes.CENSOR_PACKAGES, censorScope.selected());
+        main.put(AppFeatureScopes.CENSOR_ALL_APPS, censorScope.all());
+        main.put(AppFeatureScopes.TIME_LIMIT_PACKAGES, timeLimits.selected());
+        main.put(AppFeatureScopes.TIME_LIMIT_ALL_APPS, timeLimits.all());
+        main.put(AppFeatureScopes.CATALOG_PACKAGES, new LinkedHashSet<>(selectable));
         main.put("app_include_revision_v1",preferences(SettingsRepository.PREFERENCES_NAME).getLong("app_include_revision_v1",0)+1);
         JSONObject allowances=apps.getJSONObject("allowances");Iterator<String> packages=allowances.keys();
         while(packages.hasNext()){String name=packages.next();main.put("app_timer_allowance_minutes:"+name,allowances.getInt(name));}
@@ -205,9 +239,7 @@ public final class RemoteConfigurationWriter {
         main.put(CustomImageManager.PREFS_KEY,"[]");main.put(PopupStormSettings.K_FOLDERS,Collections.emptySet());
         main.put("remote_active_configuration",RemoteProtocol.canonical(doc));main.put("remote_active_command",prepared.getName());
         main.put(CustomImageManager.REVISION_KEY,System.currentTimeMillis());
-        Map<String,Object> duration=new LinkedHashMap<>();JSONObject service=doc.getJSONObject("service");
-        for(String key:new String[]{"duration","minimum","maximum"})duration.put(key,service.getLong(key));duration.put("hidden",service.getBoolean("hidden"));
-        result.put(RemoteConfiguration.DURATION_PREFS,duration);return result;
+        return result;
     }
 
     private JSONObject snapshot(Map<String,Map<String,Object>> writes) throws Exception {

@@ -4,6 +4,7 @@ import android.os.Bundle;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import com.subhub.app.R;
+import com.subhub.app.security.ControllerEditMode;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.util.SubHubNavigation;
 import java.util.List;
@@ -32,7 +33,7 @@ public class PeopleActivity extends androidx.appcompat.app.AppCompatActivity imp
             if (!resumed) return;
             if (!mayManagePeople()) {
                 hideProtectedContent();
-                com.subhub.app.security.ControllerEditMode.enterSubMode(PeopleActivity.this);
+                finish();
                 return;
             }
             if (displayedControllerRevision != ControllerPinManager.domWorkspaceRevision()
@@ -110,6 +111,8 @@ public class PeopleActivity extends androidx.appcompat.app.AppCompatActivity imp
         }, failure -> {
             try {
                 if (!resumed || !mayManagePeople()) return;
+                displayedControllerRevision = requestedController;
+                displayedInternalGeneration = InternalRoster.generation(this);
                 showRosterUnavailable();
             } finally { finishRefresh(); }
         });
@@ -137,7 +140,6 @@ public class PeopleActivity extends androidx.appcompat.app.AppCompatActivity imp
         favoriteGuidance = PersonUi.text(body, getString(R.string.home_favorite_gesture), false);
         roster = PersonUi.column(this);
         body.addView(roster, new LinearLayout.LayoutParams(-1, -2));
-        PersonUi.text(roster, getString(R.string.role_data_unknown), false);
     }
 
     private void refreshActivityPreview() {
@@ -190,7 +192,7 @@ public class PeopleActivity extends androidx.appcompat.app.AppCompatActivity imp
                 card = ProfileViews.person(staging, person, () -> { }); staging.removeView(card);
                 if (previous != null) roster.removeView(previous.view);
                 if (favorite) {
-                    card.setBackgroundResource(R.drawable.bg_home_favorite);
+                    card.setBackgroundResource(R.drawable.bg_home_composition_person);
                     TextView mark = PersonUi.text(card, getString(R.string.home_favorite_marked), false);
                     mark.setTextColor(getColor(R.color.accent_text));
                     mark.setTag("people_favorite:" + person.id.value());
@@ -264,15 +266,15 @@ public class PeopleActivity extends androidx.appcompat.app.AppCompatActivity imp
         com.subhub.app.util.PrimaryHeader.bindPrimary(findViewById(android.R.id.content),
                 R.drawable.ic_nav_people, R.string.role_people, 0);
         android.widget.TextView role = com.subhub.app.util.PrimaryHeader.editLockButton(findViewById(android.R.id.content));
-        com.subhub.app.security.ControllerEditMode.renderButton(this, role);
-        role.setOnClickListener(view -> com.subhub.app.security.ControllerEditMode.enterSubMode(this));
+        ControllerEditMode.renderButton(this, role);
+        role.setOnClickListener(view -> ControllerEditMode.switchWorkspace(this));
         SubHubNavigation.bind(this, findViewById(android.R.id.content), SubHubNavigation.Screen.PEOPLE);
         authority.removeCallbacks(checkAuthority);
         authority.postDelayed(checkAuthority, 500);
         if (mayManagePeople()) { refresh(); observePresence(); }
         else {
             hideProtectedContent();
-            com.subhub.app.security.ControllerEditMode.enterSubMode(this);
+            finish();
         }
     }
 

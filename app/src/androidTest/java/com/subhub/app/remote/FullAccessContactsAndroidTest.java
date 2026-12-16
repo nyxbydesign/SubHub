@@ -81,6 +81,54 @@ public final class FullAccessContactsAndroidTest {
     private final Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
     private final Context context = instrumentation.getTargetContext();
 
+    @Test public void authenticatedDashboardOmitsScopesWithoutCurrentPermission() throws Exception {
+        assertEquals("true", InstrumentationRegistry.getArguments().getString("full_access_owned_guest"));
+        HardcoreModeManager hardcore = new HardcoreModeManager(context);
+        assertFalse(hardcore.isAdminActive());
+        assertFalse(hardcore.isRequested());
+        assertFalse(FullAccessGrant.isLocallyEnabled(context));
+        assertEquals(PackageManager.PERMISSION_DENIED, context.checkSelfPermission(Manifest.permission.READ_CONTACTS));
+        assertTrue(context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
+                .putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.BOTH.name()).commit());
+        ControllerPinManager.enterSubMode();
+        UiDevice device = UiDevice.getInstance(instrumentation);
+        try (SyntheticPair pair = new SyntheticPair(context);
+                ActivityScenario<ProfileEditorActivity> setup = ActivityScenario.launch(ProfileEditorActivity.class)) {
+            setup.onActivity(activity -> {
+                hardcore.beginActivation();
+                activity.startActivity(hardcore.activationIntent());
+            });
+            UiObject2 approval = control(device, By.res("com.android.settings", "action_button").enabled(true),
+                    "Android Device Admin approval");
+            var bounds = approval.getVisibleBounds();
+            assertTrue(device.click(bounds.centerX(), bounds.centerY()));
+            await("Android Device Admin approval completed", hardcore::isAdminActive);
+            assertTrue(hardcore.finishActivation());
+            assertTrue(FullAccessGrant.enable(context, FullAccessGrant.pairedDomKey(context)));
+            assertTrue(com.subhub.app.fullaccess.FullAccessDataSources.enableScope(context, "apps", false));
+            JSONObject request = new JSONObject().put("op", "dashboard");
+            try (FullAccessChannel viewer = pair.open("device_status")) {
+                assertTrue(viewer.supportsDashboard());
+                JSONObject dashboard = viewer.query(request).getJSONObject("pages");
+                assertEquals("ok", dashboard.getJSONObject("device_status").getString("status"));
+                JSONObject apps = dashboard.getJSONObject("apps");
+                assertEquals("ok", apps.getString("status"));
+                assertEquals(3, apps.getJSONArray("items").length());
+                JSONObject contacts = dashboard.getJSONObject("contacts");
+                assertEquals("permission_required", contacts.getString("status"));
+                assertEquals(0, contacts.getJSONArray("items").length());
+                com.subhub.app.fullaccess.FullAccessDataSources.disableScope(context, "apps");
+                JSONObject revoked = viewer.query(request).getJSONObject("pages").getJSONObject("apps");
+                assertEquals("permission_required", revoked.getString("status"));
+                assertEquals(0, revoked.getJSONArray("items").length());
+                assertTrue(FullAccessGrant.disable(context));
+                assertThrows(IOException.class, () -> viewer.query(request));
+            }
+        } finally {
+            hardcore.disable();
+        }
+    }
+
     @Test public void localGrantSharesOneSyntheticContactAndRevokeClosesTheLiveChannel() throws Exception {
         assertEquals("This fixture writes only to the reserved, read-only synthetic guest overlay",
                 "true", InstrumentationRegistry.getArguments().getString("full_access_owned_guest"));
@@ -126,6 +174,8 @@ public final class FullAccessContactsAndroidTest {
                 }
                 onView(withTagValue(is("sub_feature:blackmail"))).perform(androidx.test.espresso.action.ViewActions.scrollTo(), click());
                 onView(withText(R.string.full_access_share)).inRoot(isDialog()).perform(click());
+                await("The app list scope is ready while Android Contacts approval is still pending",
+                        () -> com.subhub.app.fullaccess.FullAccessDataSources.isScopeEnabled(context, "apps"));
                 control(device, By.res(Pattern.compile(".*permissioncontroller:id/permission_allow_button")),
                         "Android Contacts permission Allow").click();
                 await("Contacts permission granted through Android UI", () ->
@@ -140,6 +190,20 @@ public final class FullAccessContactsAndroidTest {
                 addSyntheticContact(device, setup);
             }
 
+            try (FullAccessChannel status = pair.open("device_status")) {
+                assertTrue(status.supportsDashboard());
+                JSONObject snapshot = status.query(page());
+                assertEquals("ok", snapshot.getString("status"));
+                assertTrue(snapshot.has("screen"));
+                assertFalse(snapshot.has("foregroundApp")); // The fixture declines Usage Access.
+                JSONObject dashboard = status.query(new JSONObject().put("op", "dashboard")).getJSONObject("pages");
+                assertEquals("ok", dashboard.getJSONObject("device_status").getString("status"));
+                assertEquals(CONTACT, dashboard.getJSONObject("contacts").getJSONArray("items")
+                        .getJSONObject(0).getString("title"));
+                JSONArray previewApps = dashboard.getJSONObject("apps").getJSONArray("items");
+                assertTrue(previewApps.length() > 0 && previewApps.length() <= 3);
+                assertFalse(previewApps.getJSONObject(0).has("todayMillis"));
+            }
             verifySmsExportWithoutAndroidSmsPermission(pair);
             verifyFilesBrowseAndTransfer(pair);
             try (FullAccessChannel apps = pair.open("apps")) {
@@ -168,17 +232,24 @@ public final class FullAccessContactsAndroidTest {
                 assertFalse(FullAccessGrant.isLocallyEnabled(context));
                 assertThrows(IOException.class, () -> live.query(page()));
             }
+            try (FullAccessChannel status = pair.open("device_status")) {
+                assertEquals("disabled", status.query(page()).getString("status"));
+            }
             try (FullAccessChannel after = pair.open("contacts")) {
                 assertEquals("disabled", after.query(page()).getString("status"));
             }
             try (ActivityScenario<ProfileEditorActivity> setup = ActivityScenario.launch(ProfileEditorActivity.class)) {
                 awaitToggle(setup, false);
                 hardcore.disable();
-                await("Disabling Hardcore removes Blackmail from the open Features grid", () -> {
-                    AtomicBoolean hidden = new AtomicBoolean();
-                    setup.onActivity(activity -> hidden.set(activity.findViewById(android.R.id.content)
-                            .findViewWithTag("sub_feature:blackmail") == null));
-                    return hidden.get();
+                await("Disabling Hardcore dims Device Access in the open Features grid", () -> {
+                    AtomicBoolean blocked = new AtomicBoolean();
+                    setup.onActivity(activity -> {
+                        android.widget.CompoundButton toggle = activity.findViewById(android.R.id.content)
+                                .findViewWithTag("sub_feature:blackmail");
+                        blocked.set(toggle != null && !toggle.isChecked()
+                                && ((android.view.View) toggle.getParent()).getAlpha() < 1f);
+                    });
+                    return blocked.get();
                 });
             }
             assertEquals(initialSms, context.checkSelfPermission(Manifest.permission.READ_SMS));

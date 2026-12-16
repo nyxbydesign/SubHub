@@ -43,7 +43,8 @@ public final class StoredSelectionContinuityAndroidTest {
             page.onActivity(activity -> {
                 AppSelectionPanel selection = new AppSelectionPanel(activity); panel.set(selection);
                 activity.setContentView(selection);
-                selection.bind(activity, first, () -> true, () -> { }); selection.load();
+                selection.bind(activity, first, AppSelectionPanel.Scope.CENSOR, () -> true, () -> { });
+                selection.load();
                 ListView list = selection.findViewById(R.id.app_list);
                 assertEquals(1, list.getAdapter().getCount());
                 Object adapter = list.getAdapter();
@@ -53,7 +54,8 @@ public final class StoredSelectionContinuityAndroidTest {
                 selection.reload();
                 assertSame("A pending refresh keeps the adapter", adapter, list.getAdapter());
                 assertEquals(1, list.getAdapter().getCount());
-                selection.bind(activity, second, () -> true, () -> { }); selection.load();
+                selection.bind(activity, second, AppSelectionPanel.Scope.TIME_LIMITS, () -> true, () -> { });
+                selection.load();
                 assertEquals(1, list.getAdapter().getCount());
                 assertEquals("com.example.second", ((InstalledAppCatalog.Entry) list.getAdapter().getItem(0)).packageName);
                 assertFalse(text(selection).contains("com.example.first"));
@@ -84,8 +86,10 @@ public final class StoredSelectionContinuityAndroidTest {
             }
         };
         assertTrue(source.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
-                .putStringSet(AppModeManager.KEY_INCLUDED_PACKAGES, Set.of(selected))
-                .putBoolean(AppModeManager.KEY_ALL_APPS, false).commit());
+                .putStringSet(AppModeManager.KEY_CENSOR_PACKAGES, Set.of(selected))
+                .putStringSet(AppModeManager.KEY_TIME_LIMIT_PACKAGES, Set.of(selected))
+                .putBoolean(AppModeManager.KEY_CENSOR_ALL_APPS, false)
+                .putBoolean(AppModeManager.KEY_TIME_LIMIT_ALL_APPS, false).commit());
         return source;
     }
 

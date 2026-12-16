@@ -22,9 +22,11 @@ public final class CensorPhrasesTest {
     }
 
     @Test
-    public void emptySelectionFallsBackSafely() {
-        assertTrue(CensorPhrases.build(Collections.emptySet(), Collections.emptySet())
-                .contains("BLOCKED"));
+    public void missingSelectionUsesDefaultsButExplicitEmptyOrUnsupportedSelectionStaysEmpty() {
+        assertTrue(CensorPhrases.build(null, Collections.emptySet()).contains("BLOCKED"));
+        assertTrue(CensorPhrases.build(Collections.emptySet(), Collections.emptySet()).isEmpty());
+        assertTrue(CensorPhrases.build(Collections.singleton("unsupported"),
+                new LinkedHashSet<>(Arrays.asList(" ", "\t\r", "\u00A0\u2003", null))).isEmpty());
     }
 
     @Test public void updatedCategoryPoolsKeepDistinctLabelsAndNeutralDefaults() {

@@ -23,6 +23,7 @@ import androidx.test.uiautomator.Until;
 
 import com.subhub.app.R;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
 
 import org.junit.*;
@@ -43,7 +44,7 @@ public final class PermissionSetupAndroidTest {
         onboarding = context.getSharedPreferences("subhub_onboarding", 0);
         original = new LinkedHashMap<>(onboarding.getAll());
         onboarding.edit().putBoolean("completed", true).remove("in_progress").commit();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
     }
 
     @After

@@ -5,9 +5,8 @@ import android.content.SharedPreferences;
 
 import com.subhub.app.R;
 import com.subhub.app.appmode.AppModeManager;
-import com.subhub.app.appmode.AppModePolicy;
+import com.subhub.app.appmode.AppFeatureScopes;
 import com.subhub.app.appmode.AppTimerManager;
-import com.subhub.app.commitment.CommitmentManager;
 import com.subhub.app.detection.text.TextSmutConfig;
 import com.subhub.app.penance.PaidPauseManager;
 import com.subhub.app.penance.InternalPenanceRules;
@@ -90,9 +89,7 @@ public final class AchievementManager {
     private static OwnerFacts forInternalCensor(RuntimeConfiguration image, boolean windowCapture) {
         java.util.Objects.requireNonNull(image);
         SharedPreferences settings = image.main;
-        Set<String> selected = settings.getStringSet(AppModeManager.KEY_INCLUDED_PACKAGES, Collections.emptySet());
-        int included = AppModePolicy.sanitizePackages(settings.getBoolean(AppModeManager.KEY_ALL_APPS, false)
-                ? settings.getStringSet("app_include_all_packages_v1", selected) : selected).size();
+        int included = AppFeatureScopes.effective(settings, AppFeatureScopes.censor(settings)).size();
         boolean perApp = settings.getBoolean(AppTimerManager.KEY_PER_APP_ENABLED, false);
         boolean total = settings.getBoolean(AppTimerManager.KEY_TOTAL_ENABLED, false);
         InternalPenanceRules rules = new InternalPenanceRules(image.penance);
@@ -118,7 +115,7 @@ public final class AchievementManager {
                     case "tribute_rulesmith" -> ledgerRules;
                     case "text_filter_enabled" -> explicitText ? 1 : 0;
                     case "text_filter_catalog" -> textCatalog;
-                    case "app_mode_guardian", "pact_sealed", "pact_long_haul", "hardcore_guardian",
+                    case "app_mode_guardian", "hardcore_guardian",
                             "paypal_vault", "paid_pause",
                             "wallet_paid_10", "wallet_paid_100", "wallet_paid_500", "wallet_paid_1000" -> 0;
                     default -> throw new IllegalArgumentException("Unknown INTERNAL achievement fact");
@@ -204,7 +201,7 @@ public final class AchievementManager {
                 return context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0)
                         .getBoolean(AppModeManager.KEY_ARMED, false) ? 1 : 0;
             case "app_assignment_curator":
-                return AppModeManager.observedIncludedPackages(context).size();
+                return new AppModeManager(context).getCensorPackages().size();
             case "limits_setter":
                 return new AppTimerManager(context).loadSettings().anyEnabled() ? 1 : 0;
             case "limits_dual_guard": {
@@ -220,7 +217,6 @@ public final class AchievementManager {
             }
             case "color_picker": case "text_filter_enabled": case "text_filter_catalog":
                 return current(id, new StatsRepository(context, false).retainedSnapshot());
-            case "paypal_vault": return new PayPalCredentialStore(context).vaultState().isReady() ? 1 : 0;
             case "wallet_keeper": return PenanceManager.observedEnabled(context) ? 1 : 0;
             case "tribute_rulesmith": return PenanceManager.observedRuleCount(context);
             case "paid_pause": return new PaidPauseManager(context).isEnabled() ? 1 : 0;
@@ -400,10 +396,6 @@ public final class AchievementManager {
             case "export_first": case "export_artist": return stats.getExportedImages();
             case "ntr_50": case "ntr_100": case "ntr_200": case "ntr_500": return stats.getAllCategoryCensors();
             case "legend": return getUnlockedCount();
-            case "pact_sealed":
-                return CommitmentManager.observedStarted(context) ? 1 : 0;
-            case "pact_long_haul":
-                return CommitmentManager.observedElapsedMillis(context) / 1000L;
             case "hardcore_guardian":
                 return new HardcoreModeManager(context).isEnabled() ? 1 : 0;
             case "text_filter_enabled": {
@@ -440,7 +432,6 @@ public final class AchievementManager {
 
     private static boolean ownerFeatureFact(String id) {
         switch (id) {
-            case "pact_sealed": case "pact_long_haul":
             case "hardcore_guardian": case "text_filter_enabled": case "text_filter_catalog":
             case "paypal_vault":
             case "wallet_paid_10": case "wallet_paid_100": case "wallet_paid_500": case "wallet_paid_1000":
@@ -465,7 +456,6 @@ public final class AchievementManager {
             case "time_200hr": return 2592000;
             case "streak_7": return 7;
             case "streak_30": return 30;
-            case "pact_long_haul": return 7L * 24L * 60L * 60L;
             case "export_artist": case "ntr_50": return 50;
             case "peak_50": case "ntr_500": return 500;
             case "peak_500": return 5000;
@@ -473,7 +463,7 @@ public final class AchievementManager {
             case "border_artist": return 4;
             case "ntr_100": return 100;
             case "ntr_200": return 200;
-            case "pact_sealed": case "hardcore_guardian":
+            case "hardcore_guardian":
             case "text_filter_enabled": case "paypal_vault": return 1;
             case "text_filter_catalog": return 3;
             case "wallet_paid_10": return 1_000;
@@ -523,8 +513,6 @@ public final class AchievementManager {
                 a("time_200hr", R.string.achievement_platinum_protection, R.string.achievement_desc_time_200hr, "◆", "time", R.drawable.achievement_badge_time_200hr, false),
                 a("streak_7", R.string.achievement_week_warrior, R.string.achievement_desc_streak_7, "♨", "streaks", R.drawable.achievement_badge_streak_7, false),
                 a("streak_30", R.string.achievement_month_master, R.string.achievement_desc_streak_30, "♨", "streaks", R.drawable.achievement_badge_streak_30, false),
-                a("pact_sealed", R.string.achievement_pact_sealed, R.string.achievement_desc_pact_sealed, "🔒", "pact", R.drawable.achievement_badge_pact_sealed, false),
-                a("pact_long_haul", R.string.achievement_pact_long_haul, R.string.achievement_desc_pact_long_haul, "⛓", "pact", R.drawable.achievement_badge_pact_long_haul, false),
                 a("hardcore_guardian", R.string.achievement_hardcore_guardian, R.string.achievement_desc_hardcore_guardian, "♜", "hardcore", R.drawable.achievement_badge_hardcore_guardian, false),
                 a("first_block", R.string.achievement_first_block, R.string.achievement_desc_first_block, "★", "blocks", R.drawable.achievement_badge_first_block, false),
                 a("blocks_10", R.string.achievement_getting_started, R.string.achievement_desc_blocks_10, "10", "blocks", R.drawable.achievement_badge_blocks_10, false),
@@ -539,6 +527,7 @@ public final class AchievementManager {
                 a("subliminal_100", R.string.achievement_subliminal_100, R.string.achievement_desc_subliminal_100, "◉", "subliminal", R.drawable.achievement_badge_subliminal_100, false),
                 a("subliminal_1000", R.string.achievement_subliminal_1000, R.string.achievement_desc_subliminal_1000, "◉", "subliminal", R.drawable.achievement_badge_subliminal_1000, false),
                 a("subliminal_10000", R.string.achievement_subliminal_10000, R.string.achievement_desc_subliminal_10000, "◉", "subliminal", R.drawable.achievement_badge_subliminal_10000, false),
+                a("paypal_vault", R.string.achievement_paypal_vault, R.string.achievement_desc_paypal_vault, "◆", "wallet", R.drawable.achievement_badge_paypal_vault, false),
                 a("wallet_paid_10", R.string.achievement_wallet_paid_10, R.string.achievement_desc_wallet_paid_10, "◆", "wallet", R.drawable.achievement_badge_wallet_paid_10, false),
                 a("wallet_paid_100", R.string.achievement_wallet_paid_100, R.string.achievement_desc_wallet_paid_100, "◆", "wallet", R.drawable.achievement_badge_wallet_paid_100, false),
                 a("wallet_paid_500", R.string.achievement_wallet_paid_500, R.string.achievement_desc_wallet_paid_500, "◆", "wallet", R.drawable.achievement_badge_wallet_paid_500, false),

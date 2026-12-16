@@ -1,6 +1,7 @@
 package com.subhub.app.remote.icons;
 
 import com.subhub.app.remote.PeerTransport;
+import com.subhub.app.remote.PeerMediaFrame;
 import com.subhub.app.remote.RemoteProtocol;
 import com.subhub.app.remote.RemoteStore;
 import com.subhub.app.util.RemoteAppIcon;
@@ -10,7 +11,6 @@ import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -34,6 +34,8 @@ public final class AppIconExchange {
         boolean mirrored(RemoteStore.Peer peer, String packageName);
         /** Bounded prioritized DOM projection requests (maximum 8), not package inventory. */
         List<String> wanted(RemoteStore.Peer peer);
+        /** True only when this outcome settles a new, still-authorized demand. */
+        default boolean settled(RemoteStore.Peer peer, String packageName) { return false; }
     }
 
     public interface Source {
@@ -57,16 +59,23 @@ public final class AppIconExchange {
 
     /**
      * Worker-only. Invoke AFTER controls/Tasks/Journal, BEFORE done, only when both advertise v1.
-     * Any failure aborts the phase: caller closes this connection instead of continuing outer frames.
+     * The receiving Dom reports whether this completed page settled any new demand. Any failure
+     * aborts the phase: caller closes this connection instead of continuing outer frames.
      */
-    public void exchange(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadlineNanos) throws Exception {
-        Session session = new Session(connection, peer, deadlineNanos);
+    public boolean exchange(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadlineNanos) throws Exception {
+        return exchange(connection, peer, deadlineNanos, false);
+    }
+
+    public boolean exchange(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadlineNanos, boolean binary)
+            throws Exception {
+        Session session = new Session(connection, peer, deadlineNanos, binary);
         active.add(session);
         try {
             session.check();
-            if (peer.localRole == RemoteProtocol.Role.DOM) receive(session);
-            else if (peer.localRole == RemoteProtocol.Role.SUB) serve(session);
-            else throw new SecurityException("Missing icon role");
+            if (peer.localRole == RemoteProtocol.Role.DOM) return receive(session);
+            if (peer.localRole != RemoteProtocol.Role.SUB) throw new SecurityException("Missing icon role");
+            serve(session);
+            return false;
         } finally {
             synchronized (session) { session.finished = true; }
             active.remove(session);
@@ -85,7 +94,7 @@ public final class AppIconExchange {
         }
     }
 
-    private void receive(Session s) throws Exception {
+    private boolean receive(Session s) throws Exception {
         List<String> prioritized = Objects.requireNonNull(authority.wanted(s.peer));
         if (prioritized.size() > MAX_REQUESTS) throw bad("Too many icon requests");
         List<String> wanted = new ArrayList<>(prioritized);
@@ -100,6 +109,7 @@ public final class AppIconExchange {
             packages.put(name);
         }
         s.send(s.message("icon_wants").put("packages", packages));
+        boolean progressed = false;
         for (String name : wanted) {
             s.mirror(name);
             if (!cache.containsReference(token, icon(s, name, null))) throw new SecurityException("Icon projection changed");
@@ -109,6 +119,7 @@ public final class AppIconExchange {
             if ("icon_unavailable".equals(offer.getString("type"))) {
                 // Remove a stale descriptor only while this exact reference epoch is still current.
                 if (!cache.offered(token, icon(s, name, null))) throw new SecurityException("Icon projection changed");
+                progressed |= authority.settled(s.peer, name);
                 continue;
             }
             requireType(offer, "icon_offer");
@@ -132,15 +143,12 @@ public final class AppIconExchange {
                                 || bytes.length != identity.descriptor.byteLength) throw bad("Incomplete icon end");
                         cache.complete(token, identity, bytes, () -> s.mirror(name));
                         s.send(described(s, "icon_ack", identity).put("offset", bytes.length));
+                        progressed |= authority.settled(s.peer, name);
                         break;
                     }
                     requireType(frame, "icon_chunk");
-                    String encoded = frame.getString("data");
-                    if (encoded.length() > ((MAX_CHUNK_BYTES + 2) / 3) * 4) throw bad("Oversized icon chunk");
-                    byte[] chunk;
-                    try { chunk = Base64.getDecoder().decode(encoded); }
-                    catch (IllegalArgumentException malformed) { throw bad("Invalid icon chunk encoding"); }
-                    if (!Base64.getEncoder().encodeToString(chunk).equals(encoded)) throw bad("Noncanonical icon chunk");
+                    byte[] chunk = PeerMediaFrame.read(s.connection, frame, s.binary, MAX_CHUNK_BYTES);
+                    s.mirror(name);
                     s.charge(chunk.length);
                     int offset = integer(frame, "offset", 0, identity.descriptor.byteLength);
                     if (offset > bytes.length || chunk.length > identity.descriptor.byteLength - offset)
@@ -155,7 +163,8 @@ public final class AppIconExchange {
                         bytes = next;
                         cache.partial(token, identity, bytes);
                     }
-                    s.send(described(s, "icon_ack", identity).put("offset", bytes.length));
+                    if (!s.binary || PeerMediaFrame.checkpoint(s.chunks, bytes.length, identity.descriptor.byteLength))
+                        s.send(described(s, "icon_ack", identity).put("offset", bytes.length));
                 }
             } catch (ProtocolException | JSONException | IllegalArgumentException | SecurityException invalid) {
                 cache.discard(identity);
@@ -164,6 +173,7 @@ public final class AppIconExchange {
         }
         requireType(s.read(), "icons_complete");
         s.send(s.message("icons_ack"));
+        return progressed;
     }
 
     private void serve(Session s) throws Exception {
@@ -208,10 +218,11 @@ public final class AppIconExchange {
                 s.published(name);
                 byte[] chunk = Arrays.copyOfRange(png, offset, Math.min(png.length, offset + MAX_CHUNK_BYTES));
                 s.charge(chunk.length);
-                s.send(described(s, "icon_chunk", identity).put("offset", offset)
-                        .put("data", Base64.getEncoder().encodeToString(chunk)));
+                JSONObject frame = described(s, "icon_chunk", identity).put("offset", offset);
+                s.timeout();
+                PeerMediaFrame.write(s.connection, frame, chunk, s.binary);
                 offset += chunk.length;
-                ack(s, identity, offset);
+                if (!s.binary || PeerMediaFrame.checkpoint(s.chunks, offset, png.length)) ack(s, identity, offset);
             }
             s.published(name);
             s.send(described(s, "icon_end", identity).put("offset", offset));
@@ -262,11 +273,12 @@ public final class AppIconExchange {
         final PeerTransport.Connection connection;
         final RemoteStore.Peer peer;
         final long deadline;
+        final boolean binary;
         int bytes, chunks;
         volatile boolean cancelled;
         boolean finished;
-        Session(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) {
-            this.connection = Objects.requireNonNull(connection); this.peer = Objects.requireNonNull(peer); this.deadline = deadline;
+        Session(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline, boolean binary) {
+            this.connection = Objects.requireNonNull(connection); this.peer = Objects.requireNonNull(peer); this.deadline = deadline; this.binary = binary;
         }
         void check() throws SocketTimeoutException {
             if (cancelled || !peer.identity.equals(connection.authenticatedPeerIdentity()) || !authority.current(peer))

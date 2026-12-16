@@ -46,7 +46,8 @@ public final class ProductCensorQualification {
                 context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getAll().get(CANDIDATE_SELECTION));
     }
     private static boolean candidateBuildAllowed() {
-        return CensorCandidateGate.buildAllowed(BuildConfig.REPLACEMENT_LAB_CANDIDATE, BuildConfig.VERSION_NAME);
+        return CensorCandidateGate.buildAllowed(BuildConfig.REPLACEMENT_LAB_CANDIDATE,
+                BuildConfig.BUNDLED_RELEASE_CANDIDATE, BuildConfig.VERSION_NAME);
     }
     /** A selection request only. It never changes a currently connected service owner. */
     public static void selectCandidate(Context context, boolean selected) {

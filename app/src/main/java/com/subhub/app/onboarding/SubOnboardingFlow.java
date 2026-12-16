@@ -1,19 +1,17 @@
 package com.subhub.app.onboarding;
 
 import static com.subhub.app.onboarding.OnboardingPage.detail;
-import static com.subhub.app.onboarding.OnboardingPage.setup;
 import static com.subhub.app.onboarding.OnboardingPage.story;
 
 import com.subhub.app.R;
 import com.subhub.app.onboarding.OnboardingPage.Action;
-import com.subhub.app.onboarding.OnboardingPage.Kind;
 import com.subhub.app.onboarding.OnboardingPage.Scene;
 import com.subhub.app.onboarding.OnboardingPage.Workspace;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 
-/** Sub setup introduces shared control before optional local configuration and security. */
+/** Sub setup introduces shared control before optional local configuration. */
 public final class SubOnboardingFlow {
     private SubOnboardingFlow() {}
 
@@ -34,9 +32,6 @@ public final class SubOnboardingFlow {
                                 R.string.onboarding_sub_submit_body),
                         detail(R.string.onboarding_sub_review_title,
                                 R.string.onboarding_sub_review_body)),
-                setup("sub_apps", R.string.onboarding_sub_apps_title,
-                        R.string.onboarding_sub_apps_body, Scene.LOCAL_FEATURES,
-                        Workspace.SUB, Kind.APPS),
                 story("sub_allowed_features", R.string.onboarding_sub_features_title,
                         R.string.onboarding_sub_features_body, Scene.LOCAL_FEATURES, Workspace.SUB,
                         detail(R.string.onboarding_sub_feature_control_title,
@@ -49,9 +44,6 @@ public final class SubOnboardingFlow {
                                 R.string.onboarding_sub_hardcore_choices_body),
                         detail(R.string.onboarding_sub_hardcore_payments_title,
                                 R.string.onboarding_sub_hardcore_payments_body))
-                        .action(R.string.onboarding_sub_hardcore_action, Action.HARDCORE),
-                setup("sub_security", R.string.onboarding_sub_security_title,
-                        R.string.onboarding_sub_security_body, Scene.SECURITY,
-                        Workspace.SUB, Kind.SECURITY)));
+                        .action(R.string.onboarding_sub_hardcore_action, Action.HARDCORE)));
     }
 }

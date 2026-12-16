@@ -22,7 +22,12 @@ import java.util.UUID;
 public final class RemoteConfiguration {
     public static final int SCHEMA=1;
     public static final String MINIMUM_APP_VERSION="0.6.5-0";
-    public static final String DURATION_PREFS="subhub_service_duration_ui";
+    /** Historical settings namespace kept for stored configuration compatibility. */
+    public static final String DURATION_PREFS = "subhub_service_duration_ui";
+
+    public static JSONObject permanentService() throws JSONException {
+        return RemoteSessionCommands.Duration.permanent().json();
+    }
     private RemoteConfiguration(){}
 
     public static JSONObject validate(JSONObject input) throws JSONException {
@@ -38,7 +43,7 @@ public final class RemoteConfiguration {
         text(contract,"name",160,false);text(contract,"author",160,true);text(contract,"description",4000,true);
         text(contract,"version",64,false);text(contract,"minimumAppVersion",64,false);
         SemanticVersion.parse(contract.getString("version"));
-        if(SemanticVersion.parse(installedVersion).compareTo(SemanticVersion.parse(contract.getString("minimumAppVersion")))<0) {
+        if(SemanticVersion.parseInstalled(installedVersion).compareTo(SemanticVersion.parse(contract.getString("minimumAppVersion")))<0) {
             throw new IllegalArgumentException("Contract needs a newer app version");
         }
         if(RemoteProtocol.integer(contract,"createdAt")<=0 || RemoteProtocol.integer(contract,"updatedAt")<=0)throw new IllegalArgumentException("Invalid contract date");
@@ -73,12 +78,7 @@ public final class RemoteConfiguration {
             if(previous!=null && previous!=length)throw new IllegalArgumentException("Conflicting asset size");
             total+=length;if(total>RemoteAssets.MAX_TOTAL_BYTES)throw new IllegalArgumentException("Contract asset limit exceeded");
         }
-        JSONObject apps=input.getJSONObject("apps");keys(apps,"all","packages","allowances");
-        if(!(apps.get("all") instanceof Boolean))throw new IllegalArgumentException("Invalid app scope");
-        JSONArray packages=apps.getJSONArray("packages");
-        if(packages.length()>512)throw new IllegalArgumentException("Too many selected apps");
-        Set<String> selected=new HashSet<>();
-        for(int i=0;i<packages.length();i++)if(!selected.add(packageName(packages.getString(i))))throw new IllegalArgumentException("Duplicate app selection");
+        JSONObject apps=input.getJSONObject("apps");AppScopeContractFields.validate(apps);
         JSONObject allowances=apps.getJSONObject("allowances");
         if(allowances.length()>512)throw new IllegalArgumentException("Too many app allowances");
         java.util.Iterator<String> names=allowances.keys();
@@ -116,6 +116,7 @@ public final class RemoteConfiguration {
         if(!included.equals(ConfigurationSchema.SECTIONS))throw new IllegalArgumentException("Incomplete active configuration");
         com.subhub.app.tasks.TaskContractFields.expandLegacy(sections);
         ExtraTimeContractFields.expandLegacy(sections);
+        ConfigurationSettingCatalog.retireWatchedAppRule(sections.getJSONObject("wallet"));
         for(String section:included) {
             Set<String> fields=new HashSet<>();sections.getJSONObject(section).keys().forEachRemaining(fields::add);
             if(!fields.equals(ConfigurationSettingCatalog.keys(section)))throw new IllegalArgumentException("Incomplete active settings");
@@ -124,8 +125,7 @@ public final class RemoteConfiguration {
     }
 
     public static Set<String> selected(JSONObject configuration) throws JSONException {
-        Set<String> result=new LinkedHashSet<>();JSONArray rows=configuration.getJSONObject("apps").getJSONArray("packages");
-        for(int i=0;i<rows.length();i++)result.add(packageName(rows.getString(i)));return result;
+        return new LinkedHashSet<>(AppScopeContractFields.censor(configuration).selected());
     }
 
     static String packageName(String value) {

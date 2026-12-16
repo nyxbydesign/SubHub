@@ -140,10 +140,17 @@ public final class RelationshipUi {
         public final List<Participant> localParticipants;
         public final List<Edge> eligibleSubs;
         public final Edge governingDom;
+        /** The display profile read for this exact governing edge. */
+        public final ProfileData governingDomProfile;
         public final List<Operation> operations;
 
         public Snapshot(boolean supported, String revision, List<Participant> localParticipants,
                 List<Edge> eligibleSubs, Edge governingDom, List<Operation> operations) {
+            this(supported, revision, localParticipants, eligibleSubs, governingDom, null, operations);
+        }
+
+        public Snapshot(boolean supported, String revision, List<Participant> localParticipants,
+                List<Edge> eligibleSubs, Edge governingDom, ProfileData governingDomProfile, List<Operation> operations) {
             this.localParticipants = copy(localParticipants);
             this.eligibleSubs = copy(eligibleSubs);
             this.operations = copy(operations);
@@ -162,6 +169,9 @@ public final class RelationshipUi {
             this.supported = supported;
             this.revision = supported ? required(revision, "snapshot revision") : null;
             this.governingDom = governingDom;
+            if (governingDom == null && governingDomProfile != null)
+                throw new IllegalArgumentException("Profile requires a governing edge");
+            this.governingDomProfile = governingDomProfile;
         }
     }
 

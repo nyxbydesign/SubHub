@@ -33,6 +33,7 @@ import com.subhub.app.relationships.RelationshipPresentation;
 import com.subhub.app.relationships.RelationshipRecoveryUi;
 import com.subhub.app.relationships.RelationshipUi;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.security.SubFeaturePolicy;
@@ -94,7 +95,7 @@ public final class RemoteLinkingControlsAndroidTest {
         assertTrue(target.getSharedPreferences(FavoriteSubStore.PREFERENCES_NAME, 0).edit().clear().commit());
         assertTrue(target.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
                 .putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.BOTH.name()).commit());
-        assertTrue(ControllerPinManager.setPin(target, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(target, "2468"));
         prefix = "native-local-link-" + UUID.randomUUID() + "-";
         owned = new ContextWrapper(target) {
             @Override public Context getApplicationContext() { return this; }
@@ -114,8 +115,8 @@ public final class RemoteLinkingControlsAndroidTest {
         provider = new FormalRelationshipProvider(owned, store); receiptOwner = provider;
         People.installKeyholder(new RemoteKeyholder(owned, store,
                 new RemoteSecrets(owned, "owned-secrets", "subhub.test.native-local-link." + prefix)));
-        assertTrue(ControllerPinManager.setPin(owned, "624871"));
-        assertTrue(ControllerPinManager.verify(owned, "624871"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(owned, "624871"));
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(owned, "624871"));
         RelationshipUi.install(provider);
     }
 

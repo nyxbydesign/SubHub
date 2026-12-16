@@ -23,7 +23,9 @@ import com.subhub.app.remote.RemotePersonRepository;
 import com.subhub.app.remote.RemoteProtocol;
 import com.subhub.app.remote.RemoteSession;
 import com.subhub.app.remote.RemoteStore;
+import com.subhub.app.remote.TimedPairingFixture;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.settings.SettingsRepository;
@@ -61,7 +63,7 @@ public final class JournalCurrentAudienceAndroidTest {
         InstrumentationRegistry.getInstrumentation().getUiAutomation();
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
         new SettingsRepository(context).preferences().edit().putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.BOTH.name()).commit();
-        assertTrue(ControllerPinManager.setPin(context, "2468")); unlockDom();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468")); unlockDom();
         root = new File(context.getCacheDir(), "journal-current-" + UUID.randomUUID()); assertTrue(root.mkdir());
         dn = "journal-current-dom-" + UUID.randomUUID(); sn = "journal-current-sub-" + UUID.randomUUID();
         dj = "journal-current-dj-" + UUID.randomUUID(); sj = "journal-current-sj-" + UUID.randomUUID();
@@ -75,19 +77,14 @@ public final class JournalCurrentAudienceAndroidTest {
         serving = Executors.newSingleThreadExecutor(); pair();
     }
     private static byte[] seed() { byte[] bytes = new byte[32]; new SecureRandom().nextBytes(bytes); return bytes; }
-    private void unlockDom() { assertTrue(ControllerPinManager.verify(context, "2468")); ControllerPinManager.enterDomMode(); }
+    private void unlockDom() { assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468")); ControllerWorkspaceTestFixture.selectDom(); }
     private static Object storage(RemoteStore store, String name, Class<?>[] types, Object... args) throws Exception {
         Method method = RemoteStore.class.getDeclaredMethod(name, types); method.setAccessible(true); return method.invoke(store, args);
     }
     private void pair() throws Exception {
         unlockDom(); PairingInvite invite = PairingInvite.create(dt.localIdentity(), dt.inviteRoute(), System.currentTimeMillis());
-        storage(dom,"saveInvite",new Class<?>[]{PairingInvite.class},invite);
-        storage(dom,"bindInvite",new Class<?>[]{String.class,String.class,String.class,long.class},invite.id,st.localIdentity(),invite.tokenHash(),System.currentTimeMillis());
-        storage(dom,"describeCandidate",new Class<?>[]{String.class,String.class,String.class,String.class},invite.id,st.localIdentity(),"Synthetic Sub",st.inviteRoute());
-        storage(dom,"approveInvite",new Class<?>[]{String.class,String.class,String.class,long.class},invite.id,st.localIdentity(),"Synthetic Sub",System.currentTimeMillis());
-        storage(sub,"acceptInvite",new Class<?>[]{PairingInvite.class,String.class},invite,"Synthetic Dom");
-        storage(dom,"activate",new Class<?>[]{String.class,String.class},st.localIdentity(),invite.id);
-        storage(sub,"activate",new Class<?>[]{String.class,String.class},dt.localIdentity(),invite.id);
+        TimedPairingFixture.activeDom(dom, invite, st.localIdentity(), "Synthetic Sub", st.inviteRoute());
+        TimedPairingFixture.activeSub(sub, invite, st.localIdentity(), "Synthetic Dom");
         dp=dom.peer(st.localIdentity(),invite.id);sp=sub.peer(dt.localIdentity(),invite.id);
         assertEquals(RemoteStore.State.ACTIVE,dp.state);assertEquals(RemoteStore.State.ACTIVE,sp.state);
     }
@@ -95,7 +92,7 @@ public final class JournalCurrentAudienceAndroidTest {
         RemoteAssets assets=new RemoteAssets(new File(root,runtime==dr?"empty-dom":"empty-sub"));
         return new RemoteSession.Hooks(){
             public int journalVersion(){return 1;}
-            public void journal(PeerTransport.Connection connection,RemoteStore.Peer peer,long deadline)throws Exception {JournalPeer.exchange(runtime,connection,peer,deadline);}
+            public boolean journal(PeerTransport.Connection connection,RemoteStore.Peer peer,long deadline)throws Exception {return JournalPeer.exchange(runtime,connection,peer,deadline);}
             public void prepare(RemoteStore.Peer peer){}
             public void received(RemoteStore.Peer peer,RemoteProtocol.Stream stream){}
             public List<RemoteSession.AssetNeed> missingAssets(RemoteStore.Peer peer){return List.of();}

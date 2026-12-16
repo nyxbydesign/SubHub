@@ -22,11 +22,11 @@ import com.subhub.app.R;
 import com.subhub.app.capture.CensorRenderer;
 import com.subhub.app.databinding.ActivityExportWorkspaceBinding;
 import com.subhub.app.detection.DetectionEngine;
-import com.subhub.app.security.ControllerPinGate;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.util.PreferencePage;
 import com.subhub.app.util.PrimaryHeader;
+import com.subhub.app.util.SubHubNavigation;
 import com.subhub.app.util.StateToggle;
 import com.subhub.app.util.ThemedDialogs;
 import java.io.*;
@@ -98,6 +98,7 @@ public class ExportWorkspaceActivity extends PreferencePage {
         setContentView(binding.getRoot());
         page = binding.exportPage;
         PrimaryHeader.bindSecondary(binding.getRoot(), R.string.export_workspace_title, false);
+        SubHubNavigation.attachSecondary(this, binding.getRoot(), SubHubNavigation.Screen.CENSOR);
         PrimaryHeader.backButton(binding.getRoot()).setOnClickListener(view -> finish());
         pick = binding.buttonPickImages;
         pick.setOnClickListener(view -> picker.launch(new String[] {"image/*", "video/*"}));
@@ -192,15 +193,14 @@ public class ExportWorkspaceActivity extends PreferencePage {
     }
 
     private void openAppearance(boolean categories) {
-        ControllerPinGate.require(
-                this,
-                () ->
-                        startActivity(
-                                new Intent(this, ExportAppearanceActivity.class)
-                                        .putExtra(
-                                                ExportAppearanceActivity.EXTRA_SHOW_CATEGORIES,
-                                                categories)),
-                false);
+        ControllerPinManager.LocalProtectionAccess access = ControllerPinManager.isSessionUnlocked()
+                ? ControllerPinManager.LocalProtectionAccess.GRANTED : ControllerPinManager.localProtectionAccess();
+        if (access == ControllerPinManager.LocalProtectionAccess.DENIED) {
+            notice(getString(R.string.controller_pin_unlock_title));
+            return;
+        }
+        startActivity(new Intent(this, ExportAppearanceActivity.class)
+                .putExtra(ExportAppearanceActivity.EXTRA_SHOW_CATEGORIES, categories));
     }
     private void select(List<Uri> uris) {
         if (uris == null || uris.isEmpty()) return;
@@ -421,7 +421,7 @@ public class ExportWorkspaceActivity extends PreferencePage {
                      settings.loadDetectionPreset().getCustomImageDimension(), settings.loadDetectionPreset().getCustomImageCount()))) {
             engine.initialize(); Bitmap output = image.copy(Bitmap.Config.ARGB_8888, true);
             if (output == null) throw new IOException("Preview unavailable");
-            try { renderer.draw(output, image, engine.detect(image), settings.loadAppearance()); return output; }
+            try { renderer.draw(output, image, engine.detect(image), settings.loadExportAppearance()); return output; }
             catch (Exception e) { output.recycle(); throw e; }
         } finally { image.recycle(); }
     }
@@ -437,8 +437,12 @@ public class ExportWorkspaceActivity extends PreferencePage {
         boolean editable = !preparing && !running;
         pick.setEnabled(editable); configure.setEnabled(editable);
         areas.setEnabled(editable);
-        ControllerPinGate.markLocked(configure);
-        ControllerPinGate.markLocked(areas);
+        boolean unlocked = ControllerPinManager.isDomModeActive();
+        for (View action : new View[] {configure, areas}) {
+            action.setAlpha(unlocked ? 1f : .45f);
+            androidx.core.view.ViewCompat.setStateDescription(action,
+                    unlocked ? null : getString(R.string.controller_pin_unlock_title));
+        }
         setChoicesEnabled(qualityChoices, editable);
         setChoicesEnabled(detectionChoices, editable); mute.setEnabled(editable); deletion.setEnabled(editable);
         previewSelection.setEnabled(editable);
@@ -575,7 +579,15 @@ public class ExportWorkspaceActivity extends PreferencePage {
             return ExportMedia.publish(this, store, store.items(temporaryJob).get(0), file, false);
         } finally { if (file.exists() && !file.delete()) file.deleteOnExit(); }
     }
-    @Override protected void onResume() { super.onResume(); if (binding != null) refreshSummary(); main.removeCallbacks(refresh); main.post(refresh); }
+    @Override protected void onResume() {
+        super.onResume();
+        if (binding != null) {
+            SubHubNavigation.bind(this, findViewById(android.R.id.content), SubHubNavigation.Screen.CENSOR);
+            refreshSummary();
+        }
+        main.removeCallbacks(refresh);
+        main.post(refresh);
+    }
     @Override protected void onPause() { main.removeCallbacks(refresh); super.onPause(); }
     @Override protected void onSaveInstanceState(Bundle state) {
         state.putInt("preview_index", previewIndex);

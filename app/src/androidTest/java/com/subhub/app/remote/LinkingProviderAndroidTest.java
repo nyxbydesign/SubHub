@@ -6,6 +6,7 @@ import com.subhub.app.relationships.RelationshipUi;
 import com.subhub.app.relationships.RelationshipRecoveryUi;
 import com.subhub.app.relationships.RelationshipPreparationKey;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.settings.SettingsRepository;
 import java.util.ArrayList;
@@ -49,7 +50,7 @@ public final class LinkingProviderAndroidTest extends LinkingFixture {
         assertEquals(1,locked.snapshot.localParticipants.size());assertEquals(RelationshipUi.Role.SUB,locked.snapshot.localParticipants.get(0).role);
         assertTrue(locked.summaries.isEmpty());assertTrue(locked.snapshot.operations.isEmpty());assertTrue(locked.snapshot.eligibleSubs.isEmpty());
         assertThrows(ExecutionException.class,()->await(real.confirmLocal(prepared.operationId,prepared.requestDigest)));
-        assertTrue(ControllerPinManager.verify(context,"624871"));
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,"624871"));
         assertEquals(RelationshipRecoveryUi.ReviewResult.Kind.REVIEW,await(real.reviewLocal(prepared.operationId,prepared.requestDigest)).kind);
     }
     @Test public void roleChangeAddsOnlyCurrentLocalRefsAndOldMissingKeyStaysUnknown()throws Exception{
@@ -88,7 +89,7 @@ public final class LinkingProviderAndroidTest extends LinkingFixture {
         RelationshipUi.Snapshot locked=await(real.snapshot());assertEquals(1,locked.localParticipants.size());
         assertEquals(RelationshipUi.Role.SUB,locked.localParticipants.get(0).role);assertTrue(sub[0]>=5);assertEquals(0,dom[0]);assertEquals(0,all[0]);
     }
-    @Test public void freshLegacyAuthorizationRejectsLockAndRoleChangesAfterReceiptAcknowledgement()throws Exception{
+    @Test public void enrollmentRechecksWorkspaceAndRoleAfterReceiptAcknowledgement()throws Exception{
         FormalRelationshipProvider real=provider();await(real.snapshot());
         com.subhub.app.security.KeyholderProvider actual=com.subhub.app.people.People.keyholder();
         java.util.concurrent.atomic.AtomicInteger change=new java.util.concurrent.atomic.AtomicInteger();int[] observations={0},forbidden={0};
@@ -107,7 +108,7 @@ public final class LinkingProviderAndroidTest extends LinkingFixture {
                     }catch(Exception failure){throw new AssertionError(failure);}
                     observations[0]++;
                     if(selected==1)ControllerPinManager.enterSubMode();
-                    else context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME,0).edit().putString(DeviceRolePreferences.KEY_MODE,"SUB_ONLY").commit();
+                    else context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME,0).edit().putString(DeviceRolePreferences.KEY_MODE,"DOM_ONLY").commit();
                 }
                 return actual.state();
             }
@@ -115,10 +116,10 @@ public final class LinkingProviderAndroidTest extends LinkingFixture {
             public com.subhub.app.security.ControllerAuthenticator.Result verifyCode(String code){return actual.verifyCode(code);}
         });
         try{
-            change.set(1);SecurityException lock=assertThrows(SecurityException.class,()->store.saveInvite(PairingInvite.create(DOM,"fixture",System.currentTimeMillis())));
+            change.set(1);SecurityException lock=assertThrows(SecurityException.class,()->TimedPairingFixture.stageSub(store, PairingInvite.create(DOM,"fixture",System.currentTimeMillis()), "Owned Dom"));
             assertTrue(LinkingWitness.acknowledgedRejection(lock));assertEquals(0,count("invites"));
-            assertTrue(ControllerPinManager.verify(context,"624871"));change.set(2);
-            assertThrows(SecurityException.class,()->store.saveInvite(PairingInvite.create(DOM,"fixture",System.currentTimeMillis())));
+            assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,"624871"));change.set(2);
+            assertThrows(SecurityException.class,()->TimedPairingFixture.stageSub(store, PairingInvite.create(DOM,"fixture",System.currentTimeMillis()), "Owned Dom"));
             assertEquals(0,count("invites"));assertEquals(0,count("peers"));assertEquals(0,count("formal_governing_slots"));assertEquals(2,observations[0]);assertEquals(0,forbidden[0]);
         }finally{com.subhub.app.people.People.installKeyholder(actual);}
     }
@@ -129,16 +130,16 @@ public final class LinkingProviderAndroidTest extends LinkingFixture {
         java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
         try{
             PairingInvite first=PairingInvite.create(DOM,"fixture",System.currentTimeMillis());
-            store.authorityAccess(()->{secrets.savePending(first);store.acceptInvite(first,"First");return null;});
+            store.authorityAccess(()->{secrets.savePending(first);RetainedPairingFixture.pendingSub(store, first, "First");return null;});
             java.util.concurrent.CountDownLatch captured=new java.util.concurrent.CountDownLatch(1),replacement=new java.util.concurrent.CountDownLatch(1);
             java.util.concurrent.Future<Boolean> delayed=worker.submit(()->{
                 String expected=store.authorityAccess(()->secrets.pendingLink(first.id));captured.countDown();
                 assertTrue(replacement.await(10,TimeUnit.SECONDS));return store.authorityAccess(()->secrets.removePendingIfMatches(first.id,expected));
             });
-            assertTrue(captured.await(10,TimeUnit.SECONDS));assertTrue(store.cancelPendingPeer(DOM,first.id));assertNull(secrets.pendingLink(first.id));
-            assertTrue(ControllerPinManager.verify(context,"624871"));
+            assertTrue(captured.await(10,TimeUnit.SECONDS));assertTrue(cancelFixtureInvite(first, PairingLifecycleClock.Direction.ACCEPT));assertNull(secrets.pendingLink(first.id));
+            assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,"624871"));
             PairingInvite second=PairingInvite.restore(first.link().replace("&peer="+DOM,"&peer="+SUB));
-            store.authorityAccess(()->{secrets.savePending(second);store.acceptInvite(second,"Second");return null;});
+            store.authorityAccess(()->{secrets.savePending(second);RetainedPairingFixture.pendingSub(store, second, "Second");return null;});
             replacement.countDown();assertFalse(delayed.get(10,TimeUnit.SECONDS));assertEquals(second.link(),secrets.pendingLink(second.id));
             assertEquals(RemoteStore.State.PENDING,store.peer(SUB,second.id).state);
             PairingService pairing=new PairingService(store,secrets,endpoint(repeat('c')),feature.keyholder,()->ControllerPinManager.isDomModeActive()&&ControllerPinManager.isConfigured(context),"Owned local");
@@ -156,7 +157,8 @@ public final class LinkingProviderAndroidTest extends LinkingFixture {
         };
         RemoteStore applicationStore=new RemoteStore(mapped);handles.add(applicationStore);assertTrue(applicationStore.isApplicationDatabase());
         // No relationship adapter was attached: the default-path writer itself must install continuity.
-        PairingInvite invite=PairingInvite.create(DOM,"fixture",System.currentTimeMillis());applicationStore.acceptInvite(invite,"Owned Dom");
+        PairingInvite invite=PairingInvite.create(DOM,"fixture",System.currentTimeMillis());TimedPairingFixture.stageSub(applicationStore, invite, "Owned Dom");
+        TimedPairingFixture.approveSub(applicationStore, invite, SUB);
         assertNotNull(applicationStore.attachedWitness);assertEquals(1,count("formal_governing_slots"));
         FormalRelationshipProvider cleanup=new FormalRelationshipProvider(context,store);providers.add(cleanup);
         RemoteSecrets secrets=new RemoteSecrets(context,"owned-secrets","subhub.test.formal."+prefix);secrets.savePending(invite);
@@ -168,7 +170,7 @@ public final class LinkingProviderAndroidTest extends LinkingFixture {
             assertTrue(feature.recoveryReady());assertEquals(com.subhub.app.security.KeyholderProvider.State.NONE,installed.state());
             for(RemoteStore handle:handles)handle.close();
             byte[] databaseImage=java.nio.file.Files.readAllBytes(owned.toPath()),markerImage=java.nio.file.Files.readAllBytes(marker().toPath());
-            applicationStore.activate(DOM,invite.id);assertEquals(RemoteStore.State.ACTIVE,applicationStore.peer(DOM,invite.id).state);
+            TimedPairingFixture.activate(applicationStore, invite, DOM);assertEquals(RemoteStore.State.ACTIVE,applicationStore.peer(DOM,invite.id).state);
             for(RemoteStore handle:handles)handle.close();
             try(java.io.FileOutputStream output=new java.io.FileOutputStream(owned)){output.write(databaseImage);output.getFD().sync();}
             java.nio.file.Files.write(marker().toPath(),markerImage);
@@ -176,7 +178,7 @@ public final class LinkingProviderAndroidTest extends LinkingFixture {
             assertEquals(com.subhub.app.security.KeyholderProvider.State.UNAVAILABLE,installed.state());assertTrue(feature.controlsLocal());
             int[] granted={0};assertFalse(installed.withLocalAuthority(()->{granted[0]++;return true;}));assertEquals(0,granted[0]);
             String original=context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME,0).getString("controller_pin_hash","");
-            assertFalse(ControllerPinManager.setPin(context,"735982"));assertEquals(original,context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME,0).getString("controller_pin_hash",""));
+            assertFalse(ControllerPinManager.enableBoth(context,"735982"));assertEquals(original,context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME,0).getString("controller_pin_hash",""));
             PeerTransport endpoint=new PeerTransport(){public String localIdentity(){return SUB;}public String inviteRoute(){return "fixture";}public Connection connect(String identity,String route,long timeout){throw new AssertionError();}public Connection accept(long timeout){throw new AssertionError();}public void close(){}};
             PairingService pairing=new PairingService(applicationStore,secrets,endpoint,feature.keyholder,ControllerPinManager::isDomModeActive,"Owned Sub");
             java.io.ByteArrayOutputStream replies=new java.io.ByteArrayOutputStream();
@@ -244,7 +246,7 @@ public final class LinkingProviderAndroidTest extends LinkingFixture {
     }
     @Test public void authenticatedRevokedResponseCommitsAndAcknowledgesWhileControllerIsLocked()throws Exception{
         FormalRelationshipProvider real=provider();await(real.snapshot());
-        PairingInvite invite=PairingInvite.create(DOM,"fixture",System.currentTimeMillis());store.saveInvite(invite);store.bindInvite(invite.id,SUB,invite.tokenHash(),System.currentTimeMillis());store.approveInvite(invite.id,SUB,"Owned Sub",System.currentTimeMillis());store.activate(SUB,invite.id);
+        PairingInvite invite=PairingInvite.create(DOM,"fixture",System.currentTimeMillis());TimedPairingFixture.activeDom(store, invite, SUB, "Owned Sub");
         RemoteStore.Peer peer=store.peer(SUB,invite.id);int[] revoked={0};store.onRevoked((identity,generation)->{assertFalse(Thread.holdsLock(store));assertEquals(RemoteStore.State.REVOKED,store.peer(identity,generation).state);revoked[0]++;});
         RemoteSession session=new RemoteSession(store,endpoint(DOM),new RemoteSession.Hooks(){
             public void prepare(RemoteStore.Peer current){throw new AssertionError("Revoked peer reached protected exchange");}public void received(RemoteStore.Peer current,RemoteProtocol.Stream stream){}public java.util.List<RemoteSession.AssetNeed> missingAssets(RemoteStore.Peer current){return java.util.Collections.emptyList();}public RemoteAssets assets(RemoteStore.Peer current){return null;}public void complete(RemoteStore.Peer current){}
@@ -258,7 +260,8 @@ public final class LinkingProviderAndroidTest extends LinkingFixture {
     @Test public void restoredRevokedBackgroundPeerCannotReachActualProfileOrCredentialHooks()throws Exception{
         FormalRelationshipProvider real=provider();await(real.snapshot());
         RemoteSecrets secrets=new RemoteSecrets(context,"owned-secrets","subhub.test.formal."+prefix);
-        PairingInvite invite=PairingInvite.create(DOM,"fixture",System.currentTimeMillis());store.acceptInvite(invite,"Legacy active Dom");store.activate(DOM,invite.id);
+        PairingInvite invite=PairingInvite.create(DOM,"fixture",System.currentTimeMillis());RetainedPairingFixture.pendingSub(store, invite, "Legacy active Dom");
+        RetainedPairingFixture.activateRetainedPeer(store, DOM, invite.id);
         RemoteFeature feature=new RemoteFeature(context,store,secrets);PeerTransport endpoint=endpoint(SUB);
         java.lang.reflect.Method factory=RemoteFeature.class.getDeclaredMethod("session",PeerTransport.class);factory.setAccessible(true);RemoteSession session=(RemoteSession)factory.invoke(feature,endpoint);
         java.lang.reflect.Field callbacks=RemoteSession.class.getDeclaredField("hooks");callbacks.setAccessible(true);RemoteSession.Hooks hooks=(RemoteSession.Hooks)callbacks.get(session);
@@ -278,18 +281,31 @@ public final class LinkingProviderAndroidTest extends LinkingFixture {
             java.lang.reflect.Field active=RemoteFeature.class.getDeclaredField("endpoint");active.setAccessible(true);assertNull(active.get(feature));
         }finally{feature.shutdownForTest();}
     }
+    private boolean cancelFixtureInvite(PairingInvite invite, PairingLifecycleClock.Direction direction) {
+        PairingLifecycleClock.Source clock = TimedPairingFixture.clock(invite);
+        return store.cancelPairingOperation(invite.id, invite.id, direction, null, clock.observe(), clock);
+    }
+
     @Test public void legacyPendingCancelCannotRevokeActiveRelationship()throws Exception{
         FormalRelationshipProvider real=provider();await(real.snapshot());
-        PairingInvite invite=PairingInvite.create(DOM,"fixture",1000);store.acceptInvite(invite,"Dom");
+        PairingInvite invite=PairingInvite.create(DOM,"fixture",1000);RetainedPairingFixture.pendingSub(store, invite, "Dom");
         RemoteSecrets secrets=new RemoteSecrets(context,"owned-secrets","subhub.test.formal."+prefix);
         RemoteKeyholder authenticator=new RemoteKeyholder(context,store,secrets);
         String seed=store.authorityAccess(()->authenticator.provisionSub(store.peer(DOM,invite.id),SUB));
-        store.activate(DOM,invite.id);ControllerPinManager.enterSubMode();
-        assertEquals(com.subhub.app.security.ControllerAuthenticator.Result.SUCCESS,store.authorityAccess(()->authenticator.verifyCode(com.subhub.app.security.Totp.code(seed,System.currentTimeMillis()/com.subhub.app.security.Totp.STEP_MILLIS))));
-        assertFalse(store.cancelPendingPeer(DOM,invite.id));
-        assertThrows(SecurityException.class,()->store.cancelInvite(invite.id));
+        RetainedPairingFixture.activateRetainedPeer(store, DOM, invite.id);ControllerPinManager.enterSubMode();
+        com.subhub.app.people.ProfileData profile = new com.subhub.app.people.ProfileData(
+                "Paired Dom", "Retained identity", "", "Woman", 34);
+        assertTrue(RemoteProfiles.receive(store, store.peer(DOM, invite.id),
+                RemoteProfiles.encode(profile, RemoteProtocol.Role.DOM, true), true, false));
+        RelationshipUi.Snapshot paired = await(real.snapshot());
+        assertEquals(RemotePersonRepository.id(store.peer(DOM, invite.id)), paired.governingDom.personId);
+        assertEquals(profile, paired.governingDomProfile);
+        assertEquals(com.subhub.app.security.ControllerAuthenticator.Result.SUCCESS,store.authorityAccess(()->com.subhub.app.people.People.keyholder().verifyCode(com.subhub.app.security.Totp.code(seed,System.currentTimeMillis()/com.subhub.app.security.Totp.STEP_MILLIS))));
+        assertFalse(cancelFixtureInvite(invite, PairingLifecycleClock.Direction.ACCEPT));
+        assertFalse(cancelFixtureInvite(invite, PairingLifecycleClock.Direction.CREATE));
         assertEquals(RemoteStore.State.ACTIVE,store.peer(DOM,invite.id).state);assertEquals(1,count("formal_governing_slots"));
         store.revoke(DOM,invite.id);assertEquals(RemoteStore.State.REVOKED,store.peer(DOM,invite.id).state);assertEquals(0,count("formal_governing_slots"));
+        assertNull(await(real.snapshot()).governingDomProfile);
     }
 }
 

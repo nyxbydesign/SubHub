@@ -24,6 +24,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 
 import com.subhub.app.R;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.subliminal.SubliminalSettingsActivity;
 import com.subhub.app.subliminal.SubliminalSettingsRepository;
 import com.subhub.app.util.SelectionGrid;
@@ -52,7 +53,7 @@ public final class CensorUxRedesignAndroidTest {
         preferences = new SettingsRepository(context).preferences();
         saved = new LinkedHashMap<>(preferences.getAll());
         wasDom = ControllerPinManager.isDomModeActive();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         new FeatureModuleManager(context).save(true, true, true);
     }
 
@@ -72,7 +73,7 @@ public final class CensorUxRedesignAndroidTest {
             }
         }
         assertTrue(edit.commit());
-        if (wasDom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+        if (wasDom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
     }
 
     @Test public void coreChoicesPrecedeCollapsedAppearanceAndCompatibilityDetails() {
@@ -146,6 +147,39 @@ public final class CensorUxRedesignAndroidTest {
         }
     }
 
+    @Test public void mediaOffKeepsTextIndependentAndRestoresPriorCategories() throws Exception {
+        SettingsRepository repository = new SettingsRepository(context);
+        Set<String> selected = Set.of("breasts", "face_female");
+        repository.saveDetection(25, selected);
+        preferences.edit().putBoolean(SettingsRepository.KEY_TEXT_SMUT_ENABLED, true).commit();
+        SharedPreferences editorState = context.getSharedPreferences("censor_media_editor_state", Context.MODE_PRIVATE);
+        Set<String> originalMemory = editorState.getStringSet("local", null);
+        try (ActivityScenario<SettingsActivity> scenario = ActivityScenario.launch(SettingsActivity.class)) {
+            onView(withId(R.id.radio_preset_off)).perform(revealAboveNavigation(), click());
+            assertTrue(new FeatureModuleManager(context).isCensorEnabled());
+            assertFalse(repository.isMediaCensorEnabled());
+            assertTrue(repository.loadTextSmutConfig().isEnabled());
+            assertEquals(0, com.subhub.app.configuration.ConfigurationSchema.captureSection(context, "censor")
+                    .getJSONArray(SettingsRepository.KEY_ENABLED_CATEGORIES).length());
+            scenario.recreate();
+            scenario.onActivity(activity ->
+                    assertTrue(((CompoundButton) activity.findViewById(R.id.radio_preset_off)).isChecked()));
+            onView(withId(R.id.switch_smut_text)).perform(revealAboveNavigation(), click());
+            assertFalse(repository.loadTextSmutConfig().isEnabled());
+            onView(withId(R.id.switch_smut_text)).perform(revealAboveNavigation(), click());
+            assertTrue(repository.loadTextSmutConfig().isEnabled());
+            assertFalse(repository.isMediaCensorEnabled());
+            onView(withId(R.id.radio_preset_low)).perform(revealAboveNavigation(), click());
+            assertEquals(selected, repository.loadMediaCategories());
+            assertTrue(repository.loadTextSmutConfig().isEnabled());
+        } finally {
+            SharedPreferences.Editor restore = editorState.edit();
+            if (originalMemory == null) restore.remove("local");
+            else restore.putStringSet("local", originalMemory);
+            assertTrue(restore.commit());
+        }
+    }
+
     @Test public void legacyAnusOnlyUsesTheCombinedAssTileAndSavesBothClassesOnEnable() {
         SettingsRepository repository = new SettingsRepository(context);
         repository.saveDetection(25, new LinkedHashSet<>(java.util.Arrays.asList("anus", "face")));
@@ -175,6 +209,55 @@ public final class CensorUxRedesignAndroidTest {
             assertTrue(preferences.getStringSet(SettingsRepository.KEY_CUSTOM_PHRASES, Collections.emptySet()).contains("NICE TRY"));
             assertFalse(ControllerPinManager.isDomModeActive());
         }
+    }
+
+    @Test public void phraseSelectionControlsLiveLabelsAndExportKeepsItsOwnToggle() throws Exception {
+        SettingsRepository repository = new SettingsRepository(context);
+        assertTrue(preferences.edit().remove(SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES)
+                .remove(SettingsRepository.KEY_CUSTOM_PHRASES)
+                .putBoolean(SettingsRepository.KEY_SHOW_TEXT, false).commit());
+        assertTrue(repository.loadAppearance().isShowText());
+        try (ActivityScenario<SettingsActivity> scenario = ActivityScenario.launch(SettingsActivity.class)) {
+            onView(withId(R.id.button_appearance_details)).perform(revealAboveNavigation(), click());
+            onView(withId(R.id.switch_phrase_short)).perform(revealAboveNavigation(), click());
+            onView(withId(R.id.switch_phrase_denial)).perform(revealAboveNavigation(), click());
+            assertFalse(repository.loadAppearance().isShowText());
+            assertTrue(repository.phraseCategories().isEmpty());
+            assertFalse(preferences.getBoolean(SettingsRepository.KEY_SHOW_TEXT, true));
+
+            scenario.onActivity(activity -> {
+                EditText custom = activity.findViewById(R.id.custom_phrases);
+                assertTrue(custom.isShown() && custom.isEnabled());
+                custom.setText("\t \u00A0\u2003");
+            });
+            assertFalse(repository.loadAppearance().isShowText());
+            scenario.onActivity(activity -> ((EditText) activity.findViewById(R.id.custom_phrases))
+                    .setText("  keep   waiting  "));
+            assertEquals(java.util.List.of("KEEP WAITING"), repository.loadAppearance().getPhrases());
+            assertTrue(repository.loadAppearance().isShowText());
+            assertTrue(preferences.getBoolean(SettingsRepository.KEY_SHOW_TEXT, false));
+            scenario.onActivity(activity -> ((EditText) activity.findViewById(R.id.custom_phrases)).setText(""));
+            assertFalse(repository.loadAppearance().isShowText());
+        }
+
+        SettingsRepository frozen = SettingsRepository.forPreferences(
+                com.subhub.app.capture.export.ExportSettings.frozen(
+                        com.subhub.app.capture.export.ExportSettings.encode(Map.of(
+                                SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES, Set.of(),
+                                SettingsRepository.KEY_SHOW_TEXT, true))));
+        assertTrue(frozen.loadExportAppearance().isShowText());
+        assertEquals(java.util.List.of("BLOCKED", "CENSORED", "DENIED"),
+                frozen.loadExportAppearance().getPhrases());
+        assertFalse(frozen.loadAppearance().isShowText());
+        assertFalse(repository.loadExportAppearance().isShowText());
+
+        CensorLook legacy = new CensorLook("legacy", "Legacy labels", Map.of(
+                SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES, Set.of(),
+                SettingsRepository.KEY_CUSTOM_PHRASES, Set.of("Saved custom phrase"),
+                SettingsRepository.KEY_SHOW_TEXT, false));
+        CensorLookStore.apply(CensorLook.decode(legacy.encode()), preferences);
+        assertEquals(java.util.List.of("SAVED CUSTOM PHRASE"), repository.loadAppearance().getPhrases());
+        assertTrue(repository.loadAppearance().isShowText());
     }
 
     @Test public void nativeStatusPillsAndIndependentTilesReflowAtLargeFonts() {

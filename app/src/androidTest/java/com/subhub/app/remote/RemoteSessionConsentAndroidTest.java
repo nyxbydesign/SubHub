@@ -8,6 +8,7 @@ import android.content.SharedPreferences;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.HardcoreModeManager;
 import com.subhub.app.security.SubFeaturePolicy;
@@ -73,7 +74,7 @@ public class RemoteSessionConsentAndroidTest {
         target.deleteDatabase(database);
         for(String name:new String[]{SubFeaturePolicy.STORE,SettingsRepository.PREFERENCES_NAME})
             target.getSharedPreferences(prefix+name,0).edit().clear().commit();
-        if(wasDom)ControllerPinManager.enterDomMode();else ControllerPinManager.enterSubMode();
+        if(wasDom)ControllerWorkspaceTestFixture.selectDom();else ControllerPinManager.enterSubMode();
     }
     private RemoteSessionRuntime.HardcoreReview review() throws Exception {
         return RemoteSessionRuntime.reviewHardcore(context,store,SELF,RemoteSessionClock.observe(context));
@@ -113,7 +114,7 @@ public class RemoteSessionConsentAndroidTest {
         RemoteSessionRuntime.HardcoreReview stale=review();
         assertTrue(SubFeaturePolicy.setAllowed(context,"popup",false));assertFalse(accept(stale));
         RemoteSessionRuntime.HardcoreReview next=review();
-        ControllerPinManager.enterDomMode();assertFalse(accept(next));ControllerPinManager.enterSubMode();
+        ControllerWorkspaceTestFixture.selectDom();assertFalse(accept(next));ControllerPinManager.enterSubMode();
         assertFalse(SubFeaturePolicy.acceptHardcoreStartReview(context,store,next,syntheticAdmin(true,OTHER)));
         store.revoke(DOM,GENERATION);
         store.getWritableDatabase().execSQL("INSERT INTO peers(peer,generation,name,local_role,state) VALUES(?,'new_generation','Synthetic Dom','SUB','ACTIVE')",new Object[]{DOM});

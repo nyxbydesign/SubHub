@@ -6,6 +6,7 @@ import static org.junit.Assert.assertTrue;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -15,16 +16,20 @@ import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.widget.BaseAdapter;
 import android.widget.Button;
-import android.widget.GridView;
 import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.TextView;
 
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.test.uiautomator.UiDevice;
 
 import com.subhub.app.R;
+import com.subhub.app.UiAutomationStateRule;
 import com.subhub.app.help.HelpActivity;
 
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -37,6 +42,8 @@ import java.util.concurrent.atomic.AtomicReference;
 
 @RunWith(AndroidJUnit4.class)
 public final class GagEmojiPickerAndroidTest {
+    @Rule public final UiAutomationStateRule automationState = new UiAutomationStateRule();
+
     @Test public void commaTapAndHoldHaveDistinctActions() throws Exception {
         var instrumentation = InstrumentationRegistry.getInstrumentation();
         instrumentation.getUiAutomation();
@@ -83,7 +90,7 @@ public final class GagEmojiPickerAndroidTest {
         }
     }
 
-    @Test public void recentOpensFirstAndPersistsOnlySuccessfulInsertionsNewestFirst() throws Exception {
+    @Test public void frequentRanksSuccessfulSelectionsByCountAndKeepsTapPositionsStable() throws Exception {
         var instrumentation = InstrumentationRegistry.getInstrumentation();
         Context target = instrumentation.getTargetContext();
         GagEmojiCatalog catalog = GagEmojiCatalog.load(target);
@@ -99,35 +106,47 @@ public final class GagEmojiPickerAndroidTest {
             for (int pass = 0; pass < 2; pass++) {
                 int stage = pass;
                 host.onActivity(activity -> {
-                    GagEmojiPicker picker = new GagEmojiPicker(activity, preferences, catalog, false,
-                            emoji -> !rejected.equals(emoji) && inserted.add(emoji), () -> closed.add(true));
-                    activity.setContentView(picker, new LinearLayout.LayoutParams(320, 256));
+                    GagEmojiPicker picker = new GagEmojiPicker(activity, preferences, catalog, true, 0,
+                            activity.getColor(R.color.keyboard_accent), () -> true,
+                            emoji -> !rejected.equals(emoji) && inserted.add(emoji), () -> closed.add(true), () -> {});
+                    float density = activity.getResources().getDisplayMetrics().density;
+                    activity.setContentView(picker, new LinearLayout.LayoutParams(
+                            Math.round(250 * density), Math.round(181 * density)));
                     reference.set(picker);
                 });
                 instrumentation.waitForIdleSync();
                 host.onActivity(activity -> {
                     GagEmojiPicker picker = reference.get();
-                    Button all = button(picker, target.getString(R.string.gag_emoji_tab));
-                    Button recent = button(picker, target.getString(R.string.gag_emoji_recent));
-                    assertTrue(recent.isSelected());
-                    assertFalse(all.isSelected());
+                    Button frequent = button(picker, target.getString(R.string.gag_emoji_frequently_used));
+                    Button smileys = button(picker, "Smileys & Emotion");
                     if (stage == 0) {
-                        assertTrue(emojiTiles(picker).isEmpty());
-                        assertTrue(all.performClick());
-                        assertTrue(all.isSelected());
-                        assertTrue(tile(picker, first).performClick());
-                        assertTrue(tile(picker, second).performClick());
-                        Button rejectedTile = tile(picker, rejected);
+                        assertTrue(smileys.isSelected());
+                        int selectedColor = androidx.core.graphics.ColorUtils.compositeColors(
+                                activity.getColor(R.color.keyboard_accent), 0xff18181c);
+                        assertEquals(selectedColor, categoryFace(smileys));
+                        assertEquals(android.graphics.Color.TRANSPARENT, categoryFace(frequent));
+                        assertTrue(frequent.performClick());
+                        assertEquals(selectedColor, categoryFace(frequent));
+                        assertEquals(android.graphics.Color.TRANSPARENT, categoryFace(smileys));
+                        assertTrue(sectionEmoji(picker, frequent).isEmpty());
+                        assertTrue(smileys.performClick());
+                        assertTrue(tile(picker, smileys, first).performClick());
+                        assertTrue(tile(picker, smileys, first).performClick());
+                        assertTrue(tile(picker, smileys, second).performClick());
+                        Button rejectedTile = tile(picker, smileys, rejected);
                         assertFalse(rejectedTile.isLongClickable());
                         assertTrue(rejectedTile.performClick());
-                        assertTrue(recent.performClick());
-                        assertEquals(List.of(second, first), emojiTiles(picker));
-                        assertTrue(tile(picker, first).performClick());
-                        assertEquals(List.of(first, second), emojiTiles(picker));
-                        assertEquals(List.of(first, second, first), inserted);
+                        assertTrue(frequent.performClick());
+                        assertEquals(List.of(first, second), sectionEmoji(picker, frequent));
+                        assertTrue(tile(picker, frequent, second).performClick());
+                        assertEquals(List.of(first, second), sectionEmoji(picker, frequent));
+                        assertEquals(List.of(first, first, second, second), inserted);
                     } else {
-                        assertEquals(List.of(first, second), emojiTiles(picker));
-                        Button back = (Button) ((ViewGroup) picker.getChildAt(0)).getChildAt(0);
+                        assertTrue(frequent.isSelected());
+                        assertEquals(List.of(second, first), sectionEmoji(picker, frequent));
+                        Button back = button(picker, "ABC");
+                        assertTrue(back.isShown());
+                        assertTrue(frequent.isShown());
                         assertTrue(back.performClick());
                         assertEquals(List.of(true), closed);
                     }
@@ -138,30 +157,28 @@ public final class GagEmojiPickerAndroidTest {
         }
     }
 
-    @Test public void recentHistoryDropsTheOldestEntryAtCapacity() throws Exception {
+    @Test public void savedRecentsSeedSingleUsesAndClearingResetsBothFormats() throws Exception {
         var instrumentation = InstrumentationRegistry.getInstrumentation();
         Context target = instrumentation.getTargetContext();
         GagEmojiCatalog catalog = GagEmojiCatalog.load(target);
         String prefsName = "gag_emoji_fixture_" + UUID.randomUUID();
         SharedPreferences preferences = target.getSharedPreferences(prefsName, Context.MODE_PRIVATE);
-        try (ActivityScenario<HelpActivity> host = ActivityScenario.launch(HelpActivity.class)) {
-            AtomicReference<GagEmojiPicker> reference = new AtomicReference<>();
-            host.onActivity(activity -> {
-                GagEmojiPicker picker = new GagEmojiPicker(activity, preferences, catalog, false, emoji -> true, () -> {});
-                activity.setContentView(picker, new LinearLayout.LayoutParams(320, 256));
-                reference.set(picker);
-            });
-            instrumentation.waitForIdleSync();
-            host.onActivity(activity -> {
-                GagEmojiPicker picker = reference.get();
-                assertTrue(button(picker, target.getString(R.string.gag_emoji_tab)).performClick());
-                List<String> entries = emojiTiles(picker);
-                for (String emoji : entries.subList(0, 33)) assertTrue(tile(picker, emoji).performClick());
-                assertTrue(button(picker, target.getString(R.string.gag_emoji_recent)).performClick());
-                List<String> expected = new ArrayList<>(entries.subList(1, 33));
-                java.util.Collections.reverse(expected);
-                assertEquals(expected, emojiTiles(picker));
-            });
+        try {
+            assertTrue(preferences.edit().putString("recent", "😃 😀 😃 INVALID").commit());
+            GagEmojiUsage usage = new GagEmojiUsage(preferences, catalog);
+            assertEquals(List.of(catalog.entry("😃"), catalog.entry("😀")), usage.frequentlyUsed());
+            usage.record("😀");
+            usage.record("😃");
+            usage.record("😀");
+            GagEmojiUsage reloaded = new GagEmojiUsage(preferences, catalog);
+            assertFalse(preferences.contains("recent"));
+            assertEquals(List.of(catalog.entry("😀"), catalog.entry("😃")), reloaded.frequentlyUsed());
+            var known = catalog.groups.get(0).entries();
+            for (var entry : known.subList(2, 35)) usage.record(entry.sequence());
+            assertEquals(32, reloaded.frequentlyUsed().size());
+            assertEquals(known.subList(0, 2), reloaded.frequentlyUsed().subList(0, 2));
+            GagEmojiUsage.clear(preferences);
+            assertTrue(reloaded.frequentlyUsed().isEmpty());
         } finally {
             target.deleteSharedPreferences(prefsName);
         }
@@ -183,60 +200,238 @@ public final class GagEmojiPickerAndroidTest {
         List<String> inserted = new ArrayList<>();
         try (ActivityScenario<HelpActivity> host = ActivityScenario.launch(HelpActivity.class)) {
             host.onActivity(activity -> {
-                GagEmojiPicker picker = new GagEmojiPicker(activity, preferences, catalog, false,
-                        inserted::add, () -> {});
-                activity.setContentView(picker, new LinearLayout.LayoutParams(320, 256));
+                GagEmojiPicker picker = new GagEmojiPicker(activity, preferences, catalog, false, 0,
+                        activity.getColor(R.color.keyboard_accent), () -> false,
+                        inserted::add, () -> {}, () -> {});
+                float density = activity.getResources().getDisplayMetrics().density;
+                activity.setContentView(picker, new LinearLayout.LayoutParams(
+                        Math.round(250 * density), Math.round(181 * density)));
                 reference.set(picker);
             });
             instrumentation.waitForIdleSync();
             host.onActivity(activity -> {
                 GagEmojiPicker picker = reference.get();
-                assertTrue(button(picker, target.getString(R.string.gag_emoji_tab)).performClick());
                 assertTrue(button(picker, "People & Body").performClick());
             });
             instrumentation.waitForIdleSync();
             host.onActivity(activity -> {
-                GridView grid = grid(reference.get());
+                GagEmojiPicker picker = reference.get();
+                ListView grid = grid(picker);
                 BaseAdapter adapter = (BaseAdapter) grid.getAdapter();
-                assertEquals(2430, adapter.getCount());
+                Button people = button(picker, "People & Body");
+                int peopleHeader = sectionStart(grid, people);
+                assertEquals(peopleHeader, grid.getFirstVisiblePosition());
                 assertTrue(grid.getChildCount() > 0 && grid.getChildCount() < 96);
-                View recycled = adapter.getView(0, null, grid);
-                assertTrue(recycled == adapter.getView(1, recycled, grid));
-                String name = ((GagEmojiCatalog.Entry) adapter.getItem(1)).name();
-                assertEquals(name, recycled.getContentDescription());
-                assertTrue(tile(reference.get(), "🧑🏿‍💻").performClick());
+                LinearLayout recycled = (LinearLayout) adapter.getView(peopleHeader + 1, null, grid);
+                int columns = recycled.getChildCount();
+                assertTrue(recycled == adapter.getView(peopleHeader + 2, recycled, grid));
+                String name = catalog.groups.get(1).entries().get(columns).name();
+                assertEquals(name, recycled.getChildAt(0).getContentDescription());
+                assertTrue(tile(picker, people, "🧑🏿‍💻").performClick());
                 assertEquals(List.of("🧑🏿‍💻"), inserted);
-                assertTrue(button(reference.get(), "Flags").performClick());
-                assertEquals(270, adapter.getCount());
-                assertTrue(tile(reference.get(), "🇩🇪").performClick());
+                Button flags = button(picker, "Flags");
+                assertTrue(flags.performClick());
+                assertTrue(tile(picker, flags, "🇩🇪").performClick());
                 assertEquals(List.of("🧑🏿‍💻", "🇩🇪"), inserted);
+                Button frequent = button(picker, target.getString(R.string.gag_emoji_frequently_used));
+                assertTrue(frequent.performClick());
+                assertTrue(sectionEmoji(picker, frequent).isEmpty());
+                assertTrue(preferences.getAll().isEmpty());
             });
         } finally {
             target.deleteSharedPreferences(prefsName);
         }
     }
 
-    private static GridView grid(GagEmojiPicker picker) {
-        return (GridView) picker.getChildAt(2);
+    @Test public void tabsStayAboveTheGridAndFollowNativeScrollAcrossCategories() throws Exception {
+        var instrumentation = InstrumentationRegistry.getInstrumentation();
+        UiDevice device = UiDevice.getInstance(instrumentation);
+        Context target = instrumentation.getTargetContext();
+        GagEmojiCatalog catalog = GagEmojiCatalog.load(target);
+        String prefsName = "gag_emoji_fixture_" + UUID.randomUUID();
+        SharedPreferences preferences = target.getSharedPreferences(prefsName, Context.MODE_PRIVATE);
+        AtomicReference<GagEmojiPicker> reference = new AtomicReference<>();
+        AtomicReference<Rect> gesture = new AtomicReference<>();
+        AtomicReference<Rect> footer = new AtomicReference<>();
+        AtomicReference<Integer> header = new AtomicReference<>();
+        CountDownLatch closed = new CountDownLatch(1);
+        try (ActivityScenario<HelpActivity> host = ActivityScenario.launch(HelpActivity.class)) {
+            host.onActivity(activity -> {
+                float density = activity.getResources().getDisplayMetrics().density;
+                GagEmojiPicker picker = new GagEmojiPicker(activity, preferences, catalog, true,
+                        Math.round(112 * density), activity.getColor(R.color.keyboard_accent), () -> true, emoji -> true, closed::countDown, () -> {});
+                activity.setContentView(picker, new LinearLayout.LayoutParams(
+                        Math.round(250 * density), Math.round(181 * density)));
+                reference.set(picker);
+            });
+            instrumentation.waitForIdleSync();
+            host.onActivity(activity -> {
+                GagEmojiPicker picker = reference.get();
+                ListView grid = grid(picker);
+                Button back = button(picker, "ABC");
+                Rect viewport = screenBounds(grid);
+                Rect backBounds = screenBounds(back);
+                assertTrue(backBounds.top >= viewport.bottom);
+                assertTrue(backBounds.width() >= Math.round(112 * activity.getResources().getDisplayMetrics().density));
+                Rect visibleBack = new Rect();
+                assertTrue(back.getGlobalVisibleRect(visibleBack));
+                assertEquals(backBounds.width(), visibleBack.width());
+                assertEquals(backBounds.height(), visibleBack.height());
+                Button smileys = button(picker, "Smileys & Emotion");
+                assertTrue(screenBounds(smileys).bottom <= viewport.top);
+                ViewGroup tabs = (ViewGroup) smileys.getParent();
+                assertEquals(11, tabs.getChildCount());
+                for (int index = 0; index < tabs.getChildCount(); index++) {
+                    Button category = (Button) tabs.getChildAt(index);
+                    assertEquals("", category.getText().toString());
+                    assertTrue(category.getCompoundDrawablesRelative()[0] instanceof GagEmojiIcon);
+                }
+                Button search = button(picker, target.getString(R.string.gag_emoji_search));
+                assertTrue(screenBounds(search).right <= screenBounds(smileys).left);
+                Button delete = button(picker, target.getString(R.string.gag_keyboard_delete));
+                Rect deleteBounds = screenBounds(delete);
+                assertEquals(backBounds.top, deleteBounds.top);
+                assertTrue(backBounds.right <= deleteBounds.left);
+                assertEquals(screenBounds(picker).right, deleteBounds.right);
+                gesture.set(viewport);
+                footer.set(backBounds);
+                int people = sectionStart(grid, button(picker, "People & Body"));
+                header.set(people);
+                grid.setSelectionFromTop(people - 1, 0);
+            });
+            instrumentation.waitForIdleSync();
+            host.onActivity(activity -> assertTrue(button(reference.get(), "Smileys & Emotion").isSelected()));
+            Rect viewport = gesture.get();
+            assertTrue(device.swipe(viewport.centerX(), viewport.bottom - 10,
+                    viewport.centerX(), viewport.top + 10, 24));
+            device.waitForIdle();
+            host.onActivity(activity -> {
+                GagEmojiPicker picker = reference.get();
+                ListView grid = grid(picker);
+                assertTrue(grid.getFirstVisiblePosition() >= header.get());
+                assertTrue(button(picker, "People & Body").isSelected());
+                assertEquals(viewport, screenBounds(grid));
+                assertEquals(footer.get(), screenBounds(button(picker, "ABC")));
+                grid.setSelectionFromTop(header.get(), 0);
+            });
+            instrumentation.waitForIdleSync();
+            assertTrue(device.swipe(viewport.centerX(), viewport.top + 10,
+                    viewport.centerX(), viewport.bottom - 10, 24));
+            device.waitForIdle();
+            AtomicReference<Rect> tab = new AtomicReference<>();
+            host.onActivity(activity -> {
+                GagEmojiPicker picker = reference.get();
+                assertTrue(button(picker, "Smileys & Emotion").isSelected());
+                tab.set(screenBounds(button(picker, "People & Body")));
+            });
+            assertTrue(device.click(tab.get().centerX(), tab.get().centerY()));
+            device.waitForIdle();
+            AtomicReference<Rect> searchBounds = new AtomicReference<>();
+            host.onActivity(activity -> {
+                GagEmojiPicker picker = reference.get();
+                assertEquals(header.get().intValue(), grid(picker).getFirstVisiblePosition());
+                assertTrue(button(picker, "People & Body").isSelected());
+                assertEquals(footer.get(), screenBounds(button(picker, "ABC")));
+                searchBounds.set(screenBounds(button(picker, target.getString(R.string.gag_emoji_search))));
+            });
+            assertTrue(device.click(searchBounds.get().centerX(), searchBounds.get().centerY()));
+            device.waitForIdle();
+            AtomicReference<Rect> closeSearch = new AtomicReference<>();
+            host.onActivity(activity -> {
+                GagEmojiPicker picker = reference.get();
+                Rect viewportBounds = screenBounds(grid(picker));
+                Rect firstKey = screenBounds(button(picker, "q"));
+                Rect abcBounds = screenBounds(button(picker, "ABC"));
+                Rect deleteBounds = screenBounds(button(picker,
+                        target.getString(R.string.gag_emoji_delete_search_character)));
+                int tileHeight = Math.round(44 * picker.getResources().getDisplayMetrics().density);
+                assertTrue(viewportBounds.height() >= tileHeight);
+                assertTrue(firstKey.top >= viewportBounds.bottom && firstKey.bottom <= abcBounds.top);
+                assertEquals(abcBounds.top, deleteBounds.top);
+                assertEquals(screenBounds(picker).right, deleteBounds.right);
+                closeSearch.set(screenBounds(button(picker, target.getString(R.string.gag_emoji_close_search))));
+            });
+            assertTrue(device.click(closeSearch.get().centerX(), closeSearch.get().centerY()));
+            device.waitForIdle();
+            host.onActivity(activity -> {
+                GagEmojiPicker picker = reference.get();
+                assertEquals(header.get().intValue(), grid(picker).getFirstVisiblePosition());
+                assertTrue(button(picker, "People & Body").isSelected());
+                assertEquals(footer.get(), screenBounds(button(picker, "ABC")));
+            });
+            assertTrue(device.click(footer.get().centerX(), footer.get().centerY()));
+            assertTrue(closed.await(3, TimeUnit.SECONDS));
+        } finally {
+            target.deleteSharedPreferences(prefsName);
+        }
     }
 
-    private static List<String> emojiTiles(GagEmojiPicker picker) {
-        BaseAdapter adapter = (BaseAdapter) grid(picker).getAdapter();
+    private static int categoryFace(Button tab) {
+        var ripple = (android.graphics.drawable.RippleDrawable) tab.getBackground();
+        return ((android.graphics.drawable.GradientDrawable) ripple.getDrawable(0)).getColor().getDefaultColor();
+    }
+
+    private static ListView grid(GagEmojiPicker picker) {
+        for (int index = 0; index < picker.getChildCount(); index++) {
+            if (picker.getChildAt(index) instanceof ListView list) return list;
+        }
+        throw new AssertionError("Missing emoji grid");
+    }
+
+    private static int sectionStart(ListView grid, Button category) {
+        BaseAdapter adapter = (BaseAdapter) grid.getAdapter();
+        int headingType = adapter.getItemViewType(0);
+        for (int position = 0; position < adapter.getCount(); position++) {
+            if (adapter.getItemViewType(position) != headingType) continue;
+            TextView heading = (TextView) adapter.getView(position, null, grid);
+            if (heading.getText().equals(category.getContentDescription())) return position;
+        }
+        throw new AssertionError("Missing section for " + category.getContentDescription());
+    }
+
+    private static List<String> sectionEmoji(GagEmojiPicker picker, Button category) {
         List<String> labels = new ArrayList<>();
-        for (int position = 0; position < adapter.getCount(); position++)
-            labels.add(((GagEmojiCatalog.Entry) adapter.getItem(position)).sequence());
+        visitSection(picker, category, button -> {
+            labels.add(((GagEmojiCatalog.Entry) button.getTag()).sequence());
+            return false;
+        });
         return labels;
     }
 
-    private static Button tile(GagEmojiPicker picker, String emoji) {
-        GridView grid = grid(picker);
-        int position = emojiTiles(picker).indexOf(emoji);
-        assertTrue(position >= 0);
-        return (Button) grid.getAdapter().getView(position, null, grid);
+    private static Button tile(GagEmojiPicker picker, Button category, String emoji) {
+        Button found = visitSection(picker, category,
+                button -> ((GagEmojiCatalog.Entry) button.getTag()).sequence().equals(emoji));
+        if (found == null) throw new AssertionError("Missing emoji " + emoji);
+        return found;
+    }
+
+    private static Button visitSection(GagEmojiPicker picker, Button category,
+            java.util.function.Predicate<Button> visit) {
+        ListView grid = grid(picker);
+        BaseAdapter adapter = (BaseAdapter) grid.getAdapter();
+        int headingType = adapter.getItemViewType(0);
+        for (int position = sectionStart(grid, category) + 1; position < adapter.getCount(); position++) {
+            if (adapter.getItemViewType(position) == headingType) break;
+            if (!(adapter.getView(position, null, grid) instanceof LinearLayout row)) continue;
+            for (int index = 0; index < row.getChildCount(); index++) {
+                Button tile = (Button) row.getChildAt(index);
+                if (tile.getVisibility() == View.VISIBLE && visit.test(tile)) return tile;
+            }
+        }
+        return null;
+    }
+
+    private static Rect screenBounds(View view) {
+        int[] origin = new int[2];
+        view.getLocationOnScreen(origin);
+        Rect result = new Rect(origin[0], origin[1], origin[0] + view.getWidth(), origin[1] + view.getHeight());
+        assertTrue(view.isShown() && !result.isEmpty());
+        return result;
     }
 
     private static Button button(View view, String text) {
-        if (view instanceof Button button && text.contentEquals(button.getText())) return button;
+        if (view instanceof Button button && (text.contentEquals(button.getText())
+                || text.equals(button.getContentDescription()))) return button;
         if (view instanceof ViewGroup group) {
             for (int index = 0; index < group.getChildCount(); index++) {
                 Button found = button(group.getChildAt(index), text);

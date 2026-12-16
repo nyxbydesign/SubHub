@@ -5,12 +5,16 @@ import android.database.sqlite.SQLiteDatabase;
 import android.os.SystemClock;
 import android.provider.Settings;
 
+import com.subhub.app.appmode.RuntimeSessionIdentity;
+import com.subhub.app.people.People;
 import com.subhub.app.security.ControllerAuthenticator;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.KeyholderProvider;
 import com.subhub.app.security.Totp;
 
 import java.security.GeneralSecurityException;
+import java.util.Objects;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
 
@@ -98,8 +102,6 @@ public final class RemoteKeyholder implements KeyholderProvider {
     public Code code(RemoteStore.Peer peer) throws GeneralSecurityException {
         KeyholderProvider provider=com.subhub.app.people.People.keyholder();
         long revision=ControllerPinManager.domWorkspaceRevision();
-        boolean local=ControllerPinManager.isLocalDomWorkspaceUnlocked();
-        State authority=local?null:provider.state();
         try {
             return store.authorityObservation(()->{
                 synchronized(store){
@@ -108,16 +110,8 @@ public final class RemoteKeyholder implements KeyholderProvider {
                     if(!com.subhub.app.security.DeviceRolePreferences.supportsDom(context)
                             ||provider!=com.subhub.app.people.People.keyholder()
                             ||revision!=ControllerPinManager.domWorkspaceRevision()
-                            ||local!=ControllerPinManager.isLocalDomWorkspaceUnlocked())
+                            ||!ControllerPinManager.isDomWorkspaceUnlocked())
                         throw new SecurityException("Dom workspace changed");
-                    if(local){
-                        if(!ControllerPinManager.isConfigured(context))throw new SecurityException("Local Dom credentials required");
-                    }else{
-                        if(authority!=State.NONE&&authority!=State.READY)
-                            throw new GeneralSecurityException("Keyholder authority unavailable");
-                        if(!ControllerPinManager.isDomModeActive()||!ControllerPinManager.hasCredentials(context))
-                            throw new SecurityException("Keyholder access required");
-                    }
                     String secret=secrets.controllerSecret(current.localRole,current.identity,current.generation);
                     if(secret==null)throw new GeneralSecurityException("Controller credential unavailable");
                     long now=wall.getAsLong();
@@ -136,12 +130,36 @@ public final class RemoteKeyholder implements KeyholderProvider {
     }
 
     @Override public ControllerAuthenticator.Result verifyCode(String code) {
+        return verifyCode(code, this);
+    }
+
+    ControllerAuthenticator.Result verifyCode(String code, KeyholderProvider owner) {
+        return verifyCode(code, owner, null);
+    }
+
+    @Override public ControllerAuthenticator.Result verifyCodeForLocalWorkspaceSetup(String code, BooleanSupplier save) {
+        return verifyCodeForLocalWorkspaceSetup(code, this, save);
+    }
+
+    ControllerAuthenticator.Result verifyCodeForLocalWorkspaceSetup(String code, KeyholderProvider owner,
+            BooleanSupplier save) {
+        Objects.requireNonNull(save);
+        try {
+            return store.authorityAccess(() -> verifyCode(code, owner, save));
+        } catch (RuntimeException unavailable) {
+            return ControllerAuthenticator.Result.UNAVAILABLE;
+        }
+    }
+
+    private ControllerAuthenticator.Result verifyCode(String code, KeyholderProvider owner, BooleanSupplier save) {
         synchronized (store) {
             try {
+                if (save != null && owner != People.keyholder()) return ControllerAuthenticator.Result.UNAVAILABLE;
+                RemoteStore.Peer peer;
                 SQLiteDatabase db = store.getWritableDatabase();
                 db.beginTransaction();
                 try {
-                    RemoteStore.Peer peer = assignedDom();
+                    peer = assignedDom();
                     if (peer == null || peer.state != RemoteStore.State.ACTIVE)
                         return ControllerAuthenticator.Result.UNAVAILABLE;
                     String secret = secrets.controllerSecret(peer.localRole, peer.identity, peer.generation);
@@ -167,8 +185,19 @@ public final class RemoteKeyholder implements KeyholderProvider {
                     put(peer, "blocked_elapsed", 0);
                     db.setTransactionSuccessful();
                 } finally { db.endTransaction(); }
-                // Only a durably consumed code can authorize the local recovery session.
-                ControllerPinManager.enterDomMode();
+                if (save == null) {
+                    // Only a durably consumed code can authorize the local recovery session.
+                    ControllerPinManager.enterPairedAuthorization(owner);
+                } else {
+                    RemoteStore.Peer current = assignedDom();
+                    if (current == null || !peer.identity.equals(current.identity)
+                            || !peer.generation.equals(current.generation))
+                        return ControllerAuthenticator.Result.UNAVAILABLE;
+                    synchronized (RuntimeSessionIdentity.LOCK) {
+                        if (owner != People.keyholder() || !save.getAsBoolean())
+                            return ControllerAuthenticator.Result.UNAVAILABLE;
+                    }
+                }
                 return ControllerAuthenticator.Result.SUCCESS;
             } catch (GeneralSecurityException | RuntimeException unavailable) {
                 return ControllerAuthenticator.Result.UNAVAILABLE;

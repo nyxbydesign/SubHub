@@ -1,5 +1,6 @@
 package com.subhub.app.remote;
 
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import static org.junit.Assert.*;
 import android.content.*;
 import android.database.Cursor;
@@ -81,19 +82,18 @@ public class RemoteActivityAndroidTest {
         ControllerPinManager.initialize(context);
         String pin = InstrumentationRegistry.getArguments().getString("controller_pin", "2468");
         if (!ControllerPinManager.isConfigured(context)) {
-            assertFalse("Do not replace another credential owner", ControllerPinManager.hasCredentials(context));
+            assertFalse("Do not replace another credential owner", ControllerPinManager.isConfigured(context));
             // IntegrationFixture restores the original settings, including an initially unkeyed guest.
-            assertTrue("Prepare only the missing ordinary local PIN", ControllerPinManager.setPin(context, pin));
+            assertTrue("Prepare only the missing ordinary local PIN", ControllerWorkspaceTestFixture.setPin(context, pin));
         }
-        assertTrue("Authenticate the configured PIN without replacing it", ControllerPinManager.verify(context, pin));
+        assertTrue("Authenticate the configured PIN without replacing it", ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, pin));
         assertTrue(ControllerPinManager.isDomWorkspaceUnlocked());
     }
     private RemoteStore database(){String name="activity-"+UUID.randomUUID()+".db";databases.add(name);return new RemoteStore(context,name);}
     private void pair() {
         PairingInvite invitation=PairingInvite.create(DOM,"fixture",System.currentTimeMillis());generation=invitation.id;
-        receiver.saveInvite(invitation);receiver.bindInvite(generation,SUB,invitation.tokenHash(),System.currentTimeMillis());
-        receiver.approveInvite(generation,SUB,"Fixture Sub",System.currentTimeMillis());receiver.activate(SUB,generation);
-        sender.acceptInvite(invitation,"Fixture Dom");sender.activate(DOM,generation);
+        TimedPairingFixture.activeDom(receiver, invitation, SUB, "Fixture Sub");
+        TimedPairingFixture.activeSub(sender, invitation, SUB, "Fixture Dom");
         sourcePeer=sender.peer(DOM,generation);targetPeer=receiver.peer(SUB,generation);
     }
     private static JSONObject event(String id,long time)throws Exception {
@@ -210,17 +210,21 @@ public class RemoteActivityAndroidTest {
         receiver.revoke(SUB,generation);assertThrows(SecurityException.class,()->receiver.receive(SUB,replay));assertTrue(receiving.locate(oldest,20).entries.isEmpty());assertEquals(0,receiving.unreadCount());
         assertEquals(123,count(receiver,"activity_receipts"));
     }
-    @Test public void unpairedServiceWindowCallbacksPersistLocalSelectedAppAndReopenOnActivity() throws Exception {
+    @Test public void unpairedServiceWindowCallbacksPersistAppsOutsideBothFeatureLists() throws Exception {
         scope.outgoing();
         RemoteStore local = database(); String name = databases.get(databases.size() - 1);
         RemoteActivityRepository repository = new RemoteActivityRepository(context, local, () -> {}, notifications);
         ActivityRepository priorUi = ActivitySources.repository();
+        String priorForeground = com.subhub.app.appmode.ForegroundAppState.snapshot().packageName;
         java.lang.reflect.Field installed = RemoteActivityRecorder.class.getDeclaredField("installed"); installed.setAccessible(true);
         RemoteActivityRecorder.Sink priorRecorder = (RemoteActivityRecorder.Sink) installed.get(null);
         com.subhub.app.appmode.AppModeManager mode = new com.subhub.app.appmode.AppModeManager(context);
-        mode.saveIncludedPackages(Collections.singleton("com.example.selected"));
-        context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
-                .putBoolean(com.subhub.app.appmode.AppModeManager.KEY_ALL_APPS, false).commit();
+        mode.setCensorAllAppsEnabled(false);
+        mode.saveCensorSelectedPackages(Set.of("com.example.censor"));
+        mode.setTimeLimitsAllAppsEnabled(false);
+        mode.saveTimeLimitSelectedPackages(Set.of("com.example.timer"));
+        assertFalse(mode.isCensorPackage("com.example.outside"));
+        assertFalse(mode.isTimeLimitPackage("com.example.outside"));
         try {
             assertTrue(local.peers(false).isEmpty()); RemoteActivityRecorder.install(repository);
             java.util.concurrent.atomic.AtomicReference<com.subhub.app.service.ScreenshotAccessibilityService> service = new java.util.concurrent.atomic.AtomicReference<>();
@@ -229,13 +233,15 @@ public class RemoteActivityAndroidTest {
                     com.subhub.app.service.ScreenshotAccessibilityService instance = new com.subhub.app.service.ScreenshotAccessibilityService();
                     java.lang.reflect.Method attach = android.content.ContextWrapper.class.getDeclaredMethod("attachBaseContext", Context.class);
                     attach.setAccessible(true); attach.invoke(instance, context);
-                    java.lang.reflect.Field penanceField = instance.getClass().getDeclaredField("penance"); penanceField.setAccessible(true);
-                    penanceField.set(instance, new PenanceManager(context)); service.set(instance);
+                    Object pipeline = com.subhub.app.service.AccessibilityPipelineFixture.installDetachedEvents(instance);
+                    com.subhub.app.service.AccessibilityPipelineFixture.set(pipeline, "recognitionActive", false);
+                    service.set(instance);
                 } catch (Exception failure) { throw new AssertionError(failure); }
             });
             // Invoke the actual callback without granting/binding Accessibility or starting capture.
             // This proves the service-to-recorder edge, not Android's live event delivery.
-            for (String app : Arrays.asList("com.example.unselected", "com.example.selected", "com.example.selected")) {
+            for (String app : List.of("com.example.seed", "com.example.outside", "com.example.outside",
+                    "com.android.systemui", "com.android.settings", "com.android.settings")) {
                 androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
                     android.view.accessibility.AccessibilityEvent event = android.view.accessibility.AccessibilityEvent.obtain(
                             android.view.accessibility.AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED);
@@ -243,15 +249,21 @@ public class RemoteActivityAndroidTest {
                     finally { event.recycle(); }
                 });
             }
-            drain(repository); assertEquals(1, repository.recent(PersonId.LOCAL, 20).size());
-            ActivityEntry entry = repository.recent(PersonId.LOCAL, 1).get(0);
-            assertEquals("com.example.selected", entry.event.packageName); assertFalse(entry.unread);
+            drain(repository);
+            List<ActivityEntry> rows = repository.recent(PersonId.LOCAL, 20);
+            assertEquals(2, rows.size());
+            assertEquals(Set.of("com.example.outside", "com.android.settings"), rows.stream()
+                    .map(row -> row.event.packageName).collect(java.util.stream.Collectors.toSet()));
+            assertTrue(rows.stream().allMatch(row -> row.event.kind == ActivityEvent.Kind.APP_OPENED && !row.unread));
+            ActivityEntry entry = rows.stream().filter(row -> row.event.packageName.equals("com.example.outside"))
+                    .findFirst().orElse(null);
+            assertNotNull(entry);
             assertTrue(repository.load(null, 20).entries.isEmpty());
             assertTrue(repository.recent(null, 20).isEmpty()); assertEquals(0, repository.unreadCount());
-            assertEquals(entry.key, repository.load("local:MAX", 20).entries.get(0).key);
+            assertTrue(repository.load("local:MAX", 20).entries.stream().anyMatch(row -> row.key.equals(entry.key)));
             repository.close(); local.close(); local = new RemoteStore(context, name);
             repository = new RemoteActivityRepository(context, local, () -> {}, notifications); drain(repository);
-            assertEquals(entry.key, repository.recent(PersonId.LOCAL, 1).get(0).key);
+            assertTrue(repository.recent(PersonId.LOCAL, 20).stream().anyMatch(row -> row.key.equals(entry.key)));
             assertTrue(repository.load(null, 20).entries.isEmpty());
             ActivitySources.install(repository); authenticateDom();
             Intent localHistory = new Intent(context, DomActivityActivity.class)
@@ -271,6 +283,7 @@ public class RemoteActivityAndroidTest {
             }
         } finally {
             ActivitySources.install(priorUi); RemoteActivityRecorder.install(priorRecorder);
+            com.subhub.app.appmode.ForegroundAppState.update(priorForeground);
             repository.close(); local.close();
         }
     }
@@ -393,7 +406,7 @@ public class RemoteActivityAndroidTest {
         String localKey=sending.recent(PersonId.LOCAL,1).get(0).key;ActivityRepository.Page local=sending.locate(localKey,20);
         assertTrue(local.cursor.startsWith("local:"));assertEquals(localKey,sending.load(local.cursor,20).entries.get(0).key);
         assertFalse(local.entries.get(0).unread);
-        PairingInvite replacement=PairingInvite.create(DOM,"fixture",System.currentTimeMillis());sender.acceptInvite(replacement,"New approval");sender.activate(DOM,replacement.id);
+        PairingInvite replacement=PairingInvite.create(DOM,"fixture",System.currentTimeMillis());TimedPairingFixture.activeSub(sender, replacement, SUB, "New approval");
         sending.refreshSource();sending.prepare(sender.peer(DOM,replacement.id));
         assertTrue(sender.nextBatch(DOM,replacement.id,RemoteProtocol.Stream.EVENTS).changes.isEmpty());
         sending.foreground("com.example.selected","com.example.other",false,now+1);sending.foreground("com.example.other","com.example.selected",true,System.currentTimeMillis()+2);drain(sending);

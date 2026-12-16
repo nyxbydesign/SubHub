@@ -1,5 +1,7 @@
 package com.subhub.app.remote;
 
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
+
 import static org.junit.Assert.*;
 import android.content.Context;
 import android.content.ContextWrapper;
@@ -42,7 +44,7 @@ public final class VerifiedPaymentActivityAndroidTest {
         target = InstrumentationRegistry.getInstrumentation().getTargetContext();
         assertFalse("Owned guest must have no live capture", com.subhub.app.service.ScreenCaptureService.isRunning());
         assertFalse("Owned guest must have no live recognition", com.subhub.app.service.ScreenshotAccessibilityService.isRunning());
-        assertFalse("Do not disturb a configured automatic payment owner", new HardcoreAutoPayManager(target).isEnabled());
+        assertFalse("Do not disturb a configured automatic payment owner", new HardcoreAutoPayManager(target).isConfigured());
         prefix = "verified-payment-fixture-" + UUID.randomUUID() + "-";
         context = scoped("sub", true); domContext = scoped("dom", false);
         DailyStatsStore.awaitWrites();
@@ -52,9 +54,8 @@ public final class VerifiedPaymentActivityAndroidTest {
         constructor.setAccessible(true); daily = constructor.newInstance(context, prefix + "daily.db"); dailyField.set(null, daily);
         sub = new RemoteStore(context, prefix + "sub.db"); dom = new RemoteStore(domContext, prefix + "dom.db");
         PairingInvite invite = PairingInvite.create(DOM, "ticket", 1000); generation = invite.id;
-        dom.saveInvite(invite); dom.bindInvite(generation, SUB, invite.tokenHash(), 1001);
-        dom.approveInvite(generation, SUB, "Synthetic Sub", 1001); dom.activate(SUB, generation);
-        sub.acceptInvite(invite, "Original Dom"); sub.activate(DOM, generation);
+        TimedPairingFixture.activeDom(dom, invite, SUB, "Synthetic Sub");
+        TimedPairingFixture.activeSub(sub, invite, SUB, "Original Dom");
         sending = new RemoteActivityRepository(context, sub, () -> {}, NO_NOTIFICATIONS);
         receiving = new RemoteActivityRepository(domContext, dom, () -> {}, NO_NOTIFICATIONS);
         recorderField = RemoteActivityRecorder.class.getDeclaredField("installed"); recorderField.setAccessible(true);
@@ -188,7 +189,7 @@ public final class VerifiedPaymentActivityAndroidTest {
         String original = penance().getString(AUDIENCE, "");
         sub.revoke(DOM, generation);
         PairingInvite replacement = PairingInvite.create(OTHER, "replacement", 2000);
-        sub.acceptInvite(replacement, "Replacement Dom"); sub.activate(OTHER, replacement.id); sending.refreshSource();
+        TimedPairingFixture.activeSub(sub, replacement, SUB, "Replacement Dom"); sending.refreshSource();
         assertEquals(selected.getId(), wallet.beginSettlement(System.currentTimeMillis()).getId());
         assertEquals(original, penance().getString(AUDIENCE, ""));
         assertTrue(wallet.completeVerifiedSettlement(selected.getId(), 100, capture(selected.getId(), 100, "EUR", "CAPTURE-OLD-AUDIENCE")));
@@ -307,8 +308,8 @@ public final class VerifiedPaymentActivityAndroidTest {
         new com.subhub.app.settings.FeatureModuleManager(context).save(true, true, true);
         boolean wasDom = com.subhub.app.security.ControllerPinManager.isDomModeActive();
         try {
-            com.subhub.app.security.ControllerPinManager.enterDomMode();
-            assertTrue(com.subhub.app.commitment.CommitmentManager.start(context, 3600000));
+            ControllerWorkspaceTestFixture.selectDom();
+            assertTrue(com.subhub.app.remote.RemoteSessionExpiryAndroidTest.seedLegacyTimedSession(context, 3600000, 3600000) != null);
         } finally { if (!wasDom) com.subhub.app.security.ControllerPinManager.enterSubMode(); }
         PaidPauseManager pause = new PaidPauseManager(context); pause.configure(true, 500, 15);
         assertTrue(wallet.requestPaidPause(System.currentTimeMillis()));

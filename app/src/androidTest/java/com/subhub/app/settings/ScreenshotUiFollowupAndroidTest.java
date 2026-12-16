@@ -22,6 +22,7 @@ import com.subhub.app.detection.DetectionPreset;
 import com.subhub.app.popup.PopupStormActivity;
 import com.subhub.app.popup.PopupStormSettings;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.subliminal.SubliminalSettings;
 import com.subhub.app.subliminal.SubliminalSettingsActivity;
 import com.subhub.app.subliminal.SubliminalSettingsRepository;
@@ -32,14 +33,14 @@ import org.junit.runner.RunWith;
 @RunWith(AndroidJUnit4.class)
 public final class ScreenshotUiFollowupAndroidTest {
     private final Context context = ApplicationProvider.getApplicationContext();
-    @Before public void enterDom() { ControllerPinManager.enterDomMode(); }
+    @Before public void enterDom() { ControllerWorkspaceTestFixture.selectDom(); }
 
     @Test public void fourStopSliderPersistsEveryStepFromRealKeyboardInput() {
         SubliminalSettingsRepository repository = new SubliminalSettingsRepository(context);
         repository.savePreset(SubliminalSettings.Preset.GENTLE);
         try (ActivityScenario<SubliminalSettingsActivity> scenario = ActivityScenario.launch(SubliminalSettingsActivity.class)) {
             scenario.onActivity(activity -> {
-                Slider slider = activity.findViewById(R.id.preset_slider);
+                Slider slider = activity.findViewById(R.id.whispers_preset_slider);
                 assertEquals(0f, slider.getValueFrom(), 0f);
                 assertEquals(3f, slider.getValueTo(), 0f);
                 assertEquals(1f, slider.getStepSize(), 0f);
@@ -51,7 +52,7 @@ public final class ScreenshotUiFollowupAndroidTest {
                 assertTrue(packs.getChildAt(2).getTop() > packs.getChildAt(0).getTop());
             });
             for (int step = 1; step < 4; step++) {
-                onView(withId(R.id.preset_slider)).perform(pressKey(KeyEvent.KEYCODE_DPAD_RIGHT));
+                onView(withId(R.id.whispers_preset_slider)).perform(pressKey(KeyEvent.KEYCODE_DPAD_RIGHT));
                 assertEquals(SubliminalSettings.Preset.values()[step], repository.load().getPreset());
             }
         }

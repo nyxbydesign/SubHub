@@ -13,7 +13,7 @@ import androidx.lifecycle.Lifecycle;
 import androidx.lifecycle.LifecycleEventObserver;
 import com.subhub.app.R;
 import com.subhub.app.internal.*;
-import com.subhub.app.appmode.AppModeManager;
+import com.subhub.app.appmode.AppFeatureScopes;
 import com.subhub.app.people.*;
 import com.subhub.app.remote.*;
 import com.subhub.app.security.*;
@@ -76,7 +76,7 @@ public final class FeatureEditorSession {
             internalArtwork=new InternalEditorArtwork(app,internalData.storage,internalDraft,this::requireAuthority);
             for(String name:List.of(SettingsRepository.PREFERENCES_NAME,
                     ConfigurationSchema.preferenceStore(ConfigurationSchema.WALLET),
-                    InternalConfigurationStore.DURATION_PREFERENCES,InternalConfigurationStore.PRESET_PREFERENCES))
+                    InternalConfigurationStore.PRESET_PREFERENCES))
                 context.getSharedPreferences(name,0).registerOnSharedPreferenceChangeListener((store,key)->draftChanged(name,key));
             return;
         }else{
@@ -111,19 +111,20 @@ public final class FeatureEditorSession {
         }
         SharedPreferences.Editor main=context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME,0).edit();
         JSONObject apps=document.getJSONObject("apps");
-        main.putStringSet(AppModeManager.KEY_INCLUDED_PACKAGES,RemoteConfiguration.selected(document));
-        main.putBoolean(AppModeManager.KEY_ALL_APPS,apps.getBoolean("all"));
-        main.putStringSet("app_include_all_packages_v1",catalog().keySet());
+        AppFeatureScopes.Scope censor = AppScopeContractFields.censor(document);
+        AppFeatureScopes.Scope timeLimits = AppScopeContractFields.timeLimits(document);
+        main.putStringSet(AppFeatureScopes.CENSOR_PACKAGES, censor.selected());
+        main.putBoolean(AppFeatureScopes.CENSOR_ALL_APPS, censor.all());
+        main.putStringSet(AppFeatureScopes.TIME_LIMIT_PACKAGES, timeLimits.selected());
+        main.putBoolean(AppFeatureScopes.TIME_LIMIT_ALL_APPS, timeLimits.all());
+        main.putStringSet(AppFeatureScopes.CATALOG_PACKAGES, catalog().keySet());
         JSONObject allowances=apps.getJSONObject("allowances");
         Iterator<String> keys=allowances.keys();
         while(keys.hasNext()){String key=keys.next();main.putInt("app_timer_allowance_minutes:"+key,allowances.getInt(key));}
         main.commit();
         context.getSharedPreferences(com.subhub.app.penance.PenanceManager.PREFS_NAME,0).edit()
                 .putBoolean(com.subhub.app.penance.PenanceManager.KEY_RULE_PARTICIPATION_MIGRATED,true).commit();
-        JSONObject service=document.getJSONObject("service");
-        SharedPreferences.Editor duration=context.getSharedPreferences(RemoteConfiguration.DURATION_PREFS,0).edit();
-        for(String key:new String[]{"duration","minimum","maximum"})duration.putLong(key,service.getLong(key));
-        duration.putBoolean("hidden",service.getBoolean("hidden")).commit();
+
     }
     public static boolean attach(AppCompatActivity activity,String section,Bundle saved) {
         if(!DummySubPreview.isRequested(activity.getIntent())&&PersonRoutes.isLocalTarget(activity.getIntent()))return true;
@@ -142,16 +143,13 @@ public final class FeatureEditorSession {
             activity.getLifecycle().addObserver((LifecycleEventObserver)(owner,event)->{
                 if(event==Lifecycle.Event.ON_RESUME){
                     if(attached.invalidated){restart(activity);return;}
-                    EditorBinding binding=attached.bindings.get(activity);
-                    if(binding!=null){
-                        binding.active=true;
-                        if(attached.restorePending||attached.userDirty){
-                            try{if(!RemoteProtocol.canonical(attached.snapshot()).equals(RemoteProtocol.canonical(binding.autosave.base())))binding.autosave.changed();else attached.userDirty=false;}
-                            catch(Exception incomplete){binding.autosave.changed();}
-                            attached.restorePending=false;
-                        }
+                    try { attached.requireAuthority(); }
+                    catch (RuntimeException denied) {
+                        activity.finish();
+                        return;
                     }
-                    try{attached.requireAuthority();}catch(RuntimeException denied){activity.finish();return;}
+                    EditorBinding binding=attached.bindings.get(activity);
+                    if(binding!=null) attached.activate(binding);
                     activity.getWindow().getDecorView().post(()->decorate(activity));
                 } else if(event==Lifecycle.Event.ON_PAUSE){
                     EditorBinding binding=attached.bindings.get(activity);
@@ -166,7 +164,23 @@ public final class FeatureEditorSession {
                 }
             });
             return true;
-        }catch(Exception unavailable){Toast.makeText(activity,R.string.remote_reload,Toast.LENGTH_LONG).show();activity.finish();return false;}
+        }catch(Exception unavailable){
+            Toast.makeText(activity,R.string.remote_reload,Toast.LENGTH_LONG).show();
+            activity.finish();
+            return false;
+        }
+    }
+    private void activate(EditorBinding binding) {
+        binding.active = true;
+        if (!restorePending && !userDirty) return;
+        try {
+            if (RemoteProtocol.canonical(snapshot()).equals(RemoteProtocol.canonical(binding.autosave.base()))) {
+                userDirty = false;
+            } else binding.autosave.changed();
+        } catch (Exception incomplete) {
+            binding.autosave.changed();
+        }
+        restorePending = false;
     }
     private void attachInternalLifecycle(AppCompatActivity activity){
         Runnable check=new Runnable(){public void run(){
@@ -214,16 +228,30 @@ public final class FeatureEditorSession {
         RemoteStore.Peer current=scope.feature.store.peer(scope.peer.identity,scope.peer.generation);
         return current==null?scope.peer.name:current.name;
     }
-    /** Legacy read-only preview is replaced by the explicit INTERNAL editor backend. */
-    public static boolean preview(Context context){return false;}
     public static boolean internal(Context context){FeatureEditorSession scope=scope(context);return scope!=null&&scope.internal;}
+    /** Scope local editor-only UI state to the exact installation, Demo or pairing generation. */
+    public static String localEditorStateKey(AppCompatActivity activity) {
+        FeatureEditorSession scope = scope(activity);
+        if (scope == null) return "local";
+        if (scope.internal) return "demo:" + scope.internalGeneration;
+        return "peer:" + scope.peer.identity + ":" + scope.peer.generation;
+    }
+    public static boolean canEditAppScope(AppCompatActivity activity) {
+        FeatureEditorSession scope = scope(activity);
+        if (scope == null) return !DummySubPreview.isRequested(activity.getIntent())
+                && PersonRoutes.isLocalTarget(activity.getIntent());
+        try {
+            scope.requireAuthority();
+            return scope.internal || AppScopeContractFields.capability(scope.feature.store, scope.peer);
+        } catch (RuntimeException denied) {
+            return false;
+        }
+    }
+
     public static boolean canView(AppCompatActivity activity,String section){
         return canEdit(activity,section);
     }
     public static boolean remote(Context context){return scope(context)!=null;}
-    public static void leaveEditor(AppCompatActivity activity) {
-        if (remote(activity)||DummySubPreview.isRequested(activity.getIntent())) activity.finish(); else ControllerEditMode.enterSubMode(activity);
-    }
     public static Context context(Context source){FeatureEditorSession scope=scope(source);return scope==null?source:scope.context;}
     public static boolean canEdit(AppCompatActivity activity,String section){
         FeatureEditorSession scope=scope(activity);
@@ -243,6 +271,15 @@ public final class FeatureEditorSession {
                 &&canEdit(activity,GagContractFields.SECTION);
     }
 
+    public static GagContractFields.Capability gagCapability(AppCompatActivity activity) {
+        return canEditGag(activity) ? gagCapability(scope(activity)) : GagContractFields.Capability.NONE;
+    }
+
+    private static GagContractFields.Capability gagCapability(FeatureEditorSession scope) {
+        return scope.internal ? GagContractFields.Capability.PAIR_OPTIONS
+                : GagContractFields.capability(scope.feature.store, scope.peer);
+    }
+
     public static JSONObject gagRules(AppCompatActivity activity) throws Exception {
         if(!canEditGag(activity))throw new SecurityException("Gag editor unavailable");
         FeatureEditorSession scope = scope(activity);
@@ -258,23 +295,32 @@ public final class FeatureEditorSession {
             scope.internalDraft.editGagRules(rules);
             return;
         }
+        var capability = gagCapability(scope);
+        if (!capability.supportsPairs(GagContractFields.section(scope.document)) || !capability.supportsPairs(rules))
+            throw new SecurityException("Update the paired app for per-word replacements");
         scope.document.getJSONObject("contract").getJSONObject("sections")
                 .put(GagContractFields.SECTION,GagContractFields.validate(rules));
     }
 
     public static void gagRulesChanged(AppCompatActivity activity) {
-        if (canEditGag(activity)) {
-            FeatureEditorSession scope = scope(activity);
-            if (scope.internal) scope.internalEditEpoch.incrementAndGet();
-            scope.markDraftChanged();
-        }
+        if (canEditGag(activity)) markEditorInput(activity);
+    }
+    public static void editorInputChanged(AppCompatActivity activity, String section) {
+        if (canEdit(activity, section)) markEditorInput(activity);
+    }
+    private static void markEditorInput(AppCompatActivity activity) {
+        FeatureEditorSession scope = scope(activity);
+        if (scope == null) return;
+        if (scope.internal) scope.internalEditEpoch.incrementAndGet();
+        scope.markDraftChanged();
     }
     private void requireAuthority(){
         if(internal){if(invalidated||!DummySubPreview.current(physical,internalGeneration,controllerRevision))throw new SecurityException("Internal Sub unavailable");return;}
         if(invalidated)throw new SecurityException("Editor was reloaded");
         RemoteStore.Peer current=feature.store.peer(peer.identity,peer.generation);
         if(!feature.recoveryReady()||!DeviceRolePreferences.supportsDom(context.getBaseContext())
-                ||!ControllerPinManager.isDomModeActive()||!ControllerPinManager.hasCredentials(context.getBaseContext())
+                ||!ControllerPinManager.isDomWorkspaceUnlocked()
+                ||controllerRevision!=ControllerPinManager.domWorkspaceRevision()
                 ||current==null||current.localRole!=RemoteProtocol.Role.DOM||current.state!=RemoteStore.State.ACTIVE)
             throw new SecurityException("Remote editor is unavailable");
     }
@@ -319,8 +365,25 @@ public final class FeatureEditorSession {
 
         LinearLayout body=body(root);
         if(body==null)throw new IllegalStateException("Feature editor has no content");
+        scope.bind(activity, body, root, section, flush);
+    }
+    public static void bindPanels(AppCompatActivity activity, LinearLayout body, String section, BooleanSupplier flush) {
+        FeatureEditorSession scope = scope(activity);
+        if (scope != null) scope.bind(activity, body, null, section, flush);
+    }
+    public static void unbind(AppCompatActivity activity) {
+        FeatureEditorSession scope = scope(activity);
+        if (scope == null) return;
+        EditorBinding binding = scope.bindings.remove(activity);
+        if (binding == null) return;
+        binding.active = false;
+        binding.close();
+        scope.remember(binding);
+    }
+    private void bind(AppCompatActivity activity, LinearLayout body, View textRoot, String section, BooleanSupplier flush) {
+        FeatureEditorSession scope = this;
         try {
-            EditorBinding old=scope.bindings.remove(activity);if(old!=null){old.close();scope.remember(old);}
+            unbind(activity);
             EditorBinding binding=new EditorBinding();scope.bindings.put(activity,binding);
             if(scope.internal){
                 binding.internalAutosave=new InternalEditorAutosave(activity,body,scope.internalData,scope.internalDraft,
@@ -328,8 +391,9 @@ public final class FeatureEditorSession {
                     if(!canEdit(activity,section))throw new SecurityException("Editor unavailable");
                     scope.flushing=true;try{return flush.getAsBoolean();}finally{scope.flushing=false;}
                 },()->{scope.invalidated=true;DRAFTS.remove(scope.token);restart(activity);},
-                        !(activity instanceof PersonActivity) && !"popup".equals(section));
-                scope.watchText(root,binding);binding.active=activity.getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED);return;
+                        !(activity instanceof PersonActivity) && !"popup".equals(section) && !"atmosphere".equals(section));
+                if (textRoot != null) scope.watchText(textRoot,binding);
+                binding.active=activity.getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED);return;
             }
             binding.autosave=new RemoteConfigurationAutosave(activity,body,scope.feature,scope.peer,scope.editBase,()->{
                 if(!(GagContractFields.SECTION.equals(section)?canEditGag(activity):canEdit(activity,section)))
@@ -341,8 +405,8 @@ public final class FeatureEditorSession {
                 scope.invalidated=true;DRAFTS.remove(scope.token);
                 restart(activity);
             });
-            scope.watchText(root,binding);
-            binding.active=activity.getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED);
+            if (textRoot != null) scope.watchText(textRoot,binding);
+            if (activity.getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.RESUMED)) scope.activate(binding);
         }catch(Exception invalid){throw new IllegalStateException("Could not start automatic editing",invalid);}
     }
     private static final class EditorBinding {
@@ -354,22 +418,6 @@ public final class FeatureEditorSession {
         void close(){if(internalAutosave!=null)internalAutosave.close();else if(autosave!=null)autosave.close();}
     }
 
-    /** Stage the current duration widgets and wait for their exact broker acknowledgement. */
-    public static java.util.concurrent.CompletableFuture<InternalSubRecord> acknowledgeInternalDuration(AppCompatActivity activity) {
-        FeatureEditorSession scope = scope(activity);
-        EditorBinding binding = scope == null ? null : scope.bindings.get(activity);
-        if (scope == null || !scope.internal || binding == null || binding.internalAutosave == null
-                || !canEdit(activity, "duration"))
-            throw new SecurityException("Internal duration editor unavailable");
-        Context physical = activity.getApplicationContext();
-        return binding.internalAutosave.acknowledge().thenApply(ignored -> {
-            InternalSubRecord saved = scope.internalDraft.acknowledgedBase();
-            if (!DummySubPreview.current(physical, scope.internalGeneration, scope.controllerRevision)
-                    || scope.internalDraft.hasUnflushedChanges() || !saved.equals(scope.internalData.acknowledged()))
-                throw new SecurityException("Internal duration acknowledgement changed");
-            return saved;
-        });
-    }
     private void remember(EditorBinding binding){
         if(binding.autosave==null)return;
         try{editBase=binding.autosave.base();}catch(Exception ignored){/* Keep the prior acknowledged base. */}
@@ -385,10 +433,11 @@ public final class FeatureEditorSession {
         for(EditorBinding binding:bindings.values())if(binding.active){userDirty=true;binding.changed();}
     }
     static boolean configurationKey(String store,String key){
-        if(RemoteConfiguration.DURATION_PREFS.equals(store))return Arrays.asList("duration","minimum","maximum","hidden").contains(key);
-        if(SettingsRepository.PREFERENCES_NAME.equals(store)&&(AppModeManager.KEY_ALL_APPS.equals(key)
-                ||AppModeManager.KEY_INCLUDED_PACKAGES.equals(key)||key.startsWith("app_timer_allowance_minutes:")
-                ||com.subhub.app.capture.CustomImageManager.REVISION_KEY.equals(key)))return true;
+        if (SettingsRepository.PREFERENCES_NAME.equals(store)
+                && (AppFeatureScopes.CENSOR_ALL_APPS.equals(key) || AppFeatureScopes.CENSOR_PACKAGES.equals(key)
+                || AppFeatureScopes.TIME_LIMIT_ALL_APPS.equals(key) || AppFeatureScopes.TIME_LIMIT_PACKAGES.equals(key)
+                || key.startsWith("app_timer_allowance_minutes:")
+                || com.subhub.app.capture.CustomImageManager.REVISION_KEY.equals(key))) return true;
         for(String section:ConfigurationSchema.SECTIONS)if(ConfigurationSchema.preferenceStore(section).equals(store))
             for(ConfigurationSettingCatalog.Field field:ConfigurationSettingCatalog.fields(section))if(field.key.equals(key))return true;
         return false;
@@ -412,9 +461,16 @@ public final class FeatureEditorSession {
         RemoteStore.Peer current=scope.internal?null:scope.feature.store.peer(scope.peer.identity,scope.peer.generation);
         if(scope.internal){if(subtitle!=null){subtitle.setText(scope.internalData.acknowledged().profile.name+" · "+activity.getString(R.string.internal_sub_device));subtitle.setVisibility(View.VISIBLE);}}
         else if(subtitle!=null){subtitle.setText((current==null?scope.peer.name:current.name)+" · "+ProfileViews.targetDiscriminator(activity,scope.person,""));subtitle.setVisibility(View.VISIBLE);}
-        View nav=root.findViewById(R.id.bottom_navigation);if(nav!=null)nav.setVisibility(View.GONE);
+        View settings = root.findViewById(R.id.primary_header_settings);
+        if (scope.internal) {
+            View nav = root.findViewById(R.id.bottom_navigation);
+            if (nav != null) nav.setVisibility(View.GONE);
+            if (settings != null) { settings.setOnClickListener(null); settings.setVisibility(View.GONE); }
+        }
         View edit=PrimaryHeader.editLockButton(root);if(edit!=null){edit.setOnClickListener(null);edit.setVisibility(View.GONE);}
         View back=PrimaryHeader.backButton(root);if(back!=null){back.setVisibility(View.VISIBLE);if(!(scope.internal&&activity instanceof PersonActivity))back.setOnClickListener(v->activity.finish());}
+        if (!scope.internal && settings != null && settings.getVisibility() == View.VISIBLE)
+            PrimaryHeader.settings(activity, root, false);
     }
     private static LinearLayout body(View root){
         if(root instanceof ScrollView){View child=((ScrollView)root).getChildAt(0);if(child instanceof LinearLayout)return (LinearLayout)child;}
@@ -428,15 +484,13 @@ public final class FeatureEditorSession {
         JSONObject result=new JSONObject(document.toString()),sections=result.getJSONObject("contract").getJSONObject("sections");
         for(String section:ConfigurationSchema.SECTIONS)sections.put(section,ConfigurationSchema.captureSection(context,section));
         SharedPreferences main=context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME,0);
-        JSONObject apps=result.getJSONObject("apps"),allowances=new JSONObject();
-        apps.put("all",main.getBoolean(AppModeManager.KEY_ALL_APPS,false));
-        apps.put("packages",new JSONArray(new TreeSet<>(main.getStringSet(AppModeManager.KEY_INCLUDED_PACKAGES,Collections.emptySet()))));
+        JSONObject allowances = new JSONObject();
         for(Map.Entry<String,?> entry:main.getAll().entrySet())if(entry.getKey().startsWith("app_timer_allowance_minutes:"))
             allowances.put(entry.getKey().substring("app_timer_allowance_minutes:".length()),entry.getValue());
-        apps.put("allowances",allowances);
-        SharedPreferences duration=context.getSharedPreferences(RemoteConfiguration.DURATION_PREFS,0);
-        JSONObject service=result.getJSONObject("service");for(String key:new String[]{"duration","minimum","maximum"})service.put(key,duration.getLong(key,service.getLong(key)));
-        service.put("hidden",duration.getBoolean("hidden",false));
+        result.put("apps", AppScopeContractFields.apps(AppFeatureScopes.censor(main),
+                AppFeatureScopes.timeLimits(main), allowances));
+
+        result.put("service", RemoteConfiguration.permanentService());
         JSONArray selected=new JSONArray(),refs=document.getJSONObject("contract").getJSONArray("assets");
         for(int index=0;index<refs.length();index++){JSONObject ref=refs.getJSONObject(index);if(!disabledArtwork.contains(ref.getString("path")))selected.put(ref);}
         result.getJSONObject("contract").put("assets",selected);
@@ -446,11 +500,8 @@ public final class FeatureEditorSession {
         Map<String,String> result=new TreeMap<>();
         if(internal){
             requireAuthority();
-            android.content.Intent launcher=new android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(android.content.Intent.CATEGORY_LAUNCHER);
-            android.content.pm.PackageManager packages=physical.getPackageManager();
-            for(android.content.pm.ResolveInfo info:packages.queryIntentActivities(launcher,android.content.pm.PackageManager.MATCH_ALL))
-                if(info.activityInfo!=null&&!physical.getPackageName().equals(info.activityInfo.packageName))
-                    result.put(info.activityInfo.packageName,info.loadLabel(packages).toString());
+            for (var entry : com.subhub.app.settings.InstalledAppCatalog.localLaunchers(physical))
+                if (!physical.getPackageName().equals(entry.packageName)) result.put(entry.packageName, entry.label);
             return result;
         }
         for(RemoteProtocol.Change change:feature.store.mirror(peer.identity,peer.generation,RemoteProtocol.Stream.APP_CATALOG))if(!change.deleted)

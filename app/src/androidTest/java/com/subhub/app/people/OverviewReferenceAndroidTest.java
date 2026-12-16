@@ -37,16 +37,19 @@ import com.subhub.app.activity.ActivitySources;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.commitment.CommitmentManager;
-import com.subhub.app.commitment.ServiceCountdownView;
+import com.subhub.app.commitment.ServiceElapsedView;
 import com.subhub.app.journal.JournalActivity;
 import com.subhub.app.journal.JournalEntry;
 import com.subhub.app.journal.JournalRuntime;
 import com.subhub.app.onboarding.OnboardingState;
+import com.subhub.app.popup.PopupStormSettings;
 import com.subhub.app.R;
 import com.subhub.app.relationships.RelationshipUi;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
+import com.subhub.app.security.SubFeaturePolicy;
 import com.subhub.app.settings.GlobalSettingsActivity;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
@@ -92,8 +95,8 @@ public final class OverviewReferenceAndroidTest {
                 "betablocker_stats", "betablocker_achievements", "subhub_service_duration_ui",
                 "subhub_app_timer_usage", "subhub_penance"))
             originals.put(name, new LinkedHashMap<>(context.getSharedPreferences(name, 0).getAll()));
-        assertTrue(ControllerPinManager.setPin(context, "2468"));
-        ControllerPinManager.enterDomMode();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
+        ControllerWorkspaceTestFixture.selectDom();
         assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.BOTH));
         OnboardingState.complete(context);
         assertTrue(context.getSharedPreferences(FavoriteSubStore.PREFERENCES_NAME, 0).edit().clear().commit());
@@ -101,7 +104,7 @@ public final class OverviewReferenceAndroidTest {
         android.content.SharedPreferences.Editor achievementFixture = context.getSharedPreferences("betablocker_achievements", 0)
                 .edit().remove("pending_notifications");
         for (boolean dom : new boolean[]{true, false}) {
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             java.util.List<com.subhub.app.stats.AchievementManager.Achievement> catalog =
                     com.subhub.app.stats.AchievementManager.forWorkspace(context).all();
             for (int index = 0; index < 4; index++) {
@@ -111,15 +114,19 @@ public final class OverviewReferenceAndroidTest {
             }
         }
         assertTrue(achievementFixture.putStringSet("unlocked", earned).commit());
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         journal = JournalRuntime.get(context); recoverJournalFixtures();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         assertTrue(ProfileStore.save(context, true, "Nova", "Clear plans. Room to grow.", avatar(), "Woman", 34));
         ControllerPinManager.enterSubMode();
         assertTrue(ProfileStore.save(context, false, "Milo", "A steady routine and clear communication.", "", "Man", 29));
         Set<String> apps = Set.of("com.android.chrome", "com.android.vending");
         for (String app : apps) assertNotNull(context.getPackageManager().getApplicationInfo(app, 0));
-        AppModeManager assignments = new AppModeManager(context); assignments.setAllAppsEnabled(false); assignments.saveIncludedPackages(apps);
+        AppModeManager assignments = new AppModeManager(context);
+        assignments.setCensorAllAppsEnabled(false);
+        assignments.saveCensorSelectedPackages(apps);
+        assignments.setTimeLimitsAllAppsEnabled(false);
+        assignments.saveTimeLimitSelectedPackages(apps);
         AppTimerManager timers = new AppTimerManager(context); timers.saveSettings(true, 30, false, 120);
         timers.saveAllowances(apps, Map.of("com.android.chrome", 30, "com.android.vending", 20));
         assertTrue(context.getSharedPreferences("subhub_service_duration_ui", 0).edit().putLong("duration", 7_200_000L)
@@ -141,9 +148,9 @@ public final class OverviewReferenceAndroidTest {
             public void markRead(List<String> keys) { }
         });
         domShared = entry(true, "A shared plan for the day.", true, 3000);
-        domPrivate = entry(true, "A good day to slow down.", false, 1000);
+        domPrivate = entry(true, "A good day to slow down.", "An owned private entry.", false, 1000);
         subPrivate = entry(false, "Today's progress", "A little progress today.", false, 1000);
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         assertTrue(new FavoriteSubStore(context).toggle(people.get().get(0)));
     }
 
@@ -158,7 +165,7 @@ public final class OverviewReferenceAndroidTest {
     @Test @SdkSuppress(minSdkVersion = 29)
     public void bothOverviewHelpCardsAreIdenticalLastAndOpenTheSameHelp() throws Exception {
         for (boolean dom : new boolean[]{true, false}) {
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
                 MainActivity activity = resumed(MainActivity.class);
                 String tag = dom ? "home_help:dom" : "home_help";
@@ -219,9 +226,32 @@ public final class OverviewReferenceAndroidTest {
 
     @Test @SdkSuppress(minSdkVersion = 29)
     public void domOverviewUsesItsOwnJournalAndRecordedFactsAndOpensTheFavoriteIdentity() throws Exception {
-        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
+        AtomicReference<List<String>> firstFrameMissing = new AtomicReference<>();
+        ActivityLifecycleCallback observeFirstDraw = (candidate, stage) -> {
+            if (!(candidate instanceof MainActivity) || stage != Stage.STARTED || firstFrameMissing.get() != null) return;
+            View root = candidate.findViewById(R.id.home_dom_overview);
+            root.getViewTreeObserver().addOnDrawListener(new ViewTreeObserver.OnDrawListener() {
+                @Override public void onDraw() {
+                    if (firstFrameMissing.get() != null || !root.isShown()
+                            || tagged(candidate, "home_journal:dom") == null) return;
+                    List<String> missing = new ArrayList<>();
+                    for (String tag : List.of("activity_preview_entry:overview-fact-0", "achievement_recent_badges"))
+                        if (tagged(candidate, tag) == null) missing.add(tag);
+                    if (!hasText(root, "A good day to slow down.")) missing.add("saved Journal entry");
+                    firstFrameMissing.set(missing);
+                    root.post(() -> {
+                        if (root.getViewTreeObserver().isAlive()) root.getViewTreeObserver().removeOnDrawListener(this);
+                    });
+                }
+            });
+        };
+        onMain(() -> ActivityLifecycleMonitorRegistry.getInstance().addLifecycleCallback(observeFirstDraw));
+        try (AutoCloseable relationship = domRosterFixture();
+                ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
             MainActivity activity = resumed(MainActivity.class);
             await(() -> hasText(activity.findViewById(R.id.home_dom_overview), "A good day to slow down."));
+            await(() -> firstFrameMissing.get() != null);
+            assertEquals("First populated Dom Overview frame", List.of(), firstFrameMissing.get());
             capture(activity, "overview-dom-top", null);
             capture(activity, "overview-dom-journal", "home_journal:dom");
             capture(activity, "overview-dom-recent", "home_recent_person:" + people.get().get(1).id.value());
@@ -233,9 +263,21 @@ public final class OverviewReferenceAndroidTest {
                 assertFalse(hasText(root, "A little progress today."));
                 assertFalse(hasText(root, "Pixel 8 Pro")); assertFalse(hasText(root, "On this device"));
                 assertNotNull(root.findViewWithTag("activity_preview_entry:overview-fact-0"));
-                assertNotNull(root.findViewWithTag("home_favorite:" + people.get().get(0).id.value()));
+                ViewGroup favorite = root.findViewWithTag("home_favorite:" + people.get().get(0).id.value());
+                ViewGroup activityCard = root.findViewWithTag("activity_preview:all");
+                assertHomeHeader(favorite, R.string.home_favorite_title);
+                assertHomeHeader(activityCard, R.string.overview_activity);
+                assertHomeJournalHeader(tagged(a, "home_journal:dom"), R.string.journal_private);
+                assertHomeHeader(tagged(a, "achievement_preview"), R.string.achievements_title);
+                View recentPerson = tagged(a, "home_recent_person:" + people.get().get(1).id.value());
+                assertHomeHeader((View) recentPerson.getParent(), R.string.home_recent_additions);
+                assertNull(tagged(a, "home_help:dom").findViewWithTag("home_card_header"));
             });
-            tap("home_journal:dom"); JournalActivity own = resumed(JournalActivity.class);
+            journal.save(true, journal.entry(true, PersonId.LOCAL, domPrivate), true, true);
+            await(() -> hasText(tagged(activity, "overview_journal_sharing"), activity.getString(R.string.journal_shared)));
+            capture(activity, "overview-dom-journal-shared", "home_journal:dom");
+            scenario.onActivity(a -> assertHomeJournalHeader(tagged(a, "home_journal:dom"), R.string.journal_shared));
+            tap("overview_open_journal"); JournalActivity own = resumed(JournalActivity.class);
             assertTrue(own.getIntent().getBooleanExtra("journal_dom", false));
             assertEquals(PersonId.LOCAL.value(), own.getIntent().getStringExtra(PersonRoutes.EXTRA_PERSON_ID));
             onMain(own::finish); resumed(MainActivity.class);
@@ -245,6 +287,8 @@ public final class OverviewReferenceAndroidTest {
             onMain(selected::finish); resumed(MainActivity.class); scenario.recreate();
             MainActivity recreated = resumed(MainActivity.class);
             await(() -> tagged(recreated, "home_favorite:" + people.get().get(0).id.value()) != null);
+        } finally {
+            onMain(() -> ActivityLifecycleMonitorRegistry.getInstance().removeLifecycleCallback(observeFirstDraw));
         }
     }
 
@@ -272,7 +316,7 @@ public final class OverviewReferenceAndroidTest {
         android.content.SharedPreferences consent = context.getSharedPreferences(consentStore, 0);
         originals.put(consentStore, new LinkedHashMap<>(consent.getAll()));
         assertTrue(consent.edit().putBoolean("limits", true).commit());
-        assertTrue(CommitmentManager.start(context, 5_040_000L, 5_040_000L, false));
+        new AppModeManager(context).startPermanentService();
         ControllerPinManager.enterSubMode();
         java.util.concurrent.CountDownLatch readEntered = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.CountDownLatch releaseRead = new java.util.concurrent.CountDownLatch(1);
@@ -300,10 +344,18 @@ public final class OverviewReferenceAndroidTest {
                     ViewGroup sub = candidate.findViewById(R.id.home_sub_summary);
                     if (!session.isShown() && sub.getChildCount() == 0) return;
                     List<String> missing = new ArrayList<>();
-                    if (!session.isShown() || !candidate.findViewById(R.id.service_countdown).isShown())
-                        missing.add("Session countdown");
-                    for (String tag : List.of("home_contract_dom_name", "home_tasks", "home_app_time",
-                            "achievement_next", "home_help"))
+                    if (!session.isShown() || tagged(candidate, "overview_session_state") == null)
+                        missing.add("Session status");
+                    if (!candidate.findViewById(R.id.service_elapsed).isShown()) missing.add("Session time served");
+                    if (!hasText(tagged(candidate, "home_contract_dom_name"), "Nova")) missing.add("Dom name");
+                    if (!hasText(tagged(candidate, "home_contract_dom_details"), "34")
+                            || !hasText(tagged(candidate, "home_dom_about"), "Clear plans. Room to grow."))
+                        missing.add("Dom details");
+                    View avatar = tagged(candidate, "home_contract_dom_avatar");
+                    if (!(avatar instanceof ViewGroup avatarGroup)
+                            || !(avatarGroup.getChildAt(1) instanceof android.widget.ImageView picture)
+                            || !picture.isShown() || picture.getDrawable() == null) missing.add("Dom photo");
+                    for (String tag : List.of("home_tasks", "home_app_time", "achievement_next", "home_help"))
                         if (tagged(candidate, tag) == null) missing.add(tag);
                     View journal = tagged(candidate, "home_journal:sub");
                     if (journal == null || !hasText(journal, "Today's progress")) missing.add("saved Journal entry");
@@ -354,36 +406,46 @@ public final class OverviewReferenceAndroidTest {
                 assertEquals("Nova", ((TextView) tagged(a, "home_contract_dom_name")).getText().toString());
                 assertTrue(((TextView) tagged(a, "home_contract_dom_details")).getText().toString().contains("34"));
                 ViewGroup identity = (ViewGroup) tagged(a, "home_assigned_dom_connection");
-                ViewGroup domCard = (ViewGroup) identity.getParent();
-                ViewGroup domHeading = (ViewGroup) domCard.getChildAt(0);
-                View domTitle = domHeading.getChildAt(0), openContract = domHeading.getChildAt(1);
                 ViewGroup sessionCard = a.findViewById(R.id.home_service_widget);
-                View sessionTitle = ((ViewGroup) sessionCard.getChildAt(0)).getChildAt(0);
-                int[] domTop = new int[2], domCardTop = new int[2], sessionTop = new int[2], sessionCardTop = new int[2];
-                domTitle.getLocationInWindow(domTop); domCard.getLocationInWindow(domCardTop);
-                sessionTitle.getLocationInWindow(sessionTop); sessionCard.getLocationInWindow(sessionCardTop);
-                assertEquals("Your Dom and Session titles have the same card inset",
-                        sessionTop[1] - sessionCardTop[1], domTop[1] - domCardTop[1]);
-                int[] actionTop = new int[2]; openContract.getLocationInWindow(actionTop);
-                assertEquals("Your Dom and Open Contract share a text baseline",
-                        domTop[1] + ((TextView) domTitle).getBaseline(),
-                        actionTop[1] + openContract.getBaseline());
+                ViewGroup identitySlot = a.findViewById(R.id.home_assigned_dom);
+                OverviewUi.HomeHeader header = sessionCard.findViewWithTag("home_card_header");
+                View usageCard = tagged(a, "home_app_time");
+                assertHomeHeader(sessionCard, R.string.role_session);
+                assertSame(identitySlot, identity.getParent());
+                assertSame(sessionCard, identitySlot.getParent());
+                assertNull(identitySlot.getBackground());
+                assertTrue(header.getBottom() <= identitySlot.getTop());
+                View metrics = tagged(a, "overview_session_metrics");
+                assertSame(sessionCard, metrics.getParent());
+                assertTrue(identitySlot.getBottom() <= metrics.getTop());
+                assertHomeHeader(usageCard, R.string.app_mode_title);
+                assertHomeJournalHeader(tagged(a, "home_journal:sub"), R.string.journal_private);
+                assertHomeHeader(tagged(a, "achievement_preview"), R.string.achievements_title);
+                assertEquals(sessionCard.getPaddingTop(), usageCard.getPaddingTop());
+                assertEquals(sessionCard.getPaddingStart(), usageCard.getPaddingStart());
+                View openContract = tagged(a, "home_open_contract");
+                assertSame(openContract, header.findViewWithTag("home_open_contract"));
                 assertTrue(openContract.isClickable());
-                assertTrue(openContract.getHeight() >= PersonUi.dp(a, 48));
-                assertCanvasFits((ServiceCountdownView) a.findViewById(R.id.service_countdown));
-                try {
-                    TextView state = (TextView) tagged(a, "overview_session_state");
-                    android.text.Layout layout = state.getLayout(); assertNotNull(layout);
-                    java.lang.reflect.Field field = MainActivity.class.getDeclaredField("roleHome"); field.setAccessible(true);
-                    ((RoleHomePresenter) field.get(a)).renderOverviewSession(true, false);
-                    assertSame("Unchanged clock ticks retain the laid-out session label", layout, state.getLayout());
-                } catch (ReflectiveOperationException failure) { throw new AssertionError(failure); }
+                if (a.getResources().getConfiguration().fontScale < 1.3f) {
+                    View journalCard = (View) tagged(a, "home_journal:sub").getParent();
+                    assertHomeHeaderAlignment(journalCard, sessionCard);
+                    assertHomeHeaderAlignment(journalCard, usageCard);
+                    assertNotNull(sessionCard.getTouchDelegate());
+                    assertNotNull(usageCard.getTouchDelegate());
+                } else {
+                    assertTrue(openContract.getHeight() >= PersonUi.dp(a, 48));
+                }
+                assertSessionActionsFit(a, sessionCard);
+                assertNull(tagged(a, "home_tasks").findViewWithTag("home_card_header"));
+                assertNull(tagged(a, "home_help").findViewWithTag("home_card_header"));
+                assertTimeServedCanvasFits(a.findViewById(R.id.service_elapsed));
+                assertFalse(tagged(a, "overview_session_state").isShown());
             });
-            tap("home_journal:sub"); JournalActivity own = resumed(JournalActivity.class);
+            tap("overview_open_journal"); JournalActivity own = resumed(JournalActivity.class);
             assertFalse(own.getIntent().getBooleanExtra("journal_dom", true));
             assertEquals(PersonId.LOCAL.value(), own.getIntent().getStringExtra(PersonRoutes.EXTRA_PERSON_ID));
             onMain(own::finish); resumed(MainActivity.class);
-            tap("home_assigned_dom_connection"); ContractActivity contract = resumed(ContractActivity.class);
+            tap("home_open_contract"); ContractActivity contract = resumed(ContractActivity.class);
             assertReadOnly(contract.findViewById(R.id.role_page_body));
             onMain(contract::finish); resumed(MainActivity.class);
             onView(withId(R.id.primary_header_settings)).perform(NativeUiActions.revealAboveNavigation(), click());
@@ -399,27 +461,45 @@ public final class OverviewReferenceAndroidTest {
     @Test @SdkSuppress(minSdkVersion = 29)
     public void subContractKeepsAppsDurationExpandableFeaturesAndOnlyAuthorizedSharedJournal() throws Exception {
         ControllerPinManager.enterSubMode();
+        android.content.SharedPreferences featureConsent = context.getSharedPreferences(SubFeaturePolicy.STORE, 0);
+        originals.put(SubFeaturePolicy.STORE, new LinkedHashMap<>(featureConsent.getAll()));
+        assertTrue(featureConsent.edit().putBoolean("popup", true).commit());
+        android.content.SharedPreferences settings = context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0);
+        originals.put(SettingsRepository.PREFERENCES_NAME, new LinkedHashMap<>(settings.getAll()));
+        assertTrue(settings.edit().putBoolean(PopupStormSettings.K_ENABLED, true).commit());
+        assertTrue("Popup Storm must be enabled to expand Atmosphere", PopupStormSettings.load(context).isEnabled());
+        android.content.pm.PackageManager packages = context.getPackageManager();
+        String chrome = packages.getApplicationLabel(packages.getApplicationInfo("com.android.chrome", 0)).toString();
+        String playStore = packages.getApplicationLabel(packages.getApplicationInfo("com.android.vending", 0)).toString();
         try (ActivityScenario<ContractActivity> scenario = ActivityScenario.launch(ContractActivity.class)) {
             ContractActivity activity = resumed(ContractActivity.class);
             await(() -> tagged(activity, "contract_section:censor") != null);
             capture(activity, "contract-sub-top", null);
-            capture(activity, "contract-sub-apps-duration", "person_contract_scope");
             onMain(() -> {
-                View apps = tagged(activity, "contract_section:apps");
-                assertTrue(hasText(apps, activity.getResources().getQuantityString(R.plurals.overview_apps_selected, 2, 2)));
-                assertFalse(hasText(apps, "Chrome"));
-                android.widget.ImageView arrow = (android.widget.ImageView) ((ViewGroup) apps).getChildAt(((ViewGroup) apps).getChildCount() - 1);
-                assertEquals(90f, arrow.getRotation(), 0f);
+                for (String tag : List.of("person_contract_identity", "person_contract_features")) {
+                    ViewGroup card = (ViewGroup) tagged(activity, tag);
+                    assertTrue(tag, card.getChildAt(0) instanceof OverviewUi.HomeHeader);
+                }
+                for (String key : List.of("censor", "limits", "atmosphere")) {
+                    ViewGroup feature = (ViewGroup) tagged(activity, "contract_section:" + key);
+                    assertTrue(key, feature.getChildAt(0) instanceof android.widget.ImageView);
+                }
+                assertNull(tagged(activity, "person_contract_scope"));
+                assertFalse(tagged(activity, "contract_censor_app_scope").isShown());
             });
-            tap("contract_section:apps");
-            await(() -> tagged(activity, "contract_details:apps").getVisibility() == View.VISIBLE);
-            capture(activity, "contract-sub-apps-expanded", "contract_details:apps");
+            tap("contract_section:censor");
+            capture(activity, "contract-sub-censor-app-scope", "contract_censor_app_scope");
             onMain(() -> {
-                ViewGroup apps = (ViewGroup) tagged(activity, "contract_section:apps");
-                assertEquals(-90f, apps.getChildAt(apps.getChildCount() - 1).getRotation(), 0f);
-                assertTrue(hasText(tagged(activity, "contract_details:apps"), "Chrome"));
+                TextView apps = (TextView) tagged(activity, "contract_censor_app_scope");
+                assertSame(tagged(activity, "contract_details:censor"), apps.getParent());
+                assertEquals(activity.getString(R.string.arrangement_detail_line,
+                        activity.getString(R.string.censor_apps_scope_title), chrome + ", " + playStore),
+                        apps.getText().toString());
+                assertFalse(apps.hasOnClickListeners());
+                assertTrue(hasText(tagged(activity, "contract_section:limits"),
+                        activity.getString(R.string.app_mode_title)));
             });
-            tap("contract_section:apps");
+            tap("contract_section:censor");
             capture(activity, "contract-sub-features", "person_contract_features");
             capture(activity, "contract-sub-atmosphere-collapsed", "contract_section:atmosphere");
             onMain(() -> {
@@ -434,7 +514,9 @@ public final class OverviewReferenceAndroidTest {
                 TextView title=(TextView)copy.getChildAt(0);
                 int[] titlePoint=new int[2],statusPoint=new int[2],arrowPoint=new int[2];
                 title.getLocationOnScreen(titlePoint);summary.getLocationOnScreen(statusPoint);
-                ((ViewGroup)header).getChildAt(((ViewGroup)header).getChildCount()-1).getLocationOnScreen(arrowPoint);
+                View arrow = ((ViewGroup) header).getChildAt(((ViewGroup) header).getChildCount() - 1);
+                assertTrue("Expandable Atmosphere has a chevron", arrow instanceof android.widget.ImageView);
+                arrow.getLocationOnScreen(arrowPoint);
                 assertTrue(statusPoint[0]>=titlePoint[0]+title.getWidth());
                 assertTrue(statusPoint[0]+summary.getWidth()<=arrowPoint[0]);
             });
@@ -448,6 +530,8 @@ public final class OverviewReferenceAndroidTest {
             await(() -> tagged(activity, "contract_details:limits").getVisibility() == View.VISIBLE);
             capture(activity, "contract-sub-limits-expanded", "contract_details:limits");
             tap("contract_section:atmosphere");
+            await(() -> tagged(activity, "contract_details:atmosphere") != null
+                    && tagged(activity, "contract_details:atmosphere").getVisibility() == View.VISIBLE);
             onMain(() -> assertEquals(View.GONE, tagged(activity, "contract_details:limits").getVisibility()));
             scenario.recreate(); final ContractActivity recreated = resumed(ContractActivity.class);
             await(() -> tagged(recreated, "contract_details:atmosphere") != null
@@ -497,12 +581,14 @@ public final class OverviewReferenceAndroidTest {
         }
         try (ActivityScenario<ContractActivity> scenario = ActivityScenario.launch(ContractActivity.class)) {
             ContractActivity activity = resumed(ContractActivity.class);
-            await(() -> tagged(activity, "person_contract_scope") != null);
-            capture(activity, "contract-sub-stale-pending", "person_contract_scope");
+            await(() -> tagged(activity, "person_contract_features") != null);
+            capture(activity, "contract-sub-stale-pending", "person_contract_features");
             onMain(() -> {
-                assertTrue(hasText(tagged(activity, "person_contract_scope"), activity.getString(R.string.role_changes_pending)));
-                assertTrue(hasText(tagged(activity, "person_contract_scope"), activity.getString(R.string.role_stale_data)));
+                assertTrue(hasText(tagged(activity, "person_contract_features"), activity.getString(R.string.role_changes_pending)));
+                assertTrue(hasText(tagged(activity, "person_contract_features"), activity.getString(R.string.role_stale_data)));
             });
+            tap("contract_section:censor");
+            onMain(() -> assertTrue(hasText(tagged(activity, "contract_censor_app_scope"), "Chrome, ")));
         }
         syncOverride.set(new PersonSnapshot.SyncState(PersonSnapshot.Freshness.UNKNOWN,
                 PersonSnapshot.Freshness.CURRENT, PersonSnapshot.Freshness.CURRENT, "", ""));
@@ -516,6 +602,12 @@ public final class OverviewReferenceAndroidTest {
                 assertFalse(hasText(features, "0 Effects")); assertFalse(hasText(features, "Whispers Off"));
                 assertNull(tagged(activity, "contract_details:atmosphere"));
             });
+            tap("contract_section:censor");
+            onMain(() -> {
+                View scope = tagged(activity, "contract_censor_app_scope");
+                assertTrue(hasText(scope, activity.getString(R.string.overview_unknown)));
+                assertFalse(hasText(scope, "Chrome"));
+            });
         }
     }
 
@@ -528,8 +620,6 @@ public final class OverviewReferenceAndroidTest {
                     && context.getPackageManager().getLaunchIntentForPackage(app.packageName) != null) candidates.add(app.packageName);
         Collections.sort(candidates); assertTrue("Two additional installed launcher apps are required", candidates.size() >= 2);
         selected.add(candidates.get(0)); selected.add(candidates.get(1));
-        new AppModeManager(context).saveIncludedPackages(selected);
-        assertEquals(selected, new AppModeManager(context).getIncludedPackages());
         Map<String, Integer> limits = new LinkedHashMap<>(); List<PersonSnapshot.Allowance> projected = new ArrayList<>();
         int index = 0;
         for (String name : selected) {
@@ -537,45 +627,65 @@ public final class OverviewReferenceAndroidTest {
             int minutes = 20 + 10 * index; limits.put(name, minutes);
             projected.add(new PersonSnapshot.Allowance(name, label, (++index) * 60_000L, minutes));
         }
-        new AppTimerManager(context).saveAllowances(selected, limits); usage.set(projected);
-        String last = projected.get(3).label; ControllerPinManager.enterSubMode();
+        AppModeManager mode = new AppModeManager(context);
+        AppTimerManager timers = new AppTimerManager(context);
+        String fourth = candidates.get(1);
+        selected.remove(fourth);
+        mode.saveTimeLimitSelectedPackages(selected);
+        timers.saveAllowances(selected, limits);
+        usage.set(projected.subList(0, 3));
+        ControllerPinManager.enterSubMode();
+        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
+            MainActivity activity = resumed(MainActivity.class);
+            await(() -> tagged(activity, "home_app_time:" + candidates.get(0)) != null);
+            onMain(() -> {
+                for (String packageName : selected)
+                    assertNotNull(tagged(activity, "home_app_time:" + packageName));
+                assertNull(tagged(activity, "home_usage_all"));
+            });
+        }
+        selected.add(fourth);
+        mode.saveTimeLimitSelectedPackages(selected);
+        assertEquals(selected, mode.getTimeLimitPackages());
+        timers.saveAllowances(selected, limits);
+        usage.set(projected);
+        List<PersonSnapshot.Allowance> ordered = PersonSnapshot.Allowance.ordered(projected);
+        String overflowTag = "home_app_time:" + ordered.get(3).packageName;
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
             MainActivity activity = resumed(MainActivity.class);
             await(() -> tagged(activity, "home_usage_all") != null);
-            onMain(() -> assertFalse(hasText(tagged(activity, "home_app_time"), last)));
+            onMain(() -> {
+                for (PersonSnapshot.Allowance visible : ordered.subList(0, 3))
+                    assertNotNull(tagged(activity, "home_app_time:" + visible.packageName));
+                assertNull(tagged(activity, overflowTag));
+            });
             capture(activity, "overview-sub-app-time-bounded", "home_app_time");
             tap("home_usage_all");
-            await(() -> hasText(tagged(activity, "home_app_time"), last));
+            await(() -> tagged(activity, overflowTag) != null);
             capture(activity, "overview-sub-app-time-all", "home_app_time");
             scenario.recreate(); MainActivity recreated = resumed(MainActivity.class);
-            await(() -> tagged(recreated, "home_usage_all") != null && hasText(tagged(recreated, "home_app_time"), last));
+            await(() -> tagged(recreated, "home_usage_all") != null && tagged(recreated, overflowTag) != null);
             tap("home_usage_all");
-            await(() -> !hasText(tagged(recreated, "home_app_time"), last));
+            await(() -> tagged(recreated, overflowTag) == null);
         }
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
-    public void hiddenPermanentAndInactiveSessionsPreserveClockAndStartVisibility() throws Exception {
-        assertTrue(CommitmentManager.start(context, 5_040_000L, 5_040_000L, true));
+    public void permanentAndInactiveSessionsShowTimeServedAndStartVisibility() throws Exception {
+        new AppModeManager(context).startPermanentService();
         ControllerPinManager.enterSubMode();
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
             MainActivity activity = resumed(MainActivity.class);
-            await(() -> activity.findViewById(R.id.service_countdown).isShown());
-            onMain(() -> activity.findViewById(R.id.home_service_widget).setTag("overview_session_card"));
-            capture(activity, "overview-sub-hidden-timer", "overview_session_card");
+            await(() -> tagged(activity, "overview_session_state") instanceof TextView
+                    && activity.getString(R.string.overview_session_active).contentEquals(
+                        ((TextView) tagged(activity, "overview_session_state")).getText()));
+            await(() -> activity.findViewById(R.id.service_elapsed).isShown());
+            capture(activity, "overview-sub-time-served", "overview_time_served");
             onMain(() -> {
                 assertFalse(activity.findViewById(R.id.button_protection).isShown());
-                assertEquals(activity.getString(R.string.pact_time_hidden), activity.findViewById(R.id.service_countdown).getContentDescription());
-            });
-        }
-        CommitmentManager.emergencyRelease(context); new AppModeManager(context).setArmed(true);
-        try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
-            MainActivity activity = resumed(MainActivity.class);
-            await(() -> activity.findViewById(R.id.service_countdown).isShown());
-            capture(activity, "overview-sub-permanent", null);
-            onMain(() -> {
-                assertFalse(activity.findViewById(R.id.button_protection).isShown());
-                assertEquals(activity.getString(R.string.service_duration_permanent), activity.findViewById(R.id.service_countdown).getContentDescription());
+                View elapsed = activity.findViewById(R.id.service_elapsed);
+                assertTrue(elapsed.getContentDescription().toString()
+                        .startsWith(activity.getString(R.string.commitment_time_served, "")));
             });
         }
         new AppModeManager(context).setArmed(false);
@@ -584,7 +694,7 @@ public final class OverviewReferenceAndroidTest {
             await(() -> activity.findViewById(R.id.button_protection).isShown());
             onMain(() -> activity.findViewById(R.id.button_protection).setTag("overview_session_start"));
             capture(activity, "overview-sub-inactive", "overview_session_start");
-            onMain(() -> assertFalse(activity.findViewById(R.id.service_countdown).isShown()));
+            onMain(() -> assertFalse(activity.findViewById(R.id.service_elapsed).isShown()));
         }
     }
 
@@ -623,43 +733,57 @@ public final class OverviewReferenceAndroidTest {
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
-    public void sharedContractJournalLinkRechecksAudienceAndLockedDomDoesNotReadPeople() throws Exception {
+    public void sharedContractJournalLinkRechecksAudienceAndDomOnlyOpensWithoutPin() throws Exception {
         ControllerPinManager.enterSubMode();
         try (ActivityScenario<ContractActivity> scenario = ActivityScenario.launch(ContractActivity.class)) {
             ContractActivity activity = resumed(ContractActivity.class);
             await(() -> tagged(activity, "profile_journal") != null && tagged(activity, "profile_journal").isEnabled());
             assertFalse("Sub cannot change device capabilities", DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.SUB_ONLY));
-            assertTrue(ControllerPinManager.verify(context, "2468"));
-            assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.SUB_ONLY));
+            assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
+            assertFalse("An unlocked workspace cannot bypass confirmed data removal",
+                    DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.SUB_ONLY));
+            ControllerWorkspaceTestFixture.seedSubOnly(context);
             ControllerPinManager.enterSubMode();
             await(() -> !tagged(activity, "profile_journal").isEnabled());
             capture(activity, "contract-sub-journal-unavailable", "person_contract_identity");
             onMain(() -> assertFalse(hasText(activity.findViewById(R.id.role_page_body), "A good day to slow down.")));
         }
-        assertTrue(ControllerPinManager.verify(context, "2468"));
         assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.DOM_ONLY));
-        ControllerPinManager.enterSubMode();
-        int before = peerReads.get();
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
-            onView(withText(R.string.controller_pin_unlock_title)).check(androidx.test.espresso.assertion.ViewAssertions.matches(
-                    androidx.test.espresso.matcher.ViewMatchers.isDisplayed()));
-            onView(withId(android.R.id.button2)).perform(click());
+            onView(androidx.test.espresso.matcher.ViewMatchers.withHint(R.string.controller_pin_label))
+                    .check(androidx.test.espresso.assertion.ViewAssertions.doesNotExist());
             MainActivity activity = resumed(MainActivity.class);
-            await(() -> tagged(activity, "home_dom_unlock") != null);
-            capture(activity, "overview-dom-locked", null);
-            assertEquals(before, peerReads.get());
-            onMain(() -> assertNull(tagged(activity, "home_journal:dom")));
+            onMain(() -> {
+                assertTrue(DeviceRolePreferences.isDomWorkspace(activity));
+                assertNull(tagged(activity, "home_dom_unlock"));
+            });
         }
     }
 
     private AutoCloseable localDomFixture() {
-        RelationshipUi.Provider original = RelationshipUi.provider();
         RelationshipUi.Snapshot snapshot = new RelationshipUi.Snapshot(true, "overview-local-fixture",
-                List.of(new RelationshipUi.Participant("overview-dom", RelationshipUi.Role.DOM, ProfileStore.load(context, true)),
-                        new RelationshipUi.Participant("overview-sub", RelationshipUi.Role.SUB, ProfileStore.load(context, false))),
+                List.of(new RelationshipUi.Participant("overview-sub", RelationshipUi.Role.SUB, ProfileStore.load(context, false))),
                 Collections.emptyList(), new RelationshipUi.Edge("overview-relationship", "overview-generation",
                         "overview-dom", "overview-sub", RelationshipUi.Delivery.LOCAL, "ACTIVE", 1, PersonId.LOCAL,
                         RelationshipUi.Availability.AVAILABLE, PersonSnapshot.Freshness.CURRENT), Collections.emptyList());
+        return fixedRelationshipFixture(snapshot);
+    }
+
+    private AutoCloseable domRosterFixture() {
+        List<RelationshipUi.Edge> edges = new ArrayList<>();
+        for (PersonSnapshot person : people.get()) {
+            long order = person.additionOrder;
+            edges.add(new RelationshipUi.Edge("overview-remote-" + order, "overview-generation-" + order,
+                    "overview-dom", "overview-sub-" + order, RelationshipUi.Delivery.PEER, "ACTIVE",
+                    order, person.id, RelationshipUi.Availability.AVAILABLE, PersonSnapshot.Freshness.CURRENT));
+        }
+        return fixedRelationshipFixture(new RelationshipUi.Snapshot(true, "overview-dom-fixture",
+                List.of(new RelationshipUi.Participant("overview-dom", RelationshipUi.Role.DOM,
+                        ProfileStore.load(context, true))), edges, null, List.of()));
+    }
+
+    private AutoCloseable fixedRelationshipFixture(RelationshipUi.Snapshot snapshot) {
+        RelationshipUi.Provider original = RelationshipUi.provider();
         RelationshipUi.install(new RelationshipUi.Provider() {
             public CompletableFuture<RelationshipUi.Snapshot> snapshot() { return CompletableFuture.completedFuture(snapshot); }
             public CompletableFuture<RelationshipUi.LocalReview> prepareLocal(String key, String dom, String sub, String revision) { throw new AssertionError("Overview fixture must not change relationships"); }
@@ -681,7 +805,7 @@ public final class OverviewReferenceAndroidTest {
         for (Class<? extends Activity> type : List.of(com.subhub.app.settings.SettingsActivity.class,
                 com.subhub.app.appmode.AppModeActivity.class, com.subhub.app.penance.PenanceActivity.class,
                 com.subhub.app.atmosphere.AtmosphereActivity.class, com.subhub.app.help.HelpActivity.class)) {
-            ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
             try (ActivityScenario<? extends Activity> scenario = ActivityScenario.launch(type)) {
                 Activity activity = resumed(type);
                 await(() -> activity.findViewById(R.id.primary_header_title).isLaidOut()
@@ -704,7 +828,7 @@ public final class OverviewReferenceAndroidTest {
         PersonSnapshot result = new PersonSnapshot(p.id, p.name, p.device, p.contractName, p.serviceLabel, p.connection,
                 p.freshness, p.lastSyncedAt, p.capabilities, p.sections, allowances, p.currency, p.protectedSeconds,
                 p.activityEvents, p.tributeCents, p.sessions, p.serviceActive, sync, p.sessionIdentity, p.additionOrder)
-                .withProfile(p.profile, p.featureConsent, p.consentHardcoreOverride);
+                .withProfile(p.profile, p.featureConsent);
         return p.contractDom == null ? result : result.withContractDom(p.contractDom, p.contractDomId);
     }
     private PersonSnapshot remote(char key, String name, String gender, int age, long order) {
@@ -729,7 +853,7 @@ public final class OverviewReferenceAndroidTest {
         return entry(dom, "", text, share, ago);
     }
     private String entry(boolean dom, String title, String text, boolean share, long ago) throws Exception {
-        if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+        if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
         String id = UUID.randomUUID().toString().replace("-", ""); journalFixtures.put(id, dom); writeLedger();
         long now = System.currentTimeMillis() - ago;
         journal.save(dom, new JournalEntry(id, now, now, title, text, null, List.of()), share, share); return id;
@@ -745,11 +869,11 @@ public final class OverviewReferenceAndroidTest {
     }
     private void deleteJournalFixtures() throws Exception {
         if (journal == null) return;
-        assertTrue(ControllerPinManager.verify(context, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
         assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.BOTH));
         for (String id : new ArrayList<>(journalFixtures.keySet())) {
             boolean dom = journalFixtures.get(id);
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             journal.delete(dom, id); journalFixtures.remove(id); writeLedger();
         }
         Files.deleteIfExists(ledger().toPath());
@@ -765,6 +889,109 @@ public final class OverviewReferenceAndroidTest {
     private Intent home() { return new Intent(context, MainActivity.class).setAction(Intent.ACTION_MAIN)
             .putExtra(MainActivity.EXTRA_SUPPRESS_PERMISSION_READINESS, true); }
     private static void tap(String tag) { onView(withTagValue(is(tag))).perform(NativeUiActions.revealAboveNavigation(), click()); }
+    private static void assertSessionActionsFit(MainActivity a, ViewGroup sessionCard) {
+        LinearLayout footer = sessionCard.findViewWithTag("overview_session_actions");
+        TextView review = a.findViewById(R.id.sub_wallet_pay), pause = a.findViewById(R.id.sub_wallet_pause);
+        assertSame(sessionCard, footer.getParent());
+        assertSame(footer, review.getParent());
+        assertSame(footer, pause.getParent());
+        int reviewVisibility = review.getVisibility(), pauseVisibility = pause.getVisibility();
+        CharSequence quote = pause.getText();
+        try {
+            review.setVisibility(View.VISIBLE);
+            pause.setVisibility(View.VISIBLE);
+            pause.setText(a.getString(R.string.paid_pause_buy,
+                    a.getResources().getQuantityString(R.plurals.paid_pause_hours, 24, 24),
+                    com.subhub.app.penance.WalletCurrency.formatCompactQuote("EUR", 10000)));
+            assertEquals("Pause 24 hours for 100€", pause.getText().toString());
+            int wide = View.MeasureSpec.makeMeasureSpec(PersonUi.dp(a, 370), View.MeasureSpec.EXACTLY);
+            int narrow = View.MeasureSpec.makeMeasureSpec(PersonUi.dp(a, 240), View.MeasureSpec.EXACTLY);
+            int height = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED);
+            footer.measure(wide, height);
+            boolean normalFont = a.getResources().getConfiguration().fontScale < 1.3f;
+            assertEquals(normalFont ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL, footer.getOrientation());
+            if (normalFont) {
+                assertEquals(review.getMeasuredWidth(), pause.getMeasuredWidth(), 1);
+                assertEquals(review.getMeasuredHeight(), pause.getMeasuredHeight());
+            }
+            footer.measure(narrow, height);
+            assertEquals(LinearLayout.VERTICAL, footer.getOrientation());
+            assertEquals(review.getMeasuredWidth(), pause.getMeasuredWidth());
+        } finally {
+            pause.setText(quote);
+            review.setVisibility(reviewVisibility);
+            pause.setVisibility(pauseVisibility);
+            footer.requestLayout();
+        }
+    }
+
+    private static void assertHomeHeaderAlignment(View reference, View card) {
+        android.graphics.Rect title = homeHeaderBounds(card, "home_card_title");
+        android.graphics.Rect referenceTitle = homeHeaderBounds(reference, "home_card_title");
+        // Account for pixel rounding when centering rows with odd heights.
+        assertTrue("Title top matches Journal", Math.abs(title.top - referenceTitle.top) <= 1);
+        assertEquals("Underline top matches Journal",
+                homeHeaderBounds(reference, "home_card_underline").top,
+                homeHeaderBounds(card, "home_card_underline").top);
+    }
+
+    private static android.graphics.Rect homeHeaderBounds(View card, String tag) {
+        View element = card.findViewWithTag(tag);
+        android.graphics.Rect bounds = new android.graphics.Rect(0, 0, element.getWidth(), element.getHeight());
+        ((ViewGroup) card).offsetDescendantRectToMyCoords(element, bounds);
+        return bounds;
+    }
+
+    private static void assertHomeHeader(View card, int title) {
+        assertNotNull(card);
+        ViewGroup header = card.findViewWithTag("home_card_header");
+        assertNotNull(header);
+        TextView label = header.findViewWithTag("home_card_title");
+        assertEquals(card.getContext().getString(title), label.getText().toString());
+        View line = header.findViewWithTag("home_card_underline");
+        assertNotNull(line);
+        assertEquals(card.getContext().getColor(R.color.outline_subtle),
+                ((android.graphics.drawable.ColorDrawable) line.getBackground()).getColor());
+        assertEquals(header.getWidth(), line.getWidth());
+        assertEquals(PersonUi.dp(card.getContext(), 1), line.getHeight());
+    }
+
+    private static void assertHomeJournalHeader(View card, int sharing) {
+        assertHomeHeader(card, R.string.overview_your_journal);
+        View header = card.findViewWithTag("home_card_header");
+        TextView action = header.findViewWithTag("overview_open_journal");
+        TextView status = card.findViewWithTag("overview_journal_sharing");
+        assertEquals(card.getContext().getString(R.string.overview_open_journal), action.getText().toString());
+        assertEquals(card.getContext().getColor(R.color.text_secondary), action.getCurrentTextColor());
+        assertTrue(action.isClickable());
+        String expectedLabel = card.getContext().getString(sharing);
+        assertEquals(expectedLabel, status.getContentDescription().toString());
+        String expectedArrow = status.getPaint().hasGlyph("\u2937") ? "\u2937" : "\u21b3";
+        assertEquals(expectedArrow + " " + expectedLabel, status.getText().toString());
+        android.graphics.Rect title = homeHeaderBounds(card, "home_card_title");
+        android.graphics.Rect actionBounds = homeHeaderBounds(card, "overview_open_journal");
+        android.graphics.Rect statusBounds = homeHeaderBounds(card, "overview_journal_sharing");
+        android.graphics.Rect preview = homeHeaderBounds(card, "overview_journal_preview");
+        assertEquals(header.getRight(), actionBounds.right);
+        if (card.getResources().getConfiguration().fontScale < 1.3f) {
+            assertTrue(actionBounds.top < title.bottom);
+            assertTrue(title.right < actionBounds.left);
+        } else {
+            assertTrue(actionBounds.height() >= PersonUi.dp(card.getContext(), 48));
+        }
+        assertEquals(preview.left, statusBounds.left);
+        assertTrue(title.bottom <= preview.top && preview.bottom <= statusBounds.top);
+        for (TextView text : new TextView[]{action, status}) {
+            android.text.Layout layout = text.getLayout();
+            int width = text.getWidth() - text.getCompoundPaddingLeft() - text.getCompoundPaddingRight();
+            assertEquals(text.length(), layout.getLineEnd(layout.getLineCount() - 1));
+            for (int line = 0; line < layout.getLineCount(); line++) {
+                assertEquals(0, layout.getEllipsisCount(line));
+                assertTrue(layout.getLineMax(line) <= width);
+            }
+        }
+    }
+
     private static View tagged(Activity activity, String tag) { return activity.getWindow().getDecorView().findViewWithTag(tag); }
     private static boolean hasText(View view, String text) {
         if (view == null || view.getVisibility() != View.VISIBLE) return false;
@@ -804,14 +1031,25 @@ public final class OverviewReferenceAndroidTest {
             }
         });
     }
-    private static void assertCanvasFits(ServiceCountdownView clock) {
+    private static void assertTimeServedCanvasFits(ServiceElapsedView elapsed) {
         try {
-            java.lang.reflect.Field p = ServiceCountdownView.class.getDeclaredField("text"), l = ServiceCountdownView.class.getDeclaredField("overviewLabel");
-            p.setAccessible(true); l.setAccessible(true); Paint paint = (Paint) p.get(clock);
-            assertTrue(paint.measureText((String) l.get(clock)) <= clock.getWidth() + 1);
-            assertTrue(paint.descent() - paint.ascent() <= clock.getHeight() + 1);
+            java.lang.reflect.Field paint = ServiceElapsedView.class.getDeclaredField("text");
+            java.lang.reflect.Field label = ServiceElapsedView.class.getDeclaredField("overviewLabel");
+            java.lang.reflect.Field captionPaint = ServiceElapsedView.class.getDeclaredField("caption");
+            paint.setAccessible(true); label.setAccessible(true); captionPaint.setAccessible(true);
+            Paint text = (Paint) paint.get(elapsed);
+            Paint caption = (Paint) captionPaint.get(elapsed);
+            String captionText = elapsed.getContext().getString(R.string.overview_time_served);
+            float scale = text.getTextSize() / android.util.TypedValue.applyDimension(
+                    android.util.TypedValue.COMPLEX_UNIT_SP, 32, elapsed.getResources().getDisplayMetrics());
+            float gap = 8 * elapsed.getResources().getDisplayMetrics().density * scale;
+            assertTrue(text.measureText((String) label.get(elapsed)) + gap + caption.measureText(captionText)
+                    <= elapsed.getWidth() + 1f);
+            assertTrue(Math.max(text.descent(), caption.descent()) - Math.min(text.ascent(), caption.ascent())
+                    <= elapsed.getHeight() + 1f);
         } catch (ReflectiveOperationException failure) { throw new AssertionError(failure); }
     }
+
     /** Bind the scrolled target and a content-layer draw witness to the actual screenshot. */
     private static void captureVisible(Activity activity, String label, String targetTag) throws Exception {
         String run = InstrumentationRegistry.getArguments().getString("evidence_run");

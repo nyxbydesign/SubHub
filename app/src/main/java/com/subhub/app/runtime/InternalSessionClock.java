@@ -3,7 +3,6 @@ package com.subhub.app.runtime;
 import com.subhub.app.commitment.PactDuration;
 import com.subhub.app.penance.WalletCurrency;
 import com.subhub.app.stats.OwnerObservation;
-import java.security.SecureRandom;
 import java.util.*;
 
 /**
@@ -29,7 +28,7 @@ public final class InternalSessionClock {
             this.elapsed = elapsed;
         }
     }
-    /** The same selection contract as ServiceDurationView; selected once at STARTUP. */
+    /** Legacy clock records retain their original duration fields. */
     public static final class Selection {
         public final long mode, minimum, maximum;
         public final boolean hidden;
@@ -38,9 +37,7 @@ public final class InternalSessionClock {
             if (mode != PERMANENT && mode != RANDOM) PactDuration.validate(mode, mode);
             this.mode = mode; this.minimum = minimum; this.maximum = maximum; this.hidden = hidden;
         }
-        long choose(SecureRandom random) {
-            return mode == RANDOM ? PactDuration.choose(minimum, maximum, Objects.requireNonNull(random)) : mode;
-        }
+
     }
     /** Immutable values from an acknowledged config, not a mutable rule provider or payment API. */
     public static final class Rules {
@@ -154,12 +151,12 @@ public final class InternalSessionClock {
             protectionEligible = protection; canSimulatePause = canPause;
         }
     }
-    public static State begin(State previous, RuntimeLease.Identity owner, Sample started,
-            Selection selection, SecureRandom random) {
+    public static State begin(State previous, RuntimeLease.Identity owner, Sample started) {
         if (owner.target.kind != RuntimeTarget.Kind.INTERNAL) throw new SecurityException("INTERNAL clock required");
         if (previous != null && (previous.phase == Phase.LIVE || previous.session.equals(owner.session)))
             throw new IllegalStateException("Previous clock requires recovery or session identity was reused");
-        return new State(owner.session, owner.profileGeneration, Phase.LIVE, started, selection, selection.choose(random),
+        Selection permanent = new Selection(PERMANENT, 3_600_000L, 86_400_000L, false);
+        return new State(owner.session, owner.profileGeneration, Phase.LIVE, started, permanent, PERMANENT,
                 null, previous == null ? 0 : previous.pauseSequence,
                 previous == null ? List.of() : previous.recentPauses,
                 previous == null ? Map.of() : previous.simulatedTotals, 0, "");

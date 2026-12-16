@@ -7,6 +7,7 @@ import android.content.SharedPreferences;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.people.People;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderProvider;
 import com.subhub.app.settings.SettingsRepository;
@@ -46,14 +47,14 @@ public final class RemoteSessionCoordinatorPeerAndroidTest {
         RemoteKeyholder keyholder = new RemoteKeyholder(domContext, dom, new RemoteSecrets(domContext, "secrets", prefix + "wrap"));
         People.installKeyholder(keyholder); domContext.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
                 .putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.DOM_ONLY.name()).commit();
-        assertTrue(ControllerPinManager.setPin(domContext, "7351"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(domContext, "7351"));
         RemoteSessionControlCoordinator receiver = new RemoteSessionControlCoordinator(subContext, sub, subTransport.localIdentity());
         set(fixture, "subWire", new RemoteSessionControlPeer(subContext, sub, subTransport.localIdentity(), receiver::receiverState));
     }
     @After public void cleanup() throws Exception {
         try {
             if (originalProvider != null) People.installKeyholder(originalProvider);
-            if (originalMode) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (originalMode) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             if (applicationField != null) applicationField.set(null, originalApplication);
         }
         finally {

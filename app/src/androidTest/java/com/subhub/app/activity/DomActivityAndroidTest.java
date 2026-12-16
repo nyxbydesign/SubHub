@@ -20,6 +20,7 @@ import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.util.AsyncUiScope;
 import java.io.File;
@@ -66,8 +67,8 @@ public final class DomActivityAndroidTest {
         repository = new FeedRepository();
         ActivitySources.install(repository);
         OnboardingState.complete(context);
-        assertTrue(ControllerPinManager.setPin(context, "5729"));
-        ControllerPinManager.enterDomMode();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "5729"));
+        ControllerWorkspaceTestFixture.selectDom();
         for (String app : APPS) context.getPackageManager().getApplicationInfo(app, 0);
         AppModeManager apps = new AppModeManager(context);
         apps.setAllAppsEnabled(false); apps.saveIncludedPackages(APPS);
@@ -401,8 +402,7 @@ public final class DomActivityAndroidTest {
     }
 
     @Test public void subOnlyDirectDomFeedClosesWithoutQueryingPrivateFacts() {
-        assertTrue(com.subhub.app.security.DeviceRolePreferences.set(context,
-                com.subhub.app.security.DeviceRolePreferences.Mode.SUB_ONLY));
+        ControllerWorkspaceTestFixture.seedSubOnly(context);
         repository.latest = fourKinds(true);
         ControllerPinManager.enterSubMode();
         try (ActivityScenario<DomActivityActivity> page = ActivityScenario.launch(intent("fixture-tribute"))) {

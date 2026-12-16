@@ -68,7 +68,7 @@ public final class ExportService extends Service {
         try (ExportJobStore store = new ExportJobStore(this)) {
             ExportOptions options = store.options(job);
             SettingsRepository settings = SettingsRepository.forPreferences(ExportSettings.frozen(store.snapshot(job)));
-            com.subhub.app.settings.CensorAppearance appearance = settings.loadAppearance();
+            com.subhub.app.settings.CensorAppearance appearance = settings.loadExportAppearance();
             try (DetectionEngine engine = new DetectionEngine(this, settings.loadDetectorConfig());
                  CensorRenderer renderer = new CensorRenderer(this, ExportMedia.assets(store.directory(job),
                          settings.loadDetectionPreset().getCustomImageDimension(), settings.loadDetectionPreset().getCustomImageCount()))) {

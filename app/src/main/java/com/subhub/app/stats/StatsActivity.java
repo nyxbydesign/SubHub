@@ -3,14 +3,18 @@ package com.subhub.app.stats;
 import android.graphics.Typeface;
 import android.os.Bundle;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.*;
 
 import com.subhub.app.R;
 import com.subhub.app.penance.*;
 import com.subhub.app.people.LocalPersonRepository;
+import com.subhub.app.people.OverviewUi;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonSnapshot;
 import com.subhub.app.people.PersonUi;
+import com.subhub.app.people.SummaryCounterCard;
+import com.subhub.app.util.PageScrollView;
 import com.subhub.app.util.PreferencePage;
 
 import java.text.DateFormat;
@@ -19,10 +23,11 @@ import java.util.*;
 /** Current service, lifetime totals, dated activity and recorded sessions share one page. */
 public class StatsActivity extends PreferencePage implements com.subhub.app.util.SubHubNavigation.SectionHome {
     private LinearLayout shell;
-    private ScrollView scroll;
+    private PageScrollView scroll;
     private AchievementsPane catalog;
     private boolean catalogSelected, resumed, hasSections;
     private boolean profileSelected, statisticsBuilt;
+    private boolean initialStatisticsReady;
     private final Bundle statisticsState = new Bundle();
     private com.subhub.app.people.SelfProfilePane profile;
     private int statisticsScroll, catalogScroll, profileScroll;
@@ -55,7 +60,6 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
     private AchievementPreviewView achievements;
     private LocalRetainedStatistics localFacts;
     private StatisticsDisplayIdentity localFactsIdentity;
-    private android.view.View statisticsUnlock;
     private int sessionLimit = 3;
     private com.subhub.app.util.AsyncUiScope data;
 
@@ -83,7 +87,7 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
         }
         page(R.string.role_stats);
         shell = page;
-        scroll = (ScrollView) shell.getParent();
+        scroll = (PageScrollView) shell.getParent();
         if (state != null) {
             statisticsScroll = state.getInt("stats_scroll");
             catalogScroll = state.getInt("catalog_scroll");
@@ -125,21 +129,18 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
         LinearLayout summary = card(page);
         summary.setId(R.id.stats_lifetime_summary);
         heading(summary, R.string.stats_all_time);
-        LinearLayout numbers = new LinearLayout(this);
-        numbers.setOrientation(getResources().getConfiguration().screenWidthDp < 360
-                || getResources().getConfiguration().fontScale >= 1.3f
-                ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-        summary.addView(numbers, new LinearLayout.LayoutParams(-1, -2));
-        lifetimeTime = metric(numbers, domOverview ? R.string.dom_stats_time : R.string.stats_time);
-        lifetimeCensors = metric(numbers, domOverview ? R.string.home_subs_total : R.string.stats_censors);
-        lifetimeSessions = metric(numbers, domOverview ? R.string.dom_stats_sessions : R.string.stats_sessions);
+        SummaryCounterCard.CounterRow numbers = SummaryCounterCard.addWrappingRow(summary, "stats_lifetime_counters");
+        lifetimeTime = metric(numbers, domOverview ? R.string.dom_stats_time : R.string.stats_time, "");
+        lifetimeCensors = metric(numbers, domOverview ? R.string.home_subs_total : R.string.stats_censors, "");
+        lifetimeSessions = metric(numbers, domOverview ? R.string.dom_stats_sessions : R.string.stats_sessions, "");
         if (domOverview) {
             lifetimeTime.setTag("dom_stats_time");
             lifetimeCensors.setTag("dom_stats_paired");
             lifetimeSessions.setTag("dom_stats_sessions");
         }
         daily = new DailyStatsPanel(this, false, statisticsState,
-                domOverview ? new DomDailyStatsSource(this) : remote);
+                domOverview ? new DomDailyStatsSource(this) : remote,
+                hasOwnProfile() && !domOverview, hasOwnProfile() ? this::onProfileContentChanged : null);
         page.addView(daily, new LinearLayout.LayoutParams(-1, -2));
         LinearLayout.LayoutParams activityParams =
                 (LinearLayout.LayoutParams) daily.getLayoutParams();
@@ -168,7 +169,7 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
         sessionList.setTag("stats_session_history");
         totalsDetails = card(page);
         totalsDetails.setId(R.id.stats_totals_details);
-        achievements = new AchievementPreviewView(this);
+        achievements = new AchievementPreviewView(this, R.drawable.ic_overview_achievement);
         achievements.setId(R.id.stats_achievements);
         if (hasSections) achievements.setOnClickListener(view -> showAchievements(true));
         page.addView(achievements, new LinearLayout.LayoutParams(-1, -2));
@@ -189,13 +190,7 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
     protected boolean initiallyShowProfile() { return false; }
 
     private boolean workspaceReadable() {
-        return workspace != null && (workspace.accessible(this) || lockedOwnProfile());
-    }
-
-    private boolean lockedOwnProfile() {
-        return hasSections && profileSelected && workspace == AchievementRole.DOM
-                && com.subhub.app.security.DeviceRolePreferences.get(this)
-                        == com.subhub.app.security.DeviceRolePreferences.Mode.DOM_ONLY;
+        return workspace != null && workspace.accessible(this);
     }
 
     public final void showProfile() {
@@ -219,14 +214,7 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
 
     public final void showAchievements(boolean selected) {
         if (!hasSections || selected == catalogSelected && !profileSelected) return;
-        if (!workspace.accessible(this)) {
-            if (lockedOwnProfile()) com.subhub.app.security.ControllerPinGate.unlockDomWorkspace(this, () -> {
-                com.subhub.app.security.ControllerEditMode.renderButton(this,
-                        com.subhub.app.util.PrimaryHeader.editLockButton(findViewById(android.R.id.content)));
-                showAchievements(selected);
-            }, false);
-            return;
-        }
+        if (!workspace.accessible(this)) return;
         rememberScroll();
         pauseSection();
         catalogSelected = selected;
@@ -237,7 +225,7 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
 
     private void rememberScroll() {
         if (scroll == null) return;
-        if (profileSelected) profileScroll = scroll.getScrollY();
+        if (profileSelected) profileScroll = scroll.position();
         else if (catalogSelected) catalogScroll = scroll.getScrollY();
         else statisticsScroll = scroll.getScrollY();
     }
@@ -245,39 +233,58 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
     private void renderSection() {
         if (!catalogSelected && workspace.accessible(this)) buildStatistics();
         if (profileSelected && profile == null) {
-            profile = new com.subhub.app.people.SelfProfilePane(this);
+            profile = new com.subhub.app.people.SelfProfilePane(this, this::onProfileContentChanged);
             shell.addView(profile.view(), shell.indexOfChild(page), new LinearLayout.LayoutParams(-1, -2));
         }
         if (catalogSelected && catalog == null) {
             catalog = new AchievementsPane(this);
             shell.addView(catalog.view(), new LinearLayout.LayoutParams(-1, -2));
         }
-        page.setVisibility(catalogSelected || !workspace.accessible(this) ? android.view.View.GONE : android.view.View.VISIBLE);
-        if (lockedOwnProfile() && statisticsUnlock == null) {
-            LinearLayout unlock = card(shell);
-            unlock.setTag("profile_stats_locked");
-            heading(unlock, R.string.role_stats);
-            button(unlock, getString(R.string.controller_pin_unlock), () ->
-                    com.subhub.app.security.ControllerPinGate.unlockDomWorkspace(this, () -> {
-                        com.subhub.app.security.ControllerEditMode.renderButton(this,
-                                com.subhub.app.util.PrimaryHeader.editLockButton(findViewById(android.R.id.content)));
-                        renderSection();
-                        if (resumed) resumeSection();
-                    }, false)).setTag("profile_stats_unlock");
-            statisticsUnlock = unlock;
-            shell.removeView(unlock);
-            shell.addView(unlock, shell.indexOfChild(page));
-        }
-        if (statisticsUnlock != null) statisticsUnlock.setVisibility(lockedOwnProfile()
-                ? android.view.View.VISIBLE : android.view.View.GONE);
-        if (profile != null) profile.view().setVisibility(profileSelected ? android.view.View.VISIBLE : android.view.View.GONE);
+        boolean staged = profileSelected && hasOwnProfile();
+        if (!staged) page.setVisibility(catalogSelected || !workspace.accessible(this) ? View.GONE : View.VISIBLE);
+        if (profile != null && !staged) profile.view().setVisibility(profileSelected ? View.VISIBLE : View.GONE);
         if (catalog != null) catalog.view().setVisibility(catalogSelected ? android.view.View.VISIBLE : android.view.View.GONE);
+        updateProfileVisibility();
         StatsSections.select(shell, catalogSelected, profileSelected);
         com.subhub.app.util.PrimaryHeader.bindPrimary(findViewById(android.R.id.content),
                 hasSections ? (profileSelected ? R.drawable.ic_nav_profile : R.drawable.ic_nav_stats) : 0,
                 profileSelected ? R.string.role_profile : catalogSelected ? R.string.achievements_title : R.string.role_stats, 0);
         int target = profileSelected ? profileScroll : catalogSelected ? catalogScroll : statisticsScroll;
-        ((com.subhub.app.util.PageScrollView) scroll).restorePosition(target);
+        if (profileSelected && target > 0) {
+            scroll.restorePosition(target, this::profileContentReady);
+        } else {
+            scroll.restorePosition(target);
+        }
+    }
+
+    private boolean profileContentReady() {
+        if (!hasOwnProfile()) {
+            return profile.initialContentReady() && (localFacts != null || !data.isPending("local-statistics"));
+        }
+        return profile.initialContentReady() && (!workspace.accessible(this)
+                || (initialStatisticsReady && daily != null && daily.initialContentReady()));
+    }
+
+    private boolean hasOwnProfile() {
+        return hasSections && remote == null && internalSource == null;
+    }
+
+    private void onProfileContentChanged() {
+        if (resumed && !isFinishing()) updateProfileVisibility();
+    }
+
+    private void updateProfileVisibility() {
+        if (!profileSelected || !hasOwnProfile() || profile == null) return;
+        boolean ready = workspace == AchievementRole.current(this) && workspaceReadable() && profileContentReady();
+        profile.view().setVisibility(ready ? View.VISIBLE : View.INVISIBLE);
+        if (workspace.accessible(this)) page.setVisibility(ready ? View.VISIBLE : View.INVISIBLE);
+        else page.setVisibility(View.GONE);
+    }
+
+    private void settleInitialStatistics(LocalRetainedStatistics facts) {
+        initialStatisticsReady = true;
+        if (daily != null) daily.presentInitialLocalSnapshot(facts);
+        onProfileContentChanged();
     }
 
     private void pauseSection() {
@@ -321,21 +328,18 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
         }
         if (isFinishing()) return;
         com.subhub.app.util.SubHubNavigation.bind(this, findViewById(android.R.id.content),
-                com.subhub.app.util.SubHubNavigation.Screen.STATS);
+                remote != null ? com.subhub.app.util.SubHubNavigation.Screen.PEOPLE
+                        : com.subhub.app.util.SubHubNavigation.Screen.STATS);
         boolean targetProfile = getIntent().hasExtra(com.subhub.app.people.PersonRoutes.EXTRA_PERSON_ID);
         boolean dom = workspace == AchievementRole.DOM && targetProfile;
         android.view.View root = findViewById(android.R.id.content);
         android.widget.TextView role = com.subhub.app.util.PrimaryHeader.editLockButton(root);
-        role.setVisibility(dom ? android.view.View.GONE : android.view.View.VISIBLE);
         com.subhub.app.security.ControllerEditMode.renderButton(this, role);
+        if (targetProfile || !hasSections) role.setVisibility(View.GONE);
         com.subhub.app.util.PrimaryHeader.backButton(root).setVisibility(
                 dom ? android.view.View.VISIBLE : android.view.View.GONE);
-        if (hasSections) role.setOnClickListener(view -> {
-            if (com.subhub.app.security.ControllerPinManager.isDomWorkspaceUnlocked()) {
-                com.subhub.app.security.ControllerPinManager.enterSubMode();
-                recreate();
-            } else com.subhub.app.security.ControllerPinGate.unlockDomWorkspace(this, this::recreate, false);
-        });
+        if (hasSections && !targetProfile) role.setOnClickListener(view ->
+                com.subhub.app.security.ControllerEditMode.switchWorkspace(this, this::recreate));
         com.subhub.app.util.PrimaryHeader.bindPrimary(root,
                 hasSections ? (profileSelected ? R.drawable.ic_nav_profile : R.drawable.ic_nav_stats) : 0,
                 profileSelected ? R.string.role_profile : catalogSelected ? R.string.achievements_title : R.string.role_stats,
@@ -345,7 +349,6 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
                 com.subhub.app.people.PersonSnapshot person = remote.person();
                 com.subhub.app.util.PrimaryHeader.subtitle(root).setText(person.name + " · " + com.subhub.app.people.ProfileViews.targetDiscriminator(this, person));
                 com.subhub.app.util.PrimaryHeader.subtitle(root).setVisibility(android.view.View.VISIBLE);
-                android.view.View nav = root.findViewById(R.id.bottom_navigation); if (nav != null) nav.setVisibility(android.view.View.GONE);
             } catch (Exception unavailable) { finish(); return; }
         } else if (internalSource != null) {
             android.view.View nav=root.findViewById(R.id.bottom_navigation); if(nav!=null)nav.setVisibility(android.view.View.GONE);
@@ -374,15 +377,16 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
         super.onSaveInstanceState(state);
     }
 
-    private TextView metric(LinearLayout parent, int name) {
-        LinearLayout cell = new LinearLayout(this);
-        cell.setOrientation(LinearLayout.VERTICAL);
-        boolean horizontal = parent.getOrientation() == LinearLayout.HORIZONTAL;
-        parent.addView(cell, new LinearLayout.LayoutParams(horizontal ? 0 : -1, -2, horizontal ? 1 : 0));
-        TextView value = text(cell, "", 22, false);
+    TextView metric(SummaryCounterCard.CounterRow parent, int name, CharSequence amount) {
+        LinearLayout cell = parent.addCell();
+        boolean internal = internalSource != null;
+        TextView value = text(cell, amount, internal ? 15 : 22, false);
         value.setTag("stats:metric-value");
-        value.setTypeface(null, Typeface.BOLD);
-        text(cell, getString(name), 12, true).setTag("stats:metric-label");
+        value.setGravity(Gravity.CENTER_HORIZONTAL);
+        if (!internal) value.setTypeface(null, Typeface.BOLD);
+        TextView label = text(cell, getString(name), internal ? 13 : 12, true);
+        label.setTag("stats:metric-label");
+        label.setGravity(Gravity.CENTER_HORIZONTAL);
         return value;
     }
 
@@ -449,7 +453,7 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
             return new LocalOverview(facts, preview, appTime);
         }, loaded -> {
             if (!workspace.accessible(this)) { finish(); return; }
-            if (!identity.current()) { clearLocalStatistics(); return; }
+            if (!identity.current()) { clearLocalStatistics(); settleInitialStatistics(null); return; }
             localFacts = loaded.facts;
             localFactsIdentity = identity;
             if (loaded.achievements != null) achievements.render(loaded.achievements);
@@ -457,9 +461,11 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
             bindLocalTotals(loaded.facts);
             bindLocalAllowances(loaded.appTime);
             bindSessions();
+            settleInitialStatistics(loaded.facts);
         }, failure -> {
             if (localFacts != null && localFactsIdentity != null && localFactsIdentity.current()) return;
             clearLocalStatistics();
+            settleInitialStatistics(null);
         });
     }
 
@@ -557,12 +563,14 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
             text(totalsDetails, getString(R.string.dom_stats_scope), 12, true);
             achievements.render(loaded.achievements);
             updateCurrentSessionVisibility();
+            settleInitialStatistics(null);
         }, failure -> {
             if (!workspace.accessible(this)) { finish(); return; }
             lifetimeTime.setText(unknown()); lifetimeCensors.setText(unknown()); lifetimeSessions.setText(unknown());
             currentSessionDetails.removeAllViews(); totalsDetails.removeAllViews(); achievements.removeAllViews();
             text(totalsDetails, getString(R.string.role_person_unavailable), 13, true);
             updateCurrentSessionVisibility();
+            settleInitialStatistics(null);
         });
     }
 
@@ -769,13 +777,10 @@ public class StatsActivity extends PreferencePage implements com.subhub.app.util
     }
 
     void heading(LinearLayout parent, int title) {
-        TextView label = text(parent, getString(title), 16, false);
         int icon = title == R.string.stats_recent_sessions || title == R.string.profile_stats_current_session
                 || title == R.string.dom_stats_current ? R.drawable.ic_overview_clock
                 : R.drawable.ic_nav_stats;
-        com.subhub.app.util.UiIdentity.sectionIcon(label, icon);
-        label.setTypeface(null, Typeface.BOLD);
-        androidx.core.view.ViewCompat.setAccessibilityHeading(label, true);
+        OverviewUi.homeHeader(parent, title, icon);
     }
 
     LinearLayout row(LinearLayout parent, int label, String value) {

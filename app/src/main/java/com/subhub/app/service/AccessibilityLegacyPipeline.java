@@ -1,5 +1,7 @@
 package com.subhub.app.service;
 
+import android.widget.Toast;
+
 import android.accessibilityservice.AccessibilityService;
 import android.graphics.Bitmap;
 import android.graphics.Rect;
@@ -37,6 +39,11 @@ import com.subhub.app.detection.TrackedObject;
 import com.subhub.app.detection.VisualDetectionStabilizer;
 import com.subhub.app.detection.VisualIdentityReconciler;
 import com.subhub.app.detection.VisualTrackArbitrator;
+import com.subhub.app.censor.android.NativeImageSizeSnapshot;
+import com.subhub.app.censor.android.NativeImageSizeSnapshotReader;
+import com.subhub.app.censor.android.NativeImageSizePolicy;
+import com.subhub.app.censor.android.NativeImageRasterWitness;
+import com.subhub.app.censor.android.NativeImageSizeOcrReadiness;
 import com.subhub.app.detection.text.AccessibilityTextSmutDetector;
 import com.subhub.app.detection.text.DetectionFusion;
 import com.subhub.app.detection.text.OcrTextSmutDetector;
@@ -81,6 +88,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 /** User-enabled screenshot capture mode backed by Android's accessibility consent screen. */
 final class AccessibilityLegacyPipeline {
@@ -99,13 +107,237 @@ final class AccessibilityLegacyPipeline {
         model.requireStrictResourceCleanup();
         return model;
     }
+    /** Android's existing DUMP permission protects this explicit, read-only shell diagnostic. */
     void dumpRenderLayout(java.io.PrintWriter writer) {
         if (overlay == null) writer.println("SUBHUB_RENDER_LAYOUT {\"schemaVersion\":1,\"active\":false}");
         else overlay.dumpRenderLayout(writer);
     }
-    /** Android's existing DUMP permission protects this explicit, read-only shell diagnostic. */
-    
     private static final String TAG = "ScreenshotA11y";
+    private final Object nativeImageSizeLock = new Object();
+    private volatile NativeImageSizeSnapshotReader nativeImageSizeReader;
+    private boolean nativeImageSizeClosed;
+    private volatile boolean nativeImageMetadataFlagsActive;
+    private final AtomicLong nativeImageContentGeneration = new AtomicLong();
+    private final AtomicLong nativeImageDecisions = new AtomicLong();
+    private volatile NativeImageSizePolicy.Result nativeImageDecision;
+    private volatile boolean nativeImageTextOnly;
+    private final NativeImageSizeOcrReadiness nativeImageOcrReadiness = new NativeImageSizeOcrReadiness();
+    private final AtomicLong nativeImageRetiredVisual = new AtomicLong();
+    private static volatile java.util.function.Consumer<Map<String, Object>> nativeImageQualityOutputHook;
+
+    static void setNativeImageQualityOutputHookForTest(java.util.function.Consumer<Map<String, Object>> hook) {
+        if (!BuildConfig.DEBUG) throw new SecurityException("Debug qualification only");
+        nativeImageQualityOutputHook = hook;
+    }
+
+    static Map<String, Object> nativeImageSizeDiagnostics() {
+        return buildNativeImageSizeDiagnostics(censorInstance);
+    }
+
+    /** Called only for the exact pipeline currently owned by the OS service shell. */
+    void dumpNativeImageSize(java.io.PrintWriter writer) {
+        writer.println("SUBHUB_NATIVE_IMAGE_SIZE "
+                + new org.json.JSONObject(buildNativeImageSizeDiagnostics(this)));
+    }
+
+    private static Map<String, Object> buildNativeImageSizeDiagnostics(AccessibilityLegacyPipeline selected) {
+        Map<String, Object> values = new java.util.LinkedHashMap<>();
+        boolean candidate = selected != null && selected.recognitionActive && Build.VERSION.SDK_INT >= 34
+                && !selected.foregroundPackage.isEmpty();
+        values.put("schema", 1); values.put("active", candidate);
+        if (selected == null) return Collections.unmodifiableMap(values);
+        NativeImageSizePolicy.Result decision = candidate ? selected.nativeImageDecision : null;
+        values.put("decisions", selected.nativeImageDecisions.get());
+        values.put("decision", decision == null ? "NONE" : decision.decision.name());
+        values.put("reason", decision == null ? "NOT_OBSERVED" : decision.reason.name());
+        values.put("layoutReason", decision == null ? "NOT_OBSERVED" : decision.layoutReason);
+        values.put("imageCount", decision == null ? -1 : decision.imageCount);
+        values.put("minimumSourceSide", decision == null ? -1 : decision.minimumSourceSide);
+        values.put("textOnly", candidate && selected.nativeImageTextOnly);
+        values.put("firstVisualFramePublished", selected.firstVisualFrameReported.get());
+        values.put("textOnlySourceReady", candidate && selected.nativeImageTextOnly
+                && selected.nativeImageOcrReadiness.ready(selected, selected.detectorConfig,
+                        selected.captureEpoch.token(), selected.visualDocumentEpoch.get(),
+                        selected.nativeImageContentGeneration.get(), selected.motionGeneration.get(),
+                        selected.fastSubmissionSequence.get(), selected.activeApplicationWindowId.get()));
+        values.put("epoch", selected.captureEpoch.token());
+        values.put("document", selected.visualDocumentEpoch.get());
+        values.put("fastSequence", selected.fastSubmissionSequence.get());
+        values.put("legacyFastNativeRuns", selected.legacyFastNativeRuns.get());
+        values.put("legacyFastReuses", selected.legacyFastReuses.get());
+        values.put("sharedSrgbHardwareCopies", selected.sharedSrgbHardwareCopies.get());
+        values.put("sharedSrgbReuses", selected.sharedSrgbReuses.get());
+        values.put("sharedSrgbAliasCopies", selected.sharedSrgbAliasCopies.get());
+        values.put("retiredVisual", selected.nativeImageRetiredVisual.get());
+        int visual = 0, text = 0;
+        List<Integer> textTrackIds = new ArrayList<>();
+        ObjectTracker current = selected.tracker;
+        if (current != null) for (TrackedObject track : current.activeTracks()) {
+            if (isTextTrack(track)) { text++; textTrackIds.add(track.getId()); } else visual++;
+        }
+        values.put("visualTracks", visual); values.put("textTracks", text);
+        values.put("textTrackIds", Collections.unmodifiableList(textTrackIds));
+        return Collections.unmodifiableMap(values);
+    }
+
+    private static boolean isTextTrack(TrackedObject track) {
+        return "text_smut".equals(track.getCategory()) || track.getCategory().startsWith("text_");
+    }
+
+    private boolean nativeImageSourceCurrent(NativeImageSizeSnapshot.Source source, int windowId) {
+        return source != null && source.identity == this && source.configuration == detectorConfig
+                && isCurrentCapture(source.captureEpoch) && source.documentEpoch == visualDocumentEpoch.get()
+                && source.contentGeneration == nativeImageContentGeneration.get()
+                && source.motionGeneration == motionGeneration.get()
+                && windowId >= 0 && windowId == activeApplicationWindowId.get();
+    }
+
+    @RequiresApi(34)
+    private NativeImageSizeSnapshot readNativeImageSize(NativeImageSizeSnapshot.Source source,
+            String packageName, int windowId) {
+        if (packageName == null || !packageName.equals(foregroundPackage)) return null;
+        NativeImageSizeSnapshotReader reader;
+        synchronized (nativeImageSizeLock) {
+            if (nativeImageSizeClosed || !nativeImageSourceCurrent(source, windowId)) return null;
+            if (nativeImageSizeReader == null) nativeImageSizeReader = new NativeImageSizeSnapshotReader(host);
+            reader = nativeImageSizeReader;
+        }
+        return reader.read(source, packageName, windowId,
+                () -> nativeImageSourceCurrent(source, windowId),
+                SystemClock.uptimeMillis() + NativeImageSizeSnapshotReader.MAXIMUM_READ_MS);
+    }
+
+    private static NativeImageRasterWitness.Raster nativeImageRaster(
+            Bitmap source, InferenceBitmapPreparer.SharedSrgbReadback shared) {
+        InferenceBitmapPreparer.Prepared prepared = null;
+        try {
+            prepared = InferenceBitmapPreparer.prepare(
+                    source, NativeImageRasterWitness.MAXIMUM_SIDE, false, shared);
+            if (prepared == null) return null;
+            Bitmap bitmap = prepared.bitmap;
+            int[] pixels = new int[bitmap.getWidth() * bitmap.getHeight()];
+            bitmap.getPixels(pixels, 0, bitmap.getWidth(), 0, 0, bitmap.getWidth(), bitmap.getHeight());
+            return new NativeImageRasterWitness.Raster(pixels, bitmap.getWidth(), bitmap.getHeight(),
+                    source.getWidth(), source.getHeight());
+        } catch (RuntimeException unsupported) { return null; }
+        finally { if (prepared != null && prepared.bitmap != source && !prepared.bitmap.isRecycled()) prepared.bitmap.recycle(); }
+    }
+
+    @RequiresApi(34)
+    private void closeNativeImageSizeReader() {
+        nativeImageOcrReadiness.clear();
+        synchronized (nativeImageSizeLock) {
+            nativeImageSizeClosed = true;
+            if (nativeImageSizeReader != null) nativeImageSizeReader.close();
+        }
+    }
+
+    /** Retire visual authority explicitly; a size decision is never a detector-negative observation. */
+    private long retireBelowMinimumVisuals(NativeImageSizeSnapshot.Source source, int windowId) {
+        final long document, sequence;
+        final int retired;
+        final List<TrackedObject> kept;
+        synchronized (sceneLifecycleLock) {
+            if (!nativeImageSourceCurrent(source, windowId)) return -1L;
+            if (nativeImageTextOnly) return visualDocumentEpoch.get();
+            nativeImageTextOnly = true;
+            nativeImageOcrReadiness.clear();
+            document = advanceVisualDocument();
+            sequence = fastSubmissionSequence.incrementAndGet();
+            invalidateCurrentScene("below-minimum-image");
+            retired = tracker == null ? 0 : tracker.clearVisualTracks();
+            kept = tracker == null ? Collections.emptyList() : new ArrayList<>(tracker.activeTracks());
+        }
+        nativeImageRetiredVisual.addAndGet(retired);
+        discardPendingInference();
+        clearQualityBackfill();
+        synchronized (worldCacheLock) {
+            contentSpaceRegionCache.clear();
+            qualityBackfillCoordinator.clear();
+            resetWorldCacheQueryLocked();
+            if (spatialCacheExperiment) spatialRegionCache.clear();
+        }
+        cachedQualityVisual = VisualDetectionSnapshot.EMPTY;
+        qualityVisualStabilizer.clear();
+        qualityConfirmationRequested.set(false);
+        qualityConfirmationBurstUsed.set(false);
+        clearVisualGeometryHistory();
+        sourceTrackContinuity.clear();
+        CensorLabLog.i(TAG, "NATIVE_IMAGE_TRANSITION schema=1 epoch=" + source.captureEpoch
+                + " document=" + document + " sequence=" + sequence + " retiredVisual=" + retired
+                + " keptText=" + kept.size());
+        return document;
+    }
+
+    /** Text observations keep their normal tracker/ledger lifecycle while visual models are omitted. */
+    private boolean updateBelowMinimumTextTracks(NativeImageSizeSnapshot.Source source, int windowId,
+            long document, int sourceWidth, int sourceHeight, long sourceScrollX, long sourceScrollY,
+            boolean labOwnedSource) {
+        int width, height;
+        List<TrackedObject> tracks;
+        synchronized (sceneLifecycleLock) {
+            if (tracker == null || !belowMinimumTextCurrent(source, windowId, document)) return false;
+            int resolution = fastInferenceFrameResolution(detectorConfig, fastDetector != null, overlayNeedsSourceFrame);
+            int[] size = InferenceBitmapPreparer.targetDimensions(sourceWidth, sourceHeight, resolution);
+            width = size[0]; height = size[1];
+            ScrollAlignment alignment = consumeTrackerMotion(width, height, null,
+                    sourceScrollX, sourceScrollY, Collections.emptyList(), false);
+            if (!belowMinimumTextCurrent(source, windowId, document)) return false;
+            TextSmutConfig text = textSmutConfig;
+            List<Detection> detections = text != null && text.isEnabled()
+                    ? cachedTextForFrame(width, height, alignment.scrollX, alignment.scrollY)
+                    : Collections.emptyList();
+            tracks = tracker.update(detections);
+        }
+        recordSupplementedTrackState(tracks, width, height, labOwnedSource);
+        return true;
+    }
+
+    private boolean belowMinimumTextCurrent(NativeImageSizeSnapshot.Source source, int windowId, long document) {
+        return isCurrentCapture(source.captureEpoch) && nativeImageTextOnly
+                && source.identity == this && source.configuration == detectorConfig
+                && visualDocumentEpoch.get() == document
+                && nativeImageContentGeneration.get() == source.contentGeneration
+                && motionGeneration.get() == source.motionGeneration
+                && activeApplicationWindowId.get() == windowId;
+    }
+
+    /** Effects still receive current captured pixels even when both visual models are omitted. */
+    private void publishBelowMinimumFrame(NativeImageSizeSnapshot.Source source, int windowId, long document,
+            Bitmap pixels, int width, int height, long sourceScrollX, long sourceScrollY,
+            long capturedAt, boolean phaseCertain, boolean labOwned) {
+        Runnable recycle = () -> { if (pixels != null && !pixels.isRecycled()) pixels.recycle(); };
+        boolean handoffAttempted = false;
+        try {
+            final long sequence = fastSubmissionSequence.get();
+            WorldTrackFrame current = captureWorldTrackFrame();
+            Rect viewport = screenBounds();
+            RenderSourceReference reference = resolveRenderReference(source.captureEpoch, document, windowId,
+                    viewport.width(), viewport.height(), capturedAt, sourceScrollX, sourceScrollY, phaseCertain);
+            PendingScenePresentation presentation = new PendingScenePresentation("below-minimum:" + sequence, () -> {
+                if (!isCurrentCapture(source.captureEpoch) || !nativeImageTextOnly || overlay == null
+                        || visualDocumentEpoch.get() != document || fastSubmissionSequence.get() != sequence
+                        || nativeImageContentGeneration.get() != source.contentGeneration
+                        || motionGeneration.get() != source.motionGeneration
+                        || activeApplicationWindowId.get() != windowId) {
+                    recycle.run();
+                    return;
+                }
+                overlay.clearPersonCoverage();
+                overlay.setTapSourceLabOwned(labOwned);
+                // Native/OCR text is already owned by the independent text lane.
+                overlay.updateWorldWithCache(Collections.emptyList(), Collections.emptyList(), width, height, pixels,
+                        current.cameraX, current.cameraY, sourceScrollX, sourceScrollY,
+                        viewport.width(), viewport.height(), reference);
+                nativeImageOcrReadiness.published(source, document, sequence, windowId);
+            }, recycle);
+            // A throwing dispatcher can have accepted its callback; never recycle beneath that owner.
+            handoffAttempted = true;
+            if (!main.post(presentation::present, presentation::dispose)) presentation.dispose();
+        } finally {
+            if (!handoffAttempted) recycle.run();
+        }
+    }
     // Managed shell is neutral until an exact reserved attachment is delivered. Never reuse this
     // service instance for another owner, even after the selected attachment retires.
     
@@ -224,6 +456,7 @@ final class AccessibilityLegacyPipeline {
     private final AtomicLong textContentGeneration = new AtomicLong();
     private final Object scrollStateLock = new Object();
     private final AtomicBoolean firstFrameReported = new AtomicBoolean();
+    private final AtomicBoolean firstVisualFrameReported = new AtomicBoolean();
     private final AtomicBoolean firstOverlayReported = new AtomicBoolean();
     private final AtomicBoolean initializing = new AtomicBoolean();
     private final AtomicBoolean qualityInitializing = new AtomicBoolean();
@@ -292,6 +525,11 @@ final class AccessibilityLegacyPipeline {
     private boolean legacyCloseStarted;
     private boolean legacyCallbacksSealed;
     private volatile boolean legacyCloseFailed, legacyCaptureCleanupReturned;
+    private final AtomicLong legacyFastNativeRuns = new AtomicLong();
+    private final AtomicLong legacyFastReuses = new AtomicLong();
+    private final AtomicLong sharedSrgbHardwareCopies = new AtomicLong();
+    private final AtomicLong sharedSrgbReuses = new AtomicLong();
+    private final AtomicLong sharedSrgbAliasCopies = new AtomicLong();
     private final PipelineMain main = new PipelineMain();
     private final class PipelineMain {
         boolean post(Runnable action) { return post(action, () -> {}); }
@@ -304,6 +542,9 @@ final class AccessibilityLegacyPipeline {
                     exact == null ? action : () -> exact.postNormal(action, discarded));
         }
         void removeCallbacks(Runnable action) { pipelineCallbacks.removeCallbacks(action); }
+        void removeMainThreadCallbacks(Runnable action) {
+            pipelineCallbacks.removeCallbacks(action, osMain::removeCallbacks);
+        }
         android.os.Looper getLooper() { return osMain.getLooper(); }
     }
 
@@ -323,19 +564,23 @@ final class AccessibilityLegacyPipeline {
     private volatile boolean screenRetirementFailed;
     private final android.content.BroadcastReceiver powerReceiver = new android.content.BroadcastReceiver() {
         @Override public void onReceive(android.content.Context context, android.content.Intent intent) {
-            if (legacyParked) return;
-            if (android.content.Intent.ACTION_SCREEN_OFF.equals(intent.getAction())
-                    || android.content.Intent.ACTION_SCREEN_ON.equals(intent.getAction())
-                    || android.content.Intent.ACTION_USER_PRESENT.equals(intent.getAction())) {
-                if (limits != null) limits.resetUsage();
-                refreshCensorScreen(intent.getAction());
+            String action = intent.getAction();
+            if (android.content.Intent.ACTION_SCREEN_OFF.equals(action)
+                    || android.content.Intent.ACTION_SCREEN_ON.equals(action)
+                    || android.content.Intent.ACTION_USER_PRESENT.equals(action)) {
+                if (legacyParked) {
+                    // Track the real power signal across a Demo handoff without resuming effects.
+                    censorScreen.refresh(action);
+                    return;
+                }
+                refreshCensorScreen(action);
                 if (running) {
                     if (!productQualificationRoute && censorScreen.eligible()) syncForegroundFromActiveRoot(System.currentTimeMillis());
                     reevaluateRecognition();
                 }
                 return;
             }
-            if (!android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED.equals(intent.getAction()) || !running) return;
+            if (!android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED.equals(action) || !running) return;
             if (productQualificationRoute && Build.VERSION.SDK_INT >= 34) {
                 if (productSession != null) productSession.powerPolicyChanged();
             } else {
@@ -351,6 +596,18 @@ final class AccessibilityLegacyPipeline {
                 if (legacyParked) { legacySettingsChangedWhileParked = true; return; }
                 if (DiagnosticsRepository.PREF_OVERLAY.equals(key)) {
                     refreshDiagnosticsOverlay();
+                    return;
+                }
+                if (com.subhub.app.points.PointsFeaturePauses.REFRESH_KEY.equals(key)
+                        || com.subhub.app.points.PointsFeaturePauses.CENSOR_REFRESH_KEY.equals(key)) {
+                    if (productQualificationRoute
+                            && com.subhub.app.points.PointsFeaturePauses.CENSOR_REFRESH_KEY.equals(key))
+                        reloadProductSettings(key);
+                    else main.post(() -> {
+                        if (!running) return;
+                        reevaluateRecognition();
+                        reevaluateSubliminals();
+                    });
                     return;
                 }
                 if (productQualificationRoute) reloadProductSettings(key);
@@ -465,6 +722,8 @@ final class AccessibilityLegacyPipeline {
     private CensorTapTracker tapTracker;
     private boolean deviceInitialized;
     private AccessibilityCensoredTaps censoredTaps;
+    private String lastLaunchBlockedPackage = "";
+    private long lastLaunchBlockedUptime;
     private HardcoreSettingsGuard hardcoreSettingsGuard;
     private ScrollFrameMotionEstimator motionEstimator;
     private SubliminalOverlayController subliminalOverlay;
@@ -488,25 +747,63 @@ final class AccessibilityLegacyPipeline {
                     + " durationMs=" + (now - scrollTraceStartedUptime));
         }
     };
-    private final Runnable timerTick = new Runnable() {
-        @Override public void run() {
-            if (!running) return;
-            try {
-                long now = System.currentTimeMillis();
-                if (!productQualificationRoute) syncForegroundFromActiveRoot(now);
-                accountForegroundUsage(now);
-                boolean limited = enforceForegroundLimit(now);
-                if (!productQualificationRoute || !limited) reevaluateRecognition();
-                reevaluateSubliminals();
-                refreshHardcoreSettingsGuard();
-            } catch (RuntimeException error) {
-                DiagnosticsRepository.fail(DIAGNOSTICS_MODE, error);
-                Log.e(TAG, "Accessibility service tick failed", error);
-            } finally {
-                if (running) main.postDelayed(this, 1_000L);
+    // Main-confined. A managed continuation can outlive cancellation of its original Handler
+    // relay, so a callback must still be the current one before it can touch the pipeline.
+    private Runnable pendingTimerTick;
+    private boolean timerTickExecuting, timerScreenEligible;
+    private long timerTickRuns;
+
+    private boolean timerTickEligible() {
+        DeviceAccessibilityAttachment exact = managedAttachment;
+        return running && !legacyParked && (exact == null || exact.active())
+                && (timerScreenEligible || censorScreen.needsReconciliation());
+    }
+
+    private void scheduleTimerTick(long delayMillis) {
+        if (pendingTimerTick != null || timerTickExecuting || !timerTickEligible()) return;
+        Runnable callback = new Runnable() {
+            @Override public void run() {
+                if (BuildConfig.DEBUG) timerTickRuns++;
+                if (pendingTimerTick != this) return;
+                pendingTimerTick = null;
+                timerTick();
             }
+        };
+        pendingTimerTick = callback;
+        if (!main.postDelayed(callback, delayMillis)) pendingTimerTick = null;
+    }
+
+    private void cancelTimerTick() {
+        Runnable callback = pendingTimerTick;
+        pendingTimerTick = null;
+        if (callback != null) main.removeMainThreadCallbacks(callback);
+    }
+
+    private void timerTick() {
+        timerTickExecuting = true;
+        try {
+            if (!timerTickEligible()) return;
+            if (!timerScreenEligible || !censorScreen.eligible()) {
+                // The lock can change before its broadcast is handled. Retire the existing
+                // screen effects at the observed boundary as well.
+                refreshCensorScreen(null);
+                if (!timerScreenEligible) return;
+            }
+            long now = System.currentTimeMillis();
+            if (!productQualificationRoute) syncForegroundFromActiveRoot(now);
+            accountForegroundUsage(now);
+            boolean limited = enforceForegroundLimit(now);
+            if (!productQualificationRoute || !limited) reevaluateRecognition();
+            reevaluateSubliminals();
+            refreshHardcoreSettingsGuard();
+        } catch (RuntimeException error) {
+            DiagnosticsRepository.fail(DIAGNOSTICS_MODE, error);
+            Log.e(TAG, "Accessibility service tick failed", error);
+        } finally {
+            timerTickExecuting = false;
+            scheduleTimerTick(1_000L);
         }
-    };
+    }
 
     public static boolean isRunning() { AccessibilityLegacyPipeline p = censorInstance; return p != null && p.running; }
     public static boolean isRecognitionActive() { AccessibilityLegacyPipeline p = censorInstance; return p != null && p.recognitionActive; }
@@ -528,12 +825,17 @@ final class AccessibilityLegacyPipeline {
         if (censorScreen == null) return;
         censorScreen.refresh(action);
         boolean eligible = censorScreen.eligible();
+        timerScreenEligible = eligible;
         long generation = censorScreen.generation();
         boolean changed = censorScreenGeneration != generation;
         censorScreenGeneration = generation;
+        if (!eligible || changed || action != null) {
+            if (limits != null) limits.resetUsage();
+        }
         // Capture the observed boundary before cancellation or native retirement can delay it.
         if (changed || action != null) durationChanged();
         if (!eligible) {
+            if (!censorScreen.needsReconciliation()) cancelTimerTick();
             syncPopupParticipation( false);
             if (subliminalOverlay != null) subliminalOverlay.setEligible(false);
         }
@@ -543,7 +845,12 @@ final class AccessibilityLegacyPipeline {
             deactivateRecognition();
             retireScreenWorkers();
         }
-        if (eligible) screenSuspended = false;
+        if (eligible) {
+            screenSuspended = false;
+            scheduleTimerTick(0L);
+        } else if (censorScreen.needsReconciliation()) {
+            scheduleTimerTick(1_000L);
+        }
     }
     private void durationChanged() {
         long wall = System.currentTimeMillis(), elapsed = SystemClock.elapsedRealtime();
@@ -564,9 +871,14 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void schedulePipelineInitialization() {
+        schedulePipelineInitialization(false);
+    }
+
+    private void schedulePipelineInitialization(boolean keepTextTracks) {
         long generation = censorScreen.generation();
         worker.execute(() -> inferenceWorker.execute(() -> {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && censorScreen.isCurrent(generation)) initializePipeline();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && censorScreen.isCurrent(generation))
+                initializePipeline(keepTextTracks);
         }));
     }
 
@@ -715,15 +1027,58 @@ final class AccessibilityLegacyPipeline {
     }
     void activateManagedDevice(DeviceAccessibilityAttachment exact) {
         if (managedAttachment != exact || exact.sealed()) return;
+        if (exact.active() && launchBlockRuntimeCurrent()) com.subhub.app.fullaccess.LaunchBlocks.attach(this);
         reevaluateRecognition(); reevaluateSubliminals();
     }
+    void detachLaunchBlocks() {
+        com.subhub.app.fullaccess.LaunchBlocks.detach(this);
+    }
+
+    private boolean launchBlockRuntimeCurrent() {
+        return running && host.isLaunchBlockConnectionActive() && !CensorLabCensorSession.isActive()
+                && !com.subhub.app.security.DeviceRolePreferences.isDomWorkspace(host);
+    }
+
+    private boolean maybeEnforceLaunchBlock(AccessibilityEvent event) {
+        if (event == null || !launchBlockRuntimeCurrent()) {
+            detachLaunchBlocks();
+            return false;
+        }
+        int type = event.getEventType();
+        if (type != AccessibilityEvent.TYPE_WINDOWS_CHANGED
+                && type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return false;
+        com.subhub.app.fullaccess.LaunchBlocks.attach(this);
+        if (!com.subhub.app.fullaccess.LaunchBlocks.hasRules(this)) return false;
+        String input = new AppModeManager(host).inputMethodPackage();
+        String selected = limits.resolveUsageForegroundPackage(input);
+        if (selected.isEmpty()) return false;
+        long now = SystemClock.uptimeMillis();
+        if (selected.equals(lastLaunchBlockedPackage) && now - lastLaunchBlockedUptime < 500) return false;
+        lastLaunchBlockedPackage = "";
+        boolean sent = com.subhub.app.fullaccess.LaunchBlocks.enforce(host, this, selected,
+                () -> running && host.isLaunchBlockConnectionActive()
+                        && (managedAttachment == null || managedAttachment.active())
+                        && selected.equals(limits.resolveUsageForegroundPackage(input))
+                        && host.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME));
+        if (sent) {
+            lastLaunchBlockedPackage = selected;
+            lastLaunchBlockedUptime = now;
+            Toast.makeText(host, com.subhub.app.R.string.full_access_app_launch_blocked,
+                    Toast.LENGTH_SHORT).show();
+        }
+        return sent;
+    }
+
     void deliverManagedEvent(DeviceAccessibilityAttachment exact, AccessibilityEvent event) {
         if (managedAttachment != exact || exact.sealed() || !deviceInitialized) return;
+        if (maybeEnforceLaunchBlock(event)) return;
         refreshCensorScreen(null); handleAccessibilityEvent(event);
     }
     void sealManagedDevice(DeviceAccessibilityAttachment exact) {
         if (managedAttachment != exact) return;
+        detachLaunchBlocks();
         running = false; recognitionActive = false; captureEpoch.invalidate();
+        clearLegacyFastInput();
         if (managedPopups != null) managedPopups.seal();
         if (hardcoreSettingsGuard != null) hardcoreSettingsGuard.seal();
     }
@@ -736,7 +1091,7 @@ final class AccessibilityLegacyPipeline {
         screenshotScheduler.stop();
         nativeScreenshotRequests.seal(() -> { });
         screenshotOcrRequests.seal(() -> { });
-        main.removeCallbacks(timerTick); main.removeCallbacks(anchorTelemetry);
+        cancelTimerTick(); main.removeCallbacks(anchorTelemetry);
         main.removeCallbacks(settledHardcoreGuardRefresh); main.removeCallbacks(settledTextRefresh);
         main.removeCallbacks(contentTextRefresh); main.removeCallbacks(staleAccessibilityTextExpiry);
         main.removeCallbacks(settledScrollTrace);
@@ -748,6 +1103,8 @@ final class AccessibilityLegacyPipeline {
             settings.preferences().unregisterOnSharedPreferenceChangeListener(managedPreferences); managedPreferencesAttempted = false;
         }
         if (labCensorSubscription != null) { labCensorSubscription.close(); labCensorSubscription = null; }
+        nativeImageQualityOutputHook = null;
+        if (Build.VERSION.SDK_INT >= 34) closeNativeImageSizeReader();
         if (scrollLookup != null) scrollLookup.close();
         stopExperimentalAnchorSampler();
         discardPendingInference(); clearQualityBackfill(); retireTextWorker();
@@ -776,6 +1133,8 @@ final class AccessibilityLegacyPipeline {
         if (!nativeScreenshotRequests.drained() || !screenshotOcrRequests.drained()
                 || pipelineCallbacks.outstanding() != 0) return false;
         if (scrollLookup != null && !scrollLookup.drained()) return false;
+        if (Build.VERSION.SDK_INT >= 34 && nativeImageSizeReader != null
+                && !nativeImageSizeReader.managedResourcesDrained()) return false;
         if (managedPopups != null && !managedPopups.managedResourcesDrained()) return false;
         if (hardcoreSettingsGuard != null && !hardcoreSettingsGuard.managedResourcesDrained()) return false;
         if (subliminalOverlay != null && !subliminalOverlay.managedResourcesDrained()) return false;
@@ -823,6 +1182,7 @@ final class AccessibilityLegacyPipeline {
         MainThreadSampler.startIfArmed(host);
         settings = new SettingsRepository(host);
         censorScreen = new com.subhub.app.censor.android.CensorScreenState(host);
+        timerScreenEligible = censorScreen.eligible();
         censorScreenGeneration = censorScreen.generation();
         censorInstance = this;
         android.content.IntentFilter powerFilter = new android.content.IntentFilter(
@@ -870,10 +1230,10 @@ final class AccessibilityLegacyPipeline {
                         @Override public void failed() { exact.fail(); }
                     });
         }
-        AccessibilityServiceCadence.apply(host, settings.loadDetectorConfig());
+        configureAccessibilityCadence(settings.loadDetectorConfig());
         if (managedModulesOnly) {
             registerRuntimePreferences();
-            running = true; durationChanged(); main.post(timerTick);
+            running = true; durationChanged(); scheduleTimerTick(0L);
             return; // API26+ source modules only: no pixel/model/OCR/capture worker construction.
         }
         if (productQualificationRoute && Build.VERSION.SDK_INT >= 34) {
@@ -882,7 +1242,7 @@ final class AccessibilityLegacyPipeline {
             running = true;
             connectProductQualification();
             durationChanged();
-            main.post(timerTick);
+            scheduleTimerTick(0L);
             return; // No legacy model, text, motion, capture or lookup worker is initialized.
         }
         smutTextClassifier = new SmutTextClassifier(host);
@@ -949,7 +1309,7 @@ final class AccessibilityLegacyPipeline {
             dwellTracker.clear();
             tapTracker.clear();
         });
-        main.post(timerTick);
+        scheduleTimerTick(0L);
         chromeGeometryProbe = ChromeGeometryProbe.startIfArmed(host);
     }
 
@@ -1047,60 +1407,34 @@ final class AccessibilityLegacyPipeline {
     public int qualificationBoundPid() { return productQualificationRoute ? qualificationBoundPid : -1; }
 
     @RequiresApi(Build.VERSION_CODES.R)
-    private void initializePipeline() {
+    private void initializePipeline(boolean keepTextTracks) {
         if (!running || screenRetirementFailed || !censorScreen.eligible() || !initializing.compareAndSet(false, true)) return;
         long screenGeneration = censorScreen.generation();
         long epoch = captureEpoch.token();
         try {
             DetectorConfig config = settings.loadDetectorConfig();
-            if (!recognitionActive && (config.getInferenceThreads() < 4 || powerSaveEnabled())) return;
+            boolean mediaEnabled = !config.getEnabledCategories().isEmpty();
+            if (!recognitionActive && (!mediaEnabled || config.getInferenceThreads() < 4 || powerSaveEnabled())) return;
             DetectorConfig fastConfig = fastDetectorConfig(config);
             long startupSession = activeStartupSession;
             detectorConfig = config;
             textSmutConfig = settings.loadTextSmutConfig();
             warmTextModels(config);
-            long fastInitStarted = SystemClock.uptimeMillis();
-            Log.i(TAG, "STARTUP session=" + startupSession
-                    + " phase=fast-init-begin uptimeMs=" + fastInitStarted);
-            if (fastDetector == null) {
-                fastDetector = createDetector(fastConfig, true);
-                if (usesAtomicScenePipeline(config)) {
-                    try {
-                        // High/Ultra need two continuously available engines. CPU also unlocks
-                        // the aspect-preserving rectangular tensor (about 50% less model work),
-                        // while NNAPI remains exclusively available to the 512px quality lane.
-                        fastDetector.initializeForProvider("CPU");
-                    } catch (Exception cpuUnavailable) {
-                        if (DetectionEngine.resourceCleanupFailed(cpuUnavailable)) throw cpuUnavailable;
-                        Log.w(TAG, "Dedicated CPU fast topology unavailable; benchmarking fallback",
-                                cpuUnavailable);
-                        fastDetector.initialize();
-                    }
-                } else {
-                    fastDetector.initialize();
-                }
-            } else {
-                fastDetector.setConfig(fastConfig);
-            }
-            fastDetector.refreshPowerPolicy();
+            if (mediaEnabled) initializeFastModel(config, fastConfig, startupSession);
             if (!running || screenRetirementFailed || captureEpoch.token() != epoch
                     || !censorScreen.isCurrent(screenGeneration)) return;
             qualityConcurrencyGovernor.reset();
-            Log.i(TAG, "STARTUP session=" + startupSession
-                    + " phase=fast-init-end durationMs="
-                    + (SystemClock.uptimeMillis() - fastInitStarted)
-                    + " uptimeMs=" + SystemClock.uptimeMillis()
-                    + " provider=" + fastDetector.getActiveProvider());
             DetectorConfig trackerConfig = accessibilityTrackerConfig(config);
             if (tracker == null) tracker = new ObjectTracker(trackerConfig);
             else tracker.setConfig(trackerConfig);
-            tracker.clear();
+            if (!keepTextTracks) tracker.clear();
             sourceTrackContinuity.clear();
             if (!recognitionActive) {
                 Log.i(TAG, "Fast detector prewarmed; capture remains asleep");
                 return;
             }
-            String provider = fastDetector.getActiveProvider(), model = fastDetector.getActiveModel();
+            String provider = mediaEnabled ? fastDetector.getActiveProvider() : "",
+                    model = mediaEnabled ? fastDetector.getActiveModel() : "";
             main.post(() -> {
                 if (screenRetirementFailed || !isCurrentCapture(epoch)
                         || !censorScreen.isCurrent(screenGeneration)) return;
@@ -1123,6 +1457,34 @@ final class AccessibilityLegacyPipeline {
         } finally {
             initializing.set(false);
         }
+    }
+
+    private void initializeFastModel(DetectorConfig config, DetectorConfig fastConfig, long startupSession)
+            throws Exception {
+        long fastInitStarted = SystemClock.uptimeMillis();
+        Log.i(TAG, "STARTUP session=" + startupSession
+                + " phase=fast-init-begin uptimeMs=" + fastInitStarted);
+        if (fastDetector == null) {
+            fastDetector = createDetector(fastConfig, true);
+            if (usesAtomicScenePipeline(config)) {
+                try {
+                    // The CPU fast lane leaves the 512px quality lane free to use NNAPI.
+                    fastDetector.initializeForProvider("CPU");
+                } catch (Exception cpuUnavailable) {
+                    if (DetectionEngine.resourceCleanupFailed(cpuUnavailable)) throw cpuUnavailable;
+                    Log.w(TAG, "Dedicated CPU fast topology unavailable; benchmarking fallback", cpuUnavailable);
+                    fastDetector.initialize();
+                }
+            } else {
+                fastDetector.initialize();
+            }
+        } else {
+            fastDetector.setConfig(fastConfig);
+        }
+        fastDetector.refreshPowerPolicy();
+        Log.i(TAG, "STARTUP session=" + startupSession + " phase=fast-init-end durationMs="
+                + (SystemClock.uptimeMillis() - fastInitStarted)
+                + " uptimeMs=" + SystemClock.uptimeMillis() + " provider=" + fastDetector.getActiveProvider());
     }
 
     private void scheduleQualityDetectorInitialization(DetectorConfig requestedConfig) {
@@ -1149,6 +1511,7 @@ final class AccessibilityLegacyPipeline {
     /** Warms optional refinement without holding time-to-first-censor behind provider setup. */
     private void initializeQualityDetector(DetectorConfig requestedConfig, long epoch) {
         if (screenRetirementFailed || !isCurrentCapture(epoch)) { qualityInitializing.set(false); return; }
+        if (!usesAtomicScenePipeline(detectorConfig)) { qualityInitializing.set(false); return; }
         long screenGeneration = censorScreen.generation();
         optionalInferenceLock.lock();
         DetectionEngine candidate = null;
@@ -1173,7 +1536,8 @@ final class AccessibilityLegacyPipeline {
             if (screenRetirementFailed || !isCurrentCapture(epoch)
                     || !censorScreen.isCurrent(screenGeneration)) return;
             DetectorConfig latestConfig = detectorConfig;
-            if (latestConfig != null) candidate.setConfig(qualityDetectorConfig(latestConfig));
+            if (!running || !censorScreen.isCurrent(screenGeneration) || !usesAtomicScenePipeline(latestConfig)) return;
+            candidate.setConfig(qualityDetectorConfig(latestConfig));
             detector = candidate;
             candidate = null;
             qualityConcurrencyGovernor.reset();
@@ -1285,6 +1649,15 @@ final class AccessibilityLegacyPipeline {
             }
             long requestedDocumentEpoch = visualDocumentEpoch.get();
             boolean captureWindow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && activeWindowId >= 0;
+            DetectorConfig currentConfig = detectorConfig;
+            boolean imageCandidate = captureWindow && Build.VERSION.SDK_INT >= 34
+                    && !livePackage.isEmpty() && currentConfig != null && !currentConfig.getEnabledCategories().isEmpty();
+            NativeImageSizeSnapshot.Source imageSource = imageCandidate ? new NativeImageSizeSnapshot.Source(
+                    this, currentConfig, requestedEpoch, requestedDocumentEpoch,
+                    nativeImageContentGeneration.get(), requestedGeneration) : null;
+            NativeImageSizeSnapshot imageBefore = imageSource != null && Build.VERSION.SDK_INT >= 34
+                    ? readNativeImageSize(imageSource, livePackage, activeWindowId) : null;
+            long imageDispatchMs = imageSource == null ? 0L : SystemClock.uptimeMillis();
             if (!running || !recognitionActive || !isCurrentCapture(requestedEpoch)
                     || !screenshotScheduler.dispatched(requestId, SystemClock.uptimeMillis())) {
                 finishScreenshotRequest(requestId);
@@ -1317,7 +1690,9 @@ final class AccessibilityLegacyPipeline {
                         }
                         process(result, captureWindow, releaseBuffer, requestedEpoch, requestedScrollX, requestedScrollY,
                                 requestedGeneration, requestUptime,
-                                activeWindowId, requestedDocumentEpoch, requestId, requestedLabCensor);
+                                activeWindowId, requestedDocumentEpoch, requestId, requestedLabCensor,
+                                imageSource, imageBefore, imageDispatchMs,
+                                imageSource == null ? 0L : SystemClock.uptimeMillis());
                     } finally {
                         traceCaptureStage(requestUptime, "callback-exit");
                         lease.callbackReturned();
@@ -1399,9 +1774,15 @@ final class AccessibilityLegacyPipeline {
             int requestedWindowId,
             long requestedDocumentEpoch,
             long screenshotRequestId,
-            boolean requestedLabCensor) {
+            boolean requestedLabCensor,
+            NativeImageSizeSnapshot.Source imageSource,
+            NativeImageSizeSnapshot imageBefore,
+            long imageDispatchMs,
+            long imageCallbackMs) {
         Bitmap wrapped = null;
         Bitmap frame = null;
+        Bitmap textOnlyFrame = null;
+        InferenceBitmapPreparer.SharedSrgbReadback sharedReadback = null;
         HardwareBuffer buffer = result.getHardwareBuffer();
         boolean releaseLocally = true;
         try {
@@ -1431,6 +1812,72 @@ final class AccessibilityLegacyPipeline {
             latestCaptureWidth = wrapped.getWidth();
             latestCaptureHeight = wrapped.getHeight();
             DetectorConfig currentConfig = detectorConfig;
+            if (imageSource != null && currentConfig != null && !currentConfig.getEnabledCategories().isEmpty()) {
+                NativeImageSizeSnapshot imageAfter = captureWindow && Build.VERSION.SDK_INT >= 34
+                        ? readNativeImageSize(imageSource, foregroundPackage, requestedWindowId) : null;
+                NativeImageSizePolicy.Result imageAdmission = NativeImageSizePolicy.evaluate(
+                        imageBefore, new NativeImageSizePolicy.Capture(
+                                imageBefore == null ? null : imageBefore.scope, screenshotRequestId,
+                                imageDispatchMs, imageCallbackMs, wrapped.getWidth(), wrapped.getHeight(),
+                                captureWindow, nativeImageSourceCurrent(imageSource, requestedWindowId)),
+                        imageAfter, 1000L);
+                if (imageAdmission.reason == NativeImageSizePolicy.Reason.RASTER_UNKNOWN) {
+                    if (captureWindow && captureTime.valid && !requestedLabCensor
+                            && mayShareCpuReadback(imageSource, requestedWindowId)) {
+                        sharedReadback = InferenceBitmapPreparer.shareSrgbReadback(wrapped);
+                    }
+                    NativeImageRasterWitness.Raster raster = nativeImageRaster(wrapped, sharedReadback);
+                    imageAdmission = NativeImageSizePolicy.evaluate(imageBefore,
+                            new NativeImageSizePolicy.Capture(imageBefore == null ? null : imageBefore.scope, screenshotRequestId,
+                                    imageDispatchMs, imageCallbackMs, wrapped.getWidth(), wrapped.getHeight(),
+                                    captureWindow, nativeImageSourceCurrent(imageSource, requestedWindowId)),
+                            imageAfter, 1000L, raster);
+                }
+                nativeImageDecision = imageAdmission;
+                nativeImageDecisions.incrementAndGet();
+                CensorLabLog.i(TAG, "NATIVE_IMAGE_SIZE schema=1 request=" + screenshotRequestId
+                        + " epoch=" + requestedEpoch + " decision=" + imageAdmission.decision
+                        + " reason=" + imageAdmission.reason + " images=" + imageAdmission.imageCount
+                        + " minimum=" + imageAdmission.minimumSourceSide
+                        + " before=" + (imageBefore == null ? 0 : imageBefore.readId)
+                        + " after=" + (imageAfter == null ? 0 : imageAfter.readId)
+                        + " beforeStatus=" + (imageBefore == null ? "ABSENT" : imageBefore.status)
+                        + " afterStatus=" + (imageAfter == null ? "ABSENT" : imageAfter.status)
+                        + " content=" + imageSource.contentGeneration);
+                if (!imageAdmission.requiresImageAnalysis()) {
+                    if (overlayNeedsSourceFrame) {
+                        InferenceBitmapPreparer.Prepared textPrepared = InferenceBitmapPreparer.prepare(wrapped,
+                                fastInferenceFrameResolution(currentConfig, fastDetector != null, true), true,
+                                sharedReadback != null && mayShareCpuReadback(imageSource, requestedWindowId)
+                                        ? sharedReadback : null);
+                        if (textPrepared != null) textOnlyFrame = textPrepared.bitmap;
+                    }
+                    long textDocument = !overlayNeedsSourceFrame || textOnlyFrame != null
+                            ? retireBelowMinimumVisuals(imageSource, requestedWindowId) : -1L;
+                    if (textDocument >= 0L) {
+                        if (sharedReadback != null) sharedReadback.close();
+                        if (!updateBelowMinimumTextTracks(imageSource, requestedWindowId, textDocument,
+                                wrapped.getWidth(), wrapped.getHeight(), sourceScrollX, sourceScrollY,
+                                requestedLabCensor)) return;
+                        Bitmap textPixels = textOnlyFrame;
+                        textOnlyFrame = null; // Publisher owns pixels before attempting a queued handoff.
+                        publishBelowMinimumFrame(imageSource, requestedWindowId, textDocument, textPixels,
+                                wrapped.getWidth(), wrapped.getHeight(), sourceScrollX, sourceScrollY,
+                                capturePhase.screenshotUptimeMillis, !capturePhase.phaseUncertain, requestedLabCensor);
+                        maybeRequestOcr(wrapped, requestedEpoch, sourceScrollX, sourceScrollY,
+                                imageSource.motionGeneration, currentConfig,
+                                nativeImageOcrReadiness.ready(imageSource, fastSubmissionSequence.get(), requestedWindowId));
+                        requestTextRefresh();
+                        publishTextLane(requestedEpoch, "below-minimum-image");
+                        return;
+                    }
+                    // Metadata changed between evaluation and the retirement lock: analyze normally.
+                }
+            }
+            if (nativeImageTextOnly) {
+                nativeImageTextOnly = false;
+                nativeImageOcrReadiness.clear();
+            }
             boolean continuousMotionInference = usesContinuousMotionInference(currentConfig);
             long sampledGeneration = capturePhase.motionGeneration;
             long motionSampledAt = SystemClock.uptimeMillis();
@@ -1527,7 +1974,9 @@ final class AccessibilityLegacyPipeline {
                 }
             }
             if (prepared == null) prepared = InferenceBitmapPreparer.prepare(
-                    wrapped, fastFrameResolution, overlayNeedsSourceFrame);
+                    wrapped, fastFrameResolution, overlayNeedsSourceFrame,
+                    sharedReadback != null && mayShareCpuReadback(imageSource, requestedWindowId)
+                            ? sharedReadback : null);
             if (prepared == null) return;
             if (BuildConfig.DEBUG) {
                 CensorLabLog.i(TAG, "CAPTURE_PREPARE id=" + requestedAtUptimeMillis
@@ -1540,6 +1989,7 @@ final class AccessibilityLegacyPipeline {
             }
             traceCaptureStage(requestedAtUptimeMillis, "prepare-end");
             frame = prepared.bitmap;
+            if (sharedReadback != null) sharedReadback.close();
             SpatialRegionCache.Frame spatialFrame = null;
             if (spatialCacheExperiment || spatialTrackingExperiment) {
                 long started = android.os.Debug.threadCpuTimeNanos();
@@ -1660,11 +2110,27 @@ final class AccessibilityLegacyPipeline {
             DiagnosticsRepository.fail(DIAGNOSTICS_MODE, error);
             Log.w(TAG, "Could not process accessibility screenshot", error);
         } finally {
-            if (frame != null && !frame.isRecycled()) frame.recycle();
-            if (wrapped != null && !wrapped.isRecycled()) wrapped.recycle();
-            if (releaseLocally && buffer != null) releaseBuffer.accept(buffer);
-            finishScreenshotRequest(screenshotRequestId);
+            try {
+                if (sharedReadback != null) {
+                    sharedSrgbHardwareCopies.addAndGet(sharedReadback.hardwareCopies());
+                    sharedSrgbReuses.addAndGet(sharedReadback.reuses());
+                    sharedSrgbAliasCopies.addAndGet(sharedReadback.aliasCopies());
+                    sharedReadback.close();
+                }
+            } finally {
+                if (textOnlyFrame != null && !textOnlyFrame.isRecycled()) textOnlyFrame.recycle();
+                if (frame != null && !frame.isRecycled()) frame.recycle();
+                if (wrapped != null && !wrapped.isRecycled()) wrapped.recycle();
+                if (releaseLocally && buffer != null) releaseBuffer.accept(buffer);
+                finishScreenshotRequest(screenshotRequestId);
+            }
         }
+    }
+
+    private boolean mayShareCpuReadback(NativeImageSizeSnapshot.Source source, int windowId) {
+        DetectionEngine realtime = fastDetector;
+        return !gpuPreparationExperiment && realtime != null && "CPU".equals(realtime.getActiveProvider())
+                && nativeImageSourceCurrent(source, windowId);
     }
 
     private long enqueueInference(InferenceFrame candidate) {
@@ -1821,6 +2287,7 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void invalidateCurrentScene(String reason) {
+        clearLegacyFastInput();
         SceneTransactionCoordinator.SceneKey invalidated;
         synchronized (sceneLifecycleLock) {
             invalidated = sceneCoordinator.invalidateCurrent();
@@ -1830,6 +2297,11 @@ final class AccessibilityLegacyPipeline {
         if (invalidated != null) {
             CensorLabLog.i(TAG, "SCENE_INVALIDATE id=" + invalidated + " reason=" + reason);
         }
+    }
+
+    private void clearLegacyFastInput() {
+        DetectionEngine realtime = fastDetector;
+        if (realtime != null) realtime.invalidateLegacyFastInput();
     }
 
     private void invalidateNonReprojectableSceneForMotion() {
@@ -2234,7 +2706,27 @@ final class AccessibilityLegacyPipeline {
             return;
         }
         int rawVisualCount = detected.size();
-        if (!isCurrentCapture(candidate.epoch)) return;
+        java.util.function.Consumer<Map<String, Object>> outputHook = nativeImageQualityOutputHook;
+        if (BuildConfig.DEBUG && outputHook != null) {
+            Map<String, Object> facts = new java.util.LinkedHashMap<>();
+            facts.put("schema", 1); facts.put("epoch", candidate.epoch);
+            facts.put("document", candidate.visualDocumentEpoch);
+            facts.put("fastSequence", candidate.fastSubmissionSequence);
+            facts.put("window", candidate.captureWindowId); facts.put("positiveCount", rawVisualCount);
+            outputHook.accept(Collections.unmodifiableMap(facts));
+        }
+        if (!isCurrentCapture(candidate.epoch) || nativeImageTextOnly
+                || !isCurrentVisualDocument(candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)
+                || candidate.captureWindowId != activeApplicationWindowId.get()) {
+            CensorLabLog.i(TAG, "NATIVE_IMAGE_QUALITY_DROP schema=1 epoch=" + candidate.epoch
+                    + " document=" + candidate.visualDocumentEpoch
+                    + " fastSequence=" + candidate.fastSubmissionSequence
+                    + " window=" + candidate.captureWindowId + " positiveCount=" + rawVisualCount
+                    + " currentDocument=" + visualDocumentEpoch.get() + " textOnly=" + nativeImageTextOnly
+                    + " reason=" + (nativeImageTextOnly ? "BELOW_MINIMUM"
+                    : !isCurrentCapture(candidate.epoch) ? "SOURCE_CHANGED" : "VISUAL_SCOPE_CHANGED"));
+            return;
+        }
         // Quality never re-opens or mutates a visible scene. It only offers world-space evidence
         // to the two-hit backfill accumulator, where ordinary motion is deliberately not a fence.
         // DetectionPostProcessor already applied the user's configured category and confidence
@@ -2839,6 +3331,11 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void runInference(InferenceFrame candidate) throws Exception {
+        DetectorConfig config = detectorConfig;
+        if (config != null && config.getEnabledCategories().isEmpty()) {
+            runInferencePass(candidate, null, true, true);
+            return;
+        }
         DetectionEngine realtime = fastDetector;
         if (realtime == null) {
             invalidateScene(candidate.scene, "fast-model-unavailable");
@@ -2924,32 +3421,53 @@ final class AccessibilityLegacyPipeline {
         });
     }
 
-    private List<Detection> detectFastFrame(
-            DetectionEngine engine,
-            Bitmap frame,
-            int sourceWidth,
-            int sourceHeight) throws Exception {
+    private List<Detection> detectFastFrame(DetectionEngine engine, InferenceFrame candidate) throws Exception {
+        Bitmap frame = candidate.frame;
+        int sourceWidth = candidate.sourceWidth, sourceHeight = candidate.sourceHeight;
         int[] inputShape = rectangularFastInputShape(
                 sourceWidth, sourceHeight, engine.getInferenceResolution());
-        if (inputShape != null
-                && "CPU".equals(engine.getActiveProvider())
-                && !rectangularFastInputDisabled.get()) {
-            try {
-                List<Detection> result = engine.detectRectangular(
-                        frame, sourceWidth, sourceHeight, inputShape[0], inputShape[1]);
-                if (rectangularFastInputReported.compareAndSet(false, true)) {
-                    Log.i(TAG, "FAST_INPUT mode=rectangular provider=CPU shape="
-                            + inputShape[0] + 'x' + inputShape[1]
-                            + " source=" + sourceWidth + 'x' + sourceHeight);
+        boolean legacyFast = engine == fastDetector && !candidate.labCensorFrame;
+        DetectionEngine.LegacyFastScope scope = legacyFast
+                ? new DetectionEngine.LegacyFastScope(candidate.epoch, candidate.visualDocumentEpoch,
+                        candidate.captureWindowId) : null;
+        BooleanSupplier scopeCurrent = () -> engine == fastDetector
+                && candidate.captureTime.valid
+                && candidate.captureTime.kind == CaptureTimeReference.Kind.WINDOW_CLIENT_RECEIPT
+                && isCurrentCapture(candidate.epoch)
+                && candidate.captureWindowId == activeApplicationWindowId.get()
+                && isCurrentVisualDocument(candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)
+                && !CensorLabCensorSession.isActive();
+        long nativeBefore = legacyFast ? engine.legacyFastNativeRuns() : 0L;
+        long reusedBefore = legacyFast ? engine.legacyFastReuses() : 0L;
+        if (!legacyFast) engine.invalidateLegacyFastInput();
+        try {
+            if (inputShape != null && "CPU".equals(engine.getActiveProvider())
+                    && !rectangularFastInputDisabled.get()) {
+                try {
+                    List<Detection> result = legacyFast
+                            ? engine.detectLegacyFast(frame, sourceWidth, sourceHeight, inputShape, scope, scopeCurrent)
+                            : engine.detectRectangular(frame, sourceWidth, sourceHeight, inputShape[0], inputShape[1]);
+                    if (rectangularFastInputReported.compareAndSet(false, true)) {
+                        Log.i(TAG, "FAST_INPUT mode=rectangular provider=CPU shape="
+                                + inputShape[0] + 'x' + inputShape[1]
+                                + " source=" + sourceWidth + 'x' + sourceHeight);
+                    }
+                    return result;
+                } catch (RuntimeException | ai.onnxruntime.OrtException failure) {
+                    if (DetectionEngine.resourceCleanupFailed(failure)) throw failure;
+                    rectangularFastInputDisabled.set(true);
+                    Log.w(TAG, "Rectangular fast input rejected; keeping square fallback", failure);
                 }
-                return result;
-            } catch (RuntimeException | ai.onnxruntime.OrtException failure) {
-                if (DetectionEngine.resourceCleanupFailed(failure)) throw failure;
-                rectangularFastInputDisabled.set(true);
-                Log.w(TAG, "Rectangular fast input rejected; keeping square fallback", failure);
+            }
+            return legacyFast
+                    ? engine.detectLegacyFast(frame, sourceWidth, sourceHeight, null, scope, scopeCurrent)
+                    : engine.detect(frame, sourceWidth, sourceHeight);
+        } finally {
+            if (legacyFast) {
+                legacyFastNativeRuns.addAndGet(engine.legacyFastNativeRuns() - nativeBefore);
+                legacyFastReuses.addAndGet(engine.legacyFastReuses() - reusedBefore);
             }
         }
-        return engine.detect(frame, sourceWidth, sourceHeight);
     }
 
     public static int[] rectangularFastInputShape(
@@ -2996,8 +3514,10 @@ final class AccessibilityLegacyPipeline {
         int height = candidate.sourceHeight;
         boolean qualityActiveAtFastStart = fastPass && qualityInferenceExecuting.get();
         List<Detection> visualDetections;
-        if (fastPass) {
-            visualDetections = detectFastFrame(engine, frame, width, height);
+        if (engine == null) {
+            visualDetections = Collections.emptyList();
+        } else if (fastPass) {
+            visualDetections = detectFastFrame(engine, candidate);
         } else {
             FastPriorityInferenceGate.QualityAdmission admission = tryAcquireQualityGate();
             if (!admission.admitted()) {
@@ -3013,7 +3533,7 @@ final class AccessibilityLegacyPipeline {
         boolean concurrentQualityOverlap = fastPass
                 && concurrentQualityConfigured()
                 && (qualityActiveAtFastStart || qualityInferenceExecuting.get());
-        if (fastPass) {
+        if (fastPass && engine != null && !engine.wasLastRunReused()) {
             observeFastConcurrency(engine.getLastRuntimeMs(), concurrentQualityOverlap);
         }
         if (!fastPass && engine.wasLastRunCancelled()) {
@@ -3425,40 +3945,19 @@ final class AccessibilityLegacyPipeline {
         for (TrackedObject track : tracks) {
             if (track != null && track.isQualityOnly()) qualityOnlyTrackCount++;
         }
-        DetectorConfig currentConfig = detectorConfig;
-        boolean recordNormalEffects = CensorLabCensorSession.allowsNormalCensorEffects(candidate.labCensorFrame);
-        int recordedBlocks = recordNormalEffects ? stats.recordTracks(tracks, currentConfig == null
-                ? null : currentConfig.getEnabledCategories()) : 0;
-        long now = System.currentTimeMillis();
-        if (recordedBlocks > 0) {
-            int charged = penance.recordInfraction(
-                    PenanceInfraction.NEW_DETECTION, recordedBlocks, now);
-            PenanceChargeNotifier.show(host, penance,
-                    PenanceInfraction.NEW_DETECTION, charged, now);
-            new AchievementManager(host).checkAchievements(stats.load());
-        }
-        long inferenceMs = engine.getLastInferenceMs();
-        long preprocessMs = engine.getLastPreprocessMs();
-        long runtimeMs = engine.getLastRuntimeMs();
-        long postprocessMs = engine.getLastPostprocessMs();
+        recordSupplementedTrackState(tracks, width, height, candidate.labCensorFrame);
+        long inferenceMs = engine == null ? 0 : engine.getLastInferenceMs();
+        long preprocessMs = engine == null ? 0 : engine.getLastPreprocessMs();
+        long runtimeMs = engine == null ? 0 : engine.getLastRuntimeMs();
+        long postprocessMs = engine == null ? 0 : engine.getLastPostprocessMs();
         boolean firstFastFrame = firstFrameReported.compareAndSet(false, true);
-        if (firstFastFrame) {
+        if (engine != null) firstVisualFrameReported.set(true);
+        if (firstFastFrame && engine != null) {
             Log.i(TAG, "First accessibility fast frame processed in "
                     + inferenceMs + " ms at " + width + "x" + height);
         }
         Bitmap overlayFrame = finalPass && candidate.retainedSourceFrame
                 ? candidate.detachFrame() : null;
-        int dwellInfractions = recordNormalEffects ? dwellTracker.update(
-                tracks, now, penance.getDwellSeconds() * 1_000L, false) : 0;
-        if (dwellInfractions > 0) {
-            int charged = penance.recordInfraction(
-                    PenanceInfraction.CENSORED_DWELL, dwellInfractions, now);
-            PenanceChargeNotifier.show(host, penance,
-                    PenanceInfraction.CENSORED_DWELL, charged, now);
-        }
-        if (recordNormalEffects) {
-            updatePopupTracks(tracks, width, height);
-        }
         DiagnosticsRepository.Snapshot diagnostics = DiagnosticsRepository.recordFrame(
                 DIAGNOSTICS_MODE, inferenceMs, preprocessMs, runtimeMs, postprocessMs,
                 SystemClock.uptimeMillis() - candidate.capturedAtUptimeMillis,
@@ -3797,7 +4296,7 @@ final class AccessibilityLegacyPipeline {
                 candidate.requestedGeneration).withUnresolvedMotion(hasPendingScrollLookup());
     }
 
-    /** Mirrors fast-publish bookkeeping for confirmed tracks first exposed by quality inference. */
+    /** Shared confirmed-track bookkeeping for fast, supplemented quality and text-only captures. */
     private void recordSupplementedTrackState(
             List<TrackedObject> tracks,
             int width,
@@ -3938,12 +4437,13 @@ final class AccessibilityLegacyPipeline {
 
     static boolean usesStreamingQualityPipeline(DetectorConfig config) {
         return usesContinuousMotionInference(config)
+                && !config.getEnabledCategories().isEmpty()
                 && config.getInferenceResolution() > FAST_INFERENCE_RESOLUTION;
     }
 
     /** HIGH and ULTRA have a distinct higher-resolution settled observation to join atomically. */
     static boolean usesAtomicScenePipeline(DetectorConfig config) {
-        return config != null && config.getInferenceThreads() >= 3
+        return config != null && !config.getEnabledCategories().isEmpty() && config.getInferenceThreads() >= 3
                 && config.getInferenceResolution() > FAST_INFERENCE_RESOLUTION;
     }
 
@@ -4831,8 +5331,8 @@ final class AccessibilityLegacyPipeline {
         cancelPendingTextConfirmation();
         textRefreshRequested.set(false);
         long epoch = captureEpoch.token();
-        int captureWidth = latestCaptureWidth;
-        int captureHeight = latestCaptureHeight;
+        int captureWidthAtRequest = latestCaptureWidth;
+        int captureHeightAtRequest = latestCaptureHeight;
         Runnable work = () -> {
             if (!isCurrentTextRequest(epoch, config)) {
                 textRefreshRunning.set(false);
@@ -4854,6 +5354,9 @@ final class AccessibilityLegacyPipeline {
                 long rootReadyUptime = SystemClock.uptimeMillis();
                 if (root == null || !isCurrentTextRequest(epoch, config)) return;
                 Rect screen = screenBounds();
+                TextDetectionCoordinateMapper.CaptureBasis basis = TextDetectionCoordinateMapper.captureOrScreen(
+                        captureWidthAtRequest, captureHeightAtRequest, screen.width(), screen.height());
+                int captureWidth = basis.width(), captureHeight = basis.height();
                 scan = accessibilityText.detectWithMetrics(
                         root, config, screen.width(), screen.height(),
                         usesSemanticTextModel(detectorConfig),
@@ -5307,8 +5810,14 @@ final class AccessibilityLegacyPipeline {
                 CensorLabLog.i(TAG, "TEXT_PUBLISH skipped=stale source=" + source);
                 return;
             }
-            int width = Math.max(1, latestCaptureWidth);
-            int height = Math.max(1, latestCaptureHeight);
+            int width = latestCaptureWidth;
+            int height = latestCaptureHeight;
+            Rect viewport = null;
+            if (!TextDetectionCoordinateMapper.hasCaptureBasis(width, height)) {
+                viewport = screenBounds();
+                width = viewport.width();
+                height = viewport.height();
+            }
             ScrollPosition current = currentScrollPosition();
             List<Detection> detections = cachedTextForFrame(
                     width, height, current.scrollX, current.scrollY);
@@ -5320,7 +5829,7 @@ final class AccessibilityLegacyPipeline {
                 return;
             }
             lastPublishedTextFingerprint = fingerprint;
-            Rect viewport = screenBounds();
+            if (viewport == null) viewport = screenBounds();
             overlay.setTapSource(CensorLabCensorSession.isActive(), sourceTapScope);
             overlay.updateWorldText(detections, width, height,
                     current.scrollX, current.scrollY,
@@ -5471,13 +5980,19 @@ final class AccessibilityLegacyPipeline {
             long scrollY,
             long requestedMotionGeneration,
             DetectorConfig config) {
+        maybeRequestOcr(source, epoch, scrollX, scrollY, requestedMotionGeneration, config, false);
+    }
+
+    private void maybeRequestOcr(
+            Bitmap source, long epoch, long scrollX, long scrollY, long requestedMotionGeneration,
+            DetectorConfig config, boolean textOnlySourcePublished) {
         TextSmutConfig currentTextConfig = textSmutConfig;
         OcrTextSmutDetector selected = screenshotText;
         ScheduledExecutorService callbackExecutor = ocrWorker;
         long now = SystemClock.uptimeMillis();
-        if (!ocrEligibleForViewport(config,
+        if (!NativeImageSizeOcrReadiness.allowOcr(usesScreenshotOcr(config),
                     currentTextConfig != null && currentTextConfig.isEnabled(),
-                    firstFrameReported.get(), accessibilityTextCandidatesPresent)
+                    firstFrameReported.get(), textOnlySourcePublished, accessibilityTextCandidatesPresent)
                 || selected == null
                 || callbackExecutor == null || callbackExecutor.isShutdown()
                 || ocrDelayMs(now, lastOcrCompletionUptime, lastMotionUptime,
@@ -5696,9 +6211,21 @@ final class AccessibilityLegacyPipeline {
                 publishDiagnostics(diagnosticsOverlayText());
             }
         });
+        DetectorConfig previousConfig = detectorConfig;
         DetectorConfig config = settings.loadDetectorConfig();
         detectorConfig = config;
         invalidateWorldCache("settings-reload");
+        if (previousConfig != null && !previousConfig.getEnabledCategories().isEmpty()
+                && config.getEnabledCategories().isEmpty()) {
+            // Discard visual identities from the previous settings without resetting live text tracks.
+            if (tracker != null) tracker.clearVisualTracks();
+            discardPendingInference();
+            clearQualityBackfill();
+            cachedQualityVisual = VisualDetectionSnapshot.EMPTY;
+            qualityVisualStabilizer.clear();
+            clearVisualGeometryHistory();
+            sourceTrackContinuity.clear();
+        }
         main.post(() -> {
             if (overlay != null) {
                 // Accessibility deltas already move every box at event cadence. Detector
@@ -5706,7 +6233,7 @@ final class AccessibilityLegacyPipeline {
                 overlay.setMaxExtrapolationMs(0f);
             }
         });
-        AccessibilityServiceCadence.apply(host, config);
+        configureAccessibilityCadence(config);
         textSmutConfig = settings.loadTextSmutConfig();
         textSceneGeneration.incrementAndGet();
         accessibilityCandidateScans.set(0);
@@ -5714,6 +6241,9 @@ final class AccessibilityLegacyPipeline {
         warmTextModels(config);
         if (!usesScreenshotOcr(config)) cachedOcrText = TextDetectionSnapshot.EMPTY;
         textRefreshRequested.set(true);
+        if (recognitionActive && fastDetector == null && previousConfig != null
+                && previousConfig.getEnabledCategories().isEmpty() && !config.getEnabledCategories().isEmpty())
+            schedulePipelineInitialization(true);
         refreshDetectorPowerPolicy(inferenceWorker, true, true);
         refreshDetectorPowerPolicy(qualityInferenceWorker, false, true);
         if (usesAtomicScenePipeline(config) && detector == null
@@ -5754,7 +6284,7 @@ final class AccessibilityLegacyPipeline {
     private void reloadProductSettings(String key) {
         main.post(() -> {
             if (Build.VERSION.SDK_INT < 34 || !running || productSession == null) return;
-            AccessibilityServiceCadence.apply(host, settings.loadDetectorConfig());
+            configureAccessibilityCadence(settings.loadDetectorConfig());
             if (key == null) productSession.ownershipChanged(); else productSession.settingsChanged(key);
             reloadPopupSettings();
             if (subliminalOverlay != null) subliminalOverlay.updateSettings();
@@ -5766,6 +6296,7 @@ final class AccessibilityLegacyPipeline {
     void onLegacyAccessibilityEvent(AccessibilityEvent event) {
         if (!deviceInitialized || legacyParked) return;
         try {
+            if (maybeEnforceLaunchBlock(event)) return;
             refreshCensorScreen(null);
             handleAccessibilityEvent(event);
         } catch (RuntimeException error) {
@@ -6056,6 +6587,9 @@ final class AccessibilityLegacyPipeline {
         }
         String packageName = event.getPackageName() == null
                 ? "" : event.getPackageName().toString();
+        if (packageName.equals(foregroundPackage) && !packageName.isEmpty()) {
+            nativeImageContentGeneration.incrementAndGet();
+        }
         if (!packageName.isEmpty()) guardForegroundPackage = packageName;
         boolean settingsEvent = HardcoreSettingsGuard.isSettingsPackage(packageName);
         boolean windowTransition = event.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
@@ -6301,18 +6835,16 @@ final class AccessibilityLegacyPipeline {
         activeApplicationWindowId.set(-1);
         String activityPreviousPackage = foregroundPackage;
         foregroundPackage = packageName;
+        if (!productQualificationRoute && Build.VERSION.SDK_INT >= 34
+                && (nativeImageMetadataFlagsActive || !packageName.isEmpty())) {
+            configureAccessibilityCadence(detectorConfig);
+        }
         com.subhub.app.appmode.ForegroundAppState.update(packageName);
         durationChanged();
         if (!productQualificationRoute) resetTextSnapshots();
-        AppModeManager mode = new AppModeManager(host);
-        boolean selectedActivityApp = mode.getIncludedPackages().contains(packageName);
-        if (!productQualificationRoute && !CensorLabCensorSession.isActive())
-            com.subhub.app.remote.RemoteActivityRecorder.foreground(activityPreviousPackage, packageName, selectedActivityApp, now);
-        if (!CensorLabCensorSession.isActive() && selectedActivityApp) {
-            int charged = penance.recordInfraction(
-                    PenanceInfraction.WATCHED_APP_OPEN, 1, now);
-            PenanceChargeNotifier.show(host, penance,
-                    PenanceInfraction.WATCHED_APP_OPEN, charged, now);
+        if (!productQualificationRoute && !CensorLabCensorSession.isActive()) {
+            boolean eligible = new AppModeManager(host).isActivityApp(packageName);
+            com.subhub.app.remote.RemoteActivityRecorder.foreground(activityPreviousPackage, packageName, eligible, now);
         }
         dwellTracker.clear();
         tapTracker.clear();
@@ -6423,7 +6955,7 @@ final class AccessibilityLegacyPipeline {
                 + " censorEnabled=" + modules.isCensorEnabled()
                 + " captureMethod=" + settings.loadCaptureMethod().name()
                 + " selected="
-                + appMode.getIncludedPackages().contains(foregroundPackage)
+                + appMode.isCensorPackage(foregroundPackage)
                 + " settingsPackage=" + settingsPackage);
         if (shouldRun && !recognitionActive) activateRecognition();
         else if (!shouldRun && recognitionActive) deactivateRecognition();
@@ -6594,6 +7126,7 @@ final class AccessibilityLegacyPipeline {
         try {
             droppedInferenceFrames.set(0L);
             firstFrameReported.set(false);
+            firstVisualFrameReported.set(false);
             firstOverlayReported.set(false);
             lastFastOverlayGeneration = Long.MIN_VALUE;
             resetScrollCompensation();
@@ -6758,6 +7291,9 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void resetScrollCompensation() {
+        nativeImageDecision = null;
+        nativeImageTextOnly = false;
+        nativeImageOcrReadiness.clear();
         sourceTrackContinuity.clear();
         qualityConcurrencyGovernor.reset();
         invalidateCurrentScene("scroll-state-reset");
@@ -6805,6 +7341,22 @@ final class AccessibilityLegacyPipeline {
         textRefreshRequested.set(true);
         main.removeCallbacks(settledTextRefresh);
     }
+
+    private void configureAccessibilityCadence(DetectorConfig config) {
+        android.accessibilityservice.AccessibilityServiceInfo info = host.getServiceInfo();
+        if (info == null) return;
+        boolean ultra = config != null && config.getInferenceThreads() >= 4;
+        info.notificationTimeout = ultra ? 0L : 16L;
+        boolean clientMetadata = Build.VERSION.SDK_INT >= 34
+                && !foregroundPackage.isEmpty();
+        if (ultra || clientMetadata) info.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
+        else info.flags &= ~android.accessibilityservice.AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
+        if (clientMetadata) info.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+        host.setServiceInfo(info);
+        nativeImageMetadataFlagsActive = clientMetadata;
+    }
+
+    
 
     private void refreshDiagnosticsOverlay() {
         main.post(() -> { if (overlay != null) publishDiagnostics(diagnosticsOverlayText()); });
@@ -7409,13 +7961,14 @@ final class AccessibilityLegacyPipeline {
                 || subliminalOverlay == null || !subliminalOverlay.canParkLegacy()
                 || PopupStormManager.physicalResourcesOccupied())
             return ScreenshotAccessibilityService.LegacyParking.BLOCKED;
-        main.removeCallbacks(timerTick);
+        cancelTimerTick();
         if (idleRetirement != null) main.removeCallbacks(idleRetirement);
         if (nativeScreenshotRequests.outstanding() != 0 || screenshotOcrRequests.outstanding() != 0
                 || pipelineCallbacks.outstanding() != 0 || hasPendingScrollLookup()) {
-            main.postDelayed(timerTick, 1000L);
+            scheduleTimerTick(1_000L);
             return ScreenshotAccessibilityService.LegacyParking.BUSY;
         }
+        detachLaunchBlocks();
         legacyParked = true;
         running = false;
         return ScreenshotAccessibilityService.LegacyParking.PARKED;
@@ -7429,10 +7982,11 @@ final class AccessibilityLegacyPipeline {
             legacySettingsChangedWhileParked = false;
             reloadSettings();
         }
-        main.post(timerTick);
+        refreshCensorScreen(null);
     }
 
     void destroyLegacy() {
+        detachLaunchBlocks();
         requireLegacyCleanupMain();
         if (legacyCloseStarted) return;
         legacyCloseStarted = true;
@@ -7459,11 +8013,13 @@ final class AccessibilityLegacyPipeline {
             disposeLegacy(() -> accountForegroundUsage(System.currentTimeMillis()));
             disposeLegacy(this::durationChanged);
         }
+        nativeImageQualityOutputHook = null;
+        if (Build.VERSION.SDK_INT >= 34) closeNativeImageSizeReader();
 
         disposeLegacy(screenshotScheduler::stop);
         if (scrollLookup != null) disposeLegacy(scrollLookup::close);
         if (scrollLookupWorker != null) disposeLegacy(scrollLookupWorker::shutdown);
-        main.removeCallbacks(timerTick);
+        cancelTimerTick();
         disposeLegacy(this::deactivateRecognition);
         disposeLegacy(this::stopExperimentalAnchorSampler);
         if (scenePresenter != null) {
@@ -7514,6 +8070,7 @@ final class AccessibilityLegacyPipeline {
         if (!deviceInitialized) return true;
         if (legacyCloseFailed || screenRetirementFailed || pipelineCallbacks.failed()
                 || !legacyCaptureCleanupReturned || !visualRetirement.drained() || !textWorkerRetired()
+                || (Build.VERSION.SDK_INT >= 34 && nativeImageSizeReader != null && !nativeImageSizeReader.managedResourcesDrained())
                 || !nativeScreenshotRequests.drained() || !screenshotOcrRequests.drained()
                 || (scrollLookup != null && !scrollLookup.drained())) return false;
         if (!diagnosticCaptureRetired()) return false;

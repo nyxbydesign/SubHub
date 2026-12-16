@@ -34,12 +34,6 @@
     <string name="notification_all_apps">All apps</string>
     <string name="notification_app_allowance">%1$s daily allowance</string>
     <string name="notification_default_allowance">Default allowance</string>
-    <string name="notification_session_duration">Session duration</string>
-    <string name="notification_duration_minimum">Minimum duration</string>
-    <string name="notification_duration_maximum">Maximum duration</string>
-    <string name="notification_duration_hidden">Duration hidden</string>
-    <string name="notification_duration_permanent">Permanent</string>
-    <string name="notification_duration_random">Random</string>
     <string name="notification_session_started_detail">Your Dom started a session. Open SubHub to view its current status.</string>
     <string name="notification_session_stopped_detail">The session has ended. Open SubHub to view its current status.</string>
     <string name="notification_task_new">New task</string>
@@ -49,6 +43,7 @@
     <string name="notification_task_approved">Request approved</string>
     <string name="notification_task_declined">Request declined</string>
     <string name="notification_task_schedule">%1$s · %2$s–%3$s</string>
+    <string name="notification_task_schedule_no_deadline">%1$s · Starts %2$s · No deadline</string>
     <string name="notification_task_review_detail">%1$s requested a review for %2$s.</string>
     <string name="notification_contract_replaced">Contract replaced with %1$s</string>
     <string name="notification_contract_name">Contract name</string>

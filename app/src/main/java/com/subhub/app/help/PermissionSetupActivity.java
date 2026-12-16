@@ -1,6 +1,7 @@
 package com.subhub.app.help;
 
 import android.content.ActivityNotFoundException;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
@@ -13,14 +14,18 @@ import com.subhub.app.R;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.databinding.ActivityPermissionSetupBinding;
 import com.subhub.app.security.ControllerEditMode;
-import com.subhub.app.security.ControllerPinGate;
-import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.util.PrimaryHeader;
+import com.subhub.app.util.SubHubNavigation;
 
 /** Android retains authority over restricted settings and Accessibility consent. */
 public final class PermissionSetupActivity extends AppCompatActivity {
+    private static final String EXTRA_FROM_HELP = "subhub.permission_setup.from_help";
     private ActivityPermissionSetupBinding binding;
     private int availableStep = 1;
+
+    static Intent fromHelp(Context context) {
+        return new Intent(context, PermissionSetupActivity.class).putExtra(EXTRA_FROM_HELP, true);
+    }
 
     @Override
     protected void onCreate(Bundle state) {
@@ -32,13 +37,7 @@ public final class PermissionSetupActivity extends AppCompatActivity {
         PrimaryHeader.bindSecondary(binding.getRoot(), R.string.permission_setup_title, true);
         PrimaryHeader.backButton(binding.getRoot()).setOnClickListener(view -> finish());
         PrimaryHeader.editLockButton(binding.getRoot())
-                .setOnClickListener(
-                        view -> {
-                            if (ControllerPinManager.isDomModeActive()) {
-                                ControllerPinManager.enterSubMode();
-                                renderGuide();
-                            } else ControllerPinGate.unlock(this, this::renderGuide, false);
-                        });
+                .setOnClickListener(view -> ControllerEditMode.switchWorkspace(this, this::renderGuide));
         int[] titles = {
             R.id.permission_step_one_title,
             R.id.permission_step_two_title,
@@ -80,6 +79,9 @@ public final class PermissionSetupActivity extends AppCompatActivity {
     private void renderGuide() {
         if (binding == null) return;
         ControllerEditMode.renderButton(this, PrimaryHeader.editLockButton(binding.getRoot()));
+        if (getIntent().getBooleanExtra(EXTRA_FROM_HELP, false)) {
+            SubHubNavigation.attachSecondary(this, binding.getRoot(), SubHubNavigation.Screen.SETTINGS);
+        }
         binding.permissionStepOneOpen.setEnabled(true);
         binding.permissionStepTwoOpen.setEnabled(availableStep >= 2);
         binding.permissionStepThreeOpen.setEnabled(availableStep >= 3);

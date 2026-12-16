@@ -1,5 +1,6 @@
 package com.subhub.app.remote;
 
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import static org.junit.Assert.*;
 import android.content.*;
 import android.os.Bundle;
@@ -55,7 +56,7 @@ public class RemoteEnrollmentAndroidTest {
     }
     @Test public void unkeyedEnrollmentRequiresExactOneUseConfirmationWithoutCreatingPinOrDomSession()throws Exception {
         PairingInvite invite=PairingInvite.create(other.localIdentity(),other.inviteRoute(),System.currentTimeMillis());
-        assertFalse(ControllerPinManager.hasCredentials(context));RemoteFeature.Enrollment approval=feature.prepareEnrollment(invite.code()).get(15,TimeUnit.SECONDS);RemoteFeature.Enrollment duplicate=feature.prepareEnrollment(invite.code()).get(15,TimeUnit.SECONDS);
+        assertFalse(ControllerPinManager.isConfigured(context));RemoteFeature.Enrollment approval=feature.prepareEnrollment(invite.code()).get(15,TimeUnit.SECONDS);RemoteFeature.Enrollment duplicate=feature.prepareEnrollment(invite.code()).get(15,TimeUnit.SECONDS);
         assertTrue(feature.store.peers(false).isEmpty());assertEquals(invite.domIdentity,approval.domIdentity);assertFalse(ControllerPinManager.isDomModeActive());
         feature.confirmEnrollment(approval).get(15,TimeUnit.SECONDS);assertFalse(ControllerPinManager.isConfigured(context));assertFalse(ControllerPinManager.isDomModeActive());
         assertEquals(RemoteStore.State.PENDING,feature.store.peers(false).get(0).state);
@@ -66,12 +67,12 @@ public class RemoteEnrollmentAndroidTest {
         assertFalse(ControllerPinManager.isConfigured(context));assertFalse(ControllerPinManager.isDomModeActive());
     }
     @Test public void existingCredentialCannotEnrollWhileLocked()throws Exception {
-        assertTrue(ControllerPinManager.setPin(context,"2468"));ControllerPinManager.enterSubMode();PairingInvite invite=PairingInvite.create(other.localIdentity(),other.inviteRoute(),System.currentTimeMillis());
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context,"2468"));ControllerPinManager.enterSubMode();PairingInvite invite=PairingInvite.create(other.localIdentity(),other.inviteRoute(),System.currentTimeMillis());
         try{feature.prepareEnrollment(invite.code()).get(15,TimeUnit.SECONDS);fail("Existing keyholder authentication was bypassed");}catch(ExecutionException expected){assertTrue(expected.getCause() instanceof SecurityException);}
         assertTrue(feature.store.peers(false).isEmpty());assertFalse(ControllerPinManager.isDomModeActive());
     }
     @Test public void recreatedInvitationRestoresFromIdentifierWithoutSavingSecretInInstanceState()throws Exception {
-        assertTrue(ControllerPinManager.setPin(context,"2468"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context,"2468"));
         try(ActivityScenario<PairingActivity> page=ActivityScenario.launch(new Intent(context,PairingActivity.class).putExtra("asDom",true))) {
             AtomicReference<View> button=new AtomicReference<>();page.onActivity(a->button.set(find(a.body,context.getString(R.string.remote_create_invite))));tap(button.get());
             await(()->invite(page)!=null);String id=invite(page).id;page.onActivity(a->{Bundle state=new Bundle();a.onSaveInstanceState(state);assertEquals(id,state.getString("invitationId"));assertFalse(state.toString().contains(inviteUnchecked(a).secret()));});
@@ -108,7 +109,7 @@ public class RemoteEnrollmentAndroidTest {
     @Test public void expiredPublicCodeNeverRevivesAnApprovedPendingRelationship() throws Exception {retainedEntry("approved-expired");}
     private void retainedEntry(String state) throws Exception {
         main.edit().putString(DeviceRolePreferences.KEY_MODE,DeviceRolePreferences.Mode.DOM_ONLY.name()).commit();
-        assertTrue(ControllerPinManager.setPin(context,"2468"));assertTrue(ControllerPinManager.verify(context,"2468"));ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         com.subhub.app.people.ConnectionUi prior=People.connectionUi();People.installConnectionUi(new RemoteUi());
         FormalRelationshipClock.Sample now=fixtureClock.observe();long age=("expired".equals(state)||"approved-expired".equals(state))?PairingInvite.LIFETIME_MILLIS+1000:1000;
         FormalRelationshipClock.Sample original=new FormalRelationshipClock.Sample(now.wall-age,now.elapsed-age,now.boot+("uncertain".equals(state)?1:0));
@@ -116,10 +117,13 @@ public class RemoteEnrollmentAndroidTest {
         PairingInvite retained=PairingInvite.create(endpoint.localIdentity(),endpoint.inviteRoute(),original.wall);
         PairingLifecycleClock.Source seedClock=new PairingLifecycleClock.Source(){public FormalRelationshipClock.Sample observe(){return original;}public FormalRelationshipClock.Sample transition(FormalRelationshipClock.Sample observed){return original;}};
         feature.submit(()->{
-            if("legacy".equals(state))feature.store.saveInvite(retained);else feature.store.saveTimedInvite(retained,original,seedClock);
+            if ("legacy".equals(state)) {
+                RetainedPairingFixture.invitation(feature.store, retained, other.localIdentity(), "Synthetic Sub", other.inviteRoute(), false);
+            } else {
+                feature.store.saveTimedInvite(retained,original,seedClock);
+            }
             if(!"missing".equals(state))new RemoteSecrets(context).savePending(retained);
-            if("legacy".equals(state)){feature.store.bindInvite(retained.id,other.localIdentity(),retained.tokenHash(),original.wall);feature.store.describeCandidate(retained.id,other.localIdentity(),"Synthetic Sub",other.inviteRoute());}
-            else if("missing".equals(state)||"uncertain".equals(state)||(state.startsWith("approved")||"revoked-timed".equals(state))){feature.store.bindTimedInvite(retained.id,other.localIdentity(),retained.tokenHash(),original,seedClock);feature.store.describeCandidate(retained.id,other.localIdentity(),"Synthetic Sub",other.inviteRoute());}
+            if("missing".equals(state)||"uncertain".equals(state)||(state.startsWith("approved")||"revoked-timed".equals(state))){feature.store.bindTimedInvite(retained.id,other.localIdentity(),retained.tokenHash(),original,seedClock);feature.store.describeCandidate(retained.id,other.localIdentity(),"Synthetic Sub",other.inviteRoute());}
             if(state.startsWith("approved")||"revoked-timed".equals(state)){
                 long advance="approved-expired".equals(state)?PairingInvite.LIFETIME_MILLIS-1000:100;
                 FormalRelationshipClock.Sample approved=new FormalRelationshipClock.Sample(original.wall+advance,original.elapsed+advance,original.boot);
@@ -242,9 +246,16 @@ public class RemoteEnrollmentAndroidTest {
         }finally{People.installConnectionUi(prior);}
     }
     @Test public void activationBeforeRetirementWinsWithoutChangingActiveRows() throws Exception {
-        configureDom();PeerTransport endpoint=endpoint();PairingInvite invite=feature.submit(()->legacy(endpoint,1)).get(15,TimeUnit.SECONDS);
+        configureDom();PeerTransport endpoint=endpoint();
+        PairingInvite invite = PairingInvite.create(endpoint.localIdentity(), endpoint.inviteRoute(), System.currentTimeMillis());
+        feature.submit(()->{
+            TimedPairingFixture.stageDom(feature.store, invite, other.localIdentity(), "Synthetic Sub", other.inviteRoute());
+            new RemoteSecrets(context).savePending(invite);
+            return null;
+        }).get(15,TimeUnit.SECONDS);
         List<String> observed=feature.store.creationGenerations();blockOutgoing(other.localIdentity(),invite.id);
-        feature.submit(()->{feature.store.activate(other.localIdentity(),invite.id);return null;}).get(15,TimeUnit.SECONDS);String active=generationSnapshot(invite.id);
+        feature.submit(()->TimedPairingFixture.activate(feature.store, invite, other.localIdentity())).get(15,TimeUnit.SECONDS);
+        String active=generationSnapshot(invite.id);
         List<String> retired=feature.submit(()->feature.store.retirePendingInvitations(observed,null,fixtureClock.observe(),fixtureClock,ignored->{})).get(15,TimeUnit.SECONDS);
         assertTrue(retired.isEmpty());assertEquals(active,generationSnapshot(invite.id));assertEquals(RemoteStore.State.ACTIVE,feature.store.peer(other.localIdentity(),invite.id).state);
         PairingInvite ready=feature.ensureInvitation().get(15,TimeUnit.SECONDS);assertNotEquals(invite.id,ready.id);assertEquals(active,generationSnapshot(invite.id));feature.cancel(ready.id);
@@ -262,7 +273,7 @@ public class RemoteEnrollmentAndroidTest {
         feature.submit(()->{for(int i=0;i<129;i++)legacy(endpoint,0);return null;}).get(45,TimeUnit.SECONDS);String before=pairingSnapshot();
         assertThrows(ExecutionException.class,()->feature.ensureInvitation().get(15,TimeUnit.SECONDS));assertEquals(before,pairingSnapshot());
         ControllerPinManager.enterSubMode();assertThrows(ExecutionException.class,()->feature.ensureInvitation().get(15,TimeUnit.SECONDS));assertEquals(before,pairingSnapshot());
-        assertTrue(ControllerPinManager.verify(context,"2468"));ControllerPinManager.enterDomMode();
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,"2468"));ControllerWorkspaceTestFixture.selectDom();
     }
     @Test public void committedRetirementClosesItsLeaseEvenWhenNotificationCleanupFails() throws Exception {
         configureDom();PairingInvite invite=feature.createInvite().get(15,TimeUnit.SECONDS);PeerTransport endpoint=endpoint();
@@ -283,14 +294,16 @@ public class RemoteEnrollmentAndroidTest {
         try{ready=feature.ensureInvitation().get(15,TimeUnit.SECONDS);assertNotEquals(retained.id,ready.id);assertTrue(ready.expiresAt>fixtureClock.observe().wall);assertEquals(PairingLifecycleLedger.Stage.CANCELLED,feature.store.pairingOperation(retained.id,retained.id,PairingLifecycleClock.Direction.CREATE).stage);}
         finally{feature.store.onRevoked(original);clockAdvance.set(0);if(ready!=null)feature.cancel(ready.id);}
     }
-    private void configureDom(){main.edit().putString(DeviceRolePreferences.KEY_MODE,DeviceRolePreferences.Mode.DOM_ONLY.name()).commit();assertTrue(ControllerPinManager.setPin(context,"2468"));assertTrue(ControllerPinManager.verify(context,"2468"));ControllerPinManager.enterDomMode();}
+    private void configureDom(){main.edit().putString(DeviceRolePreferences.KEY_MODE,DeviceRolePreferences.Mode.DOM_ONLY.name()).commit();ControllerWorkspaceTestFixture.selectDom();}
     private PeerTransport endpoint() throws Exception {java.lang.reflect.Field field=RemoteFeature.class.getDeclaredField("endpoint");field.setAccessible(true);return (PeerTransport)field.get(feature);}
     private void blockOutgoing(String identity,String generation) throws Exception {java.lang.reflect.Field field=RemoteFeature.class.getDeclaredField("busy");field.setAccessible(true);((Set<String>)field.get(feature)).add(identity+":"+generation);}
     private PairingInvite legacy(PeerTransport endpoint,int state) throws Exception {
-        PairingInvite invite=PairingInvite.create(endpoint.localIdentity(),endpoint.inviteRoute(),System.currentTimeMillis()-1000);feature.store.saveInvite(invite);
-        if(state!=0){feature.store.bindInvite(invite.id,other.localIdentity(),invite.tokenHash(),System.currentTimeMillis());feature.store.describeCandidate(invite.id,other.localIdentity(),"Synthetic Sub",other.inviteRoute());feature.store.approveInvite(invite.id,other.localIdentity(),"Synthetic Sub",System.currentTimeMillis());
+        PairingInvite invite=PairingInvite.create(endpoint.localIdentity(),endpoint.inviteRoute(),System.currentTimeMillis()-1000);
+        RetainedPairingFixture.invitation(feature.store, invite, state == 0 ? null : other.localIdentity(),
+                state == 0 ? null : "Synthetic Sub", state == 0 ? null : other.inviteRoute(), state != 0);
+        if(state!=0){
             if(state==2)feature.store.revoke(other.localIdentity(),invite.id);
-            if(state==3){blockOutgoing(other.localIdentity(),invite.id);feature.store.activate(other.localIdentity(),invite.id);}
+            if(state==3){blockOutgoing(other.localIdentity(),invite.id);RetainedPairingFixture.activateRetainedPeer(feature.store, other.localIdentity(), invite.id);}
             if(state==2||state==3)feature.store.authorityTransition("owned-legacy-orphan",invite.id,db->{db.execSQL("UPDATE invites SET consumed=0 WHERE id=?",new Object[]{invite.id});return null;});
         }
         new RemoteSecrets(context).savePending(invite);return invite;
@@ -315,7 +328,7 @@ public class RemoteEnrollmentAndroidTest {
     private static org.json.JSONArray cursorRows(android.database.Cursor rows){List<String> encoded=new ArrayList<>();while(rows.moveToNext()){org.json.JSONArray row=new org.json.JSONArray();for(int i=0;i<rows.getColumnCount();i++){if(rows.isNull(i))row.put(org.json.JSONObject.NULL);else if(rows.getType(i)==android.database.Cursor.FIELD_TYPE_BLOB)row.put(android.util.Base64.encodeToString(rows.getBlob(i),android.util.Base64.NO_WRAP));else row.put(rows.getString(i));}encoded.add(row.toString());}Collections.sort(encoded);org.json.JSONArray result=new org.json.JSONArray();for(String row:encoded)result.put(row);return result;}
     @Test public void initialDiscoveryFailureOffersWorkingRetryWithoutMintingInvitation() throws Exception {
         main.edit().putString(DeviceRolePreferences.KEY_MODE,DeviceRolePreferences.Mode.DOM_ONLY.name()).commit();
-        assertTrue(ControllerPinManager.setPin(context,"2468"));assertTrue(ControllerPinManager.verify(context,"2468"));ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         com.subhub.app.people.ConnectionUi prior=People.connectionUi();People.installConnectionUi(new RemoteUi());clockUnavailable.set(true);
         try(ActivityScenario<?> origin=ActivityScenario.launch(new Intent(context,com.subhub.app.people.PeopleActivity.class))){
             await(()->resumed(com.subhub.app.people.PeopleActivity.class)!=null);
@@ -358,7 +371,7 @@ public class RemoteEnrollmentAndroidTest {
     private void directEntry(Class<? extends android.app.Activity> origin, boolean rotatePending) throws Exception {
         assertTrue(feature.store.peers(false).isEmpty()); assertTrue(feature.store.invitations(System.currentTimeMillis()).isEmpty());
         main.edit().putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.DOM_ONLY.name()).commit();
-        assertTrue(ControllerPinManager.setPin(context, "2468")); assertTrue(ControllerPinManager.verify(context, "2468")); ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         com.subhub.app.people.ConnectionUi prior = People.connectionUi(); People.installConnectionUi(new RemoteUi());
         CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
         java.util.concurrent.atomic.AtomicBoolean gateExpired=new java.util.concurrent.atomic.AtomicBoolean();
@@ -423,7 +436,7 @@ public class RemoteEnrollmentAndroidTest {
         }
     }
     @Test public void untrustedDirectExtraKeepsTheExplicitInvitationAction() throws Exception {
-        assertTrue(ControllerPinManager.setPin(context, "2468")); ControllerPinManager.enterDomMode();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468")); ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<PairingActivity> page = ActivityScenario.launch(new Intent(context, PairingActivity.class)
                 .putExtra("asDom", true).putExtra(PairingActivity.EXTRA_DIRECT_INVITATION, true))) {
             page.onActivity(activity -> {

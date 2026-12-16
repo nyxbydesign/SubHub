@@ -1,8 +1,10 @@
 package com.subhub.app.security;
 
 import android.app.Activity;
+import android.content.Context;
+import android.text.Editable;
 import android.text.InputType;
-import android.graphics.Typeface;
+import android.text.TextWatcher;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.KeyEvent;
@@ -15,108 +17,180 @@ import androidx.appcompat.app.AlertDialog;
 
 import com.subhub.app.R;
 import com.subhub.app.penance.TamperTributeReporter;
+import com.subhub.app.util.AsyncUiScope;
+import com.subhub.app.util.ThemedDialogs;
 
 /** Consistent setup and unlock dialogs for settings-changing surfaces. */
 public final class ControllerPinGate {
     private ControllerPinGate() {}
 
-    public static void ensureConfigured(Activity activity, Runnable authorized) {
-        if (ControllerPinManager.hasCredentials(activity) || ControllerPinManager.allowsUnkeyedAccess(activity)) {
-            authorized.run();
-            return;
-        }
-        if (!allowsLocalPin()) { notifyLocked(activity); return; }
-        showPinSetup(activity, authorized, false);
+    /** Selecting Both creates its workspace switch PIN before changing the device role. */
+    public static void setupBothPin(Activity activity, Runnable changed) {
+        setupBothPin(activity, null, false, changed);
     }
 
-    /** First local setup does not require a controller session that does not exist yet. */
-    public static void setupLocalPin(Activity activity, Runnable changed) {
-        if (!allowsLocalPin()) { notifyLocked(activity); return; }
-        if (ControllerPinManager.hasCredentials(activity)) {
-            unlock(activity, () -> changePin(activity, changed), false);
-        } else showPinSetup(activity, changed, true);
+    private static void setupBothPin(Activity activity, ControllerPinManager.FirstLocalPinWitness firstLocal,
+            boolean enterWorkspace, Runnable changed) {
+        Context app = activity.getApplicationContext();
+        KeyholderProvider provider = com.subhub.app.people.People.keyholder();
+        java.util.function.BooleanSupplier current = firstLocal == null ? () -> allowsLocalSetup(provider)
+                : () -> ControllerPinManager.isFirstLocalPinCurrent(app, firstLocal);
+        if (!current.getAsBoolean()) { notifyLocked(activity); return; }
+        LinearLayout panel = ThemedDialogs.formPanel(activity);
+        panel.addView(ThemedDialogs.formTitle(activity, activity.getString(R.string.controller_pin_setup_title)));
+        panel.addView(explainer(activity, activity.getString(R.string.controller_pin_setup_body)));
+        EditText pin = pinInput(activity, R.string.controller_pin_label);
+        EditText confirmation = pinInput(activity, R.string.controller_pin_confirm_label);
+        panel.addView(pin);
+        panel.addView(confirmation);
+        AsyncUiScope work = AsyncUiScope.forContext(activity);
+        String job = "first-local-dom-pin:" + android.view.View.generateViewId();
+        AlertDialog dialog = ThemedDialogs.builder(activity).setView(panel)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.controller_pin_set, null).create();
+        dialog.setOnShowListener(ignored -> {
+            styleSecureDialog(dialog);
+            bindSubmit(dialog, pin, confirmation);
+            com.subhub.app.util.InputFocusPolicy.focusController(dialog, pin);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                if (work.isPending(job)) return;
+                if (!current.getAsBoolean()) { dialog.dismiss(); return; }
+                String value = pin.getText().toString();
+                if (!value.matches("[0-9]{4,12}")) {
+                    pin.setError(activity.getString(R.string.controller_pin_invalid));
+                } else if (!value.contentEquals(confirmation.getText())) {
+                    confirmation.setError(activity.getString(R.string.controller_pin_mismatch));
+                } else if (firstLocal != null) {
+                    setRecoveryFormEnabled(dialog, false, pin, confirmation);
+                    work.loadSerial(job, () -> ControllerPinManager.enrollFirstLocalPin(app, firstLocal, value)
+                                    && (!enterWorkspace || ControllerPinManager.verifyLocalDomWorkspace(app, value)),
+                            saved -> {
+                                dialog.dismiss();
+                                if (saved) changed.run();
+                                else showLocalPinSaveUnavailable(activity);
+                            }, failure -> {
+                                dialog.dismiss();
+                                showLocalPinSaveUnavailable(activity);
+                            });
+                } else if (!DeviceRolePreferences.enableBoth(activity, value)) {
+                    pin.setError(activity.getString(R.string.device_role_pin_save_unavailable));
+                } else {
+                    dialog.dismiss();
+                    changed.run();
+                }
+            });
+        });
+        dialog.show();
+        watchAuthority(activity, dialog, () -> work.isPending(job) || current.getAsBoolean(), () -> {});
     }
 
-    private static boolean allowsLocalPin() {
-        return keyholderState() == KeyholderProvider.State.NONE
+    private static void showLocalPinSaveUnavailable(Activity activity) {
+        android.widget.Toast.makeText(activity, R.string.device_role_pin_save_unavailable,
+                android.widget.Toast.LENGTH_LONG).show();
+    }
+
+    /** A paired legacy Both device can enroll only its missing workspace switch PIN. */
+    static void recoverPairedBothPin(Activity activity, ControllerPinManager.RecoveryWitness witness,
+            Runnable changed, Runnable refresh) {
+        Context app = activity.getApplicationContext();
+        if (!ControllerPinManager.isPairedBothPinRecoveryCurrent(app, witness)) return;
+        LinearLayout panel = ThemedDialogs.formPanel(activity);
+        panel.addView(ThemedDialogs.formTitle(activity, activity.getString(R.string.controller_pin_setup_title)));
+        panel.addView(explainer(activity, activity.getString(R.string.device_role_paired_pin_setup_body)));
+        EditText code = pinInput(activity, R.string.authenticator_code);
+        com.subhub.app.util.InputBounds.limit(code, 6);
+        EditText pin = pinInput(activity, R.string.controller_pin_label);
+        EditText confirmation = pinInput(activity, R.string.controller_pin_confirm_label);
+        panel.addView(code);
+        panel.addView(pin);
+        panel.addView(confirmation);
+        AsyncUiScope work = AsyncUiScope.forContext(activity);
+        String job = "paired-switch-pin-setup:" + android.view.View.generateViewId();
+        AlertDialog dialog = ThemedDialogs.builder(activity).setView(panel)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.controller_pin_set, null).create();
+        dialog.setOnShowListener(ignored -> {
+            styleSecureDialog(dialog);
+            bindSubmit(dialog, confirmation);
+            com.subhub.app.util.InputFocusPolicy.focusController(dialog, code);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                if (work.isPending(job)) return;
+                if (!ControllerPinManager.isPairedBothPinRecoveryCurrent(app, witness)) {
+                    pairedSetupUnavailable(activity, dialog, refresh);
+                    return;
+                }
+                String value = pin.getText().toString();
+                if (!value.matches("[0-9]{4,12}")) {
+                    pin.setError(activity.getString(R.string.controller_pin_invalid));
+                    return;
+                }
+                if (!value.contentEquals(confirmation.getText())) {
+                    confirmation.setError(activity.getString(R.string.controller_pin_mismatch));
+                    return;
+                }
+                String freshCode = code.getText().toString();
+                if (!freshCode.matches("[0-9]{6}")) {
+                    code.setError(activity.getString(R.string.authenticator_invalid));
+                    return;
+                }
+                code.getText().clear();
+                setRecoveryFormEnabled(dialog, false, code, pin, confirmation);
+                work.loadSerial(job, () -> {
+                            ControllerAuthenticator.Result result =
+                                    ControllerPinManager.enrollPairedBothPin(app, witness, value, freshCode);
+                            if (result == ControllerAuthenticator.Result.INVALID
+                                    && ControllerPinManager.isPairedBothPinRecoveryCurrent(app, witness)) {
+                                // Ledger work must neither hold the PIN form nor depend on its lifecycle.
+                                java.util.concurrent.CompletableFuture.runAsync(() -> TamperTributeReporter.record(app));
+                            }
+                            return result;
+                        },
+                        result -> {
+                            if (!dialog.isShowing()) return;
+                            if (result == ControllerAuthenticator.Result.SUCCESS) {
+                                dialog.dismiss();
+                                changed.run();
+                            } else if (result == ControllerAuthenticator.Result.UNAVAILABLE
+                                    || !ControllerPinManager.isPairedBothPinRecoveryCurrent(app, witness)) {
+                                pairedSetupUnavailable(activity, dialog, refresh);
+                            } else {
+                                setRecoveryFormEnabled(dialog, true, code, pin, confirmation);
+                                code.requestFocus();
+                                code.setError(activity.getString(result == ControllerAuthenticator.Result.THROTTLED
+                                        ? R.string.keyholder_remote_throttled : R.string.authenticator_invalid));
+                            }
+                        }, failure -> pairedSetupUnavailable(activity, dialog, refresh));
+            });
+        });
+        dialog.show();
+        watchAuthority(activity, dialog, () -> work.isPending(job)
+                || ControllerPinManager.isPairedBothPinRecoveryCurrent(app, witness), refresh);
+    }
+
+    private static void setRecoveryFormEnabled(AlertDialog dialog, boolean enabled, EditText... fields) {
+        dialog.setCancelable(enabled);
+        dialog.setCanceledOnTouchOutside(enabled);
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(enabled);
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(enabled);
+        for (EditText field : fields) field.setEnabled(enabled);
+    }
+
+    private static void pairedSetupUnavailable(Activity activity, AlertDialog dialog, Runnable refresh) {
+        if (!dialog.isShowing()) return;
+        dialog.dismiss();
+        refresh.run();
+        android.widget.Toast.makeText(activity, R.string.device_role_paired_pin_setup_unavailable,
+                android.widget.Toast.LENGTH_LONG).show();
+    }
+
+    private static boolean allowsLocalSetup(KeyholderProvider provider) {
+        return provider == com.subhub.app.people.People.keyholder()
+                && keyholderState() == KeyholderProvider.State.NONE
                 && com.subhub.app.people.People.isLocalConfigurationAllowed();
     }
 
     private static KeyholderProvider.State keyholderState() {
-        try { return com.subhub.app.people.People.keyholder().state(); }
-        catch (RuntimeException unavailable) { return KeyholderProvider.State.UNAVAILABLE; }
-    }
-
-    private static void showPinSetup(Activity activity, Runnable authorized, boolean cancelable) {
-        LinearLayout panel = panel(activity);
-        panel.addView(title(activity, activity.getString(R.string.controller_pin_setup_title)));
-        TextView explainer = explainer(activity, activity.getString(R.string.controller_pin_setup_body));
-        EditText pin = pinInput(activity, R.string.controller_pin_label);
-        EditText confirmation = pinInput(activity, R.string.controller_pin_confirm_label);
-        panel.addView(explainer);
-        panel.addView(pin);
-        panel.addView(confirmation);
-        com.google.android.material.dialog.MaterialAlertDialogBuilder builder = com.subhub.app.util.ThemedDialogs.builder(activity)
-                .setView(panel)
-                .setCancelable(cancelable)
-                .setPositiveButton(R.string.controller_pin_set, null);
-        if (cancelable) builder.setNegativeButton(android.R.string.cancel, null);
-        AlertDialog dialog = builder.create();
-        dialog.setOnShowListener(ignored -> {
-            styleDialog(activity, dialog);
-            bindSubmit(dialog, pin, confirmation);
-            com.subhub.app.util.InputFocusPolicy.focusController(dialog, pin);
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-                    if (!allowsLocalPin()) { dialog.dismiss(); return; }
-                    String value = pin.getText().toString();
-                    if (!value.equals(confirmation.getText().toString())) {
-                        confirmation.setError(activity.getString(R.string.controller_pin_mismatch));
-                    } else if (!ControllerPinManager.setPin(activity, value)) {
-                        pin.setError(activity.getString(R.string.controller_pin_invalid));
-                    } else {
-                        dialog.dismiss();
-                        // First launch opens into the clean Sub dashboard. The PIN holder can
-                        // explicitly enter Dom mode after setup.
-                        ControllerPinManager.enterSubMode();
-                        authorized.run();
-                    }
-                });
-        });
-        dialog.show();
-        watchAuthority(activity, dialog, ControllerPinGate::allowsLocalPin, () -> {});
-    }
-
-    /** Local PIN replacement requires local authority and an authenticated controller session. */
-    public static void changePin(Activity activity, Runnable changed) {
-        if (!allowsLocalPin()) { notifyLocked(activity); return; }
-        if (!ControllerPinManager.isDomModeActive()) { notifyLocked(activity); return; }
-        if (!ControllerPinManager.hasCredentials(activity) && !ControllerPinManager.allowsUnkeyedAccess(activity)) { ensureConfigured(activity, changed); return; }
-        require(activity, () -> {
-            LinearLayout content = panel(activity);
-            content.addView(title(activity, activity.getString(R.string.keyholder_pin_change)));
-            EditText pin = pinInput(activity, R.string.controller_pin_label);
-            EditText confirmation = pinInput(activity, R.string.controller_pin_confirm_label);
-            pin.setSaveEnabled(false); confirmation.setSaveEnabled(false);
-            content.addView(pin); content.addView(confirmation);
-            AlertDialog dialog = com.subhub.app.util.ThemedDialogs.builder(activity).setView(content)
-                    .setNegativeButton(android.R.string.cancel, null).setPositiveButton(R.string.controller_pin_set, null).create();
-            dialog.setOnShowListener(ignored -> {
-                styleDialog(activity, dialog);
-                bindSubmit(dialog, pin, confirmation);
-                com.subhub.app.util.InputFocusPolicy.focusController(dialog, pin);
-                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-                    if (!ControllerPinManager.isDomModeActive() || !allowsLocalPin()) { dialog.dismiss(); return; }
-                    if (!pin.getText().toString().equals(confirmation.getText().toString()))
-                        confirmation.setError(activity.getString(R.string.controller_pin_mismatch));
-                    else if (!ControllerPinManager.setPin(activity, pin.getText().toString()))
-                        pin.setError(activity.getString(R.string.controller_pin_invalid));
-                    else { dialog.dismiss(); changed.run(); }
-                });
-            });
-            dialog.show();
-            watchAuthority(activity, dialog, () -> allowsLocalPin()
-                    && ControllerPinManager.isDomModeActive(), () -> {});
-        }, false);
+        return ControllerPinManager.remoteKeyholderState();
     }
 
     /** A protected action never opens an authentication dialog or changes the current role. */
@@ -143,100 +217,173 @@ public final class ControllerPinGate {
                 locked ? view.getContext().getString(R.string.controller_pin_unlock_title) : null);
     }
 
-    /** Used only by an explicit role-unlock control. */
-    public static void unlock(Activity activity, Runnable authorized, boolean finishOnCancel) {
-        KeyholderProvider.State keyholder = keyholderState();
-        if (keyholder == KeyholderProvider.State.PENDING || keyholder == KeyholderProvider.State.UNAVAILABLE) {
-            android.widget.Toast.makeText(activity, keyholder == KeyholderProvider.State.PENDING
-                    ? R.string.keyholder_pairing_in_progress : R.string.keyholder_remote_code_unavailable,
-                    android.widget.Toast.LENGTH_LONG).show();
-            return;
-        }
-        if (ControllerPinManager.allowsUnkeyedAccess(activity)) {
-            ControllerPinManager.enterDomMode(); authorized.run(); return;
-        }
-        if (!ControllerPinManager.hasCredentials(activity)) {
-            ensureConfigured(activity, () -> unlock(activity, authorized, finishOnCancel));
-            return;
-        }
-        if (ControllerPinManager.isDomModeActive()) {
+    /** A paired Sub operation can obtain its own process-local authorization. */
+    public static void unlockPaired(Activity activity, Runnable authorized, boolean finishOnCancel) {
+        KeyholderProvider.State state = keyholderState();
+        if (state == KeyholderProvider.State.READY && ControllerPinManager.isSessionUnlocked()) {
             authorized.run();
+        } else {
+            authenticatePaired(activity, authorized, finishOnCancel);
+        }
+    }
+
+    /** Explicit Sub-to-Dom navigation on a Both device uses its local workspace PIN. */
+    public static void unlockDomWorkspace(Activity activity, Runnable authorized, boolean finishOnCancel) {
+        ControllerPinManager.FirstLocalPinWitness firstLocal = ControllerPinManager.captureFirstLocalPin(activity);
+        if (DeviceRolePreferences.supportsDom(activity) && ControllerPinManager.isDomWorkspaceUnlocked()) {
+            authorized.run();
+        } else if (firstLocal != null) {
+            setupBothPin(activity, firstLocal, true, authorized);
+        } else if (ControllerPinManager.canUnlockLocalDomWorkspace(activity)) {
+            showCredentialPrompt(activity, authorized, finishOnCancel, true);
+        } else {
+            notifyLocked(activity);
+            if (finishOnCancel) activity.finish();
+        }
+    }
+
+    /** A local PIN proof for deletion never switches workspace or borrows the paired authorization. */
+    public static void confirmLocalDomRemoval(Activity activity, Runnable applied, Runnable refresh) {
+        Context app = activity.getApplicationContext();
+        ControllerPinManager.LocalDomRemovalWitness witness = ControllerPinManager.captureLocalDomRemoval(app);
+        if (witness == null) {
+            ControllerPinManager.FirstLocalPinWitness first = ControllerPinManager.captureFirstLocalPin(app);
+            Runnable retry = () -> confirmLocalDomRemoval(activity, applied, refresh);
+            if (first != null) {
+                setupBothPin(activity, first, false, retry);
+            } else {
+                AsyncUiScope work = AsyncUiScope.forContext(activity);
+                String job = "local-dom-removal-pin-recovery";
+                if (!work.isPending(job)) {
+                    work.load(job, () -> ControllerPinManager.capturePairedBothPinRecovery(app), paired -> {
+                        if (paired != null) recoverPairedBothPin(activity, paired, retry, refresh);
+                        else if (ControllerPinManager.canEnrollUnconfiguredLocalBoth(app)
+                                && allowsLocalSetup(com.subhub.app.people.People.keyholder())) setupBothPin(activity, retry);
+                        else showLocalDomRemovalUnavailable(activity);
+                    }, failure -> showLocalDomRemovalUnavailable(activity));
+                }
+            }
             return;
         }
-        showCredentialPrompt(activity, authorized, finishOnCancel, false);
+        LinearLayout panel = ThemedDialogs.formPanel(activity);
+        panel.addView(ThemedDialogs.formTitle(activity, activity.getString(R.string.device_role_remove_dom_title)));
+        panel.addView(explainer(activity, activity.getString(R.string.device_role_remove_dom_pin_body)));
+        EditText pin = pinInput(activity, R.string.controller_pin_label);
+        panel.addView(pin);
+        AsyncUiScope work = AsyncUiScope.forContext(activity);
+        String job = "verify-local-dom-removal:" + android.view.View.generateViewId();
+        AlertDialog dialog = ThemedDialogs.builder(activity).setView(panel)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.device_role_remove_dom_continue, null).create();
+        dialog.setOnShowListener(ignored -> {
+            styleSecureDialog(dialog);
+            bindSubmit(dialog, pin);
+            com.subhub.app.util.InputFocusPolicy.focusController(dialog, pin);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                if (work.isPending(job)) return;
+                String value = pin.getText().toString();
+                if (!value.matches("[0-9]{4,12}")) {
+                    pin.setError(activity.getString(R.string.controller_pin_invalid));
+                    return;
+                }
+                setRecoveryFormEnabled(dialog, false, pin);
+                work.load(job, () -> ControllerPinManager.verifyLocalDomRemoval(app, witness, value), authorization -> {
+                    if (!dialog.isShowing()) return;
+                    if (authorization != null) {
+                        dialog.dismiss();
+                        showLocalDomRemovalConfirmation(activity, authorization, applied, refresh);
+                    } else if (ControllerPinManager.isLocalDomRemovalCurrent(app, witness)) {
+                        setRecoveryFormEnabled(dialog, true, pin);
+                        pin.setError(activity.getString(R.string.controller_pin_wrong));
+                    } else {
+                        dialog.dismiss();
+                        refresh.run();
+                        showLocalDomRemovalUnavailable(activity);
+                    }
+                }, failure -> {
+                    dialog.dismiss();
+                    refresh.run();
+                    showLocalDomRemovalUnavailable(activity);
+                });
+            });
+        });
+        dialog.show();
+        watchAuthority(activity, dialog, () -> work.isPending(job)
+                || ControllerPinManager.isLocalDomRemovalCurrent(app, witness), refresh);
     }
 
-    /** Explicit own-Dom navigation entry; this never grants protected Sub authority. */
-    public static void unlockDomWorkspace(Activity activity, Runnable authorized, boolean finishOnCancel) {
-        if (!DeviceRolePreferences.supportsDom(activity)) { if (finishOnCancel) activity.finish(); return; }
-        if (ControllerPinManager.isDomWorkspaceUnlocked()) { authorized.run(); return; }
-        if (ControllerPinManager.canUnlockLocalDomWorkspace(activity)) {
-            showCredentialPrompt(activity, authorized, finishOnCancel, false, true);
-        } else unlock(activity, authorized, finishOnCancel);
+    private static void showLocalDomRemovalConfirmation(Activity activity,
+            ControllerPinManager.LocalDomRemovalAuthorization authorization, Runnable applied, Runnable refresh) {
+        Context app = activity.getApplicationContext();
+        AsyncUiScope work = AsyncUiScope.forContext(activity);
+        String job = "remove-local-dom:" + android.view.View.generateViewId();
+        LinearLayout panel = ThemedDialogs.formPanel(activity);
+        panel.addView(ThemedDialogs.formTitle(activity, activity.getString(R.string.device_role_remove_dom_title)));
+        panel.addView(explainer(activity, activity.getString(R.string.device_role_remove_dom_confirm_body)));
+        AlertDialog dialog = ThemedDialogs.builder(activity).setView(panel)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.device_role_remove_dom_confirm, null).create();
+        dialog.setOnShowListener(ignored -> {
+            styleSecureDialog(dialog);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                if (work.isPending(job)) return;
+                setRecoveryFormEnabled(dialog, false);
+                work.loadSerial(job, () -> DeviceRolePreferences.beginLocalDomRemoval(app, authorization), saved -> {
+                    dialog.dismiss();
+                    if (saved) applied.run();
+                    else {
+                        refresh.run();
+                        showLocalDomRemovalUnavailable(activity);
+                    }
+                }, failure -> {
+                    dialog.dismiss();
+                    refresh.run();
+                    showLocalDomRemovalUnavailable(activity);
+                });
+            });
+        });
+        dialog.show();
+        watchAuthority(activity, dialog, () -> work.isPending(job)
+                || ControllerPinManager.isLocalDomRemovalAuthorized(app, authorization), refresh);
     }
 
-    /** Fresh own-Dom credential for sensitive outgoing-peer actions, even in an unlocked workspace. */
-    public static void authenticateDomWorkspace(Activity activity, Runnable authorized, boolean finishOnCancel) {
-        if (!DeviceRolePreferences.supportsDom(activity)) { if (finishOnCancel) activity.finish(); return; }
-        if (ControllerPinManager.canUnlockLocalDomWorkspace(activity))
-            showCredentialPrompt(activity, authorized, finishOnCancel, true, true);
-        else authenticate(activity, authorized, finishOnCancel);
+    private static void showLocalDomRemovalUnavailable(Activity activity) {
+        android.widget.Toast.makeText(activity, R.string.device_role_remove_dom_unavailable,
+                android.widget.Toast.LENGTH_LONG).show();
     }
 
     public static void requireDomWorkspace(Activity activity, Runnable authorized, boolean finishIfLocked) {
         if (DeviceRolePreferences.supportsDom(activity) && ControllerPinManager.isDomWorkspaceUnlocked()) {
-            authorized.run(); return;
+            authorized.run();
+            return;
         }
         notifyLocked(activity);
         if (finishIfLocked) activity.finish();
     }
 
-    /** Request a fresh controller credential for a sensitive action. */
-    public static void authenticate(Activity activity, Runnable authorized, boolean finishOnCancel) {
-        KeyholderProvider.State keyholder = keyholderState();
-        if (keyholder == KeyholderProvider.State.PENDING || keyholder == KeyholderProvider.State.UNAVAILABLE
-                || !ControllerPinManager.hasCredentials(activity)) {
-            android.widget.Toast.makeText(activity, R.string.keyholder_remote_code_unavailable,
+    /** Fresh authorization for an operation controlled by a paired peer. */
+    public static void authenticatePaired(Activity activity, Runnable authorized, boolean finishOnCancel) {
+        KeyholderProvider.State state = keyholderState();
+        if (state == KeyholderProvider.State.READY) {
+            showCredentialPrompt(activity, authorized, finishOnCancel, false);
+        } else {
+            android.widget.Toast.makeText(activity, state == KeyholderProvider.State.PENDING
+                    ? R.string.keyholder_pairing_in_progress : R.string.keyholder_remote_code_unavailable,
                     android.widget.Toast.LENGTH_LONG).show();
-            return;
         }
-        showCredentialPrompt(activity, authorized, finishOnCancel, true);
-    }
-
-    /** A local relationship action authenticates within the exact Dom workspace that opened its review. */
-    public static void reauthenticateLocalDom(Activity activity, Runnable authorized) {
-        long revision = ControllerPinManager.domWorkspaceRevision();
-        if (!ControllerPinManager.isDomModeActive() || keyholderState() != KeyholderProvider.State.NONE
-                || !ControllerPinManager.hasCredentials(activity)) {
-            notifyLocked(activity);
-            return;
-        }
-        showCredentialPrompt(activity, authorized, false, true, false, revision);
     }
 
     private static void showCredentialPrompt(Activity activity, Runnable authorized,
-            boolean finishOnCancel, boolean force) {
-        showCredentialPrompt(activity, authorized, finishOnCancel, force, false);
-    }
-
-    private static void showCredentialPrompt(Activity activity, Runnable authorized,
-            boolean finishOnCancel, boolean force, boolean workspaceOnly) {
-        showCredentialPrompt(activity, authorized, finishOnCancel, force, workspaceOnly, null);
-    }
-
-    private static void showCredentialPrompt(Activity activity, Runnable authorized,
-            boolean finishOnCancel, boolean force, boolean workspaceOnly, Long localDomRevision) {
-        KeyholderProvider.State keyholder = workspaceOnly ? KeyholderProvider.State.NONE : keyholderState();
-        LinearLayout panel = panel(activity);
-        boolean remote = keyholder != KeyholderProvider.State.NONE;
-        panel.addView(title(activity, activity.getString(remote
-                ? R.string.keyholder_remote_unlock : R.string.controller_pin_unlock_title)));
-        panel.addView(explainer(activity, activity.getString(remote
-                ? R.string.keyholder_remote_unlock_help : R.string.controller_pin_unlock_body)));
-        EditText pin = pinInput(activity, remote ? R.string.authenticator_code : R.string.controller_pin_label);
-        ControllerCredentialChoice credential = new ControllerCredentialChoice(activity, panel, pin, workspaceOnly);
+            boolean finishOnCancel, boolean workspaceOnly) {
+        LinearLayout panel = ThemedDialogs.formPanel(activity);
+        panel.addView(ThemedDialogs.formTitle(activity, activity.getString(workspaceOnly
+                ? R.string.controller_pin_unlock_title : R.string.keyholder_remote_unlock)));
+        panel.addView(explainer(activity, activity.getString(workspaceOnly
+                ? R.string.controller_pin_unlock_body : R.string.keyholder_remote_unlock_help)));
+        EditText pin = pinInput(activity, workspaceOnly ? R.string.controller_pin_label : R.string.authenticator_code);
+        ControllerCredentialChoice credential = new ControllerCredentialChoice(activity, pin, workspaceOnly);
         panel.addView(pin);
-        AlertDialog dialog = com.subhub.app.util.ThemedDialogs.builder(activity)
+        AlertDialog dialog = ThemedDialogs.builder(activity)
                 .setView(panel)
                 .setNegativeButton(android.R.string.cancel, (ignored, which) -> {
                     if (finishOnCancel) activity.finish();
@@ -244,28 +391,23 @@ public final class ControllerPinGate {
                 .setPositiveButton(R.string.controller_pin_unlock, null)
                 .setOnCancelListener(ignored -> {
                     if (finishOnCancel) activity.finish();
-                })
-                .create();
+                }).create();
         dialog.setOnShowListener(ignored -> {
-            styleDialog(activity, dialog);
+            styleSecureDialog(dialog);
             bindSubmit(dialog, pin);
             com.subhub.app.util.InputFocusPolicy.focusController(dialog, pin);
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
-                    if (credential.verify(localDomRevision)) {
-                        dialog.dismiss();
-                        if (localDomRevision == null || credential.isCurrentAuthority(localDomRevision)) authorized.run();
-                    }
-                });
+                if (credential.verify()) {
+                    dialog.dismiss();
+                    authorized.run();
+                }
+            });
         });
         dialog.show();
-        watchAuthority(activity, dialog, () -> credential.isCurrentAuthority(localDomRevision),
-                () -> {
-                    if (localDomRevision != null) { notifyLocked(activity); return; }
-                    if (force && workspaceOnly) authenticateDomWorkspace(activity, authorized, finishOnCancel);
-                    else if (force) authenticate(activity, authorized, finishOnCancel);
-                    else if (workspaceOnly) unlockDomWorkspace(activity, authorized, finishOnCancel);
-                    else unlock(activity, authorized, finishOnCancel);
-                });
+        watchAuthority(activity, dialog, credential::isCurrentAuthority, () -> {
+            if (workspaceOnly) unlockDomWorkspace(activity, authorized, finishOnCancel);
+            else notifyLocked(activity);
+        });
     }
 
     private static void watchAuthority(Activity activity, AlertDialog dialog,
@@ -309,26 +451,6 @@ public final class ControllerPinGate {
         });
     }
 
-    private static LinearLayout panel(Activity activity) {
-        LinearLayout panel = new LinearLayout(activity);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        int horizontal = dp(activity, 24);
-        panel.setPadding(horizontal, dp(activity, 20), horizontal, dp(activity, 4));
-        return panel;
-    }
-
-    private static TextView title(Activity activity, String text) {
-        TextView view = new TextView(activity);
-        view.setText(text);
-        view.setTextColor(activity.getColor(R.color.text_primary));
-        com.subhub.app.util.UiIdentity.textSize(view, R.dimen.ui_text_title);
-        view.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        view.setLetterSpacing(0.02f);
-        view.setIncludeFontPadding(false);
-        view.setPadding(0, 0, 0, dp(activity, 10));
-        return view;
-    }
-
     private static TextView explainer(Activity activity, String text) {
         TextView view = new TextView(activity);
         view.setText(text);
@@ -348,6 +470,13 @@ public final class ControllerPinGate {
         input.setMaxLines(1);
         com.subhub.app.util.UiIdentity.inputType(input, InputType.TYPE_CLASS_NUMBER
                 | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        input.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence text, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence text, int start, int before, int count) {
+                if (input.getError() != null) input.setError(null);
+            }
+            @Override public void afterTextChanged(Editable text) {}
+        });
         input.setBackgroundTintList(null);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -356,16 +485,10 @@ public final class ControllerPinGate {
         return input;
     }
 
-    private static void styleDialog(Activity activity, AlertDialog dialog) {
+    private static void styleSecureDialog(AlertDialog dialog) {
         Window window = dialog.getWindow();
-        if (window != null) {
-            window.setBackgroundDrawableResource(R.drawable.bg_native_dialog);
-            window.setDimAmount(0.72f);
-            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
-        }
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(activity.getColor(R.color.accent_text));
-        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)
-                .setTextColor(activity.getColor(R.color.text_secondary));
+        if (window != null) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
+        ThemedDialogs.styleForm(dialog);
     }
 
     private static int dp(Activity activity, int value) {

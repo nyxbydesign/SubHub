@@ -20,6 +20,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.R;
 import com.subhub.app.censor.android.ProductCensorQualification;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.service.ScreenshotAccessibilityService;
 import com.subhub.app.util.StateToggle;
 import org.junit.*;
@@ -56,7 +57,7 @@ public final class ReplacementCandidateActivityTest {
         preferences = context.getSharedPreferences(ProductCensorQualification.PREFERENCES, Context.MODE_PRIVATE);
         saved = new HashMap<>(preferences.getAll());
         wasDom = ControllerPinManager.isDomModeActive();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         assertTrue(preferences.edit().remove(ProductCensorQualification.CANDIDATE_SELECTION).putBoolean("enabled", false).commit());
         automation = InstrumentationRegistry.getInstrumentation().getUiAutomation(); // Before creating target Views.
     }
@@ -86,7 +87,7 @@ public final class ReplacementCandidateActivityTest {
             } else throw new AssertionError("Unknown owned fixture preference type");
         }
         assertTrue(editor.commit());
-        if (wasDom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+        if (wasDom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
         assertEquals(saved, preferences.getAll());
         assertEquals(previousServices, Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES));
         assertEquals(previousEnabled, Settings.Secure.getInt(context.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, 0));

@@ -1,7 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="dom_onboarding_security_title">Secure Dom access</string>
-    <string name="dom_onboarding_security_body">Use a local PIN to protect Dom controls on this device.</string>
 
     <string name="dom_onboarding_pair_title">Add a Sub</string>
     <string name="dom_onboarding_pair_body">Create an invitation, then approve the Sub who joins it.</string>
@@ -20,23 +18,21 @@
     <string name="dom_onboarding_wallet_caps_title">Caps and correction time</string>
     <string name="dom_onboarding_wallet_caps_body">Set daily and weekly caps and correction time. Check the selected Sub before applying changes.</string>
     <string name="dom_onboarding_wallet_payment_title">Payment consent</string>
-    <string name="dom_onboarding_wallet_payment_body">Wallet rules do not authorize payment. Saved-wallet auto-pay requires the Sub’s separate consent.</string>
+    <string name="dom_onboarding_wallet_payment_body">Editing Wallet rules does not authorize payments. The payer approves each payment in manual checkout. Auto-Pay requires separate local consent and can make repeat payments during a permanent session while Hardcore Mode is on.</string>
 
     <string name="dom_onboarding_censor_title">Censor settings</string>
     <string name="dom_onboarding_censor_body">In the selected Sub’s Contract, open Censor to configure their protection.</string>
     <string name="dom_onboarding_censor_style_title">Style and detection</string>
-    <string name="dom_onboarding_censor_style_body">Choose the censor style, intensity, detection settings and artwork for that Sub.</string>
+    <string name="dom_onboarding_censor_style_body">Choose Censor apps, detection, style, intensity, and artwork for that Sub.</string>
     <string name="dom_onboarding_censor_scope_title">Apply to the selected Sub</string>
     <string name="dom_onboarding_censor_scope_body">Changes use that Sub’s connection and Allowed features. Check the applied status before relying on an update.</string>
 
     <string name="dom_onboarding_contract_title">Manage a contract</string>
     <string name="dom_onboarding_contract_body">Open Subs, select a Sub, then open Contract. Changes belong to that Sub.</string>
     <string name="dom_onboarding_rules_title">Features and artwork</string>
-    <string name="dom_onboarding_rules_body">Configure Censor, Limits, Tributes, Whispers and Popup Storm within the features the Sub allows.</string>
-    <string name="dom_onboarding_apps_title">Apps and allowances</string>
-    <string name="dom_onboarding_apps_body">Choose which apps the contract covers and set their daily time allowances.</string>
+    <string name="dom_onboarding_rules_body">Configure Censor, Time Limits, Tributes, Whispers and Popup Storm within the features the Sub allows.</string>
     <string name="dom_onboarding_sessions_title">Session controls</string>
-    <string name="dom_onboarding_sessions_body">Set the session duration. The Sub starts their session; you can end it from their profile.</string>
+    <string name="dom_onboarding_sessions_body">Sessions continue until you end them from the Sub’s profile.</string>
 
     <string name="dom_onboarding_consent_title">Allowed features</string>
     <string name="dom_onboarding_consent_body">The Sub controls Allowed features on their own device.</string>

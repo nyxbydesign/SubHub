@@ -35,19 +35,15 @@ final class AppLimitRow extends LinearLayout {
         boolean large = getResources().getConfiguration().fontScale >= 1.5f
                 || getResources().getConfiguration().screenWidthDp < 340;
         LinearLayout header = new LinearLayout(context);
+        header.setBaselineAligned(false);
         header.setGravity(Gravity.CENTER_VERTICAL);
         addView(header, new LayoutParams(-1, -2));
         image = new ImageView(context);
         image.setTag("app_icon:" + packageName);
         refreshAppIcon();
         image.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
-        header.addView(image, new LayoutParams(dp(28), dp(28)));
         LinearLayout labels = new LinearLayout(context);
         labels.setOrientation(VERTICAL);
-        LayoutParams labelParams = new LayoutParams(0, -2, 1);
-        labelParams.setMarginStart(dp(8));
-        labelParams.setMarginEnd(dp(8));
-        header.addView(labels, labelParams);
         title = text(name, 14, false);
         title.setTypeface(null, Typeface.BOLD);
         labels.addView(title, new LayoutParams(-1, -2));
@@ -79,6 +75,9 @@ final class AppLimitRow extends LinearLayout {
         LayoutParams progressParams = new LayoutParams(-1, getResources().getDimensionPixelSize(R.dimen.progress_meter_height));
         progressParams.topMargin = dp(4);
         labels.addView(progress, progressParams);
+        LayoutParams labelParams = new LayoutParams(0, -2, 1);
+        labelParams.setMarginEnd(dp(8));
+        header.addView(new AllowanceProgress.IconRow(image, labels, progress, 28, 8), 0, labelParams);
     }
 
     void metadata(String name, Drawable icon) {

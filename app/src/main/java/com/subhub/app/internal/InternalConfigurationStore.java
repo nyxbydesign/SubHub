@@ -1,10 +1,12 @@
 package com.subhub.app.internal;
 
 import android.content.SharedPreferences;
+import com.subhub.app.appmode.AppFeatureScopes;
 import com.subhub.app.commitment.PactDuration;
 import com.subhub.app.configuration.ConfigurationSchema;
 import com.subhub.app.configuration.ConfigurationSettingCatalog;
 import com.subhub.app.remote.GagContractFields;
+import com.subhub.app.remote.RemoteProtocol;
 import com.subhub.app.settings.SettingsRepository;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -26,7 +28,10 @@ public final class InternalConfigurationStore {
             POPUP_LOCAL = "popup_local", PRESETS = "presets";
     public static final String ALLOWANCE_PREFIX = "app_timer_allowance_minutes:";
     private static final String SELECTED = "app_included_packages_v1", ALL_APPS = "app_include_all_v1";
-    private static final String CATALOG = "app_include_all_packages_v1";
+    private static final String CATALOG = AppFeatureScopes.LEGACY_CATALOG_PACKAGES;
+    private static final Set<String> FEATURE_APP_KEYS = Set.of(AppFeatureScopes.CENSOR_PACKAGES,
+            AppFeatureScopes.CENSOR_ALL_APPS, AppFeatureScopes.TIME_LIMIT_PACKAGES,
+            AppFeatureScopes.TIME_LIMIT_ALL_APPS, AppFeatureScopes.CATALOG_PACKAGES);
     private static final String SCOPE_REVISION = "app_include_revision_v1", ARTWORK_REVISION = "custom_images_revision";
     private static final String RULE_SCHEMA = "rule_participation_migrated_v1";
     private final InternalSubStore store;
@@ -185,12 +190,21 @@ public final class InternalConfigurationStore {
             result.put(section, Collections.unmodifiableMap(clean));
         }
         Map<String, ?> apps = source.get(APPS);
-        exact(apps, Set.of(SELECTED, ALL_APPS, CATALOG, SCOPE_REVISION));
-        if (!(apps.get(ALL_APPS) instanceof Boolean) || !(apps.get(SCOPE_REVISION) instanceof Long)
+        Set<String> legacyKeys = Set.of(SELECTED, ALL_APPS, CATALOG, SCOPE_REVISION);
+        Set<String> allowedApps = new LinkedHashSet<>(legacyKeys);
+        allowedApps.addAll(FEATURE_APP_KEYS);
+        if (!apps.keySet().containsAll(legacyKeys) || !allowedApps.containsAll(apps.keySet())
+                || !(apps.get(ALL_APPS) instanceof Boolean) || !(apps.get(SCOPE_REVISION) instanceof Long)
                 || (Long) apps.get(SCOPE_REVISION) < 0)
             throw new IllegalArgumentException("Invalid internal app selection");
-        result.put(APPS, Map.of(SELECTED, packageSet(apps.get(SELECTED)), ALL_APPS, apps.get(ALL_APPS),
+        Map<String, Object> checkedApps = new LinkedHashMap<>(Map.of(
+                SELECTED, packageSet(apps.get(SELECTED)), ALL_APPS, apps.get(ALL_APPS),
                 CATALOG, packageSet(apps.get(CATALOG)), SCOPE_REVISION, apps.get(SCOPE_REVISION)));
+        validateScope(apps, checkedApps, AppFeatureScopes.CENSOR_ALL_APPS, AppFeatureScopes.CENSOR_PACKAGES);
+        validateScope(apps, checkedApps, AppFeatureScopes.TIME_LIMIT_ALL_APPS, AppFeatureScopes.TIME_LIMIT_PACKAGES);
+        if (apps.containsKey(AppFeatureScopes.CATALOG_PACKAGES))
+            checkedApps.put(AppFeatureScopes.CATALOG_PACKAGES, packageSet(apps.get(AppFeatureScopes.CATALOG_PACKAGES)));
+        result.put(APPS, Collections.unmodifiableMap(checkedApps));
         Map<String, Object> allowances = new LinkedHashMap<>();
         if (source.get(ALLOWANCES).size() > InternalSubRecord.MAX_SET_ENTRIES)
             throw new IllegalArgumentException("Too many internal allowances");
@@ -232,19 +246,47 @@ public final class InternalConfigurationStore {
         if (knownValid == null || !presets.equals(knownValid.get(PRESETS))) validatePresets(presets.get("looks_v1"));
         result.put(PRESETS, Collections.unmodifiableMap(new LinkedHashMap<>(presets)));
         Map<String, ?> gag = source.get(GagContractFields.SECTION);
-        if (gag != null) result.put(GagContractFields.SECTION, validatedGag(new JSONObject(gag)));
+        if (gag != null) result.put(GagContractFields.SECTION, validatedGag(decodedGag(gag)));
         return Collections.unmodifiableMap(result);
+    }
+
+    private static JSONObject decodedGag(Map<String, ?> values) {
+        try {
+            JSONObject rules = new JSONObject(values);
+            if (rules.has(GagContractFields.PAIRS)) {
+                // Demo records store scalar values, so retain the authored pairs as canonical JSON.
+                if (!(rules.get(GagContractFields.PAIRS) instanceof String encoded))
+                    throw new IllegalArgumentException("Invalid Demo Gag pairs");
+                rules.put(GagContractFields.PAIRS, new JSONObject(encoded));
+            }
+            return rules;
+        } catch (JSONException invalid) {
+            throw new IllegalArgumentException("Invalid Demo Gag rules", invalid);
+        }
     }
 
     private static Map<String, Object> validatedGag(JSONObject rules) {
         try {
             GagContractFields.validate(rules);
-            return Map.of("enabled", rules.getBoolean("enabled"), "mode", rules.getString("mode"),
+            Map<String, Object> values = Map.of("enabled", rules.getBoolean("enabled"), "mode", rules.getString("mode"),
                     "interval", rules.getInt("interval"), "words", rules.getString("words"),
                     "replacements", rules.getString("replacements"));
+            if (!GagContractFields.needsPairs(rules)) return values;
+            Map<String, Object> withPairs = new LinkedHashMap<>(values);
+            withPairs.put(GagContractFields.PAIRS, RemoteProtocol.canonical(rules.getJSONObject(GagContractFields.PAIRS)));
+            return Collections.unmodifiableMap(withPairs);
         } catch (JSONException invalid) {
             throw new IllegalArgumentException("Invalid Demo Gag rules", invalid);
         }
+    }
+
+    private static void validateScope(Map<String, ?> source, Map<String, Object> target,
+            String allKey, String packagesKey) {
+        if (!source.containsKey(allKey) && !source.containsKey(packagesKey)) return;
+        if (!(source.get(allKey) instanceof Boolean) || !source.containsKey(packagesKey))
+            throw new IllegalArgumentException("Incomplete internal app scope");
+        target.put(allKey, source.get(allKey));
+        target.put(packagesKey, packageSet(source.get(packagesKey)));
     }
 
     private static Set<String> packageSet(Object value) {
@@ -324,7 +366,7 @@ public final class InternalConfigurationStore {
 
         public synchronized JSONObject gagRules() throws JSONException {
             Map<String, Object> rules = sections.get(GagContractFields.SECTION);
-            return rules == null ? GagContractFields.defaults() : new JSONObject(rules);
+            return rules == null ? GagContractFields.defaults() : decodedGag(rules);
         }
 
         public synchronized void editGagRules(JSONObject rules) {
@@ -395,7 +437,10 @@ public final class InternalConfigurationStore {
                     if (!ARTWORK.equals(section) && !ALLOWANCES.equals(section) && name.equals(storeName))
                         for (String key : sections.get(section).keySet()) sectionByKey.put(key, section);
                 }
-                if (main) sectionByKey.put(ARTWORK_REVISION, ARTWORK);
+                if (main) {
+                    sectionByKey.put(ARTWORK_REVISION, ARTWORK);
+                    for (String key : FEATURE_APP_KEYS) sectionByKey.put(key, APPS);
+                }
             }
             private String section(String key) {
                 if (main && key != null && key.startsWith(ALLOWANCE_PREFIX)) {
@@ -417,18 +462,25 @@ public final class InternalConfigurationStore {
             @Override public Map<String, ?> getAll() {
                 synchronized (EditorDraft.this) {
                     Map<String, Object> result = new LinkedHashMap<>();
-                    for (String key : keys(sections)) result.put(key, value(key));
+                    for (String key : keys(sections)) {
+                        Object stored = value(key);
+                        if (stored != null) result.put(key, stored);
+                    }
                     return Collections.unmodifiableMap(result);
                 }
             }
             @Override public String getString(String key, String fallback) { return (String) value(key); }
             @Override @SuppressWarnings("unchecked") public Set<String> getStringSet(String key, Set<String> fallback) {
-                return new LinkedHashSet<>((Set<String>) value(key));
+                Set<String> stored = (Set<String>) value(key);
+                return stored == null ? fallback : new LinkedHashSet<>(stored);
             }
             @Override public int getInt(String key, int fallback) { Object found = value(key); return found == null ? fallback : (Integer) found; }
             @Override public long getLong(String key, long fallback) { return (Long) value(key); }
             @Override public float getFloat(String key, float fallback) { return (Float) value(key); }
-            @Override public boolean getBoolean(String key, boolean fallback) { return (Boolean) value(key); }
+            @Override public boolean getBoolean(String key, boolean fallback) {
+                Object stored = value(key);
+                return stored == null ? fallback : (Boolean) stored;
+            }
             @Override public boolean contains(String key) { return value(key) != null; }
             @Override public void registerOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener listener) {
                 synchronized (EditorDraft.this) { listeners.add(Objects.requireNonNull(listener)); }
@@ -467,13 +519,18 @@ public final class InternalConfigurationStore {
                     synchronized (EditorDraft.this) {
                         Map<String, Map<String, Object>> next = mutableSections();
                         Map<String, Map<String, Object>> defaults = InternalConfigurationStore.defaults();
-                        if (clear) for (String key : sectionByKey.keySet())
-                            if (!ARTWORK_REVISION.equals(key)) next.get(section(key)).put(key, defaults.get(section(key)).get(key));
+                        if (clear) for (String key : sectionByKey.keySet()) {
+                            if (ARTWORK_REVISION.equals(key)) continue;
+                            String section = section(key);
+                            if (FEATURE_APP_KEYS.contains(key)) next.get(section).remove(key);
+                            else next.get(section).put(key, defaults.get(section).get(key));
+                        }
                         if (clear && main) next.get(ALLOWANCES).clear();
                         for (Map.Entry<String, Object> entry : pending.entrySet()) {
                             String section = section(entry.getKey());
                             String key = storageKey(entry.getKey());
-                            if (ALLOWANCES.equals(section) && entry.getValue() == null) next.get(section).remove(key);
+                            if ((ALLOWANCES.equals(section) || FEATURE_APP_KEYS.contains(key))
+                                    && entry.getValue() == null) next.get(section).remove(key);
                             else next.get(section).put(key, entry.getValue() == null
                                     ? defaults.get(section).get(key) : entry.getValue());
                         }

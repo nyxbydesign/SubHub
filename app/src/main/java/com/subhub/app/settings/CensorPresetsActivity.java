@@ -14,11 +14,10 @@ import android.widget.TextView;
 import com.subhub.app.R;
 import com.subhub.app.capture.export.ExportSettings;
 import com.subhub.app.security.ControllerEditMode;
-import com.subhub.app.security.ControllerPinGate;
-import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.util.PreferencePage;
 import com.subhub.app.util.PrimaryHeader;
 import com.subhub.app.util.SelectionGrid;
+import com.subhub.app.util.SubHubNavigation;
 import com.subhub.app.util.ThemedDialogs;
 import com.subhub.app.util.UiIdentity;
 import org.json.JSONException;
@@ -31,14 +30,16 @@ public final class CensorPresetsActivity extends PreferencePage {
     public static final String EXTRA_EXPORT = "export_editor";
     private CensorLookStore store;
     private SharedPreferences target;
+    private boolean exportEditor;
     private int scrollPosition;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         if (!FeatureEditorSession.attach(this, "censor", state)) return;
         store = new CensorLookStore(FeatureEditorSession.context(this));
-        target = !FeatureEditorSession.remote(this) && getIntent().getBooleanExtra(EXTRA_EXPORT, false)
-                ? ExportSettings.preferences(this) : new SettingsRepository(FeatureEditorSession.context(this)).preferences();
+        exportEditor = !FeatureEditorSession.remote(this) && getIntent().getBooleanExtra(EXTRA_EXPORT, false);
+        target = exportEditor ? ExportSettings.preferences(this)
+                : new SettingsRepository(FeatureEditorSession.context(this)).preferences();
         scrollPosition = state == null ? 0 : state.getInt("preset_scroll", 0);
     }
 
@@ -46,8 +47,7 @@ public final class CensorPresetsActivity extends PreferencePage {
 
     private void render() {
         if (isFinishing() || isDestroyed()) return;
-        if ((com.subhub.app.people.DummySubPreview.isRequested(getIntent())
-                || FeatureEditorSession.preview(this))
+        if ((FeatureEditorSession.remote(this) || com.subhub.app.people.DummySubPreview.isRequested(getIntent()))
                 && !FeatureEditorSession.canView(this, "censor")) { finish(); return; }
         if (page != null && page.getParent() instanceof android.widget.ScrollView)
             scrollPosition = ((android.widget.ScrollView) page.getParent()).getScrollY();
@@ -56,14 +56,14 @@ public final class CensorPresetsActivity extends PreferencePage {
         TextView edit = PrimaryHeader.editLockButton(page);
         ControllerEditMode.renderButton(this, edit);
         edit.setOnClickListener(view -> {
-            if (FeatureEditorSession.remote(this) || FeatureEditorSession.preview(this)) return;
-            if (ControllerPinManager.isSessionUnlocked()) {
-                ControllerPinManager.enterSubMode();
-                render();
-            } else ControllerPinGate.unlock(this, this::render, false);
+            if (FeatureEditorSession.remote(this)) return;
+            ControllerEditMode.switchWorkspace(this, this::render);
         });
-        if (getIntent().getBooleanExtra(EXTRA_EXPORT, false))
+        if (exportEditor)
             fieldLabel(page, getString(R.string.export_appearance_title));
+        if (!com.subhub.app.people.DummySubPreview.isRequested(getIntent()) && (!exportEditor || editing()))
+            SubHubNavigation.attachSecondary(this, (View) page.getParent(), exportEditor
+                    ? SubHubNavigation.Screen.SECONDARY : SubHubNavigation.Screen.CENSOR);
         Button save = button(page, getString(R.string.censor_preset_save), () -> nameDialog(null));
         save.setTag("preset:save");
         save.setEnabled(editing());
@@ -184,8 +184,8 @@ public final class CensorPresetsActivity extends PreferencePage {
     }
     @Override protected void onRestoreInstanceState(Bundle state) {
         // Retain raw input only for the same current internal draft; stale widget bundles cannot write newer state.
-        if ((!FeatureEditorSession.internal(this) || FeatureEditorSession.restoreInternalWidgets(this, state))
-                && !FeatureEditorSession.preview(this)) super.onRestoreInstanceState(state);
+        if (!FeatureEditorSession.internal(this) || FeatureEditorSession.restoreInternalWidgets(this, state))
+            super.onRestoreInstanceState(state);
     }
 
 }

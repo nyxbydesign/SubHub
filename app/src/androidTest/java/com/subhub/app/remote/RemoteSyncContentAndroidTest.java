@@ -26,9 +26,8 @@ public class RemoteSyncContentAndroidTest {
         subName="sync-content-sub-"+UUID.randomUUID()+".db";
         dom=new RemoteStore(context,domName);sub=new RemoteStore(context,subName);
         PairingInvite invite=PairingInvite.create(DOM,"ticket",1000);generation=invite.id;
-        dom.saveInvite(invite);dom.bindInvite(invite.id,SUB,invite.tokenHash(),1001);
-        sub.acceptInvite(invite,"Dom");dom.approveInvite(invite.id,SUB,"Sub",1001);
-        dom.activate(SUB,invite.id);sub.activate(DOM,invite.id);
+        TimedPairingFixture.activeDom(dom, invite, SUB, "Sub");
+        TimedPairingFixture.activeSub(sub, invite, SUB, "Dom");
     }
     @After public void cleanup() {
         dom.close();sub.close();context.deleteDatabase(domName);context.deleteDatabase(subName);
@@ -78,6 +77,29 @@ public class RemoteSyncContentAndroidTest {
         assertEquals(1,sub.publish(DOM,generation,RemoteProtocol.Stream.RUNTIME,"lifecycle:pact-expiry",receipt,false,1000));
         assertEquals(2,sub.publish(DOM,generation,RemoteProtocol.Stream.RUNTIME,"lifecycle:pact-expiry",receipt,false,2000));
         assertEquals(2000,sub.nextBatch(DOM,generation,RemoteProtocol.Stream.RUNTIME).changes.get(0).observedAt);
+    }
+
+    @Test public void settledEndResultDoesNotCreateAnotherRuntimeRowAfterReopen() throws Exception {
+        String id = UUID.randomUUID().toString();
+        String key = "end:" + id;
+        long issuedAt = 10_000;
+        long expiredAt = issuedAt + RemoteEndCommands.LIFETIME + 1;
+        JSONObject request = new JSONObject().put("schema", 1).put("type", "end_session").put("id", id)
+                .put("sessionIdentity", "c".repeat(64)).put("issuedAt", issuedAt).put("expiresAt", expiredAt - 1);
+        dom.publish(SUB, generation, RemoteProtocol.Stream.CONFIGURATION, key, request, false, issuedAt);
+        dom.acknowledge(SUB, sub.receive(DOM, dom.nextBatch(SUB, generation, RemoteProtocol.Stream.CONFIGURATION)));
+        // Model the durable terminal state recovered before the first result publication.
+        sub.putMetadata(DOM, generation, key, new JSONObject().put("request", request).put("state", "EXPIRED").toString());
+        new RemoteEndCommands(context, sub).process(sub.peer(DOM, generation), expiredAt);
+        RemoteProtocol.Batch first = sub.nextBatch(DOM, generation, RemoteProtocol.Stream.RUNTIME);
+        assertEquals(1, first.changes.size());
+        assertEquals(key, first.changes.get(0).key);
+        sub.acknowledge(DOM, dom.receive(SUB, first));
+        sub.close();
+        sub = new RemoteStore(context, subName);
+        new RemoteEndCommands(context, sub).process(sub.peer(DOM, generation), expiredAt + 2_000);
+        assertFalse(sub.hasPendingBatch(DOM, generation, RemoteProtocol.Stream.RUNTIME));
+        assertEquals("EXPIRED", dom.mirrored(SUB, generation, RemoteProtocol.Stream.RUNTIME, key).getString("state"));
     }
 
     private JSONObject runtime(long time) throws Exception {

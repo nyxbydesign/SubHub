@@ -78,7 +78,13 @@ final class DeviceCensorProductData implements CensorProductData {
         // Preserve the previous physical detection path's fresh ledger and fault-fixture behavior.
         return new DeviceLedger(new PenanceManager(physical));
     }
-    @Override public boolean armed(SharedPreferences snapshot) { return snapshot.getBoolean(AppModeManager.KEY_ARMED, false); }
+    @Override public boolean armed(SharedPreferences snapshot) {
+        return snapshot.getBoolean(AppModeManager.KEY_ARMED, false)
+                && com.subhub.app.security.SubFeaturePolicy.allowed(physical, "censor")
+                && !com.subhub.app.points.PointsFeaturePauses.paused(physical,
+                        com.subhub.app.points.PointsFeaturePauses.CENSOR)
+                && !com.subhub.app.appmode.SessionPauses.paused(physical);
+    }
     @Override public StatsRepository.EvidenceRecord recordEvidence(StatsRepository.SessionStamp source,
             Supplier<CensorEngine.EvidenceClaim> claim, Set<String> categories, OwnerObservation observed) {
         // DEVICE intentionally retains its prior clock semantics; internal data uses the captured observation.

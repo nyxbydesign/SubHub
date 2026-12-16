@@ -26,6 +26,7 @@ import com.subhub.app.help.HelpActivity;
 import com.subhub.app.penance.PenanceActivity;
 import com.subhub.app.popup.PopupStormActivity;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.FeatureModuleManager;
 import com.subhub.app.settings.GlobalSettingsActivity;
 import com.subhub.app.settings.SettingsActivity;
@@ -64,7 +65,7 @@ public final class PageMapScreenshotTest {
         captureInSpace("00b-sub-settings", GlobalSettingsActivity.class, true);
         captureInSpace("00c-sub-contract", com.subhub.app.people.ContractActivity.class, true);
 
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         captureMain("01-dom-home", false);
         capture("02-limits", AppModeActivity.class);
         capture("03-wallet", PenanceActivity.class);
@@ -125,7 +126,7 @@ public final class PageMapScreenshotTest {
         new FeatureModuleManager(context).save(true, true, true);
         prepareLimitsFixture(context);
         if (!ControllerPinManager.isConfigured(context)) {
-            ControllerPinManager.setPin(context, "2468");
+            ControllerWorkspaceTestFixture.setPin(context, "2468");
         }
         String service = context.getPackageName()
                 + "/com.subhub.app.service.ScreenshotAccessibilityService";
@@ -136,7 +137,7 @@ public final class PageMapScreenshotTest {
         runShellCommand("appops set " + context.getPackageName() + " SYSTEM_ALERT_WINDOW allow");
         Thread.sleep(500L);
         if (subSpace) ControllerPinManager.enterSubMode();
-        else ControllerPinManager.enterDomMode();
+        else ControllerWorkspaceTestFixture.selectDom();
     }
 
     /** UI idleness alone does not guarantee a newly selected panel reached the compositor. */
@@ -353,7 +354,7 @@ public final class PageMapScreenshotTest {
 
     private static void applyControllerSpace(Activity activity, boolean subSpace) {
         if (!subSpace) {
-            ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
             return;
         }
         View editLock = activity.findViewById(R.id.button_edit_lock);

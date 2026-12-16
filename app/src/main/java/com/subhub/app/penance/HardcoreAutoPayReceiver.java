@@ -4,7 +4,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 
-/** Runs a due saved-wallet settlement outside the UI. */
+/** Dispatches a due saved-wallet settlement through the permanent-session authorization gate. */
 public final class HardcoreAutoPayReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
         if (intent == null

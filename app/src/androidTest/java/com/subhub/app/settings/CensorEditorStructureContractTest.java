@@ -21,6 +21,7 @@ import androidx.test.runner.lifecycle.Stage;
 
 import com.subhub.app.R;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 
 import org.junit.After;
 import org.junit.Before;
@@ -73,7 +74,7 @@ public final class CensorEditorStructureContractTest {
         preferences = new SettingsRepository(context).preferences();
         originalPreferences = new java.util.LinkedHashMap<>(preferences.getAll());
         preferences.edit().putBoolean(FeatureModuleManager.KEY_CENSOR_ENABLED, true).commit();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
     }
 
     @After public void leaveDomMode() {
@@ -101,10 +102,11 @@ public final class CensorEditorStructureContractTest {
                     assertInside(rules, activity.findViewById(id));
                 }
                 for (int id : new int[] {R.id.style_group, R.id.effect_palette_group,
-                        R.id.border_effect_group, R.id.switch_text, R.id.custom_phrases,
+                        R.id.border_effect_group, R.id.custom_phrases,
                         R.id.censor_images_section, R.id.button_add_censor_images, R.id.censor_images_list}) {
                     assertInside(appearance, activity.findViewById(id));
                 }
+                com.subhub.app.NativeUiActions.assertNoViewWithResourceId(activity, "switch_text");
                 int minimum = activity.getResources()
                         .getDimensionPixelSize(R.dimen.control_min_height);
                 for (int id : new int[] {R.id.button_add_censor_images}) {

@@ -96,6 +96,11 @@ public final class RemoteActivityRepository implements ActivityRepository, Remot
         refreshSource();notifications.cancelPeer(context, RemotePersonRepository.id(peer));changed();
     }
 
+    void removeLocalDomPeer(RemoteStore.Peer peer) {
+        notifications.cancelPeer(context, RemotePersonRepository.id(peer));
+        changed();
+    }
+
     @Override public RemoteActivityRecorder.PaymentAudience paymentAudience(Context origin) {
         if (origin.getApplicationContext() != context || !DeviceRolePreferences.supportsSub(context)) return RemoteActivityRecorder.PaymentAudience.NONE;
         synchronized (store) {
@@ -237,6 +242,17 @@ public final class RemoteActivityRepository implements ActivityRepository, Remot
         return published;
     }
 
+    boolean hasPendingPublication(RemoteStore.Peer peer) {
+        synchronized (store) {
+            if (!activeSource(peer)) return false;
+            try (Cursor row = store.getReadableDatabase().rawQuery(
+                    "SELECT 1 FROM activity_source WHERE peer=? AND generation=? AND published=0 LIMIT 1",
+                    new String[]{peer.identity, peer.generation})) {
+                return row.moveToFirst();
+            }
+        }
+    }
+
     void prepare(RemoteStore.Peer peer) throws Exception {
         if (peer.localRole != RemoteProtocol.Role.SUB) return;
         payments();
@@ -254,6 +270,7 @@ public final class RemoteActivityRepository implements ActivityRepository, Remot
             String position=before.substring(6);long boundary="MAX".equals(position)?Long.MAX_VALUE:cursor(position);
             synchronized(store){return localPage(boundary,before,limit);}
         }
+        RemoteUi.prepareCachedAppIcons();
         DomSubjectScope scope = readScope();
         Page result;
         synchronized (store) {
@@ -360,6 +377,7 @@ public final class RemoteActivityRepository implements ActivityRepository, Remot
         if (PersonId.LOCAL.equals(person)) {
             synchronized (store) { return localPage(Long.MAX_VALUE, "local:MAX", limit).entries; }
         }
+        RemoteUi.prepareCachedAppIcons();
         DomSubjectScope scope = readScope();
         List<ActivityEntry> result = Collections.emptyList();
         synchronized (store) {

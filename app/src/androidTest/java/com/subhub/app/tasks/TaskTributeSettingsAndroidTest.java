@@ -27,7 +27,7 @@ public class TaskTributeSettingsAndroidTest {
     @Test public void taskFailureRuleUsesAuthorizedNativeEditorAndBecomesReadOnlyInSubMode() throws Exception {
         context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
                 .putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.BOTH.name()).commit();
-        ControllerPinManager.initialize(context); assertTrue(ControllerPinManager.setPin(context, "2468")); ControllerPinManager.enterDomMode();
+        ControllerPinManager.initialize(context); assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468")); ControllerWorkspaceTestFixture.selectDom();
         new PenanceManager(context).disableInfraction(PenanceInfraction.TASK_FAILURE);
         try (ActivityScenario<PenanceActivity> page = ActivityScenario.launch(new Intent(context, PenanceActivity.class).setAction(Intent.ACTION_MAIN))) {
             onView(withTagValue(is("wallet:rules"))).perform(NativeUiActions.revealAboveNavigation(), click());

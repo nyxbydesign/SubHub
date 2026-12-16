@@ -17,7 +17,7 @@ import java.util.Set;
 public final class RuntimeConfiguration {
     public final RuntimeLease.Identity owner;
     public final long configRevision, recordRevision, artworkRevision;
-    public final SharedPreferences main, penance, duration;
+    public final SharedPreferences main, penance;
     public final Set<String> popupAssets, censorAssets, disabledAssets;
 
     private RuntimeConfiguration(RuntimeLease lease, InternalConfigurationStore configuration,
@@ -32,7 +32,6 @@ public final class RuntimeConfiguration {
         configRevision = acknowledged.configurationRevision; recordRevision = acknowledged.revision;
         main = configuration.snapshotPreferences(acknowledged, SettingsRepository.PREFERENCES_NAME);
         penance = configuration.snapshotPreferences(acknowledged, "subhub_penance");
-        duration = configuration.snapshotPreferences(acknowledged, InternalConfigurationStore.DURATION_PREFERENCES);
         Map<String, Object> artwork = acknowledged.configuration().get(InternalConfigurationStore.ARTWORK);
         popupAssets = hashes(artwork.get("popup_assets"));
         censorAssets = hashes(artwork.get("censor_assets"));

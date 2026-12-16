@@ -13,15 +13,23 @@ import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /** Per-relationship mirrors and acknowledgements never share the device's live preference stores. */
 public final class RemoteStore extends SQLiteOpenHelper {
     static final int DATABASE_VERSION = 9;
     static final int MAX_SESSION_PENDING = 16, MAX_SESSION_RECORDS = 128, MAX_SESSION_GLOBAL = 4096;
     private static final String SESSION_NATIVE_PREFIX = "session_native_prepared:";
+    private static final String LOCAL_DOM_TOMBSTONE = " FROM formal_relationships WHERE remote_peer=?1"
+            + " AND remote_generation=?2 AND local_role='DOM' AND state='REVOKED' AND claimed_endpoint IS NULL";
     private final Context context;
     private volatile SQLiteDatabase openedDatabase;
+    private volatile long pointsPresentationRevision;
     volatile LinkingWitness attachedWitness;
     public enum State { PENDING, ACTIVE, REVOKED }
     public static final class Peer {
@@ -507,6 +515,24 @@ public final class RemoteStore extends SQLiteOpenHelper {
             putMetadata(identity, generation, wireKey(record.direction, id, "protected"), record.request.digest());
     }
 
+    /** Retire a legacy offer locally. Without a wire result there is no peer acknowledgment to send. */
+    synchronized void retireTimedSessionOffer(String identity, String generation, String id,
+            RemoteSessionClock.Sample clock) throws JSONException {
+        SQLiteDatabase db = getWritableDatabase();
+        if (!db.inTransaction()) throw new IllegalStateException("Offer retirement requires transaction");
+        RemoteSessionRuntime.Direction direction = RemoteSessionRuntime.Direction.OUTGOING;
+        RemoteSessionRuntime.Record record = sessionControl(db, identity, generation, direction, id);
+        if (record == null || !record.request.isTimedStart() || record.result.state.terminal())
+            throw new SecurityException("Pending timed offer required");
+        requireSessionControlPeer(db, identity, generation, direction, record.request);
+        advanceSessionControl(identity, generation, direction, id, new RemoteSessionCommands.Result(
+                record.request, RemoteSessionCommands.State.FAILED, RemoteSessionCommands.Reason.UNSUPPORTED,
+                clock.wall, null).json());
+        for (String field : new String[]{"protected", "timeout"})
+            db.delete("remote_metadata", "peer=? AND generation=? AND name=?",
+                    new String[]{identity, generation, wireKey(direction, id, field)});
+    }
+
     /** Queries cannot create a first delivery or initiate application of a known unprepared intent. */
     synchronized RemoteSessionRuntime.Record reconcileSessionControlReceipt(String identity, String generation,
             RemoteSessionCommands.Request request, RemoteSessionClock.Sample clock) throws JSONException {
@@ -672,12 +698,56 @@ public final class RemoteStore extends SQLiteOpenHelper {
         return peers;
     }
 
+    public synchronized List<Peer> activePeers(RemoteProtocol.Role role) {
+        List<Peer> peers = new ArrayList<>();
+        try (Cursor rows = getReadableDatabase().rawQuery(
+                "SELECT peer,generation,name,local_role,state,last_sync,route FROM peers"
+                        + " WHERE local_role=? AND state='ACTIVE' ORDER BY name,peer", new String[]{role.name()})) {
+            while (rows.moveToNext()) peers.add(readPeer(rows));
+        }
+        return peers;
+    }
+
+    record SyncQueue(String scope, String taskScope, long lastSyncAt, long pendingInteractiveRows,
+            long pendingHistoryRows, boolean separateMedia) {
+        SyncQueue(String scope, String taskScope, long lastSyncAt, long pendingInteractiveRows, long pendingHistoryRows) {
+            this(scope, taskScope, lastSyncAt, pendingInteractiveRows, pendingHistoryRows, false);
+        }
+    }
+
+    synchronized List<SyncQueue> syncQueues(RemoteProtocol.Role role) {
+        Map<String, SyncQueue> queues = new LinkedHashMap<>();
+        try (Cursor rows = getReadableDatabase().rawQuery(
+                "SELECT p.peer,p.generation,p.last_sync,t.stream,COUNT(o.seq),COALESCE(m.value,'0')"
+                        + " FROM peers p LEFT JOIN outgoing t ON t.peer=p.peer AND t.generation=p.generation"
+                        + " LEFT JOIN remote_metadata m ON m.peer=p.peer AND m.generation=p.generation AND m.name=?"
+                        + " LEFT JOIN outbox o ON o.peer=t.peer AND o.generation=t.generation AND o.stream=t.stream"
+                        + " AND o.seq>t.acked WHERE p.state='ACTIVE' AND p.local_role=?"
+                        + " GROUP BY p.peer,p.generation,t.stream ORDER BY p.name,p.peer",
+                        new String[]{RemoteSession.MEDIA_LANE_VERSION, role.name()})) {
+            while (rows.moveToNext()) {
+                String scope = rows.getString(0) + ":" + rows.getString(1);
+                SyncQueue previous = queues.get(scope);
+                long interactive = previous == null ? 0 : previous.pendingInteractiveRows();
+                long history = previous == null ? 0 : previous.pendingHistoryRows();
+                if (!rows.isNull(3)) {
+                    if (RemoteSession.core(RemoteProtocol.Stream.valueOf(rows.getString(3)))) interactive += rows.getLong(4);
+                    else history += rows.getLong(4);
+                }
+                queues.put(scope, new SyncQueue(scope, rows.getString(0) + "_" + rows.getString(1),
+                        rows.getLong(2), interactive, history, "1".equals(rows.getString(5))));
+            }
+        }
+        return new ArrayList<>(queues.values());
+    }
+
     synchronized void updateDisplayName(String identity, String generation, String name) {
         name = com.subhub.app.people.ProfileNames.clean(name);
         if (name.isEmpty()) return;
         active(getWritableDatabase(), identity, generation);
-        getWritableDatabase().execSQL("UPDATE peers SET name=? WHERE peer=? AND generation=?",
-                new Object[]{name, identity, generation});
+        getWritableDatabase().execSQL("UPDATE peers SET name=?3 WHERE peer=?1 AND generation=?2"
+                        + " AND NOT EXISTS (SELECT 1" + LOCAL_DOM_TOMBSTONE + ")",
+                new Object[]{identity, generation, name});
     }
 
     synchronized boolean updateProfile(String identity, String generation, JSONObject value, String name)
@@ -914,7 +984,12 @@ public final class RemoteStore extends SQLiteOpenHelper {
         Peer current=peer(db,identity,generation);
         if(current==null||current.localRole!=role||current.state!=State.PENDING)throw new SecurityException("Original pending pairing unavailable");return current;
     }
-    private static Peer activatePairingRows(SQLiteDatabase db,Peer peer){
+    private Peer activatePairingRows(SQLiteDatabase db,Peer peer){
+        pointsPresentationRevision++;
+        // Fence queued local protection commands before publishing a governing Sub relationship.
+        // The authority/store transaction excludes a fresh local protection observation until it ends.
+        if (peer.localRole == RemoteProtocol.Role.SUB)
+            com.subhub.app.security.ControllerPinManager.lockNow();
         db.execSQL("UPDATE peers SET state='ACTIVE' WHERE peer=? AND generation=? AND state='PENDING'",new Object[]{peer.identity,peer.generation});
         FormalRelationshipStore.mapPeer(db,peer.identity,peer.generation,false);return peer(db,peer.identity,peer.generation);
     }
@@ -1103,30 +1178,6 @@ public final class RemoteStore extends SQLiteOpenHelper {
         return second!=null&&second.matches("[0-9a-f]{64}")&&java.security.MessageDigest.isEqual(first.getBytes(StandardCharsets.US_ASCII),second.getBytes(StandardCharsets.US_ASCII));
     }
 
-    // Storage-level retained-data adapters below are not live network admission paths.
-    void saveInvite(PairingInvite invite) {
-        if(!com.subhub.app.security.DeviceRolePreferences.supportsDom(context))throw new SecurityException("Dom capability unavailable");
-        newCommandTransition("invite-create",invite.id+":"+invite.tokenHash(),RemoteProtocol.Role.DOM,LocalRelationshipAuthority.NewCommand.KEYHOLDER,db->{ContentValues values = new ContentValues();
-        values.put("id", invite.id); values.put("token_hash", invite.tokenHash());
-        values.put("expires", invite.expiresAt);
-        db.insertOrThrow("invites", null, values);return null;});
-    }
-
-    String bindInvite(String id, String candidate, String tokenHash, long now) {
-        RemoteProtocol.identifier(id); RemoteProtocol.peerId(candidate);
-        return authorityTransition("invite-bind",id+":"+candidate+":"+tokenHash,db->{
-        try (Cursor c = db.rawQuery("SELECT token_hash,expires,candidate,consumed FROM invites WHERE id=?", new String[]{id})) {
-            if (!c.moveToFirst() || now <= 0 || now >= c.getLong(1) || c.getInt(3) != 0
-                    || !java.security.MessageDigest.isEqual(c.getString(0).getBytes(StandardCharsets.US_ASCII),
-                    tokenHash.getBytes(StandardCharsets.US_ASCII))
-                    || (!c.isNull(2) && !candidate.equals(c.getString(2)))) {
-                throw new SecurityException("Invitation unavailable");
-            }
-            db.execSQL("UPDATE invites SET candidate=? WHERE id=?", new Object[]{candidate, id});
-            return id;
-        }});
-    }
-
     synchronized void describeCandidate(String id,String candidate,String name,String route) {
         name=RemoteProtocol.deviceName(name);
         if (route == null || route.length()>4096) {
@@ -1154,85 +1205,10 @@ public final class RemoteStore extends SQLiteOpenHelper {
         return result;
     }
 
-    synchronized boolean approvedInvite(String id,String candidate,String tokenHash) {
-        try(Cursor c=getReadableDatabase().rawQuery("SELECT token_hash FROM invites WHERE id=? AND candidate=? AND approved=1 AND consumed=1",new String[]{id,candidate})) {
-            Peer peer=peer(getReadableDatabase(),candidate,id);
-            return c.moveToFirst() && peer!=null && peer.localRole==RemoteProtocol.Role.DOM && peer.state!=State.REVOKED
-                    && java.security.MessageDigest.isEqual(c.getString(0).getBytes(StandardCharsets.US_ASCII),tokenHash.getBytes(StandardCharsets.US_ASCII));
-        }
-    }
-
-    void approveInvite(String id, String candidate, String name, long now) {
-        if(!com.subhub.app.security.DeviceRolePreferences.supportsDom(context))throw new SecurityException("Dom capability unavailable");
-        newCommandTransition("invite-approve",id+":"+candidate,RemoteProtocol.Role.DOM,LocalRelationshipAuthority.NewCommand.KEYHOLDER,db->{
-        try (Cursor c = db.rawQuery("SELECT expires,candidate,consumed FROM invites WHERE id=?", new String[]{id})) {
-            if (!c.moveToFirst() || now <= 0 || now >= c.getLong(0) || !candidate.equals(c.getString(1))
-                    || c.getInt(2) != 0) throw new SecurityException("Invitation unavailable");
-            putPending(db, candidate, id, name, RemoteProtocol.Role.DOM);
-            db.execSQL("UPDATE invites SET approved=1,consumed=1 WHERE id=?", new Object[]{id});
-            return null;
-        }});
-    }
-
-    void acceptInvite(PairingInvite invite, String name) {
-        if(!com.subhub.app.security.DeviceRolePreferences.supportsSub(context))throw new SecurityException("Sub capability unavailable");
-        newCommandTransition("invite-accept",invite.id+":"+invite.domIdentity+":"+invite.tokenHash(),RemoteProtocol.Role.SUB,LocalRelationshipAuthority.NewCommand.ENROLLMENT,db->{
-            if (peer(db, invite.domIdentity, invite.id) != null) throw new SecurityException("Invitation already used");
-            putPending(db, invite.domIdentity, invite.id, name, RemoteProtocol.Role.SUB);
-            db.execSQL("UPDATE peers SET route=? WHERE peer=? AND generation=?",new Object[]{invite.route,invite.domIdentity,invite.id});
-            return null;
-        });
-    }
-
-    void activate(String identity, String generation) {
-        requireCallbackBoundary();
-        Peer existing=authorityRead(()->peer(identity,generation));
-        if(existing==null||existing.state==State.REVOKED)throw new SecurityException("Pairing unavailable");
-        Peer committed=existing.state==State.ACTIVE?existing:authorityTransition("peer-activate",identity+":"+generation,db->{
-            Peer current=peer(db,identity,generation);
-            if(current==null||current.state==State.REVOKED)throw new SecurityException("Pairing unavailable");
-            if(current.localRole==RemoteProtocol.Role.DOM?!com.subhub.app.security.DeviceRolePreferences.supportsDom(context):!com.subhub.app.security.DeviceRolePreferences.supportsSub(context))throw new SecurityException("Device role unavailable");
-            db.execSQL("UPDATE peers SET state='ACTIVE' WHERE peer=? AND generation=? AND state='PENDING'",new Object[]{identity,generation});
-            FormalRelationshipStore.mapPeer(db,identity,generation,false);return peer(db,identity,generation);
-        });
-        java.util.function.Consumer<Peer> listener;synchronized(this){listener=activated;}listener.accept(committed);
-    }
-
-    public void cancelInvite(String id) {
-        requireCallbackBoundary();final String invitation=RemoteProtocol.identifier(id);
-        List<Peer> cancelled=newCommandTransition("invite-cancel",invitation,RemoteProtocol.Role.DOM,LocalRelationshipAuthority.NewCommand.KEYHOLDER,db->{
-            try(Cursor active=db.rawQuery("SELECT 1 FROM peers WHERE generation=? AND state='ACTIVE' LIMIT 1",new String[]{invitation})){
-                if(active.moveToFirst())throw new SecurityException("Active relationships require explicit unlink");
-            }
-            List<Peer> result=new ArrayList<>();
-            db.execSQL("UPDATE invites SET consumed=1,approved=0 WHERE id=?",new Object[]{invitation});
-            try(Cursor rows=db.rawQuery("SELECT peer,generation,name,local_role,state,last_sync,route FROM peers WHERE generation=? AND state='PENDING'",new String[]{invitation})){
-                while(rows.moveToNext())result.add(readPeer(rows));
-            }
-            for(Peer peer:result)revokeRows(db,peer.identity,peer.generation);return result;
-        });
-        java.util.function.BiConsumer<String,String> listener;synchronized(this){listener=revoked;}
-        for(Peer peer:cancelled)listener.accept(peer.identity,peer.generation);
-    }
-
-    boolean cancelPendingPeer(String identity,String generation) {
-        requireCallbackBoundary();RemoteProtocol.peerId(identity);RemoteProtocol.identifier(generation);
-        return pairingOperation(()->{
-            Peer current=authorityRead(()->peer(identity,generation));
-            if(current==null||current.localRole!=RemoteProtocol.Role.SUB||current.state!=State.PENDING)return false;
-            boolean cancelled=newCommandTransition("pending-cancel",identity+":"+generation,RemoteProtocol.Role.SUB,LocalRelationshipAuthority.NewCommand.ENROLLMENT,db->{
-                Peer exact=peer(db,identity,generation);
-                if(exact==null||exact.localRole!=RemoteProtocol.Role.SUB||exact.state!=State.PENDING)return false;
-                revokeRows(db,identity,generation);return true;
-            });
-            if(cancelled){java.util.function.BiConsumer<String,String> listener;synchronized(this){listener=revoked;}listener.accept(identity,generation);}
-            return cancelled;
-        });
-    }
-
     synchronized void setRoute(String identity,String generation,String route) {
         if (route == null || route.length()>4096) throw new IllegalArgumentException("Invalid peer route");
-        getWritableDatabase().execSQL("UPDATE peers SET route=? WHERE peer=? AND generation=?",new Object[]{route,identity,generation});
+        getWritableDatabase().execSQL("UPDATE peers SET route=?3 WHERE peer=?1 AND generation=?2"
+                + " AND NOT EXISTS (SELECT 1" + LOCAL_DOM_TOMBSTONE + ")",new Object[]{identity,generation,route});
     }
 
     public synchronized String metadata(String identity,String generation,String name,String fallback) {
@@ -1242,14 +1218,24 @@ public final class RemoteStore extends SQLiteOpenHelper {
     }
 
     synchronized void putMetadata(String identity,String generation,String name,String value) {
-        getWritableDatabase().execSQL("INSERT OR REPLACE INTO remote_metadata(peer,generation,name,value) VALUES(?,?,?,?)",new Object[]{identity,generation,name,value});
+        if (com.subhub.app.points.PointsPeer.CAPABILITY.equals(name)) pointsPresentationRevision++;
+        // Ordinary equality lets null binds reach the existing NOT NULL constraints.
+        getWritableDatabase().execSQL(
+                "INSERT OR REPLACE INTO remote_metadata(peer,generation,name,value)"
+                        + " SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (SELECT 1 FROM remote_metadata"
+                        + " WHERE peer=?1 AND generation=?2 AND name=?3 AND value=?4)"
+                        + " AND NOT EXISTS (SELECT 1" + LOCAL_DOM_TOMBSTONE + ")",
+                new Object[]{identity,generation,name,value});
     }
+
+    /** A fast fence for a Points page reusing its already authorized visible data. */
+    public long pointsPresentationRevision() { return pointsPresentationRevision; }
 
     void revoke(String identity, String generation) {
         requireCallbackBoundary();RemoteProtocol.peerId(identity);RemoteProtocol.identifier(generation);
         Peer current=authorityRead(()->peer(identity,generation));
         if(current==null)throw new SecurityException("Relationship unavailable");
-        if(current.state!=State.REVOKED)newCommandTransition("peer-unlink",identity+":"+generation,current.localRole,LocalRelationshipAuthority.NewCommand.KEYHOLDER,db->{revokeRows(db,identity,generation);return null;});
+        if(current.state!=State.REVOKED)newCommandTransition("peer-unlink",identity+":"+generation,current.localRole,LocalRelationshipAuthority.NewCommand.KEYHOLDER,db->{revokePointsAuthorityRows(db,identity,generation);return null;});
         java.util.function.BiConsumer<String,String> listener;synchronized(this){listener=revoked;}listener.accept(identity,generation);
     }
     /** The authenticated transport endpoint may withdraw its exact retained generation without a local unlock. */
@@ -1263,7 +1249,7 @@ public final class RemoteStore extends SQLiteOpenHelper {
             if(current.state!=State.REVOKED)authorityTransition("authenticated-peer-revocation",identity+":"+generation,db->{
                 Peer exact=peer(db,identity,generation);
                 if(exact==null||exact.localRole!=retained.localRole)throw new SecurityException("Retained relationship changed");
-                revokeRows(db,identity,generation);return null;
+                revokePointsAuthorityRows(db,identity,generation);return null;
             });
             java.util.function.BiConsumer<String,String> listener;synchronized(this){listener=revoked;}listener.accept(identity,generation);return null;
         });
@@ -1274,12 +1260,81 @@ public final class RemoteStore extends SQLiteOpenHelper {
     private static void requireNoOuterTransaction(SQLiteDatabase db) {
         if (db.inTransaction()) throw new IllegalStateException("Callback mutation requires its own transaction");
     }
+    private void revokePointsAuthorityRows(SQLiteDatabase db,String identity,String generation){
+        pointsPresentationRevision++;
+        revokeRows(db,identity,generation);
+    }
     private static void revokeRows(SQLiteDatabase db,String identity,String generation){
+        Peer retiring = peer(db, identity, generation);
+        if (retiring != null && retiring.localRole == RemoteProtocol.Role.SUB && retiring.state == State.ACTIVE)
+            com.subhub.app.security.ControllerPinManager.lockNow();
         db.execSQL("UPDATE peers SET state='REVOKED' WHERE peer=? AND generation=?",new Object[]{identity,generation});
         if (peer(db, identity, generation) != null) FormalRelationshipStore.mapPeer(db, identity, generation, false);
         db.delete("outbox","peer=? AND generation=?",new String[]{identity,generation});
         db.execSQL("UPDATE outgoing SET offered=0,digest=NULL WHERE peer=? AND generation=?",new Object[]{identity,generation});
         db.execSQL("UPDATE commands SET status='REJECTED' WHERE peer=? AND generation=? AND status IN ('QUEUED','SENT','APPLYING')",new Object[]{identity,generation});
+    }
+
+    record LocalDomRemoval(List<Peer> peers, List<String> invitations) {}
+
+    LocalDomRemoval removeLocalDomData() {
+        if (!com.subhub.app.security.DeviceRolePreferences.isLocalDomCleanupAuthorized(context))
+            throw new SecurityException("Local Dom removal is not pending");
+        return pairingOperation(() -> authorityTransition("local-dom-removal", "device-role", db -> {
+            List<Peer> selected = new ArrayList<>();
+            try (Cursor rows = db.rawQuery("SELECT peer,generation,name,local_role,state,last_sync,route"
+                    + " FROM peers WHERE local_role='DOM' ORDER BY peer,generation", null)) {
+                while (rows.moveToNext()) selected.add(readPeer(rows));
+            }
+            List<String> invitations = new ArrayList<>();
+            try (Cursor rows = db.rawQuery("SELECT id FROM invites ORDER BY id", null)) {
+                while (rows.moveToNext()) invitations.add(RemoteProtocol.identifier(rows.getString(0)));
+            }
+            // Cancel unpublished invitations without using a paired controller or sending a pairing frame.
+            FormalRelationshipClock.Sample now = FormalRelationshipClock.source(context).observe();
+            for (String invitation : invitations) {
+                PairingLifecycleLedger.Operation operation = PairingLifecycleLedger.find(db, invitation,
+                        invitation, PairingLifecycleClock.Direction.CREATE);
+                if (operation != null) PairingLifecycleLedger.cancel(db, operation, now);
+            }
+            db.execSQL("UPDATE invites SET consumed=1,approved=0,candidate=NULL,candidate_name=''"
+                    + " WHERE consumed<>1 OR approved<>0 OR candidate IS NOT NULL OR candidate_name<>''");
+            for (Peer peer : selected) {
+                String[] scope = {RemoteProtocol.peerId(peer.identity), RemoteProtocol.identifier(peer.generation)};
+                if (!localDomRemoved(db, peer)) {
+                    revokeRows(db, scope[0], scope[1]);
+                    db.execSQL("UPDATE formal_relationships SET claimed_endpoint=NULL,sub_ref=NULL"
+                            + " WHERE remote_peer=? AND remote_generation=? AND local_role='DOM'", scope);
+                }
+                db.execSQL("UPDATE peers SET name='',last_sync=0,route='' WHERE peer=? AND generation=?", scope);
+                for (String table : new String[]{"local_objects", "outbox", "remote_objects", "outgoing",
+                        "incoming", "commands", "remote_metadata", "session_controls", "session_control_journal",
+                        "activity_receipts"}) db.delete(table, "peer=? AND generation=?", scope);
+            }
+            db.execSQL("DELETE FROM formal_participants WHERE local=0 AND role='SUB'"
+                    + " AND NOT EXISTS(SELECT 1 FROM formal_relationships WHERE sub_ref=formal_participants.ref)"
+                    + " AND NOT EXISTS(SELECT 1 FROM formal_governing_slots WHERE sub_ref=formal_participants.ref)"
+                    + " AND NOT EXISTS(SELECT 1 FROM formal_operations WHERE sub_ref=formal_participants.ref)");
+            pointsPresentationRevision++;
+            return new LocalDomRemoval(List.copyOf(selected), List.copyOf(invitations));
+        }));
+    }
+
+    boolean canExchange(Peer peer) {
+        return peer.localRole != RemoteProtocol.Role.DOM
+                || (com.subhub.app.security.DeviceRolePreferences.supportsDom(context)
+                        && (peer.state != State.REVOKED || !localDomRemoved(peer)));
+    }
+
+    synchronized boolean localDomRemoved(Peer peer) {
+        return localDomRemoved(getReadableDatabase(), peer);
+    }
+
+    private static boolean localDomRemoved(SQLiteDatabase db, Peer peer) {
+        try (Cursor row = db.rawQuery("SELECT 1" + LOCAL_DOM_TOMBSTONE,
+                new String[]{peer.identity, peer.generation})) {
+            return row.moveToFirst();
+        }
     }
 
     public synchronized long publish(String identity, String generation, RemoteProtocol.Stream stream,
@@ -1311,6 +1366,72 @@ public final class RemoteStore extends SQLiteOpenHelper {
         } finally { db.endTransaction(); }
     }
 
+    /** Reconcile the current catalog in source order using this generation's stored publication. */
+    synchronized void publishAppCatalog(Peer peer, Map<String, String> labels) throws JSONException {
+        RemoteProtocol.Stream stream = RemoteProtocol.Stream.APP_CATALOG;
+        Peer current = active(getReadableDatabase(), peer.identity, peer.generation);
+        if (current.localRole != stream.writer || current.localRole != peer.localRole)
+            throw new SecurityException("Not this stream's authority");
+
+        // Keep the read and publication serialized with this store's other writers. The snapshot
+        // preserves sequence order for removals and lets identical rows avoid a write transaction.
+        Map<String, RemoteProtocol.Change> previous = new LinkedHashMap<>();
+        for (RemoteProtocol.Change change : published(peer.identity, peer.generation, stream))
+            previous.put(change.key, change);
+        for (Map.Entry<String, String> item : labels.entrySet()) {
+            String key = item.getKey();
+            JSONObject body = new JSONObject().put("schema", 1).put("package", key).put("label", item.getValue());
+            RemoteProtocol.Change prior = previous.remove(key);
+            if (prior != null && !prior.deleted && RemoteProtocol.canonical(body).equals(prior.body)) continue;
+            publish(peer.identity, peer.generation, stream, key, body, false, System.currentTimeMillis());
+        }
+        for (RemoteProtocol.Change removed : previous.values()) {
+            if (!removed.deleted)
+                publish(peer.identity, peer.generation, stream, removed.key, new JSONObject(), true,
+                        System.currentTimeMillis());
+        }
+    }
+
+    record HistoryRow(String key, LinkingWitness.CheckedWork<JSONObject> payload) { }
+
+    /** Publish historical rows in source order using a bounded read of this peer's durable rows. */
+    synchronized void publishHistoryBatch(Peer peer, RemoteProtocol.Stream stream, List<HistoryRow> rows)
+            throws Exception {
+        if (rows.isEmpty()) return;
+        if ((stream != RemoteProtocol.Stream.DAILY && stream != RemoteProtocol.Stream.APP_USAGE)
+                || rows.size() > RemoteProtocol.MAX_BATCH_RECORDS)
+            throw new IllegalArgumentException("Invalid history publication batch");
+
+        SQLiteDatabase db = getReadableDatabase();
+        Peer current = active(db, peer.identity, peer.generation);
+        if (current.localRole != stream.writer || current.localRole != peer.localRole)
+            throw new SecurityException("Not this stream's authority");
+
+        String[] args = new String[rows.size() + 3];
+        args[0] = peer.identity;
+        args[1] = peer.generation;
+        args[2] = stream.name();
+        for (int i = 0; i < rows.size(); i++) args[i + 3] = rows.get(i).key();
+        String keys = String.join(",", Collections.nCopies(rows.size(), "?"));
+        Map<String, String> stored = new HashMap<>();
+        try (Cursor cursor = db.rawQuery("SELECT item,body FROM local_objects"
+                + " WHERE peer=? AND generation=? AND stream=? AND deleted=0 AND item IN (" + keys + ")", args)) {
+            while (cursor.moveToNext()) stored.put(cursor.getString(0), StoredPayloads.read(cursor, 1));
+        }
+
+        // Keep ordinary per-row commits. A later error leaves the same durable prefix, and
+        // a repeated key compares with its last successful publication in this batch.
+        for (HistoryRow row : rows) {
+            if (stream == RemoteProtocol.Stream.APP_USAGE && "today".equals(row.key()))
+                throw new IllegalArgumentException("Current usage is not historical");
+            JSONObject body = row.payload().run();
+            String encoded = RemoteProtocol.canonical(body);
+            if (encoded.equals(stored.get(row.key()))) continue;
+            publish(peer.identity, peer.generation, stream, row.key(), body, false, System.currentTimeMillis());
+            stored.put(row.key(), encoded);
+        }
+    }
+
     /** Check for deliverable rows without creating or replacing the outstanding offer. */
     synchronized boolean hasPendingBatch(String identity, String generation, RemoteProtocol.Stream stream) {
         SQLiteDatabase db = getReadableDatabase();
@@ -1339,10 +1460,13 @@ public final class RemoteStore extends SQLiteOpenHelper {
             try (Cursor c = db.rawQuery("SELECT seq,item,body,deleted,observed FROM outbox WHERE peer=? AND generation=? AND stream=? AND seq>? ORDER BY seq LIMIT "
                     + RemoteProtocol.MAX_BATCH_RECORDS, new String[]{identity,generation,stream.name(),Long.toString(after)})) {
                 while (c.moveToNext()) {
-                    String body = StoredPayloads.read(c,2);
-                    int size = body.getBytes(StandardCharsets.UTF_8).length;
-                    if (!changes.isEmpty() && bytes + size > 512 * 1024) break;
-                    changes.add(new RemoteProtocol.Change(c.getLong(0),c.getString(1),body,c.getInt(3)!=0,c.getLong(4)));
+                    RemoteProtocol.Change row = new RemoteProtocol.Change(c.getLong(0),c.getString(1),
+                            StoredPayloads.read(c,2),c.getInt(3)!=0,c.getLong(4));
+                    int size;
+                    try { size = RemoteProtocol.recordBytes(row.json()); }
+                    catch (JSONException invalid) { throw new IllegalStateException("Invalid stored sync record", invalid); }
+                    if (!changes.isEmpty() && bytes + size > RemoteProtocol.UPDATE_PAGE_BYTES) break;
+                    changes.add(row);
                     through = c.getLong(0); bytes += size;
                 }
             }
@@ -1353,8 +1477,9 @@ public final class RemoteStore extends SQLiteOpenHelper {
         } finally { db.endTransaction(); }
     }
 
-    public synchronized void acknowledge(String identity, RemoteProtocol.Ack ack) {
+    public synchronized boolean acknowledge(String identity, RemoteProtocol.Ack ack) {
         SQLiteDatabase db = getWritableDatabase(); db.beginTransaction();
+        boolean advanced;
         try {
             active(db,identity,ack.generation);
             try (Cursor c = db.rawQuery("SELECT offered,digest,acked FROM outgoing WHERE peer=? AND generation=? AND stream=?",
@@ -1362,20 +1487,24 @@ public final class RemoteStore extends SQLiteOpenHelper {
                 if (!c.moveToFirst() || ack.through != c.getLong(0) || !ack.digest.equals(c.getString(1))) {
                     throw new SecurityException("Unmatched acknowledgement");
                 }
-                if (ack.through < c.getLong(2)) throw new SecurityException("Regressing acknowledgement");
+                long before = c.getLong(2);
+                if (ack.through < before) throw new SecurityException("Regressing acknowledgement");
+                advanced = ack.through > before;
             }
             db.execSQL("UPDATE outgoing SET acked=? WHERE peer=? AND generation=? AND stream=?",new Object[]{ack.through,identity,ack.generation,ack.stream.name()});
             db.delete("outbox","peer=? AND generation=? AND stream=? AND seq<=?",new String[]{identity,ack.generation,ack.stream.name(),Long.toString(ack.through)});
             db.setTransactionSuccessful();
         } finally { db.endTransaction(); }
+        return advanced;
     }
 
     static final class BatchReceipt {
         final RemoteProtocol.Ack ack;
-        final boolean acceptedData;
-        BatchReceipt(RemoteProtocol.Ack ack, boolean acceptedData) {
+        final boolean acceptedData, advanced;
+        BatchReceipt(RemoteProtocol.Ack ack, boolean acceptedData, boolean advanced) {
             this.ack = ack;
             this.acceptedData = acceptedData;
+            this.advanced = advanced;
         }
     }
 
@@ -1386,7 +1515,7 @@ public final class RemoteStore extends SQLiteOpenHelper {
     synchronized BatchReceipt receiveBatch(String identity, RemoteProtocol.Batch batch) {
         SQLiteDatabase db = getWritableDatabase(); db.beginTransaction();
         RemoteProtocol.Ack ack;Peer receivedPeer=null;
-        boolean acceptedData = false;
+        boolean acceptedData = false, advanced;
         try {
             Peer peer = active(db,identity,batch.generation);
             if (peer.remoteRole() != batch.stream.writer) throw new SecurityException("Peer cannot write this stream");
@@ -1396,7 +1525,8 @@ public final class RemoteStore extends SQLiteOpenHelper {
                 if (c.moveToFirst()) current = c.getLong(0);
             }
             if (batch.after > current) throw new IllegalStateException("Sync checkpoint gap");
-            if (batch.through > current) {
+            advanced = batch.through > current;
+            if (advanced) {
                 for (RemoteProtocol.Change change : batch.changes) {
                     if (change.sequence > current) {
                         boolean retired=batch.stream==RemoteProtocol.Stream.CONTRACTS
@@ -1414,7 +1544,7 @@ public final class RemoteStore extends SQLiteOpenHelper {
             db.setTransactionSuccessful();
         } finally { db.endTransaction(); }
         if(receivedPeer!=null)activityReceived.accept(receivedPeer);
-        return new BatchReceipt(ack, acceptedData);
+        return new BatchReceipt(ack, acceptedData, advanced);
     }
 
     /** An old sender can offer the same state under a new sequence. Its receipt still advances. */
@@ -1441,7 +1571,15 @@ public final class RemoteStore extends SQLiteOpenHelper {
     }
 
     public synchronized JSONObject mirrored(String identity, String generation, RemoteProtocol.Stream stream, String key) {
-        try (Cursor c = getReadableDatabase().rawQuery("SELECT body,deleted FROM remote_objects WHERE peer=? AND generation=? AND stream=? AND item=?",new String[]{identity,generation,stream.name(),key})) {
+        return object("remote_objects", identity, generation, stream, key);
+    }
+
+    synchronized JSONObject publishedObject(String identity, String generation, RemoteProtocol.Stream stream, String key) {
+        return object("local_objects", identity, generation, stream, key);
+    }
+
+    private JSONObject object(String table, String identity, String generation, RemoteProtocol.Stream stream, String key) {
+        try (Cursor c = getReadableDatabase().rawQuery("SELECT body,deleted FROM " + table + " WHERE peer=? AND generation=? AND stream=? AND item=?",new String[]{identity,generation,stream.name(),key})) {
             if (!c.moveToFirst() || c.getInt(1)!=0) return null;
             try { return new JSONObject(StoredPayloads.read(c,0)); }
             catch (JSONException invalid) { throw new IllegalStateException("Invalid local mirror",invalid); }
@@ -1488,9 +1626,14 @@ public final class RemoteStore extends SQLiteOpenHelper {
         return FormalRelationshipStore.additionOrder(getReadableDatabase(), identity, generation);
     }
     synchronized JSONObject outgoingHeads(String identity,String generation,boolean activity) throws JSONException {
+        return outgoingHeads(identity, generation, activity, stream -> true);
+    }
+
+    synchronized JSONObject outgoingHeads(String identity,String generation,boolean activity,
+            java.util.function.Predicate<RemoteProtocol.Stream> included) throws JSONException {
         Peer peer=active(getReadableDatabase(),identity,generation);JSONObject result=new JSONObject();
         for(RemoteProtocol.Stream stream:RemoteProtocol.Stream.values()) {
-            if(stream==RemoteProtocol.Stream.EVENTS&&!activity)continue;
+            if(!included.test(stream) || stream==RemoteProtocol.Stream.EVENTS&&!activity)continue;
             if(stream.writer!=peer.localRole)continue;long head=0;
             try(Cursor c=getReadableDatabase().rawQuery("SELECT next_seq FROM outgoing WHERE peer=? AND generation=? AND stream=?",streamArgs(identity,generation,stream))) {
                 if(c.moveToFirst())head=c.getLong(0);
@@ -1503,12 +1646,18 @@ public final class RemoteStore extends SQLiteOpenHelper {
     synchronized void confirmHeads(String identity,String generation,JSONObject heads) throws JSONException {
         confirmHeads(identity,generation,heads,false);
     }
-    synchronized void confirmHeads(String identity,String generation,JSONObject heads,boolean activity) throws JSONException {
+    synchronized EnumSet<RemoteProtocol.Stream> confirmHeads(String identity,String generation,JSONObject heads,boolean activity) throws JSONException {
+        return confirmHeads(identity, generation, heads, activity, stream -> true);
+    }
+
+    synchronized EnumSet<RemoteProtocol.Stream> confirmHeads(String identity,String generation,JSONObject heads,
+            boolean activity,java.util.function.Predicate<RemoteProtocol.Stream> included) throws JSONException {
+        EnumSet<RemoteProtocol.Stream> pending = EnumSet.noneOf(RemoteProtocol.Stream.class);
         SQLiteDatabase db=getWritableDatabase();db.beginTransaction();
         try {
             Peer peer=active(db,identity,generation);int expected=0;long observed=System.currentTimeMillis();
             for(RemoteProtocol.Stream stream:RemoteProtocol.Stream.values()) {
-                if(stream==RemoteProtocol.Stream.EVENTS&&!activity)continue;
+                if(!included.test(stream) || stream==RemoteProtocol.Stream.EVENTS&&!activity)continue;
                 if(stream.writer!=peer.remoteRole())continue;expected++;
                 long head=RemoteProtocol.integer(heads,stream.name()),received=0;
                 if(head==-1){putMetadata(identity,generation,"confirmed_"+stream.name(),"0");continue;}
@@ -1517,11 +1666,13 @@ public final class RemoteStore extends SQLiteOpenHelper {
                 }
                 if(head<received || head<0)throw new SecurityException("Regressing source checkpoint");
                 if(head==received)putMetadata(identity,generation,"confirmed_"+stream.name(),Long.toString(observed));
+                else if(stream!=RemoteProtocol.Stream.CONTRACTS)pending.add(stream);
             }
             if(heads.length()!=expected)throw new JSONException("Unsupported source streams");
             putMetadata(identity,generation,"last_contact",Long.toString(observed));
             db.setTransactionSuccessful();
         } finally {db.endTransaction();}
+        return pending;
     }
 
     /** Retired library payloads never consume configuration revisions or active artwork. */
@@ -1627,7 +1778,17 @@ public final class RemoteStore extends SQLiteOpenHelper {
             doc=com.subhub.app.tasks.TaskContractFields.forPeer(doc,
                     "1".equals(metadata(identity,generation,"tasks_version","0")), true);
             doc=ExtraTimeContractFields.forPeer(doc,"1".equals(metadata(identity,generation,"extra_time_version","0")),true);
-            doc=GagContractFields.forPeer(doc,GagContractFields.supported(this,peer),true);
+            doc=GagContractFields.forPeer(doc, GagContractFields.capability(this, peer), true);
+            boolean scopedPeer = AppScopeContractFields.capability(this, peer);
+            if (!scopedPeer && AppScopeContractFields.scoped(doc)) {
+                JSONObject baseline = mirrored(identity, generation, RemoteProtocol.Stream.BASELINE, "active");
+                Command latest = latestCommand(identity, generation);
+                if (latest != null && latest.state == CommandState.APPLIED)
+                    baseline = new JSONObject(latest.body).getJSONObject("configuration");
+                if (baseline == null || !AppScopeContractFields.sameScopes(baseline, doc))
+                    throw new AppScopeContractFields.UpdateRequired();
+            }
+            doc = AppScopeContractFields.forPeer(doc, scopedPeer, true);
             long previous=Long.parseLong(metadata(identity,generation,"desired_revision","0"));
             if(previous!=expectedDesired || previous==Long.MAX_VALUE || expectedApplied<0)throw new IllegalStateException("Configuration changed; reload before saving");
             Command pending=latestCommand(identity,generation);if(pending!=null && pending.pending())throw new IllegalStateException("A configuration change is pending");

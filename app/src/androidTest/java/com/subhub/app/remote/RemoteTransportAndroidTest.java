@@ -39,6 +39,48 @@ public class RemoteTransportAndroidTest {
         roundTrip(false);
     }
 
+    @Test public void batchedDeviceAccessFileLeavesAuthenticatedStreamReadyForNextRequest() throws Exception {
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        byte[] expected = new byte[9 * FullAccessChannel.CHUNK_BYTES + 73];
+        new java.util.Random(27).nextBytes(expected);
+        try (PeerTransport viewer = IrohPeerTransport.open(context, seed(), new String[0], 10_000);
+                PeerTransport device = IrohPeerTransport.open(context, seed(), new String[0], 10_000)) {
+            Future<?> peer = worker.submit(() -> {
+                try (PeerTransport.Connection wire = device.accept(10_000)) {
+                    assertEquals(viewer.localIdentity(), wire.authenticatedPeerIdentity());
+                    JSONObject open = RemoteProtocol.read(wire.input());
+                    FullAccessChannel.require(open, FullAccessChannel.REQUEST);
+                    assertEquals("download", open.getString("op"));
+                    RemoteProtocol.write(wire.output(), FullAccessChannel.frame(FullAccessChannel.RESPONSE).put("status", "transfer"));
+                    FullAccessChannel.ChunkOutput output = new FullAccessChannel.ChunkOutput(wire, () -> true);
+                    output.write(expected);
+                    output.complete();
+                    JSONObject next = RemoteProtocol.read(wire.input());
+                    assertEquals("list", next.getString("op"));
+                    RemoteProtocol.write(wire.output(), FullAccessChannel.frame(FullAccessChannel.RESPONSE).put("status", "ok"));
+                    assertEquals(1, wire.input().read());
+                }
+                return null;
+            });
+            try (PeerTransport.Connection wire = viewer.connect(device.localIdentity(), device.inviteRoute(), 10_000);
+                    FullAccessChannel channel = new FullAccessChannel(wire, "files", new JSONObject().put("status", "ready"),
+                            () -> true, () -> {})) {
+                assertTrue(wire.isDirect());
+                assertEquals(device.localIdentity(), wire.authenticatedPeerIdentity());
+                java.io.ByteArrayOutputStream received = new java.io.ByteArrayOutputStream(expected.length);
+                channel.transfer(new JSONObject().put("op", "download").put("node", "synthetic"), received);
+                assertArrayEquals(expected, received.toByteArray());
+                assertEquals("ok", channel.query(new JSONObject().put("op", "list")).getString("status"));
+                wire.output().write(1);
+                wire.output().flush();
+                peer.get(15, TimeUnit.SECONDS);
+            }
+        } finally {
+            worker.shutdownNow();
+            worker.awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
     @Test public void publicRelayEncryptedJavaStreamRoundTrip() throws Exception {
         org.junit.Assume.assumeTrue("Requires the owned emulator UDP-blocked relay gate",
                 "true".equals(InstrumentationRegistry.getArguments().getString("require_relay")));

@@ -46,12 +46,10 @@ class InternalTaskNotifications {
             TaskDefinition task = effect.action.definition;
             if (task == null) task = engine.occurrence(effect.action.taskId, effect.action.date, effect.action.at).task;
             java.time.LocalDate date = effect.action.date == null ? task.firstStart.toLocalDate() : effect.action.date;
-            java.time.format.DateTimeFormatter format = java.time.format.DateTimeFormatter.ofLocalizedDateTime(java.time.format.FormatStyle.SHORT)
-                    .withLocale(context.getResources().getConfiguration().getLocales().get(0)).withZone(task.zone);
             String title = NotificationText.clean(task.title);
             String details = review ? context.getString(R.string.notification_task_review_detail, context.getString(R.string.dummy_sub_title), title)
                     : effect.action.kind == TaskAction.Kind.CANCEL_SERIES ? context.getString(R.string.notification_task_series_cancelled, title)
-                    : context.getString(R.string.notification_task_schedule, title, format.format(task.start(date)), format.format(task.end(date))) + " · " + task.zone.getId();
+                    : TaskNotifications.schedule(context, task, date);
             Intent intent = DummySubPreview.taskNotificationIntent(context, owner.generation)
                     .setData(new Uri.Builder().scheme("subhub").authority("internal-task-notice")
                             .appendPath(owner.generation).appendPath(receipt.effectKey).build());

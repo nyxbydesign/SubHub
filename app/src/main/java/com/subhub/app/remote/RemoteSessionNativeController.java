@@ -7,7 +7,6 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.database.sqlite.SQLiteDatabase;
 import com.subhub.app.appmode.RuntimeSessionIdentity;
-import com.subhub.app.appmode.SessionExpiryAlarms;
 import com.subhub.app.appmode.SessionExpiryEffects;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.HardcoreModeManager;
@@ -48,6 +47,7 @@ final class RemoteSessionNativeController {
     private RemoteSessionRuntime.Record advance(String peer, String generation, String id, boolean reconcileOnly) throws JSONException {
         RemoteSessionRuntime.Record recorded = store.sessionControl(peer, generation, INCOMING, id);
         if (recorded == null) throw new SecurityException("Unknown session command");
+        boolean upgradeReady = com.subhub.app.commitment.CommitmentManager.retireLegacyTimedSession(context);
         boolean stopping = recorded.request.action == Action.STOP;
         RemoteSessionReadiness.Observation observed = systemSource == null
                 ? stopping ? RemoteSessionReadiness.observeClock(context, store) : RemoteSessionReadiness.observe(context, store)
@@ -65,6 +65,8 @@ final class RemoteSessionNativeController {
                         RemoteSessionClock.Sample now = RemoteSessionClock.local();
                         RemoteSessionRuntime.Record current = store.checkSessionControlClock(peer, generation, INCOMING, id, now);
                         if (current.result.state.terminal()) return current;
+                        if (current.request.isTimedStart()) return reject(current, Reason.UNSUPPORTED, now);
+                        if (!stopping && !upgradeReady) return reject(current, Reason.SESSION_CHANGED, now);
                         if (stopping && !observed.fresh(now)) return current.result.state == State.APPLYING
                                 ? failed(current, Reason.CLOCK_CHANGED, now) : reject(current, Reason.CLOCK_CHANGED, now);
                         if (current.result.state == State.ACKNOWLEDGED) {
@@ -79,6 +81,8 @@ final class RemoteSessionNativeController {
                                     : nativeSession.prepareStop(current.request, now).json();
                             current = store.prepareNativeSessionControl(peer, generation, id, prepared, now);
                             if (current.result.state.terminal()) return current;
+                        if (current.request.isTimedStart()) return reject(current, Reason.UNSUPPORTED, now);
+                        if (!stopping && !upgradeReady) return reject(current, Reason.SESSION_CHANGED, now);
                         }
                         if (current.result.state != State.APPLYING) throw new SecurityException("Incoming application receipt required");
                         // The preparation transaction has ended. A second transaction fences independent-handle revocation.
@@ -113,12 +117,7 @@ final class RemoteSessionNativeController {
         RemoteStore.Peer peer = store.peer(request.sender, request.generation);
         RuntimeSessionIdentity.Observed runtime = RuntimeSessionIdentity.observe(context, now);
         SharedPreferences main = context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0);
-        SharedPreferences duration = context.getSharedPreferences(RemoteConfiguration.DURATION_PREFS, 0);
-        Duration service = null;
-        try {
-            service = new Duration(duration.getLong("duration", -1), duration.getLong("minimum", 3600000),
-                    duration.getLong("maximum", 86400000), duration.getBoolean("hidden", false));
-        } catch (IllegalArgumentException | ClassCastException invalid) { /* Unreadable local settings cannot authorize Start. */ }
+        Duration service = Duration.permanent();
         long revision = -1; int version = 0;
         try {
             revision = Long.parseLong(store.metadata(request.sender, request.generation, "applied_revision", "0"));
@@ -160,17 +159,11 @@ final class RemoteSessionNativeController {
         marker = nativeSession.marker();
         RuntimeSessionIdentity.Observed runtime = RuntimeSessionIdentity.observe(context, now);
         SharedPreferences statistics = context.getSharedPreferences(StatsRepository.PREFS_NAME, 0);
-        SharedPreferences main = context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0);
         if (marker == null || !same(prepared.json(), marker.prepared.json()) || marker.ended || !marker.statisticsReady
                 || !runtime.active || !runtime.armed || runtime.screenCapture || runtime.paused
                 || !prepared.statistics.identity.equals(runtime.statsIdentity)
                 || statistics.getLong("active_session_start_ms", 0) != prepared.statistics.startedAt
-                || !prepared.pactIdentity.equals(runtime.pactIdentity)
-                || prepared.selectedDuration != -1 && (!runtime.pact
-                        || main.getLong("commitment_duration", 0) != prepared.selectedDuration
-                        || main.getLong("commitment_ends_at", 0) != prepared.endsAt
-                        || main.getLong("commitment_ends_elapsed", 0) != prepared.endsElapsed
-                        || main.getInt("commitment_boot", -1) != prepared.boot))
+                || !runtime.pactIdentity.isEmpty())
             return reject(record, Reason.SESSION_CHANGED, now);
         if (!observed.fresh(RemoteSessionClock.local())
                 || observed.current(context, RemoteSessionClock.local()) != RemoteSessionRuntime.Readiness.APP_MODE_READY) return record;
@@ -184,12 +177,6 @@ final class RemoteSessionNativeController {
         SharedPreferences main = context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0);
         if (!main.getBoolean(com.subhub.app.appmode.AppModeManager.KEY_ARMED, false)
                 || !prepared.pactIdentity.equals(main.getString("commitment_session_identity", ""))) return;
-        if (!prepared.pactIdentity.isEmpty()) {
-            RemoteSessionClock.Sample now = RemoteSessionClock.local();
-            long trigger = now.boot == prepared.boot ? prepared.endsElapsed
-                    : now.elapsed + Math.max(0, prepared.endsAt - now.wall);
-            SessionExpiryAlarms.update(context, SessionExpiryAlarms.Kind.PACT, "", prepared.pactIdentity, trigger);
-        }
         effects.scope = RuntimeSessionIdentity.componentObservation(context);
     }
 

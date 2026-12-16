@@ -52,7 +52,7 @@ public final class HardcoreStopAndGuardDeviceTest {
             }
 
         } finally {
-            ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
             appMode.setArmed(false);
             hardcore.disable();
         }
