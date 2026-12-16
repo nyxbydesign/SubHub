@@ -72,6 +72,12 @@ public final class TrackedObject {
     public String getClassName() { return className; }
     public BBox getBox() { return box; }
     public BBox getRawBox() { return rawBox; }
+
+    /** Source pixels used by both world projection and coverage checks before projection. */
+    public BBox getWorldRenderInput() {
+        return renderSourceReference.isKnown() ? rawBox : box;
+    }
+
     public RenderSourceReference getRenderSourceReference() { return renderSourceReference; }
     public float getConfidence() { return confidence; }
     public long getLastSeenNanos() { return lastSeenNanos; }

@@ -4,6 +4,8 @@ import static org.junit.Assert.assertEquals;
 
 import com.subhub.app.detection.BBox;
 import com.subhub.app.detection.Detection;
+import com.subhub.app.detection.DetectorConfig;
+import com.subhub.app.detection.ObjectTracker;
 import com.subhub.app.detection.TrackedObject;
 import com.subhub.app.detection.RenderSourceReference;
 import static org.junit.Assert.assertSame;
@@ -152,6 +154,38 @@ public final class QualityPresentationAlignerTest {
         assertEquals(-288, result.detections().get(2).getBox().getX());
         assertEquals(2, QualityPresentationAligner.addSafetyCoverage(
                 result.detections(), 1000, 2000).size());
+    }
+
+    @Test public void worldCoverageUsesTheBoxSelectedForPresentation() {
+        for (RenderSourceReference basis : List.of(RenderSourceReference.UNKNOWN,
+                RenderSourceReference.known(ORIGIN, 50, 0, 0))) {
+            for (int direction : new int[]{-1, 1}) {
+                ObjectTracker tracker = new ObjectTracker(
+                        DetectorConfig.builder().trackingSmoothing(.5f).build());
+                tracker.update(List.of(fast(100, basis)), 1_000_000_000L);
+                int raw = 100 + direction * 40;
+                int smoothed = 100 + direction * 20;
+                List<TrackedObject> live = tracker.update(
+                        List.of(fast(raw, basis)), 1_050_000_000L);
+                assertEquals(1, live.size());
+                assertEquals(raw, live.get(0).getRawBox().getY());
+                assertEquals(smoothed, live.get(0).getBox().getY());
+
+                Detection rawOnly = detection(100, raw, 100, 100).withRenderSourceReference(basis);
+                Detection smoothedOnly = detection(100, smoothed, 100, 100)
+                        .withRenderSourceReference(basis);
+                Detection shared = detection(110, 145, 40, 10).withRenderSourceReference(basis);
+                List<Detection> retained = QualityPresentationAligner.uncovered(
+                        List.of(rawOnly, smoothedOnly, shared), live);
+                assertEquals(1, retained.size());
+                assertSame(basis.isKnown() ? smoothedOnly : rawOnly, retained.get(0));
+            }
+        }
+    }
+
+    private static Detection fast(int y, RenderSourceReference basis) {
+        return new Detection("FACE_FEMALE", "face", .9f,
+                new BBox(100, y, 100, 100), true, true).withRenderSourceReference(basis);
     }
 
     @Test public void partialOverlapCannotDiscardAdditionalQualityCoverage() throws Exception {

@@ -154,7 +154,7 @@ final class QualityPresentationAligner {
                     if (!isVisual(track) || !track.isVisible()
                             || !candidate.getRenderSourceReference()
                                     .sameBasis(track.getRenderSourceReference())) continue;
-                    BBox outer = track.getRawBox();
+                    BBox outer = track.getWorldRenderInput();
                     BBox inner = candidate.getBox();
                     if (outer.getX() <= inner.getX() && outer.getY() <= inner.getY()
                             && outer.getRight() >= inner.getRight()
