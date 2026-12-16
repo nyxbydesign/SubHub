@@ -374,14 +374,18 @@ public final class BoundCensorControllerAndroidTest extends BoundAccessibilityFi
     }
 
     @Test public void actualScrollCaptureAndSurfaceCollectSameFrameWitnessAlignmentWithControlledColorModel() throws Exception {
-        runScrollWitness(false);
+        runScrollWitness(false, false);
     }
 
     @Test public void actualScrollReversalRecordsDrawIdentityAndSourceOwnedSurfaceMembers() throws Exception {
-        runScrollWitness(true);
+        runScrollWitness(true, false);
     }
 
-    private void runScrollWitness(boolean collectLineage) throws Exception {
+    @Test public void actualScrollReversalJoinsComposedOverlayPostsToCapturedDraws() throws Exception {
+        runScrollWitness(true, true);
+    }
+
+    private void runScrollWitness(boolean collectLineage, boolean markPosts) throws Exception {
         try (ActivityScenario<? extends android.app.Activity> activity = collectLineage
                 ? ActivityScenario.launch(SnapshotSurfaceFixtureActivity.class)
                 : ActivityScenario.launch(BoundCensorFixtureActivity.class)) {
@@ -394,6 +398,7 @@ public final class BoundCensorControllerAndroidTest extends BoundAccessibilityFi
                 scroll.addView(source, new android.widget.ScrollView.LayoutParams(-1, source.contentHeight));
                 actual.setContentView(scroll); run.set(new ScrollWitnessRun(scroll, source));
             });
+            feed.get().markPosts = markPosts;
             prepareScrollWitness(activity, feed.get());
             main(() -> {
                 feed.get().markerEnabled = collectLineage;
@@ -407,6 +412,7 @@ public final class BoundCensorControllerAndroidTest extends BoundAccessibilityFi
             JSONArray samples = new JSONArray();
             Throwable primary = null;
             try (Harness owned = h) {
+                if (markPosts) main(() -> h.controller.surface().installPostMarker(feed.get()::drawPost));
                 h.markerPixels.set(true); h.start(h.window(), 10, config(2, true, .3f), null, false); h.awaitVisual(10);
                 try {
                     await("Stationary positive source and composed mask baseline", () -> {
@@ -419,7 +425,8 @@ public final class BoundCensorControllerAndroidTest extends BoundAccessibilityFi
                     });
                     main(run.get()::start);
                     long deadline = SystemClock.uptimeMillis() + 10000;
-                    while (!run.get().completed && SystemClock.uptimeMillis() < deadline) {
+                    if (markPosts) collectMotionFrames(feed.get(), run.get(), samples, deadline);
+                    else while (!run.get().completed && SystemClock.uptimeMillis() < deadline) {
                         long started = SystemClock.uptimeMillis();
                         samples.put(witnessSample(feed.get(), run.get().phase(started), samples.length() + 1));
                         Thread.sleep(Math.max(1, 90 - (SystemClock.uptimeMillis() - started)));
@@ -432,6 +439,8 @@ public final class BoundCensorControllerAndroidTest extends BoundAccessibilityFi
                     assertTrue("Repeated real platform acquisitions", h.captureMetadata.size() >= 8);
                     assertTrue("Actual worker Surface submissions", h.posts.size() >= 8);
                     if (collectLineage) verifyDrawLineage(h, samples);
+                    if (markPosts) assertTrue("Actual composed posts with copied sources span both directions",
+                            showsReversal(joinPosts(h, samples)));
                     assertSpacing(h.traces); assertBinding();
                 } finally { main(run.get()::stop); }
             } catch (Exception | Error failure) { primary = failure; throw failure; }
@@ -502,6 +511,22 @@ public final class BoundCensorControllerAndroidTest extends BoundAccessibilityFi
         private final int[] screenLocation = new int[2];
         private int serial;
         private boolean markerEnabled;
+        volatile boolean markPosts;
+        private final android.graphics.Paint postPaint = new android.graphics.Paint();
+
+        // Separate run namespace, fixed strip below the app marker. No content coordinates
+        // or post return timestamps are used to infer which Surface buffer was displayed.
+        int postRun() { return runTag == Integer.MAX_VALUE ? 1 : runTag + 1; }
+
+        void drawPost(android.graphics.Canvas canvas, int x, int y, long generation, long serial) {
+            android.graphics.Point at = markerOrigin;
+            if (at == null || markerMoved || generation < 0 || generation > Integer.MAX_VALUE
+                    || serial < 1 || serial > 0xffff) return;
+            byte[] wire = new ScrollDrawWitness.Draw(postRun(), (int) serial,
+                    (short) (generation >>> 16), (short) generation).encode();
+            int left = at.x - x, top = at.y - y + ScrollDrawWitness.HEIGHT + 4;
+            drawWire(canvas, postPaint, left, top, wire);
+        }
         private volatile android.graphics.Point markerOrigin;
         private volatile boolean markerMoved;
         volatile int offsetX;
@@ -529,8 +554,12 @@ public final class BoundCensorControllerAndroidTest extends BoundAccessibilityFi
             if (markerOrigin == null) markerOrigin = display;
             else if (!markerOrigin.equals(display)) markerMoved = true;
             ScrollDrawWitness.Draw draw = new ScrollDrawWitness.Draw(runTag, ++serial, scrollX, scrollY);
-            byte[] wire = draw.encode();
             issuedDraws.put(draw.serial(), draw);
+            drawWire(canvas, paint, left, top, draw.encode());
+        }
+
+        private static void drawWire(android.graphics.Canvas canvas, android.graphics.Paint paint,
+                int left, int top, byte[] wire) {
             for (int i = 0; i < ScrollDrawWitness.ROWS * ScrollDrawWitness.COLUMNS; i++) {
                 int x = left + i % ScrollDrawWitness.COLUMNS * ScrollDrawWitness.CELL;
                 int y = top + i / ScrollDrawWitness.COLUMNS * ScrollDrawWitness.CELL;
@@ -539,11 +568,16 @@ public final class BoundCensorControllerAndroidTest extends BoundAccessibilityFi
             }
         }
         JSONObject readMarker(Bitmap frame, int displayX, int displayY) throws org.json.JSONException {
+            return readMarker(frame, displayX, displayY, false);
+        }
+
+        JSONObject readMarker(Bitmap frame, int displayX, int displayY, boolean post) throws org.json.JSONException {
             JSONObject record = new JSONObject().put("draw", JSONObject.NULL);
             android.graphics.Point origin = markerOrigin;
             if (origin == null || markerMoved) return record.put("status", "unknownOrigin");
-            int left = origin.x - displayX, top = origin.y - displayY;
-            record.put("displayX", origin.x).put("displayY", origin.y).put("bufferX", left).put("bufferY", top);
+            int markerY = origin.y + (post ? ScrollDrawWitness.HEIGHT + 4 : 0);
+            int left = origin.x - displayX, top = markerY - displayY;
+            record.put("displayX", origin.x).put("displayY", markerY).put("bufferX", left).put("bufferY", top);
             if (left < 0 || top < 0 || left + ScrollDrawWitness.WIDTH > frame.getWidth()
                     || top + ScrollDrawWitness.HEIGHT > frame.getHeight()) return record.put("status", "clipped");
             int[] tile = new int[ScrollDrawWitness.WIDTH * ScrollDrawWitness.HEIGHT];
@@ -551,8 +585,10 @@ public final class BoundCensorControllerAndroidTest extends BoundAccessibilityFi
             JSONArray raw = new JSONArray();
             for (int pixel : tile) raw.put(pixel);
             record.put("argb", raw);
-            ScrollDrawWitness.Draw decoded = ScrollDrawWitness.decode(tile, runTag);
+            ScrollDrawWitness.Draw decoded = ScrollDrawWitness.decode(tile, post ? postRun() : runTag);
             if (decoded == null) return record.put("status", "invalidPixels");
+            if (post) return record.put("status", "decodedPost").put("serial", decoded.serial())
+                    .put("generation", (decoded.scrollX() << 16) | (decoded.scrollY() & 0xffff));
             if (!decoded.equals(issuedDraws.get(decoded.serial()))) return record.put("status", "unissuedDraw");
             return record.put("status", "issuedDraw").put("draw", drawJson(decoded));
         }
@@ -590,6 +626,38 @@ public final class BoundCensorControllerAndroidTest extends BoundAccessibilityFi
         if (ordinal > 256) throw new IllegalStateException("Bounded witness sample inventory");
         long started = SystemClock.uptimeMillis(); Bitmap pixels = ui.takeScreenshot(); long returned = SystemClock.uptimeMillis();
         assertNotNull("Actual composed screenshot", pixels);
+        return measureScreenshot(feed, phase, ordinal, started, returned, pixels);
+    }
+
+    private record ScreenSample(String phase, long started, long returned, Bitmap pixels) { }
+
+    private void collectMotionFrames(ScrollWitnessFeed feed, ScrollWitnessRun run, JSONArray samples,
+            long deadline) throws Exception {
+        // Keep compression and the full-resolution scan off the scroll trajectory.
+        List<ScreenSample> frames = new java.util.ArrayList<>();
+        long retained = 0;
+        try {
+            while (!run.completed && SystemClock.uptimeMillis() < deadline) {
+                long started = SystemClock.uptimeMillis();
+                Bitmap pixels = ui.takeScreenshot();
+                long returned = SystemClock.uptimeMillis();
+                assertNotNull("Actual composed screenshot", pixels);
+                frames.add(new ScreenSample(run.phase(started), started, returned, pixels));
+                retained += pixels.getAllocationByteCount();
+                assertTrue("Bounded synthetic screenshot retention", retained <= 96L * 1024 * 1024);
+                Thread.sleep(Math.max(1, 450 - (SystemClock.uptimeMillis() - started)));
+            }
+            for (ScreenSample frame : frames) {
+                samples.put(measureScreenshot(feed, frame.phase(), samples.length() + 1,
+                        frame.started(), frame.returned(), frame.pixels()));
+            }
+        } finally {
+            for (ScreenSample frame : frames) if (!frame.pixels().isRecycled()) frame.pixels().recycle();
+        }
+    }
+
+    private JSONObject measureScreenshot(ScrollWitnessFeed feed, String phase, int ordinal,
+            long started, long returned, Bitmap pixels) throws Exception {
         String name = "native-mask-bound-scroll-" + ordinal + "-" + System.nanoTime() + ".png";
         try {
             try (FileOutputStream out = new FileOutputStream(new File(directory(), name))) { assertTrue(pixels.compress(Bitmap.CompressFormat.PNG, 100, out)); }
@@ -609,6 +677,7 @@ public final class BoundCensorControllerAndroidTest extends BoundAccessibilityFi
                     .put("maximumCenterError", value.paired == 0 ? JSONObject.NULL : value.maximumCenterError);
             if (feed.runTag != 0) observation.put("appDrawMarker", feed.readMarker(pixels, 0, 0))
                     .put("composedPostIdentity", JSONObject.NULL);
+            if (feed.markPosts) observation.put("overlayMarker", feed.readMarker(pixels, 0, 0, true));
             return observation;
         } finally { pixels.recycle(); }
     }
@@ -634,6 +703,28 @@ public final class BoundCensorControllerAndroidTest extends BoundAccessibilityFi
                         && submission.recordingFinished && submission.cleanupSucceeded && submission.paint != null
                         && submission.paint.mode == SurfaceSubmission.Mode.MEMBERS && submission.paint.geometryComplete
                         && submission.paint.members.stream().anyMatch(member -> hasCopiedMemberSource(h, member))));
+    }
+
+    private static List<JSONObject> joinPosts(Harness h, JSONArray samples) throws org.json.JSONException {
+        List<JSONObject> joined = new java.util.ArrayList<>();
+        for (int i = 0; i < samples.length(); i++) {
+            JSONObject sample = samples.getJSONObject(i);
+            JSONObject marker = sample.getJSONObject("overlayMarker");
+            if (!"decodedPost".equals(marker.optString("status"))) continue;
+            long serial = marker.getLong("serial"), generation = marker.getLong("generation");
+            for (SurfaceSubmission post : h.submissions) {
+                if (post.postSerial != serial || post.endpointGeneration != generation || !post.holderReturned
+                        || !post.canvasClipValidated || !post.recordingFinished || !post.cleanupSucceeded
+                        || post.paint == null || !post.paint.geometryComplete || post.paint.members.isEmpty()) continue;
+                if (post.paint.members.stream().anyMatch(member -> member.clippedBounds != null && hasCopiedMemberSource(h, member))) {
+                    sample.put("composedPostIdentity", new JSONObject().put("serial", serial)
+                            .put("endpointGeneration", generation).put("attempt", post.attempt));
+                    joined.add(sample);
+                }
+                break;
+            }
+        }
+        return joined;
     }
 
     private static boolean showsReversal(List<JSONObject> records) {
@@ -753,6 +844,13 @@ public final class BoundCensorControllerAndroidTest extends BoundAccessibilityFi
                 .put("rawCaptureMetadataCount", captures.length()).put("captureMetadata", captures)
                 .put("rawTraceCount", traces.length()).put("traces", traces).put("rawPostCount", posts.length()).put("posts", posts);
         if (h.lineageFeed != null) report.put("schemaVersion", 2).put("drawLineage", drawLineageReport(h));
+        if (h.lineageFeed != null && h.lineageFeed.markPosts) {
+            List<JSONObject> joined = joinPosts(h, samples);
+            report.put("schemaVersion", 3).put("overlayRun", h.lineageFeed.postRun())
+                    .put("joinedPostCount", joined.size()).put("joinedReversal", showsReversal(joined));
+            report.getJSONObject("drawLineage").put("composedPostIdentityKnown",
+                    !joined.isEmpty() && joined.size() == samples.length());
+        }
         try (FileOutputStream stream = new FileOutputStream(new File(directory(), "native-scroll-witness-" + System.nanoTime() + ".json"))) {
             stream.write(report.toString().getBytes(StandardCharsets.UTF_8));
         }

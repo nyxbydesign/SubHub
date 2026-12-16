@@ -39,9 +39,9 @@ final class ScrollDrawWitness {
         byte[] wire = new byte[WIRE_BYTES];
         for (int i = 0; i < COLUMNS * ROWS; i++) {
             int offset = i / COLUMNS * CELL * WIDTH + i % COLUMNS * CELL;
-            int color = argb[offset];
-            if ((color != WHITE && color != BLACK) || argb[offset + 1] != color
-                    || argb[offset + WIDTH] != color || argb[offset + WIDTH + 1] != color) return null;
+            int color = endpoint(argb[offset]);
+            if (color == 0 || endpoint(argb[offset + 1]) != color
+                    || endpoint(argb[offset + WIDTH]) != color || endpoint(argb[offset + WIDTH + 1]) != color) return null;
             if (color == WHITE) wire[i / 8] |= (byte) (1 << (7 - i % 8));
         }
         ByteBuffer fields = ByteBuffer.wrap(wire);
@@ -51,6 +51,16 @@ final class ScrollDrawWitness {
         int x = fields.getShort(), y = fields.getShort();
         return magic == MAGIC && run > 0 && run == expectedRun && serial > 0 && fields.getInt() == checksum(wire)
                 ? new Draw(run, serial, x, y) : null;
+    }
+
+    // Hardware composition can dither nominal black and white by a few channel levels.
+    // Every opaque pixel in a cell still has to agree, followed by run and CRC checks.
+    private static int endpoint(int pixel) {
+        if ((pixel >>> 24) != 255) return 0;
+        int r = pixel >>> 16 & 255, g = pixel >>> 8 & 255, b = pixel & 255;
+        if (r <= 7 && g <= 7 && b <= 7) return BLACK;
+        if (r >= 248 && g >= 248 && b >= 248) return WHITE;
+        return 0;
     }
 
     private static int checksum(byte[] bytes) {

@@ -152,6 +152,18 @@ public final class SnapshotCensorSurface extends FrameLayout implements AutoClos
     private volatile long postCount, lockCount, postAttempts, postReturns;
     private volatile long destructionsStarted, destructionsReturned;
     private final boolean collectSubmissions;
+    interface PostMarker {
+        /** Render worker only. Canvas ownership ends when this call returns. */
+        void draw(Canvas canvas, int surfaceX, int surfaceY, long generation, long serial);
+    }
+    private volatile PostMarker fixtureMarker;
+
+    void installPostMarker(PostMarker marker) {
+        onMain();
+        if (!com.subhub.app.BuildConfig.DEBUG || !collectSubmissions || fixtureMarker != null)
+            throw new IllegalStateException("Submission fixture required");
+        fixtureMarker = Objects.requireNonNull(marker);
+    }
     private volatile long submissionObserverFailures;
     private volatile long submissionObservationNanos, maximumSubmissionObservationNanos;
     private Pose pending;
@@ -427,6 +439,10 @@ public final class SnapshotCensorSurface extends FrameLayout implements AutoClos
                 if (nextMap != null && !closed && !faulted && surfaceAdmission && generation == pose.generation)
                     taps.suspendDisplayed(this, nextMap.scope, nextMap.boxes, nextMap.viewport);
                 else taps.withdrawDisplayed(this);
+            }
+            if (com.subhub.app.BuildConfig.DEBUG && geometry && painted) {
+                PostMarker marker = fixtureMarker;
+                if (marker != null) marker.draw(canvas, pose.x, pose.y, pose.generation, serial);
             }
             recordedSafely = true;
         } catch (RuntimeException | Error failure) {
