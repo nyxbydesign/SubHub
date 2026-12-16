@@ -3090,11 +3090,8 @@ final class AccessibilityLegacyPipeline {
                     if (!ImmediateQualityPresentationGate.allows(source.stamp(), displayed.stamp,
                             current, source.phaseCertain && displayed.phaseCertain,
                             source.capturedAtUptime, now, QualityBackfillCoordinator.DEFAULT_MAX_AGE_MS)) return;
-                    List<Detection> additions = QualityPresentationAligner.addSafetyCoverage(
-                            uncoveredLateQualityRegions(source.screenDetections(source.scrollX,
-                                    source.scrollY, source.sourceWidth, source.sourceHeight,
-                                    source.viewportWidth, source.viewportHeight), displayed.tracks),
-                            source.sourceWidth, source.sourceHeight);
+                    List<Detection> additions = source.additionalCoverage(
+                            source.scrollX, source.scrollY, displayed.tracks);
                     synchronized (pendingLateQualityPresentation) {
                     if (pendingLateQualityPresentation.get() != source
                             || !source.immediatelyPresented.compareAndSet(false, true)) return;
@@ -3607,27 +3604,9 @@ final class AccessibilityLegacyPipeline {
                 cacheViewport.width(),
                 cacheViewport.height(),
                 candidate.captureWindowId);
-        QualityPresentationAligner.Result qualityAlignment = lateQualityForScene == null
-                ? QualityPresentationAligner.Result.EMPTY
-                : QualityPresentationAligner.align(
-                        lateQualityForScene.screenDetections(
-                                alignment.scrollX, alignment.scrollY,
-                                width, height,
-                                cacheViewport.width(), cacheViewport.height()),
-                        renderTracks, width, height);
-        List<Detection> lateQualityRegions = QualityPresentationAligner.addSafetyCoverage(
-                uncoveredLateQualityRegions(qualityAlignment.detections(), renderTracks),
-                width, height);
-        if (lateQualityForScene != null) {
-            CensorLabLog.i(TAG, "QUALITY_GEOMETRY_ALIGN"
-                    + " sourceFastSequence=" + lateQualityForScene.fastSubmissionSequence
-                    + " consumerFastSequence=" + candidate.fastSubmissionSequence
-                    + " matched=" + qualityAlignment.matched()
-                    + " dx=" + qualityAlignment.dx()
-                    + " dy=" + qualityAlignment.dy()
-                    + " residualPx=" + qualityAlignment.medianResidualPx()
-                    + " uncovered=" + lateQualityRegions.size());
-        }
+        List<Detection> lateQualityRegions = lateQualityForScene == null
+                ? Collections.emptyList()
+                : lateQualityForScene.additionalCoverage(alignment.scrollX, alignment.scrollY, renderTracks);
         List<Detection> cachedRenderRegions = updateWorldCache(
                 renderTracks, alignment.scrollX, alignment.scrollY,
                 width, height, cacheViewport.width(), cacheViewport.height(),
@@ -5401,13 +5380,6 @@ final class AccessibilityLegacyPipeline {
                     detection.getAnchorKey()));
         }
         return Collections.unmodifiableList(marked);
-    }
-
-    /** Partial quality overlap still contributes coverage; rendering handles consolidation. */
-    private static List<Detection> uncoveredLateQualityRegions(
-            List<Detection> quality,
-            List<TrackedObject> live) {
-        return QualityPresentationAligner.uncovered(quality, live);
     }
 
     private void publishTextLane(long epoch, String source) {
@@ -7311,31 +7283,10 @@ final class AccessibilityLegacyPipeline {
                     captureWindowId, surfaceKey.isEmpty());
         }
 
-        private List<Detection> screenDetections(
-                long consumerCameraX,
-                long consumerCameraY,
-                int consumerSourceWidth,
-                int consumerSourceHeight,
-                int consumerViewportWidth,
-                int consumerViewportHeight) {
-            if (worldRegions.isEmpty()) return Collections.emptyList();
-            List<Detection> result = new ArrayList<>(worldRegions.size());
-            for (QualityBackfillCoordinator.BackfillRegion region : worldRegions) {
-                if (region == null || region.worldBox() == null) continue;
-                BBox screenBox = ContentSpaceRegionCache.worldToScreen(
-                        region.worldBox(), consumerCameraX, consumerCameraY,
-                        consumerSourceWidth, consumerSourceHeight,
-                        consumerViewportWidth, consumerViewportHeight);
-                if (screenBox == null || screenBox.getArea() <= 0L) continue;
-                result.add(new Detection(
-                        region.className(), region.category(), region.confidence(),
-                        screenBox, region.nsfw(), region.exposed(),
-                        Detection.ObservationSource.QUALITY_VISUAL,
-                        Detection.GeometryQuality.MODEL, region.anchorKey())
-                        .withRenderSourceReference(renderReference));
-            }
-            return result.isEmpty()
-                    ? Collections.emptyList() : Collections.unmodifiableList(result);
+        private List<Detection> additionalCoverage(long cameraX, long cameraY, List<TrackedObject> live) {
+            // The admission gate already matched the receiver's source and viewport dimensions.
+            return QualityPresentationAligner.additional(worldRegions, renderReference, cameraX, cameraY,
+                    sourceWidth, sourceHeight, viewportWidth, viewportHeight, live);
         }
 
         private Match matchFast(

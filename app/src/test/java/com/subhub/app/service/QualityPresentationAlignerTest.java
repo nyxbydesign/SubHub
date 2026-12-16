@@ -19,87 +19,83 @@ public final class QualityPresentationAlignerTest {
     private static final RenderSourceReference.Origin ORIGIN =
             new RenderSourceReference.Origin(1, 2, 3, 1000, 2000, 4);
 
-    @Test public void translatedQualityTakesCommonRawTargetBasis() throws Exception {
-        RenderSourceReference old = RenderSourceReference.known(ORIGIN, 10, 0, 10);
-        RenderSourceReference fresh = RenderSourceReference.known(ORIGIN, 20, 0, 30);
-        List<Detection> quality = List.of(detection(100, 100, 80, 80).withRenderSourceReference(old),
-                detection(300, 100, 80, 80).withRenderSourceReference(old));
-        List<TrackedObject> live = List.of(track(1, detection(100, 120, 80, 80)
-                .withRenderSourceReference(fresh)), track(2, detection(300, 120, 80, 80)
-                .withRenderSourceReference(fresh)));
-        QualityPresentationAligner.Result result = QualityPresentationAligner.align(quality, live, 1000, 2000);
-        assertEquals(20, result.dy());
-        for (Detection value : result.detections()) assertSame(fresh, value.getRenderSourceReference());
-        assertSame(fresh, QualityPresentationAligner.addSafetyCoverage(result.detections(), 1000, 2000)
-                .get(0).getRenderSourceReference());
+    private static final RenderSourceReference UNKNOWN = RenderSourceReference.UNKNOWN;
+
+    private static QualityBackfillCoordinator.BackfillRegion region(int x, int y, int w, int h) {
+        return new QualityBackfillCoordinator.BackfillRegion(
+                "FACE_FEMALE", "face", .9f, new BBox(x, y, w, h), true, true, "source");
     }
 
-    @Test public void mixedTargetBasesDoNotRelabelQuality() throws Exception {
-        RenderSourceReference old = RenderSourceReference.known(ORIGIN, 10, 0, 10);
-        RenderSourceReference fresh = RenderSourceReference.known(ORIGIN, 20, 0, 30);
-        List<Detection> quality = List.of(detection(100, 100, 80, 80).withRenderSourceReference(old),
-                detection(300, 100, 80, 80).withRenderSourceReference(old));
-        QualityPresentationAligner.Result result = QualityPresentationAligner.align(quality,
-                List.of(track(1, detection(100, 120, 80, 80).withRenderSourceReference(fresh)),
-                        track(2, detection(300, 120, 80, 80))), 1000, 2000);
-        assertEquals(0, result.matched());
-        assertEquals(0, result.dy());
-        assertSame(old, result.detections().get(0).getRenderSourceReference());
+    private static List<Detection> project(List<QualityBackfillCoordinator.BackfillRegion> regions,
+            RenderSourceReference reference, List<TrackedObject> live) {
+        return QualityPresentationAligner.additional(regions, reference, 0, 0, 1000, 2000, 1000, 2000, live);
     }
 
-    @Test public void opposingLandmarksCannotShiftAnUnmatchedMaskOrRelabelItsSource() throws Exception {
-        RenderSourceReference old = RenderSourceReference.known(ORIGIN, 10, 0, 0);
-        RenderSourceReference fresh = RenderSourceReference.known(ORIGIN, 20, 0, 3);
-        List<Detection> quality = List.of(detection(100, 100, 80, 80).withRenderSourceReference(old),
-                detection(300, 100, 80, 80).withRenderSourceReference(old),
-                detection(500, 100, 80, 80).withRenderSourceReference(old));
-        List<TrackedObject> live = List.of(
-                track(1, detection(100, 94, 80, 80).withRenderSourceReference(fresh)),
-                track(2, detection(300, 112, 80, 80).withRenderSourceReference(fresh)));
-        var result = QualityPresentationAligner.align(quality, live, 1000, 2000);
-        assertEquals(2, result.matched());
-        assertEquals(9, result.medianResidualPx());
-        assertEquals(0, result.dy());
-        assertEquals(3, result.detections().size());
-        for (int i = 0; i < quality.size(); i++) assertSame(quality.get(i), result.detections().get(i));
+    @Test public void cropDifferencesCannotTranslateAnUnmatchedMask() throws Exception {
+        var quality = List.of(region(100, 100, 80, 80), region(300, 100, 80, 80),
+                region(500, 100, 80, 80), region(700, 100, 80, 80));
+        var live = List.of(track(1, 99, 101, 80, 80), track(2, 299, 105, 80, 80),
+                track(3, 499, 109, 80, 80));
+        var result = project(quality, UNKNOWN, live);
+        assertEquals(4, result.size());
+        assertEquals(new BBox(697, 97, 86, 86), result.get(3).getBox());
+        assertEquals(quality.get(3).worldBox().getCenterY(), result.get(3).getBox().getCenterY());
     }
 
-    @Test public void unrelatedOrUnmeasuredBasisCannotBorrowTheLiveOrigin() throws Exception {
-        var fresh = RenderSourceReference.known(ORIGIN, 30, 0, 10);
-        var other = RenderSourceReference.known(
+    @Test public void matchingModelOffsetsCannotMoveOtherObjectsOrFixedChrome() throws Exception {
+        var quality = List.of(region(100, 100, 80, 80), region(300, 100, 80, 80),
+                region(500, 100, 60, 60));
+        for (int sign : new int[]{-1, 1}) {
+            var result = project(quality, UNKNOWN, List.of(
+                    track(1, 112, 100 + 18 * sign, 80, 80),
+                    track(2, 312, 100 + 22 * sign, 80, 80)));
+            assertEquals(3, result.size());
+            assertEquals(new BBox(497, 97, 66, 66), result.get(2).getBox());
+        }
+    }
+
+    @Test public void measuredSourceKeepsItsOwnBasisAcrossMixedTargets() throws Exception {
+        var old = RenderSourceReference.known(ORIGIN, 10, 0, 10);
+        var fresh = RenderSourceReference.known(ORIGIN, 20, 0, 30);
+        var foreign = RenderSourceReference.known(
                 new RenderSourceReference.Origin(1, 2, 4, 1000, 2000, 4), 20, 0, 10);
-        var live = List.of(track(1, detection(100, 110, 80, 80).withRenderSourceReference(fresh)),
-                track(2, detection(300, 110, 80, 80).withRenderSourceReference(fresh)));
-        for (var foreign : List.of(other, RenderSourceReference.UNKNOWN)) {
-            for (var matched : List.of(fresh, foreign)) {
-                var quality = List.of(detection(100, 100, 80, 80).withRenderSourceReference(matched),
-                        detection(300, 100, 80, 80).withRenderSourceReference(matched),
-                        detection(500, 100, 80, 80).withRenderSourceReference(foreign));
-                var result = QualityPresentationAligner.align(quality, live, 1000, 2000);
-                assertEquals(0, result.dy());
-                assertSame(foreign, result.detections().get(2).getRenderSourceReference());
-                assertSame(quality.get(2), result.detections().get(2));
+        var quality = List.of(region(100, 100, 80, 80), region(300, 100, 80, 80));
+        for (var other : List.of(fresh, UNKNOWN, foreign)) {
+            var result = project(quality, old, List.of(
+                    track(1, detection(100, 120, 80, 80).withRenderSourceReference(fresh)),
+                    track(2, detection(300, 120, 80, 80).withRenderSourceReference(other))));
+            assertEquals(2, result.size());
+            for (Detection addition : result) {
+                assertSame(old, addition.getRenderSourceReference());
+                assertEquals(20, addition.getRenderSourceReference().correctionY(fresh), 0);
+                assertEquals(97, addition.getBox().getY());
+                assertEquals("source", addition.getAnchorKey());
+                assertEquals(Detection.ObservationSource.QUALITY_VISUAL, addition.getSource());
             }
         }
     }
 
-    @Test public void coherentTranslationSurvivesSmallDisagreementInBothDirections() throws Exception {
-        for (int sign : new int[]{-1, 1}) {
-            var result = QualityPresentationAligner.align(
-                    List.of(detection(100, 100, 80, 80), detection(300, 100, 80, 80)),
-                    List.of(track(1, 100, 100 + sign * 18, 80, 80),
-                            track(2, 300, 100 + sign * 22, 80, 80)), 1000, 2000);
-            assertEquals(20 * sign, result.dy());
-            assertEquals(2, result.medianResidualPx());
+    @Test public void cameraReprojectsEveryMemberExactlyOnceAcrossReversals() {
+        var world = List.of(region(200, 300, 160, 160), region(600, 300, 160, 160));
+        for (int dy : new int[]{0, 40, -40, 0}) {
+            var additions = QualityPresentationAligner.additional(
+                    world, UNKNOWN, 24, 100 + dy, 500, 1000, 1000, 2000, List.of());
+            assertEquals(2, additions.size());
+            assertEquals(new BBox(85, 97 - dy / 2, 86, 86), additions.get(0).getBox());
+            assertEquals(new BBox(285, 97 - dy / 2, 86, 86), additions.get(1).getBox());
         }
     }
 
-    @Test public void zeroShiftRetainsOffscreenGeometry() throws Exception {
-        QualityPresentationAligner.Result result = QualityPresentationAligner.align(
-                List.of(detection(100, 100, 80, 80), detection(300, 100, 80, 80),
-                        detection(-300, 100, 80, 80)),
-                List.of(track(1, 100, 100, 80, 80), track(2, 300, 100, 80, 80)), 1000, 2000);
-        assertEquals(-300, result.detections().get(2).getBox().getX());
+    @Test public void translatedOffscreenQualityCannotSnapOntoEitherScreenEdge() {
+        var world = List.of(region(30, 80, 50, 20), region(30, 2100, 50, 20),
+                region(-50, 300, 50, 20), region(1000, 300, 50, 20));
+        assertEquals(0, QualityPresentationAligner.additional(world, UNKNOWN,
+                0, 100, 1000, 2000, 1000, 2000, List.of()).size());
+    }
+
+    @Test public void safetyCoverageIsSmallAndClamped() {
+        var result = project(List.of(region(1, 2, 100, 50)), UNKNOWN, List.of());
+        assertEquals(new BBox(0, 0, 105, 55), result.get(0).getBox());
     }
 
     private static TrackedObject track(int id, Detection detection) throws Exception {
@@ -107,53 +103,6 @@ public final class QualityPresentationAlignerTest {
                 int.class, Detection.class, long.class);
         constructor.setAccessible(true);
         return constructor.newInstance(id, detection, 0L);
-    }
-
-    @Test public void twoLandmarksTranslateTheWholeQualityPlane() throws Exception {
-        List<Detection> quality = List.of(
-                detection(100, 100, 80, 80),
-                detection(300, 100, 80, 80),
-                detection(500, 100, 60, 60));
-        List<TrackedObject> live = List.of(
-                track(1, 112, 92, 80, 80),
-                track(2, 312, 92, 80, 80));
-
-        QualityPresentationAligner.Result result = QualityPresentationAligner.align(
-                quality, live, 1_000, 2_000);
-
-        assertEquals(2, result.matched());
-        assertEquals(12, result.dx());
-        assertEquals(-8, result.dy());
-        assertEquals(new BBox(512, 92, 60, 60),
-                result.detections().get(2).getBox());
-    }
-
-    @Test public void oneAmbiguousLandmarkCannotMoveThePlane() throws Exception {
-        QualityPresentationAligner.Result result = QualityPresentationAligner.align(
-                List.of(detection(100, 100, 80, 80)),
-                List.of(track(1, 130, 100, 80, 80)), 1_000, 2_000);
-
-        assertEquals(1, result.matched());
-        assertEquals(0, result.dx());
-        assertEquals(new BBox(100, 100, 80, 80),
-                result.detections().get(0).getBox());
-    }
-
-    @Test public void safetyCoverageIsSmallAndClamped() {
-        List<Detection> expanded = QualityPresentationAligner.addSafetyCoverage(
-                List.of(detection(1, 2, 100, 50)), 1_000, 2_000);
-
-        assertEquals(new BBox(0, 0, 105, 55), expanded.get(0).getBox());
-    }
-
-    @Test public void translatedOffscreenQualityDoesNotSnapOntoScreenEdge() throws Exception {
-        QualityPresentationAligner.Result result = QualityPresentationAligner.align(
-                List.of(detection(100, 100, 80, 80), detection(300, 100, 80, 80),
-                        detection(-300, 100, 80, 80)),
-                List.of(track(1, 112, 100, 80, 80), track(2, 312, 100, 80, 80)), 1000, 2000);
-        assertEquals(-288, result.detections().get(2).getBox().getX());
-        assertEquals(2, QualityPresentationAligner.addSafetyCoverage(
-                result.detections(), 1000, 2000).size());
     }
 
     @Test public void worldCoverageUsesTheBoxSelectedForPresentation() {
@@ -171,14 +120,11 @@ public final class QualityPresentationAlignerTest {
                 assertEquals(raw, live.get(0).getRawBox().getY());
                 assertEquals(smoothed, live.get(0).getBox().getY());
 
-                Detection rawOnly = detection(100, raw, 100, 100).withRenderSourceReference(basis);
-                Detection smoothedOnly = detection(100, smoothed, 100, 100)
-                        .withRenderSourceReference(basis);
-                Detection shared = detection(110, 145, 40, 10).withRenderSourceReference(basis);
-                List<Detection> retained = QualityPresentationAligner.uncovered(
-                        List.of(rawOnly, smoothedOnly, shared), live);
+                var retained = project(List.of(region(100, raw, 100, 100),
+                        region(100, smoothed, 100, 100), region(110, 145, 40, 10)), basis, live);
                 assertEquals(1, retained.size());
-                assertSame(basis.isKnown() ? smoothedOnly : rawOnly, retained.get(0));
+                assertEquals((basis.isKnown() ? smoothed : raw) - 4, retained.get(0).getBox().getY());
+                assertSame(basis, retained.get(0).getRenderSourceReference());
             }
         }
     }
@@ -189,23 +135,20 @@ public final class QualityPresentationAlignerTest {
     }
 
     @Test public void partialOverlapCannotDiscardAdditionalQualityCoverage() throws Exception {
-        Detection extra = detection(100, 100, 150, 150);
-        List<Detection> result = QualityPresentationAligner.uncovered(List.of(extra),
+        var result = project(List.of(region(100, 100, 150, 150)), UNKNOWN,
                 List.of(track(1, 100, 100, 80, 80)));
         assertEquals(1, result.size());
-        assertSame(extra, result.get(0));
+        assertEquals(new BBox(94, 94, 162, 162), result.get(0).getBox());
     }
 
     @Test public void fullyCoveredSameBasisQualityDoesNotDuplicateLiveRegion() throws Exception {
-        assertEquals(0, QualityPresentationAligner.uncovered(
-                List.of(detection(110, 110, 50, 50)),
+        assertEquals(0, project(List.of(region(110, 110, 50, 50)), UNKNOWN,
                 List.of(track(1, 100, 100, 80, 80))).size());
     }
 
     @Test public void unrelatedRenderBasisCannotClaimQualityIsCovered() throws Exception {
-        Detection extra = detection(100, 100, 80, 80).withRenderSourceReference(
-                RenderSourceReference.known(ORIGIN, 10, 0, 10));
-        assertEquals(1, QualityPresentationAligner.uncovered(List.of(extra),
+        var old = RenderSourceReference.known(ORIGIN, 10, 0, 10);
+        assertEquals(1, project(List.of(region(100, 100, 80, 80)), old,
                 List.of(track(1, 100, 100, 80, 80))).size());
     }
 
