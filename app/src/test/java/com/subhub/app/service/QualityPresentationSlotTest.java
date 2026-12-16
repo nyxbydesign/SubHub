@@ -32,6 +32,52 @@ public final class QualityPresentationSlotTest {
         }
     }
 
+    private static LateQualityPresentationGate.Stamp keyed(long sequence, long generation, long y) {
+        return new LateQualityPresentationGate.Stamp(sequence, 1, 2, "feed", 9, generation,
+                0, y, 1344, 2856, 1344, 2992, 3, false);
+    }
+
+    @Test public void heldKeyedHandoffCannotPublishAfterReversalOrOutage() {
+        var slot = new QualityPresentationSlot<Object>();
+        Object quality = new Object();
+        slot.getAndSet(quality);
+        Object held = slot.get();
+        var source = keyed(79, 142, 8637);
+        var next = keyed(80, 142, 8637);
+        assertEquals(LateQualityPresentationGate.Decision.MATCH,
+                LateQualityPresentationGate.decide(source, next, true, 1000, 1100, 2500));
+        for (var moved : new LateQualityPresentationGate.Stamp[]{
+                keyed(80, 143, 8800), keyed(81, 144, 8637), keyed(82, 142, 8638)}) {
+            assertEquals(LateQualityPresentationGate.Decision.STALE,
+                    LateQualityPresentationGate.decide(source, moved, true, 1000, 1200, 2500));
+        }
+        assertEquals(LateQualityPresentationGate.Decision.STALE,
+                LateQualityPresentationGate.decide(source, next, false, 1000, 1200, 2500));
+        assertEquals(LateQualityPresentationGate.Decision.STALE,
+                LateQualityPresentationGate.decide(source, next, true, 1000, 6005, 2500));
+        slot.getAndSet(null);
+        assertFalse(slot.acquire(held, false));
+        assertNull(slot.displayed());
+    }
+
+    @Test public void keyedExpiryRetiresOnlyItsOwnDisplayWhenThereIsNoNextScreenshot() {
+        var slot = new QualityPresentationSlot<Object>();
+        Object first = new Object(), later = new Object();
+        slot.getAndSet(first);
+        assertTrue(slot.acquire(first, false));
+        slot.markDisplayed(first);
+        assertNull(slot.get());
+        assertSame(first, slot.displayed());
+        slot.getAndSet(later);
+        assertTrue(slot.clearDisplayed(first));
+        assertNull(slot.displayed());
+        assertSame(later, slot.get());
+        assertTrue(slot.acquire(later, false));
+        slot.markDisplayed(later);
+        assertFalse(slot.clearDisplayed(first));
+        assertSame(later, slot.displayed());
+    }
+
     @Test public void worldCacheHandoffIsStillSingleUse() {
         QualityPresentationSlot<Object> slot = new QualityPresentationSlot<>();
         Object quality = new Object();

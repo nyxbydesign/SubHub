@@ -38,6 +38,76 @@ public final class SceneMotionIntegrationAndroidTest {
         fixtures.clear();
     }
 
+    @Test public void keyedExpiryAndMotionRemoveOnlyTransientCoverageWithoutNewCaptures() throws Exception {
+        AccessibilityLegacyPipeline service = freshPipeline();
+        AccessibilityPipelineFixture.set(service, "running", true);
+        AccessibilityPipelineFixture.set(service, "activeScrollSurfaceKey", "feed");
+        ((java.util.concurrent.atomic.AtomicInteger) field(service, "activeApplicationWindowId")).set(7);
+        var instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation();
+        var check = new java.util.concurrent.FutureTask<Void>(() -> {
+            try (var overlay = new com.subhub.app.overlay.OverlayController(instrumentation.getTargetContext())) {
+                AccessibilityPipelineFixture.set(service, "overlay", overlay);
+                for (String action : List.of("expiry", "motion", "navigation")) {
+                    exerciseTemporaryCoverage(service, overlay, action);
+                }
+            }
+            return null;
+        });
+        instrumentation.runOnMainSync(check);
+        check.get();
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void exerciseTemporaryCoverage(AccessibilityLegacyPipeline service,
+            com.subhub.app.overlay.OverlayController overlay, String action) throws Exception {
+        var slot = (QualityPresentationSlot<Object>) field(service, "pendingLateQualityPresentation");
+        var stamp = new LateQualityPresentationGate.Stamp(2, 0, 1, "feed", 0, 0,
+                0, 0, 500, 1000, 500, 1000, 7, false);
+        var durable = face(20).withObservation(Detection.ObservationSource.QUALITY_VISUAL,
+                Detection.GeometryQuality.MODEL, "confirmed");
+        var temporary = face(360).withObservation(Detection.ObservationSource.QUALITY_VISUAL,
+                Detection.GeometryQuality.MODEL, "temporary");
+        long now = SystemClock.uptimeMillis();
+        Object frame = construct("QualityInferenceFrame", null, null, 0L, 0L, 0L, 0L,
+                500, 1000, 320, now, 1L, 1L, "feed", 0L, true, 500, 1000, 7, null, CaptureViewport.FULL);
+        Object source = construct("LateQualityPresentation", frame, List.of(), now);
+        Object newer = construct("LateQualityPresentation", frame, List.of(), now);
+        Object basis = construct("DisplayedQualityBasis", overlay, stamp, true, List.of(), List.of(durable),
+                com.subhub.app.detection.RenderSourceReference.UNKNOWN);
+        AccessibilityPipelineFixture.set(service, "displayedQualityBasis", basis);
+        slot.getAndSet(source);
+        assertTrue(slot.acquire(source, false));
+        overlay.updateWorldWithCache(List.of(), List.of(durable, temporary), 500, 1000,
+                null, 0, 0, 0, 0, 500, 1000);
+        slot.markDisplayed(source);
+        assertEquals(2, overlay.admittedCachedRegionCount(List.of(durable, temporary)));
+        slot.getAndSet(newer);
+        if (action.equals("motion")) {
+            Method clear = AccessibilityLegacyPipeline.class.getDeclaredMethod(
+                    "clearLateQualityPresentation", String.class, boolean.class);
+            clear.setAccessible(true);
+            clear.invoke(service, "motion", true);
+            assertNull(slot.get());
+        } else {
+            if (action.equals("navigation")) AccessibilityPipelineFixture.set(service, "activeScrollSurfaceKey", "other");
+            Method expire = AccessibilityLegacyPipeline.class.getDeclaredMethod(
+                    "expireCurrentQualityPresentation", source.getClass());
+            expire.setAccessible(true);
+            expire.invoke(service, source);
+            assertSame(newer, slot.get());
+        }
+        assertNull(slot.displayed());
+        assertEquals(0, overlay.admittedCachedRegionCount(List.of(temporary)));
+        assertEquals(action.equals("navigation") ? 0 : 1, overlay.admittedCachedRegionCount(List.of(durable)));
+    }
+
+    private static Object construct(String nested, Object... args) throws Exception {
+        Class<?> type = Class.forName(AccessibilityLegacyPipeline.class.getName() + "$" + nested);
+        Constructor<?> constructor = type.getDeclaredConstructors()[0];
+        constructor.setAccessible(true);
+        return constructor.newInstance(args);
+    }
+
     @Test public void resetDuringWindowDiscoveryCannotBindOldMotionToNewDocument() throws Exception {
         AccessibilityLegacyPipeline service = freshPipeline();
         AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());

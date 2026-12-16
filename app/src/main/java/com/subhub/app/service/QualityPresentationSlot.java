@@ -7,6 +7,8 @@ final class QualityPresentationSlot<T> {
 
     synchronized T get() { return value; }
 
+    synchronized T displayed() { return displayed; }
+
     synchronized void markDisplayed(T source) { displayed = source; }
 
     /** Pending replacement is not proof that a different source reached the screen. */

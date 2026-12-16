@@ -3029,13 +3029,11 @@ final class AccessibilityLegacyPipeline {
                 + " captureAgeMs=" + Math.max(0L,
                         readyAtUptime - candidate.capturedAtUptimeMillis));
         scheduleImmediateQualityRefresh();
-        if (staged.surfaceKey.isEmpty()) {
-            // Expiry is anchored to capture, never renewed by a fast read. Remove even if the
-            // capture pipeline stops delivering frames. Pending and displayed ownership differ.
-            main.postDelayed(() -> expireCurrentQualityPresentation(staged), Math.max(1L,
-                    staged.capturedAtUptime + QualityBackfillCoordinator.DEFAULT_MAX_AGE_MS + 1L
-                            - SystemClock.uptimeMillis()));
-        }
+        // Pending and displayed ownership differ. A missing next screenshot cannot extend
+        // a single observation indefinitely, even on a surface with a durable cache.
+        main.postDelayed(() -> expireCurrentQualityPresentation(staged), Math.max(1L,
+                staged.capturedAtUptime + QualityBackfillCoordinator.DEFAULT_MAX_AGE_MS + 1L
+                        - SystemClock.uptimeMillis()));
     }
 
     private void expireCurrentQualityPresentation(LateQualityPresentation source) {
@@ -3043,23 +3041,19 @@ final class AccessibilityLegacyPipeline {
             pendingLateQualityPresentation.compareAndSet(source, null);
             if (!pendingLateQualityPresentation.clearDisplayed(source)) return;
             DisplayedQualityBasis displayed = displayedQualityBasis;
-            Rect viewport = screenBounds();
-            CaptureCamera.Pose pose = cameraState.pose();
-            LateQualityPresentationGate.Stamp current = new LateQualityPresentationGate.Stamp(
-                    fastSubmissionSequence.get(), captureEpoch.token(), visualDocumentEpoch.get(),
-                    activeScrollSurfaceKey, activeScrollTelemetryToken, pose.generation(),
-                    pose.x(), pose.y(), latestCaptureWidth,
-                    latestCaptureHeight, viewport.width(), viewport.height(),
-                    activeApplicationWindowId.get(), activeScrollSurfaceKey.isEmpty());
-            if (running && recognitionActive && overlay != null && displayed != null
-                    && (source.fastPresented.get() || source.immediatelyPresented.get())
-                    && LateQualityPresentationGate.decide(source.stamp(), displayed.stamp)
-                            != LateQualityPresentationGate.Decision.STALE
-                    && LateQualityPresentationGate.decide(source.stamp(), current)
-                            != LateQualityPresentationGate.Decision.STALE) {
-                overlay.updateWorldCache(displayed.baseRegions, source.sourceWidth, source.sourceHeight,
-                        source.scrollX, source.scrollY, source.viewportWidth, source.viewportHeight);
-            }
+            if (displayed == null || !running || !recognitionActive || overlay == null
+                    || displayed.owner != overlay) return;
+            boolean sameDocument = isCurrentVisualDocument(
+                    displayed.stamp.documentEpoch, displayed.stamp.surfaceKey)
+                    && displayed.stamp.captureEpoch == captureEpoch.token()
+                    && displayed.stamp.applicationWindowId == activeApplicationWindowId.get()
+                    && displayed.stamp.surfaceToken == activeScrollTelemetryToken;
+            // Restore the base of this exact display. Its geometry belongs to the original
+            // camera even when a new motion event is about to offset the overlay.
+            LateQualityPresentationGate.Stamp basis = displayed.stamp;
+            overlay.updateWorldCache(sameDocument ? displayed.baseRegions : Collections.emptyList(),
+                    basis.sourceWidth, basis.sourceHeight,
+                    basis.cameraX, basis.cameraY, basis.viewportWidth, basis.viewportHeight);
         }
     }
 
@@ -3073,7 +3067,7 @@ final class AccessibilityLegacyPipeline {
             immediateQualityScheduled.set(false);
             LateQualityPresentation source = pendingLateQualityPresentation.get();
             DisplayedQualityBasis displayed = displayedQualityBasis;
-            if (source == null || displayed == null || !running || !recognitionActive
+            if (source == null || displayed == null || displayed.owner != overlay || !running || !recognitionActive
                     || overlay == null || spatialCacheExperiment
                     || source.immediatelyPresented.get()
                     || !source.renderReference.sameBasis(displayed.renderReference)) return;
@@ -3093,31 +3087,19 @@ final class AccessibilityLegacyPipeline {
                     List<Detection> additions = source.additionalCoverage(
                             source.scrollX, source.scrollY, displayed.tracks);
                     synchronized (pendingLateQualityPresentation) {
-                    if (pendingLateQualityPresentation.get() != source
-                            || !source.immediatelyPresented.compareAndSet(false, true)) return;
-                                                        // Retain the normal handoff: consuming the
-                                                        // slot here would make a
-                                                        // one-hit
-                                                        // addition disappear at the next fast
-                                                        // publication before cache
-                                                        // confirmation.
-                                                        List<Detection> combined = new ArrayList<>(displayed.baseRegions);
-                    combined.addAll(additions);
-                                                        // This replaces only render-memory regions.
-                                                        // Live tracks, text, the
-                                                        // source
-                                                        // bitmap, detector statistics and durable
-                                                        // confirmation state are
-                                                        // untouched.
-                                                        overlay.updateWorldCache(combined, source.sourceWidth, source.sourceHeight,
-                            source.scrollX, source.scrollY, source.viewportWidth, source.viewportHeight);
-                    pendingLateQualityPresentation.markDisplayed(source);
-                    CensorLabLog.i(TAG,
-                                                                "QUALITY_IMMEDIATE_PRESENT"
-                                                                    + " sourceFastSequence="
-                                                                        + source.fastSubmissionSequence + " regions=" + additions.size()
-                            + " readyToPresentMs=" + Math.max(0L, now - source.readyAtUptime)
-                            + " captureAgeMs=" + Math.max(0L, now - source.capturedAtUptime));
+                        if (pendingLateQualityPresentation.get() != source
+                                || !source.immediatelyPresented.compareAndSet(false, true)) return;
+                        // Keep the normal FAST handoff until another observation confirms this one.
+                        List<Detection> combined = new ArrayList<>(displayed.baseRegions);
+                        combined.addAll(additions);
+                        overlay.updateWorldCache(combined, source.sourceWidth, source.sourceHeight,
+                                source.scrollX, source.scrollY, source.viewportWidth, source.viewportHeight);
+                        pendingLateQualityPresentation.markDisplayed(source);
+                        CensorLabLog.i(TAG, "QUALITY_IMMEDIATE_PRESENT"
+                                + " sourceFastSequence=" + source.fastSubmissionSequence
+                                + " regions=" + additions.size()
+                                + " readyToPresentMs=" + Math.max(0L, now - source.readyAtUptime)
+                                + " captureAgeMs=" + Math.max(0L, now - source.capturedAtUptime));
                     }
                 }
             }
@@ -3125,10 +3107,9 @@ final class AccessibilityLegacyPipeline {
     }
 
     /**
-     * Takes quality only for a later fast publication, without waiting for quality inference.
-     * Current-only sources require unchanged phase and are bounded by age rather than tick count.
+     * A worker may prepare coverage, but only the UI can consume a pending source.
      */
-    private LateQualityPresentation takeLateQualityForFast(
+    private LateQualityPresentation peekLateQualityForFast(
             long consumerFastSequence,
             long consumerEpoch,
             long consumerDocumentEpoch,
@@ -3169,15 +3150,25 @@ final class AccessibilityLegacyPipeline {
                         + " consumerGeneration=" + consumerMotionGeneration);
                 return null;
             }
-            if (!pendingLateQualityPresentation.acquire(staged, staged.surfaceKey.isEmpty())) continue;
             return staged;
         }
     }
 
-    private void clearLateQualityPresentation(String reason) {
-        displayedQualityBasis = null;
-        pendingLateQualityPresentation.markDisplayed(null);
-        LateQualityPresentation removed = pendingLateQualityPresentation.getAndSet(null);
+    private void clearLateQualityPresentation(String reason, boolean restoreBase) {
+        LateQualityPresentation removed;
+        LateQualityPresentation displayed;
+        synchronized (pendingLateQualityPresentation) {
+            removed = pendingLateQualityPresentation.getAndSet(null);
+            displayed = pendingLateQualityPresentation.displayed();
+            if (!restoreBase) {
+                displayedQualityBasis = null;
+                pendingLateQualityPresentation.markDisplayed(null);
+            }
+        }
+        if (displayed != null && restoreBase) {
+            if (Looper.myLooper() == main.getLooper()) expireCurrentQualityPresentation(displayed);
+            else main.post(() -> expireCurrentQualityPresentation(displayed));
+        }
         if (removed != null) {
             CensorLabLog.i(TAG, "QUALITY_LATE_DROP reason=" + reason
                     + " sourceFastSequence=" + removed.fastSubmissionSequence
@@ -3591,7 +3582,7 @@ final class AccessibilityLegacyPipeline {
         VisualTrackArbitrator.Result renderArbitration = visualRenderTracks(tracks);
         List<TrackedObject> renderTracks = renderArbitration.tracks();
         Rect cacheViewport = screenBounds();
-        LateQualityPresentation lateQualityForScene = takeLateQualityForFast(
+        LateQualityPresentation lateQualityForScene = peekLateQualityForFast(
                 candidate.fastSubmissionSequence,
                 requestedEpoch,
                 candidate.visualDocumentEpoch,
@@ -3702,48 +3693,47 @@ final class AccessibilityLegacyPipeline {
                 }
                 List<Detection> regionsForView;
                 boolean lateQualityPublished;
-                                    // Recheck on the actual UI publication, not only on the
-                                    // inference worker.
-                                    // Slot replacement/expiry cannot race between this fence and
-                                    // the overlay write.
-                                    synchronized (pendingLateQualityPresentation) {
-                Rect liveViewport = screenBounds();
-                lateQualityPublished = lateQualityForScene != null
-                        && (!lateQualityForScene.surfaceKey.isEmpty()
-                        || (pendingLateQualityPresentation.get() == lateQualityForScene
-                        && !capturePhaseUncertain
-                        && lateQualityForScene.matchFast(candidate.fastSubmissionSequence,
-                                captureEpoch.token(), visualDocumentEpoch.get(), activeScrollSurfaceKey,
-                                activeScrollTelemetryToken, cameraState.pose().generation(),
-                                current.scrollX, current.scrollY, latestCaptureWidth, latestCaptureHeight,
-                                liveViewport.width(), liveViewport.height(), activeApplicationWindowId.get())
-                                == LateQualityPresentation.Match.MATCH));
-                List<Detection> eligiblePresentationRegions = lateQualityPublished
-                        ? presentationRenderRegions : cachedRenderRegions;
-                regionsForView = spatialCacheExperiment
-                        ? spatialRegionCache.revalidatePresentation(
-                                candidate.scene == null ? null : candidate.scene.spatialFrame,
-                                publishedAt, cachedRenderRegions, eligiblePresentationRegions)
-                        : eligiblePresentationRegions;
-                overlay.setTapSourceLabOwned(candidate.labCensorFrame);
-                overlay.updateWorldWithCache(
-                        renderTracks, regionsForView, width, height, overlayFrame,
-                        alignment.scrollX, alignment.scrollY,
-                        requestedScrollX, requestedScrollY,
-                        publicationViewport.width(), publicationViewport.height(), frameRenderReference);
-                pendingLateQualityPresentation.markDisplayed(lateQualityPublished ? lateQualityForScene : null);
-                if (BuildConfig.IMMEDIATE_QUALITY_EXPERIMENT
-                        || candidate.scrollSurfaceKey.isEmpty()) {
-                    displayedQualityBasis = new DisplayedQualityBasis(
-                            new LateQualityPresentationGate.Stamp(candidate.fastSubmissionSequence,
-                                    requestedEpoch, candidate.visualDocumentEpoch, candidate.scrollSurfaceKey,
-                                    activeScrollTelemetryToken, inferenceMotionGeneration,
-                                    alignment.scrollX, alignment.scrollY, width, height,
-                                    publicationViewport.width(), publicationViewport.height(),
-                                    candidate.captureWindowId, candidate.scrollSurfaceKey.isEmpty()),
-                            !capturePhaseUncertain, renderTracks, cachedRenderRegions, frameRenderReference);
-                    scheduleImmediateQualityRefresh();
-                }
+                Rect liveViewport = lateQualityForScene == null ? null : screenBounds();
+                synchronized (pendingLateQualityPresentation) {
+                    CaptureCamera.Pose pose = cameraState.pose();
+                    lateQualityPublished = lateQualityForScene != null && !capturePhaseUncertain
+                            && lateQualityForScene.matchFast(candidate.fastSubmissionSequence,
+                                    captureEpoch.token(), visualDocumentEpoch.get(), activeScrollSurfaceKey,
+                                    activeScrollTelemetryToken, pose.generation(), pose.x(), pose.y(),
+                                    latestCaptureWidth, latestCaptureHeight, liveViewport.width(),
+                                    liveViewport.height(), activeApplicationWindowId.get())
+                                    == LateQualityPresentation.Match.MATCH
+                            && pendingLateQualityPresentation.acquire(
+                                    lateQualityForScene, lateQualityForScene.surfaceKey.isEmpty());
+                    List<Detection> eligible = lateQualityPublished
+                            ? presentationRenderRegions : cachedRenderRegions;
+                    regionsForView = spatialCacheExperiment
+                            ? spatialRegionCache.revalidatePresentation(
+                                    candidate.scene == null ? null : candidate.scene.spatialFrame,
+                                    publishedAt, cachedRenderRegions, eligible)
+                            : eligible;
+                    overlay.setTapSourceLabOwned(candidate.labCensorFrame);
+                    overlay.updateWorldWithCache(
+                            renderTracks, regionsForView, width, height, overlayFrame,
+                            alignment.scrollX, alignment.scrollY,
+                            requestedScrollX, requestedScrollY,
+                            publicationViewport.width(), publicationViewport.height(), frameRenderReference);
+                    boolean added = lateQualityPublished && !lateQualityRegions.isEmpty();
+                    pendingLateQualityPresentation.markDisplayed(added ? lateQualityForScene : null);
+                    if (BuildConfig.IMMEDIATE_QUALITY_EXPERIMENT || added) {
+                        displayedQualityBasis = new DisplayedQualityBasis(overlay,
+                                new LateQualityPresentationGate.Stamp(candidate.fastSubmissionSequence,
+                                        requestedEpoch, candidate.visualDocumentEpoch, candidate.scrollSurfaceKey,
+                                        activeScrollTelemetryToken, inferenceMotionGeneration,
+                                        alignment.scrollX, alignment.scrollY, width, height,
+                                        publicationViewport.width(), publicationViewport.height(),
+                                        candidate.captureWindowId, candidate.scrollSurfaceKey.isEmpty()),
+                                !capturePhaseUncertain, BuildConfig.IMMEDIATE_QUALITY_EXPERIMENT
+                                        ? renderTracks : Collections.emptyList(), cachedRenderRegions, frameRenderReference);
+                        scheduleImmediateQualityRefresh();
+                    } else {
+                        displayedQualityBasis = null;
+                    }
                 }
                 if (spatialCacheExperiment) {
                     int admitted = overlay.admittedCachedRegionCount(cachedRenderRegions);
@@ -4556,7 +4546,7 @@ final class AccessibilityLegacyPipeline {
         // Continuous fast observations are reprojected before tracking and presentation. Closing
         // their transaction here discards useful work even when no newer capture exists.
         invalidateNonReprojectableSceneForMotion();
-        clearLateQualityPresentation("motion");
+        clearLateQualityPresentation("motion", true);
         discardPendingQualityInference();
         resetTextConfirmationForMotion();
         long receivedAt = Math.max(0L, receivedUptimeMillis);
@@ -4655,6 +4645,8 @@ final class AccessibilityLegacyPipeline {
                             ? spatialRegionCache.revalidatePresentation(queriedSpatialFrame,
                                     SystemClock.uptimeMillis(), cachedForFrame, cachedForFrame)
                             : cachedForFrame;
+                    // This cache query supersedes the last temporary addition and its expiry.
+                    pendingLateQualityPresentation.markDisplayed(null);
                     target.offsetContentWithWorldCache(
                             dx, dy, allowPrediction, effectiveAt, regionsForEvent,
                             cacheSourceWidth, cacheSourceHeight,
@@ -4828,7 +4820,7 @@ final class AccessibilityLegacyPipeline {
         qualityTilePassSequence.set(0L);
         qualityReservationUntilUptime.set(0L);
         wakeCaptureAt(SystemClock.uptimeMillis());
-        clearLateQualityPresentation("structural-clear");
+        clearLateQualityPresentation("structural-clear", false);
         preemptQualityInference("quality-cleared");
     }
 
@@ -7214,10 +7206,12 @@ final class AccessibilityLegacyPipeline {
         final List<TrackedObject> tracks;
         final List<Detection> baseRegions;
         final RenderSourceReference renderReference;
+        final OverlayController owner;
 
-        DisplayedQualityBasis(LateQualityPresentationGate.Stamp stamp, boolean phaseCertain,
+        DisplayedQualityBasis(OverlayController owner, LateQualityPresentationGate.Stamp stamp, boolean phaseCertain,
                 List<TrackedObject> tracks, List<Detection> baseRegions,
                 RenderSourceReference renderReference) {
+            this.owner = owner;
             this.stamp = stamp;
             this.phaseCertain = phaseCertain;
             this.renderReference = renderReference;

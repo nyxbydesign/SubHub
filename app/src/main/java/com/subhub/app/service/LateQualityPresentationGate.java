@@ -8,8 +8,13 @@ final class LateQualityPresentationGate {
 
     static Decision decide(Stamp source, Stamp consumer, boolean phaseCertain,
             long capturedAt, long now, long maxAgeMillis) {
-        if (source != null && source.currentOnly && (!phaseCertain || capturedAt <= 0
-                || now < capturedAt || maxAgeMillis <= 0 || now - capturedAt > maxAgeMillis)) {
+        // This overload admits transient observations. Only independently confirmed
+        // cache entries may outlive their camera pose or travel through a reversal.
+        if (source == null || consumer == null || !phaseCertain || capturedAt <= 0
+                || now < capturedAt || maxAgeMillis <= 0 || now - capturedAt > maxAgeMillis
+                || source.applicationWindowId < 0
+                || source.motionGeneration != consumer.motionGeneration
+                || source.cameraX != consumer.cameraX || source.cameraY != consumer.cameraY) {
             return Decision.STALE;
         }
         return decide(source, consumer);
