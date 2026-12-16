@@ -47,6 +47,7 @@ dist/
 .gradle/
 .kotlin/
 **/build/
+**/.cxx/
 *.log
 __pycache__/
 *.py[cod]

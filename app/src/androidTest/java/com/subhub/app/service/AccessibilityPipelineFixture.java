@@ -9,7 +9,7 @@ public final class AccessibilityPipelineFixture {
     public static ForegroundWindowResolver.Candidate application(ScreenshotAccessibilityService host, String target) {
         return AccessibilityDeviceWindows.application(host, target);
     }
-    @androidx.annotation.RequiresApi(34)
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 34)
     public static boolean samePlacement(ScreenshotAccessibilityService host, ForegroundWindowResolver.Candidate before) {
         return AccessibilityDeviceWindows.samePlacement(host, before);
     }

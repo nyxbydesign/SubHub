@@ -272,6 +272,41 @@ public final class InferenceBitmapPreparerAndroidTest {
         }
     }
 
+    /** Called only with the borrowed window screenshot inside its native callback. */
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 34)
+    public static void verifyWindowCopy(Bitmap hardware, android.hardware.HardwareBuffer buffer) throws Exception {
+        var pool = new InferenceBitmapPreparer.WindowReadback();
+        try {
+            Bitmap backing;
+            Bitmap ocr;
+            try (var first = pool.forWindow(hardware, buffer)) {
+                assertNotNull(first);
+                assertPreparedPixelsEqual(hardware, first, 320);
+                assertTrue(first.direct());
+                backing = ownedBacking(first);
+                assertSame(null, first.transferToQuality(new java.util.concurrent.atomic.AtomicReference<>()));
+                ocr = InferenceBitmapPreparer.prepare(hardware, 1024, false, first).bitmap;
+                assertNotSame(backing, ocr);
+                assertEquals(1, first.hardwareCopies());
+                assertEquals(1, first.reuses());
+            }
+            try {
+                assertEquals(0, backing.getPixel(0, 0) & 0x00ffffff);
+                Bitmap expected = InferenceBitmapPreparer.prepare(hardware, 1024, false).bitmap;
+                try { assertTrue(expected.sameAs(ocr)); } finally { expected.recycle(); }
+                try (var second = pool.forWindow(hardware, buffer)) {
+                    assertPreparedPixelsEqual(hardware, second, 512);
+                    assertSame(backing, ownedBacking(second));
+                    pool.clear();
+                    assertFalse(backing.isRecycled());
+                }
+                assertTrue(backing.isRecycled());
+                assertFalse(hardware.isRecycled());
+                assertFalse(buffer.isClosed());
+            } finally { ocr.recycle(); }
+        } finally { pool.clear(); }
+    }
+
     private static Bitmap patternedSoftware() {
         Bitmap source = Bitmap.createBitmap(64, 96, Bitmap.Config.ARGB_8888);
         int[] pattern = new int[64 * 96];

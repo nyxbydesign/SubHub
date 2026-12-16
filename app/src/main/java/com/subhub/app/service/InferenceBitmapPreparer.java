@@ -3,6 +3,7 @@ package com.subhub.app.service;
 import android.graphics.Bitmap;
 import android.graphics.ColorSpace;
 import android.graphics.Matrix;
+import android.hardware.HardwareBuffer;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** Converts a hardware screenshot into the smallest software bitmap needed by ONNX. */
@@ -20,7 +21,7 @@ public final class InferenceBitmapPreparer {
     static SharedSrgbReadback shareSrgbReadback(Bitmap source) {
         if (source == null || source.isRecycled() || !isSrgbHardware(source)
                 || (long) source.getWidth() * source.getHeight() > MAX_SHARED_SOURCE_PIXELS) return null;
-        return new SharedSrgbReadback(source);
+        return new SharedSrgbReadback(source, null, null);
     }
 
     static Prepared prepare(Bitmap source, int inferenceResolution, boolean retainSourceFrame,
@@ -30,6 +31,83 @@ public final class InferenceBitmapPreparer {
         }
         return prepare(source, inferenceResolution, retainSourceFrame);
     }
+
+    /** One cleared software staging bitmap per serial Accessibility capture worker. */
+    static final class WindowReadback {
+        private Bitmap idle;
+        private boolean borrowed, retiring;
+
+        private static final class Native {
+            static final boolean available = load();
+            private static boolean load() {
+                try { System.loadLibrary("subhub_window"); return true; }
+                catch (UnsatisfiedLinkError unavailable) { return false; }
+            }
+        }
+
+        @androidx.annotation.RequiresApi(34)
+        SharedSrgbReadback forWindow(Bitmap source, HardwareBuffer buffer) {
+            if (buffer == null || buffer.isClosed() || buffer.getLayers() != 1
+                    || buffer.getFormat() != HardwareBuffer.RGBA_8888
+                    || (long) buffer.getWidth() * buffer.getHeight() > 4_194_304L
+                    || (buffer.getUsage() & HardwareBuffer.USAGE_PROTECTED_CONTENT) != 0
+                    || (buffer.getUsage() & HardwareBuffer.USAGE_CPU_READ_RARELY) == 0
+                    || source == null || source.isRecycled() || !isSrgbHardware(source)
+                    || source.hasAlpha() && !source.isPremultiplied()
+                    || source.getHardwareBuffer() != buffer || !Native.available) return null;
+            return new SharedSrgbReadback(source, this, buffer);
+        }
+
+        private Bitmap read(Bitmap source, HardwareBuffer buffer) {
+            Bitmap pixels;
+            synchronized (this) {
+                if (borrowed) return null;
+                borrowed = true;
+                retiring = false;
+                pixels = idle;
+                idle = null;
+            }
+            boolean copied = false;
+            try {
+                int w = source.getWidth(), h = source.getHeight();
+                if (pixels != null && (pixels.getWidth() != w || pixels.getHeight() != h)) {
+                    pixels.recycle();
+                    pixels = null;
+                }
+                if (pixels == null) pixels = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+                pixels.setDensity(source.getDensity());
+                pixels.setHasAlpha(source.hasAlpha());
+                int status = copyWindow(buffer, pixels);
+                if (status >= 7) throw new IllegalStateException("Window readback unlock failed");
+                if (status != 0) return null;
+                copied = true;
+                return pixels;
+            } finally {
+                if (!copied) {
+                    if (pixels != null) pixels.recycle();
+                    synchronized (this) { borrowed = false; }
+                }
+            }
+        }
+
+        private void release(Bitmap pixels) {
+            // No previous screen content remains available to the next callback.
+            pixels.eraseColor(0);
+            synchronized (this) {
+                borrowed = false;
+                if (!retiring) { idle = pixels; return; }
+            }
+            pixels.recycle();
+        }
+
+        synchronized void clear() {
+            retiring = true;
+            if (idle != null) idle.recycle();
+            idle = null;
+        }
+    }
+
+    private static native int copyWindow(HardwareBuffer source, Bitmap destination);
 
     /** The callback owns the backing until close or explicit handoff to a single quality frame. */
     static final class SharedSrgbReadback implements AutoCloseable {
@@ -41,9 +119,17 @@ public final class InferenceBitmapPreparer {
         private int reuses;
         private int aliasCopies;
 
-        private SharedSrgbReadback(Bitmap source) {
+        private final WindowReadback window;
+        private final HardwareBuffer buffer;
+        private boolean direct;
+
+        private SharedSrgbReadback(Bitmap source, WindowReadback window, HardwareBuffer buffer) {
             this.source = source;
+            this.window = window;
+            this.buffer = buffer;
         }
+
+        boolean direct() { return direct; }
 
         int hardwareCopies() { return hardwareCopies; }
         int reuses() { return reuses; }
@@ -57,7 +143,9 @@ public final class InferenceBitmapPreparer {
                 if (attempted) return InferenceBitmapPreparer.prepare(source, inferenceResolution, retainSourceFrame);
                 attempted = true;
                 long started = System.nanoTime();
-                backing = source.copy(Bitmap.Config.ARGB_8888, false);
+                if (window != null) backing = window.read(source, buffer);
+                direct = backing != null;
+                if (!direct) backing = source.copy(Bitmap.Config.ARGB_8888, false);
                 copyNanos = System.nanoTime() - started;
                 if (backing == null) return null;
                 hardwareCopies++;
@@ -83,7 +171,7 @@ public final class InferenceBitmapPreparer {
         // a software source across callbacks. The other keeps its hardware buffer.
         Bitmap transferToQuality(AtomicReference<Bitmap> slot) {
             Bitmap owned = backing;
-            if (closed || owned == null || owned.getAllocationByteCount() > 16 * 1024 * 1024
+            if (closed || direct || owned == null || owned.getAllocationByteCount() > 16 * 1024 * 1024
                     || !slot.compareAndSet(null, owned)) return null;
             backing = null;
             closed = true;
@@ -95,7 +183,9 @@ public final class InferenceBitmapPreparer {
             closed = true;
             Bitmap owned = backing;
             backing = null;
-            if (owned != null) owned.recycle();
+            if (owned == null) return;
+            if (direct) window.release(owned);
+            else owned.recycle();
         }
     }
 

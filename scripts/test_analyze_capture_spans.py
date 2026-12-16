@@ -58,6 +58,17 @@ class CaptureSpanTest(unittest.TestCase):
                       [span("ocr-reused", 230)], [span("ocr-other", 245)]):
             self.assertEqual(1, analyze(self.full() + extra)["counts"]["invalidRequests"])
 
+    def test_direct_window_records_require_a_hardware_source(self):
+        for flag, key in (("true", "directWindow"), ("false", "otherPreparation")):
+            lines = self.full()
+            lines[4] += f" directWindow={flag} source=1344x2992 output=144x320"
+            self.assertEqual(1, analyze(lines)["counts"][key])
+        for hardware, flag in (("false", "true"), ("true", "other")):
+            lines = self.full()
+            lines[4] = lines[4].replace("=true", "=" + hardware) + " directWindow=" + flag
+            self.assertEqual(1, analyze(lines)["malformedRecords"])
+        self.assertNotIn("directWindow", analyze(self.full())["counts"])
+
     def test_unknown_fields_are_visible(self):
         report = analyze(self.full() + [span("fast-ready", 255) + " future=1"])
         self.assertEqual(1, report["malformedRecords"])

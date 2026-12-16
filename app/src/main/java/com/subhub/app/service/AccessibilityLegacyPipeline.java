@@ -511,6 +511,8 @@ final class AccessibilityLegacyPipeline {
     private final AtomicLong legacyFastNativeRuns = new AtomicLong();
     private final AtomicLong legacyFastReuses = new AtomicLong();
     private final AtomicReference<Bitmap> qualityReadback = new AtomicReference<>();
+    private final InferenceBitmapPreparer.WindowReadback windowReadback =
+            new InferenceBitmapPreparer.WindowReadback();
     private final AtomicLong sharedSrgbHardwareCopies = new AtomicLong();
     private final AtomicLong sharedSrgbReuses = new AtomicLong();
     private final AtomicLong sharedSrgbAliasCopies = new AtomicLong();
@@ -1123,6 +1125,7 @@ final class AccessibilityLegacyPipeline {
             Runnable dispose = () -> {
               try { exact.cleanup(() -> {
                 if (motionEstimator != null) { motionEstimator.close(); motionEstimator = null; }
+                windowReadback.clear();
                 if (preparedFrameRecorder != null) { preparedFrameRecorder.close(); preparedFrameRecorder = null; }
                 if (chromeGeometryProbe != null) { chromeGeometryProbe.close(); chromeGeometryProbe = null; }
                 managedBackReturned = true;
@@ -1979,8 +1982,14 @@ final class AccessibilityLegacyPipeline {
             TextSmutConfig text = textSmutConfig;
             boolean shareOcr = usesScreenshotOcr(currentConfig) && text != null && text.isEnabled()
                     && Math.max(wrapped.getWidth(), wrapped.getHeight()) > fastFrameResolution;
+            // The reusable window copy cannot escape to an asynchronous quality crop.
+            boolean directCandidate = !qualityRefine && sharedReadback == null && captureWindow
+                    && captureTime.valid;
+            if (directCandidate && Build.VERSION.SDK_INT >= 34) {
+                sharedReadback = windowReadback.forWindow(wrapped, buffer);
+            }
             boolean shareFast = shareQuality || (sharedReadback == null
-                    ? shareOcr : mayShareCpuReadback(imageSource, requestedWindowId));
+                    ? shareOcr : directCandidate || mayShareCpuReadback(imageSource, requestedWindowId));
             if (shareFast && sharedReadback == null) {
                 sharedReadback = InferenceBitmapPreparer.shareSrgbReadback(wrapped);
             }
@@ -1992,6 +2001,7 @@ final class AccessibilityLegacyPipeline {
                         + " scaleUs=" + prepared.scaleNanos / 1_000L
                         + " readbackUs=" + prepared.readbackNanos / 1_000L
                         + " hardwareReadback=" + prepared.hardwareReadback
+                        + " directWindow=" + (sharedReadback != null && sharedReadback.direct())
                         + " source=" + prepared.sourceWidth + 'x' + prepared.sourceHeight
                         + " output=" + prepared.bitmap.getWidth() + 'x'
                         + prepared.bitmap.getHeight());
@@ -6585,6 +6595,7 @@ final class AccessibilityLegacyPipeline {
         }
         if (!recognitionActive && overlay == null) return;
         recognitionActive = false;
+        windowReadback.clear();
         stopExperimentalAnchorSampler();
         durationChanged();
         captureEpoch.invalidate();
@@ -7350,6 +7361,7 @@ final class AccessibilityLegacyPipeline {
                     if (motionEstimator != null) motionEstimator.close();
                     motionEstimator = null;
                 });
+                disposeLegacy(windowReadback::clear);
                 if (preparedFrameRecorder != null) disposeLegacy(preparedFrameRecorder::close);
                 if (chromeGeometryProbe != null) disposeLegacy(chromeGeometryProbe::close);
                 legacyCaptureCleanupReturned = true;

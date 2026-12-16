@@ -593,6 +593,14 @@ public final class NativeImageSizeAndroidTest {
                 .put("platformRecycleInvalidationAsserted", false).put("modelOrPolicyAcceptanceAsserted", false);
     }
 
+    @Test public void windowReadbackMatchesSoftwareAndRetiresScratch() throws Exception {
+        try (Observation frame = observe("large", null)) {
+            assertNotNull(frame.bitmap);
+            assertTrue(records.getJSONObject(records.length() - 1).getBoolean("directVerified"));
+        }
+        passed = true;
+    }
+
     @Test public void windowBufferReportsItsOwnReadbackCapabilities() throws Exception {
         try (Observation observation = observe("text", null)) {
             JSONObject capture = records.getJSONObject(records.length() - 1);
@@ -1416,7 +1424,13 @@ public final class NativeImageSizeAndroidTest {
                                     android.graphics.ColorSpace.Named.SRGB).equals(value.getColorSpace()));
                     Bitmap hardware = Bitmap.wrapHardwareBuffer(buffer, value.getColorSpace());
                     if (hardware == null) throw new IllegalStateException("Missing hardware screenshot");
-                    try { image.set(hardware.copy(Bitmap.Config.ARGB_8888, false)); } finally { hardware.recycle(); }
+                    try {
+                        if ("windowReadbackMatchesSoftwareAndRetiresScratch".equals(testName.getMethodName())) {
+                            com.subhub.app.service.InferenceBitmapPreparerAndroidTest.verifyWindowCopy(hardware, buffer);
+                            descriptor.put("directVerified", true);
+                        }
+                        image.set(hardware.copy(Bitmap.Config.ARGB_8888, false));
+                    } finally { hardware.recycle(); }
                 } catch (Exception | Error error) { failure.set(error); } finally { captured.countDown(); }
             }
             @Override public void onFailure(int code) { failure.set(new IllegalStateException("Native window screenshot failure " + code)); captured.countDown(); }

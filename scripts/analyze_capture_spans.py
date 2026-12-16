@@ -65,6 +65,12 @@ def analyze(lines, start=None, end=None):
             request = requests.setdefault(request_id, {"stages": {}, "bad": False})
             expected = ({"id", "stage", "uptimeMs", "requestAgeMs"} if match[1] == "CAPTURE_SPAN"
                         else {"id", "scaleUs", "readbackUs", "hardwareReadback"})
+            if match[1] == "CAPTURE_PREPARE" and "directWindow" in fields:
+                expected.add("directWindow")
+                if fields["directWindow"] not in ("true", "false") or (
+                        fields["directWindow"] == "true" and fields.get("hardwareReadback") != "true"):
+                    raise ValueError("Invalid window readback")
+                request["direct"] = fields["directWindow"] == "true"
             if match[1] == "CAPTURE_PREPARE" and ("source" in fields or "output" in fields):
                 expected.update(("source", "output"))
             if (len(fields) != len(pairs) or set(fields) != expected
@@ -145,6 +151,8 @@ def analyze(lines, start=None, end=None):
             if "prepare-start" not in stages or "prepare-end" not in stages:
                 counts["unpairedPreparation"] += 1
             else:
+                if "direct" in request:
+                    counts["directWindow" if request["direct"] else "otherPreparation"] += 1
                 samples["scaleApiMs"].append(request["prepare"][0])
                 samples["explicitReadbackMs"].append(request["prepare"][1])
     return {"schema": 2, "requests": len(requests), "malformedRecords": malformed,
