@@ -26,7 +26,7 @@ public final class ScrollFrameMotionEstimatorAndroidTest {
         ScrollFrameMotionEstimator estimator = new ScrollFrameMotionEstimator();
         try {
             assertNotNull(hardware);
-            assertNotNull(estimator.update(hardware));
+            assertNotNull(estimator.update(hardware, estimator.sampleEpoch()));
         } finally {
             estimator.close();
             if (hardware != null && !hardware.isRecycled()) hardware.recycle();

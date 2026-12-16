@@ -40,6 +40,29 @@ public final class ScrollFrameMotionEstimatorTest {
         assertFalse(motion.moved);
     }
 
+    @Test public void resetDuringReadbackRequiresTwoFreshSamples() {
+        ScrollFrameMotionEstimator estimator = new ScrollFrameMotionEstimator();
+        long stale = estimator.sampleEpoch();
+        estimator.reset();
+        long fresh = estimator.sampleEpoch();
+        assertFalse(estimator.acceptPixels(rgbFrame(0), 540, 960, stale).moved());
+        assertFalse(estimator.acceptPixels(rgbFrame(7), 540, 960, fresh).moved());
+        assertEquals(-70, estimator.acceptPixels(rgbFrame(14), 540, 960, fresh).dy);
+        assertEquals(70, estimator.acceptPixels(rgbFrame(7), 540, 960, fresh).dy);
+        estimator.reset();
+        assertFalse(estimator.acceptPixels(rgbFrame(21), 540, 960, estimator.sampleEpoch()).moved());
+    }
+
+    private static int[] rgbFrame(int offset) {
+        int[] pixels = new int[54 * 96];
+        for (int i = 0; i < pixels.length; i++) {
+            int x = i % 54, y = i / 54 + offset;
+            int value = (x * 37 + y * 17 + x * y * 3 + (x ^ y) * 11) & 255;
+            pixels[i] = 0xff000000 | value * 0x010101;
+        }
+        return pixels;
+    }
+
     private static int[] patternedFrame() {
         int[] values = new int[WIDTH * HEIGHT];
         for (int y = 0; y < HEIGHT; y++) {

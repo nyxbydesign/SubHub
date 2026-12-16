@@ -25,7 +25,9 @@ final class ScrollFrameMotionEstimator implements AutoCloseable {
     private long appliedResetGeneration;
     private boolean ready;
 
-    synchronized Motion update(Bitmap frame) {
+    long sampleEpoch() { return resetGeneration.get(); }
+
+    synchronized Motion update(Bitmap frame, long epoch) {
         if (frame == null || frame.isRecycled()) return Motion.NONE;
         Bitmap scaled = null;
         Bitmap readable = null;
@@ -45,15 +47,21 @@ final class ScrollFrameMotionEstimator implements AutoCloseable {
             }
             if (scaled != null && scaled != frame && !scaled.isRecycled()) scaled.recycle();
         }
+        return acceptPixels(pixels, frame.getWidth(), frame.getHeight(), epoch);
+    }
+
+    synchronized Motion acceptPixels(int[] pixels, int width, int height, long epoch) {
+        // The image belongs to the epoch before readback. A concurrent reset must
+        // discard it, otherwise the next pair can include already applied motion.
+        if (epoch != resetGeneration.get()) return Motion.NONE;
         for (int index = 0; index < pixels.length; index++) {
             int color = pixels[index];
             current[index] = (((color >>> 16) & 0xff) * 3
                     + ((color >>> 8) & 0xff) * 6 + (color & 0xff)) / 10;
         }
-        long requestedReset = resetGeneration.get();
-        if (requestedReset != appliedResetGeneration) {
+        if (epoch != appliedResetGeneration) {
             ready = false;
-            appliedResetGeneration = requestedReset;
+            appliedResetGeneration = epoch;
         }
         if (!ready) {
             swapFrames();
@@ -62,10 +70,10 @@ final class ScrollFrameMotionEstimator implements AutoCloseable {
         }
         SampleMotion sampleMotion = estimate(previous, current, SAMPLE_WIDTH, SAMPLE_HEIGHT);
         swapFrames();
-        if (!sampleMotion.moved) return Motion.NONE;
+        if (epoch != resetGeneration.get() || !sampleMotion.moved) return Motion.NONE;
         return new Motion(
-                Math.round(sampleMotion.dx * frame.getWidth() / (float) SAMPLE_WIDTH),
-                Math.round(sampleMotion.dy * frame.getHeight() / (float) SAMPLE_HEIGHT));
+                Math.round(sampleMotion.dx * width / (float) SAMPLE_WIDTH),
+                Math.round(sampleMotion.dy * height / (float) SAMPLE_HEIGHT));
     }
 
     void reset() {
@@ -94,8 +102,8 @@ final class ScrollFrameMotionEstimator implements AutoCloseable {
         int bestY = 0;
         int horizontalLimit = Math.min(MAX_DX, Math.max(1, width / 12));
         int verticalLimit = Math.min(MAX_DY, Math.max(2, height / 3));
-        // Coarse-to-fine search retains the exact final displacement while scoring roughly half
-        // as many candidates on Ultra's 25 Hz motion path.
+        if (stationary.average == 0f) return SampleMotion.NONE;
+        // Search the full horizontal range on alternate rows, then refine locally.
         for (int dy = -verticalLimit; dy <= verticalLimit; dy += 2) {
             for (int dx = -horizontalLimit; dx <= horizontalLimit; dx++) {
                 if (dx == 0 && dy == 0) continue;
@@ -123,12 +131,27 @@ final class ScrollFrameMotionEstimator implements AutoCloseable {
                 }
             }
         }
+        // A detailed feed can have no correlation one row either side of the
+        // true shift. Check skipped vertical offsets before rejecting motion.
+        if (!material(best, stationary)) {
+            for (int dy = 1 - verticalLimit; dy < verticalLimit; dy += 2) {
+                if (dy >= refineTop && dy <= refineBottom) continue;
+                Score candidate = score(previous, current, width, height, 0, dy);
+                if (candidate.features >= MIN_FEATURES && candidate.coveredBands >= 3
+                        && candidate.average < best.average) {
+                    best = candidate;
+                    bestX = 0;
+                    bestY = dy;
+                }
+            }
+        }
+        return material(best, stationary) ? new SampleMotion(bestX, bestY, true) : SampleMotion.NONE;
+    }
+
+    private static boolean material(Score best, Score stationary) {
         // Require a material global improvement. Local GIF/video animation should not drag every
         // censor, while actual scrolling aligns edges across most of the sampled feed.
-        boolean material = (bestX != 0 || bestY != 0)
-                && best.average <= 38f
-                && best.average <= stationary.average * 0.78f;
-        return material ? new SampleMotion(bestX, bestY, true) : SampleMotion.NONE;
+        return best.average <= 38f && best.average <= stationary.average * 0.78f;
     }
 
     private static Score score(

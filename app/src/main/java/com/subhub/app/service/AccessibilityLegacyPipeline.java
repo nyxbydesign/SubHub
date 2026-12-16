@@ -1922,11 +1922,13 @@ final class AccessibilityLegacyPipeline {
                     + " eventDeliveryDelayMs=" + capturePhase.maximumDeliveryDelayMs);
             // The last applied event can look old while newer deltas await owner resolution.
             // Reset the image baseline across that interval instead of measuring it twice.
-            boolean estimateFrameMotion = !hasPendingScrollLookup() && shouldEstimateFrameMotion(
+            long sampleEpoch = motionEstimator == null ? 0L : motionEstimator.sampleEpoch();
+            boolean estimateFrameMotion = !hasPendingScrollLookup()
+                    && sampledGeneration == motionGeneration.get() && shouldEstimateFrameMotion(
                     currentConfig, motionSampledAt, lastScrollTraceEventUptime);
             ScrollFrameMotionEstimator.Motion motion = motionEstimator == null
                     || !estimateFrameMotion
-                    ? ScrollFrameMotionEstimator.Motion.NONE : motionEstimator.update(wrapped);
+                    ? ScrollFrameMotionEstimator.Motion.NONE : motionEstimator.update(wrapped, sampleEpoch);
             if (!estimateFrameMotion && motionEstimator != null) motionEstimator.reset();
             if (motion.moved()) {
                 ScrollSnapshot applied = applyFrameMotion(
