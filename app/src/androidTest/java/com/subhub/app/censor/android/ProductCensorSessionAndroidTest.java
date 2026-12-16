@@ -2407,6 +2407,49 @@ public final class ProductCensorSessionAndroidTest {
         await("Old capture, auxiliary windows and callback queues retire", () -> legacyCoreRetired(pipeline));
     }
 
+    @Test public void queuedNativeScanHandsOffToReinitializedSettings() throws Exception {
+        assertTrue(qualification.edit().putBoolean("enabled", false).commit());
+        String component = new ComponentName(context, ScreenshotAccessibilityService.class).flattenToString();
+        secure(previousServices == null || previousServices.isEmpty() ? component : previousServices + ":" + component, 1);
+        await("Ordinary Accessibility service active", ScreenshotAccessibilityService::isRecognitionActive);
+        Object pipeline = boundCensorService();
+        await("Ordinary screenshots are being acquired", () -> legacyHasCapture(pipeline));
+        var text = (java.util.concurrent.ExecutorService) censorField(pipeline, "textWorker");
+        var busy = (AtomicBoolean) censorField(pipeline, "textRefreshRunning");
+        Hold held = hold();
+        text.execute(held::run);
+        try {
+            assertTrue(held.entered.await(5, TimeUnit.SECONDS));
+            literalTarget("porn");
+            assertTrue(preferences.edit().putBoolean(SettingsRepository.KEY_TEXT_SMUT_ENABLED, true).commit());
+            await("Initial native request queued", 5000, busy::get);
+            Object initial = censorField(pipeline, "textSmutConfig");
+            Object lastRead = censorField(pipeline, "lastTextRefreshMillis");
+            // Repeat the activation handoff while the first scan still owns the worker.
+            var initialize = pipeline.getClass().getDeclaredMethod("schedulePipelineInitialization");
+            initialize.setAccessible(true);
+            initialize.invoke(pipeline);
+            await("New settings installed before releasing the stale scan", 3000, () -> {
+                try { return censorField(pipeline, "textSmutConfig") != initial; }
+                catch (Exception failure) { throw new AssertionError(failure); }
+            });
+            Object current = censorField(pipeline, "textSmutConfig");
+            assertTrue(busy.get());
+            assertEquals(lastRead, censorField(pipeline, "lastTextRefreshMillis"));
+            held.release.countDown();
+            // No second target, settings write, or test-driven refresh.
+            await("Only current settings confirm the unchanged caption", () -> {
+                try {
+                    Object snapshot = censorField(pipeline, "cachedAccessibilityText");
+                    return censorField(snapshot, "config") == current
+                            && !((List<?>) censorField(snapshot, "detections")).isEmpty();
+                } catch (Exception failure) { throw new AssertionError(failure); }
+            });
+            assertSame(current, censorField(pipeline, "textSmutConfig"));
+            assertEquals(Boolean.FALSE, censorField(pipeline, "textCleanupFailed"));
+        } finally { held.release.countDown(); }
+    }
+
     @Test public void ordinaryAccessibilityUnbindDrainsQueuedTextWithoutInterruptingOwner() throws Exception {
         assertTrue(qualification.edit().putBoolean("enabled", false).commit());
         String component = new ComponentName(context, ScreenshotAccessibilityService.class).flattenToString();

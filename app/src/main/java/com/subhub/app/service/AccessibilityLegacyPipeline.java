@@ -471,7 +471,7 @@ final class AccessibilityLegacyPipeline {
     private final AtomicBoolean rectangularFastInputReported = new AtomicBoolean();
     private final AtomicLong startupSessionSequence = new AtomicLong();
     private final AtomicBoolean hardcoreGuardRefreshQueued = new AtomicBoolean();
-    private final AtomicBoolean textRefreshRequested = new AtomicBoolean(true);
+    private final NativeTextDemand textDemand = new NativeTextDemand();
     private final AtomicBoolean textRefreshRunning = new AtomicBoolean();
     private final Object textSubmissionLock = new Object();
     private volatile boolean textCleanupFailed;
@@ -1422,6 +1422,8 @@ final class AccessibilityLegacyPipeline {
             long startupSession = activeStartupSession;
             detectorConfig = config;
             textSmutConfig = settings.loadTextSmutConfig();
+            // The new object revokes scans already queued during passive warmup.
+            textDemand.request();
             warmTextModels(config);
             if (!running || screenRetirementFailed || captureEpoch.token() != epoch
                     || !censorScreen.isCurrent(screenGeneration)) return;
@@ -4998,7 +5000,7 @@ final class AccessibilityLegacyPipeline {
         offsetVisualGeometryHistory(dx, dy);
         if (!usesContinuousMotionInference(detectorConfig)) discardPendingInference();
         dwellTracker.onScroll();
-        textRefreshRequested.set(true);
+        textDemand.request();
         invalidateAccessibilityTextSnapshot();
         invalidateOcrForMotion();
         main.removeCallbacks(settledTextRefresh);
@@ -5366,7 +5368,7 @@ final class AccessibilityLegacyPipeline {
     private void requestTextRefresh() {
         TextSmutConfig config = textSmutConfig;
         if (!running || !recognitionActive || textCleanupFailed || textWorker == null || config == null
-                || !config.isEnabled() || !textRefreshRequested.get()) return;
+                || !config.isEnabled() || !textDemand.pending()) return;
         long nowUptime = SystemClock.uptimeMillis();
         long contentWait = contentTextRefreshDelayMs(
                 nowUptime, lastTextContentChangeUptime, textContentBurstStartedUptime);
@@ -5375,23 +5377,32 @@ final class AccessibilityLegacyPipeline {
             main.postDelayed(settledTextRefresh, contentWait);
             return;
         }
-        long wait = textScanStartDelayMs(
+        long wait = Math.max(textDemand.delay(nowUptime), textScanStartDelayMs(
                 nowUptime, lastMotionUptime,
-                System.currentTimeMillis(), lastTextRefreshMillis);
+                System.currentTimeMillis(), lastTextRefreshMillis));
         if (wait > 0L) {
             main.removeCallbacks(settledTextRefresh);
             main.postDelayed(settledTextRefresh, wait);
             return;
         }
         if (!textRefreshRunning.compareAndSet(false, true)) return;
+        NativeTextDemand.Scan demand = textDemand.take(nowUptime);
+        if (demand == null) {
+            finishTextRefresh();
+            return;
+        }
         cancelPendingTextConfirmation();
-        textRefreshRequested.set(false);
         long epoch = captureEpoch.token();
+        if (config != textSmutConfig) {
+            textDemand.request();
+            finishTextRefresh();
+            return;
+        }
         int captureWidthAtRequest = latestCaptureWidth;
         int captureHeightAtRequest = latestCaptureHeight;
         Runnable work = () -> {
             if (!isCurrentTextRequest(epoch, config)) {
-                textRefreshRunning.set(false);
+                finishTextRefresh();
                 return;
             }
             long scanStartedUptime = SystemClock.uptimeMillis();
@@ -5408,7 +5419,11 @@ final class AccessibilityLegacyPipeline {
                 if (!isCurrentTextRequest(epoch, config)) return;
                 root = accessibilityTextRoot();
                 long rootReadyUptime = SystemClock.uptimeMillis();
-                if (root == null || !isCurrentTextRequest(epoch, config)) return;
+                if (!isCurrentTextRequest(epoch, config)) return;
+                if (root == null) {
+                    textDemand.missingRoot(demand, rootReadyUptime + MIN_TEXT_REFRESH_MS);
+                    return;
+                }
                 Rect screen = screenBounds();
                 TextDetectionCoordinateMapper.CaptureBasis basis = TextDetectionCoordinateMapper.captureOrScreen(
                         captureWidthAtRequest, captureHeightAtRequest, screen.width(), screen.height());
@@ -5434,7 +5449,7 @@ final class AccessibilityLegacyPipeline {
                         scanScroll.scrollX, scanScroll.scrollY,
                         currentScroll.scrollX, currentScroll.scrollY)
                         || textSceneGeneration.get() != scanSceneGeneration) {
-                    textRefreshRequested.set(true);
+                    textDemand.request();
                     CensorLabLog.i(TAG, "TEXT_SCAN discarded=stale candidates=" + mapped.size()
                             + " durationMs=" + (mappedUptime - scanStartedUptime)
                             + " rootMs=" + (rootReadyUptime - scanStartedUptime)
@@ -5459,7 +5474,7 @@ final class AccessibilityLegacyPipeline {
                 if (contentChangedDuringScan
                         && contentQuietMs < CONTENT_TEXT_REFRESH_MS
                         && textContentStaleRetries.getAndIncrement() < 1) {
-                    textRefreshRequested.set(true);
+                    textDemand.request();
                     CensorLabLog.i(TAG, "TEXT_SCAN discarded=content-active candidates=" + mapped.size()
                             + " durationMs=" + (mappedUptime - scanStartedUptime)
                             + " contentGeneration=" + scanContentGeneration + "->"
@@ -5527,7 +5542,7 @@ final class AccessibilityLegacyPipeline {
                 }
                 if (isCurrentTextRequest(epoch, config) && !targetedConfirmation && scene.getPendingCandidates() > 0
                         && (candidateScan < 2 || bestEffortContentSnapshot)) {
-                    textRefreshRequested.set(true);
+                    textDemand.request();
                     main.postDelayed(settledTextRefresh, MIN_TEXT_REFRESH_MS);
                 }
             } catch (AccessibilityTextSmutDetector.NodeCleanupFailure | Error failure) {
@@ -5536,14 +5551,7 @@ final class AccessibilityLegacyPipeline {
                 try { if (root != null) root.recycle(); }
                 catch (RuntimeException | Error failure) { failTextCleanup(failure); }
                 closeTextScan(scan);
-                textRefreshRunning.set(false);
-                if (textRefreshRequested.get() && isCurrentTextRequest(epoch, config)) {
-                    long retryNowUptime = SystemClock.uptimeMillis();
-                    long retryDelay = textRefreshDelayAfterMotion(
-                            retryNowUptime, lastMotionUptime);
-                    main.removeCallbacks(settledTextRefresh);
-                    main.postDelayed(settledTextRefresh, retryDelay);
-                }
+                finishTextRefresh();
             }
         };
         try {
@@ -5553,6 +5561,17 @@ final class AccessibilityLegacyPipeline {
             failTextCleanup(uncertain);
             textRefreshRunning.set(false);
         }
+    }
+
+    private void finishTextRefresh() {
+        textRefreshRunning.set(false);
+        // A stale worker cannot publish, but it may have occupied the lane when
+        // the next scope requested a scan. The callback reads fresh authority.
+        if (!running || !recognitionActive || textCleanupFailed || !textDemand.pending()) return;
+        long now = SystemClock.uptimeMillis();
+        long delay = Math.max(textDemand.delay(now), textRefreshDelayAfterMotion(now, lastMotionUptime));
+        main.removeCallbacks(settledTextRefresh);
+        main.postDelayed(settledTextRefresh, delay);
     }
 
     private void scheduleTextCandidateConfirmation(
@@ -5584,7 +5603,7 @@ final class AccessibilityLegacyPipeline {
                 if (!textRefreshRunning.compareAndSet(false, true)) {
                     closeTextScan(scan);
                     if (isCurrentTextRequest(epoch, config)) {
-                        textRefreshRequested.set(true);
+                        textDemand.request();
                         main.post(settledTextRefresh);
                     }
                     return;
@@ -5655,17 +5674,13 @@ final class AccessibilityLegacyPipeline {
                     lastTextRefreshMillis = System.currentTimeMillis();
                     if (scene.getPendingCandidates() > 0
                             && accessibilityCandidateScans.get() < 2) {
-                        textRefreshRequested.set(true);
+                        textDemand.request();
                     }
                 } catch (AccessibilityTextSmutDetector.NodeCleanupFailure | Error failure) {
                     failTextCleanup(failure);
                 } finally {
                     closeTextScan(scan);
-                    textRefreshRunning.set(false);
-                    if (textRefreshRequested.get() && isCurrentTextRequest(epoch, config)) {
-                        main.removeCallbacks(settledTextRefresh);
-                        main.post(settledTextRefresh);
-                    }
+                    finishTextRefresh();
                 }
             }, TEXT_CANDIDATE_CONFIRM_MS);
             if (!queued && pendingTextConfirmation.compareAndSet(scan, null)) closeTextScan(scan);
@@ -6286,7 +6301,7 @@ final class AccessibilityLegacyPipeline {
         cancelPendingTextConfirmation();
         warmTextModels(config);
         if (!usesScreenshotOcr(config)) cachedOcrText = TextDetectionSnapshot.EMPTY;
-        textRefreshRequested.set(true);
+        textDemand.request();
         if (recognitionActive && fastDetector == null && previousConfig != null
                 && previousConfig.getEnabledCategories().isEmpty() && !config.getEnabledCategories().isEmpty())
             schedulePipelineInitialization(true);
@@ -6614,7 +6629,7 @@ final class AccessibilityLegacyPipeline {
             // Keep screenshot motion as a fallback for custom views which omit deltas.
             lastMotionUptime = SystemClock.uptimeMillis();
             settledInferenceNeeded.set(true);
-            textRefreshRequested.set(true);
+            textDemand.request();
             main.removeCallbacks(settledTextRefresh);
             main.postDelayed(settledTextRefresh, SETTLED_SCROLL_REFRESH_MS);
         }
@@ -6680,7 +6695,7 @@ final class AccessibilityLegacyPipeline {
             textContentGeneration.incrementAndGet();
             textContentEvents.incrementAndGet();
             textContentChangeTypes.updateAndGet(previous -> previous | contentTypes);
-            textRefreshRequested.set(true);
+            textDemand.request();
             invalidateAccessibilityTextSnapshot();
             if (textContentBurstStartedUptime <= 0L) {
                 textContentBurstStartedUptime = contentChangedAt;
@@ -6917,7 +6932,7 @@ final class AccessibilityLegacyPipeline {
         skippedUnchangedTextPublishes = 0L;
         clearVisualGeometryHistory();
         accessibilityTextCandidatesPresent = false;
-        textRefreshRequested.set(true);
+        textDemand.request();
         main.post(() -> {
             if (overlay != null) {
                 Rect viewport = screenBounds();
@@ -7378,7 +7393,7 @@ final class AccessibilityLegacyPipeline {
         lastScrollTraceEventUptime = 0L;
         touchInteractionActive = false;
         touchTraceStartedUptime = 0L;
-        textRefreshRequested.set(true);
+        textDemand.request();
         main.removeCallbacks(settledTextRefresh);
     }
 
