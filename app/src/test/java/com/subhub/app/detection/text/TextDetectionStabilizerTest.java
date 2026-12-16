@@ -81,6 +81,87 @@ public final class TextDetectionStabilizerTest {
         assertEquals(70, known.getBox().getY());
     }
 
+    @Test public void stationaryReturnUsesFreshGeometryWithoutSpendingASecondMiss() {
+        var stabilizer = new TextDetectionStabilizer();
+        var line = text("line", 10);
+        assertTrue(stabilizer.update(Collections.singletonList(line)).isEmpty());
+        stabilizer.confirmSubset(Collections.singletonList(line));
+        assertEquals(1, stabilizer.updateWithMetrics(Collections.emptyList(), true).getBridgedConfirmed());
+        var fresh = text("line", 10);
+        var returned = stabilizer.updateWithMetrics(Collections.singletonList(fresh), true);
+        assertEquals(1, returned.getConfirmedPresent());
+        assertEquals(0, returned.getPendingCandidates());
+        assertEquals(0, returned.getBridgedConfirmed());
+        org.junit.Assert.assertSame(fresh, returned.getStableDetections().get(0));
+        assertTrue(stabilizer.update(Collections.emptyList()).isEmpty());
+    }
+
+    @Test public void disabledBridgeMovementAndLostIdentityAllRequireNewEvidence() {
+        for (int scenario = 0; scenario < 6; scenario++) {
+            var stabilizer = new TextDetectionStabilizer();
+            var line = text(scenario == 4 ? null : "line", 10);
+            stabilizer.update(Collections.singletonList(line));
+            stabilizer.update(Collections.singletonList(line));
+            stabilizer.update(Collections.emptyList(), scenario != 0);
+            if (scenario == 5) stabilizer.clear();
+            var next = scenario == 2 ? text("line", 500) : scenario == 3 ? text("other", 10) : line;
+            assertTrue(stabilizer.update(Collections.singletonList(next), scenario != 1).isEmpty());
+        }
+    }
+
+    @Test public void aNewLineCannotCancelTheConfirmationOfABridgedMiss() {
+        var stabilizer = new TextDetectionStabilizer();
+        var old = text("old", 10);
+        var next = text("new", 180);
+        stabilizer.update(Collections.singletonList(old));
+        stabilizer.update(Collections.singletonList(old));
+        var mixed = stabilizer.updateWithMetrics(Collections.singletonList(next), true);
+        assertEquals(1, mixed.getStableDetections().size());
+        assertEquals(1, mixed.getPendingCandidates());
+        assertTrue(mixed.needsConfirmation());
+        assertEquals(1, mixed.getBridgedConfirmed());
+        var checked = stabilizer.confirmSubset(Collections.singletonList(next));
+        assertEquals(2, checked.getStableDetections().size());
+        assertEquals(1, checked.getConfirmedPresent());
+        assertEquals(1, checked.getBridgedConfirmed());
+        assertEquals(1, checked.getNewlyConfirmedCandidates());
+    }
+
+    @Test public void revisionChangesBreakBridgesButNotConsecutiveSurvivingLines() {
+        var scope = new TextDetectionStabilizer.ScanScope(1, 2, 3, 4);
+        var line = Collections.singletonList(text("line", 10));
+        for (var changed : Arrays.asList(
+                new TextDetectionStabilizer.ScanScope(2, 2, 3, 4),
+                new TextDetectionStabilizer.ScanScope(1, 3, 3, 4),
+                new TextDetectionStabilizer.ScanScope(1, 2, 4, 4),
+                new TextDetectionStabilizer.ScanScope(1, 2, 3, 5))) {
+            var s = new TextDetectionStabilizer();
+            s.updateWithMetrics(line, true, scope);
+            s.updateWithMetrics(line, true, scope);
+            assertEquals(1, s.updateWithMetrics(Collections.emptyList(), true, scope).getBridgedConfirmed());
+            assertEquals(1, s.updateWithMetrics(line, true, changed).getPendingCandidates());
+            assertEquals(1, s.updateWithMetrics(line, false, scope).getConfirmedPresent());
+            assertEquals(0, s.updateWithMetrics(Collections.emptyList(), true, changed).getBridgedConfirmed());
+        }
+    }
+
+    @Test public void ocrNeedsFollowUpWhenPendingAndMissingCountsBalance() {
+        var s = new TextDetectionStabilizer();
+        var a = text(null, 10).withObservation(Detection.ObservationSource.OCR,
+                Detection.GeometryQuality.EXACT, null);
+        var b = text(null, 150).withObservation(Detection.ObservationSource.OCR,
+                Detection.GeometryQuality.EXACT, null);
+        s.update(Collections.singletonList(a));
+        assertTrue(!s.updateWithMetrics(Collections.singletonList(a), true).needsConfirmation());
+        var changed = s.updateWithMetrics(Collections.singletonList(b), true);
+        assertEquals(1, changed.getStableDetections().size());
+        assertTrue(changed.needsConfirmation());
+        var restored = s.updateWithMetrics(Arrays.asList(a, b), true);
+        assertEquals(1, restored.getPendingCandidates());
+        assertEquals(1, restored.getConfirmedPresent());
+        assertTrue(restored.needsConfirmation());
+    }
+
     private static Detection text(String anchor, int top) {
         return new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", 0.9f,
                 new BBox(20, top, 300, 40), true, false,

@@ -4890,7 +4890,9 @@ final class AccessibilityLegacyPipeline {
                     if (!isCurrentTextRequest(epoch, config)
                             || cameraState.pose().generation() != scanMotionGeneration
                             || textSceneGeneration.get() != scanSceneGeneration) return;
-                    scene = accessibilityTextStabilizer.updateWithMetrics(mapped, bridgeConfirmedMiss);
+                    scene = accessibilityTextStabilizer.updateWithMetrics(mapped, bridgeConfirmedMiss,
+                            new TextDetectionStabilizer.ScanScope(epoch, scanSceneGeneration,
+                                    scanContentGeneration, scanMotionGeneration));
                 }
                 int candidateScan = accessibilityCandidateScans.incrementAndGet();
                 accessibilityTextCandidatesPresent = !mapped.isEmpty();
@@ -5523,13 +5525,12 @@ final class AccessibilityLegacyPipeline {
                                     clearCachedOcr();
                                     return;
                                 }
-                                List<Detection> stable = ocrTextStabilizer.update(projection.map(detections));
-                                stableCount = stable.size();
+                                var scene = ocrTextStabilizer.updateWithMetrics(projection.map(detections), true);
+                                stableCount = scene.getStableDetections().size();
                                 cachedOcrText = new TextDetectionSnapshot(
-                                        stable, sourceWidth, sourceHeight,
+                                        scene.getStableDetections(), sourceWidth, sourceHeight,
                                         scrollX, scrollY, completedAt);
-                                ocrConfirmationRequested.set(
-                                        stable.size() != detections.size());
+                                ocrConfirmationRequested.set(scene.needsConfirmation());
                                 publishTextLane(epoch, "ocr");
                             } finally {
                                 try {

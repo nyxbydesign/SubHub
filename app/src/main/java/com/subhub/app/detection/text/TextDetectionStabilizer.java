@@ -15,8 +15,9 @@ import java.util.Set;
 /** Suppresses one-scan text noise and bridges one missed scan for already confirmed lines. */
 public final class TextDetectionStabilizer {
     private final Map<String, Observation> observations = new HashMap<>();
-    private long generation;
-    private boolean bridgeCurrentMiss;
+    /** Identity of the native scene across complete scans. No text or pixels are retained here. */
+    public record ScanScope(long epoch, long scene, long content, long motion) {}
+    private ScanScope previousScope;
 
     public synchronized List<Detection> update(List<Detection> detections) {
         return updateWithMetrics(detections, true).getStableDetections();
@@ -39,8 +40,13 @@ public final class TextDetectionStabilizer {
     public synchronized UpdateResult updateWithMetrics(
             List<Detection> detections,
             boolean bridgeConfirmedMiss) {
-        generation++;
-        bridgeCurrentMiss = bridgeConfirmedMiss;
+        return updateWithMetrics(detections, bridgeConfirmedMiss, null);
+    }
+
+    public synchronized UpdateResult updateWithMetrics(
+            List<Detection> detections, boolean bridgeConfirmedMiss, ScanScope scope) {
+        boolean canBridge = bridgeConfirmedMiss && java.util.Objects.equals(previousScope, scope);
+        previousScope = scope;
         List<Detection> stable = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         int pending = 0;
@@ -52,11 +58,18 @@ public final class TextDetectionStabilizer {
                 String key = key(detection);
                 if (!seen.add(key)) continue;
                 Observation previous = observations.get(key);
-                int hits = previous != null && previous.lastSeenGeneration == generation - 1
-                        ? previous.hits + 1 : 1;
-                Observation current = new Observation(detection, hits, generation);
-                observations.put(key, current);
-                if (hits >= 2) {
+                boolean consecutive = previous != null && previous.state != State.BRIDGED;
+                // A returning native line may replace its single bridged observation. Geometry
+                // buckets alone cannot identify returning OCR text. Require another fresh pair
+                // before bridging again so alternating noise cannot keep a mask alive.
+                boolean returned = canBridge && previous != null && previous.state == State.BRIDGED
+                        && detection.getSource() == Detection.ObservationSource.ACCESSIBILITY
+                        && previous.detection.getSource() == detection.getSource()
+                        && detection.getAnchorKey() != null && !detection.getAnchorKey().isEmpty()
+                        && detection.getBox().equals(previous.detection.getBox());
+                State state = consecutive ? State.CONFIRMED : returned ? State.RETURNED : State.PENDING;
+                observations.put(key, new Observation(detection, state));
+                if (state != State.PENDING) {
                     stable.add(detection);
                     confirmedPresent++;
                 } else {
@@ -70,19 +83,20 @@ public final class TextDetectionStabilizer {
             Map.Entry<String, Observation> entry = iterator.next();
             if (seen.contains(entry.getKey())) continue;
             Observation value = entry.getValue();
-            long missed = generation - value.lastSeenGeneration;
-            if (bridgeConfirmedMiss && value.hits >= 2 && missed == 1) {
+            if (canBridge && value.state == State.CONFIRMED) {
+                entry.setValue(new Observation(value.detection, State.BRIDGED));
                 stable.add(value.detection);
                 bridged++;
+            } else {
+                iterator.remove();
             }
-            if (missed > 1 || value.hits < 2) iterator.remove();
         }
         return new UpdateResult(stable, pending, confirmedPresent, bridged, 0);
     }
 
     /**
      * Confirms candidates from a cheap targeted node refresh without treating every unprobed
-     * viewport node as missing. The full scan's generation remains authoritative.
+     * viewport node as missing. Only candidates from the latest complete scan can be promoted.
      */
     public synchronized UpdateResult confirmSubset(List<Detection> detections) {
         int newlyConfirmed = 0;
@@ -93,32 +107,29 @@ public final class TextDetectionStabilizer {
                 String key = key(detection);
                 if (!confirmed.add(key)) continue;
                 Observation previous = observations.get(key);
-                if (previous == null || previous.lastSeenGeneration != generation) continue;
-                if (previous.hits >= 2) continue;
-                observations.put(key,
-                        new Observation(detection, Math.max(2, previous.hits + 1), generation));
+                if (previous == null || previous.state != State.PENDING) continue;
+                observations.put(key, new Observation(detection, State.CONFIRMED));
                 newlyConfirmed++;
             }
         }
 
         List<Detection> stable = new ArrayList<>();
         int pending = 0;
+        int bridged = 0;
         for (Observation observation : observations.values()) {
-            if (observation.lastSeenGeneration == generation) {
-                if (observation.hits >= 2) stable.add(observation.detection);
-                else pending++;
-            } else if (bridgeCurrentMiss && observation.hits >= 2
-                    && generation - observation.lastSeenGeneration == 1) {
-                stable.add(observation.detection);
+            if (observation.state == State.PENDING) {
+                pending++;
+                continue;
             }
+            if (observation.state == State.BRIDGED) bridged++;
+            stable.add(observation.detection);
         }
-        return new UpdateResult(stable, pending, stable.size(), 0, newlyConfirmed);
+        return new UpdateResult(stable, pending, stable.size() - bridged, bridged, newlyConfirmed);
     }
 
     public synchronized void clear() {
         observations.clear();
-        generation = 0L;
-        bridgeCurrentMiss = false;
+        previousScope = null;
     }
 
     private static String key(Detection detection) {
@@ -152,21 +163,14 @@ public final class TextDetectionStabilizer {
         }
 
         public List<Detection> getStableDetections() { return stableDetections; }
+        public boolean needsConfirmation() { return pendingCandidates > 0 || bridgedConfirmed > 0; }
         public int getPendingCandidates() { return pendingCandidates; }
         public int getConfirmedPresent() { return confirmedPresent; }
         public int getBridgedConfirmed() { return bridgedConfirmed; }
         public int getNewlyConfirmedCandidates() { return newlyConfirmedCandidates; }
     }
 
-    private static final class Observation {
-        private final Detection detection;
-        private final int hits;
-        private final long lastSeenGeneration;
+    private enum State { PENDING, CONFIRMED, BRIDGED, RETURNED }
 
-        private Observation(Detection detection, int hits, long lastSeenGeneration) {
-            this.detection = detection;
-            this.hits = hits;
-            this.lastSeenGeneration = lastSeenGeneration;
-        }
-    }
+    private record Observation(Detection detection, State state) {}
 }

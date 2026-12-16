@@ -39,6 +39,37 @@ public final class AccessibilityTextSmutDetectorTest {
         }
     }
 
+    @Test public void returningNativeLineKeepsItsTrackAfterOneSettledMiss() {
+        AccessibilityNodeInfo node = AccessibilityNodeInfo.obtain();
+        try {
+            node.setVisibleToUser(true);
+            node.setText("ordinary first line that is safe touch yourself like a needy pet");
+            node.setBoundsInScreen(new Rect(70, 700, 1010, 810));
+            var detector = new AccessibilityTextSmutDetector();
+            var stabilizer = new TextDetectionStabilizer();
+            var tracker = new com.subhub.app.detection.ObjectTracker(
+                    com.subhub.app.detection.DetectorConfig.builder().build());
+            var scope = new TextDetectionStabilizer.ScanScope(1, 2, 3, 4);
+            int id = -1;
+            for (int scan = 0; scan < 6; scan++) {
+                node.setVisibleToUser(scan != 2 && scan != 5);
+                var observations = detector.detect(node, balanced(), 1080, 2400);
+                assertEquals(scan == 2 || scan == 5 ? 0 : 1, observations.size());
+                var scene = stabilizer.updateWithMetrics(observations, true, scope);
+                if (scan == 0) {
+                    assertTrue(scene.getStableDetections().isEmpty());
+                    continue;
+                }
+                assertEquals(1, scene.getStableDetections().size());
+                assertEquals(scan == 2 || scan == 5 ? 1 : 0, scene.getBridgedConfirmed());
+                var tracks = tracker.update(scene.getStableDetections(), 1_000_000_000L + scan * 100_000_000L);
+                assertEquals(1, tracks.size());
+                if (scan == 1) id = tracks.get(0).getId();
+                assertEquals(id, tracks.get(0).getId());
+            }
+        } finally { node.recycle(); }
+    }
+
     @Test public void explicitLeafDescriptionRemainsSupportedWithoutOcr() {
         AccessibilityNodeInfo node = AccessibilityNodeInfo.obtain();
         try {
