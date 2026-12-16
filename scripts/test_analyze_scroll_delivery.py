@@ -38,6 +38,14 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(1, report["byCaptureInterval"]["insideFailure"]["withDraw"])
         self.assertEqual(27, report["sourceToFirstDrawLogMs"]["p50"])
 
+    def test_executor_submission_requires_a_matching_active_request(self):
+        lines = replay()
+        lines.insert(-1, "  1.398 101 103 I ScreenshotA11y: CAPTURE_SPAN id=1000 "
+                         "stage=callback-submitted uptimeMs=1398 requestAgeMs=398")
+        self.assertEqual([400], analyze(lines)["failedCaptureMs"])
+        with self.assertRaises(ValueError):
+            analyze(lines[:-1] + lines[-2:])
+
     def test_late_draw_does_not_count_inside_gesture(self):
         report = analyze([line.replace("1.030", "1.330").replace("callback-failure-1", "callback-success")
                           for line in replay()])

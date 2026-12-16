@@ -18,10 +18,23 @@ record CaptureViewport(int left, int top, int width, int height, int displayWidt
 
     static CaptureViewport resolve(int left, int top, int right, int bottom, int width, int height,
             int displayWidth, int displayHeight) {
-        if (width <= 0 || height <= 0 || left < 0 || top < 0 || right > displayWidth || bottom > displayHeight
-                || right - left != width || bottom - top != height
-                || width == displayWidth && height == displayHeight) return FULL;
+        if (width <= 0 || height <= 0) return null;
+        if (width == displayWidth && height == displayHeight) return FULL;
+        if (left < 0 || top < 0 || right > displayWidth || bottom > displayHeight
+                || right - left != width || bottom - top != height) return null;
         return new CaptureViewport(left, top, width, height, displayWidth, displayHeight);
+    }
+
+    /** Full-display pixels need no inset. A crop needs the same placement at both endpoints. */
+    static CaptureViewport window(ForegroundWindowResolver.Candidate owner,
+            int windowId, String packageName, int width, int height, int displayWidth, int displayHeight,
+            java.util.function.BooleanSupplier placementUnchanged) {
+        if (owner == null || windowId < 0 || owner.windowId != windowId
+                || owner.packageName.isEmpty() || !owner.packageName.equals(packageName)) return null;
+        CaptureViewport viewport = resolve(owner.left, owner.top, owner.right, owner.bottom,
+                width, height, displayWidth, displayHeight);
+        if (viewport == null || viewport == FULL) return viewport;
+        return placementUnchanged.getAsBoolean() ? viewport : null;
     }
 
     BBox map(BBox box) {

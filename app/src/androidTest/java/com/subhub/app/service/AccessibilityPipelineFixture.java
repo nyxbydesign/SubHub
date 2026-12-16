@@ -6,6 +6,13 @@ import static org.junit.Assert.*;
 /** Test-only detached pipeline ownership. Never connects a Service or starts native capture. */
 public final class AccessibilityPipelineFixture {
     private AccessibilityPipelineFixture() { }
+    public static ForegroundWindowResolver.Candidate application(ScreenshotAccessibilityService host, String target) {
+        return AccessibilityDeviceWindows.application(host, target);
+    }
+    @androidx.annotation.RequiresApi(34)
+    public static boolean samePlacement(ScreenshotAccessibilityService host, ForegroundWindowResolver.Candidate before) {
+        return AccessibilityDeviceWindows.samePlacement(host, before);
+    }
     public static long[] camera(Object owner) {
         var pose = ((AccessibilityLegacyPipeline) owner).scrollSnapshot();
         return new long[]{pose.y(), pose.generation()};

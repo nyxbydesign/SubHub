@@ -2291,6 +2291,55 @@ public final class ProductCensorSessionAndroidTest {
         } finally { frame.recycle(); }
     }
 
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 34)
+    @Test public void defaultCaptureRejectsThePriorPlacementOfAMovedWindow() throws Exception {
+        assertTrue(qualification.edit().putBoolean("enabled", false).commit());
+        assertTrue(preferences.edit().putString(SettingsRepository.KEY_DETECTION_PRESET, "medium")
+                .putBoolean(AppModeManager.KEY_CENSOR_ALL_APPS, false)
+                .putStringSet(AppModeManager.KEY_CENSOR_PACKAGES, Collections.singleton(TARGET)).commit());
+        context.startActivity(targetIntent().putExtra("insetWindow", true).putExtra("motionFixture", true));
+        String component = new ComponentName(context, ScreenshotAccessibilityService.class).flattenToString();
+        secure(previousServices == null || previousServices.isEmpty() ? component : previousServices + ":" + component, 1);
+        try {
+            await("Default owner activated", ScreenshotAccessibilityService::isRecognitionActive);
+            Object pipeline = boundCensorService();
+            AtomicLong calls = (AtomicLong) censorField(pipeline, "legacyFastNativeRuns");
+            AtomicBoolean published = (AtomicBoolean) censorField(pipeline, "firstVisualFrameReported");
+            await("First inset FAST publication", 25000, () -> calls.get() > 0 && published.get());
+            ScreenshotAccessibilityService host = (ScreenshotAccessibilityService) censorField(pipeline, "host");
+            var before = com.subhub.app.service.AccessibilityPipelineFixture.application(host, TARGET);
+            assertNotNull(before);
+            assertEquals(TARGET, before.packageName);
+            assertTrue(com.subhub.app.service.AccessibilityPipelineFixture.samePlacement(host, before));
+            int width = (int) censorField(pipeline, "latestCaptureWidth");
+            int height = (int) censorField(pipeline, "latestCaptureHeight");
+            Bitmap display = ui.takeScreenshot();
+            assertNotNull(display);
+            try { assertTrue(width > 0 && width < display.getWidth()); }
+            finally { display.recycle(); }
+            context.startActivity(targetIntent().putExtra("insetWindow", true).putExtra("insetLeft", 8));
+            long until = SystemClock.uptimeMillis() + 5000;
+            while (com.subhub.app.service.AccessibilityPipelineFixture.samePlacement(host, before)) {
+                assertTrue("Prior placement stayed current", SystemClock.uptimeMillis() < until);
+                Thread.sleep(25);
+            }
+            var after = com.subhub.app.service.AccessibilityPipelineFixture.application(host, TARGET);
+            assertNotNull(after);
+            assertEquals(TARGET, after.packageName);
+            assertEquals(before.windowId, after.windowId);
+            assertFalse(com.subhub.app.service.AccessibilityPipelineFixture.samePlacement(host, before));
+            assertTrue(com.subhub.app.service.AccessibilityPipelineFixture.samePlacement(host, after));
+            AtomicLong submissions = (AtomicLong) censorField(pipeline, "fastSubmissionSequence");
+            long prior = submissions.get();
+            await("Fresh captures after move", () -> submissions.get() >= prior + 2);
+            assertEquals(width, censorField(pipeline, "latestCaptureWidth"));
+            assertEquals(height, censorField(pipeline, "latestCaptureHeight"));
+        } finally {
+            secure(previousServices, previousEnabled);
+            await("Default owner released", () -> !ScreenshotAccessibilityService.isRunning());
+        }
+    }
+
     @Test public void defaultFastCaptureTracksBothScrollDirectionsWithoutAnEngineSwitch() throws Exception {
         assertTrue(qualification.edit().putBoolean("enabled", false).putBoolean("candidate_selected", true).commit());
         assertFalse(ProductCensorQualification.enabled(context));

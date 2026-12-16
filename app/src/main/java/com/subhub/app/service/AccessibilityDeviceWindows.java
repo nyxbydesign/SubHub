@@ -60,6 +60,24 @@ final class AccessibilityDeviceWindows {
         }
     }
 
+    /** API 34+ window screenshot callback. Check only geometry, without another content-tree query. */
+    @androidx.annotation.RequiresApi(34)
+    static boolean samePlacement(AccessibilityService host, ForegroundWindowResolver.Candidate owner) {
+        List<AccessibilityWindowInfo> windows = host.getWindows();
+        if (windows == null) return false;
+        boolean found = false;
+        for (AccessibilityWindowInfo window : windows) {
+            if (window == null || window.getId() != owner.windowId) continue;
+            if (found || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) return false;
+            android.graphics.Rect bounds = new android.graphics.Rect();
+            window.getBoundsInScreen(bounds);
+            if (bounds.left != owner.left || bounds.top != owner.top
+                    || bounds.right != owner.right || bounds.bottom != owner.bottom) return false;
+            found = true;
+        }
+        return found;
+    }
+
     static void refreshHardcoreGuard(AccessibilityService host, HardcoreSettingsGuard guard, String expectedPackage) {
         if (guard == null) return;
         boolean hardcore = new HardcoreModeManager(host).isEnabled();

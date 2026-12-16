@@ -1726,15 +1726,25 @@ final class AccessibilityLegacyPipeline {
             // Android 14+ can capture the foreground app window directly. Unlike a display capture,
             // this excludes SubHub's own accessibility overlay, so a censor stays continuously visible
             // without becoming part of the next detector input.
+            java.util.concurrent.Executor callbackWorker = worker;
+            // Keep the original queue and lifetime. Record SDK submission separately from
+            // worker entry, including failures where no screenshot timestamp is available.
+            java.util.concurrent.Executor delivery = BuildConfig.DEBUG ? task -> {
+                long submitted = SystemClock.uptimeMillis();
+                callbackWorker.execute(() -> {
+                    try { traceCaptureStage(requestUptime, "callback-submitted", submitted); }
+                    finally { task.run(); }
+                });
+            } : callbackWorker;
             traceCaptureStage(requestUptime, "dispatch");
             // An ambiguous SDK throw cannot discharge the lease. Only the actual callback and
             // buffer close can release it, including a payload transferred to QUALITY.
             sdkInvocationAttempted = true;
             try {
                 if (captureWindow && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    host.takeScreenshotOfWindow(activeWindowId, worker, callback);
+                    host.takeScreenshotOfWindow(activeWindowId, delivery, callback);
                 } else {
-                    host.takeScreenshot(Display.DEFAULT_DISPLAY, worker, callback);
+                    host.takeScreenshot(Display.DEFAULT_DISPLAY, delivery, callback);
                 }
             } finally {
                 // Callbacks use this same queued worker, so ownership is still held here. Retain
@@ -1761,8 +1771,10 @@ final class AccessibilityLegacyPipeline {
     }
 
     private static void traceCaptureStage(long requestUptime, String stage) {
-        if (!BuildConfig.DEBUG) return;
-        long now = SystemClock.uptimeMillis();
+        if (BuildConfig.DEBUG) traceCaptureStage(requestUptime, stage, SystemClock.uptimeMillis());
+    }
+
+    private static void traceCaptureStage(long requestUptime, String stage, long now) {
         CensorLabLog.i(TAG, "CAPTURE_SPAN id=" + requestUptime + " stage=" + stage
                 + " uptimeMs=" + now + " requestAgeMs=" + (now - requestUptime));
     }
@@ -1810,16 +1822,22 @@ final class AccessibilityLegacyPipeline {
             if (capturePhase == null) return;
             long sourceScrollX = capturePhase.scrollX;
             long sourceScrollY = capturePhase.scrollY;
+            CaptureViewport projection = CaptureViewport.FULL;
+            if (captureWindow && Build.VERSION.SDK_INT >= 34) {
+                Rect display = screenBounds();
+                projection = CaptureViewport.window(captureOwner, requestedWindowId, foregroundPackage,
+                        wrapped.getWidth(), wrapped.getHeight(), display.width(), display.height(),
+                        () -> AccessibilityDeviceWindows.samePlacement(host, captureOwner));
+                if (projection == null || !request.matches(captureEpoch.token(),
+                        visualDocumentEpoch.get(), activeApplicationWindowId.get())) {
+                    // The callback still owns the buffer. Its finally block returns the lease
+                    // and schedules the next eligible acquisition without moving old geometry.
+                    CensorLabLog.i(TAG, "Discarded screenshot with unconfirmed window placement");
+                    return;
+                }
+            }
             latestCaptureWidth = wrapped.getWidth();
             latestCaptureHeight = wrapped.getHeight();
-            CaptureViewport projection = CaptureViewport.FULL;
-            if (captureWindow && captureOwner != null && captureOwner.windowId == requestedWindowId
-                    && captureOwner.packageName.equals(foregroundPackage)) {
-                Rect display = screenBounds();
-                projection = CaptureViewport.resolve(captureOwner.left, captureOwner.top,
-                        captureOwner.right, captureOwner.bottom, wrapped.getWidth(), wrapped.getHeight(),
-                        display.width(), display.height());
-            }
             DetectorConfig currentConfig = detectorConfig;
             if (imageSource != null && currentConfig != null && !currentConfig.getEnabledCategories().isEmpty()) {
                 NativeImageSizePolicy.Capture imageCapture = new NativeImageSizePolicy.Capture(

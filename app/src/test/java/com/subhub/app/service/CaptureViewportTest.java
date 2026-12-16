@@ -20,12 +20,28 @@ public final class CaptureViewportTest {
         assertEquals(2856, crop.map(new BBox(0, 0, 1344, 2856)).getBottom());
     }
 
-    @Test public void identityForDisplayAndUnmatchedOrInvalidBounds() {
+    @Test public void onlyDisplaySizedPixelsCanAssumeTheDisplayOrigin() {
         BBox box = new BBox(6, 7, 25, 30);
         assertSame(box, CaptureViewport.resolve(0, 0, 200, 400, 200, 400, 200, 400).map(box));
         assertSame(box, CaptureViewport.resolve(0, 20, 200, 400, 200, 400, 200, 400).map(box));
         assertSame(box, CaptureViewport.resolve(0, 20, 200, 420, 200, 400, 200, 400).map(box));
-        assertSame(box, CaptureViewport.resolve(0, 0, 0, 0, 200, 380, 200, 400).map(box));
+        assertNull(CaptureViewport.resolve(0, 0, 0, 0, 200, 380, 200, 400));
+        assertNull(CaptureViewport.resolve(0, 20, 200, 400, 200, 370, 200, 400));
+        assertNull(CaptureViewport.resolve(-10, 20, 190, 400, 200, 380, 200, 400));
+        assertNull(CaptureViewport.resolve(0, 30, 200, 410, 200, 380, 200, 400));
+    }
+
+    @Test public void delayedCropRequiresItsOriginalOwnerAndCurrentPlacement() {
+        var owner = new ForegroundWindowResolver.Candidate("test", 7, true, true, 0,
+                20, 120, 320, 520);
+        assertNull(CaptureViewport.window(owner, 7, "test", 300, 400, 400, 600, () -> false));
+        assertNull(CaptureViewport.window(owner, 9, "test", 300, 400, 400, 600, () -> true));
+        assertNull(CaptureViewport.window(owner, 7, "other", 300, 400, 400, 600, () -> true));
+        assertNull(CaptureViewport.window(owner, 7, "test", 300, 402, 400, 600, () -> true));
+        assertEquals(new CaptureViewport(20, 120, 300, 400, 400, 600),
+                CaptureViewport.window(owner, 7, "test", 300, 400, 400, 600, () -> true));
+        assertSame(CaptureViewport.FULL, CaptureViewport.window(owner, 7, "test", 400, 600, 400, 600,
+                () -> { throw new AssertionError("Unexpected extra window query"); }));
     }
 
     @Test public void offsetSourcePreservesObservationOwnershipAndLeavesOriginalUntouched() {

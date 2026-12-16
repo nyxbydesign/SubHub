@@ -33,6 +33,20 @@ class CaptureSpanTest(unittest.TestCase):
         for extra in (span("scene-begun", 238), span("fast-ready", 237)):
             self.assertEqual(1, analyze(lines + [extra])["counts"]["invalidRequests"])
 
+    def test_platform_and_worker_delays_are_separate_for_each_outcome(self):
+        report = analyze(self.full() + [span("callback-submitted", 195),
+                         span("accepted", 300, 300), span("dispatch", 320, 300),
+                         span("callback-submitted", 5320, 300), span("callback-failure-1", 5324, 300)])
+        self.assertEqual({"completedCallbacks": 1, "sceneBegun": 1, "failedRequests": 1}, report["counts"])
+        for name, value in [("dispatchToSubmissionMs", 85), ("callbackQueueMs", 5),
+                            ("failureDispatchToSubmissionMs", 5000), ("failureQueueMs", 4)]:
+            self.assertEqual(1, report["timings"][name]["count"])
+            self.assertEqual(value, report["timings"][name]["p50"])
+        self.assertIsNone(analyze(self.full())["timings"]["callbackQueueMs"])
+        for time in (109, 201):
+            invalid = analyze(self.full() + [span("callback-submitted", time)])
+            self.assertEqual(1, invalid["counts"]["invalidRequests"])
+
     def test_unknown_fields_are_visible(self):
         report = analyze(self.full() + [span("fast-ready", 255) + " future=1"])
         self.assertEqual(1, report["malformedRecords"])

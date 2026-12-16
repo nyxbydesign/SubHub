@@ -112,7 +112,7 @@ public final class ProductTargetFixtureActivity extends Activity {
             android.util.DisplayMetrics display = new android.util.DisplayMetrics();
             getWindowManager().getDefaultDisplay().getRealMetrics(display);
             layout.gravity = android.view.Gravity.TOP | android.view.Gravity.LEFT;
-            layout.x = 40; layout.y = 80;
+            layout.x = intent.getIntExtra("insetLeft", 40); layout.y = 80;
             layout.width = display.widthPixels - 80; layout.height = display.heightPixels - 160;
             getWindow().setAttributes(layout);
         }

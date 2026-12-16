@@ -7,12 +7,13 @@ from pathlib import Path
 
 EVENT = re.compile(r"\b(CAPTURE_SPAN|CAPTURE_PREPARE)\s+(.*)")
 FIELD = re.compile(r"\b([A-Za-z][A-Za-z0-9]*)=([^\s]+)")
-ORDER = ("accepted", "dispatch", "callback-success", "prepare-start", "prepare-end",
+ORDER = ("accepted", "dispatch", "callback-submitted", "callback-success", "prepare-start", "prepare-end",
          "scene-begun", "scene-staged", "callback-exit")
 PUBLICATION_ORDER = ("fast-ready", "geometry-ready", "publication-post", "publication-main",
                      "publication-tick")
 PAIRS = {
     "preflightMs": ("accepted", "dispatch"),
+    "callbackQueueMs": ("callback-submitted", "callback-success"),
     "dispatchToCallbackMs": ("dispatch", "callback-success"),
     "callbackToPrepareMs": ("callback-success", "prepare-start"),
     "prepareMs": ("prepare-start", "prepare-end"),
@@ -90,7 +91,8 @@ def analyze(lines, start=None, end=None):
                 request["bad"] = True
 
     counts = Counter()
-    samples = {key: [] for key in (*PAIRS, "scaleApiMs", "explicitReadbackMs", "failureAgeMs")}
+    samples = {key: [] for key in (*PAIRS, "dispatchToSubmissionMs", "scaleApiMs", "explicitReadbackMs", "failureAgeMs",
+                                  "failureDispatchToSubmissionMs", "failureQueueMs")}
     for request_id, request in requests.items():
         stages = request["stages"]
         ordered = [stages[stage] for stage in ORDER if stage in stages]
@@ -107,17 +109,24 @@ def analyze(lines, start=None, end=None):
             counts["partialRequests"] += 1
             continue
         if failures:
-            if ("dispatch" not in stages or stages[failures[0]] < stages["dispatch"]
-                    or any(stage in stages for stage in ORDER[2:] + PUBLICATION_ORDER)):
+            if ("dispatch" not in stages
+                    or stages[failures[0]] < stages.get("callback-submitted", stages["dispatch"])
+                    or any(stage in stages for stage in ORDER[ORDER.index("callback-success"):] + PUBLICATION_ORDER)):
                 counts["invalidRequests"] += 1
                 continue
             counts["failedRequests"] += 1
+            if "callback-submitted" in stages:
+                submitted = stages["callback-submitted"]
+                samples["failureDispatchToSubmissionMs"].append(submitted - stages["dispatch"])
+                samples["failureQueueMs"].append(stages[failures[0]] - submitted)
             samples["failureAgeMs"].append(stages[failures[0]] - request_id)
         elif not all(stage in stages for stage in ("dispatch", "callback-success", "callback-exit")):
             counts["partialRequests"] += 1
             continue
         else:
             counts["completedCallbacks"] += 1
+            if "callback-submitted" in stages:
+                samples["dispatchToSubmissionMs"].append(stages["callback-submitted"] - stages["dispatch"])
             if "scene-begun" in stages:
                 counts["sceneBegun"] += 1
             elif "scene-staged" in stages:
@@ -137,6 +146,7 @@ def analyze(lines, start=None, end=None):
             "counts": dict(counts), "timings": {k: distribution(v) for k, v in samples.items()},
             "acceptanceEligible": False,
             "limitations": ["Dispatch-to-callback includes platform AND callback scheduling delay.",
+                            "Submission is executor ingress. Older traces lack this boundary.",
                             "Scale API may include hidden transfers; not isolated GPU timing.",
                             "Staging does not prove scene activation. A tick does not prove presentation.",
                             "Missing/partial records are excluded and counted, never treated as zero."]}

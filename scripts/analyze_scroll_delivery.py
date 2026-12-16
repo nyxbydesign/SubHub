@@ -106,13 +106,19 @@ def analyze(lines):
         drawn.setdefault(seq, stamp)
 
     dispatch = {}
+    submissions = {}
     interruptions = []
     for _, span in rows["CAPTURE_SPAN"]:
         key, stage, now = int(span["id"]), span["stage"], int(span["uptimeMs"])
         require(now - key == int(span["requestAgeMs"]) >= 0, "Invalid capture clock")
+        if key in submissions and stage.startswith("callback-"):
+            require(submissions[key] <= now, "Callback precedes submission")
         if stage == "dispatch":
             require(key not in dispatch, "Repeated dispatch")
             dispatch[key] = now
+        elif stage == "callback-submitted":
+            require(key in dispatch and key not in submissions and dispatch[key] <= now, "Invalid submission")
+            submissions[key] = now
         elif re.fullmatch(r"callback-failure-\d+", stage):
             require(key in dispatch and dispatch[key] <= now, "Missing dispatch")
             interruptions.append((dispatch.pop(key), now))
