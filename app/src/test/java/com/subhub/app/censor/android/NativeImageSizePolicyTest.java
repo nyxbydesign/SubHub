@@ -43,6 +43,24 @@ public final class NativeImageSizePolicyTest {
         NativeImageSizeSnapshot.Scope scope = scope(5);
         return NativeImageSizePolicy.evaluate(snapshot(scope, nodes, true), capture(scope), snapshot(scope, nodes, false), 1000, raster);
     }
+    @Test public void earlyBranchRejectionAgreesWithCompleteLayoutsAndNeverSkipsAnalysis() {
+        for (String name : Arrays.asList("android.webkit.WebView", "android.widget.ImageView",
+                "android.view.View", "android.widget.TextView", "custom.Group")) {
+            assertTrue(NativeImageSizePolicy.requiresAnalysisForBranch(name, true, 1));
+            assertFalse(NativeImageSizePolicy.requiresAnalysisForBranch(name, false, 1));
+            assertFalse(NativeImageSizePolicy.requiresAnalysisForBranch(name, true, 0));
+            assertTrue(evaluate(Arrays.asList(root(1), node(0, 0, 1, name, box(0, 0, 40, 40)),
+                    node(1, 0, 0, "android.widget.ImageView", box(0, 0, 30, 30))), flat()).requiresImageAnalysis());
+        }
+        assertFalse(NativeImageSizePolicy.requiresAnalysisForBranch("android.widget.FrameLayout", true, 1));
+        assertFalse(evaluate(image("android.widget.ImageView", 30, 30), flat()).requiresImageAnalysis());
+        var scope = scope(5);
+        var partial = new NativeImageSizeSnapshot(NativeImageSizeSnapshot.Status.UNKNOWN_LAYOUT,
+                scope, 1, 100, 110, Collections.singletonList(root(1)));
+        assertTrue(NativeImageSizePolicy.analysisRequiredBeforeConfirmation(partial, capture(scope), 1000)
+                .requiresImageAnalysis());
+    }
+
     @Test public void secondReadIsOnlyAvoidedWhenEveryOutcomeRequiresAnalysis() {
         NativeImageSizeSnapshot.Scope scope = scope(5);
         NativeImageSizeSnapshot small = snapshot(scope, image("android.widget.ImageView", 47, 47), true);

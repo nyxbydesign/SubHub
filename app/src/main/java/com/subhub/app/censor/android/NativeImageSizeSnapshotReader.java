@@ -103,6 +103,10 @@ public final class NativeImageSizeSnapshotReader implements AutoCloseable {
                 CharSequence declaredClass = node.getClassName();
                 String className = declaredClass == null ? null : declaredClass.toString();
                 if (className == null || className.length() > 256) throw new Unknown(NativeImageSizeSnapshot.Status.UNKNOWN_NODE);
+                boolean visible = node.isVisibleToUser();
+                if (NativeImageSizePolicy.requiresAnalysisForBranch(className, visible, children)) {
+                    throw new Unknown(NativeImageSizeSnapshot.Status.UNKNOWN_LAYOUT);
+                }
                 String resourceId = node.getViewIdResourceName();
                 if (resourceId != null && (resourceId.isEmpty() || resourceId.length() > 512)) {
                     throw new Unknown(NativeImageSizeSnapshot.Status.UNKNOWN_NODE);
@@ -113,7 +117,7 @@ public final class NativeImageSizeSnapshotReader implements AutoCloseable {
                 node.getBoundsInParent(local);
                 int parent = observed.size();
                 observed.add(new NativeImageSizeSnapshot.Node(next.parent, next.childIndex, children, className, resourceId,
-                        node.isVisibleToUser(), opaqueText(node),
+                        visible, opaqueText(node),
                         bounds(screen), bounds(inWindow), bounds(local)));
                 for (int childIndex = 0; childIndex < children; childIndex++) {
                     check(current, deadline);

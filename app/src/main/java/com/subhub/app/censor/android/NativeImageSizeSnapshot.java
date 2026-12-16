@@ -10,7 +10,7 @@ public final class NativeImageSizeSnapshot {
     public enum Status {
         COMPLETE_REPORTED_TREE, UNKNOWN_SOURCE, UNKNOWN_PLATFORM, UNKNOWN_PERMISSION,
         UNKNOWN_WINDOW, UNKNOWN_FLAGS, UNKNOWN_MAGNIFICATION, UNKNOWN_BUDGET,
-        UNKNOWN_NODE, UNKNOWN_CHILD, UNKNOWN_CLEANUP, UNKNOWN_BUSY, UNKNOWN_CLIENT
+        UNKNOWN_NODE, UNKNOWN_CHILD, UNKNOWN_CLEANUP, UNKNOWN_BUSY, UNKNOWN_CLIENT, UNKNOWN_LAYOUT
     }
 
     /** Existing source owner, immutable configuration and monotonic invalidation counters. */

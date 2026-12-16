@@ -108,14 +108,16 @@ public final class NativeImageSizePolicy {
         for (int index = 0; index < after.nodes.size(); index++) {
             NativeImageSizeSnapshot.Node node = after.nodes.get(index);
             if (!node.visible) continue;
+            if (requiresAnalysisForBranch(node.className, node.visible, node.children)) {
+                return unknown(Reason.UNQUALIFIED_LAYOUT, 0, minimum);
+            }
             boolean image = "android.widget.ImageView".equals(node.className) || "android.widget.ImageButton".equals(node.className);
             boolean text = "android.widget.TextView".equals(node.className) || "android.widget.EditText".equals(node.className)
                     || "android.widget.Button".equals(node.className) || "android.widget.CheckedTextView".equals(node.className);
             if (image) {
-                if (node.children != 0) return unknown(Reason.UNQUALIFIED_LAYOUT, 0, minimum);
                 attachments.add(index);
             } else if (text) {
-                if (node.children != 0 || node.opaqueText || !whole(after, index, capture)
+                if (node.opaqueText || !whole(after, index, capture)
                         || node.window.height() > (long) minimum * 3
                         || node.window.width() * node.window.height() * 5 > (long) capture.width * capture.height) {
                     return unknown(Reason.UNQUALIFIED_LAYOUT, 0, minimum);
@@ -126,7 +128,7 @@ public final class NativeImageSizePolicy {
                 if (!whole(after, index, capture)) return unknown(Reason.GEOMETRY_UNKNOWN, 0, minimum);
             } else {
                 // Only genuinely small whole opaque decorations may be ignored. Large unknowns retain models.
-                if (node.children != 0 || !whole(after, index, capture)
+                if (!whole(after, index, capture)
                         || node.local.width() >= minimum && node.local.height() >= minimum) {
                     return unknown(Reason.UNQUALIFIED_LAYOUT, 0, minimum);
                 }
@@ -158,6 +160,12 @@ public final class NativeImageSizePolicy {
         }
         return new Result(large ? Decision.ANALYZE_WHOLE_IMAGE : Decision.TEXT_ONLY_BELOW_MINIMUM,
                 large ? Reason.WHOLE_IMAGE : Reason.BELOW_MINIMUM, images, minimum);
+    }
+
+    // Every visible branch in an eligible layout must be a supported container.
+    // A partial walk can require analysis, never grant permission to skip it.
+    static boolean requiresAnalysisForBranch(String name, boolean visible, int children) {
+        return visible && children > 0 && !container(name);
     }
 
     private static boolean container(String name) {
