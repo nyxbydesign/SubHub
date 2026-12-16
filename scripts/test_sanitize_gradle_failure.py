@@ -251,7 +251,7 @@ class JavacDiagnosticTest(unittest.TestCase):
         self.assertTrue(all(isinstance(node, ast.Constant) for node in declaration.keys + declaration.values))
         self.assertEqual(len(declaration.keys), len(safe.JAVAC_SOURCES))
         self.assertEqual(safe.JAVAC_SOURCES, ast.literal_eval(declaration))
-        tracked = subprocess.check_output(["git", "ls-files", "-z", "app/src/test/**/*.java"], cwd=ROOT)
+        tracked = subprocess.check_output(["git", "ls-files", "-z", "app/src/test/**/*.java", "app/src/testDebug/**/*.java"], cwd=ROOT)
         self.assertEqual(set(tracked.rstrip(b"\0").split(b"\0")), set(safe.JAVAC_SOURCES))
         self.assertGreater(len(safe.JAVAC_SOURCES), 300)
         self.assertEqual(len(safe.JAVAC_SOURCES), len(set(safe.JAVAC_SOURCES.values())))
@@ -274,7 +274,7 @@ class JavacDiagnosticTest(unittest.TestCase):
         self.assertNotIn("PRIVATE_TOKEN", str(result))
         self.assertNotIn("PrivateRuntimeClass", str(result))
 
-    def test_production_integration_labels_are_literals_and_do_not_publish_messages(self):
+    def test_application_integration_labels_are_literals_and_do_not_publish_messages(self):
         module = ast.parse((ROOT / "scripts/sanitize_gradle_failure.py").read_text(encoding="utf-8"))
         declaration = next(node.value for node in module.body if isinstance(node, ast.Assign)
                            and any(isinstance(target, ast.Name) and target.id == "JAVAC_MAIN_SOURCES"
@@ -283,13 +283,14 @@ class JavacDiagnosticTest(unittest.TestCase):
         self.assertEqual(safe.JAVAC_MAIN_SOURCES, ast.literal_eval(declaration))
         self.assertEqual(len(declaration.keys), len(safe.JAVAC_MAIN_SOURCES))
         self.assertTrue(all(isinstance(node, ast.Constant) for node in declaration.keys + declaration.values))
-        tracked = subprocess.check_output(["git", "ls-files", "-z", "app/src/main/**/*.java"], cwd=ROOT)
+        tracked = subprocess.check_output(["git", "ls-files", "-z", "app/src/main/**/*.java", "app/src/debug/**/*.java"], cwd=ROOT)
         self.assertEqual(set(tracked.rstrip(b"\0").split(b"\0")), set(safe.JAVAC_MAIN_SOURCES))
         self.assertFalse(set(safe.JAVAC_MAIN_SOURCES) & set(safe.JAVAC_SOURCES))
         self.assertEqual(len(safe.JAVAC_MAIN_SOURCES), len(set(safe.JAVAC_MAIN_SOURCES.values())))
         for source, label in safe.JAVAC_MAIN_SOURCES.items():
             self.assertTrue((ROOT / source.decode("ascii")).is_file())
-            self.assertRegex(label, r"^main_[a-z0-9_]{1,59}$")
+            self.assertRegex(label, r"^debug_[a-z0-9_]{1,58}$" if source.startswith(b"app/src/debug/")
+                             else r"^main_[a-z0-9_]{1,59}$")
             for prefix in (b"", b"/home/private/PRIVATE_TOKEN/"):
                 _, result = self.report(self.header(b"incompatible types: PRIVATE_TOKEN cannot be converted to OtherPRIVATE", source=prefix+source))
                 self.assertEqual([{"category": "incompatible_types", "source": label, "line": 37}], result["javac"])
@@ -530,7 +531,7 @@ class JavacDiagnosticTest(unittest.TestCase):
                                   for path in safe.LINT_SOURCES for issue in safe.LINT_ISSUES)
         sources = sorted(safe.JAVAC_SOURCES, key=lambda path: len(safe.JAVAC_SOURCES[path]), reverse=True)
         for path in sources[:safe.MAX_UNIT_FAILURE_SOURCES]:
-            data += b"\n" + path.removeprefix(b"app/src/test/java/")[:-5].replace(b"/", b".") + b" > PRIVATE_TOKEN FAILED"
+            data += b"\n" + path.split(b"/java/", 1)[1][:-5].replace(b"/", b".") + b" > PRIVATE_TOKEN FAILED"
         for path in sources[:safe.MAX_JAVAC_DIAGNOSTICS]:
             data += b"\n" + self.header(b"PRIVATE_TOKEN is not abstract and does not override abstract method PRIVATE_TOKEN()",
                                         source=path, line=b"999999")
