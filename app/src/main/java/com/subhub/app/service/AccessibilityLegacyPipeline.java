@@ -5894,14 +5894,34 @@ final class AccessibilityLegacyPipeline {
         long sourceTime = event.getEventTime();
         if (sourceTime <= 0L || sourceTime > scrollNow) sourceTime = scrollNow;
         long eventAgeMs = Math.max(0L, scrollNow - sourceTime);
+        ScrollCompanionDeduplicator.WebSample web = null;
+        if (activeScrollSurfaceProvisional && surfaceDecision == ScrollSurfaceHysteresis.Decision.REUSE_ACTIVE
+                && surfaceIdentity.sourcePresent && !surfaceIdentity.traversalFailed
+                && surfaceIdentity.windowId >= 0 && surfaceIdentity.windowId == activeApplicationWindowId.get()
+                && event.getEventTime() == sourceTime && event.getScrollX() == 0 && event.getMaxScrollX() == 0
+                && event.getFromIndex() == -1 && event.getToIndex() == -1) {
+            boolean position = surfaceIdentity.ownerDepth == 0
+                    && surfaceIdentity.ownerKind == AccessibilitySurfaceIdentityResolver.OWNER_STRUCTURAL
+                    && "android.webkit.WebView".equals(event.getClassName())
+                    && event.getMaxScrollY() > 0 && event.getItemCount() == 0;
+            boolean delta = surfaceIdentity.ownerDepth == -1
+                    && surfaceIdentity.ownerKind == AccessibilitySurfaceIdentityResolver.OWNER_NONE
+                    && event.getMaxScrollY() == 0 && event.getItemCount() == -1
+                    && Build.VERSION.SDK_INT >= 28 && event.getScrollDeltaX() == 0
+                    && event.getScrollDeltaY() == -rawMotion.dy;
+            if (position || delta) {
+                web = new ScrollCompanionDeduplicator.WebSample(surfaceIdentity.windowId,
+                        cameraState.pose().y(), event.getScrollY(), event.getMaxScrollY());
+            }
+        }
         boolean companionDuplicate = scrollCompanionDeduplicator.observe(
                 visualDocumentEpoch.get(), surfaceTelemetryToken, observedMotionToken,
                 viewportWidth, viewportHeight,
                 surfaceCacheable && surfaceDecision == ScrollSurfaceHysteresis.Decision.USE_OBSERVED,
                 surfaceDecision == ScrollSurfaceHysteresis.Decision.REUSE_ACTIVE,
-                rawMotion.evidence, rawMotion.dx, rawMotion.dy, sourceTime, scrollNow);
+                rawMotion.evidence, rawMotion.dx, rawMotion.dy, sourceTime, scrollNow, web);
         if (companionDuplicate) {
-            // The trusted absolute event already applied this exact displacement.
+            // The preceding absolute event already applied this exact displacement.
             // Do not mutate the camera, restart prediction, or trigger screenshot
             // fallback for rejected motion.
             traceScrollEvent(scrollNow, sourceTime, eventAgeMs,

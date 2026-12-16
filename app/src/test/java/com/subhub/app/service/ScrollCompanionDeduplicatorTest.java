@@ -94,6 +94,42 @@ public final class ScrollCompanionDeduplicatorTest {
         assertTrue(companion(value, 0, -2, 212, 214));
     }
 
+    @Test public void provisionalWebViewCountsTheLastStepOnceAndPreservesReversal() {
+        var value = atBoundary(23366, 23606);
+        assertTrue(web(value, COMPANION, EXPLICIT, -240, 455670, 455684, 23606, 0, 0));
+        assertFalse(web(value, COMPANION, EXPLICIT, 145, 456550, 456555, 23606, 0, 0));
+        assertFalse(web(value, COMPANION, EXPLICIT, 145, 456560, 456566, 23461, 0, 0));
+    }
+
+    @Test public void boundaryCannotDonateMotionAcrossDifferentProducersClocksOrPositions() {
+        assertFalse(web(atBoundary(23366, 23606), 42, EXPLICIT, -240, 455670, 455684, 23606, 0, 0));
+        assertFalse(web(atBoundary(23366, 23606), COMPANION, EXPLICIT, 240, 455670, 455684, 23606, 0, 0));
+        assertFalse(web(atBoundary(23366, 23606), COMPANION, EXPLICIT, -240, 455670, 455684, 23607, 0, 0));
+        assertFalse(web(atBoundary(23366, 23606), COMPANION, EXPLICIT, -240, 455700, 455705, 23606, 0, 0));
+        assertFalse(web(atBoundary(23365, 23606), COMPANION, EXPLICIT, -240, 455670, 455684, 23606, 0, 0));
+        assertFalse(web(atBoundary(23366, 23607), COMPANION, EXPLICIT, -240, 455670, 455684, 23606, 0, 0));
+        var interrupted = atBoundary(23366, 23606);
+        interrupted.reset();
+        assertFalse(web(interrupted, COMPANION, EXPLICIT, -240, 455670, 455684, 23606, 0, 0));
+        var unknown = atBoundary(23366, 23606);
+        assertFalse(companion(unknown, 0, -240, 455670, 455684));
+    }
+
+    private static ScrollCompanionDeduplicator atBoundary(int camera, int range) {
+        var value = new ScrollCompanionDeduplicator();
+        assertFalse(web(value, COMPANION, EXPLICIT, -400, 455096, 455126, 22966, 0, 0));
+        assertFalse(web(value, 73, NONE, 0, 455512, 455531, camera, 23366, range));
+        assertFalse(web(value, 73, ABSOLUTE, -240, 455650, 455658, 23366, 23606, range));
+        return value;
+    }
+
+    private static boolean web(ScrollCompanionDeduplicator value, long producer,
+            AccessibilityScrollMotionResolver.Motion.Evidence evidence, int dy,
+            long source, long received, long camera, int position, int range) {
+        return value.observe(4, SURFACE, producer, 1344, 2992, false, true, evidence,
+                0, dy, source, received, new ScrollCompanionDeduplicator.WebSample(7, camera, position, range));
+    }
+
     private static ScrollCompanionDeduplicator primed() {
         ScrollCompanionDeduplicator value = new ScrollCompanionDeduplicator();
         value.observe(23, SURFACE, SURFACE, 1344, 2992, true, false,
