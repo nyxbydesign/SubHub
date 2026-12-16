@@ -1495,13 +1495,21 @@ public final class SceneEngine {
             Mask estimate = iterator.next();
             if (!estimate.estimatedMotion) continue;
             for (Mask direct : supported) {
-                if (!direct.estimatedMotion && direct.evidenceSource.sequence > estimate.evidenceSource.sequence
-                        && direct.evidenceSource.kind == estimate.evidenceSource.kind
-                        && direct.geometrySource.sequence == estimate.geometrySource.sequence
-                        && direct.partition == estimate.partition && direct.textGroup == estimate.textGroup
-                        && direct.category.equals(estimate.category)
-                        && direct.displayRegion.contains(estimate.displayRegion)
-                        && estimate.displayRegion.contains(direct.displayRegion)) {
+                if (direct.evidenceSource.sequence <= estimate.evidenceSource.sequence
+                        || direct.evidenceSource.kind != estimate.evidenceSource.kind
+                        || direct.partition != estimate.partition || direct.textGroup != estimate.textGroup
+                        || !direct.category.equals(estimate.category)) continue;
+                Region replacement;
+                if (!direct.estimatedMotion && direct.geometrySource.sequence == estimate.geometrySource.sequence) {
+                    replacement = direct.displayRegion;
+                } else if (estimate.imageEstimated && estimate.heldGeometry && direct.imageEstimated
+                        && !direct.heldGeometry && direct.evidenceSource.sameDescriptor(estimate.geometrySource)
+                        && direct.evidenceSource.protectionScope.equals(estimate.evidenceSource.protectionScope)) {
+                    // The fresh detection covers the held pose in its own image before moving
+                    // to the next image. Suppress only the drawing, never merge the tracks.
+                    replacement = direct.evidenceRegion;
+                } else continue;
+                if (replacement.contains(estimate.displayRegion) && estimate.displayRegion.contains(replacement)) {
                     iterator.remove(); redundantEstimated++; break;
                 }
             }

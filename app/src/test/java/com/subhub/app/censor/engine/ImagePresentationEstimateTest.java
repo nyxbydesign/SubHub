@@ -187,6 +187,30 @@ public class ImagePresentationEstimateTest {
         assertEquals(1, scene.presentationPieceCount());
     }
 
+    @Test public void delayedFreshImageMovesWithoutLeavingThePreviousEstimateBehind() {
+        SceneEngine scene = scene(); register(scene, 3);
+        scene.observe(positive(1, SceneEngine.Lane.FAST, 500));
+        scene.admitPresentation(hint(1, 2, -400));
+        assertEquals(100, masks(display(scene, 1, 2, 210)).get(0).displayRegion.top, 0);
+        scene.observe(positive(2, SceneEngine.Lane.FAST, 100));
+        scene.admitPresentation(hint(2, 3, 1, new ImagePresentationEstimate.Piece(region(100), 0, 0, 250, 250)));
+        SceneEngine.Snapshot result = display(scene, 2, 3, 310);
+        assertEquals(1, result.redundantEstimatedMasks);
+        assertEquals(1, masks(result).size());
+        assertEquals(350, masks(result).get(0).displayRegion.top, 0);
+        assertEquals(2, scene.trackCount());
+    }
+
+    @Test public void nearbyFreshImageDoesNotSuppressAnUnmatchedHeldPose() {
+        SceneEngine scene = scene(); register(scene, 3);
+        scene.observe(positive(1, SceneEngine.Lane.FAST, 500));
+        scene.admitPresentation(hint(1, 2, -400));
+        display(scene, 1, 2, 210);
+        scene.observe(positive(2, SceneEngine.Lane.FAST, 101));
+        scene.admitPresentation(hint(2, 3, 1, new ImagePresentationEstimate.Piece(region(101), 0, 0, 250, 250)));
+        assertEquals(2, masks(display(scene, 2, 3, 310)).size());
+    }
+
     @Test public void optionalHintsCannotPinSourcesOrStarveExactCapacity() {
         SceneEngine scene = scene(2, 1); register(scene, 2);
         scene.admitPresentation(hint(1, 2, -400));
