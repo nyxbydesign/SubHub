@@ -81,7 +81,7 @@ public final class GpuReadbackProbeAndroidTest {
                 try {
                     start = System.nanoTime();
                         InferenceBitmapPreparer.Prepared candidate = candidatePreparer.prepare(hardware, 320, false);
-                        assertNotNull("Production candidate returned fallback", candidate);
+                        assertNotNull("GPU control returned fallback", candidate);
                         gpu = candidate.bitmap;
                     long gpuTime = System.nanoTime() - start;
                     int[] a = new int[width * height], b = new int[a.length];

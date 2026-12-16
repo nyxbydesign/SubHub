@@ -612,11 +612,6 @@ final class AccessibilityLegacyPipeline {
     private PreparedFrameRecorder preparedFrameRecorder;
     private ChromeGeometryProbe chromeGeometryProbe;
     private boolean rowMotionShadow;
-    private volatile boolean gpuPreparationExperiment;
-    private boolean gpuPreparationReady; // capture-worker owned
-    private final AtomicBoolean gpuWarmupScheduled = new AtomicBoolean();
-    private GpuBitmapPreparer gpuBitmapPreparer; // capture-worker owned
-    private final GpuPreparationHealth gpuPreparationHealth = new GpuPreparationHealth();
     private ScheduledExecutorService inferenceWorker;
     private ScheduledExecutorService qualityInferenceWorker;
     private ScheduledExecutorService textWorker;
@@ -1131,7 +1126,6 @@ final class AccessibilityLegacyPipeline {
             managedBackStarted = true;
             Runnable dispose = () -> {
               try { exact.cleanup(() -> {
-                if (Build.VERSION.SDK_INT >= 29 && gpuBitmapPreparer != null) { gpuBitmapPreparer.close(); gpuBitmapPreparer = null; }
                 if (motionEstimator != null) { motionEstimator.close(); motionEstimator = null; }
                 if (preparedFrameRecorder != null) { preparedFrameRecorder.close(); preparedFrameRecorder = null; }
                 if (chromeGeometryProbe != null) { chromeGeometryProbe.close(); chromeGeometryProbe = null; }
@@ -1141,7 +1135,7 @@ final class AccessibilityLegacyPipeline {
                 throw uncertain;
               }
             };
-            // GPU resources must retire on their actual capture worker after all borrowers return.
+            // Close the frame readers on the capture worker after their borrowers return.
             if (worker == null) dispose.run(); else worker.execute(dispose);
             return false;
         }
@@ -1261,9 +1255,6 @@ final class AccessibilityLegacyPipeline {
             captureGapProbe = new CaptureGapProbe();
             captureGapArmFile = new java.io.File(host.getCacheDir(), "capture-gap-arm");
         }
-        gpuPreparationExperiment = BuildConfig.DEBUG && Build.VERSION.SDK_INT >= 29
-                && host.getSharedPreferences("gpu_preparation_experiment", android.content.Context.MODE_PRIVATE)
-                .getBoolean("enabled", false);
         inferenceWorker = newScheduledWorker(
                 "SubHub-fast-inference", Process.THREAD_PRIORITY_DISPLAY);
         qualityInferenceWorker = newScheduledWorker(
@@ -1998,34 +1989,15 @@ final class AccessibilityLegacyPipeline {
             int fastFrameResolution = fastInferenceFrameResolution(
                     currentConfig, streamingFast, overlayNeedsSourceFrame);
             traceCaptureStage(requestedAtUptimeMillis, "prepare-start");
-            InferenceBitmapPreparer.Prepared prepared = null;
-            if (gpuPreparationExperiment && gpuPreparationReady && Build.VERSION.SDK_INT >= 29) {
-                long gpuStarted = SystemClock.uptimeMillis();
-                if (gpuBitmapPreparer == null) gpuBitmapPreparer = new GpuBitmapPreparer();
-                prepared = gpuBitmapPreparer.prepare(wrapped, fastFrameResolution, overlayNeedsSourceFrame);
-                long gpuElapsed = SystemClock.uptimeMillis() - gpuStarted;
-                CensorLabLog.i(TAG, "GPU_PREPARE elapsedMs=" + gpuElapsed
-                        + " success=" + (prepared != null));
-                // A failed/stalled experiment must not repeatedly tax every subsequent capture.
-                if (!gpuPreparationHealth.record(prepared != null, gpuElapsed)) {
-                    gpuPreparationExperiment = false;
-                    gpuPreparationReady = false;
-                    gpuBitmapPreparer.close();
-                    gpuBitmapPreparer = null;
-                }
+            // Only the original source may back quality crops. FAST keeps model-sized pixels.
+            boolean shareQuality = qualityRefine && qualityReadback.get() == null;
+            if (shareQuality && sharedReadback == null) {
+                sharedReadback = InferenceBitmapPreparer.shareSrgbReadback(wrapped);
             }
-            if (prepared == null) {
-                // Both lanes consume this exact source. The quality crop stays on its
-                // worker and uses the original full-resolution pixels, never FAST output.
-                boolean shareQuality = qualityRefine && !gpuPreparationExperiment
-                        && qualityReadback.get() == null;
-                if (shareQuality && sharedReadback == null) {
-                    sharedReadback = InferenceBitmapPreparer.shareSrgbReadback(wrapped);
-                }
-                prepared = InferenceBitmapPreparer.prepare(wrapped, fastFrameResolution, overlayNeedsSourceFrame,
-                        sharedReadback != null && (shareQuality || mayShareCpuReadback(imageSource, requestedWindowId))
-                                ? sharedReadback : null);
-            }
+            InferenceBitmapPreparer.Prepared prepared = InferenceBitmapPreparer.prepare(
+                    wrapped, fastFrameResolution, overlayNeedsSourceFrame,
+                    sharedReadback != null && (shareQuality || mayShareCpuReadback(imageSource, requestedWindowId))
+                            ? sharedReadback : null);
             if (prepared == null) return;
             if (BuildConfig.DEBUG) {
                 CensorLabLog.i(TAG, "CAPTURE_PREPARE id=" + requestedAtUptimeMillis
@@ -2170,7 +2142,7 @@ final class AccessibilityLegacyPipeline {
 
     private boolean mayShareCpuReadback(NativeImageSizeSnapshot.Source source, int windowId) {
         DetectionEngine realtime = fastDetector;
-        return !initializing.get() && !gpuPreparationExperiment && realtime != null && "CPU".equals(realtime.getActiveProvider())
+        return !initializing.get() && realtime != null && "CPU".equals(realtime.getActiveProvider())
                 && nativeImageSourceCurrent(source, windowId);
     }
 
@@ -3893,7 +3865,6 @@ final class AccessibilityLegacyPipeline {
                         + " renderSourceTime=" + frameRenderReference.sourceUptimeMillis()
                         + " renderSourceBias=" + Math.round(frameRenderReference.biasX())
                         + ',' + Math.round(frameRenderReference.biasY()));
-                scheduleGpuPreparationWarmup();
             } else if (overlayFrame != null) {
                 overlayFrame.recycle();
             }
@@ -3915,48 +3886,6 @@ final class AccessibilityLegacyPipeline {
         LatestFrameBroker<PendingScenePresentation> presenter = scenePresenter;
         if (presenter == null) presentation.dispose();
         else presenter.submit(presentation);
-    }
-
-    private void scheduleGpuPreparationWarmup() {
-        if (!gpuPreparationExperiment || Build.VERSION.SDK_INT < 29
-                || !gpuWarmupScheduled.compareAndSet(false, true)) return;
-        ScheduledExecutorService captureWorker = worker;
-        if (captureWorker == null || captureWorker.isShutdown()) return;
-        try {
-            captureWorker.execute(() -> {
-                if (!running || !gpuPreparationExperiment) return;
-                long start = SystemClock.uptimeMillis();
-                Bitmap software = null, hardware = null;
-                InferenceBitmapPreparer.Prepared warm = null;
-                try {
-                    int resolution = fastInferenceFrameResolution(detectorConfig,
-                            fastDetector != null, overlayNeedsSourceFrame);
-                    int[] size = InferenceBitmapPreparer.targetDimensions(
-                            latestCaptureWidth, latestCaptureHeight, resolution);
-                    software = Bitmap.createBitmap(size[0], size[1], Bitmap.Config.ARGB_8888);
-                    software.eraseColor(android.graphics.Color.BLACK);
-                    hardware = software.copy(Bitmap.Config.HARDWARE, false);
-                    if (gpuBitmapPreparer == null) gpuBitmapPreparer = new GpuBitmapPreparer();
-                    warm = gpuBitmapPreparer.prepare(hardware, resolution, false);
-                    gpuPreparationReady = warm != null;
-                } catch (RuntimeException failed) {
-                    gpuPreparationReady = false;
-                } finally {
-                    if (warm != null) warm.bitmap.recycle();
-                    if (hardware != null) hardware.recycle();
-                    if (software != null) software.recycle();
-                    if (!gpuPreparationReady) {
-                        gpuPreparationExperiment = false;
-                        if (gpuBitmapPreparer != null) gpuBitmapPreparer.close();
-                        gpuBitmapPreparer = null;
-                    }
-                    CensorLabLog.i(TAG, "GPU_WARMUP afterFirstPublish=true elapsedMs="
-                            + (SystemClock.uptimeMillis() - start) + " ready=" + gpuPreparationReady);
-                }
-            });
-        } catch (RejectedExecutionException stopped) {
-            gpuPreparationExperiment = false;
-        }
     }
 
     /** Numeric-only teacher record used to mask/score censors against the recorded pixels. */
@@ -7685,12 +7614,6 @@ final class AccessibilityLegacyPipeline {
         ScheduledExecutorService capture = worker;
         Runnable release = () -> {
             try {
-                disposeLegacy(() -> {
-                    if (Build.VERSION.SDK_INT >= 29 && gpuBitmapPreparer != null) {
-                        gpuBitmapPreparer.close();
-                        gpuBitmapPreparer = null;
-                    }
-                });
                 disposeLegacy(() -> {
                     if (motionEstimator != null) motionEstimator.close();
                     motionEstimator = null;
