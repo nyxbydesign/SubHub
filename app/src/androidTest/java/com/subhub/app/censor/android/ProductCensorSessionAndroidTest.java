@@ -2323,6 +2323,18 @@ public final class ProductCensorSessionAndroidTest {
     }
 
     @Test public void ordinaryAccessibilityWindowRetiresBeforeItsHeldArtwork() throws Exception {
+        // A text-only target clears visual masks independently of the held detector.
+        // Keep this artwork lifecycle test on an actual image-bearing window.
+        context.startActivity(targetIntent().putExtra("artworkFixture", true));
+        await("Synthetic artwork is present", () -> {
+            var root = ui.getRootInActiveWindow();
+            if (root == null) return false;
+            try {
+                var images = root.findAccessibilityNodeInfosByText("Synthetic artwork");
+                try { return images.size() == 1 && images.get(0).isVisibleToUser(); }
+                finally { for (var image : images) if (image != root) image.recycle(); }
+            } finally { root.recycle(); }
+        });
         int marker = Color.rgb(207, 34, 169);
         java.nio.file.Path pack = java.nio.file.Files.createTempDirectory(
                 context.getCacheDir().toPath(), "ordinary-overlay-artwork-");

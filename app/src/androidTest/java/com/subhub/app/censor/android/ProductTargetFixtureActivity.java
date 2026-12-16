@@ -117,6 +117,17 @@ public final class ProductTargetFixtureActivity extends Activity {
             getWindow().setAttributes(layout);
         }
         // Scroll-only commands must not manufacture text-content changes or cancel confirmation.
+        if (intent.getBooleanExtra("artworkFixture", false) && root.findViewById(android.R.id.icon) == null) {
+            android.widget.ImageView image = new android.widget.ImageView(this);
+            image.setId(android.R.id.icon);
+            image.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            image.setContentDescription("Synthetic artwork");
+            android.graphics.Bitmap tile = android.graphics.Bitmap.createBitmap(32, 32, android.graphics.Bitmap.Config.ARGB_8888);
+            tile.eraseColor(UNDERLYING);
+            image.setImageBitmap(tile);
+            int side = getResources().getDisplayMetrics().widthPixels * 3 / 4;
+            root.addView(image, new FrameLayout.LayoutParams(side, side));
+        }
         if (intent.getBooleanExtra("captionGroup", false) && label.getParent() == root) {
             FrameLayout group = new FrameLayout(this);
             group.setContentDescription("Article controls");
