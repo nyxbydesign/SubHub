@@ -15,6 +15,20 @@ import static org.junit.Assert.*;
 /** Injected platform samples verify fences; these cases do not claim an actual display transition. */
 @RunWith(AndroidJUnit4.class)
 public final class CensorScreenStateAndroidTest {
+    @Test public void eventRefreshReadsOnceAndCannotAuthorizeLaterWork() {
+        int[] reads = {0};
+        CensorScreenState screen = new CensorScreenState(() -> ++reads[0] <= 2);
+        long initial = screen.generation();
+        assertTrue(screen.refreshAndCheckEligibility(null));
+        assertEquals(2, reads[0]);
+        assertFalse(screen.isCurrent(initial));
+        assertEquals(3, reads[0]);
+        assertFalse(screen.refreshAndCheckEligibility(Intent.ACTION_SCREEN_OFF));
+        assertEquals(3, reads[0]);
+        assertFalse(screen.refreshAndCheckEligibility(Intent.ACTION_SCREEN_ON));
+        assertEquals(4, reads[0]);
+    }
+
     @Test public void startupOffAndWakeLockedCannotAdmitUntilFreshUnlockedSample() {
         AtomicBoolean usable = new AtomicBoolean();
         CensorScreenState screen = new CensorScreenState(usable::get);

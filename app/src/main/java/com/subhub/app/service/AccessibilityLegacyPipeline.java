@@ -824,8 +824,7 @@ final class AccessibilityLegacyPipeline {
 
     private void refreshCensorScreen(String action) {
         if (censorScreen == null) return;
-        censorScreen.refresh(action);
-        boolean eligible = censorScreen.eligible();
+        boolean eligible = censorScreen.refreshAndCheckEligibility(action);
         timerScreenEligible = eligible;
         long generation = censorScreen.generation();
         boolean changed = censorScreenGeneration != generation;

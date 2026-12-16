@@ -54,6 +54,12 @@ public final class CensorScreenState {
         return previous != eligible;
     }
 
+    /** Return this refresh's verdict without a second platform call on the event thread. */
+    public synchronized boolean refreshAndCheckEligibility(String action) {
+        refresh(action);
+        return eligible;
+    }
+
     public synchronized boolean eligible() {
         if (eligible && (screenOff || !sampled())) { eligible = false; generation++; }
         return eligible;
