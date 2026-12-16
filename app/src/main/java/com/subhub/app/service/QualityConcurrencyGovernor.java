@@ -79,6 +79,12 @@ final class QualityConcurrencyGovernor {
     synchronized long pausedUntilUptimeMillis() { return pausedUntilUptimeMillis; }
 
     synchronized void reset() {
+        resetForDocument();
+        pausedUntilUptimeMillis = 0L;
+    }
+
+    /** A page change invalidates timing samples but does not change the competing engines. */
+    synchronized void resetForDocument() {
         Arrays.fill(idleRuntimes, 0L);
         Arrays.fill(overlapRuntimes, 0L);
         idleSamples = 0;
@@ -87,7 +93,6 @@ final class QualityConcurrencyGovernor {
         overlapWriteIndex = 0;
         slowSamplesInWindow = 0;
         slowWindowStartedUptimeMillis = 0L;
-        pausedUntilUptimeMillis = 0L;
     }
 
     private void recordIdleRuntime(long runtimeMillis) {

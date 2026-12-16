@@ -6093,7 +6093,7 @@ final class AccessibilityLegacyPipeline {
                     event.getEventType(), activeScrollSurfaceProvisional,
                     confirmedWindowId, activeScrollSurfaceWindowId)) {
                 invalidateWorldCache("provisional-window-state-change");
-                qualityConcurrencyGovernor.reset();
+                qualityConcurrencyGovernor.resetForDocument();
                 qualityBackfillRunner.resetPolicyState();
             }
             if (liveWindow != null) acceptApplicationWindow(liveWindow.windowId);
@@ -6703,7 +6703,7 @@ final class AccessibilityLegacyPipeline {
         nativeImageDecision = null;
         nativeImageTextOnly = false;
         nativeImageOcrReadiness.clear();
-        qualityConcurrencyGovernor.reset();
+        qualityConcurrencyGovernor.resetForDocument();
         invalidateCurrentScene("scroll-state-reset");
         synchronized (sceneLifecycleLock) {
             CaptureCamera.Pose origin = cameraState.reset();

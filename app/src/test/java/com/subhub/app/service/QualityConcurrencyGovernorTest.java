@@ -76,6 +76,23 @@ public final class QualityConcurrencyGovernorTest {
                 governor.recordFast(115L, true, 700L));
     }
 
+    @Test public void changingDocumentsCannotCancelOrExtendAnActivePause() {
+        var governor = new QualityConcurrencyGovernor();
+        for (long time : new long[]{370000, 371000, 372000}) {
+            governor.recordFast(177, false, time);
+        }
+        governor.recordFast(400, true, 373000);
+        assertEquals(QualityConcurrencyGovernor.Decision.PAUSE_CONCURRENT_QUALITY,
+                governor.recordFast(406, true, 374998));
+
+        governor.resetForDocument();
+        assertEquals(0f, governor.idleRuntimeEmaMs(), .01f);
+        assertFalse(governor.allows(380355));
+        governor.resetForDocument();
+        assertFalse(governor.allows(384997));
+        assertTrue(governor.allows(384998));
+    }
+
     @Test public void resetDropsOldTopologyBaselineAndPause() {
         QualityConcurrencyGovernor governor = new QualityConcurrencyGovernor(1_000L);
         governor.recordFast(40L, false, 100L);
