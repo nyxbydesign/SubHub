@@ -31,6 +31,7 @@ public final class SerialOwnedLookup<T> implements AutoCloseable {
     private long generation;
     private int outstanding;
     private boolean draining, closed, disposalFailed;
+    private Runnable idleWake;
 
     public SerialOwnedLookup(int capacity, Executor executor, Processor<T> processor,
             Consumer<T> disposer, BiConsumer<T, RuntimeException> failure) {
@@ -74,6 +75,14 @@ public final class SerialOwnedLookup<T> implements AutoCloseable {
         return result;
     }
 
+    /** Coalesce one dependent wake through lookup, UI delivery and final disposal. */
+    synchronized boolean deferUntilIdle(Runnable wake) {
+        if (closed) return true;
+        if (outstanding == 0) return false;
+        idleWake = Objects.requireNonNull(wake);
+        return true;
+    }
+
     public synchronized int outstanding() { return outstanding; }
     synchronized boolean drained() { return closed && !draining && outstanding == 0 && !disposalFailed; }
 
@@ -89,7 +98,7 @@ public final class SerialOwnedLookup<T> implements AutoCloseable {
     }
 
     @Override public void close() {
-        synchronized (this) { closed = true; }
+        synchronized (this) { closed = true; idleWake = null; }
         invalidate();
     }
 
@@ -171,7 +180,14 @@ public final class SerialOwnedLookup<T> implements AutoCloseable {
             if (!released.compareAndSet(false, true)) return;
             try { dispose(resource); }
             finally {
-                synchronized (SerialOwnedLookup.this) { outstanding--; }
+                Runnable wake = null;
+                synchronized (SerialOwnedLookup.this) {
+                    if (--outstanding == 0) {
+                        if (!closed && !disposalFailed) wake = idleWake;
+                        idleWake = null;
+                    }
+                }
+                if (wake != null) wake.run();
             }
         }
     }

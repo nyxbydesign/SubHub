@@ -2407,6 +2407,48 @@ public final class ProductCensorSessionAndroidTest {
         await("Old capture, auxiliary windows and callback queues retire", () -> legacyCoreRetired(pipeline));
     }
 
+    @Test public void safeParentStillScansCaptionAndCanStopBetweenChildren() throws Exception {
+        context.startActivity(new Intent().setComponent(new ComponentName(TARGET, ProductTargetFixtureActivity.class.getName()))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION)
+                .putExtra("captionGroup", true).putExtra("label", "send nudes"));
+        AtomicReference<android.view.accessibility.AccessibilityNodeInfo> parent = new AtomicReference<>();
+        await("Real provider exposes a labeled parent and both children", () -> {
+            var root = ui.getRootInActiveWindow();
+            if (root == null) return false;
+            try {
+                for (var node : root.findAccessibilityNodeInfosByText("Article controls")) {
+                    if ("Article controls".contentEquals(node.getContentDescription() == null
+                            ? "" : node.getContentDescription()) && node.getChildCount() == 2 && parent.get() == null) {
+                        parent.set(node);
+                    } else if (node != root) node.recycle();
+                }
+                return parent.get() != null;
+            } finally { if (root != parent.get()) root.recycle(); }
+        });
+        var detector = new com.subhub.app.detection.text.AccessibilityTextSmutDetector();
+        var config = new com.subhub.app.detection.text.TextSmutConfig(true,
+                com.subhub.app.detection.text.TextSmutConfig.SENSITIVITY_BALANCED, null);
+        var display = context.getResources().getDisplayMetrics();
+        try {
+            var polls = new java.util.concurrent.atomic.AtomicInteger();
+            var interrupted = detector.detectWithMetrics(parent.get(), config, display.widthPixels,
+                    display.heightPixels, false, false, () -> false, () -> polls.incrementAndGet() == 2);
+            try {
+                assertTrue(interrupted.isCancelled());
+                assertEquals(1, interrupted.getVisitedNodes());
+                assertTrue(interrupted.getDetections().isEmpty());
+            } finally { interrupted.close(); }
+            var completed = detector.detectWithMetrics(parent.get(), config, display.widthPixels,
+                    display.heightPixels, false, false, () -> false);
+            try {
+                assertFalse(completed.isCancelled());
+                assertEquals(3, completed.getVisitedNodes());
+                assertEquals(1, completed.getDetections().size());
+                assertEquals(1, completed.getConfirmationProbeCount());
+            } finally { completed.close(); }
+        } finally { parent.get().recycle(); }
+    }
+
     @Test public void queuedNativeScanHandsOffToReinitializedSettings() throws Exception {
         assertTrue(qualification.edit().putBoolean("enabled", false).commit());
         String component = new ComponentName(context, ScreenshotAccessibilityService.class).flattenToString();

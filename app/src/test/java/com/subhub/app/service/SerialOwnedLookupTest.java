@@ -15,6 +15,44 @@ public final class SerialOwnedLookupTest {
         void run() { while (!work.isEmpty()) work.removeFirst().run(); }
     }
 
+    @Test public void dependentWakeWaitsForFinalUiLeaseAndRunsOnceOutsideQueueLock() {
+        ManualExecutor worker = new ManualExecutor();
+        List<SerialOwnedLookup.Lease> leases = new ArrayList<>();
+        List<Integer> events = new ArrayList<>();
+        SerialOwnedLookup<Integer> queue = new SerialOwnedLookup<>(2, worker,
+                (value, lease) -> leases.add(lease), events::add, (value, error) -> fail());
+        Runnable wake = () -> {
+            assertFalse(Thread.holdsLock(queue));
+            assertEquals(0, queue.outstanding());
+            events.add(3);
+        };
+        assertFalse(queue.deferUntilIdle(wake));
+        queue.offer(1);
+        assertTrue(queue.deferUntilIdle(wake));
+        queue.offer(2);
+        worker.run();
+        leases.get(0).release();
+        assertEquals(List.of(1), events);
+        assertTrue(queue.deferUntilIdle(wake));
+        leases.get(1).release();
+        leases.get(1).release();
+        assertEquals(List.of(1, 2, 3), events);
+        assertFalse(queue.deferUntilIdle(wake));
+    }
+
+    @Test public void retiredQueueCannotWakeTextFromLateLease() {
+        ManualExecutor worker = new ManualExecutor();
+        List<SerialOwnedLookup.Lease> leases = new ArrayList<>();
+        SerialOwnedLookup<Integer> queue = new SerialOwnedLookup<>(1, worker,
+                (value, lease) -> leases.add(lease), value -> {}, (value, error) -> fail());
+        queue.offer(1);
+        worker.run();
+        assertTrue(queue.deferUntilIdle(() -> fail("retired wake")));
+        queue.close();
+        leases.get(0).release();
+        assertTrue(queue.drained());
+    }
+
     @Test public void callbackReturnsWithoutLookupAndAllProducersRetainFifoOrder() {
         ManualExecutor worker = new ManualExecutor();
         List<Integer> processed = new ArrayList<>(), disposed = new ArrayList<>();

@@ -5365,10 +5365,19 @@ final class AccessibilityLegacyPipeline {
                 + " inFlight=" + screenshotScheduler.inFlight() + " reason=" + reason);
     }
 
+    private void resumeTextAfterLookup() {
+        if (running && recognitionActive && !textCleanupFailed && textDemand.pending()) {
+            main.post(settledTextRefresh);
+        }
+    }
+
     private void requestTextRefresh() {
         TextSmutConfig config = textSmutConfig;
         if (!running || !recognitionActive || textCleanupFailed || textWorker == null || config == null
                 || !config.isEnabled() || !textDemand.pending()) return;
+        // The last applied generation can still look settled while newer events
+        // are waiting for provider identity. Keep demand until their final release.
+        if (scrollLookup != null && scrollLookup.deferUntilIdle(this::resumeTextAfterLookup)) return;
         long nowUptime = SystemClock.uptimeMillis();
         long contentWait = contentTextRefreshDelayMs(
                 nowUptime, lastTextContentChangeUptime, textContentBurstStartedUptime);
@@ -5406,6 +5415,7 @@ final class AccessibilityLegacyPipeline {
                 return;
             }
             long scanStartedUptime = SystemClock.uptimeMillis();
+            long scanLookup = scrollLookupSequence.get();
             long scanMotionGeneration = motionGeneration.get();
             long scanSceneGeneration = textSceneGeneration.get();
             long scanContentGeneration = textContentGeneration.get();
@@ -5416,6 +5426,16 @@ final class AccessibilityLegacyPipeline {
             AccessibilityNodeInfo root = null;
             AccessibilityTextSmutDetector.ScanResult scan = null;
             try {
+                java.util.function.BooleanSupplier interrupted = () ->
+                        scrollLookupSequence.get() != scanLookup
+                                || motionGeneration.get() != scanMotionGeneration
+                                || textSceneGeneration.get() != scanSceneGeneration
+                                || captureEpoch.token() != epoch || config != textSmutConfig
+                                || !running || !recognitionActive || textCleanupFailed;
+                if (hasPendingScrollLookup() || interrupted.getAsBoolean()) {
+                    textDemand.request();
+                    return;
+                }
                 if (!isCurrentTextRequest(epoch, config)) return;
                 root = accessibilityTextRoot();
                 long rootReadyUptime = SystemClock.uptimeMillis();
@@ -5432,9 +5452,8 @@ final class AccessibilityLegacyPipeline {
                         root, config, screen.width(), screen.height(),
                         usesSemanticTextModel(detectorConfig),
                         usesScreenshotOcr(detectorConfig),
-                        () -> !isCurrentTextRequest(epoch, config)
-                                || motionGeneration.get() != scanMotionGeneration
-                                || textSceneGeneration.get() != scanSceneGeneration);
+                        () -> interrupted.getAsBoolean() || !isCurrentTextRequest(epoch, config),
+                        interrupted);
                 long detectionCompleteUptime = SystemClock.uptimeMillis();
                 List<Detection> mapped = TextDetectionCoordinateMapper.screenToCapture(
                         scan.getDetections(), screen.width(), screen.height(),
@@ -5444,7 +5463,7 @@ final class AccessibilityLegacyPipeline {
                 long currentMotionGeneration = motionGeneration.get();
                 long currentContentGeneration = textContentGeneration.get();
                 ScrollPosition currentScroll = currentScrollPosition();
-                if (!shouldPublishTextScan(
+                if (scan.isCancelled() || interrupted.getAsBoolean() || !shouldPublishTextScan(
                         scanMotionGeneration, currentMotionGeneration,
                         scanScroll.scrollX, scanScroll.scrollY,
                         currentScroll.scrollX, currentScroll.scrollY)
@@ -5610,6 +5629,10 @@ final class AccessibilityLegacyPipeline {
                 }
                 long startedUptime = SystemClock.uptimeMillis();
                 try {
+                    if (hasPendingScrollLookup()) {
+                        textDemand.request();
+                        return;
+                    }
                     ScrollPosition currentScroll = currentScrollPosition();
                     if (!isCurrentTextRequest(epoch, config)
                             || textSceneGeneration.get() != scanSceneGeneration

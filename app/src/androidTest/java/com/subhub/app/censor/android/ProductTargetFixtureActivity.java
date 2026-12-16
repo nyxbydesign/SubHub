@@ -117,6 +117,21 @@ public final class ProductTargetFixtureActivity extends Activity {
             getWindow().setAttributes(layout);
         }
         // Scroll-only commands must not manufacture text-content changes or cancel confirmation.
+        if (intent.getBooleanExtra("captionGroup", false) && label.getParent() == root) {
+            FrameLayout group = new FrameLayout(this);
+            group.setContentDescription("Article controls");
+            group.setImportantForAccessibility(android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            root.removeView(label);
+            group.addView(label, new FrameLayout.LayoutParams(-2, -2));
+            TextView next = new TextView(this);
+            next.setText("Details");
+            FrameLayout.LayoutParams line = new FrameLayout.LayoutParams(-2, -2);
+            line.topMargin = 140;
+            group.addView(next, line);
+            FrameLayout.LayoutParams bounds = new FrameLayout.LayoutParams(-1, 300);
+            bounds.topMargin = 160;
+            root.addView(group, bounds);
+        }
         String literal = intent.getStringExtra("label");
         if (literal == null) literal = label.getText().length() == 0 ? "Target" : label.getText().toString();
         if (!literal.contentEquals(label.getText())) label.setText(literal);

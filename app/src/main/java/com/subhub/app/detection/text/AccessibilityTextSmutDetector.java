@@ -68,7 +68,7 @@ public final class AccessibilityTextSmutDetector {
         ScanResult scan = detectWithMetrics(root, config, width, height, semanticEnabled,
                 exactGeometryPreferred, cancelled);
         try {
-            return scan.getDetections();
+            return scan.isCancelled() ? Collections.emptyList() : scan.getDetections();
         } finally {
             scan.close();
         }
@@ -83,6 +83,15 @@ public final class AccessibilityTextSmutDetector {
             boolean semanticEnabled,
             boolean exactGeometryPreferred,
             BooleanSupplier cancelled) {
+        return detectWithMetrics(root, config, width, height, semanticEnabled,
+                exactGeometryPreferred, cancelled, cancelled);
+    }
+
+    /** The sibling check reads local revocation state only, without another platform query. */
+    public ScanResult detectWithMetrics(
+            AccessibilityNodeInfo root, TextSmutConfig config, int width, int height,
+            boolean semanticEnabled, boolean exactGeometryPreferred,
+            BooleanSupplier cancelled, BooleanSupplier interrupted) {
         if (root == null || config == null || !config.isEnabled()) return ScanResult.EMPTY;
         List<Detection> result = new ArrayList<>();
         List<ConfirmationProbe> confirmationProbes = new ArrayList<>();
@@ -94,7 +103,7 @@ public final class AccessibilityTextSmutDetector {
         boolean wasCancelled = false;
         try {
             try {
-                while (!pending.isEmpty() && visited < MAX_NODES) {
+                traversal: while (!pending.isEmpty() && visited < MAX_NODES) {
                     if (cancelled != null && cancelled.getAsBoolean()) {
                         wasCancelled = true;
                         break;
@@ -111,35 +120,15 @@ public final class AccessibilityTextSmutDetector {
                             node.getBoundsInScreen(bounds);
                             if (isUsefulTextRegion(node, bounds, width, height)) {
                                 classifiedNodes++;
-                                SmutTextClassifier.Match match = factory.classify(
-                                        text, config, semanticEnabled);
-                                // Character-location extras cross the Accessibility Binder boundary and
-                                // can cost several milliseconds per node. Safe text needs no geometry at
-                                // all, so only ask Android for exact character bounds after classification
-                                // has produced a real censor candidate.
-                                if (!match.isMatched()) continue;
-                                if (cancelled != null && cancelled.getAsBoolean()) {
+                                // A safe or unprojectable label says nothing about the children.
+                                SmutTextClassifier.Match match = factory.classify(text, config, semanticEnabled);
+                                if (match.isMatched() && cancelled != null && cancelled.getAsBoolean()) {
                                     wasCancelled = true;
                                     break;
                                 }
-                                Rect characterBounds = AccessibilityTextGeometry.resolve(
-                                        node, text, match, width, height);
-                                if (characterBounds == null
-                                        && (!isPlausibleTextRegion(text, bounds, width)
-                                        || (exactGeometryPreferred
-                                        && !isTightEstimatedRegion(bounds, width)))) continue;
-                                Detection detection = characterBounds == null
-                                        ? factory.create(text, bounds, match, width, height,
-                                                "TEXT_SMUT_ACCESSIBILITY_")
-                                        : factory.createExact(characterBounds, match, width, height,
-                                                "TEXT_SMUT_ACCESSIBILITY_");
+                                Detection detection = projectMatch(node, text, bounds, match,
+                                        width, height, exactGeometryPreferred);
                                 if (detection != null) {
-                                    detection = detection.withObservation(
-                                            Detection.ObservationSource.ACCESSIBILITY,
-                                            characterBounds == null
-                                                    ? Detection.GeometryQuality.ESTIMATED
-                                                    : Detection.GeometryQuality.EXACT,
-                                            anchorFor(node, text));
                                     result.add(detection);
                                     AccessibilityNodeInfo probeNode = copyNode(node);
                                     if (probeNode != null) {
@@ -149,7 +138,13 @@ public final class AccessibilityTextSmutDetector {
                                 }
                             }
                         }
-                        for (int index = 0; index < node.getChildCount(); index++) {
+                        int budget = MAX_NODES - visited - pending.size();
+                        int children = Math.min(node.getChildCount(), budget);
+                        for (int index = 0; index < children; index++) {
+                            if (interrupted != null && interrupted.getAsBoolean()) {
+                                wasCancelled = true;
+                                break traversal;
+                            }
                             AccessibilityNodeInfo child = childWithPrefetch(node, index);
                             if (child != null) pending.addLast(child);
                         }
@@ -352,7 +347,12 @@ public final class AccessibilityTextSmutDetector {
         Rect bounds = new Rect();
         node.getBoundsInScreen(bounds);
         if (!isUsefulTextRegion(node, bounds, width, height)) return null;
-        SmutTextClassifier.Match match = factory.classify(text, config, semanticEnabled);
+        return projectMatch(node, text, bounds, factory.classify(text, config, semanticEnabled),
+                width, height, exactGeometryPreferred);
+    }
+
+    private Detection projectMatch(AccessibilityNodeInfo node, String text, Rect bounds,
+            SmutTextClassifier.Match match, int width, int height, boolean exactGeometryPreferred) {
         if (!match.isMatched()) return null;
         Rect characterBounds = AccessibilityTextGeometry.resolve(
                 node, text, match, width, height);
