@@ -243,6 +243,34 @@ public final class SceneMotionIntegrationAndroidTest {
         } catch (Exception error) { throw new AssertionError("Synthetic presentation callback failed", error); }
     }
 
+    @Test public void uncertainScrollCannotWriteOrContradictConfirmedReentry() throws Exception {
+        AccessibilityLegacyPipeline service = freshPipeline();
+        AccessibilityPipelineFixture.set(service, "activeScrollSurfaceKey", "test");
+        long generation = service.scrollSnapshot().generation();
+        ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+        tracker.update(List.of(face(20)));
+        List<TrackedObject> tracks = tracker.update(List.of(face(20)));
+        assertTrue(updateCache(service, tracks, generation, false).isEmpty());
+        var worker = new java.util.ArrayDeque<Runnable>();
+        try (SerialOwnedLookup<Integer> queue = new SerialOwnedLookup<>(1, worker::add,
+                (value, lease) -> fail(), value -> {}, (value, error) -> fail())) {
+            AccessibilityPipelineFixture.set(service, "scrollLookup", queue);
+            assertEquals(SerialOwnedLookup.Offer.ACCEPTED, queue.offer(1));
+            assertTrue(updateCache(service, tracks, generation, true).isEmpty());
+            queue.invalidate();
+            worker.removeFirst().run();
+            List<Detection> confirmed = updateCache(service, tracks, generation, true);
+            assertEquals(1, confirmed.size());
+            BBox box = confirmed.get(0).getBox();
+            assertEquals(box, updateCache(service, tracker.update(List.of(face(40))),
+                    generation, false).get(0).getBox());
+            for (int miss = 0; miss < 2; miss++) {
+                assertEquals(box, updateCache(service, Collections.emptyList(),
+                        generation, false).get(0).getBox());
+            }
+        }
+    }
+
     @Test public void oldGenerationCanQueryButCannotInsertOrMoveEventCacheEvidence() throws Exception {
         AccessibilityLegacyPipeline service = freshPipeline();
         Field surface = AccessibilityLegacyPipeline.class.getDeclaredField("activeScrollSurfaceKey");
@@ -323,20 +351,26 @@ public final class SceneMotionIntegrationAndroidTest {
     }
     private static void updateCache(AccessibilityLegacyPipeline service,
             List<TrackedObject> tracks, long generation) throws Exception {
+        updateCache(service, tracks, generation, true);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Detection> updateCache(AccessibilityLegacyPipeline service,
+            List<TrackedObject> tracks, long generation, boolean phaseCertain) throws Exception {
         Method update = null;
         for (Method candidate : AccessibilityLegacyPipeline.class.getDeclaredMethods()) {
             if (candidate.getName().equals("updateWorldCache")) update = candidate;
         }
         assertNotNull(update);
         int count = update.getParameterTypes().length;
-        assertEquals(14, count);
+        assertEquals(15, count);
         assertEquals(ContentSpaceRegionCache.Evidence.class, update.getParameterTypes()[7]);
         assertEquals(long.class, update.getParameterTypes()[11]);
         update.setAccessible(true);
-        update.invoke(service, tracks, 0L, 0L, 100, 200, 100, 200,
+        return (List<Detection>) update.invoke(service, tracks, 0L, 0L, 100, 200, 100, 200,
                 ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST,
                         SystemClock.uptimeMillis()), "test", 1L,
-                "test", generation, Collections.emptyList(), null);
+                "test", generation, phaseCertain, Collections.emptyList(), null);
     }
 
     private static Object begin(AccessibilityLegacyPipeline service, long sequence, long now,

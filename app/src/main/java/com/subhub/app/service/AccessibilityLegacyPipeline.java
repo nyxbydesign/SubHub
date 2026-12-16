@@ -3933,7 +3933,7 @@ final class AccessibilityLegacyPipeline {
                         inferenceMotionGeneration == motionGeneration.get(), candidate.capturedAtUptimeMillis),
                 sceneCommit == null ? "legacy-fast" : sceneCommit.kind().name(),
                 candidate.visualDocumentEpoch, candidate.scrollSurfaceKey,
-                inferenceMotionGeneration,
+                inferenceMotionGeneration, !capturePhaseUncertain,
                 Collections.emptyList(), candidate.scene == null ? null : candidate.scene.spatialFrame);
         List<Detection> presentationRenderRegions;
         if (lateQualityRegions.isEmpty()) {
@@ -4666,6 +4666,7 @@ final class AccessibilityLegacyPipeline {
             long expectedDocument,
             String expectedSurface,
             long expectedMotionGeneration,
+            boolean phaseCertain,
             List<Detection> lateQualityRegions,
             SpatialRegionCache.Frame spatialFrame) {
         if (spatialTrackingExperiment) return Collections.emptyList();
@@ -4723,9 +4724,10 @@ final class AccessibilityLegacyPipeline {
             if (!isCurrentVisualDocument(expectedDocument, surface)) {
                 return Collections.emptyList();
             }
-            // Motion-surviving fast results are useful immediately, but their inferred position
-            // must not become durable evidence while capture/event phase is still changing.
-            cacheWriteAccepted = expectedMotionGeneration == motionGeneration.get();
+            // A queued event has not advanced the camera yet. Matching generations alone
+            // cannot authorize saving or contradicting a region at an unresolved position.
+            cacheWriteAccepted = phaseCertain && !hasPendingScrollLookup()
+                    && expectedMotionGeneration == motionGeneration.get();
             update = cacheWriteAccepted ? contentSpaceRegionCache.observeCommittedScene(
                     expectedDocument, surface, now, cameraX, cameraY,
                     sourceWidth, sourceHeight, viewportWidth, viewportHeight,
