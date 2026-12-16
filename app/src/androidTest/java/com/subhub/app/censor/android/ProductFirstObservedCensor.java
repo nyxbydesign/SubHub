@@ -163,6 +163,68 @@ final class ProductFirstObservedCensor implements CensorProductSession.Observer 
                 .put("members", members));
     }
 
+    /** A tracker update can precede the first composed mask by several display frames. */
+    void awaitStationaryMask() throws Exception {
+        long start = now(), deadline = start + 10000;
+        JSONArray attempts = new JSONArray();
+        boolean covered = false, savedMiss = false;
+        try {
+            while (now() < deadline) {
+                JSONObject before = PositivePhotoWitness.inspect(ui);
+                if (before == null) {
+                    Thread.sleep(16);
+                    continue;
+                }
+                long from = now();
+                Bitmap pixels = ui.takeScreenshot();
+                long to = now();
+                try {
+                    JSONObject row = new JSONObject().put("from", from).put("to", to)
+                            .put("screenshot", pixels != null);
+                    attempts.put(row);
+                    if (pixels == null) continue;
+                    JSONObject after = PositivePhotoWitness.inspect(ui);
+                    boolean stable = after != null && PositivePhotoWitness.sameGeometry(before, after);
+                    row.put("stable", stable);
+                    if (stable) {
+                        JSONArray probes = PositivePhotoWitness.evaluate(before, pixels, sourcePhoto)
+                                .getJSONArray("witnesses");
+                        // The first witness lies on the face. Keep three distant photo patches
+                        // visible so a full-screen fill cannot satisfy the starting condition.
+                        JSONArray face = probes.getJSONObject(0).getJSONArray("samples");
+                        boolean masked = face.length() == 9;
+                        for (int i = 0; i < face.length(); i++) {
+                            JSONArray rgb = face.getJSONObject(i).getJSONArray("rgb");
+                            masked &= rgb.getInt(0) >= 247 && rgb.getInt(1) <= 8
+                                    && Math.abs(rgb.getInt(2) - 128) <= 8;
+                        }
+                        boolean background = probes.getJSONObject(1).getBoolean("matches")
+                                && probes.getJSONObject(3).getBoolean("matches")
+                                && probes.getJSONObject(4).getBoolean("matches");
+                        row.put("masked", masked).put("background", background)
+                                .put("center", probes.getJSONObject(0).getJSONArray("center"));
+                        if (masked && background && to <= deadline) {
+                            savePixels("stationary.png", pixels);
+                            covered = true;
+                            break;
+                        }
+                    }
+                    if (!savedMiss) {
+                        savePixels("stationary-first-miss.png", pixels);
+                        savedMiss = true;
+                    }
+                } finally {
+                    if (pixels != null) pixels.recycle();
+                }
+                Thread.sleep(16);
+            }
+        } finally {
+            write("stationary.json", new JSONObject().put("startedAt", start).put("deadline", deadline)
+                    .put("attempts", attempts).put("covered", covered));
+        }
+        assertTrue("A visible face mask must precede the first scroll", covered);
+    }
+
     void observeVisible(CensorProductSession owner) throws Exception {
         SnapshotCensorSurface.Post before=latestPost;
         if(owner==null||ProductCensorQualification.current()!=owner||before==null||before.acceptedPaint==null||before.acceptedPaint.members.isEmpty())return;

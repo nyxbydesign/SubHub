@@ -2258,7 +2258,7 @@ public final class ProductCensorSessionAndroidTest {
                     service.setServiceInfo(cadence);
                 });
             }
-            saveDefaultFrame(photo, "stationary.png");
+            photo.awaitStationaryMask();
             motion.sample(() -> {
                 assertSame(pipeline, boundCensorService());
                 return new JSONObject(ScreenshotAccessibilityService.nativeImageSizeDiagnostics())
