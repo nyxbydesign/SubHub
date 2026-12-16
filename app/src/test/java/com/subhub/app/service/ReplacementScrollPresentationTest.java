@@ -241,6 +241,36 @@ public final class ReplacementScrollPresentationTest {
         assertTrue(presentation.isAnimating(320)); assertNotEquals(top(1, 320), top(1, 336), .01);
         position(400, 100); assertEquals(500, top(1, 2000), .001); assertFalse(presentation.isAnimating(2000));
     }
+    private void beginTurn() {
+        position(100, 0); position(200, 100); position(300, 200); position(400, 100);
+        captured(1, 450);
+    }
+
+    @Test public void confirmingTurnCorrectsOnlyUndisplayedSourcesWithinItsInterval() {
+        beginTurn();
+        captured(2, 475);
+        captured(3, 450);
+        assertEquals(600, top(3, 450), .001);
+        position(500, 0);
+        assertEquals(650, top(1, 1000), .001);
+        assertEquals(625, top(2, 1000), .001);
+        assertEquals(700, top(3, 1000), .001);
+    }
+
+    @Test public void expiredConfirmationDoesNotRewritePendingBaseline() {
+        beginTurn();
+        event(1, 10, 500, 650, ScrollMotionLedger.Coordinate.absolute(0),
+                ScrollMotionLedger.Coordinate.absolute(0), OWNER);
+        assertEquals(700, top(1, 1000), .001);
+    }
+
+    @Test public void absentAxisDoesNotConfirmTurn() {
+        beginTurn();
+        event(1, 10, 500, 500, ScrollMotionLedger.Coordinate.absolute(10),
+                ScrollMotionLedger.Coordinate.unknown(), OWNER);
+        assertEquals(600, top(1, 1000), .001);
+    }
+
     @Test public void boundedHistoryDoesNotContinueAnEvictedOrigin() {
         captured(1, 50);
         for (int i = 1; i <= 194; i++) position(i * 100L, i * 10L);

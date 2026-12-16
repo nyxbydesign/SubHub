@@ -23,6 +23,7 @@ public final class ReplacementScrollPresentation {
     }
     private static final class Origin {
         final long epoch, geometry, at;
+        boolean presented;
         final Map<Long, Position> baselines = new LinkedHashMap<>();
         Origin(long epoch, long geometry, long at) { this.epoch = epoch; this.geometry = geometry; this.at = at; }
     }
@@ -42,6 +43,7 @@ public final class ReplacementScrollPresentation {
         final ArrayDeque<Position> history = new ArrayDeque<>();
         final ScrollCompanionDeduplicator companions = new ScrollCompanionDeduplicator();
         float x, y;
+        long lastProducer, previousDx, previousDy, olderDx, olderDy;
         long discardedThrough = -1, trustedProducer, lastAdmittedAt;
         Surface(SceneEngine.Region bounds, boolean nativeSpline, float density, float friction, long now) {
             this.bounds = bounds; motion.reset(0, 0, now); motion.setNativeSpline(nativeSpline, density, friction, now);
@@ -114,8 +116,8 @@ public final class ReplacementScrollPresentation {
             Position baseline = entry.getValue().estimateAt(reportedAt);
             if (baseline != null) origin.baselines.put(entry.getKey(), baseline);
         }
-        // Freeze the source's available presentation estimate. A fresh frame must not
-        // inherit pre-capture forecast travel, nor be rebased when a later event arrives.
+        // Start from the available presentation estimate. A fresh frame must not
+        // inherit pre-capture travel. The first pose freezes all its owner baselines.
         // This remains advisory event phase, never a measured pixel/camera timestamp.
         origins.put(request, origin);
         // Before admission no current member can refer to this fresh request. Its isolated
@@ -178,7 +180,10 @@ public final class ReplacementScrollPresentation {
         }
         if (dx == null && dy == null) {
             if (!surface.history.isEmpty()) { surfaces.remove(sample.owner); origins.clear(); }
-            else surface.record(sample.sourceAtMillis, receipt.admittedAtMillis);
+            else {
+                surface.lastProducer = sample.producer;
+                surface.record(sample.sourceAtMillis, receipt.admittedAtMillis);
+            }
             revision++;
             return true;
         }
@@ -194,6 +199,7 @@ public final class ReplacementScrollPresentation {
         // setNativeSpline preserves the current displayed position on a genuine kind change.
         surface.motion.setNativeSpline(nativePackage && sample.ownerKind == ScrollMotionLedger.OwnerKind.RECYCLER_VIEW,
                 density, friction, receipt.admittedAtMillis);
+        correctPendingTurn(surface, sample, dx, dy, receipt.admittedAtMillis);
         if (dx != null) surface.x -= dx;
         if (dy != null) surface.y -= dy;
         surface.motion.addReportedDelta(dx == null ? null : -dx.floatValue(), dy == null ? null : -dy.floatValue(),
@@ -203,11 +209,47 @@ public final class ReplacementScrollPresentation {
         return true;
     }
 
+    // The trajectory brakes on the first opposing sample. Once the same producer confirms
+    // the turn, pending screenshots inside that second interval can use its measured endpoints.
+    // Never revise a displayed origin or transfer this estimate to scene evidence.
+    private void correctPendingTurn(Surface surface, ScrollMotionLedger.Sample sample,
+            Long dx, Long dy, long admittedAt) {
+        Position start = surface.history.peekLast();
+        long interval = start == null ? 0 : sample.sourceAtMillis - start.at;
+        boolean continuous = interval > 0 && interval <= 250 && admittedAt - sample.sourceAtMillis < interval
+                && sample.producer == surface.lastProducer;
+        long x = continuous && dx != null ? dx : 0;
+        long y = continuous && dy != null ? dy : 0;
+        boolean turnX = confirmed(surface.olderDx, surface.previousDx, x);
+        boolean turnY = confirmed(surface.olderDy, surface.previousDy, y);
+        surface.olderDx = surface.previousDx;
+        surface.olderDy = surface.previousDy;
+        surface.previousDx = x;
+        surface.previousDy = y;
+        surface.lastProducer = sample.producer;
+        if (!turnX && !turnY) return;
+        for (Origin origin : origins.values()) {
+            if (origin.presented || origin.epoch != sample.scope.epoch
+                    || origin.at <= start.at || origin.at > sample.sourceAtMillis) continue;
+            Position base = origin.baselines.get(sample.owner);
+            if (base == null) continue;
+            float fraction = (origin.at - start.at) / (float) interval;
+            origin.baselines.put(sample.owner, new Position(origin.at,
+                    turnX ? start.x - fraction * x : base.x, turnY ? start.y - fraction * y : base.y));
+        }
+    }
+
+    private static boolean confirmed(long older, long previous, long current) {
+        return Long.signum(older) * Long.signum(previous) < 0
+                && Long.signum(previous) == Long.signum(current);
+    }
+
     /** A per-origin paint estimate only. Native geometry is refreshed independently and never shifted. */
     public synchronized Pose pose(SceneEngine.Mask mask, long now) {
         if (mask.nativeValidated || mask.geometrySource.kind != SceneEngine.SourceKind.IMAGE) return null;
         Origin origin = origins.get(mask.geometrySource.imageRequestIdentity);
         if (origin == null || origin.at > now || origin.epoch != mask.geometrySource.epoch || origin.geometry != geometry) return null;
+        origin.presented = true;
         Surface selected = null;
         long selectedOwner = 0;
         for (Map.Entry<Long, Surface> entry : surfaces.entrySet()) if (contains(entry.getValue().bounds, mask.displayRegion)) {
