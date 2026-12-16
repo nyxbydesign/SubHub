@@ -6379,7 +6379,7 @@ final class AccessibilityLegacyPipeline {
             } finally {
                 lease.release();
             }
-        })) lease.release();
+        }, lease::release)) lease.release();
     }
 
     private void recoverScrollLookupGap(PendingScrollEvent origin, String reason) {
