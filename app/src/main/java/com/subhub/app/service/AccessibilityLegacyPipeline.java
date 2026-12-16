@@ -2448,11 +2448,8 @@ final class AccessibilityLegacyPipeline {
         QualityBackfillRunner.RunResult lastResult = null;
         try {
             while (running) {
-                long now = SystemClock.uptimeMillis();
-                QualityBackfillCoordinator.BackfillContext current =
-                        currentBackfillContext();
                 QualityBackfillRunner.RunResult result = qualityBackfillRunner.runOne(
-                        current, now, this::tryAcquireQualityBackfillPermit,
+                        currentBackfillContext(), SystemClock::uptimeMillis, this::tryAcquireQualityBackfillPermit,
                         this::runQualityBackfillSource);
                 lastResult = result;
                 CensorLabLog.i(TAG, "QUALITY_BACKFILL_DISPATCH status="
@@ -2635,21 +2632,17 @@ final class AccessibilityLegacyPipeline {
     private boolean qualityBackfillCancellationRequested(
             QualityInferenceFrame candidate,
             QualityBackfillCoordinator.BackfillStamp sourceStamp) {
+        if (candidate == null || sourceStamp == null
+                || !qualityBackfillCoordinator.isFresh(sourceStamp, SystemClock.uptimeMillis())) return true;
         QualityBackfillCoordinator.BackfillContext current = currentBackfillContext();
-        boolean concurrentQuality = concurrentQualityAllowed(SystemClock.uptimeMillis());
-        return candidate == null || sourceStamp == null
-                || !isCurrentCapture(candidate.epoch)
-                || sourceStamp.sourceMode() == QualityBackfillCoordinator.SourceMode.CURRENT_ONLY
-                && (SystemClock.uptimeMillis() < candidate.capturedAtUptimeMillis
-                    || SystemClock.uptimeMillis() - candidate.capturedAtUptimeMillis
-                        > QualityBackfillCoordinator.DEFAULT_MAX_AGE_MS)
-                || !qualityBackfillRunner.circuitAllows(SystemClock.uptimeMillis())
+        if (current == null || !current.accepts(sourceStamp) || !isCurrentCapture(candidate.epoch)) return true;
+        long now = SystemClock.uptimeMillis();
+        boolean concurrentQuality = concurrentQualityAllowed(now);
+        return !qualityBackfillCoordinator.isFresh(sourceStamp, now)
+                || !qualityBackfillRunner.circuitAllows(now)
                 || !concurrentQuality && inferenceGate.hasFastDemand()
                 || !concurrentQuality && fastFrames.busy()
-                || !qualityCircuitAllows(
-                        SystemClock.uptimeMillis(), qualityContention.until())
-                || current == null
-                || !current.accepts(sourceStamp);
+                || !qualityCircuitAllows(now, qualityContention.until());
     }
 
     /**
@@ -2683,6 +2676,10 @@ final class AccessibilityLegacyPipeline {
         }
         if (oldFrame && qualityBackfillCancellationRequested(candidate, sourceStamp)) {
             logStreamingQualityDrop("backfill-fence-before", candidate, currentGeneration);
+            return;
+        }
+        if (!qualityBackfillCoordinator.isFresh(sourceStamp, SystemClock.uptimeMillis())) {
+            logStreamingQualityDrop("expired-before-prepare", candidate, currentGeneration);
             return;
         }
         List<Detection> detected;

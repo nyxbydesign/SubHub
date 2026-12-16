@@ -324,7 +324,7 @@ final class QualityBackfillCoordinator<T> implements AutoCloseable {
         return batchStamp;
     }
 
-    private boolean isFresh(BackfillStamp stamp, long nowUptimeMillis) {
+    boolean isFresh(BackfillStamp stamp, long nowUptimeMillis) {
         long now = Math.max(0L, nowUptimeMillis);
         if (stamp.captureUptimeMillis <= 0L || now < stamp.captureUptimeMillis) return false;
         return now - stamp.captureUptimeMillis <= maxAgeMillis;

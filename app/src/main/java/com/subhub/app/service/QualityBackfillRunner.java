@@ -115,12 +115,12 @@ final class QualityBackfillRunner<T> implements AutoCloseable {
      */
     <P extends AutoCloseable> RunResult runOne(
             QualityBackfillCoordinator.BackfillContext current,
-            long nowUptimeMillis,
+            LongSupplier uptimeMillis,
             PermitSupplier<P> permitSupplier,
             Work<T> work) {
         Objects.requireNonNull(permitSupplier, "permitSupplier");
         Objects.requireNonNull(work, "work");
-        long now = safeNow(nowUptimeMillis);
+        long now = safeNow(uptimeMillis.getAsLong());
         synchronized (this) {
             if (closed || mailbox.isClosed()) return RunResult.of(RunStatus.CLOSED);
             if (runReserved) return RunResult.of(RunStatus.BUSY);
@@ -149,6 +149,9 @@ final class QualityBackfillRunner<T> implements AutoCloseable {
             synchronized (this) {
                 if (closed || mailbox.isClosed()) return finishDeferred(RunStatus.CLOSED);
             }
+            // The permit and context may have waited behind Android services. The source
+            // deadline remains anchored to capture even when the worker resumed much later.
+            now = safeNow(uptimeMillis.getAsLong());
             polled = mailbox.poll(current, now);
             if (!polled.ready()) return finishPollResult(polled.status());
             frame = polled.frame();
