@@ -145,7 +145,7 @@ public final class DiagnosticsOverlayVisibilityAndroidTest {
                     scenario.onActivity(activity -> {
                         CompoundButton toggle = activity.findViewById(R.id.switch_diagnostics_overlay);
                         assertTrue(toggle.isEnabled()); assertTrue(toggle.isChecked());
-                        assertFalse(activity.findViewById(R.id.switch_replacement_candidate).isEnabled());
+                        assertEquals(0, activity.getResources().getIdentifier("switch_replacement_candidate", "id", activity.getPackageName()));
                     });
                     onView(withId(R.id.switch_diagnostics_overlay)).perform(scrollTo(), click());
                     capture(view.get(), name + "-off", false);

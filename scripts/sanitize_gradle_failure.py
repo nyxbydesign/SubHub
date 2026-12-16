@@ -110,6 +110,14 @@ LINT_SOURCES = {
 # Fixed tracked production-source labels; messages, paths and symbols remain omitted.
 # New or renamed sources require an explicit literal edit; unknown paths remain unknown.
 JAVAC_MAIN_SOURCES = {
+    b"app/src/main/java/com/subhub/app/service/AccessibilityCensoredTaps.java": "main_accessibility_censored_taps",
+    b"app/src/main/java/com/subhub/app/service/AccessibilityDeviceWindows.java": "main_accessibility_device_windows",
+    b"app/src/main/java/com/subhub/app/service/ReplacementAccessibilityDevice.java": "main_replacement_accessibility_device",
+    b"app/src/main/java/com/subhub/app/service/AccessibilityServiceCadence.java": "main_accessibility_service_cadence",
+    b"app/src/main/java/com/subhub/app/service/AccessibilityScreenshotLease.java": "main_accessibility_screenshot_lease",
+    b"app/src/main/java/com/subhub/app/censor/engine/ScrollCompanionTiming.java": "main_scroll_companion_timing",
+    b"app/src/main/java/com/subhub/app/service/AccessibilityVisualRetirement.java": "main_accessibility_visual_retirement",
+    b"app/src/main/java/com/subhub/app/service/AccessibilityAppLimits.java": "main_accessibility_app_limits",
     b"app/src/main/java/com/subhub/app/appmode/SessionPauseExpiryReceiver.java": "main_app_mode_session_pause_expiry_receiver",
     b"app/src/main/java/com/subhub/app/appmode/SessionPauses.java": "main_app_mode_session_pauses",
     b"app/src/main/java/com/subhub/app/points/PointsActivity.java": "main_points_activity",
@@ -308,7 +316,6 @@ JAVAC_MAIN_SOURCES = {
     b"app/src/main/java/com/subhub/app/censor/android/VisualDetectorWorker.java": "main_censor_android_visual_detector_worker",
     b"app/src/main/java/com/subhub/app/censor/android/WindowReadCost.java": "main_censor_android_window_read_cost",
     b"app/src/main/java/com/subhub/app/censor/engine/BoundedLatestWork.java": "main_censor_engine_bounded_latest_work",
-    b"app/src/main/java/com/subhub/app/censor/engine/CensorCandidateGate.java": "main_censor_engine_censor_candidate_gate",
     b"app/src/main/java/com/subhub/app/censor/engine/CensorEngine.java": "main_censor_engine_censor_engine",
     b"app/src/main/java/com/subhub/app/censor/engine/ImagePresentationEstimate.java": "main_censor_engine_image_presentation_estimate",
     b"app/src/main/java/com/subhub/app/censor/engine/LatestReconciliation.java": "main_censor_engine_latest_reconciliation",
@@ -955,6 +962,8 @@ JAVAC_MAIN_SOURCES = {
 }
 
 JAVAC_SOURCES = {
+    b"app/src/test/java/com/subhub/app/service/AccessibilityScreenshotLeaseTest.java": "unit_accessibility_screenshot_lease",
+    b"app/src/test/java/com/subhub/app/service/AccessibilityVisualRetirementTest.java": "unit_accessibility_visual_retirement",
     b"app/src/test/java/com/subhub/app/appmode/SessionPausesTest.java": "unit_session_pauses",
     b"app/src/test/java/com/subhub/app/points/PointsFeaturePausesTest.java": "unit_points_feature_pauses",
     b"app/src/test/java/com/subhub/app/points/PointsLedgerTest.java": "unit_points_ledger",
@@ -1024,7 +1033,6 @@ JAVAC_SOURCES = {
     b"app/src/test/java/com/subhub/app/censor/android/SurfaceSubmissionTest.java": "unit_surface_submission",
     b"app/src/test/java/com/subhub/app/censor/android/WindowReadCostTest.java": "unit_window_read_cost",
     b"app/src/test/java/com/subhub/app/censor/engine/BoundedLatestWorkTest.java": "unit_bounded_latest_work",
-    b"app/src/test/java/com/subhub/app/censor/engine/CensorCandidateGateTest.java": "unit_censor_candidate_gate",
     b"app/src/test/java/com/subhub/app/censor/engine/CensorEngineTest.java": "unit_censor_engine",
     b"app/src/test/java/com/subhub/app/censor/engine/ImagePresentationEstimateTest.java": "unit_image_presentation_estimate",
     b"app/src/test/java/com/subhub/app/censor/engine/LatestReconciliationTest.java": "unit_latest_reconciliation",

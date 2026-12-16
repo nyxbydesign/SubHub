@@ -154,17 +154,6 @@ public final class DiagnosticsActivity extends AppCompatActivity {
             settings.preferences().edit().putBoolean(DiagnosticsRepository.PREF_OVERLAY, checked).apply();
             renderOverlayControl();
         });
-        boolean candidateAvailable = com.subhub.app.censor.android.ProductCensorQualification.candidateSupported();
-        binding.replacementCandidateControls.setVisibility(candidateAvailable ? View.VISIBLE : View.GONE);
-        binding.switchReplacementCandidate.setChecked(
-                com.subhub.app.censor.android.ProductCensorQualification.candidateSelected(this));
-        binding.switchReplacementCandidate.setOnCheckedChangeListener((button, checked) -> {
-            if (!candidateAvailable || !mayEnableOverlay()) {
-                button.setChecked(com.subhub.app.censor.android.ProductCensorQualification.candidateSelected(this));
-                return;
-            }
-            com.subhub.app.censor.android.ProductCensorQualification.selectCandidate(this, checked);
-        });
         PrimaryHeader.editLockButton(binding.getRoot()).setOnClickListener(view -> {
             if (mayEnableOverlay()) ControllerEditMode.switchWorkspace(this);
         });
@@ -182,8 +171,6 @@ public final class DiagnosticsActivity extends AppCompatActivity {
         android.widget.TextView button = PrimaryHeader.editLockButton(binding.getRoot());
         if (editing) ControllerEditMode.renderButton(this, button);
         else button.setVisibility(View.GONE);
-        binding.switchReplacementCandidate.setEnabled(editing
-                && com.subhub.app.censor.android.ProductCensorQualification.candidateSupported());
         renderOverlayControl();
     }
 

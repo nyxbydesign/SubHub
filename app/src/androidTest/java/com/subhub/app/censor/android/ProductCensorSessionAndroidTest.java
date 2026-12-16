@@ -2178,10 +2178,10 @@ public final class ProductCensorSessionAndroidTest {
         assertTrue(posts.stream().anyMatch(p -> p.acceptedPaint != null && !p.mainThread));
         assertSpacing(); assertTrue(faults.isEmpty());
     }
-    @Test public void candidateSelectionNeverHotSwapsTheConnectedOwner() throws Exception {
-        Assume.assumeTrue(com.subhub.app.BuildConfig.REPLACEMENT_LAB_CANDIDATE);
-        assertTrue(qualification.edit().putBoolean("enabled", false)
-                .putBoolean(ProductCensorQualification.CANDIDATE_SELECTION, true).commit());
+    @Test public void fixtureSelectionNeverHotSwapsTheConnectedOwner() throws Exception {
+        assertTrue(qualification.edit().putBoolean("candidate_selected", true).putBoolean("enabled", false).commit());
+        assertFalse("Retired engine switch must be ignored", ProductCensorQualification.enabled(context));
+        assertTrue(qualification.edit().putBoolean("enabled", true).commit());
         connect();
         CensorProductSession connected = ProductCensorQualification.current();
         ScreenshotAccessibilityService bound = (ScreenshotAccessibilityService) connected.service();
@@ -2191,14 +2191,14 @@ public final class ProductCensorSessionAndroidTest {
         main(() -> assertSame(connected, ProductCensorQualification.current()));
         assertEquals(pid, bound.qualificationBoundPid());
         assertTrue(bound.legacyCensorRuntimeAbsentForQualification());
-        assertTrue(qualification.edit().putBoolean(ProductCensorQualification.CANDIDATE_SELECTION, false).commit());
+        assertTrue(qualification.edit().putBoolean("enabled", false).commit());
         assertFalse("The next connection no longer selects replacement", ProductCensorQualification.enabled(context));
         main(() -> assertSame("Current startup-selected owner is not swapped", connected, ProductCensorQualification.current()));
         assertEquals(pid, bound.qualificationBoundPid());
         assertTrue(bound.legacyCensorRuntimeAbsentForQualification());
         disconnectCandidate(connected);
-        assertTrue(qualification.edit().putBoolean(ProductCensorQualification.CANDIDATE_SELECTION, true).commit());
-        assertFalse(qualification.getBoolean("enabled", true));
+        assertTrue(qualification.edit().putBoolean("enabled", true).commit());
+        assertTrue(qualification.getBoolean("enabled", false));
         ui = instrumentation.getUiAutomation(UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
         connect(); awaitPaint();
         assertNotSame("Actual reconnection creates a new single owner", connected, session);
@@ -2208,8 +2208,7 @@ public final class ProductCensorSessionAndroidTest {
     }
 
     @Test public void unselectedCandidateConnectionCannotCreateReplacementOwner() throws Exception {
-        assertTrue(qualification.edit().putBoolean("enabled", false)
-                .putBoolean(ProductCensorQualification.CANDIDATE_SELECTION, false).commit());
+        assertTrue(qualification.edit().putBoolean("enabled", false).commit());
         assertTrue(preferences.edit().putBoolean(AppModeManager.KEY_ARMED, false).commit());
         ComponentName component = new ComponentName(context, ScreenshotAccessibilityService.class);
         secure(previousServices == null || previousServices.isEmpty() ? component.flattenToString()
@@ -2219,6 +2218,36 @@ public final class ProductCensorSessionAndroidTest {
         main(() -> assertNull("Neither candidate nor fixture selected", ProductCensorQualification.current()));
         assertNotNull("Unselected bind still starts the compatibility pipeline", boundCensorService());
         assertEquals(0, models.get()); assertFalse(ProductCensorQualification.enabled(context));
+    }
+
+    @Test public void defaultFastCaptureTracksBothScrollDirectionsWithoutAnEngineSwitch() throws Exception {
+        assertTrue(qualification.edit().putBoolean("enabled", false).putBoolean("candidate_selected", true).commit());
+        assertFalse(ProductCensorQualification.enabled(context));
+        assertTrue(preferences.edit().putString(SettingsRepository.KEY_DETECTION_PRESET, "medium")
+                .putBoolean(AppModeManager.KEY_CENSOR_ALL_APPS, false)
+                .putStringSet(AppModeManager.KEY_CENSOR_PACKAGES, Collections.singleton(TARGET)).commit());
+        context.startActivity(targetIntent().putExtra("motionFixture", true));
+        String component = new ComponentName(context, ScreenshotAccessibilityService.class).flattenToString();
+        secure(previousServices == null || previousServices.isEmpty() ? component : previousServices + ":" + component, 1);
+        try {
+            await("Single default owner activated", ScreenshotAccessibilityService::isRecognitionActive);
+            assertNull(ProductCensorQualification.current());
+            Object pipeline = boundCensorService();
+            AtomicLong calls = (AtomicLong) censorField(pipeline, "legacyFastNativeRuns");
+            AtomicLong scroll = (AtomicLong) censorField(pipeline, "cumulativeScrollY");
+            AtomicBoolean published = (AtomicBoolean) censorField(pipeline, "firstVisualFrameReported");
+            await("Actual FAST inference and publication", 25000, () -> calls.get() > 0 && published.get());
+            context.startActivity(targetIntent().putExtra("scrollToY", 60));
+            context.startActivity(targetIntent().putExtra("scrollToY", 420));
+            await("Forward content displacement", () -> scroll.get() > 0);
+            long forward = scroll.get();
+            context.startActivity(targetIntent().putExtra("scrollToY", 0));
+            await("Reverse content displacement", () -> scroll.get() < forward);
+            assertSame(pipeline, boundCensorService());
+        } finally {
+            secure(previousServices, previousEnabled);
+            await("Default owner released", () -> !ScreenshotAccessibilityService.isRunning());
+        }
     }
 
     @Test public void ordinaryAccessibilityWindowRetiresBeforeItsHeldArtwork() throws Exception {
@@ -2231,8 +2260,7 @@ public final class ProductCensorSessionAndroidTest {
             pixels.eraseColor(marker);
             assertTrue(pixels.compress(Bitmap.CompressFormat.PNG, 100, output));
         } finally { pixels.recycle(); }
-        assertTrue(qualification.edit().putBoolean("enabled", false)
-                .putBoolean(ProductCensorQualification.CANDIDATE_SELECTION, false).commit());
+        assertTrue(qualification.edit().putBoolean("enabled", false).commit());
         assertTrue(preferences.edit().putString(SettingsRepository.KEY_CENSOR_TYPE, "custom")
                 .putString(com.subhub.app.capture.CustomImageManager.PACK_DIR_KEY, pack.toString()).commit());
         String component = new ComponentName(context, ScreenshotAccessibilityService.class).flattenToString();
@@ -2308,8 +2336,7 @@ public final class ProductCensorSessionAndroidTest {
     }
 
     @Test public void ordinaryAccessibilityUnbindDrainsQueuedTextWithoutInterruptingOwner() throws Exception {
-        assertTrue(qualification.edit().putBoolean("enabled", false)
-                .putBoolean(ProductCensorQualification.CANDIDATE_SELECTION, false).commit());
+        assertTrue(qualification.edit().putBoolean("enabled", false).commit());
         String component = new ComponentName(context, ScreenshotAccessibilityService.class).flattenToString();
         secure(previousServices == null || previousServices.isEmpty() ? component : previousServices + ":" + component, 1);
         await("Ordinary Accessibility service active", ScreenshotAccessibilityService::isRecognitionActive);
@@ -2357,8 +2384,7 @@ public final class ProductCensorSessionAndroidTest {
     }
 
     @Test public void compatibilityToReplacementWaitsForTheOldFrameworkOwner() throws Exception {
-        assertTrue(qualification.edit().putBoolean("enabled", false)
-                .putBoolean(ProductCensorQualification.CANDIDATE_SELECTION, false).commit());
+        assertTrue(qualification.edit().putBoolean("enabled", false).commit());
         String component = new ComponentName(context, ScreenshotAccessibilityService.class).flattenToString();
         String enabled = previousServices == null || previousServices.isEmpty() ? component : previousServices + ":" + component;
         secure(enabled, 1);
@@ -2412,8 +2438,7 @@ public final class ProductCensorSessionAndroidTest {
     }
 
     @Test public void idleDemoParkResumeReturnsTheExactLegacyAdmission() throws Exception {
-        assertTrue(qualification.edit().putBoolean("enabled", false)
-                .putBoolean(ProductCensorQualification.CANDIDATE_SELECTION, false).commit());
+        assertTrue(qualification.edit().putBoolean("enabled", false).commit());
         assertTrue(preferences.edit().putBoolean(AppModeManager.KEY_ARMED, false).commit());
         String component = new ComponentName(context, ScreenshotAccessibilityService.class).flattenToString();
         secure(previousServices == null || previousServices.isEmpty() ? component : previousServices + ":" + component, 1);
@@ -2616,8 +2641,7 @@ public final class ProductCensorSessionAndroidTest {
         android.app.KeyguardManager keyguard = context.getSystemService(android.app.KeyguardManager.class);
         org.junit.Assume.assumeFalse("Owned guest must have no secure credential", keyguard.isDeviceSecure());
         assertTrue("Start from the owned guest's unlocked display", CensorScreenState.interactiveUnlocked(context));
-        assertTrue(qualification.edit().putBoolean("enabled", false)
-                .putBoolean(ProductCensorQualification.CANDIDATE_SELECTION, false).commit());
+        assertTrue(qualification.edit().putBoolean("enabled", false).commit());
         assertTrue(preferences.edit().putString(SettingsRepository.KEY_DETECTION_PRESET, "high").commit());
         assertTrue(preferences.edit().putBoolean(FeatureModuleManager.KEY_SUBLIMINAL_ENABLED, true)
                 .putStringSet(com.subhub.app.subliminal.SubliminalSettingsRepository.KEY_PACKS,

@@ -57,11 +57,12 @@ public final class CaptureEpochTest {
                 1_000L, 800L, 600L));
     }
 
-    @Test public void onlyUltraKeepsInferenceAliveDuringMotion() {
+    @Test public void mediumAndHighKeepFastInferenceAliveDuringMotion() {
         DetectorConfig high = DetectorConfig.builder().inferenceThreads(3).build();
         DetectorConfig ultra = DetectorConfig.builder().inferenceThreads(4).build();
 
-        assertFalse(ScreenshotAccessibilityService.usesContinuousMotionInference(high));
+        assertFalse(ScreenshotAccessibilityService.usesContinuousMotionInference(DetectorConfig.builder().inferenceThreads(2).build()));
+        assertTrue(ScreenshotAccessibilityService.usesContinuousMotionInference(high));
         assertTrue(ScreenshotAccessibilityService.usesContinuousMotionInference(ultra));
     }
 

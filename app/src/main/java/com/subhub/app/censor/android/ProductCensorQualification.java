@@ -8,17 +8,15 @@ import com.subhub.app.BuildConfig;
 import com.subhub.app.censor.engine.SceneEngine;
 import com.subhub.app.censor.engine.CensorEngine;
 import com.subhub.app.censor.engine.NativeTextFrame;
-import com.subhub.app.censor.engine.CensorCandidateGate;
 import com.subhub.app.penance.CensorTapTracker;
 import com.subhub.app.penance.PenanceManager;
 import android.accessibilityservice.AccessibilityService;
 import com.subhub.app.stats.StatsRepository;
 import java.util.function.Function;
 
-/** One startup-selected replacement owner; fixture injection remains emulator-only. */
+/** Emulator instrumentation only. Product settings never select a separate engine. */
 public final class ProductCensorQualification {
     public static final String PREFERENCES = "censor_product_qualification";
-    public static final String CANDIDATE_SELECTION = "candidate_selected";
     private static volatile AccessibilityCensorHost.WorkerFactory fixtureModels;
     private static volatile Runnable fixtureSelectionObserved = () -> { };
     private static volatile Runnable fixtureNativeReadSelected = () -> { };
@@ -37,29 +35,9 @@ public final class ProductCensorQualification {
         return BuildConfig.DEBUG && Build.VERSION.SDK_INT >= 34
                 && (Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish"));
     }
-    @ChecksSdkIntAtLeast(api = 34)
-    public static boolean candidateSupported() {
-        return CensorCandidateGate.supported(candidateBuildAllowed(), Build.VERSION.SDK_INT);
-    }
-    public static boolean candidateSelected(Context context) {
-        return CensorCandidateGate.selected(candidateBuildAllowed(), Build.VERSION.SDK_INT,
-                context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getAll().get(CANDIDATE_SELECTION));
-    }
-    private static boolean candidateBuildAllowed() {
-        return CensorCandidateGate.buildAllowed(BuildConfig.REPLACEMENT_LAB_CANDIDATE,
-                BuildConfig.BUNDLED_RELEASE_CANDIDATE, BuildConfig.VERSION_NAME);
-    }
-    /** A selection request only. It never changes a currently connected service owner. */
-    public static void selectCandidate(Context context, boolean selected) {
-        if (!candidateSupported() || !com.subhub.app.security.ControllerPinManager.isDomModeActive()) {
-            throw new IllegalStateException("Editable supported candidate required");
-        }
-        context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).edit()
-                .putBoolean(CANDIDATE_SELECTION, selected).apply();
-    }
     public static boolean enabled(Context context) {
-        return candidateSelected(context) || (supported() && Boolean.TRUE.equals(
-                context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getAll().get("enabled")));
+        return supported() && Boolean.TRUE.equals(
+                context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getAll().get("enabled"));
     }
     /** Only instrumentation in the same owned guest can replace the model boundary. */
     public static void fixtureModels(AccessibilityCensorHost.WorkerFactory models) {

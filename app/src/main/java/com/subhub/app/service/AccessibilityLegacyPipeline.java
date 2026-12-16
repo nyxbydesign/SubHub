@@ -42,6 +42,7 @@ import com.subhub.app.detection.VisualTrackArbitrator;
 import com.subhub.app.censor.android.NativeImageSizeSnapshot;
 import com.subhub.app.censor.android.NativeImageSizeSnapshotReader;
 import com.subhub.app.censor.android.NativeImageSizePolicy;
+import com.subhub.app.censor.engine.VisualInferencePolicy;
 import com.subhub.app.censor.android.NativeImageRasterWitness;
 import com.subhub.app.censor.android.NativeImageSizeOcrReadiness;
 import com.subhub.app.detection.text.AccessibilityTextSmutDetector;
@@ -384,7 +385,7 @@ final class AccessibilityLegacyPipeline {
     private static final long OCR_VISUAL_IDLE_TIMEOUT_MS = 600L;
     private static final long OCR_RESULT_TTL_MS = 5_000L;
     private static final int OCR_MAX_DIMENSION = 1_024;
-    private static final int FAST_INFERENCE_RESOLUTION = 320;
+    private static final int FAST_INFERENCE_RESOLUTION = VisualInferencePolicy.FAST_RESOLUTION;
     private static final long QUALITY_REFRESH_INTERVAL_MS = 500L;
     private static final long QUALITY_SLOW_REFRESH_INTERVAL_MS = 1_000L;
     private static final long QUALITY_SLOW_RUNTIME_MS = 180L;
@@ -1420,7 +1421,6 @@ final class AccessibilityLegacyPipeline {
             detectorConfig = config;
             textSmutConfig = settings.loadTextSmutConfig();
             warmTextModels(config);
-            if (mediaEnabled) initializeFastModel(config, fastConfig, startupSession);
             if (!running || screenRetirementFailed || captureEpoch.token() != epoch
                     || !censorScreen.isCurrent(screenGeneration)) return;
             qualityConcurrencyGovernor.reset();
@@ -1429,6 +1429,17 @@ final class AccessibilityLegacyPipeline {
             else tracker.setConfig(trackerConfig);
             if (!keepTextTracks) tracker.clear();
             sourceTrackContinuity.clear();
+            // The serial inference worker owns startup and consumes the latest prepared frame
+            // only after initialization returns. The capture worker can acquire it meanwhile.
+            boolean earlyCapture = mediaEnabled && recognitionActive && !keepTextTracks;
+            if (earlyCapture) main.post(() -> {
+                if (!isCurrentCapture(epoch) || !censorScreen.isCurrent(screenGeneration)) return;
+                DiagnosticsRepository.begin(DIAGNOSTICS_MODE, config.getInferenceResolution());
+                screenshotScheduler.start();
+            });
+            if (mediaEnabled) initializeFastModel(config, fastConfig, startupSession);
+            if (!running || screenRetirementFailed || captureEpoch.token() != epoch
+                    || !censorScreen.isCurrent(screenGeneration)) return;
             if (!recognitionActive) {
                 Log.i(TAG, "Fast detector prewarmed; capture remains asleep");
                 return;
@@ -1438,9 +1449,9 @@ final class AccessibilityLegacyPipeline {
             main.post(() -> {
                 if (screenRetirementFailed || !isCurrentCapture(epoch)
                         || !censorScreen.isCurrent(screenGeneration)) return;
-                DiagnosticsRepository.begin(DIAGNOSTICS_MODE, config.getInferenceResolution());
+                if (!earlyCapture) DiagnosticsRepository.begin(DIAGNOSTICS_MODE, config.getInferenceResolution());
                 DiagnosticsRepository.ready(DIAGNOSTICS_MODE, provider, model, fastConfig.getInferenceResolution());
-                screenshotScheduler.start();
+                if (!earlyCapture) screenshotScheduler.start();
             });
         } catch (Exception | Error error) {
             if (error instanceof Error || DetectionEngine.resourceCleanupFailed(error)) {
@@ -1934,10 +1945,11 @@ final class AccessibilityLegacyPipeline {
             if (!isCurrentCapture(requestedEpoch)) return;
             int inferenceResolution = currentConfig == null
                     ? FAST_INFERENCE_RESOLUTION : currentConfig.getInferenceResolution();
-            DetectionEngine readyFast = fastDetector;
+            boolean warming = initializing.get();
+            DetectionEngine readyFast = warming ? null : fastDetector;
             DetectionEngine readyQuality = detector;
-            boolean streamingFast = usesAtomicScenePipeline(currentConfig) && readyFast != null;
-            boolean streamingQualityReady = streamingFast
+            boolean streamingFast = usesAtomicScenePipeline(currentConfig) && (readyFast != null || warming);
+            boolean streamingQualityReady = streamingFast && readyFast != null
                     && readyQuality != null
                     && usesSplitHardwareQuality(readyFast.getActiveProvider(), readyQuality.getActiveProvider());
             boolean concurrentQuality = streamingQualityReady
@@ -1955,7 +1967,7 @@ final class AccessibilityLegacyPipeline {
                     firstFrameReported.get(), false,
                     lastSuccessfulQualityDurationMs, pendingInference.get() != null, false));
             int fastFrameResolution = fastInferenceFrameResolution(
-                    currentConfig, readyFast != null, overlayNeedsSourceFrame);
+                    currentConfig, streamingFast, overlayNeedsSourceFrame);
             traceCaptureStage(requestedAtUptimeMillis, "prepare-start");
             InferenceBitmapPreparer.Prepared prepared = null;
             if (gpuPreparationExperiment && gpuPreparationReady && Build.VERSION.SDK_INT >= 29) {
@@ -2129,7 +2141,7 @@ final class AccessibilityLegacyPipeline {
 
     private boolean mayShareCpuReadback(NativeImageSizeSnapshot.Source source, int windowId) {
         DetectionEngine realtime = fastDetector;
-        return !gpuPreparationExperiment && realtime != null && "CPU".equals(realtime.getActiveProvider())
+        return !initializing.get() && !gpuPreparationExperiment && realtime != null && "CPU".equals(realtime.getActiveProvider())
                 && nativeImageSourceCurrent(source, windowId);
     }
 
@@ -2244,6 +2256,7 @@ final class AccessibilityLegacyPipeline {
     }
 
     private boolean concurrentQualityConfigured() {
+        if (initializing.get()) return false;
         DetectionEngine fast = fastDetector;
         DetectionEngine quality = detector;
         return fast != null && quality != null && fast != quality
@@ -3472,22 +3485,7 @@ final class AccessibilityLegacyPipeline {
 
     public static int[] rectangularFastInputShape(
             int sourceWidth, int sourceHeight, int longEdge) {
-        if (sourceWidth <= 0 || sourceHeight <= 0 || longEdge < 32) return null;
-        int longest = Math.max(sourceWidth, sourceHeight);
-        int contentWidth = Math.max(1, Math.round(sourceWidth * (longEdge / (float) longest)));
-        int contentHeight = Math.max(1, Math.round(sourceHeight * (longEdge / (float) longest)));
-        int tensorWidth = Math.min(longEdge, roundUpToStride(contentWidth, 32));
-        int tensorHeight = Math.min(longEdge, roundUpToStride(contentHeight, 32));
-        // Near-square content does not save enough work to justify a dynamic tensor switch.
-        if ((long) tensorWidth * tensorHeight >= (long) longEdge * longEdge * 4L / 5L) {
-            return null;
-        }
-        return new int[]{tensorWidth, tensorHeight};
-    }
-
-    private static int roundUpToStride(int value, int stride) {
-        int safe = Math.max(1, value);
-        return ((safe + stride - 1) / stride) * stride;
+        return VisualInferencePolicy.rectangularInput(sourceWidth, sourceHeight, longEdge);
     }
 
     private void runInferencePass(
@@ -4337,17 +4335,11 @@ final class AccessibilityLegacyPipeline {
 
     static DetectorConfig fastDetectorConfig(DetectorConfig quality) {
         DetectorConfig source = quality == null ? DetectorConfig.builder().build() : quality;
-        return source.toBuilder()
-                .inferenceResolution(Math.min(
-                        FAST_INFERENCE_RESOLUTION, source.getInferenceResolution()))
-                .detectionIntervalMs(0L)
-                .build();
+        return VisualInferencePolicy.fast(source);
     }
 
     static DetectorConfig qualityDetectorConfig(DetectorConfig source) {
-        // Only the fast source owns person publication. Do not copy pixels or decode support
-        // cues from a second, cache-only quality pass that cannot consume them.
-        return source.toBuilder().censorCoverage(CensorCoverage.DETECTED_AREAS).build();
+        return VisualInferencePolicy.quality(source);
     }
 
     static DetectorConfig accessibilityTrackerConfig(DetectorConfig configured) {
@@ -4432,11 +4424,11 @@ final class AccessibilityLegacyPipeline {
     }
 
     static boolean usesContinuousMotionInference(DetectorConfig config) {
-        return config != null && config.getInferenceThreads() >= 4;
+        return config != null && config.getInferenceThreads() >= 3;
     }
 
     static boolean usesStreamingQualityPipeline(DetectorConfig config) {
-        return usesContinuousMotionInference(config)
+        return config != null && config.getInferenceThreads() >= 4
                 && !config.getEnabledCategories().isEmpty()
                 && config.getInferenceResolution() > FAST_INFERENCE_RESOLUTION;
     }
@@ -4486,7 +4478,7 @@ final class AccessibilityLegacyPipeline {
         // estimator can only double-apply movement already represented by scroll events and the
         // next detector frame. Retain the estimator solely as a conservative fallback for slower
         // presets/apps that expose no usable Accessibility scroll events.
-        if (usesContinuousMotionInference(config)) return false;
+        if (config != null && config.getInferenceThreads() >= 4) return false;
         return lastAccessibilityScrollUptime <= 0L
                 || nowUptime - lastAccessibilityScrollUptime >= 750L;
     }
