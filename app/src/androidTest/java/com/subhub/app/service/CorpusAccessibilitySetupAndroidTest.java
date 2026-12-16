@@ -91,8 +91,7 @@ public final class CorpusAccessibilitySetupAndroidTest {
                 .putInt(SettingsRepository.KEY_TEXT_SMUT_SENSITIVITY, TextSmutConfig.SENSITIVITY_BALANCED)
                 .putStringSet(SettingsRepository.KEY_TEXT_SMUT_CATEGORIES, TextSmutConfig.DEFAULT_CATEGORIES)
                 .putStringSet(SettingsRepository.KEY_CUSTOM_PHRASES, Collections.emptySet()).commit());
-        for (String experiment : new String[]{"row_motion_experiment", "spatial_cache_experiment",
-                "spatial_tracking_experiment", "capture_gap_experiment",
+        for (String experiment : new String[]{"row_motion_experiment", "capture_gap_experiment",
                 "capture_readback_profile"}) {
             assertTrue(context.getSharedPreferences(experiment, Context.MODE_PRIVATE).edit()
                     .putBoolean("enabled", false).commit());

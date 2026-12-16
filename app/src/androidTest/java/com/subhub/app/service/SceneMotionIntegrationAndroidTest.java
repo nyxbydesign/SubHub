@@ -140,13 +140,12 @@ public final class SceneMotionIntegrationAndroidTest {
         tracker.update(List.of(face(40)));
         AccessibilityPipelineFixture.set(service, "tracker", tracker);
         Method consume = AccessibilityLegacyPipeline.class.getDeclaredMethod("consumeTrackerMotion",
-                int.class, int.class, android.graphics.Rect.class, SpatialRegionCache.Frame.class,
-                long.class, long.class, List.class, boolean.class);
+                int.class, int.class, android.graphics.Rect.class);
         consume.setAccessible(true);
         android.graphics.Rect display = new android.graphics.Rect(0, 0, 200, 400);
         for (int dy : new int[]{-60, 0, 60}) {
             if (dy != 0) service.commitScrollMotion(0, dy, null, 1, 1);
-            consume.invoke(service, 100, 200, display, null, 0L, 0L, List.of(), true);
+            consume.invoke(service, 100, 200, display);
             assertEquals(dy == 60 ? 80 : 50, tracker.activeTracks().get(0).getRawBox().getY());
             assertEquals(service.scrollSnapshot(), field(service, "trackerPose"));
         }
@@ -522,14 +521,14 @@ public final class SceneMotionIntegrationAndroidTest {
         }
         assertNotNull(update);
         int count = update.getParameterTypes().length;
-        assertEquals(15, count);
+        assertEquals(13, count);
         assertEquals(ContentSpaceRegionCache.Evidence.class, update.getParameterTypes()[7]);
         assertEquals(long.class, update.getParameterTypes()[11]);
         update.setAccessible(true);
         return (List<Detection>) update.invoke(service, tracks, 0L, 0L, 100, 200, 100, 200,
                 ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST,
                         SystemClock.uptimeMillis()), "test", 1L,
-                "test", generation, phaseCertain, Collections.emptyList(), null);
+                "test", generation, phaseCertain);
     }
 
     private static Object begin(AccessibilityLegacyPipeline service, long sequence, long now,
@@ -545,9 +544,9 @@ public final class SceneMotionIntegrationAndroidTest {
         ((java.util.concurrent.atomic.AtomicInteger) field(service, "activeApplicationWindowId")).set(1);
         Method method = AccessibilityLegacyPipeline.class.getDeclaredMethod("stageScene", long.class,
                 long.class, long.class, long.class, long.class, boolean.class, boolean.class,
-                boolean.class, SpatialRegionCache.Frame.class);
+                boolean.class);
         method.setAccessible(true);
-        return method.invoke(service, 1L, sequence, 1L, now, now, settled, false, continuous, null);
+        return method.invoke(service, 1L, sequence, 1L, now, now, settled, false, continuous);
     }
 
     @SuppressWarnings("unchecked")
