@@ -6347,8 +6347,12 @@ final class AccessibilityLegacyPipeline {
 
     private void reevaluateSubliminals() {
         if (!running || subliminalOverlay == null) return;
-        boolean shouldRun = foregroundEffectsEligible() && limits.effectsAllowed() && !HardcoreSettingsGuard.isSettingsPackage(foregroundPackage)
-                && new AppModeManager(host).shouldShowSubliminal(foregroundPackage);
+        // Resolving the live foreground can block on another app's window roots.
+        // Only effects that could run need that final check on the main thread.
+        boolean shouldRun = limits.effectsAllowed()
+                && !HardcoreSettingsGuard.isSettingsPackage(foregroundPackage)
+                && new AppModeManager(host).shouldShowSubliminal(foregroundPackage)
+                && foregroundEffectsEligible();
         subliminalOverlay.setEligible(shouldRun);
     }
 
