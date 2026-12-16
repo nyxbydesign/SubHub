@@ -47,6 +47,17 @@ class CaptureSpanTest(unittest.TestCase):
             invalid = analyze(self.full() + [span("callback-submitted", time)])
             self.assertEqual(1, invalid["counts"]["invalidRequests"])
 
+    def test_ocr_preparation_is_optional_and_has_exactly_one_origin(self):
+        reused = span("ocr-reused", 242)
+        direct = span("ocr-independent", 243)
+        self.assertEqual(1, analyze(self.full() + [reused])["counts"]["ocrReusedReadback"])
+        text_only = [span("accepted", 100), span("dispatch", 110), span("callback-success", 200),
+                     direct, span("callback-exit", 250)]
+        self.assertEqual(1, analyze(text_only)["counts"]["ocrIndependentPreparation"])
+        for extra in ([reused, direct], [reused, reused], [span("ocr-independent", 251)],
+                      [span("ocr-reused", 230)], [span("ocr-other", 245)]):
+            self.assertEqual(1, analyze(self.full() + extra)["counts"]["invalidRequests"])
+
     def test_unknown_fields_are_visible(self):
         report = analyze(self.full() + [span("fast-ready", 255) + " future=1"])
         self.assertEqual(1, report["malformedRecords"])

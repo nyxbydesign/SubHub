@@ -141,7 +141,8 @@ def analyze(lines):
             require(key in dispatch and dispatch.pop(key) <= now, "Missing dispatch")
         else:
             require(stage in {"accepted", "prepare-start", "prepare-end", "scene-staged",
-                              "scene-begun", "callback-exit", "fast-ready", "geometry-ready",
+                              "scene-begun", "ocr-reused", "ocr-independent",
+                              "callback-exit", "fast-ready", "geometry-ready",
                               "publication-post", "publication-main", "publication-tick"}, "Unknown capture stage")
     require(rows["CAPTURE_SPAN"] and not dispatch, "Capture intervals incomplete")
 

@@ -80,6 +80,15 @@ class DeliveryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Mixed INPUT schemas"):
             analyze(replay() + [original + " visualCount=0 textCount=0"])
 
+    def test_ocr_preparation_records_preserve_motion_join(self):
+        for stage in ("ocr-reused", "ocr-independent"):
+            lines = [line.replace("callback-failure-1", "callback-success") for line in replay()]
+            lines.append(f"  1.410 101 103 I ScreenshotA11y: CAPTURE_SPAN id=1000 stage={stage} "
+                         "uptimeMs=1410 requestAgeMs=410")
+            report = analyze(lines)
+            self.assertEqual(3, report["parsed"]["CAPTURE_SPAN"])
+            self.assertEqual(1, report["swipesWithDraw"])
+
     def test_bad_record_or_ambiguous_origin_fails(self):
         for before, after in [("DRAW seq=1", "DRAW seq=2"), ("seq=1", "seq=1 extra=2"),
                               ("status=released", "status=lost"), ("INPUT seq=1", "INPUT seq=2"),

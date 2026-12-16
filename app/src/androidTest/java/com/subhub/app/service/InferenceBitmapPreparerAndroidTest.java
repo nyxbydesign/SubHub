@@ -177,6 +177,51 @@ public final class InferenceBitmapPreparerAndroidTest {
         }
     }
 
+    @Test public void ocrKeepsOriginalDetailAfterFastAndQualityRelease() {
+        Bitmap source = Bitmap.createBitmap(640, 1280, Bitmap.Config.ARGB_8888);
+        int[] row = new int[source.getWidth()];
+        for (int y = 0; y < source.getHeight(); y++) {
+            for (int x = 0; x < row.length; x++) {
+                row[x] = Color.rgb((x ^ y) & 255, (x * 19 + y * 5) & 255, (x * y) & 255);
+            }
+            source.setPixels(row, 0, row.length, 0, y, row.length, 1);
+        }
+        Bitmap hardware = source.copy(Bitmap.Config.HARDWARE, false);
+        var slot = new java.util.concurrent.atomic.AtomicReference<Bitmap>();
+        Bitmap fast = null, ocr = null, control = null;
+        try {
+            control = InferenceBitmapPreparer.prepare(hardware, 1024, false).bitmap;
+            try (var owner = InferenceBitmapPreparer.shareSrgbReadback(hardware)) {
+                fast = InferenceBitmapPreparer.prepare(hardware, 320, true, owner).bitmap;
+                var text = InferenceBitmapPreparer.prepare(hardware, 1024, false, owner);
+                ocr = text.bitmap;
+                assertEquals(640, text.sourceWidth);
+                assertEquals(1280, text.sourceHeight);
+                assertEquals(512, ocr.getWidth());
+                assertEquals(1024, ocr.getHeight());
+                assertEquals(320, fast.getHeight());
+                assertFalse(text.hardwareReadback);
+                assertEquals(1, owner.hardwareCopies());
+                assertEquals(1, owner.reuses());
+                Bitmap quality = owner.transferToQuality(slot);
+                assertNotNull(quality);
+                assertNotSame(quality, ocr);
+                assertEquals(1280, quality.getHeight());
+            }
+            slot.getAndSet(null).recycle();
+            fast.recycle();
+            hardware.recycle();
+            assertArrayEquals(pixels(control), pixels(ocr));
+        } finally {
+            if (slot.get() != null) slot.get().recycle();
+            if (fast != null && !fast.isRecycled()) fast.recycle();
+            if (ocr != null) ocr.recycle();
+            if (control != null) control.recycle();
+            if (!hardware.isRecycled()) hardware.recycle();
+            source.recycle();
+        }
+    }
+
     @Test public void qualityOwnsOneFullResolutionReadbackAndMatchesEveryHardwareCrop() {
         Bitmap software = patternedSoftware();
         Bitmap hardware = software.copy(Bitmap.Config.HARDWARE, false);

@@ -8,7 +8,7 @@ from pathlib import Path
 EVENT = re.compile(r"\b(CAPTURE_SPAN|CAPTURE_PREPARE)\s+(.*)")
 FIELD = re.compile(r"\b([A-Za-z][A-Za-z0-9]*)=([^\s]+)")
 ORDER = ("accepted", "dispatch", "callback-submitted", "callback-success", "prepare-start", "prepare-end",
-         "scene-begun", "scene-staged", "callback-exit")
+         "scene-begun", "scene-staged", "ocr-reused", "ocr-independent", "callback-exit")
 PUBLICATION_ORDER = ("fast-ready", "geometry-ready", "publication-post", "publication-main",
                      "publication-tick")
 PAIRS = {
@@ -100,6 +100,7 @@ def analyze(lines, start=None, end=None):
         failures = [stage for stage in stages if stage.startswith("callback-failure-")]
         if (request["bad"] or ordered != sorted(ordered) or publication != sorted(publication)
                 or "scene-staged" in stages and "scene-begun" in stages
+                or "ocr-reused" in stages and "ocr-independent" in stages
                 or "scene-staged" in stages and publication and stages["scene-staged"] > publication[0]
                 or len(failures) > 1
                 or failures and "callback-success" in stages):
@@ -125,6 +126,10 @@ def analyze(lines, start=None, end=None):
             continue
         else:
             counts["completedCallbacks"] += 1
+            if "ocr-reused" in stages:
+                counts["ocrReusedReadback"] += 1
+            elif "ocr-independent" in stages:
+                counts["ocrIndependentPreparation"] += 1
             if "callback-submitted" in stages:
                 samples["dispatchToSubmissionMs"].append(stages["callback-submitted"] - stages["dispatch"])
             if "scene-begun" in stages:

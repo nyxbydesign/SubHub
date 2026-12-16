@@ -1862,7 +1862,6 @@ final class AccessibilityLegacyPipeline {
                     long textDocument = !overlayNeedsSourceFrame || textOnlyFrame != null
                             ? retireBelowMinimumVisuals(imageSource, requestedWindowId) : -1L;
                     if (textDocument >= 0L) {
-                        if (sharedReadback != null) sharedReadback.close();
                         if (!updateBelowMinimumTextTracks(imageSource, requestedWindowId, textDocument,
                                 wrapped.getWidth(), wrapped.getHeight(), requestedLabCensor)) return;
                         Bitmap textPixels = textOnlyFrame;
@@ -1871,7 +1870,8 @@ final class AccessibilityLegacyPipeline {
                                 projection.alignEffect(textPixels),
                                 wrapped.getWidth(), wrapped.getHeight(), sourceScrollX, sourceScrollY,
                                 capturePhase.screenshotUptimeMillis, !capturePhase.phaseUncertain, requestedLabCensor);
-                        maybeRequestOcr(wrapped, requestedEpoch, sourceScrollX, sourceScrollY,
+                        maybeRequestOcr(wrapped, sharedReadback, requestedAtUptimeMillis,
+                                requestedEpoch, sourceScrollX, sourceScrollY,
                                 imageSource.motionGeneration, currentConfig, projection,
                                 nativeImageOcrReadiness.ready(imageSource, fastSubmissionSequence.get(), requestedWindowId));
                         requestTextRefresh();
@@ -1974,13 +1974,18 @@ final class AccessibilityLegacyPipeline {
             traceCaptureStage(requestedAtUptimeMillis, "prepare-start");
             // Only the original source may back quality crops. FAST keeps model-sized pixels.
             boolean shareQuality = qualityRefine && qualityReadback.get() == null;
-            if (shareQuality && sharedReadback == null) {
+            // Readiness can change during FAST preparation. Retain the source through the
+            // callback when OCR is configured, and decide admission only after FAST enqueue.
+            TextSmutConfig text = textSmutConfig;
+            boolean shareOcr = usesScreenshotOcr(currentConfig) && text != null && text.isEnabled()
+                    && Math.max(wrapped.getWidth(), wrapped.getHeight()) > fastFrameResolution;
+            boolean shareFast = shareQuality || (sharedReadback == null
+                    ? shareOcr : mayShareCpuReadback(imageSource, requestedWindowId));
+            if (shareFast && sharedReadback == null) {
                 sharedReadback = InferenceBitmapPreparer.shareSrgbReadback(wrapped);
             }
             InferenceBitmapPreparer.Prepared prepared = InferenceBitmapPreparer.prepare(
-                    wrapped, fastFrameResolution, overlayNeedsSourceFrame,
-                    sharedReadback != null && (shareQuality || mayShareCpuReadback(imageSource, requestedWindowId))
-                            ? sharedReadback : null);
+                    wrapped, fastFrameResolution, overlayNeedsSourceFrame, shareFast ? sharedReadback : null);
             if (prepared == null) return;
             if (BuildConfig.DEBUG) {
                 CensorLabLog.i(TAG, "CAPTURE_PREPARE id=" + requestedAtUptimeMillis
@@ -1993,7 +1998,6 @@ final class AccessibilityLegacyPipeline {
             }
             traceCaptureStage(requestedAtUptimeMillis, "prepare-end");
             frame = prepared.bitmap;
-            if (sharedReadback != null && !qualityRefine) sharedReadback.close();
             if (rowMotionShadow) {
                 long rowStarted = SystemClock.uptimeMillis();
                 long rowCpuStarted = android.os.Debug.threadCpuTimeNanos();
@@ -2066,7 +2070,8 @@ final class AccessibilityLegacyPipeline {
                     captureTime, inferenceSurfaceKey, submissionSequence, scene, projection);
             frame = null; // enqueueInference takes ownership, including on refusal.
             long submittedFastSequence = enqueueInference(inferenceFrame);
-            maybeRequestOcr(wrapped, requestedEpoch, sourceScrollX, sourceScrollY,
+            maybeRequestOcr(wrapped, sharedReadback, requestedAtUptimeMillis,
+                    requestedEpoch, sourceScrollX, sourceScrollY,
                     inferenceMotionGeneration, currentConfig, projection, false);
             // Transfer just one source. With software pixels, callback cleanup
             // still owns the hardware wrapper and the native screenshot lease.
@@ -5362,7 +5367,8 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void maybeRequestOcr(
-            Bitmap source, long epoch, long scrollX, long scrollY, long requestedMotionGeneration,
+            Bitmap source, InferenceBitmapPreparer.SharedSrgbReadback shared, long requestUptime,
+            long epoch, long scrollX, long scrollY, long requestedMotionGeneration,
             DetectorConfig config, CaptureViewport projection, boolean textOnlySourcePublished) {
         TextSmutConfig currentTextConfig = textSmutConfig;
         OcrTextSmutDetector selected = screenshotText;
@@ -5384,7 +5390,12 @@ final class AccessibilityLegacyPipeline {
         InferenceBitmapPreparer.Prepared prepared;
         Bitmap ocrBitmap;
         try {
-            prepared = InferenceBitmapPreparer.prepare(source, OCR_MAX_DIMENSION, false);
+            // Resize from the original screenshot. The worker must never borrow the callback's
+            // backing, even if a no-op scale would return that same bitmap.
+            int before = shared == null ? 0 : shared.reuses();
+            prepared = InferenceBitmapPreparer.prepare(source, OCR_MAX_DIMENSION, false, shared);
+            if (prepared != null) traceCaptureStage(requestUptime, shared != null && shared.reuses() > before
+                    ? "ocr-reused" : "ocr-independent");
             // A no-scale software preparation may return the capture lane's borrowed bitmap.
             ocrBitmap = prepared == null ? null : prepared.bitmap == source
                     ? source.copy(Bitmap.Config.ARGB_8888, false) : prepared.bitmap;
