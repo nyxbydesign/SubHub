@@ -32,6 +32,37 @@ import java.util.concurrent.Future;
 public final class DetectionEngineUltraAndroidTest {
     private static final String TAG = "UltraInferenceTest";
 
+    @Test public void directRgbMatchesEveryChannelAndRejectsInvalidDestinations() {
+        for (int n : new int[]{513, 160 * 320, 224 * 448, 320 * 320, 512 * 512}) {
+            int[] argb = new int[n];
+            Random random = new Random(n);
+            for (int i = 0; i < n; i++) argb[i] = i < 256 ? i * 0x01010101 : random.nextInt();
+            int[] before = argb.clone();
+            var bytes = java.nio.ByteBuffer.allocateDirect(n * 12).order(java.nio.ByteOrder.nativeOrder());
+            var target = bytes.asFloatBuffer();
+            assertTrue(DetectionEngine.writeDirectRgb(argb, target));
+            org.junit.Assert.assertArrayEquals(before, argb);
+            org.junit.Assert.assertEquals(0, target.position());
+            for (int channel = 0; channel < 3; channel++) {
+                int shift = 16 - 8 * channel;
+                for (int i = 0; i < n; i++) {
+                    float expected = ((argb[i] >>> shift) & 255) * (1f / 255f);
+                    org.junit.Assert.assertEquals(Float.floatToRawIntBits(expected),
+                            Float.floatToRawIntBits(target.get(channel * n + i)));
+                }
+            }
+        }
+        int[] sample = {0xff123456};
+        var bytes = java.nio.ByteBuffer.allocateDirect(12).order(java.nio.ByteOrder.nativeOrder());
+        var buffer = bytes.asFloatBuffer();
+        org.junit.Assert.assertFalse(DetectionEngine.writeDirectRgb(sample, buffer.asReadOnlyBuffer()));
+        org.junit.Assert.assertFalse(DetectionEngine.writeDirectRgb(sample, java.nio.FloatBuffer.allocate(3)));
+        org.junit.Assert.assertFalse(DetectionEngine.writeDirectRgb(new int[2], buffer));
+        buffer.limit(2);
+        org.junit.Assert.assertFalse(DetectionEngine.writeDirectRgb(sample, buffer));
+        org.junit.Assert.assertEquals(0, bytes.getInt(0));
+    }
+
     @Test public void warmedRealtimeLaneIsFasterThanSettledQuality() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
         DetectorConfig qualityConfig = DetectionPreset.HIGH

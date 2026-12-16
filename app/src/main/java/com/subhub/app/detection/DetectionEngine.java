@@ -542,10 +542,15 @@ public final class DetectionEngine implements AutoCloseable {
             }
 
             int plane = inputWidth * inputHeight;
-            populateInputValues(plane);
             directInput.clear();
-            directInput.put(inputValues, 0, plane * 3);
-            directInput.flip();
+            // The window lane already owns packed, letterboxed pixels. Fill the reusable
+            // tensor directly after the exact-input reuse check, before cancellation.
+            if (legacyScope == null || !latencyPriority || boundedRgbInput != null
+                    || !"CPU".equals(activeProvider) || !writeDirectRgb(pixels, directInput)) {
+                populateInputValues(plane);
+                directInput.put(inputValues, 0, plane * 3);
+                directInput.flip();
+            }
             if (shouldCancel(inferenceRun, cancellationProbe)) {
                 return recordCancelledRun(started);
             }
@@ -915,6 +920,22 @@ public final class DetectionEngine implements AutoCloseable {
 
     private void ensureBuffers(int width, int height) {
         if (bufferWidth != width || bufferHeight != height) allocateBuffers(width, height);
+    }
+
+    private static final class NativeInput {
+        static final boolean AVAILABLE = load();
+        private static boolean load() {
+            try { System.loadLibrary("subhub_window"); return true; }
+            catch (UnsatisfiedLinkError unavailable) { return false; }
+        }
+    }
+
+    private static native boolean writeRgbPlanes(int[] pixels, FloatBuffer output);
+
+    static boolean writeDirectRgb(int[] pixels, FloatBuffer output) {
+        return output.isDirect() && !output.isReadOnly() && output.order() == ByteOrder.nativeOrder()
+                && output.position() == 0 && output.limit() == output.capacity()
+                && NativeInput.AVAILABLE && writeRgbPlanes(pixels, output);
     }
 
     private void populateInputValues(int plane) {
