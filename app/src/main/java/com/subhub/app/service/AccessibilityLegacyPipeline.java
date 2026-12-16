@@ -1634,9 +1634,10 @@ final class AccessibilityLegacyPipeline {
         boolean sdkInvocationAttempted = false;
         try {
             long requestedEpoch = captureEpoch.token();
-            long requestedScrollX = cumulativeScrollX.get();
-            long requestedScrollY = cumulativeScrollY.get();
-            long requestedGeneration = motionGeneration.get();
+            ScrollSnapshot requestCamera = scrollSnapshot();
+            long requestedScrollX = requestCamera.x();
+            long requestedScrollY = requestCamera.y();
+            long requestedGeneration = requestCamera.generation();
             boolean requestedLabCensor = CensorLabCensorSession.isActive();
             ForegroundWindowResolver.Candidate liveWindow = resolveLiveApplicationWindow();
             int activeWindowId = liveWindow == null ? -1 : liveWindow.windowId;
@@ -1915,20 +1916,21 @@ final class AccessibilityLegacyPipeline {
                     ? ScrollFrameMotionEstimator.Motion.NONE : motionEstimator.update(wrapped);
             if (!estimateFrameMotion && motionEstimator != null) motionEstimator.reset();
             if (motion.moved()) {
-                boolean applied = applyFrameMotion(
+                ScrollSnapshot applied = applyFrameMotion(
                         motion.dx, motion.dy, sampledGeneration,
                         capturePhase.screenshotUptimeMillis, motionSampledAt);
                 CensorLabLog.i(TAG, "FRAME_MOTION dx=" + motion.dx + " dy=" + motion.dy
-                        + " applied=" + applied
+                        + " applied=" + (applied != null)
                         + " afterAccessibilityMs=" + (lastScrollTraceEventUptime <= 0L
                                 ? 0L : motionSampledAt - lastScrollTraceEventUptime));
                 if (!continuousMotionInference) return;
                 // Screenshot-estimated motion happened before this frame was captured, so the
                 // frame itself already represents the newly updated scroll position.
-                if (applied) {
-                    sourceScrollX = cumulativeScrollX.get();
-                    sourceScrollY = cumulativeScrollY.get();
-                    sampledGeneration = motionGeneration.get();
+                if (applied != null) {
+                    // Newer events may already be live. This image owns only its own commit.
+                    sourceScrollX = applied.x();
+                    sourceScrollY = applied.y();
+                    sampledGeneration = applied.generation();
                 }
             }
             if (!continuousMotionInference
@@ -4782,38 +4784,47 @@ final class AccessibilityLegacyPipeline {
                 || Math.abs(cameraY - lastWorldCacheQueryY) >= yThreshold;
     }
 
-    private boolean applyFrameMotion(
-            int dx,
-            int dy,
-            long expectedGeneration,
-            long effectiveUptimeMillis,
-            long receivedUptimeMillis) {
-        if (dx == 0 && dy == 0) return false;
+    record ScrollSnapshot(long x, long y, long generation) {}
+
+    ScrollSnapshot scrollSnapshot() {
         synchronized (scrollStateLock) {
-            if (!motionGeneration.compareAndSet(expectedGeneration, expectedGeneration + 1L)) {
-                return false;
-            }
+            return new ScrollSnapshot(cumulativeScrollX.get(), cumulativeScrollY.get(), motionGeneration.get());
         }
-        applyScrollMotion(dx, dy, false, false,
-                effectiveUptimeMillis, receivedUptimeMillis);
-        return true;
     }
 
-    private void applyEventMotion(
-            int dx,
-            int dy,
-            boolean allowPrediction,
-            long effectiveUptimeMillis,
-            long receivedUptimeMillis) {
-        if (dx == 0 && dy == 0) return;
+    // A generation means its delta is already in both the request camera and the replay log.
+    // Keep platform calls, scene cancellation and capture scheduling outside this lock.
+    ScrollSnapshot commitScrollMotion(int dx, int dy, Long expectedGeneration,
+            long effectiveAt, long receivedAt) {
+        if (dx == 0 && dy == 0) return null;
         synchronized (scrollStateLock) {
-            motionGeneration.incrementAndGet();
+            if (expectedGeneration != null && motionGeneration.get() != expectedGeneration) return null;
+            long generation = motionGeneration.incrementAndGet();
+            long x = cumulativeScrollX.addAndGet(-dx);
+            long y = cumulativeScrollY.addAndGet(-dy);
+            pendingTrackerOffsetX.addAndGet(dx);
+            pendingTrackerOffsetY.addAndGet(dy);
+            captureScrollTimeline.record(effectiveAt, receivedAt, -dx, -dy, generation);
+            return new ScrollSnapshot(x, y, generation);
         }
-        // Establish the next screenshot as a fresh visual baseline. Otherwise the estimator sees
-        // the same movement Android just reported and translates every censor a second time.
+    }
+
+    private ScrollSnapshot applyFrameMotion(int dx, int dy, long expectedGeneration,
+            long effectiveAt, long receivedAt) {
+        ScrollSnapshot applied = commitScrollMotion(dx, dy, expectedGeneration, effectiveAt, receivedAt);
+        if (applied != null) {
+            applyScrollMotion(dx, dy, false, false, effectiveAt, receivedAt, applied.generation());
+        }
+        return applied;
+    }
+
+    private void applyEventMotion(int dx, int dy, boolean allowPrediction,
+            long effectiveAt, long receivedAt) {
+        ScrollSnapshot applied = commitScrollMotion(dx, dy, null, effectiveAt, receivedAt);
+        if (applied == null) return;
+        // The next screenshot must not measure the event displacement a second time.
         if (motionEstimator != null) motionEstimator.reset();
-        applyScrollMotion(dx, dy, true, allowPrediction,
-                effectiveUptimeMillis, receivedUptimeMillis);
+        applyScrollMotion(dx, dy, true, allowPrediction, effectiveAt, receivedAt, applied.generation());
     }
 
     private void traceScrollEvent(
@@ -4898,8 +4909,8 @@ final class AccessibilityLegacyPipeline {
             boolean alreadyOnMainThread,
             boolean allowPrediction,
             long effectiveUptimeMillis,
-            long receivedUptimeMillis) {
-        if (dx == 0 && dy == 0) return;
+            long receivedUptimeMillis,
+            long expectedMotionGeneration) {
         qualityReservationUntilUptime.set(0L);
         wakeCaptureAt(SystemClock.uptimeMillis());
         // Continuous fast observations are reprojected before tracking and presentation. Closing
@@ -4925,15 +4936,6 @@ final class AccessibilityLegacyPipeline {
         long effectiveAt = Math.max(0L, Math.min(effectiveUptimeMillis, receivedAt));
         lastMotionUptime = receivedAt;
         settledInferenceNeeded.set(true);
-        // cumulativeScroll stores content-scroll direction; dx/dy are screen movement.
-        synchronized (scrollStateLock) {
-            cumulativeScrollX.addAndGet(-dx);
-            cumulativeScrollY.addAndGet(-dy);
-            pendingTrackerOffsetX.addAndGet(dx);
-            pendingTrackerOffsetY.addAndGet(dy);
-            captureScrollTimeline.record(effectiveAt, receivedAt,
-                    -dx, -dy, motionGeneration.get());
-        }
         offsetVisualGeometryHistory(dx, dy);
         if (!usesContinuousMotionInference(detectorConfig)) discardPendingInference();
         dwellTracker.onScroll();
@@ -4943,7 +4945,6 @@ final class AccessibilityLegacyPipeline {
         main.removeCallbacks(settledTextRefresh);
         main.postDelayed(settledTextRefresh, SETTLED_SCROLL_REFRESH_MS);
         queueSettledCapture();
-        long expectedMotionGeneration = motionGeneration.get();
         String cacheSurface = activeScrollSurfaceKey;
         long cacheDocument = visualDocumentEpoch.get();
         int cacheSourceWidth = latestCaptureWidth;
@@ -7305,8 +7306,9 @@ final class AccessibilityLegacyPipeline {
             pendingTrackerOffsetY.set(0L);
             trackerScrollX = 0L;
             trackerScrollY = 0L;
+            captureScrollTimeline.clear();
+            motionGeneration.incrementAndGet();
         }
-        captureScrollTimeline.clear();
         cacheAccessibilityText(TextDetectionSnapshot.EMPTY);
         clearCachedOcr();
         cachedQualityVisual = VisualDetectionSnapshot.EMPTY;
@@ -7322,7 +7324,6 @@ final class AccessibilityLegacyPipeline {
         settledInferenceNeeded.set(false);
         discardPendingInference();
         clearQualityBackfill();
-        motionGeneration.incrementAndGet();
         lastMotionUptime = 0L;
         lastInferenceUptime = 0L;
         lastQualityInferenceUptime = 0L;

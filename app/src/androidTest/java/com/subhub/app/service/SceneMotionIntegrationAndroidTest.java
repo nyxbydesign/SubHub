@@ -35,6 +35,37 @@ public final class SceneMotionIntegrationAndroidTest {
         fixtures.clear();
     }
 
+    @Test public void captureAndReplayShareOneMotionCommitAcrossReversal() throws Exception {
+        AccessibilityLegacyPipeline service = freshPipeline();
+        var before = service.scrollSnapshot();
+        var image = service.commitScrollMotion(-7, -240, before.generation(), 110, 120);
+        assertEquals(image, service.scrollSnapshot());
+        assertEquals(7, image.x());
+        assertEquals(240, image.y());
+        assertEquals(before.generation() + 1, image.generation());
+        var reversed = service.commitScrollMotion(3, 80, null, 130, 170);
+        assertEquals(4, reversed.x());
+        assertEquals(160, reversed.y());
+        assertNull(service.commitScrollMotion(0, 900, image.generation(), 135, 180));
+        assertEquals(reversed, service.scrollSnapshot());
+        assertEquals(-4, ((AtomicLong) field(service, "pendingTrackerOffsetX")).get());
+        assertEquals(-160, ((AtomicLong) field(service, "pendingTrackerOffsetY")).get());
+
+        CaptureScrollTimeline timeline = (CaptureScrollTimeline) field(service, "captureScrollTimeline");
+        for (var baseline : List.of(before, image)) {
+            var phase = timeline.resolve(CaptureTimeReference.verifiedPixelTime(100, 115, 120),
+                    baseline.x(), baseline.y(), baseline.generation());
+            assertEquals(image.x(), phase.scrollX);
+            assertEquals(image.y(), phase.scrollY);
+            assertEquals(image.generation(), phase.motionGeneration);
+        }
+        var late = timeline.resolve(CaptureTimeReference.accessibility(true, 120, 140, 150),
+                image.x(), image.y(), image.generation());
+        assertEquals(reversed.y(), late.scrollY);
+        assertEquals(reversed.generation(), late.motionGeneration);
+        assertFalse(late.pixelTimeKnown);
+    }
+
     @Test public void continuousServiceScenesSurviveMotionButNotNavigationOrSupersession() throws Exception {
         for (boolean settled : new boolean[] {false, true}) {
             AccessibilityLegacyPipeline service = freshPipeline();
