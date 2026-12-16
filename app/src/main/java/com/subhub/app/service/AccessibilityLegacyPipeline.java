@@ -433,7 +433,7 @@ final class AccessibilityLegacyPipeline {
     private final AtomicLong staleQualityInferenceFrames = new AtomicLong();
     private final AtomicLong qualityInferencePreemptions = new AtomicLong();
     private final AtomicLong qualityInferenceCancelledRuns = new AtomicLong();
-    private final AtomicLong qualityCircuitOpenUntilUptime = new AtomicLong();
+    private volatile QualityContention qualityContention = QualityContention.CLEAR;
     private final AtomicLong qualityReservationUntilUptime = new AtomicLong();
     private final QualityPresentationSlot<LateQualityPresentation> pendingLateQualityPresentation =
             new QualityPresentationSlot<>();
@@ -1969,7 +1969,7 @@ final class AccessibilityLegacyPipeline {
                     && !textRefreshRunning.get()
                     && qualityBackfillRunner.circuitAllows(nowUptime)
                     && qualityCircuitAllows(
-                    nowUptime, qualityCircuitOpenUntilUptime.get())
+                    nowUptime, qualityContention.until())
                     && (concurrentQuality || motionSettled && shouldRunQualityRefinement(
                     nowUptime, lastMotionUptime, lastQualityInferenceUptime,
                     firstFrameReported.get(), false,
@@ -2275,7 +2275,7 @@ final class AccessibilityLegacyPipeline {
     private boolean concurrentQualityAllowed(long nowUptimeMillis) {
         return concurrentQualityConfigured()
                 && qualityCircuitAllows(
-                nowUptimeMillis, qualityCircuitOpenUntilUptime.get())
+                nowUptimeMillis, qualityContention.until())
                 && qualityConcurrencyGovernor.allows(nowUptimeMillis);
     }
 
@@ -2532,7 +2532,7 @@ final class AccessibilityLegacyPipeline {
                 && usesSplitHardwareQuality(
                 fast.getActiveProvider(), quality.getActiveProvider());
         if (textRefreshRunning.get()
-                || !qualityCircuitAllows(now, qualityCircuitOpenUntilUptime.get())
+                || !qualityCircuitAllows(now, qualityContention.until())
                 || !splitHardware) {
             return null;
         }
@@ -2644,7 +2644,7 @@ final class AccessibilityLegacyPipeline {
                 || !concurrentQuality && inferenceGate.hasFastDemand()
                 || !concurrentQuality && inferenceDraining.get()
                 || !qualityCircuitAllows(
-                        SystemClock.uptimeMillis(), qualityCircuitOpenUntilUptime.get())
+                        SystemClock.uptimeMillis(), qualityContention.until())
                 || current == null
                 || !current.accepts(sourceStamp);
     }
@@ -3373,8 +3373,8 @@ final class AccessibilityLegacyPipeline {
         FastPriorityInferenceGate.Lease lease = fastDemand.tryAcquire(FAST_GATE_MAX_WAIT_MS);
         if (lease == null) {
             preemptQualityInference("fast-gate-timeout");
-            qualityCircuitOpenUntilUptime.accumulateAndGet(
-                    SystemClock.uptimeMillis() + QUALITY_CIRCUIT_BREAKER_MS, Math::max);
+            qualityContention = new QualityContention(SystemClock.uptimeMillis() + QUALITY_CIRCUIT_BREAKER_MS,
+                    candidate.epoch, candidate.visualDocumentEpoch, motionGeneration.get());
             settledInferenceNeeded.set(true);
             queueSettledCapture();
             Log.w(TAG, "FAST_DROP reason=quality-gate-timeout waitBudgetMs="
@@ -3640,6 +3640,20 @@ final class AccessibilityLegacyPipeline {
                             + " sourceSequence=" + candidate.fastSubmissionSequence
                             + " currentSequence=" + fastSubmissionSequence.get());
                     return;
+                }
+                // Only the serial FAST worker changes contention state. A committed frame
+                // after a new scroll can reopen ordinary admission for the next source.
+                // Model failures and the concurrency governor have independent gates.
+                QualityContention pause = qualityContention;
+                if (pause != QualityContention.CLEAR && pause.recovered(SystemClock.uptimeMillis(),
+                        candidate.epoch, candidate.visualDocumentEpoch, candidate.motionGeneration,
+                        motionGeneration.get(), scene.mode == SceneTransactionCoordinator.Mode.SETTLED_FAST_ONLY,
+                        capturePhaseUncertain || hasPendingScrollLookup())
+                        && isCurrentCapture(candidate.epoch)
+                        && isCurrentVisualDocument(candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)
+                        && candidate.fastSubmissionSequence == fastSubmissionSequence.get()) {
+                    qualityContention = QualityContention.CLEAR;
+                    CensorLabLog.i(TAG, "QUALITY_CONTENTION_RECOVERED sequence=" + candidate.fastSubmissionSequence);
                 }
                 visualDetections = new ArrayList<>(sceneCommit.fastObservations());
                 qualityForScene = sceneCommit.qualityObservations();
