@@ -32,10 +32,10 @@ public final class InferenceBitmapPreparer {
         return prepare(source, inferenceResolution, retainSourceFrame);
     }
 
-    /** One cleared software staging bitmap per serial Accessibility capture worker. */
+    /** One serial callback, one asynchronous crop and at most one cleared idle bitmap. */
     static final class WindowReadback {
-        private Bitmap idle;
-        private boolean borrowed, retiring;
+        private Bitmap idle, crop;
+        private boolean borrowed, callbackOnly, retiring;
 
         private static final class Native {
             static final boolean available = load();
@@ -47,6 +47,11 @@ public final class InferenceBitmapPreparer {
 
         @androidx.annotation.RequiresApi(34)
         SharedSrgbReadback forWindow(HardwareBuffer buffer, ColorSpace colorSpace) {
+            return forWindow(buffer, colorSpace, null);
+        }
+
+        @androidx.annotation.RequiresApi(34)
+        SharedSrgbReadback forWindow(HardwareBuffer buffer, ColorSpace colorSpace, Bitmap pendingCrop) {
             if (buffer == null || buffer.isClosed() || buffer.getLayers() != 1
                     || buffer.getFormat() != HardwareBuffer.RGBA_8888
                     || (long) buffer.getWidth() * buffer.getHeight() > 4_194_304L
@@ -58,7 +63,10 @@ public final class InferenceBitmapPreparer {
             long started = System.nanoTime();
             Bitmap pixels;
             synchronized (this) {
-                if (borrowed) return null;
+                if (borrowed || (crop != null && (retiring || crop != pendingCrop))) return null;
+                // The callback cannot relinquish a second bitmap to QUALITY, even if
+                // the pending source is retired while this copy is being prepared.
+                callbackOnly = crop != null;
                 borrowed = true;
                 retiring = false;
                 pixels = idle;
@@ -80,20 +88,34 @@ public final class InferenceBitmapPreparer {
                 return owner;
             } finally {
                 if (!copied) {
-                    if (pixels != null) pixels.recycle();
-                    synchronized (this) { borrowed = false; }
+                    try { if (pixels != null) pixels.recycle(); }
+                    finally { synchronized (this) { borrowed = false; } }
                 }
             }
         }
 
+        private synchronized boolean handoff(Bitmap pixels, AtomicReference<Bitmap> slot) {
+            if (!borrowed || callbackOnly || retiring || crop != null
+                    || !slot.compareAndSet(null, pixels)) return false;
+            crop = pixels;
+            borrowed = false;
+            return true;
+        }
+
         private void release(Bitmap pixels) {
-            // No previous screen content remains available to the next callback.
-            pixels.eraseColor(0);
-            synchronized (this) {
-                borrowed = false;
-                if (!retiring) { idle = pixels; return; }
+            boolean cleared = false;
+            try {
+                pixels.eraseColor(0);
+                cleared = true;
+            } finally {
+                synchronized (this) {
+                    if (pixels == crop) crop = null;
+                    else borrowed = false;
+                    // A clear blocks new leases through the last outstanding return.
+                    if (cleared && !retiring && !borrowed && idle == null) idle = pixels;
+                    else pixels.recycle();
+                }
             }
-            pixels.recycle();
         }
 
         synchronized void clear() {
@@ -197,8 +219,9 @@ public final class InferenceBitmapPreparer {
         // a software source across callbacks. The other keeps its hardware buffer.
         QualitySource transferToQuality(AtomicReference<Bitmap> slot) {
             Bitmap owned = backing;
-            if (closed || owned == null || owned.getAllocationByteCount() > 16 * 1024 * 1024
-                    || !slot.compareAndSet(null, owned)) return null;
+            if (closed || owned == null || owned.getAllocationByteCount() > 16 * 1024 * 1024) return null;
+            boolean transferred = direct() ? window.handoff(owned, slot) : slot.compareAndSet(null, owned);
+            if (!transferred) return null;
             backing = null;
             closed = true;
             reuses++;

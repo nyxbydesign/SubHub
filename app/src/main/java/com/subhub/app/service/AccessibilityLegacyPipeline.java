@@ -1999,11 +1999,12 @@ final class AccessibilityLegacyPipeline {
             TextSmutConfig text = textSmutConfig;
             boolean shareOcr = usesScreenshotOcr(currentConfig) && text != null && text.isEnabled()
                     && Math.max(pixelWidth, pixelHeight) > fastFrameResolution;
-            // While a crop owns the window copy, overlapping captures use the hardware path.
+            // FAST and OCR may still read directly while a deferred crop owns the first copy.
             boolean directCandidate = (!qualityRefine || shareQuality) && sharedReadback == null && captureWindow
                     && captureTime.valid;
             if (directCandidate && Build.VERSION.SDK_INT >= 34) {
-                sharedReadback = windowReadback.forWindow(buffer, result.getColorSpace());
+                sharedReadback = windowReadback.forWindow(buffer, result.getColorSpace(),
+                        qualityRefine ? null : qualityReadback.get());
             }
             // Wrapping a hardware buffer also registers its allocation with Android.
             // Direct window reads already own the callback pixels needed by FAST and OCR.

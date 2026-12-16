@@ -357,10 +357,57 @@ public final class InferenceBitmapPreparerAndroidTest {
                     assertSame(null, slot.get());
                 }
                 assertTrue(backing.isRecycled());
+                verifyDeferredCrop(pool, hardware, buffer);
                 assertFalse(hardware.isRecycled());
                 assertFalse(buffer.isClosed());
             } finally { ocr.recycle(); }
         } finally { pool.clear(); }
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 34)
+    private static void verifyDeferredCrop(InferenceBitmapPreparer.WindowReadback pool,
+            Bitmap hardware, android.hardware.HardwareBuffer buffer) throws Exception {
+        var slot = new java.util.concurrent.atomic.AtomicReference<Bitmap>();
+        var color = hardware.getColorSpace();
+        try (var first = pool.forWindow(buffer, color);
+             var deferred = first.transferToQuality(slot)) {
+            Bitmap original = deferred.pixels;
+            assertSame(null, pool.forWindow(buffer, color, hardware));
+            Bitmap extra;
+            try (var callback = pool.forWindow(buffer, color, slot.get())) {
+                extra = callback.source();
+                assertNotSame(original, extra);
+                assertTrue(original.sameAs(extra));
+                assertSame(null, pool.forWindow(buffer, color, original));
+                assertPreparedPixelsEqual(hardware, callback, 448);
+                assertPreparedPixelsEqual(hardware, callback, 1024);
+                extra.eraseColor(android.graphics.Color.MAGENTA);
+                assertFalse(original.sameAs(extra));
+            }
+            assertEquals(0, extra.getPixel(0, 0));
+            try (var next = pool.forWindow(buffer, color, original)) {
+                assertSame(extra, next.source());
+                assertTrue(original.sameAs(extra));
+                deferred.close();
+                assertTrue(original.isRecycled());
+                assertSame(null, next.transferToQuality(slot));
+                assertSame(null, slot.get());
+                assertPreparedPixelsEqual(hardware, next, 320);
+            }
+            try (var next = pool.forWindow(buffer, color);
+                 var held = next.transferToQuality(slot);
+                 var overlapping = pool.forWindow(buffer, color, slot.get())) {
+                assertSame(extra, held.pixels);
+                Bitmap temporary = overlapping.source();
+                pool.clear();
+                overlapping.close();
+                assertTrue(temporary.isRecycled());
+                assertSame(null, pool.forWindow(buffer, color, held.pixels));
+                assertFalse(extra.isRecycled());
+            }
+            assertTrue(extra.isRecycled());
+            assertSame(null, slot.get());
+        }
     }
 
     private static Bitmap patternedSoftware() {
