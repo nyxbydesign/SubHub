@@ -66,6 +66,29 @@ public final class SceneMotionIntegrationAndroidTest {
         assertFalse(late.pixelTimeKnown);
     }
 
+    @Test public void unresolvedEventExcludesCompetingImageMotionUntilDelivery() throws Exception {
+        AccessibilityLegacyPipeline service = freshPipeline();
+        var before = service.scrollSnapshot();
+        var worker = new java.util.ArrayDeque<Runnable>();
+        var deliveries = new java.util.ArrayDeque<SerialOwnedLookup.Lease>();
+        try (SerialOwnedLookup<Integer> queue = new SerialOwnedLookup<>(1, worker::add,
+                (value, lease) -> deliveries.add(lease), value -> {}, (value, error) -> fail())) {
+            AccessibilityPipelineFixture.set(service, "scrollLookup", queue);
+            assertEquals(SerialOwnedLookup.Offer.ACCEPTED, queue.offer(1));
+            assertNull(service.commitScrollMotion(0, -67, before.generation(), 107072, 107149));
+            worker.removeFirst().run();
+            assertNull(service.commitScrollMotion(0, -67, before.generation(), 107072, 107270));
+            assertEquals(before, service.scrollSnapshot());
+            var event = service.commitScrollMotion(0, -250, null, 106026, 107343);
+            deliveries.removeFirst().release();
+            assertNull(service.commitScrollMotion(0, -67, before.generation(), 107072, 107344));
+            assertEquals(250, event.y());
+            assertEquals(-250, ((AtomicLong) field(service, "pendingTrackerOffsetY")).get());
+            var fallback = service.commitScrollMotion(0, 40, event.generation(), 109000, 109020);
+            assertEquals(210, fallback.y());
+        }
+    }
+
     @Test public void continuousServiceScenesSurviveMotionButNotNavigationOrSupersession() throws Exception {
         for (boolean settled : new boolean[] {false, true}) {
             AccessibilityLegacyPipeline service = freshPipeline();

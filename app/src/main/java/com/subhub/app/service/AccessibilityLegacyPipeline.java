@@ -1909,7 +1909,9 @@ final class AccessibilityLegacyPipeline {
                     + " timelineResolved=" + capturePhase.resolvedFromMotion
                     + " phaseUncertain=" + capturePhase.phaseUncertain
                     + " eventDeliveryDelayMs=" + capturePhase.maximumDeliveryDelayMs);
-            boolean estimateFrameMotion = shouldEstimateFrameMotion(
+            // The last applied event can look old while newer deltas await owner resolution.
+            // Reset the image baseline across that interval instead of measuring it twice.
+            boolean estimateFrameMotion = !hasPendingScrollLookup() && shouldEstimateFrameMotion(
                     currentConfig, motionSampledAt, lastScrollTraceEventUptime);
             ScrollFrameMotionEstimator.Motion motion = motionEstimator == null
                     || !estimateFrameMotion
@@ -4798,7 +4800,9 @@ final class AccessibilityLegacyPipeline {
             long effectiveAt, long receivedAt) {
         if (dx == 0 && dy == 0) return null;
         synchronized (scrollStateLock) {
-            if (expectedGeneration != null && motionGeneration.get() != expectedGeneration) return null;
+            // A scroll can enter the queue while the frame estimator is running.
+            if (expectedGeneration != null
+                    && (motionGeneration.get() != expectedGeneration || hasPendingScrollLookup())) return null;
             long generation = motionGeneration.incrementAndGet();
             long x = cumulativeScrollX.addAndGet(-dx);
             long y = cumulativeScrollY.addAndGet(-dy);
