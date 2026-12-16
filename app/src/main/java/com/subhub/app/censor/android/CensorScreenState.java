@@ -60,10 +60,12 @@ public final class CensorScreenState {
         return eligible;
     }
 
-    public synchronized boolean eligible() {
-        if (eligible && (screenOff || !sampled())) { eligible = false; generation++; }
-        return eligible;
+    public boolean eligible() {
+        // Worker reads must not hold up the service's OFF or lock observation.
+        // isCurrent samples afresh and rejects a generation change during that read.
+        return isCurrent(generation());
     }
+
     /** The heartbeat can reconcile an unknown sample without admitting screen effects. */
     public synchronized boolean needsReconciliation() { return !screenOff && !sampleKnown; }
     public synchronized long generation() { return generation; }

@@ -72,7 +72,20 @@ public final class CensorScreenStateAndroidTest {
         checkPendingRead(true, false);
     }
 
+    @Test public void delayedEligibilityCannotHoldOffOrReviveAfterWake() throws Exception {
+        checkPendingRead(true, true, true);
+        checkPendingRead(false, true, true);
+    }
+
+    @Test public void delayedEligibilityCannotOutliveConcurrentLock() throws Exception {
+        checkPendingRead(true, false, true);
+    }
+
     private static void checkPendingRead(boolean lateResult, boolean wake) throws Exception {
+        checkPendingRead(lateResult, wake, false);
+    }
+
+    private static void checkPendingRead(boolean lateResult, boolean wake, boolean unstamped) throws Exception {
         CountDownLatch started = new CountDownLatch(1), release = new CountDownLatch(1);
         AtomicBoolean hold = new AtomicBoolean(), usable = new AtomicBoolean(true);
         CensorScreenState screen = new CensorScreenState(() -> {
@@ -90,7 +103,7 @@ public final class CensorScreenStateAndroidTest {
         ExecutorService workers = Executors.newFixedThreadPool(2);
         try {
             hold.set(true);
-            Future<Boolean> pending = workers.submit(() -> screen.isCurrent(old));
+            Future<Boolean> pending = workers.submit(() -> unstamped ? screen.eligible() : screen.isCurrent(old));
             assertTrue(started.await(5, TimeUnit.SECONDS));
             Future<?> change = workers.submit(() -> {
                 if (wake) {
