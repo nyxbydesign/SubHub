@@ -128,6 +128,64 @@ public final class AccessibilityScrollMotionResolverAndroidTest {
         second.recycle();
     }
 
+    @Test public void verifiedOwnerReturnsToItsOwnOriginThroughSkippedSamplesAndReversals() {
+        AccessibilityScrollMotionResolver resolver = new AccessibilityScrollMotionResolver();
+        // Nonzero initial position and camera. Never assign the absolute offset to the camera.
+        long camera = 900;
+        long time = 100;
+        int previous = 2323;
+        for (int[] sample : new int[][]{{2569, 246}, {2812, 243}, {5052, 247}, {5649, -246},
+                {5122, -276}, {4388, 2}, {2400, -250}, {0, -64}, {2323, 246}}) {
+            var motion = nativeMove(resolver, time, sample[0], sample[1], 7, camera);
+            assertEquals(previous - sample[0], motion.dy);
+            assertTrue(motion.authoritative());
+            assertEquals(sample[0] - previous == sample[1], motion.allowPrediction);
+            camera -= motion.dy;
+            previous = sample[0];
+            time += 120;
+        }
+        assertEquals(900, camera);
+    }
+
+    @Test public void positionAccountsForMotionAlreadyAppliedAndRejectsLateSamples() {
+        var resolver = new AccessibilityScrollMotionResolver();
+        nativeMove(resolver, 100, 800, 100, 7, 0);
+        // An intervening image has already contributed 40 pixels of the next 90.
+        assertEquals(-50, nativeMove(resolver, 200, 890, 90, 7, 140).dy);
+        assertFalse(nativeMove(resolver, 150, 830, 30, 7, 190).moved());
+        assertFalse(nativeMove(resolver, 300, 890, 20, 7, 190).moved());
+        assertEquals(90, nativeMove(resolver, 400, 800, -90, 7, 190).dy);
+    }
+
+    @Test public void ownerBoundariesAndOversizedGapsCannotCarryAnOldOrigin() {
+        var resolver = new AccessibilityScrollMotionResolver();
+        nativeMove(resolver, 100, 1400, 150, 7, 0);
+        assertEquals(-30, nativeMove(resolver, 200, 450, 30, 8, 150).dy);
+        assertEquals(-40, nativeMove(resolver, 300, 920, 40, -1, 180).dy);
+        assertEquals(-50, nativeMove(resolver, 400, 1260, 50, 8, 220).dy);
+        assertTrue(nativeMove(resolver, 500, 6000, 55, 8, 270)
+                == AccessibilityScrollMotionResolver.Motion.DISCONTINUITY);
+        assertEquals(20, nativeMove(resolver, 600, 5800, -20, 8, 0).dy);
+    }
+
+    private static AccessibilityScrollMotionResolver.Motion nativeMove(
+            AccessibilityScrollMotionResolver resolver, long time, int y, int delta,
+            long document, long camera) {
+        AccessibilityEvent event = scrollEvent();
+        try {
+            event.setClassName("android.widget.ScrollView");
+            event.setEventTime(time);
+            event.setScrollX(0);
+            event.setMaxScrollX(0);
+            event.setScrollY(y);
+            event.setMaxScrollY(6400);
+            event.setScrollDeltaY(delta);
+            return resolver.resolve(event, 720, 1600, "native", document, camera);
+        } finally {
+            event.recycle();
+        }
+    }
+
     private static AccessibilityEvent scrollEvent() {
         AccessibilityEvent event = AccessibilityEvent.obtain(
                 AccessibilityEvent.TYPE_VIEW_SCROLLED);

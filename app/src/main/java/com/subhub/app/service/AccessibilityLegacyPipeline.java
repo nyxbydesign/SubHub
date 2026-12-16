@@ -6497,7 +6497,17 @@ final class AccessibilityLegacyPipeline {
             viewportHeight = Math.max(1, metrics.heightPixels);
         }
         AccessibilityScrollMotionResolver.Motion rawMotion = scrollMotionResolver.resolve(
-                event, viewportWidth, viewportHeight, motionSurface);
+                event, viewportWidth, viewportHeight, motionSurface,
+                surfaceDecision == ScrollSurfaceHysteresis.Decision.USE_OBSERVED
+                        && surfaceIdentity.ownerDepth == 0 && surfaceIdentity.isCacheable()
+                        && surfaceIdentity.windowId == activeApplicationWindowId.get()
+                        && observedMotionToken != 0L && event.getEventTime() <= scrollNow
+                        ? visualDocumentEpoch.get() : -1L,
+                cumulativeScrollY.get());
+        if (rawMotion == AccessibilityScrollMotionResolver.Motion.DISCONTINUITY) {
+            recoverScrollLookupGap(pending, "native-position-gap");
+            return;
+        }
         long sourceTime = event.getEventTime();
         if (sourceTime <= 0L || sourceTime > scrollNow) sourceTime = scrollNow;
         long eventAgeMs = Math.max(0L, scrollNow - sourceTime);
@@ -6550,7 +6560,7 @@ final class AccessibilityLegacyPipeline {
                                 latestCaptureWidth, latestCaptureHeight), observedMotionToken,
                         sourceTime, motion.dx, motion.dy, cumulativeScrollY.get());
             }
-            applyEventMotion(motion.dx, motion.dy, motion.authoritative,
+            applyEventMotion(motion.dx, motion.dy, motion.authoritative && rawMotion.allowPrediction,
                     sourceTime, appliedNow);
         } else {
             if (rawMotion.moved() && motionEstimator != null) {

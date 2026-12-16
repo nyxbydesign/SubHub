@@ -8,6 +8,9 @@ import androidx.annotation.RequiresApi;
 
 /** Converts Accessibility scroll metadata into immediate screen-pixel overlay motion. */
 final class AccessibilityScrollMotionResolver {
+    private record NativeOrigin(String owner, long document, int width, int height,
+            int range, long cameraBias, long time) {}
+    private NativeOrigin origin;
     private String absoluteKey = "";
     private int absoluteX = -1;
     private int absoluteY = -1;
@@ -23,6 +26,11 @@ final class AccessibilityScrollMotionResolver {
             int viewportWidth,
             int viewportHeight,
             String resolvedSurfaceKey) {
+        return resolve(event, viewportWidth, viewportHeight, resolvedSurfaceKey, -1L, 0L);
+    }
+
+    synchronized Motion resolve(AccessibilityEvent event, int viewportWidth, int viewportHeight,
+            String resolvedSurfaceKey, long verifiedDocument, long cameraY) {
         if (event == null || event.getEventType() != AccessibilityEvent.TYPE_VIEW_SCROLLED) {
             return Motion.NONE;
         }
@@ -31,6 +39,37 @@ final class AccessibilityScrollMotionResolver {
         int safeWidth = Math.max(1, viewportWidth);
         int safeHeight = Math.max(1, viewportHeight);
         Motion explicit = explicitMotion(event, safeWidth, safeHeight);
+        NativeOrigin prior = origin;
+        origin = null;
+        if (verifiedDocument >= 0L && viewportWidth > 1 && viewportHeight > 1
+                && event.getClassName() != null && "android.widget.ScrollView".contentEquals(event.getClassName())
+                && event.getRecordCount() == 0 && event.getScrollX() == 0 && event.getMaxScrollX() == 0
+                && explicit.dx == 0 && event.getEventTime() > 0L && event.getMaxScrollY() > 0
+                && event.getScrollY() >= 0 && event.getScrollY() <= event.getMaxScrollY()) {
+            int y = event.getScrollY(), range = event.getMaxScrollY();
+            long time = event.getEventTime();
+            boolean same = prior != null && prior.owner.equals(key) && prior.document == verifiedDocument
+                    && prior.width == viewportWidth && prior.height == viewportHeight && prior.range == range;
+            if (same && time <= prior.time) {
+                origin = prior;
+                return Motion.NONE;
+            }
+            // The first event can arrive mid-document. Its last step is the only displacement
+            // we know. Thereafter the native position already includes skipped steps and reversals.
+            long bias = same ? prior.cameraBias : cameraY - explicit.dy - y;
+            long screenDy = cameraY - (bias + y);
+            if (Math.abs(screenDy) > 2L * safeHeight) {
+                reset();
+                return Motion.DISCONTINUITY;
+            }
+            origin = new NativeOrigin(key, verifiedDocument, viewportWidth, viewportHeight, range, bias, time);
+            rememberAbsolute(event, key);
+            rememberIndex(event, key);
+            if (screenDy == explicit.dy) return explicit;
+            // Do not turn a catch-up correction into a new fling.
+            return screenDy == 0 ? Motion.NONE
+                    : new Motion(0, (int) screenDy, Motion.Evidence.ABSOLUTE, false);
+        }
         if (explicit.moved()) {
             rememberAbsolute(event, key);
             rememberIndex(event, key);
@@ -63,6 +102,7 @@ final class AccessibilityScrollMotionResolver {
     }
 
     synchronized void reset() {
+        origin = null;
         absoluteKey = "";
         absoluteX = -1;
         absoluteY = -1;
@@ -173,11 +213,18 @@ final class AccessibilityScrollMotionResolver {
         }
 
         static final Motion NONE = new Motion(0, 0, Evidence.NONE);
+        static final Motion DISCONTINUITY = new Motion(0, 0, Evidence.NONE);
+        final boolean allowPrediction;
         final int dx;
         final int dy;
         final Evidence evidence;
 
         Motion(int dx, int dy, Evidence evidence) {
+            this(dx, dy, evidence, evidence == Evidence.ABSOLUTE || evidence == Evidence.EXPLICIT);
+        }
+
+        private Motion(int dx, int dy, Evidence evidence, boolean allowPrediction) {
+            this.allowPrediction = allowPrediction;
             this.dx = dx;
             this.dy = dy;
             this.evidence = evidence == null ? Evidence.NONE : evidence;
