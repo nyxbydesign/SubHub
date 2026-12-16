@@ -2366,7 +2366,7 @@ final class AccessibilityLegacyPipeline {
 
     private void enqueueQualityInference(QualityInferenceFrame candidate) {
         if (!running || qualityInferenceWorker == null || qualityInferenceWorker.isShutdown()) {
-            candidate.recycle();
+            candidate.releasePixels();
             CensorLabLog.i(TAG, "QUALITY_BACKFILL_DROP reason=worker-unavailable"
                     + " running=" + running
                     + " workerPresent=" + (qualityInferenceWorker != null)
@@ -2377,9 +2377,9 @@ final class AccessibilityLegacyPipeline {
         }
         QualityBackfillCoordinator.BackfillStamp stamp;
         try { stamp = backfillStamp(candidate); }
-        catch (RuntimeException | Error rejected) { candidate.recycle(); throw rejected; }
+        catch (RuntimeException | Error rejected) { candidate.releasePixels(); throw rejected; }
         if (stamp == null) {
-            candidate.recycle();
+            candidate.releasePixels();
             CensorLabLog.i(TAG, "QUALITY_BACKFILL_DROP reason=invalid-stamp"
                     + " documentEpoch=" + candidate.visualDocumentEpoch
                     + " surfaceEmpty=" + (candidate.scrollSurfaceKey == null
@@ -2393,7 +2393,7 @@ final class AccessibilityLegacyPipeline {
         }
         QualityBackfillCoordinator.BackfillFrame<QualityInferenceFrame> source =
                 new QualityBackfillCoordinator.BackfillFrame<>(
-                        candidate, stamp, QualityInferenceFrame::recycle);
+                        candidate, stamp, QualityInferenceFrame::releasePixels);
         QualityBackfillCoordinator.OfferResult offered = qualityBackfillRunner.offer(
                 source, SystemClock.uptimeMillis());
         if (!offered.accepted()) {
@@ -2726,7 +2726,12 @@ final class AccessibilityLegacyPipeline {
                 + " durationMs=" + bitmapPrepareMs
                 + " uptimeNanos=" + prepareEnded);
         if (prepared == null) return;
+        // A no-op resize can alias the source. In that case the mailbox remains its
+        // sole owner through inference. Otherwise the next capture can reuse the
+        // cleared window buffer as soon as the independent crop is ready.
+        boolean independent = prepared.bitmap != candidate.sourceFrame;
         try {
+            if (independent) candidate.releasePixels();
             boolean cancelled = qualityBackfillCancellationRequested(candidate, sourceStamp);
             if (cancelled) {
                 logStreamingQualityDrop(
@@ -2742,7 +2747,7 @@ final class AccessibilityLegacyPipeline {
                     detected, qualityTile, candidate.sourceWidth, candidate.sourceHeight);
             detected = candidate.projection.map(detected);
         } finally {
-            if (!prepared.bitmap.isRecycled()) prepared.bitmap.recycle();
+            if (independent && !prepared.bitmap.isRecycled()) prepared.bitmap.recycle();
         }
         if (quality.wasLastRunCancelled()) {
             logQualityCancellation(oldFrame ? "backfill-preempted" : "stream-fast-preempted", quality);
@@ -6973,7 +6978,7 @@ final class AccessibilityLegacyPipeline {
             this.scene = scene;
         }
 
-        private void recycle() {
+        private void releasePixels() {
             Runnable retiringSource = releaseSource;
             sourceFrame = null;
             releaseSource = null;

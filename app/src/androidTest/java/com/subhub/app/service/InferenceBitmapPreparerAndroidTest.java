@@ -310,6 +310,31 @@ public final class InferenceBitmapPreparerAndroidTest {
                 assertEquals(0, backing.getPixel(0, 0) & 0x00ffffff);
                 Bitmap expected = InferenceBitmapPreparer.prepare(hardware, 1024, false).bitmap;
                 try { assertTrue(expected.sameAs(ocr)); } finally { expected.recycle(); }
+                // Keep each model input alive while its full-resolution source is
+                // cleared, borrowed again and overwritten by the next callback.
+                var pending = new java.util.concurrent.atomic.AtomicReference<Bitmap>();
+                for (int phase = 0; phase < 3; phase++) {
+                    var tile = QualityTilePlanner.selectContinuous(backing.getWidth(), backing.getHeight(), phase);
+                    var control = InferenceBitmapPreparer.prepareRegion(hardware, tile, 512);
+                    try (var callback = pool.forWindow(buffer, hardware.getColorSpace());
+                         var source = callback.transferToQuality(pending)) {
+                        var input = InferenceBitmapPreparer.prepareRegion(source.pixels, tile, 512);
+                        try {
+                            assertNotSame(backing, input.bitmap);
+                            source.close();
+                            assertSame(null, pending.get());
+                            assertEquals(0, backing.getPixel(0, 0));
+                            try (var next = pool.forWindow(buffer, hardware.getColorSpace());
+                                 var replacement = next.transferToQuality(pending)) {
+                                assertSame(backing, replacement.pixels);
+                                source.close();
+                                assertSame(backing, pending.get());
+                                replacement.pixels.eraseColor(android.graphics.Color.MAGENTA);
+                                assertTrue(control.bitmap.sameAs(input.bitmap));
+                            }
+                        } finally { input.bitmap.recycle(); }
+                    } finally { control.bitmap.recycle(); }
+                }
                 try (var second = pool.forWindow(buffer, hardware.getColorSpace())) {
                     assertPreparedPixelsEqual(hardware, second, 512);
                     assertSame(backing, ownedBacking(second));
