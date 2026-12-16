@@ -21,6 +21,24 @@ class CaptureSpanTest(unittest.TestCase):
         self.assertEqual(25, report["timings"]["explicitReadbackMs"]["p50"])
         self.assertFalse(report["acceptanceEligible"])
 
+    def test_staged_capture_can_publish_before_callback_exit(self):
+        lines = self.full()
+        lines[4] += " source=1344x2992 output=144x320"
+        lines[6] = span("scene-staged", 238)
+        report = analyze(lines + [span("fast-ready", 242), span("publication-tick", 249)])
+        self.assertEqual({"completedCallbacks": 1, "sceneStaged": 1}, report["counts"])
+        self.assertEqual(4, report["timings"]["stageToFastMs"]["p50"])
+        self.assertEqual(149, report["timings"]["requestToTickMs"]["p50"])
+        self.assertIsNone(report["timings"]["prepareToSceneMs"])
+        for extra in (span("scene-begun", 238), span("fast-ready", 237)):
+            self.assertEqual(1, analyze(lines + [extra])["counts"]["invalidRequests"])
+
+    def test_unknown_fields_are_visible(self):
+        report = analyze(self.full() + [span("fast-ready", 255) + " future=1"])
+        self.assertEqual(1, report["malformedRecords"])
+        self.assertEqual(1, report["counts"]["invalidRequests"])
+        self.assertIsNone(report["timings"]["prepareMs"])
+
     def test_missing_records_are_not_zero_latency(self):
         report = analyze([span("accepted", 100), span("dispatch", 110)])
         self.assertEqual(1, report["counts"]["partialRequests"])

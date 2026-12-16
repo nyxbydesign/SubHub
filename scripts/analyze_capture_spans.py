@@ -8,7 +8,7 @@ from pathlib import Path
 EVENT = re.compile(r"\b(CAPTURE_SPAN|CAPTURE_PREPARE)\s+(.*)")
 FIELD = re.compile(r"\b([A-Za-z][A-Za-z0-9]*)=([^\s]+)")
 ORDER = ("accepted", "dispatch", "callback-success", "prepare-start", "prepare-end",
-         "scene-begun", "callback-exit")
+         "scene-begun", "scene-staged", "callback-exit")
 PUBLICATION_ORDER = ("fast-ready", "geometry-ready", "publication-post", "publication-main",
                      "publication-tick")
 PAIRS = {
@@ -17,6 +17,9 @@ PAIRS = {
     "callbackToPrepareMs": ("callback-success", "prepare-start"),
     "prepareMs": ("prepare-start", "prepare-end"),
     "prepareToSceneMs": ("prepare-end", "scene-begun"),
+    "prepareToStageMs": ("prepare-end", "scene-staged"),
+    "stageToFastMs": ("scene-staged", "fast-ready"),
+    "requestToTickMs": ("accepted", "publication-tick"),
     "callbackWorkMs": ("callback-success", "callback-exit"),
     "fastToGeometryMs": ("fast-ready", "geometry-ready"),
     "publicationQueueMs": ("publication-post", "publication-main"),
@@ -55,12 +58,17 @@ def analyze(lines, start=None, end=None):
         try:
             pairs = FIELD.findall(match[2])
             fields = dict(pairs)
-            if len(fields) != len(pairs):
-                raise ValueError("Duplicate fields")
             request_id = int(fields["id"])
             if request_id < 0:
                 raise ValueError("Negative ID")
             request = requests.setdefault(request_id, {"stages": {}, "bad": False})
+            expected = ({"id", "stage", "uptimeMs", "requestAgeMs"} if match[1] == "CAPTURE_SPAN"
+                        else {"id", "scaleUs", "readbackUs", "hardwareReadback"})
+            if match[1] == "CAPTURE_PREPARE" and ("source" in fields or "output" in fields):
+                expected.update(("source", "output"))
+            if (len(fields) != len(pairs) or set(fields) != expected
+                    or [f"{k}={v}" for k, v in pairs] != match[2].split()):
+                raise ValueError("Unexpected fields")
             if match[1] == "CAPTURE_SPAN":
                 stage = fields["stage"]
                 now, age = int(fields["uptimeMs"]), int(fields["requestAgeMs"])
@@ -89,6 +97,8 @@ def analyze(lines, start=None, end=None):
         publication = [stages[stage] for stage in PUBLICATION_ORDER if stage in stages]
         failures = [stage for stage in stages if stage.startswith("callback-failure-")]
         if (request["bad"] or ordered != sorted(ordered) or publication != sorted(publication)
+                or "scene-staged" in stages and "scene-begun" in stages
+                or "scene-staged" in stages and publication and stages["scene-staged"] > publication[0]
                 or len(failures) > 1
                 or failures and "callback-success" in stages):
             counts["invalidRequests"] += 1
@@ -110,6 +120,8 @@ def analyze(lines, start=None, end=None):
             counts["completedCallbacks"] += 1
             if "scene-begun" in stages:
                 counts["sceneBegun"] += 1
+            elif "scene-staged" in stages:
+                counts["sceneStaged"] += 1
             else:
                 counts["noSceneCallbacks"] += 1
         for key, (a, b) in PAIRS.items():
@@ -121,12 +133,12 @@ def analyze(lines, start=None, end=None):
             else:
                 samples["scaleApiMs"].append(request["prepare"][0])
                 samples["explicitReadbackMs"].append(request["prepare"][1])
-    return {"schema": 1, "requests": len(requests), "malformedRecords": malformed,
+    return {"schema": 2, "requests": len(requests), "malformedRecords": malformed,
             "counts": dict(counts), "timings": {k: distribution(v) for k, v in samples.items()},
             "acceptanceEligible": False,
             "limitations": ["Dispatch-to-callback includes platform AND callback scheduling delay.",
                             "Scale API may include hidden transfers; not isolated GPU timing.",
-                            "Scene creation is not overlay presentation or alignment validation.",
+                            "Staging does not prove scene activation. A tick does not prove presentation.",
                             "Missing/partial records are excluded and counted, never treated as zero."]}
 
 
