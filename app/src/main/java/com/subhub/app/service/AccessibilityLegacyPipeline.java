@@ -5898,7 +5898,7 @@ final class AccessibilityLegacyPipeline {
                         ? visualDocumentEpoch.get() : -1L,
                 cameraState.pose().y());
         if (rawMotion == AccessibilityScrollMotionResolver.Motion.DISCONTINUITY) {
-            recoverScrollLookupGap(pending, "native-position-gap");
+            recoverScrollLookupGap(pending, "scroll-discontinuity");
             return;
         }
         long sourceTime = event.getEventTime();

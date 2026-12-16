@@ -89,6 +89,33 @@ public final class AccessibilityScrollMotionResolverAndroidTest {
         }
     }
 
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 28)
+    @Test public void explicitJumpsRetireTheOriginInsteadOfPredictingFromClippedDistance() {
+        var resolver = new AccessibilityScrollMotionResolver();
+        AccessibilityEvent event = scrollEvent();
+        try {
+            event.setScrollY(22239);
+            event.setScrollDeltaY(-5984);
+            assertEquals(5984, resolver.resolve(event, 1344, 2992).dy);
+            for (int jump : new int[]{-6302, -7457, -22239, -16271, 5985, Integer.MIN_VALUE}) {
+                event.setScrollDeltaY(jump);
+                assertEquals(AccessibilityScrollMotionResolver.Motion.DISCONTINUITY,
+                        resolver.resolve(event, 1344, 2992));
+            }
+            event.setScrollDeltaY(-1);
+            event.setScrollY(22000);
+            assertFalse(resolver.resolve(event, 1344, 2992).moved());
+            event.setScrollY(22032);
+            assertEquals(-32, resolver.resolve(event, 1344, 2992).dy);
+            event.setScrollDeltaY(100);
+            var child = android.view.accessibility.AccessibilityRecord.obtain();
+            child.setScrollDeltaX(-2689);
+            event.appendRecord(child);
+            assertEquals(AccessibilityScrollMotionResolver.Motion.DISCONTINUITY,
+                    resolver.resolve(event, 1344, 2992));
+        } finally { event.recycle(); }
+    }
+
     @Test public void explicitContentDeltaBecomesOppositeScreenMotion() {
         AccessibilityScrollMotionResolver resolver = new AccessibilityScrollMotionResolver();
         AccessibilityEvent event = scrollEvent();

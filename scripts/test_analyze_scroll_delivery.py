@@ -31,6 +31,26 @@ def replay():
 
 
 class DeliveryTest(unittest.TestCase):
+    def test_document_reset_completes_lookup_without_motion(self):
+        lines = replay()
+        index = next(i for i, line in enumerate(lines) if "id=2 status=expired" in line)
+        prefix = "  1.010 101 103 I ScreenshotA11y: "
+        lines[index:index + 3] = [
+            prefix + "SCROLL_METADATA schema=1 sourceUptimeMs=1003 motionToken=cd classKind=0 "
+            "offset=0,0 max=0,0 indices=-1,-1,-1 explicit=0,-19080 sourcePresent=true "
+            "nodes=7 ownerDepth=-1 ownerKind=0 traversalFailed=false",
+            prefix + "SCROLL_LOOKUP_GAP reason=scroll-discontinuity",
+            lines[index].replace("expired", "applied"), lines[index + 1]]
+        report = analyze(lines)
+        self.assertEqual(report["raw"], report["parsed"])
+        self.assertEqual({"applied": 1, "discontinuity": 1}, report["lookupOutcomes"])
+        self.assertEqual(1, report["sourceToApplyMs"]["count"])
+        with self.assertRaisesRegex(ValueError, "Incomplete event join"):
+            analyze(lines[:index + 1] + lines[index + 2:])
+        lines[index] = lines[index].replace("1003", "1004")
+        with self.assertRaisesRegex(ValueError, "Wrong discontinuity source"):
+            analyze(lines)
+
     def test_expiry_and_stale_share_one_outcome(self):
         report = analyze(replay())
         self.assertEqual(report["raw"], report["parsed"])

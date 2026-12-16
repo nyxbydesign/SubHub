@@ -10,6 +10,9 @@ from analyze_capture_spans import distribution
 FIELDS = {
     "GESTURE_START": "index kind durationMs dx dy",
     "GESTURE_END": "index",
+    "SCROLL_LOOKUP_GAP": "reason",
+    "SCROLL_METADATA": ("schema sourceUptimeMs motionToken classKind offset max indices explicit "
+                        "sourcePresent nodes ownerDepth ownerKind traversalFailed"),
     "SCROLL_LOOKUP": "v id status sourceUptimeMs receivedUptimeMs startedUptimeMs resolvedUptimeMs appliedUptimeMs callbackUs outstanding",
     "SCROLL_EVENT": ("id source gapMs eventAgeMs rawDx rawDy dx dy evidence adjustedPx amplified "
                      "sourceUptimeMs receivedUptimeMs surfaceToken surfaceConfidence surfaceCacheable "
@@ -33,6 +36,7 @@ def parse(lines):
     rows = defaultdict(list)
     raw = Counter()
     counted_inputs = None
+    metadata = gap = None
     for line in lines:
         match = re.search(r"\b(ScreenshotA11y|SubHubReplay|CensorMotion):\s+(\w+)", line)
         if not match or match[2] not in FIELDS:
@@ -54,7 +58,26 @@ def parse(lines):
                     expected.add(key)
         require(len(fields) == len(tokens) and set(fields) == expected,
                 f"Unsupported {tag} schema")
+        # A discontinuity retires the document instead of emitting SCROLL_EVENT.
+        # Join only the serialized main-thread metadata / gap / completion sequence.
+        if tag == "SCROLL_METADATA":
+            require(fields["schema"] == "1" and gap is None, "Invalid scroll metadata sequence")
+            metadata = (line.split()[1:3], fields["sourceUptimeMs"])
+        elif tag == "SCROLL_LOOKUP_GAP" and fields["reason"] == "scroll-discontinuity":
+            require(metadata and gap is None and metadata[0] == line.split()[1:3],
+                    "Unbound discontinuity")
+            gap = metadata
+        elif tag == "SCROLL_EVENT":
+            require(gap is None, "Unexpected motion after discontinuity")
+            metadata = None
+        elif tag == "SCROLL_LOOKUP" and fields["status"] == "applied":
+            if gap is not None:
+                require(gap == (line.split()[1:3], fields["sourceUptimeMs"]),
+                        "Wrong discontinuity source")
+                rows["discontinuities"].append(int(fields["id"]))
+            metadata = gap = None
         rows[tag].append((int(record[1]) * 1000 + int(record[2]), fields))
+    require(gap is None, "Incomplete discontinuity")
     require(raw and all(len(rows[tag]) == n for tag, n in raw.items()), "Incomplete trace")
     return rows, raw
 
@@ -71,6 +94,8 @@ def analyze(lines):
     lookup = defaultdict(set)
     clocks = {}
     applied = []
+    discontinuities = set(rows.get("discontinuities", ()))
+    last_completed = 0
     for _, item in rows["SCROLL_LOOKUP"]:
         key, status = int(item["id"]), item["status"]
         source, receipt = int(item["sourceUptimeMs"]), int(item["receivedUptimeMs"])
@@ -81,19 +106,21 @@ def analyze(lines):
         if status == "applied":
             at = int(item["appliedUptimeMs"])
             require(receipt <= int(item["startedUptimeMs"]) <= int(item["resolvedUptimeMs"]) <= at
-                    and (not applied or key > applied[-1][0]), "Invalid application order")
-            applied.append((key, source, receipt, at))
+                    and key > last_completed, "Invalid application order")
+            last_completed = key
+            if key not in discontinuities:
+                applied.append((key, source, receipt, at))
 
     require(lookup and len(applied) == len(rows["SCROLL_EVENT"]), "Incomplete event join")
     outcomes = Counter()
-    for states in lookup.values():
+    for key, states in lookup.items():
         require("released" in states and (("queued" in states) != ("rejected" in states)),
                 "Missing admission or release")
         # A delayed recovery callback can mark an already expired lookup stale.
         result = next((s for s in ("rejected", "failed", "expired", "stale", "applied")
                        if s in states), "releasedOnly")
         require("applied" not in states or result == "applied", "Conflicting outcome")
-        outcomes[result] += 1
+        outcomes["discontinuity" if key in discontinuities else result] += 1
 
     steps = []
     for (_, source, receipt, at), (_, event) in zip(applied, rows["SCROLL_EVENT"]):

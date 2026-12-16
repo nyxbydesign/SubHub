@@ -39,6 +39,10 @@ final class AccessibilityScrollMotionResolver {
         int safeWidth = Math.max(1, viewportWidth);
         int safeHeight = Math.max(1, viewportHeight);
         Motion explicit = explicitMotion(event, safeWidth, safeHeight);
+        if (explicit == Motion.DISCONTINUITY) {
+            reset();
+            return explicit;
+        }
         NativeOrigin prior = origin;
         origin = null;
         if (verifiedDocument >= 0L && viewportWidth > 1 && viewportHeight > 1
@@ -114,9 +118,11 @@ final class AccessibilityScrollMotionResolver {
             AccessibilityEvent event, int viewportWidth, int viewportHeight) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return Motion.NONE;
         Motion best = motionFromRecord(event, viewportWidth, viewportHeight);
+        if (best == Motion.DISCONTINUITY) return best;
         for (int index = 0; index < event.getRecordCount(); index++) {
             Motion candidate = motionFromRecord(
                     event.getRecord(index), viewportWidth, viewportHeight);
+            if (candidate == Motion.DISCONTINUITY) return candidate;
             if (candidate.magnitude() > best.magnitude()) best = candidate;
         }
         return best;
@@ -127,6 +133,12 @@ final class AccessibilityScrollMotionResolver {
             AccessibilityRecord record, int viewportWidth, int viewportHeight) {
         int contentDx = normalizeDelta(record.getScrollDeltaX());
         int contentDy = normalizeDelta(record.getScrollDeltaY());
+        // Truncating a jump invents a camera position and lets old masks re-enter
+        // over unrelated content. Retire the scene and reacquire from fresh pixels.
+        if (Math.abs((long) contentDx) > 2L * viewportWidth
+                || Math.abs((long) contentDy) > 2L * viewportHeight) {
+            return Motion.DISCONTINUITY;
+        }
         return screenMotion(contentDx, contentDy, viewportWidth, viewportHeight,
                 Motion.Evidence.EXPLICIT);
     }
@@ -134,7 +146,7 @@ final class AccessibilityScrollMotionResolver {
     private static int normalizeDelta(int value) {
         // AccessibilityRecord uses -1 when a producer omitted this property. A one-pixel report
         // is visually irrelevant and indistinguishable from that sentinel.
-        return Math.abs(value) <= 1 ? 0 : value;
+        return value >= -1 && value <= 1 ? 0 : value;
     }
 
     private static Motion screenMotion(
