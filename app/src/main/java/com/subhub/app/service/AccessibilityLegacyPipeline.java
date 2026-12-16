@@ -1824,14 +1824,19 @@ final class AccessibilityLegacyPipeline {
             latestCaptureHeight = wrapped.getHeight();
             DetectorConfig currentConfig = detectorConfig;
             if (imageSource != null && currentConfig != null && !currentConfig.getEnabledCategories().isEmpty()) {
-                NativeImageSizeSnapshot imageAfter = captureWindow && Build.VERSION.SDK_INT >= 34
-                        ? readNativeImageSize(imageSource, foregroundPackage, requestedWindowId) : null;
-                NativeImageSizePolicy.Result imageAdmission = NativeImageSizePolicy.evaluate(
-                        imageBefore, new NativeImageSizePolicy.Capture(
-                                imageBefore == null ? null : imageBefore.scope, screenshotRequestId,
-                                imageDispatchMs, imageCallbackMs, wrapped.getWidth(), wrapped.getHeight(),
-                                captureWindow, nativeImageSourceCurrent(imageSource, requestedWindowId)),
-                        imageAfter, 1000L);
+                NativeImageSizePolicy.Capture imageCapture = new NativeImageSizePolicy.Capture(
+                        imageBefore == null ? null : imageBefore.scope, screenshotRequestId,
+                        imageDispatchMs, imageCallbackMs, wrapped.getWidth(), wrapped.getHeight(),
+                        captureWindow, nativeImageSourceCurrent(imageSource, requestedWindowId));
+                NativeImageSizePolicy.Result imageAdmission =
+                        NativeImageSizePolicy.analysisRequiredBeforeConfirmation(imageBefore, imageCapture, 1000L);
+                NativeImageSizeSnapshot imageAfter = null;
+                if (imageAdmission == null) {
+                    if (captureWindow && Build.VERSION.SDK_INT >= 34) {
+                        imageAfter = readNativeImageSize(imageSource, foregroundPackage, requestedWindowId);
+                    }
+                    imageAdmission = NativeImageSizePolicy.evaluate(imageBefore, imageCapture, imageAfter, 1000L);
+                }
                 if (imageAdmission.reason == NativeImageSizePolicy.Reason.RASTER_UNKNOWN) {
                     if (captureWindow && captureTime.valid && !requestedLabCensor
                             && mayShareCpuReadback(imageSource, requestedWindowId)) {

@@ -43,6 +43,31 @@ public final class NativeImageSizePolicyTest {
         NativeImageSizeSnapshot.Scope scope = scope(5);
         return NativeImageSizePolicy.evaluate(snapshot(scope, nodes, true), capture(scope), snapshot(scope, nodes, false), 1000, raster);
     }
+    @Test public void secondReadIsOnlyAvoidedWhenEveryOutcomeRequiresAnalysis() {
+        NativeImageSizeSnapshot.Scope scope = scope(5);
+        NativeImageSizeSnapshot small = snapshot(scope, image("android.widget.ImageView", 47, 47), true);
+        NativeImageSizeSnapshot large = snapshot(scope, image("android.widget.ImageView", 48, 48), true);
+        NativeImageSizeSnapshot opaque = snapshot(scope, image("android.view.View", 120, 120), true);
+        NativeImageSizeSnapshot broken = snapshot(scope, Collections.singletonList(root(2)), true);
+        for (NativeImageSizeSnapshot before : Arrays.asList(large, opaque, broken, null)) {
+            NativeImageSizePolicy.Result early = NativeImageSizePolicy.analysisRequiredBeforeConfirmation(
+                    before, capture(scope), 1000);
+            assertNotNull(early);
+            assertTrue(early.requiresImageAnalysis());
+            for (NativeImageSizeSnapshot after : Arrays.asList(snapshot(scope, large.nodes, false),
+                    snapshot(scope, small.nodes, false), snapshot(scope, opaque.nodes, false), null)) {
+                assertTrue(NativeImageSizePolicy.evaluate(before, capture(scope), after, 1000, flat()).requiresImageAnalysis());
+            }
+        }
+        assertNull(NativeImageSizePolicy.analysisRequiredBeforeConfirmation(small, capture(scope), 1000));
+        assertTrue(NativeImageSizePolicy.evaluate(small, capture(scope),
+                snapshot(scope, large.nodes, false), 1000, flat()).requiresImageAnalysis());
+        assertTrue(NativeImageSizePolicy.evaluate(small, capture(scope),
+                snapshot(scope, small.nodes, false), 1000, photo()).requiresImageAnalysis());
+        assertFalse(NativeImageSizePolicy.evaluate(small, capture(scope),
+                snapshot(scope, small.nodes, false), 1000, flat()).requiresImageAnalysis());
+    }
+
     @Test public void smallWholeNativeImageSkipsOnlyWithCapturedRaster() {
         assertFalse(evaluate(image("android.widget.ImageView", 47, 47), flat()).requiresImageAnalysis());
         assertEquals(NativeImageSizePolicy.Reason.RASTER_UNKNOWN, evaluate(image("android.widget.ImageView", 47, 47), null).reason);

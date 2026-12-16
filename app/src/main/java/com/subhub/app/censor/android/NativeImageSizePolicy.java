@@ -46,16 +46,50 @@ public final class NativeImageSizePolicy {
 
     public static Result evaluate(NativeImageSizeSnapshot before, Capture capture,
             NativeImageSizeSnapshot after, long maxAgeMs, NativeImageRasterWitness.Raster raster) {
-        int minimum = capture == null || capture.scope == null ? 0
+        int minimum = minimum(capture);
+        if (after == null) return unknown(Reason.MISSING_SNAPSHOT, 0, minimum);
+        Result rejected = rejectBefore(before, capture, maxAgeMs, minimum);
+        if (rejected != null) return rejected;
+        if (!after.completeReportedTree()) return unknown(Reason.INCOMPLETE_TREE, 0, minimum);
+        if (!before.scope.same(after.scope)) return unknown(Reason.SOURCE_CHANGED, 0, minimum);
+        if (capture.callbackMs > after.startedMs || after.finishedMs - capture.dispatchedMs > maxAgeMs) {
+            return unknown(Reason.TIMING_UNKNOWN, 0, minimum);
+        }
+        if (before.nodes.size() != after.nodes.size()) return unknown(Reason.TREE_CHANGED, 0, minimum);
+        for (int index = 0; index < after.nodes.size(); index++) {
+            NativeImageSizeSnapshot.Node node = after.nodes.get(index), previous = before.nodes.get(index);
+            if (node == null || previous == null || !sameNode(previous, node)) return unknown(Reason.TREE_CHANGED, 0, minimum);
+        }
+        return inspectLayout(after, capture, minimum, raster);
+    }
+
+    /**
+     * A matching second tree cannot rescue an ineligible first tree or shrink a large image.
+     * A changed tree requires analysis too. Only return a final decision here when both cases
+     * require the detector. Null means the caller still needs a second read and a raster check.
+     */
+    public static Result analysisRequiredBeforeConfirmation(NativeImageSizeSnapshot before,
+            Capture capture, long maxAgeMs) {
+        int minimum = minimum(capture);
+        Result rejected = rejectBefore(before, capture, maxAgeMs, minimum);
+        if (rejected != null) return rejected;
+        Result layout = inspectLayout(before, capture, minimum, null);
+        return layout.reason == Reason.RASTER_UNKNOWN || !layout.requiresImageAnalysis() ? null : layout;
+    }
+
+    private static int minimum(Capture capture) {
+        return capture == null || capture.scope == null ? 0
                 : (int) (((long) Math.max(capture.scope.displayWidth, capture.scope.displayHeight)
                 * MINIMUM_SIDE_AT_320 + 319L) / 320L);
-        if (before == null || after == null || capture == null) return unknown(Reason.MISSING_SNAPSHOT, 0, minimum);
-        if (!before.completeReportedTree() || !after.completeReportedTree()) return unknown(Reason.INCOMPLETE_TREE, 0, minimum);
-        if (!capture.sourceCurrent || capture.scope == null || !before.scope.same(after.scope)
-                || !before.scope.same(capture.scope)) return unknown(Reason.SOURCE_CHANGED, 0, minimum);
+    }
+
+    private static Result rejectBefore(NativeImageSizeSnapshot before, Capture capture, long maxAgeMs, int minimum) {
+        if (before == null || capture == null) return unknown(Reason.MISSING_SNAPSHOT, 0, minimum);
+        if (!before.completeReportedTree()) return unknown(Reason.INCOMPLETE_TREE, 0, minimum);
+        if (!capture.sourceCurrent || capture.scope == null || !before.scope.same(capture.scope)) return unknown(Reason.SOURCE_CHANGED, 0, minimum);
         if (maxAgeMs <= 0 || before.finishedMs > capture.dispatchedMs || capture.dispatchedMs > capture.callbackMs
-                || capture.callbackMs > after.startedMs || capture.callbackMs - before.startedMs > maxAgeMs
-                || after.finishedMs - capture.dispatchedMs > maxAgeMs || capture.requestId < 0) {
+                || capture.callbackMs - before.startedMs > maxAgeMs
+                || capture.requestId < 0) {
             return unknown(Reason.TIMING_UNKNOWN, 0, minimum);
         }
         if (!capture.windowCapture || capture.width != capture.scope.window.width()
@@ -63,11 +97,11 @@ public final class NativeImageSizePolicy {
         if ((capture.scope.serviceFlags & REQUIRED_NATIVE_FLAGS) != REQUIRED_NATIVE_FLAGS) {
             return unknown(Reason.FLAGS_UNKNOWN, 0, minimum);
         }
-        if (before.nodes.size() != after.nodes.size()) return unknown(Reason.TREE_CHANGED, 0, minimum);
-        for (int index = 0; index < after.nodes.size(); index++) {
-            NativeImageSizeSnapshot.Node node = after.nodes.get(index), previous = before.nodes.get(index);
-            if (node == null || previous == null || !sameNode(previous, node)) return unknown(Reason.TREE_CHANGED, 0, minimum);
-        }
+        return null;
+    }
+
+    private static Result inspectLayout(NativeImageSizeSnapshot after, Capture capture, int minimum,
+            NativeImageRasterWitness.Raster raster) {
         java.util.List<Integer> attachments = new java.util.ArrayList<>();
         java.util.List<NativeImageSizeSnapshot.Bounds> masks = new java.util.ArrayList<>();
         java.util.List<NativeImageSizeSnapshot.Bounds> textRegions = new java.util.ArrayList<>();
