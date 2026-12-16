@@ -279,13 +279,24 @@ public final class InferenceBitmapPreparerAndroidTest {
         try {
             Bitmap backing;
             Bitmap ocr;
-            try (var first = pool.forWindow(hardware, buffer)) {
+            assertSame(null, pool.forWindow(buffer,
+                    android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.DISPLAY_P3)));
+            try (var first = pool.forWindow(buffer, hardware.getColorSpace())) {
                 assertNotNull(first);
+                assertSame(null, pool.forWindow(buffer, hardware.getColorSpace()));
+                assertSame(first.source(), ownedBacking(first));
+                Bitmap expectedFull = hardware.copy(Bitmap.Config.ARGB_8888, false);
+                try {
+                    assertTrue(expectedFull.sameAs(first.source()));
+                    assertEquals(expectedFull.hasAlpha(), first.source().hasAlpha());
+                    assertEquals(expectedFull.getDensity(), first.source().getDensity());
+                    assertEquals(expectedFull.isPremultiplied(), first.source().isPremultiplied());
+                } finally { expectedFull.recycle(); }
                 assertPreparedPixelsEqual(hardware, first, 320);
                 assertTrue(first.direct());
                 backing = ownedBacking(first);
                 assertSame(null, first.transferToQuality(new java.util.concurrent.atomic.AtomicReference<>()));
-                ocr = InferenceBitmapPreparer.prepare(hardware, 1024, false, first).bitmap;
+                ocr = InferenceBitmapPreparer.prepare(first.source(), 1024, false, first).bitmap;
                 assertNotSame(backing, ocr);
                 assertEquals(1, first.hardwareCopies());
                 assertEquals(1, first.reuses());
@@ -294,7 +305,7 @@ public final class InferenceBitmapPreparerAndroidTest {
                 assertEquals(0, backing.getPixel(0, 0) & 0x00ffffff);
                 Bitmap expected = InferenceBitmapPreparer.prepare(hardware, 1024, false).bitmap;
                 try { assertTrue(expected.sameAs(ocr)); } finally { expected.recycle(); }
-                try (var second = pool.forWindow(hardware, buffer)) {
+                try (var second = pool.forWindow(buffer, hardware.getColorSpace())) {
                     assertPreparedPixelsEqual(hardware, second, 512);
                     assertSame(backing, ownedBacking(second));
                     pool.clear();
@@ -326,7 +337,7 @@ public final class InferenceBitmapPreparerAndroidTest {
         InferenceBitmapPreparer.Prepared actual = null;
         try {
             assertNotNull(expected);
-            actual = InferenceBitmapPreparer.prepare(hardware, resolution, false, shared);
+            actual = InferenceBitmapPreparer.prepare(shared.source(), resolution, false, shared);
             assertNotNull(actual);
             assertEquals(expected.bitmap.getWidth(), actual.bitmap.getWidth());
             assertEquals(expected.bitmap.getHeight(), actual.bitmap.getHeight());

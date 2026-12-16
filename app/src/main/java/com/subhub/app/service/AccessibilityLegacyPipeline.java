@@ -1782,8 +1782,8 @@ final class AccessibilityLegacyPipeline {
         try {
             if (!isCurrentCapture(requestedEpoch)
                     || !request.matches(captureEpoch.token(), visualDocumentEpoch.get(), activeApplicationWindowId.get())) return;
-            wrapped = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
-            if (wrapped == null) return;
+            if (buffer == null) return;
+            int pixelWidth = buffer.getWidth(), pixelHeight = buffer.getHeight();
             CaptureTimeReference captureTime = CaptureTimeReference.accessibility(captureWindow,
                     requestedAtUptimeMillis, result.getTimestamp(), SystemClock.uptimeMillis());
             if (BuildConfig.DEBUG) {
@@ -1803,7 +1803,7 @@ final class AccessibilityLegacyPipeline {
             if (captureWindow && Build.VERSION.SDK_INT >= 34) {
                 Rect display = screenBounds();
                 projection = CaptureViewport.window(captureOwner, requestedWindowId, foregroundPackage,
-                        wrapped.getWidth(), wrapped.getHeight(), display.width(), display.height(),
+                        pixelWidth, pixelHeight, display.width(), display.height(),
                         () -> AccessibilityDeviceWindows.samePlacement(host, captureOwner));
                 if (projection == null || !request.matches(captureEpoch.token(),
                         visualDocumentEpoch.get(), activeApplicationWindowId.get())) {
@@ -1813,13 +1813,13 @@ final class AccessibilityLegacyPipeline {
                     return;
                 }
             }
-            latestCaptureWidth = wrapped.getWidth();
-            latestCaptureHeight = wrapped.getHeight();
+            latestCaptureWidth = pixelWidth;
+            latestCaptureHeight = pixelHeight;
             DetectorConfig currentConfig = detectorConfig;
             if (imageSource != null && currentConfig != null && !currentConfig.getEnabledCategories().isEmpty()) {
                 NativeImageSizePolicy.Capture imageCapture = new NativeImageSizePolicy.Capture(
                         imageBefore == null ? null : imageBefore.scope, screenshotRequestId,
-                        imageDispatchMs, imageCallbackMs, wrapped.getWidth(), wrapped.getHeight(),
+                        imageDispatchMs, imageCallbackMs, pixelWidth, pixelHeight,
                         captureWindow, imageBefore != null && imageBefore.completeReportedTree()
                                 && nativeImageSourceCurrent(imageSource, requestedWindowId));
                 NativeImageSizePolicy.Result imageAdmission =
@@ -1831,6 +1831,11 @@ final class AccessibilityLegacyPipeline {
                     }
                     imageAdmission = NativeImageSizePolicy.evaluate(imageBefore, imageCapture, imageAfter, 1000L);
                 }
+                if (imageAdmission.reason == NativeImageSizePolicy.Reason.RASTER_UNKNOWN
+                        || !imageAdmission.requiresImageAnalysis()) {
+                    wrapped = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
+                    if (wrapped == null) return;
+                }
                 if (imageAdmission.reason == NativeImageSizePolicy.Reason.RASTER_UNKNOWN) {
                     if (captureWindow && captureTime.valid && !requestedLabCensor
                             && mayShareCpuReadback(imageSource, requestedWindowId)) {
@@ -1839,7 +1844,7 @@ final class AccessibilityLegacyPipeline {
                     NativeImageRasterWitness.Raster raster = nativeImageRaster(wrapped, sharedReadback);
                     imageAdmission = NativeImageSizePolicy.evaluate(imageBefore,
                             new NativeImageSizePolicy.Capture(imageBefore == null ? null : imageBefore.scope, screenshotRequestId,
-                                    imageDispatchMs, imageCallbackMs, wrapped.getWidth(), wrapped.getHeight(),
+                                    imageDispatchMs, imageCallbackMs, pixelWidth, pixelHeight,
                                     captureWindow, nativeImageSourceCurrent(imageSource, requestedWindowId)),
                             imageAfter, 1000L, raster);
                 }
@@ -1866,12 +1871,12 @@ final class AccessibilityLegacyPipeline {
                             ? retireBelowMinimumVisuals(imageSource, requestedWindowId) : -1L;
                     if (textDocument >= 0L) {
                         if (!updateBelowMinimumTextTracks(imageSource, requestedWindowId, textDocument,
-                                wrapped.getWidth(), wrapped.getHeight(), requestedLabCensor)) return;
+                                pixelWidth, pixelHeight, requestedLabCensor)) return;
                         Bitmap textPixels = textOnlyFrame;
                         textOnlyFrame = null; // Publisher owns pixels before attempting a queued handoff.
                         publishBelowMinimumFrame(imageSource, requestedWindowId, textDocument,
                                 projection.alignEffect(textPixels),
-                                wrapped.getWidth(), wrapped.getHeight(), sourceScrollX, sourceScrollY,
+                                pixelWidth, pixelHeight, sourceScrollX, sourceScrollY,
                                 capturePhase.screenshotUptimeMillis, !capturePhase.phaseUncertain, requestedLabCensor);
                         maybeRequestOcr(wrapped, sharedReadback, requestedAtUptimeMillis,
                                 requestedEpoch, sourceScrollX, sourceScrollY,
@@ -1909,6 +1914,10 @@ final class AccessibilityLegacyPipeline {
             boolean estimateFrameMotion = !hasPendingScrollLookup()
                     && sampledGeneration == cameraState.pose().generation() && shouldEstimateFrameMotion(
                     currentConfig, motionSampledAt, lastScrollTraceEventUptime);
+            if (estimateFrameMotion && motionEstimator != null && wrapped == null) {
+                wrapped = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
+                if (wrapped == null) return;
+            }
             ScrollFrameMotionEstimator.Motion motion = motionEstimator == null
                     || !estimateFrameMotion
                     ? ScrollFrameMotionEstimator.Motion.NONE : motionEstimator.update(wrapped, sampleEpoch);
@@ -1981,20 +1990,27 @@ final class AccessibilityLegacyPipeline {
             // callback when OCR is configured, and decide admission only after FAST enqueue.
             TextSmutConfig text = textSmutConfig;
             boolean shareOcr = usesScreenshotOcr(currentConfig) && text != null && text.isEnabled()
-                    && Math.max(wrapped.getWidth(), wrapped.getHeight()) > fastFrameResolution;
+                    && Math.max(pixelWidth, pixelHeight) > fastFrameResolution;
             // The reusable window copy cannot escape to an asynchronous quality crop.
             boolean directCandidate = !qualityRefine && sharedReadback == null && captureWindow
                     && captureTime.valid;
             if (directCandidate && Build.VERSION.SDK_INT >= 34) {
-                sharedReadback = windowReadback.forWindow(wrapped, buffer);
+                sharedReadback = windowReadback.forWindow(buffer, result.getColorSpace());
+            }
+            // Wrapping a hardware buffer also registers its allocation with Android.
+            // Direct window reads already own the callback pixels needed by FAST and OCR.
+            if (wrapped == null && sharedReadback == null) {
+                wrapped = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
+                if (wrapped == null) return;
             }
             boolean shareFast = shareQuality || (sharedReadback == null
                     ? shareOcr : directCandidate || mayShareCpuReadback(imageSource, requestedWindowId));
             if (shareFast && sharedReadback == null) {
                 sharedReadback = InferenceBitmapPreparer.shareSrgbReadback(wrapped);
             }
+            Bitmap fastSource = sharedReadback == null ? wrapped : sharedReadback.source();
             InferenceBitmapPreparer.Prepared prepared = InferenceBitmapPreparer.prepare(
-                    wrapped, fastFrameResolution, overlayNeedsSourceFrame, shareFast ? sharedReadback : null);
+                    fastSource, fastFrameResolution, overlayNeedsSourceFrame, shareFast ? sharedReadback : null);
             if (prepared == null) return;
             if (BuildConfig.DEBUG) {
                 CensorLabLog.i(TAG, "CAPTURE_PREPARE id=" + requestedAtUptimeMillis
@@ -2080,7 +2096,7 @@ final class AccessibilityLegacyPipeline {
                     captureTime, inferenceSurfaceKey, submissionSequence, scene, projection);
             frame = null; // enqueueInference takes ownership, including on refusal.
             long submittedFastSequence = enqueueInference(inferenceFrame);
-            maybeRequestOcr(wrapped, sharedReadback, requestedAtUptimeMillis,
+            maybeRequestOcr(fastSource, sharedReadback, requestedAtUptimeMillis,
                     requestedEpoch, sourceScrollX, sourceScrollY,
                     inferenceMotionGeneration, currentConfig, projection, false);
             // Transfer just one source. With software pixels, callback cleanup
