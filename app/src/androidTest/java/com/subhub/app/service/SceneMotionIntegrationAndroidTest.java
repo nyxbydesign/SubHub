@@ -1,6 +1,8 @@
 package com.subhub.app.service;
 
 import android.os.SystemClock;
+import com.subhub.app.censor.android.CensorScreenState;
+import com.subhub.app.censor.android.NativeImageSizeSnapshot;
 import com.subhub.app.detection.Detection;
 import com.subhub.app.detection.BBox;
 import com.subhub.app.detection.DetectorConfig;
@@ -177,6 +179,51 @@ public final class SceneMotionIntegrationAndroidTest {
         assertEquals(reversed.y(), late.scrollY);
         assertEquals(reversed.generation(), late.motionGeneration);
         assertFalse(late.pixelTimeKnown);
+    }
+
+    @Test public void imageSizeRequiresSettledScrollAndFreshOwnershipAcrossScreenRead() throws Exception {
+        var service = freshPipeline();
+        var config = DetectorConfig.builder().build();
+        AccessibilityPipelineFixture.set(service, "running", true);
+        AccessibilityPipelineFixture.set(service, "detectorConfig", config);
+        ((java.util.concurrent.atomic.AtomicInteger) field(service, "activeApplicationWindowId")).set(7);
+        var content = (AtomicLong) field(service, "nativeImageContentGeneration");
+        var source = new NativeImageSizeSnapshot.Source(service, config,
+                ((CaptureEpoch) field(service, "captureEpoch")).token(),
+                ((AtomicLong) field(service, "visualDocumentEpoch")).get(), content.get(),
+                service.scrollSnapshot().generation());
+        var current = AccessibilityLegacyPipeline.class.getDeclaredMethod(
+                "nativeImageSourceCurrent", NativeImageSizeSnapshot.Source.class, int.class);
+        current.setAccessible(true);
+        var constructor = CensorScreenState.class.getDeclaredConstructor(java.util.function.BooleanSupplier.class);
+        constructor.setAccessible(true);
+        var samples = new AtomicLong();
+        var invalidate = new AtomicBoolean();
+        var screen = constructor.newInstance((java.util.function.BooleanSupplier) () -> {
+            samples.incrementAndGet();
+            if (invalidate.get()) content.incrementAndGet();
+            return true;
+        });
+        AccessibilityPipelineFixture.set(service, "censorScreen", screen);
+        samples.set(0);
+        var worker = new java.util.ArrayDeque<Runnable>();
+        var deliveries = new java.util.ArrayDeque<SerialOwnedLookup.Lease>();
+        try (SerialOwnedLookup<Integer> queue = new SerialOwnedLookup<>(1, worker::add,
+                (value, lease) -> deliveries.add(lease), value -> {}, (value, error) -> fail())) {
+            AccessibilityPipelineFixture.set(service, "scrollLookup", queue);
+            assertEquals(SerialOwnedLookup.Offer.ACCEPTED, queue.offer(1));
+            assertEquals(false, current.invoke(service, source, 7));
+            worker.removeFirst().run();
+            assertEquals(false, current.invoke(service, source, 7));
+            assertEquals(0, samples.get());
+            deliveries.removeFirst().release();
+            assertEquals(true, current.invoke(service, source, 7));
+            assertEquals(1, samples.get());
+            invalidate.set(true);
+            assertEquals(false, current.invoke(service, source, 7));
+            assertEquals(false, current.invoke(service, source, 7));
+            assertEquals(2, samples.get());
+        }
     }
 
     @Test public void unresolvedEventExcludesCompetingImageMotionUntilDelivery() throws Exception {

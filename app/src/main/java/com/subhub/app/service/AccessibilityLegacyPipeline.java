@@ -183,21 +183,35 @@ final class AccessibilityLegacyPipeline {
         return "text_smut".equals(track.getCategory()) || track.getCategory().startsWith("text_");
     }
 
-    private boolean nativeImageSourceCurrent(NativeImageSizeSnapshot.Source source, int windowId) {
-        return source != null && source.identity == this && source.configuration == detectorConfig
-                && isCurrentCapture(source.captureEpoch) && source.documentEpoch == visualDocumentEpoch.get()
+    private boolean nativeImageScopeMatches(NativeImageSizeSnapshot.Source source, int windowId, long document) {
+        return !hasPendingScrollLookup() && !screenRetirementFailed
+                && captureEpoch.accepts(source.captureEpoch, running, recognitionActive)
+                && source.identity == this && source.configuration == detectorConfig
+                && document == visualDocumentEpoch.get()
                 && source.contentGeneration == nativeImageContentGeneration.get()
                 && source.motionGeneration == cameraState.pose().generation()
                 && windowId >= 0 && windowId == activeApplicationWindowId.get();
     }
 
+    private boolean nativeImageSourceCurrent(NativeImageSizeSnapshot.Source source, int windowId) {
+        return source != null && nativeImageScopeCurrent(source, windowId, source.documentEpoch);
+    }
+
+    // A queued scroll has no authoritative pose yet. Recheck ownership across the blocking screen sample.
+    private boolean nativeImageScopeCurrent(NativeImageSizeSnapshot.Source source, int windowId, long document) {
+        return nativeImageScopeMatches(source, windowId, document) && isCurrentCapture(source.captureEpoch)
+                && nativeImageScopeMatches(source, windowId, document);
+    }
+
     @RequiresApi(34)
     private NativeImageSizeSnapshot readNativeImageSize(NativeImageSizeSnapshot.Source source,
             String packageName, int windowId) {
-        if (packageName == null || !packageName.equals(foregroundPackage)) return null;
+        if (packageName == null || !packageName.equals(foregroundPackage)
+                || !nativeImageSourceCurrent(source, windowId)) return null;
         NativeImageSizeSnapshotReader reader;
         synchronized (nativeImageSizeLock) {
-            if (nativeImageSizeClosed || !nativeImageSourceCurrent(source, windowId)) return null;
+            if (nativeImageSizeClosed || !packageName.equals(foregroundPackage)
+                    || !nativeImageScopeMatches(source, windowId, source.documentEpoch)) return null;
             if (nativeImageSizeReader == null) nativeImageSizeReader = new NativeImageSizeSnapshotReader(host);
             reader = nativeImageSizeReader;
         }
@@ -289,12 +303,7 @@ final class AccessibilityLegacyPipeline {
     }
 
     private boolean belowMinimumTextCurrent(NativeImageSizeSnapshot.Source source, int windowId, long document) {
-        return isCurrentCapture(source.captureEpoch) && nativeImageTextOnly
-                && source.identity == this && source.configuration == detectorConfig
-                && visualDocumentEpoch.get() == document
-                && nativeImageContentGeneration.get() == source.contentGeneration
-                && cameraState.pose().generation() == source.motionGeneration
-                && activeApplicationWindowId.get() == windowId;
+        return nativeImageTextOnly && nativeImageScopeCurrent(source, windowId, document) && nativeImageTextOnly;
     }
 
     /** Effects still receive current captured pixels even when both visual models are omitted. */
@@ -1834,7 +1843,8 @@ final class AccessibilityLegacyPipeline {
                 NativeImageSizePolicy.Capture imageCapture = new NativeImageSizePolicy.Capture(
                         imageBefore == null ? null : imageBefore.scope, screenshotRequestId,
                         imageDispatchMs, imageCallbackMs, wrapped.getWidth(), wrapped.getHeight(),
-                        captureWindow, nativeImageSourceCurrent(imageSource, requestedWindowId));
+                        captureWindow, imageBefore != null && imageBefore.completeReportedTree()
+                                && nativeImageSourceCurrent(imageSource, requestedWindowId));
                 NativeImageSizePolicy.Result imageAdmission =
                         NativeImageSizePolicy.analysisRequiredBeforeConfirmation(imageBefore, imageCapture, 1000L);
                 NativeImageSizeSnapshot imageAfter = null;
