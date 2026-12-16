@@ -139,7 +139,7 @@ final class ContentSpaceRegionCache {
             Evidence evidence, List<Observation> observations) {
         if (evidence == null || evidence.sourceUptime < 0
                 || evidence.sourceUptime > nowUptimeMillis) return Update.EMPTY;
-        if (evidence.lane == Evidence.QUALITY && (evidence.inspected.getX() < 0
+        if (evidence.inspected != null && (evidence.inspected.getX() < 0
                 || evidence.inspected.getY() < 0 || evidence.inspected.getRight() > sourceWidth
                 || evidence.inspected.getBottom() > sourceHeight)) return Update.EMPTY;
         String safeSurface = safeSurface(surfaceKey);
@@ -239,7 +239,7 @@ final class ContentSpaceRegionCache {
                         || evidence.lane == Evidence.FAST && qualityConfirmedEntries[slot]
                         || evidence.lane == Evidence.QUALITY && !qualityConfirmedEntries[slot]
                         || !knownCoverage
-                        || evidence.lane == Evidence.QUALITY && !fullyCovered(slot, inspectedWorld)
+                        || evidence.inspected != null && !fullyCovered(slot, inspectedWorld)
                         || !intersects(worldXs[slot], worldYs[slot], worldWidths[slot],
                         worldHeights[slot], viewLeft, viewTop, viewRight, viewBottom)) continue;
                 lastEvidenceSourceUptime[slot] = evidence.sourceUptime;
@@ -275,6 +275,15 @@ final class ContentSpaceRegionCache {
                 throw new IllegalArgumentException("Full evidence must name a valid lane");
             }
             return new Evidence(lane, sourceUptime, null);
+        }
+
+        Evidence inWindow(CaptureViewport viewport) {
+            if (viewport == CaptureViewport.FULL || lane == NONE) return this;
+            BBox local = inspected == null
+                    ? new BBox(0, 0, viewport.width(), viewport.height()) : inspected;
+            BBox covered = viewport.inspected(local);
+            return covered.getArea() > 0 ? new Evidence(lane, sourceUptime, covered)
+                    : full(NONE, sourceUptime);
         }
 
         static Evidence quality(long sourceUptime, BBox inspected) {

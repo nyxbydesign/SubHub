@@ -10,6 +10,9 @@ public final class CaptureViewportTest {
     @Test public void windowCoordinatesRoundOutwardInTheTrackerBasis() {
         var crop = CaptureViewport.resolve(0, 136, 1344, 2992, 1344, 2856, 1344, 2992);
         BBox face = crop.map(new BBox(240, 720, 140, 180));
+        BBox inspected = crop.inspected(new BBox(0, 0, 1344, 2856));
+        assertEquals(130, inspected.getY());
+        assertEquals(2856, inspected.getBottom());
         assertEquals(240, face.getX());
         assertEquals(140, face.getWidth());
         assertEquals(856, face.getY() * 2992.0 / 2856, 1.05);

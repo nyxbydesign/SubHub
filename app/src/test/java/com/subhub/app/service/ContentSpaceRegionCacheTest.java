@@ -139,6 +139,20 @@ public final class ContentSpaceRegionCacheTest {
         assertEquals(.10f, result.get(0).getConfidence(), .001f);
     }
 
+    @Test public void insetWindowCannotContradictARegionOutsideOrAcrossItsEdge() {
+        ContentSpaceRegionCache cache = seeded();
+        for (int top : new int[]{1000, 500, 100}) {
+            var viewport = CaptureViewport.resolve(0, top, 1000, top + 2000, 1000, 2000, 1000, 3000);
+            for (int i = 1; i <= 2; i++) {
+                long time = 1200L - top + i;
+                cache.observeCommittedScene(1L, "surface", time, 0L, 0L, 1000, 2000, 1000, 2000,
+                        ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST, time)
+                                .inWindow(viewport), Collections.emptyList());
+            }
+            assertEquals(top == 100 ? 0 : 1, cache.size());
+        }
+    }
+
     @Test public void offscreenOmissionDoesNotAgeButTwoInViewUnifiedContradictionsDo() {
         ContentSpaceRegionCache cache = seeded();
         cache.observeCommittedScene(1L, "surface", 200L,

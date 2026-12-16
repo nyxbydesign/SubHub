@@ -33,6 +33,17 @@ record CaptureViewport(int left, int top, int width, int height, int displayWidt
         return new BBox(x, y, right - x, bottom - y);
     }
 
+    // Coverage can round outward. A miss can only contradict pixels strictly
+    // inside the inspected crop, so round the evidence in the other direction.
+    BBox inspected(BBox box) {
+        if (this == FULL) return box;
+        int x = (int) Math.ceil((left + (double) box.getX()) * width / displayWidth);
+        int y = (int) Math.ceil((top + (double) box.getY()) * height / displayHeight);
+        int right = (int) Math.floor((left + (double) box.getRight()) * width / displayWidth);
+        int bottom = (int) Math.floor((top + (double) box.getBottom()) * height / displayHeight);
+        return new BBox(x, y, right - x, bottom - y);
+    }
+
     List<Detection> map(List<Detection> detections) {
         if (this == FULL || detections.isEmpty()) return detections;
         List<Detection> mapped = new ArrayList<>(detections.size());
