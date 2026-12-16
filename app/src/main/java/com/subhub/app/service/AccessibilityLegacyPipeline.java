@@ -36,7 +36,6 @@ import com.subhub.app.detection.FastVisualGate;
 import com.subhub.app.detection.ObjectTracker;
 import com.subhub.app.detection.RenderSourceReference;
 import com.subhub.app.detection.TrackedObject;
-import com.subhub.app.detection.VisualDetectionStabilizer;
 import com.subhub.app.detection.VisualIdentityReconciler;
 import com.subhub.app.detection.VisualTrackArbitrator;
 import com.subhub.app.censor.android.NativeImageSizeSnapshot;
@@ -79,7 +78,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
@@ -258,10 +256,6 @@ final class AccessibilityLegacyPipeline {
             resetWorldCacheQueryLocked();
             if (spatialCacheExperiment) spatialRegionCache.clear();
         }
-        cachedQualityVisual = VisualDetectionSnapshot.EMPTY;
-        qualityVisualStabilizer.clear();
-        qualityConfirmationRequested.set(false);
-        qualityConfirmationBurstUsed.set(false);
         clearVisualGeometryHistory();
         sourceTrackContinuity.clear();
         CensorLabLog.i(TAG, "NATIVE_IMAGE_TRANSITION schema=1 epoch=" + source.captureEpoch
@@ -393,8 +387,6 @@ final class AccessibilityLegacyPipeline {
     // delayed confirmed coverage into a visibly separate two-second render. Start refinement on
     // the first platform-safe settled capture; generation fences still discard resumed motion.
     private static final long QUALITY_MOTION_SETTLE_MS = MOTION_SETTLE_MS;
-    private static final long QUALITY_RESULT_TTL_MS = 2_500L;
-    private static final long STREAMING_QUALITY_RESULT_TTL_MS = 1_000L;
     private static final long QUALITY_CONFIRMATION_INTERVAL_MS = 250L;
     private static final long QUALITY_DEFAULT_EXECUTION_BUDGET_MS = 160L;
     private static final long QUALITY_EXECUTION_GUARD_MS = 16L;
@@ -417,12 +409,6 @@ final class AccessibilityLegacyPipeline {
                     ACCESSIBILITY_SCREENSHOT_INTERVAL_MS);
     private final AtomicBoolean inferenceDraining = new AtomicBoolean();
     private final AtomicBoolean settledInferenceNeeded = new AtomicBoolean();
-    private final AtomicBoolean qualityConfirmationRequested = new AtomicBoolean();
-    private final AtomicBoolean qualityConfirmationBurstUsed = new AtomicBoolean();
-    private final AtomicLong qualityBatchCommittedGeneration =
-            new AtomicLong(Long.MIN_VALUE);
-    private final AtomicLong qualityBatchClosedGeneration =
-            new AtomicLong(Long.MIN_VALUE);
     private final AtomicReference<InferenceFrame> pendingInference = new AtomicReference<>();
     private final AtomicBoolean qualityInferenceDraining = new AtomicBoolean();
     private final AtomicBoolean qualityInferenceExecuting = new AtomicBoolean();
@@ -681,15 +667,11 @@ final class AccessibilityLegacyPipeline {
     private final TextDetectionStabilizer accessibilityTextStabilizer =
             new TextDetectionStabilizer();
     private final TextDetectionStabilizer ocrTextStabilizer = new TextDetectionStabilizer();
-    private final VisualDetectionStabilizer qualityVisualStabilizer =
-            new VisualDetectionStabilizer();
     private OverlayController overlay;
     private volatile DetectorConfig detectorConfig;
     private volatile TextSmutConfig textSmutConfig;
     private volatile TextDetectionSnapshot cachedAccessibilityText = TextDetectionSnapshot.EMPTY;
     private volatile TextDetectionSnapshot cachedOcrText = TextDetectionSnapshot.EMPTY;
-    private volatile VisualDetectionSnapshot cachedQualityVisual =
-            VisualDetectionSnapshot.EMPTY;
     private volatile boolean accessibilityTextCandidatesPresent;
     private volatile int latestCaptureWidth = 1;
     private volatile int latestCaptureHeight = 1;
@@ -2129,13 +2111,9 @@ final class AccessibilityLegacyPipeline {
                     sourceScrollY, inferenceMotionGeneration,
                     prepared.sourceWidth, prepared.sourceHeight,
                     prepared.retainedSourceFrame, continuousMotionInference,
-                    false,
-                    false,
                     requestedAtUptimeMillis,
                     requestedScrollX, requestedScrollY, requestedGeneration,
                     captureTime,
-                    capturePhase.phaseUncertain,
-                    capturePhase.maximumDeliveryDelayMs,
                     inferenceDocumentEpoch, inferenceSurfaceKey,
                     submissionSequence, requestedWindowId, scene, projection);
             inferenceFrame.labCensorFrame = requestedLabCensor;
@@ -2271,7 +2249,6 @@ final class AccessibilityLegacyPipeline {
             if (transition.committed()) {
                 SceneContext previous = currentScene.getAndSet(scene);
                 if (previous != null && previous != scene) previous.cancel("newer-fast-completed");
-                scene.deliver(transition.commit());
                 CensorLabLog.i(TAG, "SCENE_BEGIN id=" + scene.key
                         + " mode=" + scene.mode.name()
                         + " qualityObserved=" + scene.qualityExpected
@@ -3289,26 +3266,6 @@ final class AccessibilityLegacyPipeline {
                 + " currentFastSequence=" + fastSubmissionSequence.get());
     }
 
-    private boolean qualityCancellationRequested(QualityInferenceFrame candidate) {
-        return candidate == null
-                || candidate.scene == null
-                || candidate.scene.cancelled.get()
-                || textRefreshRunning.get()
-                || !isCurrentCapture(candidate.epoch)
-                || !isQualitySubmissionCurrent(
-                        candidate.motionGeneration, motionGeneration.get(),
-                        candidate.fastSubmissionSequence, fastSubmissionSequence.get());
-    }
-
-    private boolean qualityCancellationRequested(InferenceFrame candidate) {
-        return candidate == null
-                || candidate.scene != null && candidate.scene.cancelled.get()
-                || !isCurrentCapture(candidate.epoch)
-                || !isQualitySubmissionCurrent(
-                        candidate.motionGeneration, motionGeneration.get(),
-                        candidate.fastSubmissionSequence, fastSubmissionSequence.get());
-    }
-
     static boolean isQualitySubmissionCurrent(
             long sourceMotionGeneration,
             long currentMotionGeneration,
@@ -3394,7 +3351,7 @@ final class AccessibilityLegacyPipeline {
     private void runInference(InferenceFrame candidate) throws Exception {
         DetectorConfig config = detectorConfig;
         if (config != null && config.getEnabledCategories().isEmpty()) {
-            runInferencePass(candidate, null, true, true);
+            processFastFrame(candidate, null);
             return;
         }
         DetectionEngine realtime = fastDetector;
@@ -3407,7 +3364,7 @@ final class AccessibilityLegacyPipeline {
             // CPU fast and NNAPI quality own distinct sessions/providers. They may execute at the
             // same time; the measured governor below can temporarily pause new quality work, but
             // fast never waits for or cancels an already-running quality invocation.
-            runInferencePass(candidate, realtime, true, true);
+            processFastFrame(candidate, realtime);
             return;
         }
         FastPriorityInferenceGate.Lease lease = fastDemand.tryAcquire(FAST_GATE_MAX_WAIT_MS);
@@ -3436,50 +3393,8 @@ final class AccessibilityLegacyPipeline {
             // The fast lane is the sole presentation authority, including source-frame effects.
             // Optional quality runs only through runStreamingQualityInference's cache-only path.
             if (!isCurrentCapture(candidate.epoch)) return;
-            runInferencePass(candidate, realtime, true, true);
+            processFastFrame(candidate, realtime);
         }
-    }
-
-    /** Publishes the fast frame when an optional quality pass yields to newer real-time work. */
-    private void publishRetainedSourceFrame(InferenceFrame candidate, String reason) {
-        if (!candidate.retainedSourceFrame) return;
-        Bitmap sourceFrame = candidate.detachFrame();
-        if (sourceFrame == null) return;
-        WorldTrackFrame worldFrame = captureWorldTrackFrame();
-        List<TrackedObject> currentTracks = worldFrame.tracks;
-        long trackCameraX = worldFrame.cameraX;
-        long trackCameraY = worldFrame.cameraY;
-        Rect viewport = screenBounds();
-        main.post(() -> {
-            if (isCurrentCapture(candidate.epoch) && overlay != null
-                    && isCurrentVisualDocument(candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)) {
-                        // A scroll callback may have arrived after the screenshot callback but
-                        // before an
-                        // optional quality pass yielded. The retained bitmap still belongs to the
-                        // hardware
-                        // capture timestamp, not to the callback's first estimate of that
-                        // timestamp.
-                        CaptureScrollTimeline.Phase sourcePhase = resolveCapturePhase(candidate);
-                overlay.setTapSourceLabOwned(candidate.labCensorFrame);
-                overlay.updateWorld(
-                        currentTracks, candidate.sourceWidth, candidate.sourceHeight,
-                        sourceFrame, trackCameraX, trackCameraY,
-                        sourcePhase.scrollX, sourcePhase.scrollY,
-                        viewport.width(), viewport.height());
-                traceCalibrationScene(
-                        "source:" + candidate.fastSubmissionSequence,
-                        currentTracks, Collections.emptyList(),
-                        candidate.sourceWidth, candidate.sourceHeight,
-                        trackCameraX, trackCameraY,
-                        cumulativeScrollX.get(), cumulativeScrollY.get());
-                Log.i(TAG, "SOURCE_FRAME_PUBLISH reason=" + reason
-                        + " sourceScroll=" + sourcePhase.scrollX + ',' + sourcePhase.scrollY
-                        + " sourceGeneration=" + sourcePhase.motionGeneration
-                        + " phaseUncertain=" + sourcePhase.phaseUncertain);
-            } else {
-                sourceFrame.recycle();
-            }
-        });
     }
 
     private List<Detection> detectFastFrame(DetectionEngine engine, InferenceFrame candidate) throws Exception {
@@ -3536,79 +3451,36 @@ final class AccessibilityLegacyPipeline {
         return VisualInferencePolicy.rectangularInput(sourceWidth, sourceHeight, longEdge);
     }
 
-    private void runInferencePass(
-            InferenceFrame candidate,
-            DetectionEngine engine,
-            boolean fastPass,
-            boolean finalPass) throws Exception {
-        if (!fastPass) {
-            throw new IllegalStateException(
-                    "Render-authoritative quality inference is disabled; use cache-only backfill");
-        }
+    private void processFastFrame(InferenceFrame candidate, DetectionEngine engine) throws Exception {
         if (!isCurrentVisualDocument(candidate.visualDocumentEpoch,
                 candidate.scrollSurfaceKey)) {
             invalidateScene(candidate.scene, "visual-document-changed-before-inference");
             return;
         }
-        if (!fastPass && pendingInference.get() != null) {
-            publishRetainedSourceFrame(candidate, "fast-arrived-before-quality");
-            return;
-        }
-        Bitmap frame = candidate.frame;
         long requestedEpoch = candidate.epoch;
         int width = candidate.sourceWidth;
         int height = candidate.sourceHeight;
-        boolean qualityActiveAtFastStart = fastPass && qualityInferenceExecuting.get();
-        List<Detection> visualDetections;
-        if (engine == null) {
-            visualDetections = Collections.emptyList();
-        } else if (fastPass) {
-            visualDetections = candidate.projection.map(detectFastFrame(engine, candidate));
-        } else {
-            FastPriorityInferenceGate.QualityAdmission admission = tryAcquireQualityGate();
-            if (!admission.admitted()) {
-                logQualityGateSkip(admission.rejection(), candidate.fastSubmissionSequence);
-                publishRetainedSourceFrame(candidate, "quality-gate-" + admission.rejection());
-                return;
-            }
-            try (FastPriorityInferenceGate.Lease ignored = admission.lease()) {
-                visualDetections = engine.detect(frame, width, height,
-                        () -> qualityCancellationRequested(candidate));
-            }
-        }
-        boolean concurrentQualityOverlap = fastPass
-                && concurrentQualityConfigured()
+        boolean qualityActiveAtFastStart = qualityInferenceExecuting.get();
+        List<Detection> visualDetections = engine == null ? Collections.emptyList()
+                : candidate.projection.map(detectFastFrame(engine, candidate));
+        boolean concurrentQualityOverlap = concurrentQualityConfigured()
                 && (qualityActiveAtFastStart || qualityInferenceExecuting.get());
-        if (fastPass && engine != null && !engine.wasLastRunReused()) {
+        if (engine != null && !engine.wasLastRunReused()) {
             observeFastConcurrency(engine.getLastRuntimeMs(), concurrentQualityOverlap);
-        }
-        if (!fastPass && engine.wasLastRunCancelled()) {
-            logQualityCancellation("fast-preempted", engine);
-            publishRetainedSourceFrame(candidate, "quality-preempted");
-            return;
         }
         if (!isCurrentVisualDocument(candidate.visualDocumentEpoch,
                 candidate.scrollSurfaceKey)) {
             invalidateScene(candidate.scene, "visual-document-changed-during-inference");
             return;
         }
-        CaptureScrollTimeline.Phase refreshedCapturePhase = fastPass
-                ? resolveCapturePhase(candidate)
-                : null;
-        long requestedScrollX = refreshedCapturePhase == null
-                ? candidate.scrollX : refreshedCapturePhase.scrollX;
-        long requestedScrollY = refreshedCapturePhase == null
-                ? candidate.scrollY : refreshedCapturePhase.scrollY;
-        long inferenceMotionGeneration = refreshedCapturePhase == null
-                ? candidate.motionGeneration : refreshedCapturePhase.motionGeneration;
-        boolean capturePhaseUncertain = refreshedCapturePhase == null
-                ? candidate.capturePhaseUncertain : refreshedCapturePhase.phaseUncertain;
-        long captureEventDeliveryDelayMs = refreshedCapturePhase == null
-                ? candidate.captureEventDeliveryDelayMs
-                : refreshedCapturePhase.maximumDeliveryDelayMs;
-        if (fastPass && (requestedScrollX != candidate.scrollX
-                || requestedScrollY != candidate.scrollY
-                || inferenceMotionGeneration != candidate.motionGeneration)) {
+        CaptureScrollTimeline.Phase phase = resolveCapturePhase(candidate);
+        long requestedScrollX = phase.scrollX;
+        long requestedScrollY = phase.scrollY;
+        long inferenceMotionGeneration = phase.motionGeneration;
+        boolean capturePhaseUncertain = phase.phaseUncertain;
+        long captureEventDeliveryDelayMs = phase.maximumDeliveryDelayMs;
+        if (requestedScrollX != candidate.scrollX || requestedScrollY != candidate.scrollY
+                || inferenceMotionGeneration != candidate.motionGeneration) {
             CensorLabLog.i(TAG, "CAPTURE_PHASE_REFRESH sourceScroll="
                     + candidate.scrollX + ',' + candidate.scrollY
                     + " refreshedScroll=" + requestedScrollX + ',' + requestedScrollY
@@ -3618,271 +3490,64 @@ final class AccessibilityLegacyPipeline {
                     + " eventDeliveryDelayMs=" + captureEventDeliveryDelayMs);
         }
         int rawVisualCount = visualDetections.size();
-        if (!fastPass && pendingInference.get() != null) {
-            publishRetainedSourceFrame(candidate, "fast-arrived-during-quality");
-            return;
-        }
-        if (!fastPass && (!isCurrentCapture(requestedEpoch)
-                || inferenceMotionGeneration != motionGeneration.get()
-                || candidate.fastSubmissionSequence != fastSubmissionSequence.get()
-                || SystemClock.uptimeMillis() - lastMotionUptime < MOTION_SETTLE_MS)) {
-            return;
-        }
-        int cachedQualityCount;
         int qualityOnlyCount = 0;
-        int identityRealtimeLinked = 0;
-        int identityQualityLinked = 0;
-        int identityFused = 0;
-        int identityCarriedQuality = 0;
-        int identityUnlinkedQuality = 0;
         SceneTransactionCoordinator.Commit<Detection> sceneCommit = null;
-        if (fastPass) {
-            visualDetections = FastVisualGate.filter(visualDetections, detectorConfig);
-            List<Detection> qualityForScene;
-            SceneContext scene = candidate.scene;
-            if (scene != null) {
-                long fastReadyAt = SystemClock.uptimeMillis();
-                traceCaptureStage(candidate.capturedAtUptimeMillis, "fast-ready");
-                SceneTransactionCoordinator.Transition<Detection> fastTransition =
-                        completeFastScene(candidate, inferenceMotionGeneration, visualDetections);
-                if (fastTransition == null) {
-                    CensorLabLog.i(TAG, "FAST_DROP reason=completed-scope-changed id=" + scene.key
-                            + " sourceSequence=" + candidate.fastSubmissionSequence
-                            + " currentSequence=" + fastSubmissionSequence.get());
-                    return;
-                }
-                CensorLabLog.i(TAG, "FAST_READY id=" + scene.key
-                        + " captureAgeMs="
-                        + (fastReadyAt - candidate.capturedAtUptimeMillis)
-                        + " rawVisual=" + rawVisualCount
-                        + " acceptedVisual=" + visualDetections.size()
-                        + " transactionStatus=" + fastTransition.status().name());
-                sceneCommit = fastTransition.commit();
-                if (sceneCommit == null
-                        && fastTransition.status()
-                                == SceneTransactionCoordinator.Status.WAITING) {
-                    sceneCommit = scene.awaitCommit();
-                    if (sceneCommit == null && !scene.cancelled.get()) {
-                        SceneTransactionCoordinator.Transition<Detection> deadline =
-                                sceneCoordinator.deadline(scene.key);
-                        if (deadline.committed()) scene.deliver(deadline.commit());
-                        sceneCommit = deadline.commit();
-                        if (sceneCommit == null) sceneCommit = scene.deliveredCommit.get();
-                        CensorLabLog.i(TAG, "SCENE_TIMEOUT id=" + scene.key
-                                + " status=" + deadline.status().name()
-                                + " captureAgeMs=" + Math.max(0L,
-                                SystemClock.uptimeMillis()
-                                        - candidate.capturedAtUptimeMillis));
-                    }
-                }
-                if (sceneCommit == null) {
-                    CensorLabLog.i(TAG, "FAST_DROP reason=scene-closed id=" + scene.key
-                            + " sourceSequence=" + candidate.fastSubmissionSequence
-                            + " currentSequence=" + fastSubmissionSequence.get());
-                    return;
-                }
-                // Only the serial FAST worker changes contention state. A committed frame
-                // after a new scroll can reopen ordinary admission for the next source.
-                // Model failures and the concurrency governor have independent gates.
-                QualityContention pause = qualityContention;
-                if (pause != QualityContention.CLEAR && pause.recovered(SystemClock.uptimeMillis(),
-                        candidate.epoch, candidate.visualDocumentEpoch, candidate.motionGeneration,
-                        motionGeneration.get(), scene.mode == SceneTransactionCoordinator.Mode.SETTLED_FAST_ONLY,
-                        capturePhaseUncertain || hasPendingScrollLookup())
-                        && isCurrentCapture(candidate.epoch)
-                        && isCurrentVisualDocument(candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)
-                        && candidate.fastSubmissionSequence == fastSubmissionSequence.get()) {
-                    qualityContention = QualityContention.CLEAR;
-                    CensorLabLog.i(TAG, "QUALITY_CONTENTION_RECOVERED sequence=" + candidate.fastSubmissionSequence);
-                }
-                visualDetections = new ArrayList<>(sceneCommit.fastObservations());
-                qualityForScene = sceneCommit.qualityObservations();
-            } else {
-                qualityForScene = cachedQualityForFrame(
-                        width, height, requestedScrollX, requestedScrollY);
-            }
-            cachedQualityCount = qualityForScene.size();
-            VisualIdentityReconciler.Result identity = VisualIdentityReconciler.reconcile(
-                    visualDetections, qualityForScene,
-                    identityTracksForSource(width, height, requestedScrollX, requestedScrollY));
-            visualDetections = identity.detections();
-            identityRealtimeLinked = identity.realtimeLinked();
-            identityQualityLinked = identity.qualityLinked();
-            identityFused = identity.fused();
-            identityCarriedQuality = identity.carriedQuality();
-            identityUnlinkedQuality = identity.unlinkedQuality();
-            for (Detection detection : visualDetections) {
-                if (detection != null && detection.getSource()
-                        == Detection.ObservationSource.QUALITY_VISUAL) {
-                    qualityOnlyCount++;
-                }
-            }
-        } else {
-            if (qualityCancellationRequested(candidate)) {
-                publishRetainedSourceFrame(candidate, "quality-sequence-stale");
+        visualDetections = FastVisualGate.filter(visualDetections, detectorConfig);
+        List<Detection> qualityForScene;
+        SceneContext scene = candidate.scene;
+        if (scene != null) {
+            long fastReadyAt = SystemClock.uptimeMillis();
+            traceCaptureStage(candidate.capturedAtUptimeMillis, "fast-ready");
+            SceneTransactionCoordinator.Transition<Detection> fastTransition =
+                    completeFastScene(candidate, inferenceMotionGeneration, visualDetections);
+            if (fastTransition == null) {
+                CensorLabLog.i(TAG, "FAST_DROP reason=completed-scope-changed id=" + scene.key
+                        + " sourceSequence=" + candidate.fastSubmissionSequence
+                        + " currentSequence=" + fastSubmissionSequence.get());
                 return;
             }
-            VisualDetectionStabilizer.UpdateResult stabilizedQuality =
-                    qualityVisualStabilizer.updateWithMetrics(
-                            visualDetections, detectorConfig);
-            visualDetections = stabilizedQuality.stableDetections();
-            if (!isCurrentCapture(requestedEpoch)
-                    || inferenceMotionGeneration != motionGeneration.get()) return;
-            List<Detection> qualityCoverage = markQualityCoverage(visualDetections);
-            VisualIdentityReconciler.Result identity = VisualIdentityReconciler.reconcile(
-                    Collections.emptyList(), qualityCoverage,
-                    identityTracksForSource(width, height, requestedScrollX, requestedScrollY));
-            qualityCoverage = identity.detections();
-            int reconciledCoverageCount = qualityCoverage.size();
-            boolean batchAlreadyCommitted = qualityBatchCommittedGeneration.get()
-                    == inferenceMotionGeneration;
-            boolean batchAlreadyClosed = qualityBatchClosedGeneration.get()
-                    == inferenceMotionGeneration;
-            qualityCoverage = transactionalQualityCoverage(
-                    qualityCoverage, stabilizedQuality.pendingCandidates(),
-                    batchAlreadyCommitted || batchAlreadyClosed);
-            int deferredUnlinked = reconciledCoverageCount - qualityCoverage.size();
-            boolean completeQualityScene = stabilizedQuality.pendingCandidates() <= 0;
-            int supplementedTracks;
-            int retiredQualityTracks = 0;
-            boolean confirmationRequested;
-            String qualityBatchState;
-            long cachedAt;
-            boolean cachePreserved;
-            synchronized (scrollStateLock) {
-                if (qualityCancellationRequested(candidate)) {
-                    qualityVisualStabilizer.clear();
-                    publishRetainedSourceFrame(candidate, "quality-sequence-stale-commit");
-                    return;
-                }
-                supplementedTracks = tracker.supplementConfirmedQualityCoverage(
-                        qualityCoverage, System.nanoTime());
-                if (supplementedTracks > 0) {
-                    qualityBatchCommittedGeneration.set(inferenceMotionGeneration);
-                    qualityBatchClosedGeneration.set(inferenceMotionGeneration);
-                    qualityConfirmationRequested.set(false);
-                } else if (candidate.qualityConfirmation || completeQualityScene) {
-                    // A generation receives one bounded confirmation opportunity. Later periodic
-                    // refreshes may strengthen existing identities, but cannot spawn a delayed
-                    // second visible wave into an already settled scene.
-                    qualityBatchClosedGeneration.set(inferenceMotionGeneration);
-                    qualityConfirmationRequested.set(false);
-                }
-                boolean batchClosed = qualityBatchClosedGeneration.get()
-                        == inferenceMotionGeneration;
-                confirmationRequested = false;
-                if (!batchClosed && stabilizedQuality.pendingCandidates() > 0
-                        && qualityConfirmationBurstUsed.compareAndSet(false, true)) {
-                    qualityConfirmationRequested.set(true);
-                    confirmationRequested = true;
-                } else if (stabilizedQuality.pendingCandidates() <= 0 || batchClosed) {
-                    qualityConfirmationRequested.set(false);
-                }
-                qualityBatchState = qualityBatchCommittedGeneration.get()
-                        == inferenceMotionGeneration ? "COMMITTED"
-                        : batchClosed ? "CLOSED" : confirmationRequested
-                                || qualityConfirmationRequested.get()
-                                ? "CONFIRMATION_ARMED" : "OPEN";
-                cachedAt = SystemClock.uptimeMillis();
-                VisualDetectionSnapshot previous = cachedQualityVisual;
-                int previousCount = previous != VisualDetectionSnapshot.EMPTY
-                        && previous.motionGeneration == inferenceMotionGeneration
-                        ? previous.detections.size() : 0;
-                cachePreserved = !shouldReplaceQualityCache(
-                        previousCount, qualityCoverage.size(), completeQualityScene);
-                if (!cachePreserved) {
-                    cachedQualityVisual = new VisualDetectionSnapshot(
-                            qualityCoverage, width, height, requestedScrollX, requestedScrollY,
-                            cachedAt, inferenceMotionGeneration);
-                }
-            }
-            cachedQualityCount = visualDetections.size();
-            long inferenceMs = engine.getLastInferenceMs();
-            long preprocessMs = engine.getLastPreprocessMs();
-            long runtimeMs = engine.getLastRuntimeMs();
-            long postprocessMs = engine.getLastPostprocessMs();
-            CensorLabLog.i(TAG, "QUALITY_CACHE scrollId=" + scrollTraceId
-                    + " captureAgeMs=" + (cachedAt - candidate.capturedAtUptimeMillis)
-                    + " inferenceMs=" + inferenceMs
-                    + " preprocessMs=" + preprocessMs
-                    + " runtimeMs=" + runtimeMs
-                    + " postprocessMs=" + postprocessMs
-                    + " afterMotionMs=" + (lastMotionUptime <= 0L
-                            ? 0L : cachedAt - lastMotionUptime)
+            CensorLabLog.i(TAG, "FAST_READY id=" + scene.key
+                    + " captureAgeMs="
+                    + (fastReadyAt - candidate.capturedAtUptimeMillis)
                     + " rawVisual=" + rawVisualCount
-                    + " stableVisual=" + cachedQualityCount
-                    + " identityLinked=" + identity.qualityLinked()
-                    + " identityUnlinked=" + identity.unlinkedQuality()
-                    + " pendingVisual=" + stabilizedQuality.pendingCandidates()
-                    + " deferredUnlinked=" + deferredUnlinked
-                    + " supplementedTracks=" + supplementedTracks
-                    + " retiredQualityTracks=" + retiredQualityTracks
-                    + " confirmationRequested=" + confirmationRequested
-                    + " qualityBatchState=" + qualityBatchState
-                    + " cachePreserved=" + cachePreserved
-                    + " cacheGeneration=" + inferenceMotionGeneration);
-            lastSuccessfulQualityDurationMs = engine.getLastInferenceMs();
-            // Quality is a background geometry cache. Publishing it as a second authority made
-            // a still box alternate between fast and quality rectangles every refresh. The next
-            // fast frame consumes this cache once through the ordinary tracker update.
-            Bitmap qualityOverlayFrame = candidate.retainedSourceFrame
-                    ? candidate.detachFrame() : null;
-            if (qualityOverlayFrame != null || supplementedTracks > 0
-                    || retiredQualityTracks > 0) {
-                List<TrackedObject> activeTracks = tracker.activeTracks();
-                WorldTrackFrame worldFrame = captureWorldTrackFrame();
-                VisualTrackArbitrator.Result renderArbitration = worldFrame.arbitration;
-                List<TrackedObject> currentTracks = worldFrame.tracks;
-                if (supplementedTracks > 0) {
-                    recordSupplementedTrackState(activeTracks, width, height, candidate.labCensorFrame);
-                }
-                long trackCameraX = worldFrame.cameraX;
-                long trackCameraY = worldFrame.cameraY;
-                Rect viewport = screenBounds();
-                main.post(() -> {
-                    if (isCurrentCapture(requestedEpoch) && overlay != null
-                            && inferenceMotionGeneration == motionGeneration.get()
-                            && candidate.fastSubmissionSequence
-                                    == fastSubmissionSequence.get()) {
-                        overlay.setTapSourceLabOwned(candidate.labCensorFrame);
-                        if (qualityOverlayFrame != null) {
-                            overlay.updateWorld(currentTracks, width, height,
-                                    qualityOverlayFrame,
-                                    trackCameraX, trackCameraY,
-                                    requestedScrollX, requestedScrollY,
-                                    viewport.width(), viewport.height());
-                        } else {
-                            overlay.updateWorldTracksOnly(currentTracks, width, height,
-                                    trackCameraX, trackCameraY,
-                                    viewport.width(), viewport.height());
-                        }
-                        traceCalibrationScene(
-                                "quality:" + candidate.fastSubmissionSequence,
-                                currentTracks, Collections.emptyList(),
-                                width, height, trackCameraX, trackCameraY,
-                                cumulativeScrollX.get(), cumulativeScrollY.get());
-                        if (supplementedTracks > 0 || retiredQualityTracks > 0) {
-                            VisualGeometryDelta geometry = recordVisualGeometry(currentTracks);
-                            String handoffEvent = supplementedTracks > 0
-                                    ? "QUALITY_SUPPLEMENT_PUBLISH" : "QUALITY_RETIRE_PUBLISH";
-                            Log.i(TAG, handoffEvent + " scrollId=" + scrollTraceId
-                                    + " added=" + supplementedTracks
-                                    + " retired=" + retiredQualityTracks
-                                    + " afterMotionMs=" + (lastMotionUptime <= 0L ? 0L
-                                    : SystemClock.uptimeMillis() - lastMotionUptime)
-                                    + " geometryMatched=" + geometry.matched
-                                    + " geometryChanged=" + geometry.changed
-                                    + " maxCenterDeltaPx=" + geometry.maxCenterDeltaPx
-                                    + " maxSizeDeltaPx=" + geometry.maxSizeDeltaPx
-                                    + " duplicatesSuppressed=" + renderArbitration.suppressed()
-                                    + " renderTracks=" + currentTracks.size());
-                        }
-                    } else {
-                        if (qualityOverlayFrame != null) qualityOverlayFrame.recycle();
-                    }
-                });
+                    + " acceptedVisual=" + visualDetections.size()
+                    + " transactionStatus=" + fastTransition.status().name());
+            sceneCommit = fastTransition.commit();
+            if (sceneCommit == null) {
+                CensorLabLog.i(TAG, "FAST_DROP reason=scene-closed id=" + scene.key
+                        + " sourceSequence=" + candidate.fastSubmissionSequence
+                        + " currentSequence=" + fastSubmissionSequence.get());
+                return;
             }
-            return;
+            // Only the serial FAST worker changes contention state. A committed frame
+            // after a new scroll can reopen ordinary admission for the next source.
+            // Model failures and the concurrency governor have independent gates.
+            QualityContention pause = qualityContention;
+            if (pause != QualityContention.CLEAR && pause.recovered(SystemClock.uptimeMillis(),
+                    candidate.epoch, candidate.visualDocumentEpoch, candidate.motionGeneration,
+                    motionGeneration.get(), scene.mode == SceneTransactionCoordinator.Mode.SETTLED_FAST_ONLY,
+                    capturePhaseUncertain || hasPendingScrollLookup())
+                    && isCurrentCapture(candidate.epoch)
+                    && isCurrentVisualDocument(candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)
+                    && candidate.fastSubmissionSequence == fastSubmissionSequence.get()) {
+                qualityContention = QualityContention.CLEAR;
+                CensorLabLog.i(TAG, "QUALITY_CONTENTION_RECOVERED sequence=" + candidate.fastSubmissionSequence);
+            }
+            visualDetections = new ArrayList<>(sceneCommit.fastObservations());
+            qualityForScene = sceneCommit.qualityObservations();
+        } else {
+            qualityForScene = Collections.emptyList();
+        }
+        int cachedQualityCount = qualityForScene.size();
+        VisualIdentityReconciler.Result identity = VisualIdentityReconciler.reconcile(
+                visualDetections, qualityForScene,
+                identityTracksForSource(width, height, requestedScrollX, requestedScrollY));
+        visualDetections = identity.detections();
+        for (Detection detection : visualDetections) {
+            if (detection != null && detection.getSource()
+                    == Detection.ObservationSource.QUALITY_VISUAL) {
+                qualityOnlyCount++;
+            }
         }
         Rect referenceViewport = screenBounds();
         RenderSourceReference frameRenderReference = resolveRenderReference(
@@ -4017,7 +3682,7 @@ final class AccessibilityLegacyPipeline {
             Log.i(TAG, "First accessibility fast frame processed in "
                     + inferenceMs + " ms at " + width + "x" + height);
         }
-        Bitmap overlayFrame = finalPass && candidate.retainedSourceFrame
+        Bitmap overlayFrame = candidate.retainedSourceFrame
                 ? candidate.detachFrame() : null;
         DiagnosticsRepository.Snapshot diagnostics = DiagnosticsRepository.recordFrame(
                 DIAGNOSTICS_MODE, inferenceMs, preprocessMs, runtimeMs, postprocessMs,
@@ -4025,11 +3690,11 @@ final class AccessibilityLegacyPipeline {
                 droppedInferenceFrames.get(), tracks.size(), width, height);
         String diagnosticText = diagnosticsOverlayText(diagnostics);
         int publishedQualityOnlyCount = qualityOnlyCount;
-        int publishedIdentityRealtimeLinked = identityRealtimeLinked;
-        int publishedIdentityQualityLinked = identityQualityLinked;
-        int publishedIdentityFused = identityFused;
-        int publishedIdentityCarriedQuality = identityCarriedQuality;
-        int publishedIdentityUnlinkedQuality = identityUnlinkedQuality;
+        int publishedIdentityRealtimeLinked = identity.realtimeLinked();
+        int publishedIdentityQualityLinked = identity.qualityLinked();
+        int publishedIdentityFused = identity.fused();
+        int publishedIdentityCarriedQuality = identity.carriedQuality();
+        int publishedIdentityUnlinkedQuality = identity.unlinkedQuality();
         int publishedQualityOnlyTrackCount = qualityOnlyTrackCount;
         int publishedVisibleRenderTrackCount = visibleRenderTrackCount(
                 renderTracks, width, height);
@@ -4105,8 +3770,8 @@ final class AccessibilityLegacyPipeline {
                         requestedScrollX, requestedScrollY,
                         publicationViewport.width(), publicationViewport.height(), frameRenderReference);
                 pendingLateQualityPresentation.markDisplayed(lateQualityPublished ? lateQualityForScene : null);
-                if (fastPass && (BuildConfig.IMMEDIATE_QUALITY_EXPERIMENT
-                        || candidate.scrollSurfaceKey.isEmpty())) {
+                if (BuildConfig.IMMEDIATE_QUALITY_EXPERIMENT
+                        || candidate.scrollSurfaceKey.isEmpty()) {
                     displayedQualityBasis = new DisplayedQualityBasis(
                             new LateQualityPresentationGate.Stamp(candidate.fastSubmissionSequence,
                                     requestedEpoch, candidate.visualDocumentEpoch, candidate.scrollSurfaceKey,
@@ -4171,7 +3836,7 @@ final class AccessibilityLegacyPipeline {
                 }
                 VisualGeometryDelta geometry = recordVisualGeometry(renderTracks);
                 DiagnosticsRepository.recordPublishDelay(DIAGNOSTICS_MODE, publishDelay);
-                CensorLabLog.i(TAG, "OVERLAY_PUBLISH pass=" + (fastPass ? "fast" : "quality")
+                CensorLabLog.i(TAG, "OVERLAY_PUBLISH pass=fast"
                         + " scrollId=" + scrollTraceId
                         + " captureAgeMs=" + publishDelay
                         + " inferenceMs=" + inferenceMs
@@ -4978,20 +4643,7 @@ final class AccessibilityLegacyPipeline {
         // their transaction here discards useful work even when no newer capture exists.
         invalidateNonReprojectableSceneForMotion();
         clearLateQualityPresentation("motion");
-        qualityVisualStabilizer.clear();
-        qualityConfirmationRequested.set(false);
-        qualityConfirmationBurstUsed.set(false);
         discardPendingQualityInference();
-        VisualDetectionSnapshot invalidatedQuality = cachedQualityVisual;
-        cachedQualityVisual = VisualDetectionSnapshot.EMPTY;
-        if (invalidatedQuality != VisualDetectionSnapshot.EMPTY
-                && !invalidatedQuality.detections.isEmpty()) {
-            Log.i(TAG, "QUALITY_CACHE_INVALIDATED reason=motion detections="
-                    + invalidatedQuality.detections.size()
-                    + " ageMs=" + Math.max(0L, SystemClock.uptimeMillis()
-                    - invalidatedQuality.capturedAtUptimeMillis)
-                    + " generation=" + motionGeneration.get());
-        }
         resetTextConfirmationForMotion();
         long receivedAt = Math.max(0L, receivedUptimeMillis);
         long effectiveAt = Math.max(0L, Math.min(effectiveUptimeMillis, receivedAt));
@@ -5805,30 +5457,6 @@ final class AccessibilityLegacyPipeline {
         return DetectionFusion.merge(Collections.emptyList(), accessibility, ocr);
     }
 
-    private List<Detection> cachedQualityForFrame(
-            int width, int height, long requestedScrollX, long requestedScrollY) {
-        VisualDetectionSnapshot snapshot = cachedQualityVisual;
-        boolean streaming = usesStreamingQualityPipeline(detectorConfig);
-        long maximumAgeMs = streaming
-                ? STREAMING_QUALITY_RESULT_TTL_MS : QUALITY_RESULT_TTL_MS;
-        if (snapshot == VisualDetectionSnapshot.EMPTY
-                || SystemClock.uptimeMillis() - snapshot.capturedAtUptimeMillis
-                        > maximumAgeMs) {
-            return Collections.emptyList();
-        }
-        long currentGeneration = motionGeneration.get();
-        if (!isQualityCacheGenerationCurrent(snapshot.motionGeneration, currentGeneration)) {
-            if (cachedQualityVisual == snapshot) cachedQualityVisual = VisualDetectionSnapshot.EMPTY;
-            Log.i(TAG, "QUALITY_CACHE_REJECTED reason=motion-generation cacheGeneration="
-                    + snapshot.motionGeneration + " currentGeneration=" + currentGeneration
-                    + " detections=" + snapshot.detections.size());
-            return Collections.emptyList();
-        }
-        return shiftDetectionSource(snapshot.detections,
-                snapshot.width, snapshot.height, snapshot.scrollX, snapshot.scrollY,
-                width, height, requestedScrollX, requestedScrollY);
-    }
-
     static boolean isQualityCacheGenerationCurrent(
             long cacheMotionGeneration,
             long currentMotionGeneration) {
@@ -6305,8 +5933,6 @@ final class AccessibilityLegacyPipeline {
             if (tracker != null) tracker.clearVisualTracks();
             discardPendingInference();
             clearQualityBackfill();
-            cachedQualityVisual = VisualDetectionSnapshot.EMPTY;
-            qualityVisualStabilizer.clear();
             clearVisualGeometryHistory();
             sourceTrackContinuity.clear();
         }
@@ -6945,10 +6571,6 @@ final class AccessibilityLegacyPipeline {
         contentTextRefreshScheduled.set(false);
         cacheAccessibilityText(TextDetectionSnapshot.EMPTY);
         clearCachedOcr();
-        cachedQualityVisual = VisualDetectionSnapshot.EMPTY;
-        qualityVisualStabilizer.clear();
-        qualityConfirmationRequested.set(false);
-        qualityConfirmationBurstUsed.set(false);
         accessibilityTextStabilizer.clear();
         accessibilityCandidateScans.set(0);
         lastPublishedTextFingerprint = "";
@@ -7389,10 +7011,6 @@ final class AccessibilityLegacyPipeline {
         }
         cacheAccessibilityText(TextDetectionSnapshot.EMPTY);
         clearCachedOcr();
-        cachedQualityVisual = VisualDetectionSnapshot.EMPTY;
-        qualityVisualStabilizer.clear();
-        qualityConfirmationRequested.set(false);
-        qualityConfirmationBurstUsed.set(false);
         accessibilityTextStabilizer.clear();
         accessibilityCandidateScans.set(0);
         lastPublishedTextFingerprint = "";
@@ -7532,9 +7150,6 @@ final class AccessibilityLegacyPipeline {
         private final boolean continuousMotionInference;
         private final long joinDeadlineUptimeMillis;
         private final long visibleDeadlineUptimeMillis;
-        private final CountDownLatch commitReady = new CountDownLatch(1);
-        private final AtomicReference<SceneTransactionCoordinator.Commit<Detection>>
-                deliveredCommit = new AtomicReference<>();
         private final AtomicBoolean cancelled = new AtomicBoolean();
 
         private SceneContext(
@@ -7554,26 +7169,8 @@ final class AccessibilityLegacyPipeline {
             this.visibleDeadlineUptimeMillis = visibleDeadlineUptimeMillis;
         }
 
-        private void deliver(SceneTransactionCoordinator.Commit<Detection> commit) {
-            if (commit != null && deliveredCommit.compareAndSet(null, commit)) {
-                commitReady.countDown();
-            }
-        }
-
-        private SceneTransactionCoordinator.Commit<Detection> awaitCommit() {
-            long waitMs = Math.max(0L,
-                    joinDeadlineUptimeMillis - SystemClock.uptimeMillis());
-            try {
-                if (waitMs > 0L) commitReady.await(waitMs, TimeUnit.MILLISECONDS);
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-            }
-            return deliveredCommit.get();
-        }
-
         private void cancel(String reason) {
             cancelled.set(true);
-            commitReady.countDown();
         }
     }
 
@@ -7666,8 +7263,6 @@ final class AccessibilityLegacyPipeline {
         private final int sourceHeight;
         private final boolean retainedSourceFrame;
         private final boolean continuousMotionInference;
-        private final boolean qualityRefine;
-        private final boolean qualityConfirmation;
         /** Request-time ownership, assigned before admission to the inference worker. */
         private boolean labCensorFrame;
         /** Request start retained for legacy metrics; not the pixel-capture or receipt time. */
@@ -7677,8 +7272,6 @@ final class AccessibilityLegacyPipeline {
         private final long requestedGeneration;
         private final long screenshotUptimeMillis;
         private final CaptureTimeReference captureTime;
-        private final boolean capturePhaseUncertain;
-        private final long captureEventDeliveryDelayMs;
         private final long visualDocumentEpoch;
         private final String scrollSurfaceKey;
         private final long fastSubmissionSequence;
@@ -7696,15 +7289,11 @@ final class AccessibilityLegacyPipeline {
                 int sourceHeight,
                 boolean retainedSourceFrame,
                 boolean continuousMotionInference,
-                boolean qualityRefine,
-                boolean qualityConfirmation,
                 long capturedAtUptimeMillis,
                 long requestedScrollX,
                 long requestedScrollY,
                 long requestedGeneration,
                 CaptureTimeReference captureTime,
-                boolean capturePhaseUncertain,
-                long captureEventDeliveryDelayMs,
                 long visualDocumentEpoch,
                 String scrollSurfaceKey,
                 long fastSubmissionSequence,
@@ -7720,16 +7309,12 @@ final class AccessibilityLegacyPipeline {
             this.sourceHeight = sourceHeight;
             this.retainedSourceFrame = retainedSourceFrame;
             this.continuousMotionInference = continuousMotionInference;
-            this.qualityRefine = qualityRefine;
-            this.qualityConfirmation = qualityConfirmation;
             this.capturedAtUptimeMillis = capturedAtUptimeMillis;
             this.requestedScrollX = requestedScrollX;
             this.requestedScrollY = requestedScrollY;
             this.requestedGeneration = requestedGeneration;
             this.captureTime = captureTime;
             this.screenshotUptimeMillis = captureTime.reportedUptimeMillis;
-            this.capturePhaseUncertain = capturePhaseUncertain;
-            this.captureEventDeliveryDelayMs = Math.max(0L, captureEventDeliveryDelayMs);
             this.visualDocumentEpoch = visualDocumentEpoch;
             this.scrollSurfaceKey = scrollSurfaceKey == null ? "" : scrollSurfaceKey;
             this.fastSubmissionSequence = fastSubmissionSequence;
@@ -7985,36 +7570,6 @@ final class AccessibilityLegacyPipeline {
             this.epoch = epoch;
             this.sceneGeneration = sceneGeneration;
             this.config = config;
-        }
-    }
-
-    private static final class VisualDetectionSnapshot {
-        private static final VisualDetectionSnapshot EMPTY = new VisualDetectionSnapshot(
-                Collections.emptyList(), 1, 1, 0L, 0L, 0L, -1L);
-        private final List<Detection> detections;
-        private final int width;
-        private final int height;
-        private final long scrollX;
-        private final long scrollY;
-        private final long capturedAtUptimeMillis;
-        private final long motionGeneration;
-
-        private VisualDetectionSnapshot(
-                List<Detection> detections,
-                int width,
-                int height,
-                long scrollX,
-                long scrollY,
-                long capturedAtUptimeMillis,
-                long motionGeneration) {
-            this.detections = detections == null || detections.isEmpty()
-                    ? Collections.emptyList() : new ArrayList<>(detections);
-            this.width = Math.max(1, width);
-            this.height = Math.max(1, height);
-            this.scrollX = scrollX;
-            this.scrollY = scrollY;
-            this.capturedAtUptimeMillis = Math.max(0L, capturedAtUptimeMillis);
-            this.motionGeneration = motionGeneration;
         }
     }
 
