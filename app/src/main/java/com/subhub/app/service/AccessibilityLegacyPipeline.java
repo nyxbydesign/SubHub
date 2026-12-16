@@ -6391,7 +6391,6 @@ final class AccessibilityLegacyPipeline {
         AccessibilitySurfaceIdentityResolver.Identity identity =
                 scrollSurfaceIdentityResolver.resolve(pending.event);
         pending.resolvedUptime = SystemClock.uptimeMillis();
-        traceScrollSourceBounds(pending.event);
         if (!main.post(() -> {
             pending.appliedUptime = SystemClock.uptimeMillis();
             try {
@@ -6788,33 +6787,6 @@ final class AccessibilityLegacyPipeline {
      * unstable scroll event disables a surface, the nonzero scroll timestamp prevents this
      * provisional identity from being recreated for that same window.
      */
-    /**
-     * Debug observer only: cached source bounds, no refresh/parent traversal or camera mutation.
-     */
-    private void traceScrollSourceBounds(AccessibilityEvent event) {
-        if (!BuildConfig.DEBUG) return;
-        long started = SystemClock.uptimeMillis();
-        android.view.accessibility.AccessibilityNodeInfo node = null;
-        try {
-            node = event.getSource();
-            if (node == null) return;
-            Rect bounds = new Rect();
-            node.getBoundsInScreen(bounds);
-            CharSequence kind = node.getClassName();
-            CensorLabLog.i(TAG, "SCROLL_SOURCE_BOUNDS sourceUptimeMs=" + event.getEventTime()
-                    + " absolute=" + event.getScrollX() + ',' + event.getScrollY()
-                    + " observedUptimeMs=" + started + " rect=" + bounds.left + ',' + bounds.top
-                    + ',' + bounds.right + ',' + bounds.bottom
-                    + " webView=" + "android.webkit.WebView".contentEquals(kind == null ? "" : kind)
-                    + " scrollable=" + node.isScrollable() + " window=" + node.getWindowId()
-                    + " elapsedMs=" + (SystemClock.uptimeMillis() - started));
-        } catch (RuntimeException ignored) {
-            // Telemetry is not a reason to interfere with normal event processing.
-        } finally {
-            if (node != null) node.recycle();
-        }
-    }
-
     private void ensureProvisionalScrollSurface(String packageName, int windowId) {
         if (lastScrollTraceEventUptime > 0L) return;
         ProvisionalScrollSurface.Identity provisional =
