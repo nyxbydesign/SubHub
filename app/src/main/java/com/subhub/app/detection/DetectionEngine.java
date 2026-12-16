@@ -1,6 +1,7 @@
 package com.subhub.app.detection;
 
 import android.content.Context;
+import android.content.res.AssetFileDescriptor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
@@ -10,11 +11,14 @@ import android.os.SystemClock;
 import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.FloatBuffer;
+import java.nio.channels.FileChannel;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.EnumSet;
@@ -177,7 +181,7 @@ public final class DetectionEngine implements AutoCloseable {
 
         Exception lastFailure = null;
         for (String model : candidates) {
-            byte[] bytes;
+            ModelSource bytes;
             try {
                 bytes = readAsset(model);
             } catch (IOException error) {
@@ -225,7 +229,7 @@ public final class DetectionEngine implements AutoCloseable {
         if (executionBudget != null) throw new IllegalStateException("Bounded test forbids provider fallback");
         closeSession();
         String model = config.getModelFilename();
-        byte[] bytes = readAsset(model);
+        ModelSource bytes = readAsset(model);
         String cacheKey = providerCacheKey(model);
         DetectorProviderCache providerCache = providerCaches.open(context);
         String cachedProvider = providerCache.get(cacheKey);
@@ -240,7 +244,7 @@ public final class DetectionEngine implements AutoCloseable {
         Exception lastFailure = null;
         for (String provider : providers) {
             try (OptionsLease lease = new OptionsLease(optionsFor(provider), strictResourceCleanup)) {
-                session = environment.createSession(bytes, lease.options);
+                session = bytes.open(lease.options);
                 inputName = session.getInputNames().iterator().next();
                 activeProvider = provider;
                 activeModel = model;
@@ -279,9 +283,9 @@ public final class DetectionEngine implements AutoCloseable {
         }
         closeSession();
         String model = config.getModelFilename();
-        byte[] bytes = readAsset(model);
+        ModelSource bytes = readAsset(model);
         try (OptionsLease lease = new OptionsLease(optionsFor(provider), strictResourceCleanup)) {
-            session = environment.createSession(bytes, lease.options);
+            session = bytes.open(lease.options);
         }
         inputName = session.getInputNames().iterator().next();
         activeProvider = provider;
@@ -808,7 +812,7 @@ public final class DetectionEngine implements AutoCloseable {
     }
 
     private ProviderCandidate selectFastestProvider(
-            byte[] modelBytes, String model, String[] providers) {
+            ModelSource modelBytes, String model, String[] providers) {
         OrtSession fastestSession = null;
         String fastestProvider = null;
         long fastestNanos = Long.MAX_VALUE;
@@ -816,7 +820,7 @@ public final class DetectionEngine implements AutoCloseable {
             for (String provider : providers) {
                 OrtSession candidate = null;
                 try (OptionsLease lease = new OptionsLease(optionsFor(provider), strictResourceCleanup)) {
-                    candidate = environment.createSession(modelBytes, lease.options);
+                    candidate = modelBytes.open(lease.options);
                     long benchmarkNanos = benchmark(candidate);
                     Log.i(TAG, provider + " benchmark for " + model + ": "
                             + benchmarkNanos / 1_000_000f + " ms profile="
@@ -855,13 +859,40 @@ public final class DetectionEngine implements AutoCloseable {
         return "provider_" + Integer.toHexString(identity.hashCode());
     }
 
-    private byte[] readAsset(String name) throws IOException {
+    @FunctionalInterface
+    private interface ModelSource {
+        OrtSession open(OrtSession.SessionOptions options) throws OrtException;
+    }
+
+    private ModelSource readAsset(String name) throws IOException {
+        AssetFileDescriptor asset;
+        try {
+            asset = context.getAssets().openFd(name);
+        } catch (FileNotFoundException compressed) {
+            return streamedAsset(name);
+        }
+        try (asset) {
+            long length = asset.getDeclaredLength();
+            if (length > 0 && length <= Integer.MAX_VALUE) {
+                try (FileInputStream input = new FileInputStream(asset.getFileDescriptor())) {
+                    // Android assets share the APK descriptor. Expose only this entry to ORT.
+                    ByteBuffer model = input.getChannel().map(
+                            FileChannel.MapMode.READ_ONLY, asset.getStartOffset(), length);
+                    return options -> environment.createSession(model.duplicate(), options);
+                }
+            }
+        }
+        return streamedAsset(name);
+    }
+
+    private ModelSource streamedAsset(String name) throws IOException {
         try (InputStream source = context.getAssets().open(name);
              ByteArrayOutputStream target = new ByteArrayOutputStream()) {
             byte[] chunk = new byte[8192];
             int read;
             while ((read = source.read(chunk)) >= 0) target.write(chunk, 0, read);
-            return target.toByteArray();
+            byte[] model = target.toByteArray();
+            return options -> environment.createSession(model, options);
         }
     }
 
