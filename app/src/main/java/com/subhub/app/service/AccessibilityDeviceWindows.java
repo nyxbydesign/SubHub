@@ -29,9 +29,11 @@ final class AccessibilityDeviceWindows {
                 try {
                     String packageName = root != null && root.getPackageName() != null
                             ? root.getPackageName().toString() : "";
+                    android.graphics.Rect bounds = new android.graphics.Rect();
+                    window.getBoundsInScreen(bounds);
                     candidates.add(new ForegroundWindowResolver.Candidate(
                             packageName, window.getId(), window.isActive(), window.isFocused(),
-                            window.getLayer()));
+                            window.getLayer(), bounds.left, bounds.top, bounds.right, bounds.bottom));
                 } finally {
                     if (root != null) root.recycle();
                 }

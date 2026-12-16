@@ -1703,7 +1703,7 @@ final class AccessibilityLegacyPipeline {
                         process(result, captureWindow, releaseBuffer, requestedEpoch, requestedScrollX, requestedScrollY,
                                 requestedGeneration, requestUptime,
                                 activeWindowId, requestedDocumentEpoch, requestId, requestedLabCensor,
-                                imageSource, imageBefore, imageDispatchMs,
+                                liveWindow, imageSource, imageBefore, imageDispatchMs,
                                 imageSource == null ? 0L : SystemClock.uptimeMillis());
                     } finally {
                         traceCaptureStage(requestUptime, "callback-exit");
@@ -1787,6 +1787,7 @@ final class AccessibilityLegacyPipeline {
             long requestedDocumentEpoch,
             long screenshotRequestId,
             boolean requestedLabCensor,
+            ForegroundWindowResolver.Candidate captureOwner,
             NativeImageSizeSnapshot.Source imageSource,
             NativeImageSizeSnapshot imageBefore,
             long imageDispatchMs,
@@ -1823,6 +1824,14 @@ final class AccessibilityLegacyPipeline {
             long sourceScrollY = capturePhase.scrollY;
             latestCaptureWidth = wrapped.getWidth();
             latestCaptureHeight = wrapped.getHeight();
+            CaptureViewport projection = CaptureViewport.FULL;
+            if (captureWindow && captureOwner != null && captureOwner.windowId == requestedWindowId
+                    && captureOwner.packageName.equals(foregroundPackage)) {
+                Rect display = screenBounds();
+                projection = CaptureViewport.resolve(captureOwner.left, captureOwner.top,
+                        captureOwner.right, captureOwner.bottom, wrapped.getWidth(), wrapped.getHeight(),
+                        display.width(), display.height());
+            }
             DetectorConfig currentConfig = detectorConfig;
             if (imageSource != null && currentConfig != null && !currentConfig.getEnabledCategories().isEmpty()) {
                 NativeImageSizePolicy.Capture imageCapture = new NativeImageSizePolicy.Capture(
@@ -1878,11 +1887,12 @@ final class AccessibilityLegacyPipeline {
                                 requestedLabCensor)) return;
                         Bitmap textPixels = textOnlyFrame;
                         textOnlyFrame = null; // Publisher owns pixels before attempting a queued handoff.
-                        publishBelowMinimumFrame(imageSource, requestedWindowId, textDocument, textPixels,
+                        publishBelowMinimumFrame(imageSource, requestedWindowId, textDocument,
+                                projection.alignEffect(textPixels),
                                 wrapped.getWidth(), wrapped.getHeight(), sourceScrollX, sourceScrollY,
                                 capturePhase.screenshotUptimeMillis, !capturePhase.phaseUncertain, requestedLabCensor);
                         maybeRequestOcr(wrapped, requestedEpoch, sourceScrollX, sourceScrollY,
-                                imageSource.motionGeneration, currentConfig,
+                                imageSource.motionGeneration, currentConfig, projection,
                                 nativeImageOcrReadiness.ready(imageSource, fastSubmissionSequence.get(), requestedWindowId));
                         requestTextRefresh();
                         publishTextLane(requestedEpoch, "below-minimum-image");
@@ -2110,12 +2120,12 @@ final class AccessibilityLegacyPipeline {
                     capturePhase.phaseUncertain,
                     capturePhase.maximumDeliveryDelayMs,
                     inferenceDocumentEpoch, inferenceSurfaceKey,
-                    submissionSequence, requestedWindowId, scene);
+                    submissionSequence, requestedWindowId, scene, projection);
             inferenceFrame.labCensorFrame = requestedLabCensor;
             long submittedFastSequence = enqueueInference(inferenceFrame);
             frame = null;
             maybeRequestOcr(wrapped, requestedEpoch, sourceScrollX, sourceScrollY,
-                    inferenceMotionGeneration, currentConfig);
+                    inferenceMotionGeneration, currentConfig, projection, false);
             // Transfer just one source. With software pixels, callback cleanup
             // still owns the hardware wrapper and the native screenshot lease.
             if (submittedFastSequence != Long.MIN_VALUE
@@ -2127,7 +2137,7 @@ final class AccessibilityLegacyPipeline {
                         inferenceResolution, capturePhase.screenshotUptimeMillis,
                         submittedFastSequence, inferenceDocumentEpoch, inferenceSurfaceKey,
                         inferenceSurfaceTelemetryToken, !capturePhase.phaseUncertain,
-                        captureViewport.width(), captureViewport.height(), requestedWindowId, scene);
+                        captureViewport.width(), captureViewport.height(), requestedWindowId, scene, projection);
                 Bitmap pixels = sharedReadback == null ? null : sharedReadback.transferToQuality(qualityReadback);
                 if (pixels != null) {
                     qualityFrame.sourceFrame = pixels;
@@ -2731,6 +2741,7 @@ final class AccessibilityLegacyPipeline {
                     () -> qualityBackfillCancellationRequested(candidate, sourceStamp));
             detected = QualityTilePlanner.toFullFrame(
                     detected, qualityTile, candidate.sourceWidth, candidate.sourceHeight);
+            detected = candidate.projection.map(detected);
         } finally {
             if (!prepared.bitmap.isRecycled()) prepared.bitmap.recycle();
         }
@@ -2946,8 +2957,8 @@ final class AccessibilityLegacyPipeline {
                         candidate.viewportWidth,
                         candidate.viewportHeight,
                         ContentSpaceRegionCache.Evidence.quality(candidate.capturedAtUptimeMillis,
-                                new BBox(inspectedTile.left(), inspectedTile.top(),
-                                        inspectedTile.width(), inspectedTile.height())),
+                                candidate.projection.map(new BBox(inspectedTile.left(), inspectedTile.top(),
+                                        inspectedTile.width(), inspectedTile.height()))),
                         observations) : ContentSpaceRegionCache.Update.EMPTY;
                 if (update.viewportReset) qualityBackfillCoordinator.clear();
                 if (update.viewportReset) presentationRegions = Collections.emptyList();
@@ -3535,7 +3546,7 @@ final class AccessibilityLegacyPipeline {
         if (engine == null) {
             visualDetections = Collections.emptyList();
         } else if (fastPass) {
-            visualDetections = detectFastFrame(engine, candidate);
+            visualDetections = candidate.projection.map(detectFastFrame(engine, candidate));
         } else {
             FastPriorityInferenceGate.QualityAdmission admission = tryAcquireQualityGate();
             if (!admission.admitted()) {
@@ -6003,18 +6014,8 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void maybeRequestOcr(
-            Bitmap source,
-            long epoch,
-            long scrollX,
-            long scrollY,
-            long requestedMotionGeneration,
-            DetectorConfig config) {
-        maybeRequestOcr(source, epoch, scrollX, scrollY, requestedMotionGeneration, config, false);
-    }
-
-    private void maybeRequestOcr(
             Bitmap source, long epoch, long scrollX, long scrollY, long requestedMotionGeneration,
-            DetectorConfig config, boolean textOnlySourcePublished) {
+            DetectorConfig config, CaptureViewport projection, boolean textOnlySourcePublished) {
         TextSmutConfig currentTextConfig = textSmutConfig;
         OcrTextSmutDetector selected = screenshotText;
         ScheduledExecutorService callbackExecutor = ocrWorker;
@@ -6054,7 +6055,7 @@ final class AccessibilityLegacyPipeline {
             callbackExecutor.execute(() -> startOcrWhenVisualIdle(
                     ocrBitmap, prepared.sourceWidth, prepared.sourceHeight,
                     epoch, scrollX, scrollY, requestedMotionGeneration,
-                    currentTextConfig, callbackExecutor, selected, request, now));
+                    currentTextConfig, callbackExecutor, selected, request, now, projection));
         } catch (RejectedExecutionException stopped) {
             finishOcr(ocrBitmap, request, SystemClock.uptimeMillis());
         }
@@ -6072,7 +6073,7 @@ final class AccessibilityLegacyPipeline {
             ScheduledExecutorService callbackExecutor,
             OcrTextSmutDetector selected,
             OwnedCaptureLifetime.Ticket request,
-            long queuedAtUptime) {
+            long queuedAtUptime, CaptureViewport projection) {
         long now = SystemClock.uptimeMillis();
         if (!request.current() || selected != screenshotText
                 || !isOcrRequestCurrent(epoch, requestedMotionGeneration, requestedTextConfig)) {
@@ -6087,7 +6088,7 @@ final class AccessibilityLegacyPipeline {
                     callbackExecutor.schedule(() -> startOcrWhenVisualIdle(
                                     ocrBitmap, sourceWidth, sourceHeight,
                                     epoch, scrollX, scrollY, requestedMotionGeneration,
-                                    requestedTextConfig, callbackExecutor, selected, request, queuedAtUptime),
+                                    requestedTextConfig, callbackExecutor, selected, request, queuedAtUptime, projection),
                             OCR_VISUAL_IDLE_RETRY_MS, TimeUnit.MILLISECONDS);
                 } catch (RejectedExecutionException stopped) {
                     finishOcr(ocrBitmap, request, SystemClock.uptimeMillis());
@@ -6115,7 +6116,7 @@ final class AccessibilityLegacyPipeline {
                                     clearCachedOcr();
                                     return;
                                 }
-                                List<Detection> stable = ocrTextStabilizer.update(detections);
+                                List<Detection> stable = ocrTextStabilizer.update(projection.map(detections));
                                 stableCount = stable.size();
                                 cachedOcrText = new TextDetectionSnapshot(
                                         stable, sourceWidth, sourceHeight,
@@ -7542,6 +7543,7 @@ final class AccessibilityLegacyPipeline {
     }
 
     private static final class QualityInferenceFrame {
+        private final CaptureViewport projection;
         private RenderSourceReference renderReference = RenderSourceReference.UNKNOWN;
         private Bitmap sourceFrame;
         private Runnable releaseSource;
@@ -7582,7 +7584,8 @@ final class AccessibilityLegacyPipeline {
                 int viewportWidth,
                 int viewportHeight,
                 int captureWindowId,
-                SceneContext scene) {
+                SceneContext scene, CaptureViewport projection) {
+            this.projection = projection;
             this.sourceFrame = sourceFrame;
             this.releaseSource = releaseSource;
             this.epoch = epoch;
@@ -7618,6 +7621,7 @@ final class AccessibilityLegacyPipeline {
     }
 
     private static final class InferenceFrame {
+        private final CaptureViewport projection;
         private Bitmap frame;
         private final long epoch;
         private final long scrollX;
@@ -7670,7 +7674,8 @@ final class AccessibilityLegacyPipeline {
                 String scrollSurfaceKey,
                 long fastSubmissionSequence,
                 int captureWindowId,
-                SceneContext scene) {
+                SceneContext scene, CaptureViewport projection) {
+            this.projection = projection;
             this.frame = frame;
             this.epoch = epoch;
             this.scrollX = scrollX;
@@ -7700,7 +7705,7 @@ final class AccessibilityLegacyPipeline {
         private Bitmap detachFrame() {
             Bitmap detached = frame;
             frame = null;
-            return detached;
+            return projection.alignEffect(detached);
         }
 
         private void recycle() {

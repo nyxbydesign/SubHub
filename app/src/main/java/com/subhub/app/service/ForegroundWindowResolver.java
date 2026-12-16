@@ -48,6 +48,17 @@ public final class ForegroundWindowResolver {
         public final int layer;
 
         public Candidate(String packageName, int windowId, boolean active, boolean focused, int layer) {
+            this(packageName, windowId, active, focused, layer, 0, 0, 0, 0);
+        }
+
+        final int left, top, right, bottom;
+
+        Candidate(String packageName, int windowId, boolean active, boolean focused, int layer,
+                int left, int top, int right, int bottom) {
+            this.left = left;
+            this.top = top;
+            this.right = right;
+            this.bottom = bottom;
             this.packageName = packageName == null ? "" : packageName;
             this.windowId = windowId;
             this.active = active;
