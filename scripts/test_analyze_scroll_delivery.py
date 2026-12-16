@@ -1,0 +1,52 @@
+import unittest
+
+from analyze_scroll_delivery import analyze
+
+
+def replay():
+    lines = []
+
+    def add(ms, payload, tag="ScreenshotA11y"):
+        lines.append(f"  1.{ms:03} 101 103 I {tag}: {payload}")
+
+    add(0, "CAPTURE_SPAN id=1000 stage=dispatch uptimeMs=1000 requestAgeMs=0")
+    add(1, "GESTURE_START index=1 kind=swipe durationMs=260 dx=0 dy=-90", "SubHubReplay")
+    for key, states in [(1, ["queued", "applied", "released"]),
+                        (2, ["queued", "expired", "released", "stale"])]:
+        for state in states:
+            add(10, f"SCROLL_LOOKUP v=1 id={key} status={state} sourceUptimeMs=1003 "
+                "receivedUptimeMs=1005 startedUptimeMs=1006 resolvedUptimeMs=1007 "
+                "appliedUptimeMs=1008 callbackUs=10 outstanding=1")
+    add(10, "SCROLL_EVENT id=1 source=accessibility gapMs=0 eventAgeMs=2 rawDx=0 rawDy=-30 "
+        "dx=0 dy=-30 evidence=EXPLICIT adjustedPx=0 amplified=false sourceUptimeMs=1003 "
+        "receivedUptimeMs=1005 surfaceToken=ab surfaceConfidence=0 surfaceCacheable=true "
+        "observedSurfaceConfidence=0 surfaceDecision=REUSE_ACTIVE surfaceReuseAgeMs=-1 "
+        "surfaceReuseCount=1 motionToken=cd touchId=0 touchActive=false sinceTouchStartMs=-1 documentEpoch=4")
+    add(11, "INPUT seq=1 source=event dx=0 dy=-30 prediction=0,0 predictionPeakMs=32", "CensorMotion")
+    add(30, "DRAW seq=1 inputToDrawMs=19 drawClock=uptime inputToPresentationMs=22 "
+        "visual=0,-30 text=0,-30 viewportLead=0,0 renderTickMs=0", "CensorMotion")
+    add(300, "GESTURE_END index=1", "SubHubReplay")
+    add(400, "CAPTURE_SPAN id=1000 stage=callback-failure-1 uptimeMs=1400 requestAgeMs=400")
+    return lines
+
+
+class DeliveryTest(unittest.TestCase):
+    def test_expiry_and_stale_share_one_outcome(self):
+        report = analyze(replay())
+        self.assertEqual(report["raw"], report["parsed"])
+        self.assertEqual({"applied": 1, "expired": 1}, report["lookupOutcomes"])
+        self.assertEqual(1, report["byCaptureInterval"]["insideFailure"]["withDraw"])
+        self.assertEqual(27, report["sourceToFirstDrawLogMs"]["p50"])
+
+    def test_late_draw_does_not_count_inside_gesture(self):
+        report = analyze([line.replace("1.030", "1.330").replace("callback-failure-1", "callback-success")
+                          for line in replay()])
+        self.assertEqual(0, report["swipesWithDraw"])
+        self.assertEqual(1, report["byCaptureInterval"]["outsideFailure"]["total"])
+
+    def test_bad_record_or_ambiguous_origin_fails(self):
+        for before, after in [("DRAW seq=1", "DRAW seq=2"), ("seq=1", "seq=1 extra=2"),
+                              ("status=released", "status=lost"), ("INPUT seq=1", "INPUT seq=2"),
+                              ("stage=dispatch", "stage=unknown")]:
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                analyze([line.replace(before, after) for line in replay()])

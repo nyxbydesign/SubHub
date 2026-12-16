@@ -1,0 +1,156 @@
+"""Audit one monotonic logcat swipe replay. A DRAW is a renderer log, not a pixel clock."""
+import argparse
+import json
+import re
+from collections import Counter, defaultdict
+from pathlib import Path
+
+from analyze_capture_spans import distribution
+
+FIELDS = {
+    "GESTURE_START": "index kind durationMs dx dy",
+    "GESTURE_END": "index",
+    "SCROLL_LOOKUP": "v id status sourceUptimeMs receivedUptimeMs startedUptimeMs resolvedUptimeMs appliedUptimeMs callbackUs outstanding",
+    "SCROLL_EVENT": ("id source gapMs eventAgeMs rawDx rawDy dx dy evidence adjustedPx amplified "
+                     "sourceUptimeMs receivedUptimeMs surfaceToken surfaceConfidence surfaceCacheable "
+                     "observedSurfaceConfidence surfaceDecision surfaceReuseAgeMs surfaceReuseCount "
+                     "motionToken touchId touchActive sinceTouchStartMs documentEpoch"),
+    "INPUT": "seq source dx dy prediction predictionPeakMs",
+    "DRAW": "seq inputToDrawMs drawClock inputToPresentationMs visual text viewportLead renderTickMs",
+    "CAPTURE_SPAN": "id stage uptimeMs requestAgeMs",
+}
+LINE = re.compile(r"^\s*(\d+)\.(\d{3})\s+\d+\s+\d+\s+\w\s+"
+                  r"(ScreenshotA11y|SubHubReplay|CensorMotion):\s+(\w+)\s+(.*)$")
+STATUS = {"queued", "released", "rejected", "expired", "failed", "applied", "stale"}
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def parse(lines):
+    rows = defaultdict(list)
+    raw = Counter()
+    for line in lines:
+        match = re.search(r"\b(ScreenshotA11y|SubHubReplay|CensorMotion):\s+(\w+)", line)
+        if not match or match[2] not in FIELDS:
+            continue
+        tag = match[2]
+        raw[tag] += 1
+        record = LINE.fullmatch(line)
+        require(record and record[4] == tag, f"Invalid monotonic {tag} record")
+        tokens = record[5].split()
+        fields = dict(token.split("=", 1) for token in tokens)
+        require(len(fields) == len(tokens) and set(fields) == set(FIELDS[tag].split()),
+                f"Unsupported {tag} schema")
+        rows[tag].append((int(record[1]) * 1000 + int(record[2]), fields))
+    require(raw and all(len(rows[tag]) == n for tag, n in raw.items()), "Incomplete trace")
+    return rows, raw
+
+
+def analyze(lines):
+    rows, raw = parse(lines)
+    swipes = []
+    require(len(rows["GESTURE_START"]) == len(rows["GESTURE_END"]) > 0, "Missing swipe markers")
+    for (a, start), (b, end) in zip(rows["GESTURE_START"], rows["GESTURE_END"]):
+        require(start["kind"] == "swipe" and start["index"] == end["index"]
+                and a < b and (not swipes or swipes[-1][1] <= a), "Unpaired swipe")
+        swipes.append((a, b))
+
+    lookup = defaultdict(set)
+    clocks = {}
+    applied = []
+    for _, item in rows["SCROLL_LOOKUP"]:
+        key, status = int(item["id"]), item["status"]
+        source, receipt = int(item["sourceUptimeMs"]), int(item["receivedUptimeMs"])
+        require(item["v"] == "1" and key > 0 and status in STATUS and status not in lookup[key]
+                and 0 < source <= receipt and clocks.setdefault(key, (source, receipt)) == (source, receipt),
+                "Inconsistent lookup")
+        lookup[key].add(status)
+        if status == "applied":
+            at = int(item["appliedUptimeMs"])
+            require(receipt <= int(item["startedUptimeMs"]) <= int(item["resolvedUptimeMs"]) <= at
+                    and (not applied or key > applied[-1][0]), "Invalid application order")
+            applied.append((key, source, receipt, at))
+
+    require(lookup and len(applied) == len(rows["SCROLL_EVENT"]), "Incomplete event join")
+    outcomes = Counter()
+    for states in lookup.values():
+        require("released" in states and (("queued" in states) != ("rejected" in states)),
+                "Missing admission or release")
+        # A delayed recovery callback can mark an already expired lookup stale.
+        result = next((s for s in ("rejected", "failed", "expired", "stale", "applied")
+                       if s in states), "releasedOnly")
+        require("applied" not in states or result == "applied", "Conflicting outcome")
+        outcomes[result] += 1
+
+    steps = []
+    for (_, source, receipt, at), (_, event) in zip(applied, rows["SCROLL_EVENT"]):
+        require((source, receipt) == (int(event["sourceUptimeMs"]), int(event["receivedUptimeMs"])),
+                "Scroll clocks do not match")
+        if int(event["dx"]) or int(event["dy"]):
+            steps.append((source, at, event["dx"], event["dy"]))
+    require(len(steps) == len(rows["INPUT"]), "Missing or mixed motion inputs")
+    inputs = {}
+    for (source, at, dx, dy), (stamp, motion) in zip(steps, rows["INPUT"]):
+        seq = int(motion["seq"])
+        require(seq not in inputs and stamp >= at and motion["source"] == "event"
+                and (dx, dy) == (motion["dx"], motion["dy"]), "Ambiguous motion input")
+        inputs[seq] = (source, stamp)
+    drawn = {}
+    for stamp, draw in rows["DRAW"]:
+        seq = int(draw["seq"])
+        require(seq in inputs and draw["drawClock"] == "uptime" and stamp >= inputs[seq][1],
+                "Unknown draw origin")
+        drawn.setdefault(seq, stamp)
+
+    dispatch = {}
+    interruptions = []
+    for _, span in rows["CAPTURE_SPAN"]:
+        key, stage, now = int(span["id"]), span["stage"], int(span["uptimeMs"])
+        require(now - key == int(span["requestAgeMs"]) >= 0, "Invalid capture clock")
+        if stage == "dispatch":
+            require(key not in dispatch, "Repeated dispatch")
+            dispatch[key] = now
+        elif re.fullmatch(r"callback-failure-\d+", stage):
+            require(key in dispatch and dispatch[key] <= now, "Missing dispatch")
+            interruptions.append((dispatch.pop(key), now))
+        elif stage == "callback-success":
+            require(key in dispatch and dispatch.pop(key) <= now, "Missing dispatch")
+        else:
+            require(stage in {"accepted", "prepare-start", "prepare-end", "scene-staged",
+                              "scene-begun", "callback-exit", "fast-ready", "geometry-ready",
+                              "publication-post", "publication-main", "publication-tick"}, "Unknown capture stage")
+    require(rows["CAPTURE_SPAN"] and not dispatch, "Capture intervals incomplete")
+
+    groups = defaultdict(list)
+    for a, b in swipes:
+        group = "outsideFailure"
+        for start, end in interruptions:
+            if a < end and b > start:
+                group = "insideFailure" if start <= a and b <= end else "crossingFailure"
+                break
+        seen = any(a <= inputs[seq][0] <= draw <= b for seq, draw in drawn.items())
+        groups[group].append(seen)
+    return {
+        "raw": dict(raw), "parsed": {tag: len(rows[tag]) for tag in raw},
+        "lookupOutcomes": dict(outcomes), "swipes": len(swipes),
+        "swipesWithDraw": sum(sum(v) for v in groups.values()),
+        "byCaptureInterval": {k: {"total": len(v), "withDraw": sum(v)} for k, v in groups.items()},
+        "failedCaptureMs": [b - a for a, b in interruptions],
+        "sourceToApplyMs": distribution(at - source for _, source, _, at in applied),
+        "sourceToFirstDrawLogMs": distribution(t - inputs[i][0] for i, t in drawn.items()),
+        "inputsWithoutOwnDraw": len(inputs) - len(drawn),
+        "acceptanceEligible": False,
+    }
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("trace", type=Path)
+    args = parser.parse_args()
+    try:
+        print(json.dumps(analyze(args.trace.read_text(encoding="utf-8-sig").splitlines()), indent=2))
+    except (ValueError, OSError) as exc:
+        parser.exit(2, f"Incomplete scroll replay: {exc}\n")
