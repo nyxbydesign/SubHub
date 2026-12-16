@@ -1999,8 +1999,8 @@ final class AccessibilityLegacyPipeline {
             TextSmutConfig text = textSmutConfig;
             boolean shareOcr = usesScreenshotOcr(currentConfig) && text != null && text.isEnabled()
                     && Math.max(pixelWidth, pixelHeight) > fastFrameResolution;
-            // The reusable window copy cannot escape to an asynchronous quality crop.
-            boolean directCandidate = !qualityRefine && sharedReadback == null && captureWindow
+            // While a crop owns the window copy, overlapping captures use the hardware path.
+            boolean directCandidate = (!qualityRefine || shareQuality) && sharedReadback == null && captureWindow
                     && captureTime.valid;
             if (directCandidate && Build.VERSION.SDK_INT >= 34) {
                 sharedReadback = windowReadback.forWindow(buffer, result.getColorSpace());
@@ -2112,21 +2112,33 @@ final class AccessibilityLegacyPipeline {
             if (submittedFastSequence != Long.MIN_VALUE
                     && streamingQualityReady && qualityRefine && scene != null) {
                 Rect captureViewport = screenBounds();
+                Bitmap qualitySource = wrapped;
+                var software = sharedReadback == null ? null : sharedReadback.transferToQuality(qualityReadback);
+                Runnable releaseQuality;
+                if (software != null) {
+                    qualitySource = software.pixels;
+                    releaseQuality = software::close;
+                } else {
+                    if (wrapped == null) {
+                        wrapped = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
+                        if (wrapped == null) return;
+                        qualitySource = wrapped;
+                    }
+                    Bitmap hardware = wrapped;
+                    releaseQuality = () -> {
+                        try { hardware.recycle(); }
+                        finally { releaseBuffer.accept(buffer); }
+                    };
+                    wrapped = null;
+                    releaseLocally = false;
+                }
                 QualityInferenceFrame qualityFrame = new QualityInferenceFrame(
-                        wrapped, () -> releaseBuffer.accept(buffer), requestedEpoch, sourceScrollX, sourceScrollY,
-                        inferenceMotionGeneration, wrapped.getWidth(), wrapped.getHeight(),
+                        qualitySource, releaseQuality, requestedEpoch, sourceScrollX, sourceScrollY,
+                        inferenceMotionGeneration, pixelWidth, pixelHeight,
                         inferenceResolution, capturePhase.screenshotUptimeMillis,
                         submittedFastSequence, inferenceDocumentEpoch, inferenceSurfaceKey,
                         inferenceSurfaceTelemetryToken, !capturePhase.phaseUncertain,
                         captureViewport.width(), captureViewport.height(), requestedWindowId, scene, projection);
-                Bitmap pixels = sharedReadback == null ? null : sharedReadback.transferToQuality(qualityReadback);
-                if (pixels != null) {
-                    qualityFrame.sourceFrame = pixels;
-                    qualityFrame.releaseSource = () -> qualityReadback.compareAndSet(pixels, null);
-                } else {
-                    wrapped = null;
-                    releaseLocally = false;
-                }
                 enqueueQualityInference(qualityFrame);
             }
         } catch (Exception error) {
@@ -6952,15 +6964,10 @@ final class AccessibilityLegacyPipeline {
         }
 
         private void recycle() {
-            Bitmap retiringFrame = sourceFrame;
             Runnable retiringSource = releaseSource;
             sourceFrame = null;
             releaseSource = null;
-            try {
-                if (retiringFrame != null && !retiringFrame.isRecycled()) retiringFrame.recycle();
-            } finally {
-                if (retiringSource != null) retiringSource.run();
-            }
+            if (retiringSource != null) retiringSource.run();
         }
     }
 

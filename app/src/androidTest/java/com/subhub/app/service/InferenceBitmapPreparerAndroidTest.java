@@ -203,12 +203,13 @@ public final class InferenceBitmapPreparerAndroidTest {
                 assertFalse(text.hardwareReadback);
                 assertEquals(1, owner.hardwareCopies());
                 assertEquals(1, owner.reuses());
-                Bitmap quality = owner.transferToQuality(slot);
+                var quality = owner.transferToQuality(slot);
                 assertNotNull(quality);
-                assertNotSame(quality, ocr);
-                assertEquals(1280, quality.getHeight());
+                assertNotSame(quality.pixels, ocr);
+                assertEquals(1280, quality.pixels.getHeight());
+                quality.close();
             }
-            slot.getAndSet(null).recycle();
+            assertSame(null, slot.get());
             fast.recycle();
             hardware.recycle();
             assertArrayEquals(pixels(control), pixels(ocr));
@@ -229,10 +230,12 @@ public final class InferenceBitmapPreparerAndroidTest {
         Bitmap fast = null;
         try {
             Bitmap quality;
+            InferenceBitmapPreparer.QualitySource crop;
             try (var first = InferenceBitmapPreparer.shareSrgbReadback(hardware)) {
                 assertSame(null, first.transferToQuality(slot));
                 fast = InferenceBitmapPreparer.prepare(hardware, 40, true, first).bitmap;
-                quality = first.transferToQuality(slot);
+                crop = first.transferToQuality(slot);
+                quality = crop.pixels;
                 assertNotNull(quality);
                 assertSame(quality, slot.get());
                 assertNotSame(fast, quality);
@@ -260,8 +263,9 @@ public final class InferenceBitmapPreparerAndroidTest {
                     actual.bitmap.recycle();
                 }
             }
-            quality.recycle();
-            assertTrue(slot.compareAndSet(quality, null));
+            crop.close();
+            assertTrue(quality.isRecycled());
+            assertSame(null, slot.get());
             assertFalse(fast.isRecycled());
             assertFalse(hardware.isRecycled());
         } finally {
@@ -295,7 +299,8 @@ public final class InferenceBitmapPreparerAndroidTest {
                 assertPreparedPixelsEqual(hardware, first, 320);
                 assertTrue(first.direct());
                 backing = ownedBacking(first);
-                assertSame(null, first.transferToQuality(new java.util.concurrent.atomic.AtomicReference<>()));
+                var busy = new java.util.concurrent.atomic.AtomicReference<>(hardware);
+                assertSame(null, first.transferToQuality(busy));
                 ocr = InferenceBitmapPreparer.prepare(first.source(), 1024, false, first).bitmap;
                 assertNotSame(backing, ocr);
                 assertEquals(1, first.hardwareCopies());
@@ -308,8 +313,23 @@ public final class InferenceBitmapPreparerAndroidTest {
                 try (var second = pool.forWindow(buffer, hardware.getColorSpace())) {
                     assertPreparedPixelsEqual(hardware, second, 512);
                     assertSame(backing, ownedBacking(second));
-                    pool.clear();
-                    assertFalse(backing.isRecycled());
+                    var slot = new java.util.concurrent.atomic.AtomicReference<Bitmap>();
+                    try (var crop = second.transferToQuality(slot)) {
+                        second.close();
+                        assertSame(backing, crop.pixels);
+                        assertSame(backing, slot.get());
+                        assertSame(null, pool.forWindow(buffer, hardware.getColorSpace()));
+                        pool.clear();
+                        assertFalse(backing.isRecycled());
+                        for (int phase = 0; phase < 3; phase++) {
+                            var tile = QualityTilePlanner.selectContinuous(backing.getWidth(), backing.getHeight(), phase);
+                            var expectedTile = InferenceBitmapPreparer.prepareRegion(hardware, tile, 512);
+                            var actual = InferenceBitmapPreparer.prepareRegion(crop.pixels, tile, 512);
+                            try { assertTrue(expectedTile.bitmap.sameAs(actual.bitmap)); }
+                            finally { expectedTile.bitmap.recycle(); actual.bitmap.recycle(); }
+                        }
+                    }
+                    assertSame(null, slot.get());
                 }
                 assertTrue(backing.isRecycled());
                 assertFalse(hardware.isRecycled());

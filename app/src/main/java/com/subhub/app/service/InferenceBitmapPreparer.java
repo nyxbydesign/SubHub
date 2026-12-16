@@ -105,6 +105,30 @@ public final class InferenceBitmapPreparer {
 
     private static native int copyWindow(HardwareBuffer source, Bitmap destination);
 
+    /** A detail crop can outlive its screenshot callback, including during suspension. */
+    static final class QualitySource implements AutoCloseable {
+        final Bitmap pixels;
+        private final WindowReadback window;
+        private AtomicReference<Bitmap> slot;
+
+        private QualitySource(Bitmap pixels, WindowReadback window, AtomicReference<Bitmap> slot) {
+            this.pixels = pixels;
+            this.window = window;
+            this.slot = slot;
+        }
+
+        @Override public synchronized void close() {
+            if (slot == null) return;
+            try {
+                if (window == null) pixels.recycle();
+                else window.release(pixels);
+            } finally {
+                slot.compareAndSet(pixels, null);
+                slot = null;
+            }
+        }
+    }
+
     /** The callback owns the backing until close or explicit handoff to a single quality frame. */
     static final class SharedSrgbReadback implements AutoCloseable {
         private final Bitmap source;
@@ -171,14 +195,14 @@ public final class InferenceBitmapPreparer {
 
         // A running crop and a pending replacement may overlap. Only one can retain
         // a software source across callbacks. The other keeps its hardware buffer.
-        Bitmap transferToQuality(AtomicReference<Bitmap> slot) {
+        QualitySource transferToQuality(AtomicReference<Bitmap> slot) {
             Bitmap owned = backing;
-            if (closed || direct() || owned == null || owned.getAllocationByteCount() > 16 * 1024 * 1024
+            if (closed || owned == null || owned.getAllocationByteCount() > 16 * 1024 * 1024
                     || !slot.compareAndSet(null, owned)) return null;
             backing = null;
             closed = true;
             reuses++;
-            return owned;
+            return new QualitySource(owned, window, slot);
         }
 
         @Override public void close() {
