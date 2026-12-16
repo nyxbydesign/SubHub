@@ -703,6 +703,8 @@ final class AccessibilityLegacyPipeline {
     private volatile long lastQualityInferenceUptime;
     private volatile long lastSuccessfulQualityDurationMs;
     private volatile long activeStartupSession;
+    private record PassiveWarmup(long screenGeneration, DetectorConfig config) {}
+    private volatile PassiveWarmup passiveWarmup;
     private volatile long lastFastOverlayGeneration = Long.MIN_VALUE;
     private volatile long lastScrollDiagnosticUptime;
     private volatile long scrollTraceId;
@@ -1432,10 +1434,12 @@ final class AccessibilityLegacyPipeline {
             // The serial inference worker owns startup and consumes the latest prepared frame
             // only after initialization returns. The capture worker can acquire it meanwhile.
             boolean earlyCapture = mediaEnabled && recognitionActive && !keepTextTracks;
+            if (mediaEnabled && !recognitionActive && !keepTextTracks) {
+                passiveWarmup = new PassiveWarmup(screenGeneration, config);
+            }
             if (earlyCapture) main.post(() -> {
                 if (!isCurrentCapture(epoch) || !censorScreen.isCurrent(screenGeneration)) return;
-                DiagnosticsRepository.begin(DIAGNOSTICS_MODE, config.getInferenceResolution());
-                screenshotScheduler.start();
+                beginVisualCapture(config);
             });
             if (mediaEnabled) initializeFastModel(config, fastConfig, startupSession);
             if (!running || screenRetirementFailed || captureEpoch.token() != epoch
@@ -1466,7 +1470,16 @@ final class AccessibilityLegacyPipeline {
                 if (isCurrentCapture(epoch)) deactivateRecognition();
             });
         } finally {
+            passiveWarmup = null;
             initializing.set(false);
+        }
+    }
+
+    // Activation and model initialization both report readiness on main. The second
+    // notification must not invalidate an in-flight foreground lookup or dispatch.
+    private void beginVisualCapture(DetectorConfig config) {
+        if (screenshotScheduler.startIfInactive()) {
+            DiagnosticsRepository.begin(DIAGNOSTICS_MODE, config.getInferenceResolution());
         }
     }
 
@@ -7179,7 +7192,16 @@ final class AccessibilityLegacyPipeline {
             scheduleIdleRetirement();
             Log.i(TAG, "Recognition activated for foreground package " + foregroundPackage);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                // Queue active initialization before admitting a frame. Both use the
+                // capture worker to enqueue onto the same serial inference worker.
                 schedulePipelineInitialization();
+                PassiveWarmup warmup = passiveWarmup;
+                if (warmup != null && warmup.config() == detectorConfig
+                        && censorScreen.isCurrent(warmup.screenGeneration())
+                        && !config.getEnabledCategories().isEmpty()
+                        && running && recognitionActive && !screenRetirementFailed) {
+                    beginVisualCapture(config);
+                }
             }
             try {
                 startExperimentalAnchorSampler();

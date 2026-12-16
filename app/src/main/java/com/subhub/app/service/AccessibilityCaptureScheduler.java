@@ -43,6 +43,12 @@ final class AccessibilityCaptureScheduler {
         this.minimumIntervalMillis = minimumIntervalMillis;
     }
 
+    synchronized boolean startIfInactive() {
+        if (active) return false;
+        start();
+        return true;
+    }
+
     synchronized void start() {
         cancelTimer();
         session++;

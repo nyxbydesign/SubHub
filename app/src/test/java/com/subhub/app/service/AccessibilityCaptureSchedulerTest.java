@@ -117,6 +117,25 @@ public final class AccessibilityCaptureSchedulerTest {
         assertEquals(2, h.admissions);
     }
 
+    @Test public void modelReadinessDoesNotRestartCaptureDuringForegroundLookup() {
+        Harness h = new Harness();
+        assertTrue(h.scheduler.startIfInactive());
+        h.runAt(0);
+        long first = h.scheduler.acquire(h.now);
+        h.advance(100);
+        assertFalse(h.scheduler.startIfInactive());
+        assertTrue(h.scheduler.dispatched(first, h.now));
+        assertEquals(1, h.admissions);
+        assertEquals(0, h.liveTasks());
+        assertTrue(h.scheduler.finish(first, h.now));
+        assertEquals(434, h.pendingAt());
+        assertFalse(h.scheduler.startIfInactive());
+        assertEquals(434, h.pendingAt());
+        h.scheduler.stop();
+        assertTrue(h.scheduler.startIfInactive());
+        assertEquals(434, h.pendingAt());
+    }
+
     @Test public void inFlightRequestDoesNotBusyPollOrOverlap() {
         Harness h = new Harness();
         h.scheduler.start();
