@@ -62,7 +62,7 @@ public final class SceneMotionIntegrationAndroidTest {
     @SuppressWarnings("unchecked")
     private static void exerciseTemporaryCoverage(AccessibilityLegacyPipeline service,
             com.subhub.app.overlay.OverlayController overlay, String action) throws Exception {
-        var slot = (QualityPresentationSlot<Object>) field(service, "pendingLateQualityPresentation");
+        var slot = (QualityPresentationSlot<Object, Object>) field(service, "pendingLateQualityPresentation");
         var stamp = new LateQualityPresentationGate.Stamp(2, 0, 1, "feed", 0, 0,
                 0, 0, 500, 1000, 500, 1000, 7, false);
         var durable = face(20).withObservation(Detection.ObservationSource.QUALITY_VISUAL,
@@ -76,12 +76,11 @@ public final class SceneMotionIntegrationAndroidTest {
         Object newer = construct("LateQualityPresentation", frame, List.of(), now);
         Object basis = construct("DisplayedQualityBasis", overlay, stamp, true, List.of(), List.of(durable),
                 com.subhub.app.detection.RenderSourceReference.UNKNOWN);
-        AccessibilityPipelineFixture.set(service, "displayedQualityBasis", basis);
         slot.getAndSet(source);
         assertTrue(slot.acquire(source, false));
         overlay.updateWorldWithCache(List.of(), List.of(durable, temporary), 500, 1000,
                 null, 0, 0, 0, 0, 500, 1000);
-        slot.markDisplayed(source);
+        slot.markDisplayed(source, basis);
         assertEquals(2, overlay.admittedCachedRegionCount(List.of(durable, temporary)));
         slot.getAndSet(newer);
         if (action.equals("motion")) {
@@ -99,6 +98,7 @@ public final class SceneMotionIntegrationAndroidTest {
             assertSame(newer, slot.get());
         }
         assertNull(slot.displayed());
+        assertNull(slot.basis());
         assertEquals(0, overlay.admittedCachedRegionCount(List.of(temporary)));
         assertEquals(action.equals("navigation") ? 0 : 1, overlay.admittedCachedRegionCount(List.of(durable)));
     }

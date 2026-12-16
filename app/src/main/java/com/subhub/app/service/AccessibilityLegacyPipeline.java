@@ -427,10 +427,9 @@ final class AccessibilityLegacyPipeline {
     private final AtomicLong qualityInferenceCancelledRuns = new AtomicLong();
     private volatile QualityContention qualityContention = QualityContention.CLEAR;
     private final AtomicLong qualityReservationUntilUptime = new AtomicLong();
-    private final QualityPresentationSlot<LateQualityPresentation> pendingLateQualityPresentation =
+    private final QualityPresentationSlot<LateQualityPresentation, DisplayedQualityBasis> pendingLateQualityPresentation =
             new QualityPresentationSlot<>();
     private final AtomicBoolean immediateQualityScheduled = new AtomicBoolean();
-    private volatile DisplayedQualityBasis displayedQualityBasis;
     private final AtomicLong fastSubmissionSequence = new AtomicLong();
     private final AtomicLong qualityTilePassSequence = new AtomicLong();
     private final SceneTransactionCoordinator<Detection> sceneCoordinator =
@@ -3041,9 +3040,7 @@ final class AccessibilityLegacyPipeline {
 
     private void expireCurrentQualityPresentation(LateQualityPresentation source) {
         synchronized (pendingLateQualityPresentation) {
-            pendingLateQualityPresentation.compareAndSet(source, null);
-            if (!pendingLateQualityPresentation.clearDisplayed(source)) return;
-            DisplayedQualityBasis displayed = displayedQualityBasis;
+            DisplayedQualityBasis displayed = pendingLateQualityPresentation.expire(source);
             if (displayed == null || !running || !recognitionActive || overlay == null
                     || displayed.owner != overlay) return;
             boolean sameDocument = isCurrentVisualDocument(
@@ -3069,7 +3066,7 @@ final class AccessibilityLegacyPipeline {
         main.post(() -> postPipelineFrame(() -> {
             immediateQualityScheduled.set(false);
             LateQualityPresentation source = pendingLateQualityPresentation.get();
-            DisplayedQualityBasis displayed = displayedQualityBasis;
+            DisplayedQualityBasis displayed = pendingLateQualityPresentation.basis();
             if (source == null || displayed == null || displayed.owner != overlay || !running || !recognitionActive
                     || overlay == null
                     || source.immediatelyPresented.get()
@@ -3091,13 +3088,14 @@ final class AccessibilityLegacyPipeline {
                             source.scrollX, source.scrollY, displayed.tracks);
                     synchronized (pendingLateQualityPresentation) {
                         if (pendingLateQualityPresentation.get() != source
+                                || pendingLateQualityPresentation.basis() != displayed
                                 || !source.immediatelyPresented.compareAndSet(false, true)) return;
                         // Keep the normal FAST handoff until another observation confirms this one.
                         List<Detection> combined = new ArrayList<>(displayed.baseRegions);
                         combined.addAll(additions);
                         overlay.updateWorldCache(combined, source.sourceWidth, source.sourceHeight,
                                 source.scrollX, source.scrollY, source.viewportWidth, source.viewportHeight);
-                        pendingLateQualityPresentation.markDisplayed(source);
+                        pendingLateQualityPresentation.markDisplayed(source, displayed);
                         CensorLabLog.i(TAG, "QUALITY_IMMEDIATE_PRESENT"
                                 + " sourceFastSequence=" + source.fastSubmissionSequence
                                 + " regions=" + additions.size()
@@ -3163,10 +3161,7 @@ final class AccessibilityLegacyPipeline {
         synchronized (pendingLateQualityPresentation) {
             removed = pendingLateQualityPresentation.getAndSet(null);
             displayed = pendingLateQualityPresentation.displayed();
-            if (!restoreBase) {
-                displayedQualityBasis = null;
-                pendingLateQualityPresentation.markDisplayed(null);
-            }
+            if (!restoreBase || displayed == null) pendingLateQualityPresentation.clearDisplay();
         }
         if (displayed != null && restoreBase) {
             if (Looper.myLooper() == main.getLooper()) expireCurrentQualityPresentation(displayed);
@@ -3703,9 +3698,8 @@ final class AccessibilityLegacyPipeline {
                             requestedScrollX, requestedScrollY,
                             publicationViewport.width(), publicationViewport.height(), frameRenderReference);
                     boolean added = lateQualityPublished && !lateQualityRegions.isEmpty();
-                    pendingLateQualityPresentation.markDisplayed(added ? lateQualityForScene : null);
                     if (BuildConfig.IMMEDIATE_QUALITY_EXPERIMENT || added) {
-                        displayedQualityBasis = new DisplayedQualityBasis(overlay,
+                        DisplayedQualityBasis basis = new DisplayedQualityBasis(overlay,
                                 new LateQualityPresentationGate.Stamp(candidate.fastSubmissionSequence,
                                         requestedEpoch, candidate.visualDocumentEpoch, candidate.scrollSurfaceKey,
                                         activeScrollTelemetryToken, inferenceMotionGeneration,
@@ -3714,9 +3708,10 @@ final class AccessibilityLegacyPipeline {
                                         candidate.captureWindowId, candidate.scrollSurfaceKey.isEmpty()),
                                 !capturePhaseUncertain, BuildConfig.IMMEDIATE_QUALITY_EXPERIMENT
                                         ? renderTracks : Collections.emptyList(), cachedRenderRegions, frameRenderReference);
+                        pendingLateQualityPresentation.markDisplayed(added ? lateQualityForScene : null, basis);
                         scheduleImmediateQualityRefresh();
                     } else {
-                        displayedQualityBasis = null;
+                        pendingLateQualityPresentation.clearDisplay();
                     }
                 }
                 traceCalibrationScene(
@@ -4510,7 +4505,7 @@ final class AccessibilityLegacyPipeline {
                         && isCurrentVisualDocument(cacheDocument, cacheSurface)) {
                     // Shift and replace the cache together before the next draw.
                     // This cache query supersedes the last temporary addition and its expiry.
-                    pendingLateQualityPresentation.markDisplayed(null);
+                    pendingLateQualityPresentation.clearDisplay();
                     target.offsetContentWithWorldCache(
                             dx, dy, allowPrediction, effectiveAt, cachedForFrame,
                             cacheSourceWidth, cacheSourceHeight,

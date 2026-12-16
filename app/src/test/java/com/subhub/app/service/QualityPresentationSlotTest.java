@@ -10,7 +10,7 @@ public final class QualityPresentationSlotTest {
                 0, 0, 1344, 2992, 1344, 2992, window, true);
     }
 
-    private static boolean acquire(QualityPresentationSlot<Object> slot, Object source,
+    private static boolean acquire(QualityPresentationSlot<Object, String> slot, Object source,
             long sequence, long consumerSequence, long capturedAt, long now) {
         return LateQualityPresentationGate.decide(stamp(sequence, 3, 896),
                 stamp(consumerSequence, 3, 896), true, capturedAt, now, 2500)
@@ -23,7 +23,7 @@ public final class QualityPresentationSlotTest {
                 {1177, 348613633, 348614438, 348614822},
                 {1180, 348614998, 348615806, 348616157}};
         for (long[] row : timeline) {
-            QualityPresentationSlot<Object> slot = new QualityPresentationSlot<>();
+            QualityPresentationSlot<Object, String> slot = new QualityPresentationSlot<>();
             Object quality = new Object();
             slot.getAndSet(quality);
             assertTrue(acquire(slot, quality, row[0], row[0] + 1, row[1], row[2]));
@@ -38,7 +38,7 @@ public final class QualityPresentationSlotTest {
     }
 
     @Test public void heldKeyedHandoffCannotPublishAfterReversalOrOutage() {
-        var slot = new QualityPresentationSlot<Object>();
+        var slot = new QualityPresentationSlot<Object, String>();
         Object quality = new Object();
         slot.getAndSet(quality);
         Object held = slot.get();
@@ -61,25 +61,26 @@ public final class QualityPresentationSlotTest {
     }
 
     @Test public void keyedExpiryRetiresOnlyItsOwnDisplayWhenThereIsNoNextScreenshot() {
-        var slot = new QualityPresentationSlot<Object>();
+        var slot = new QualityPresentationSlot<Object, String>();
         Object first = new Object(), later = new Object();
         slot.getAndSet(first);
         assertTrue(slot.acquire(first, false));
-        slot.markDisplayed(first);
+        slot.markDisplayed(first, "first basis");
         assertNull(slot.get());
         assertSame(first, slot.displayed());
         slot.getAndSet(later);
-        assertTrue(slot.clearDisplayed(first));
+        assertEquals("first basis", slot.expire(first));
         assertNull(slot.displayed());
         assertSame(later, slot.get());
         assertTrue(slot.acquire(later, false));
-        slot.markDisplayed(later);
-        assertFalse(slot.clearDisplayed(first));
+        slot.markDisplayed(later, "later basis");
+        assertNull(slot.expire(first));
+        assertEquals("later basis", slot.basis());
         assertSame(later, slot.displayed());
     }
 
     @Test public void worldCacheHandoffIsStillSingleUse() {
-        QualityPresentationSlot<Object> slot = new QualityPresentationSlot<>();
+        QualityPresentationSlot<Object, String> slot = new QualityPresentationSlot<>();
         Object quality = new Object();
         slot.getAndSet(quality);
         assertTrue(slot.acquire(quality, false));
@@ -88,7 +89,7 @@ public final class QualityPresentationSlotTest {
     }
 
     @Test public void replacementIncludingEmptyEvidenceInvalidatesQueuedReaders() {
-        QualityPresentationSlot<Object> slot = new QualityPresentationSlot<>();
+        QualityPresentationSlot<Object, String> slot = new QualityPresentationSlot<>();
         Object old = new Object(), empty = new Object();
         slot.getAndSet(old);
         assertTrue(slot.acquire(old, true));
@@ -99,7 +100,7 @@ public final class QualityPresentationSlotTest {
     }
 
     @Test public void clearInvalidatesAnAlreadyAcquiredReader() {
-        QualityPresentationSlot<Object> slot = new QualityPresentationSlot<>();
+        QualityPresentationSlot<Object, String> slot = new QualityPresentationSlot<>();
         Object old = new Object();
         slot.getAndSet(old);
         assertTrue(slot.acquire(old, true));
@@ -108,37 +109,61 @@ public final class QualityPresentationSlotTest {
     }
 
     @Test public void expiryRemovesOldDisplayEvenWhenNewPendingResultNeverPublishes() {
-        QualityPresentationSlot<Object> slot = new QualityPresentationSlot<>();
+        QualityPresentationSlot<Object, String> slot = new QualityPresentationSlot<>();
         Object old = new Object(), newer = new Object();
         slot.getAndSet(old);
-        slot.markDisplayed(old);
+        slot.markDisplayed(old, "old basis");
         slot.getAndSet(newer);
         assertFalse(slot.compareAndSet(old, null));
-        assertTrue(slot.clearDisplayed(old));
+        assertEquals("old basis", slot.expire(old));
         assertSame(newer, slot.get());
-        assertFalse(slot.clearDisplayed(old));
+        assertNull(slot.expire(old));
     }
 
     @Test public void oldExpiryCannotEraseANewerDisplay() {
-        QualityPresentationSlot<Object> slot = new QualityPresentationSlot<>();
+        QualityPresentationSlot<Object, String> slot = new QualityPresentationSlot<>();
         Object old = new Object(), newer = new Object();
-        slot.markDisplayed(old);
-        slot.markDisplayed(newer);
-        assertFalse(slot.clearDisplayed(old));
-        assertTrue(slot.clearDisplayed(newer));
+        slot.markDisplayed(old, "old basis");
+        slot.markDisplayed(newer, "newer basis");
+        assertNull(slot.expire(old));
+        assertEquals("newer basis", slot.expire(newer));
     }
 
     @Test public void expiryStillRemovesDisplayAfterWorkerDiscardsExpiredPendingSource() {
-        QualityPresentationSlot<Object> slot = new QualityPresentationSlot<>();
+        QualityPresentationSlot<Object, String> slot = new QualityPresentationSlot<>();
         Object old = new Object();
         slot.getAndSet(old);
-        slot.markDisplayed(old);
+        slot.markDisplayed(old, "old basis");
         assertTrue(slot.compareAndSet(old, null));
-        assertTrue(slot.clearDisplayed(old));
+        assertEquals("old basis", slot.expire(old));
+    }
+
+    @Test public void cacheReentryReleasesBothDisplayReferencesWithoutConsumingTheNextSource() {
+        var slot = new QualityPresentationSlot<Object, String>();
+        Object old = new Object(), next = new Object();
+        slot.markDisplayed(old, "before scroll");
+        slot.getAndSet(next);
+        slot.clearDisplay();
+        assertNull(slot.displayed());
+        assertNull(slot.basis());
+        assertNull(slot.expire(old));
+        assertSame(next, slot.get());
+    }
+
+    @Test public void pendingExpiryCannotTakeTheCurrentFastOnlyBasis() {
+        var slot = new QualityPresentationSlot<Object, String>();
+        Object pending = new Object();
+        slot.markDisplayed(null, "current fast");
+        slot.getAndSet(pending);
+        assertNull(slot.expire(pending));
+        assertNull(slot.get());
+        assertEquals("current fast", slot.basis());
+        slot.clearDisplay();
+        assertNull(slot.basis());
     }
 
     @Test public void repeatedReadsNeverRenewCaptureAge() {
-        QualityPresentationSlot<Object> slot = new QualityPresentationSlot<>();
+        QualityPresentationSlot<Object, String> slot = new QualityPresentationSlot<>();
         Object quality = new Object();
         slot.getAndSet(quality);
         for (long now : new long[]{1200, 1500, 2000, 3000, 3500}) {

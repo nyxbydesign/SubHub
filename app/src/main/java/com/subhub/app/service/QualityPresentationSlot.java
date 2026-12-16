@@ -1,21 +1,34 @@
 package com.subhub.app.service;
 
 /** One replaceable presentation, not a durable detection cache. Identity is the publication fence. */
-final class QualityPresentationSlot<T> {
+final class QualityPresentationSlot<T, B> {
     private T value;
     private T displayed;
+    private B basis;
 
     synchronized T get() { return value; }
-
     synchronized T displayed() { return displayed; }
+    synchronized B basis() { return basis; }
 
-    synchronized void markDisplayed(T source) { displayed = source; }
+    /** A FAST-only display may provide a basis before any optional refinement arrives. */
+    synchronized void markDisplayed(T source, B restoreBasis) {
+        basis = java.util.Objects.requireNonNull(restoreBasis);
+        displayed = source;
+    }
 
-    /** Pending replacement is not proof that a different source reached the screen. */
-    synchronized boolean clearDisplayed(T expected) {
-        if (displayed != expected) return false;
+    synchronized void clearDisplay() {
         displayed = null;
-        return true;
+        basis = null;
+    }
+
+    /** Release exactly this source and return only the geometry it actually overlaid. */
+    synchronized B expire(T source) {
+        if (source == null) return null;
+        if (value == source) value = null;
+        if (displayed != source) return null;
+        B restore = basis;
+        clearDisplay();
+        return restore;
     }
 
     synchronized T getAndSet(T replacement) {
