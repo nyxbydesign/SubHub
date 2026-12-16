@@ -267,7 +267,6 @@ final class AccessibilityLegacyPipeline {
         synchronized (worldCacheLock) {
             contentSpaceRegionCache.clear();
             qualityBackfillCoordinator.clear();
-            resetWorldCacheQueryLocked();
             if (spatialCacheExperiment) spatialRegionCache.clear();
         }
         clearVisualGeometryHistory();
@@ -505,10 +504,6 @@ final class AccessibilityLegacyPipeline {
             AccessibilitySurfaceIdentityResolver.CONFIDENCE_LOW;
     private volatile long activeScrollSurfaceLastTrustedUptime;
     private volatile int activeScrollSurfaceLowReuseCount;
-    private long lastWorldCacheQueryX = Long.MIN_VALUE;
-    private long lastWorldCacheQueryY = Long.MIN_VALUE;
-    private long lastWorldCacheQueryDocument = Long.MIN_VALUE;
-    private String lastWorldCacheQuerySurface = "";
     
     private AccessibilityTaskQueues pipelineCallbacks = new AccessibilityTaskQueues();
     private final OwnedCaptureLifetime nativeScreenshotRequests = new OwnedCaptureLifetime();
@@ -4172,7 +4167,6 @@ final class AccessibilityLegacyPipeline {
             activeScrollSurfaceLowReuseCount = 0;
             document = changed ? advanceVisualDocument()
                     : visualDocumentEpoch.get();
-            if (changed) resetWorldCacheQueryLocked();
         }
         if (producerChanged) {
             cancelQualityRetrySchedule();
@@ -4212,7 +4206,6 @@ final class AccessibilityLegacyPipeline {
             activeScrollSurfaceLastTrustedUptime = 0L;
             activeScrollSurfaceLowReuseCount = 0;
             document = advanceVisualDocument();
-            resetWorldCacheQueryLocked();
         }
         invalidateCurrentScene("world-surface-low-confidence");
         cancelQualityRetrySchedule();
@@ -4246,7 +4239,6 @@ final class AccessibilityLegacyPipeline {
             activeScrollSurfaceLastTrustedUptime = 0L;
             activeScrollSurfaceLowReuseCount = 0;
             document = advanceVisualDocument();
-            resetWorldCacheQueryLocked();
         }
         // A structural reset starts a new document even if Android reuses the same application
         // window. Let the next screenshot establish a fresh document-scoped provisional surface;
@@ -4371,8 +4363,6 @@ final class AccessibilityLegacyPipeline {
                     expectedDocument, surface, now, cameraX, cameraY,
                     sourceWidth, sourceHeight, viewportWidth, viewportHeight);
             entries = contentSpaceRegionCache.size();
-            rememberWorldCacheQueryLocked(
-                    expectedDocument, surface, cameraX, cameraY);
         }
         CensorLabLog.i(TAG, "WORLD_CACHE_QUERY source=" + source
                 + " entries=" + entries
@@ -4386,40 +4376,6 @@ final class AccessibilityLegacyPipeline {
                 + " cacheWriteAccepted=" + cacheWriteAccepted
                 + " sourceGeneration=" + expectedMotionGeneration);
         return cached;
-    }
-
-    private void resetWorldCacheQueryLocked() {
-        lastWorldCacheQueryX = Long.MIN_VALUE;
-        lastWorldCacheQueryY = Long.MIN_VALUE;
-        lastWorldCacheQueryDocument = Long.MIN_VALUE;
-        lastWorldCacheQuerySurface = "";
-    }
-
-    private void rememberWorldCacheQueryLocked(
-            long document, String surface, long cameraX, long cameraY) {
-        lastWorldCacheQueryDocument = document;
-        lastWorldCacheQuerySurface = surface == null ? "" : surface;
-        lastWorldCacheQueryX = cameraX;
-        lastWorldCacheQueryY = cameraY;
-    }
-
-    private boolean shouldRefreshWorldCacheQueryLocked(
-            long document,
-            String surface,
-            long cameraX,
-            long cameraY,
-            int viewportWidth,
-            int viewportHeight) {
-        if (contentSpaceRegionCache.size() == 0) return false;
-        if (document != lastWorldCacheQueryDocument
-                || !(surface == null ? "" : surface).equals(lastWorldCacheQuerySurface)) {
-            return true;
-        }
-        long xThreshold = Math.max(96L, Math.max(1, viewportWidth) / 3L);
-        long yThreshold = Math.max(96L, Math.max(1, viewportHeight) / 3L);
-        return lastWorldCacheQueryX == Long.MIN_VALUE
-                || Math.abs(cameraX - lastWorldCacheQueryX) >= xThreshold
-                || Math.abs(cameraY - lastWorldCacheQueryY) >= yThreshold;
     }
 
     CaptureCamera.Pose scrollSnapshot() { return cameraState.pose(); }
@@ -4574,7 +4530,17 @@ final class AccessibilityLegacyPipeline {
         int cacheSourceWidth = latestCaptureWidth;
         int cacheSourceHeight = latestCaptureHeight;
         ScrollPosition cacheCamera = currentScrollPosition();
-        Rect cacheViewport = screenBounds();
+        // An incremental shift needs no display query. A cache replacement always uses fresh
+        // metrics and rechecks the camera threshold under the same lock as the region query.
+        boolean spatial = spatialTrackingExperiment || spatialCacheExperiment;
+        boolean hasSurface = cacheSurface != null && !cacheSurface.isEmpty()
+                && cacheSourceWidth > 0 && cacheSourceHeight > 0;
+        boolean checkViewport = spatial || (hasSurface && (frameRequest != null || target == null
+                || target != overlay || !target.matchesLaidOutViewport(cacheSourceWidth, cacheSourceHeight)
+                || contentSpaceRegionCache.needsViewportQuery(cacheDocument, cacheSurface,
+                        cacheCamera.scrollX, cacheCamera.scrollY, cacheSourceWidth, cacheSourceHeight,
+                        cacheSourceWidth, cacheSourceHeight)));
+        Rect cacheViewport = checkViewport ? screenBounds() : null;
         List<Detection> reentryRegions = Collections.emptyList();
         boolean refreshedCacheWindow = false;
         SpatialRegionCache.Frame eventSourceFrame = null;
@@ -4597,21 +4563,17 @@ final class AccessibilityLegacyPipeline {
                         source.eventX, source.eventY, cacheCamera.scrollX, cacheCamera.scrollY);
             }
             refreshedCacheWindow = true;
-        } else if (cacheSurface != null && !cacheSurface.isEmpty()
-                && cacheSourceWidth > 0 && cacheSourceHeight > 0) {
+        } else if (cacheViewport != null) {
             synchronized (worldCacheLock) {
                 if (isCurrentVisualDocument(cacheDocument, cacheSurface)
-                        && shouldRefreshWorldCacheQueryLocked(
-                        cacheDocument, cacheSurface,
-                        cacheCamera.scrollX, cacheCamera.scrollY,
+                        && contentSpaceRegionCache.needsViewportQuery(cacheDocument, cacheSurface,
+                        cacheCamera.scrollX, cacheCamera.scrollY, cacheSourceWidth, cacheSourceHeight,
                         cacheViewport.width(), cacheViewport.height())) {
                     reentryRegions = contentSpaceRegionCache.queryNearAsScreenDetections(
                             cacheDocument, cacheSurface, SystemClock.uptimeMillis(),
                             cacheCamera.scrollX, cacheCamera.scrollY,
                             cacheSourceWidth, cacheSourceHeight,
                             cacheViewport.width(), cacheViewport.height());
-                    rememberWorldCacheQueryLocked(cacheDocument, cacheSurface,
-                            cacheCamera.scrollX, cacheCamera.scrollY);
                     refreshedCacheWindow = true;
                 }
             }
@@ -6365,7 +6327,6 @@ final class AccessibilityLegacyPipeline {
             activeScrollSurfaceLastTrustedUptime = 0L;
             activeScrollSurfaceLowReuseCount = 0;
             document = advanceVisualDocument();
-            resetWorldCacheQueryLocked();
         }
         invalidateCurrentScene("world-surface-provisional");
         cancelQualityRetrySchedule();

@@ -363,6 +363,13 @@ public final class OverlayController implements AutoCloseable {
         });
     }
 
+    /** Main-thread hint for avoiding a metrics read, never authority to present new regions. */
+    public boolean matchesLaidOutViewport(int width, int height) {
+        return android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+                && attached && !closureStarted && view.isAttachedToWindow() && view.isLaidOut()
+                && !view.isLayoutRequested() && view.getWidth() == width && view.getHeight() == height;
+    }
+
     public void offsetContent(int deltaX, int deltaY) {
         dependencies.command(() -> {
             offsetContent(deltaX, deltaY, true);

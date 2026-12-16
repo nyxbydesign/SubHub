@@ -102,6 +102,8 @@ final class ContentSpaceRegionCache {
     private int sourceHeight;
     private int viewportWidth;
     private int viewportHeight;
+    private long queryX, queryY;
+    private boolean queried;
     private long activeDocumentEpoch;
     private String activeSurfaceKey;
     private boolean contextSet;
@@ -294,6 +296,16 @@ final class ContentSpaceRegionCache {
         }
     }
 
+    /** Only the camera of a completed query in this geometry can cover another scroll step. */
+    synchronized boolean needsViewportQuery(long document, String surface, long cameraX, long cameraY,
+            int width, int height, int displayWidth, int displayHeight) {
+        if (entryCount == 0) return false;
+        return !queried || document != activeDocumentEpoch || !activeSurfaceKey.equals(surface)
+                || !geometryMatches(width, height, displayWidth, displayHeight)
+                || Math.abs(cameraX - queryX) >= Math.max(96L, viewportWidth / 3L)
+                || Math.abs(cameraY - queryY) >= Math.max(96L, viewportHeight / 3L);
+    }
+
     synchronized List<Detection> queryNearAsScreenDetections(
             long documentEpoch,
             String surfaceKey,
@@ -316,6 +328,9 @@ final class ContentSpaceRegionCache {
             return Collections.emptyList();
         }
         activateContext(documentEpoch, safeSurface);
+        queryX = cameraX;
+        queryY = cameraY;
+        queried = true;
         evictExpired(Math.max(0L, nowUptimeMillis));
         if (entryCount == 0) return Collections.emptyList();
         armDormantAfterViewportDeparture(cameraX, cameraY);
@@ -738,6 +753,7 @@ final class ContentSpaceRegionCache {
     }
 
     private int clearEntries() {
+        queried = false;
         int removed = entryCount;
         for (int slot = 0; slot < MAX_ENTRIES; slot++) {
             classNames[slot] = null;

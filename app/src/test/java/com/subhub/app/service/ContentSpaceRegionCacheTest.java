@@ -16,6 +16,29 @@ import java.util.Collections;
 import java.util.List;
 
 public final class ContentSpaceRegionCacheTest {
+    @Test public void reentryTracksQueryCameraAcrossReversalAndRejectsChangedGeometry() {
+        ContentSpaceRegionCache cache = new ContentSpaceRegionCache();
+        var seen = List.of(observation(7, 100, 300, 200, 240, 2, false));
+        cache.observeCommittedScene(1, "feed", 100, 0, 0, 1344, 2992, 1344, 2992, false, seen);
+        assertTrue(cache.needsViewportQuery(1, "feed", 0, 0, 1344, 2992, 1344, 2992));
+        cache.queryNearAsScreenDetections(1, "feed", 101, 0, 0, 1344, 2992, 1344, 2992);
+        assertFalse(cache.needsViewportQuery(1, "feed", 0, 583, 1344, 2992, 1344, 2992));
+        assertTrue(cache.needsViewportQuery(1, "feed", 0, 1350, 1344, 2992, 1344, 2992));
+        cache.queryNearAsScreenDetections(1, "feed", 102, 0, 1350, 1344, 2992, 1344, 2992);
+        assertFalse(cache.needsViewportQuery(1, "feed", 447, 354, 1344, 2992, 1344, 2992));
+        assertTrue(cache.needsViewportQuery(1, "feed", 448, 354, 1344, 2992, 1344, 2992));
+        assertTrue(cache.needsViewportQuery(1, "feed", 0, 353, 1344, 2992, 1344, 2992));
+        assertTrue(cache.needsViewportQuery(2, "feed", 0, 1350, 1344, 2992, 1344, 2992));
+        assertTrue(cache.needsViewportQuery(1, "other", 0, 1350, 1344, 2992, 1344, 2992));
+        assertTrue(cache.needsViewportQuery(1, "feed", 0, 1350, 1344, 2856, 1344, 2992));
+        assertTrue(cache.needsViewportQuery(1, "feed", 0, 1350, 1344, 2992, 2992, 1344));
+        assertTrue(cache.queryNearAsScreenDetections(1, "feed", 103, 0, 1350,
+                1344, 2992, 2992, 1344).isEmpty());
+        assertEquals(0, cache.size());
+        cache.observeCommittedScene(1, "feed", 104, 0, 1350, 1344, 2992, 2992, 1344, false, seen);
+        assertTrue(cache.needsViewportQuery(1, "feed", 0, 1350, 1344, 2992, 2992, 1344));
+    }
+
     @Test public void confirmedRegionLeavesAndReturnsWithoutAnotherObservation() {
         ContentSpaceRegionCache cache = new ContentSpaceRegionCache();
         cache.observeCommittedScene(1L, "chrome|7|webview", 1_000L,
