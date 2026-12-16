@@ -124,14 +124,15 @@ class ReleaseCandidatePolicyTest(unittest.TestCase):
         self.assertNotEqual(refused.returncode, 0)
         self.assertNotIn(b'policy verified', refused.stdout)
 
-    def test_workflow_wires_both_flag_and_verified_packaged_value(self):
+    def test_private_update_code_does_not_select_an_engine(self):
         source = (Path(__file__).resolve().parents[1] / '.github/workflows/release.yml').read_text(encoding='utf-8')
-        self.assertIn('replacement_lab_candidate:', source)
-        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.replacement_lab_candidate || false", source)
-        self.assertIn('--replacement-lab-candidate "$REPLACEMENT_LAB_CANDIDATE"', source)
-        self.assertIn('-PreplacementLabCandidate=${REPLACEMENT_LAB_CANDIDATE}', source)
-        self.assertIn('REPLACEMENT_LAB_CANDIDATE = ${REPLACEMENT_LAB_CANDIDATE};', source)
-        self.assertIn('"replacementLabCandidate": os.environ["REPLACEMENT_LAB_CANDIDATE"] == "true"', source)
+        self.assertIn('private_update_code:', source)
+        self.assertIn("github.event_name == 'workflow_dispatch' && inputs.private_update_code || false", source)
+        self.assertIn('--replacement-lab-candidate "$PRIVATE_UPDATE_CODE"', source)
+        self.assertNotIn('-PreplacementLabCandidate', source)
+        self.assertNotIn('replacement_lab_candidate:', source)
+        self.assertIn('REPLACEMENT_LAB_CANDIDATE = false;', source)
+        self.assertIn('"replacementLabCandidate": False', source)
 
     def test_workflow_private_provenance_records_actual_ci_identity(self):
         source = (Path(__file__).resolve().parents[1] / '.github/workflows/release.yml').read_text(encoding='utf-8')
@@ -139,7 +140,7 @@ class ReleaseCandidatePolicyTest(unittest.TestCase):
         self.assertIn('VERSION_CODE: ${{ steps.version.outputs.version_code }}', private)
         self.assertIn('"versionCode": int(os.environ["VERSION_CODE"])', private)
         self.assertIn('"ciRunNumber": int(os.environ["CI_RUN_NUMBER"])', private)
-        self.assertIn('"sharedCiVersion": os.environ["REPLACEMENT_LAB_CANDIDATE"] == "true"', private)
+        self.assertIn('"sharedCiVersion": os.environ["PRIVATE_UPDATE_CODE"] == "true"', private)
 
     def test_actual_workflow_shell_keeps_metadata_and_gradle_ci_identity_aligned(self):
         # Exercise the actual shell blocks, replacing only external commands with inert functions.
@@ -153,13 +154,13 @@ class ReleaseCandidatePolicyTest(unittest.TestCase):
         version = textwrap.dedent('          if [[ "$DEV_BUILD" == "true" ]]; then\n' + version)
         build = source.split('          build_args=(', 1)[1].split('          if [[ "$PUBLISH_RELEASE" == "true" ]]; then', 1)[0]
         build = textwrap.dedent('          build_args=(' + build)
-        for dev, publish, replacement, release_candidate, expected_ci in (
+        for dev, publish, private_code, release_candidate, expected_ci in (
                 (True, True, False, '', True), (True, True, False, '0.9-rc1', True),
                 (False, True, False, '', True), (False, False, True, '', True),
                 (False, False, False, '', False)):
-            with self.subTest(dev=dev, publish=publish, replacement=replacement, rc=release_candidate):
+            with self.subTest(dev=dev, publish=publish, private_code=private_code, rc=release_candidate):
                 environment = dict(os.environ, DEV_BUILD=str(dev).lower(), PUBLISH_RELEASE=str(publish).lower(),
-                    REPLACEMENT_LAB_CANDIDATE=str(replacement).lower(), CI_RUN_NUMBER='128', DEV_SEQUENCE='2',
+                    PRIVATE_UPDATE_CODE=str(private_code).lower(), CI_RUN_NUMBER='128', DEV_SEQUENCE='2',
                     RELEASE_TAG='v0.6.5', GITHUB_OUTPUT='unused', IMMEDIATE_QUALITY_EXPERIMENT='false',
                     RESOLVED_RC=release_candidate, RELEASE_CANDIDATE=release_candidate)
                 code = 'set -euo pipefail\npython3() { printf "%s\\n" "$*"; }\ngit() { return 0; }\n' + version

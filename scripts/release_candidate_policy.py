@@ -10,13 +10,13 @@ def boolean(value):
     return value == 'true'
 
 
-def validate(event_name, publish_release, immediate_quality_experiment, replacement_lab_candidate,
+def validate(event_name, publish_release, immediate_quality_experiment, private_update_code,
              ref_type='', ref_name=''):
-    flags = (immediate_quality_experiment, replacement_lab_candidate)
+    flags = (immediate_quality_experiment, private_update_code)
     if type(publish_release) is not bool or any(type(flag) is not bool for flag in flags):
         raise ValueError('Candidate policy requires Boolean flags')
     if any(flags) and (event_name != 'workflow_dispatch' or publish_release):
-        raise ValueError('Experimental flags require a manual private signed build')
+        raise ValueError('Private options require a manual private signed build')
     if event_name == 'push':
         if ref_type not in ('branch', 'tag'):
             raise ValueError('Push publication requires the actual Git ref type')
@@ -31,11 +31,12 @@ def main():
     parser.add_argument('--ref-name', default='')
     parser.add_argument('--publish-release', required=True)
     parser.add_argument('--immediate-quality-experiment', required=True)
-    parser.add_argument('--replacement-lab-candidate', required=True)
+    # Keep the CLI spelling compatible with workflows that check out a different build ref.
+    parser.add_argument('--replacement-lab-candidate', dest='private_update_code', required=True)
     args = parser.parse_args()
     try:
         validate(args.event_name, boolean(args.publish_release),
-                 boolean(args.immediate_quality_experiment), boolean(args.replacement_lab_candidate),
+                 boolean(args.immediate_quality_experiment), boolean(args.private_update_code),
                  args.ref_type, args.ref_name)
     except ValueError as error:
         parser.error(str(error))

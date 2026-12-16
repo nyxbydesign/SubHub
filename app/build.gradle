@@ -20,7 +20,6 @@ if (ciReleaseCandidate != null) {
     }
     if (!devBuild || ciRunNumber == null || !validCandidate
             || project.findProperty('immediateQualityExperiment') == 'true'
-            || project.findProperty('replacementLabCandidate') == 'true'
             || ciReleaseCandidate != releaseVersion.getProperty('RELEASE_CANDIDATE')) {
         throw new GradleException('Release candidate identity requires the configured development CI release')
     }
@@ -44,9 +43,8 @@ if (ciRunNumber != null) {
     throw new GradleException('Development release identity requires ciRunNumber')
 }
 
-def replacementLabCandidate = project.findProperty('replacementLabCandidate') ?: 'false'
-if (!(replacementLabCandidate in ['true', 'false'])) {
-    throw new GradleException('replacementLabCandidate must be true or false')
+if ((project.findProperty('replacementLabCandidate') ?: 'false') != 'false') {
+    throw new GradleException('The alternate Censor engine is no longer selectable')
 }
 
 def signingStorePath = System.getenv('SUBHUB_SIGNING_STORE_FILE')
@@ -80,7 +78,8 @@ android {
                 '"' + java.time.LocalDate.now(java.time.ZoneOffset.UTC).toString() + '"'
         buildConfigField 'boolean', 'IMMEDIATE_QUALITY_EXPERIMENT',
                 (project.findProperty('immediateQualityExperiment') == 'true' ? 'true' : 'false')
-        buildConfigField 'boolean', 'REPLACEMENT_LAB_CANDIDATE', replacementLabCandidate
+        // Preserve the canonical build profile consumed by verification tools.
+        buildConfigField 'boolean', 'REPLACEMENT_LAB_CANDIDATE', 'false'
         buildConfigField 'boolean', 'BUNDLED_RELEASE_CANDIDATE',
                 (ciReleaseCandidate != null ? 'true' : 'false')
 
