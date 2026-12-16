@@ -191,6 +191,27 @@ final class AccessibilityScrollMotionResolver {
         firstVisibleIndex = currentFrom;
     }
 
+    /** Classify only direct structural positions and unowned vertical delta reports. */
+    static ScrollCompanionDeduplicator.WebSample webSample(AccessibilityEvent event,
+            AccessibilitySurfaceIdentityResolver.Identity identity, int window, long sourceTime,
+            long cameraY, int screenDy) {
+        if (!identity.sourcePresent || identity.traversalFailed || window < 0 || identity.windowId != window
+                || event.getEventTime() != sourceTime || event.getScrollX() != 0 || event.getMaxScrollX() != 0
+                || event.getFromIndex() != -1 || event.getToIndex() != -1) return null;
+        boolean position = identity.ownerDepth == 0
+                && identity.ownerKind == AccessibilitySurfaceIdentityResolver.OWNER_STRUCTURAL
+                && "android.webkit.WebView".equals(event.getClassName())
+                && event.getMaxScrollY() > 0 && event.getItemCount() == 0;
+        boolean delta = identity.ownerDepth == -1
+                && identity.ownerKind == AccessibilitySurfaceIdentityResolver.OWNER_NONE
+                && event.getMaxScrollY() == 0 && event.getItemCount() == -1
+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && event.getScrollDeltaX() == 0
+                && event.getScrollDeltaY() == -screenDy;
+        return position || delta
+                ? new ScrollCompanionDeduplicator.WebSample(window, cameraY, event.getScrollY(), event.getMaxScrollY())
+                : null;
+    }
+
     static String surfaceKey(AccessibilityEvent event) {
         if (event == null) return "";
         String packageName = event.getPackageName() == null

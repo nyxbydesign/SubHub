@@ -593,6 +593,19 @@ public final class NativeImageSizeAndroidTest {
                 .put("platformRecycleInvalidationAsserted", false).put("modelOrPolicyAcceptanceAsserted", false);
     }
 
+    @Test public void windowBufferReportsItsOwnReadbackCapabilities() throws Exception {
+        try (Observation observation = observe("text", null)) {
+            JSONObject capture = records.getJSONObject(records.length() - 1);
+            assertEquals(observation.bitmap.getWidth(), capture.getInt("bufferWidth"));
+            assertEquals(observation.bitmap.getHeight(), capture.getInt("bufferHeight"));
+            assertEquals(1, capture.getInt("bufferLayers"));
+            assertTrue(capture.getInt("bufferFormat") > 0);
+            assertTrue(capture.has("bufferUsage"));
+            assertTrue(capture.has("bufferSrgb"));
+        }
+        passed = true;
+    }
+
     @Test public void nativeSmallViewsAndWholePaddedImagesUseActualWindowCapture() throws Exception {
         try (Observation text = observe("text", null)) {
             requireStableMetadata(text);
@@ -1391,10 +1404,16 @@ public final class NativeImageSizeAndroidTest {
         long dispatched = SystemClock.uptimeMillis(); lastCapture = dispatched;
         CountDownLatch captured = new CountDownLatch(1); AtomicReference<Bitmap> image = new AtomicReference<>();
         AtomicReference<Throwable> failure = new AtomicReference<>(); long[] callback = {-1};
+        JSONObject descriptor = new JSONObject();
         lease.service.takeScreenshotOfWindow(window, Runnable::run, new AccessibilityService.TakeScreenshotCallback() {
             @Override public void onSuccess(AccessibilityService.ScreenshotResult value) {
                 callback[0] = SystemClock.uptimeMillis();
                 try (HardwareBuffer buffer = value.getHardwareBuffer()) {
+                    descriptor.put("bufferWidth", buffer.getWidth()).put("bufferHeight", buffer.getHeight())
+                            .put("bufferLayers", buffer.getLayers()).put("bufferFormat", buffer.getFormat())
+                            .put("bufferUsage", buffer.getUsage())
+                            .put("bufferSrgb", android.graphics.ColorSpace.get(
+                                    android.graphics.ColorSpace.Named.SRGB).equals(value.getColorSpace()));
                     Bitmap hardware = Bitmap.wrapHardwareBuffer(buffer, value.getColorSpace());
                     if (hardware == null) throw new IllegalStateException("Missing hardware screenshot");
                     try { image.set(hardware.copy(Bitmap.Config.ARGB_8888, false)); } finally { hardware.recycle(); }
@@ -1422,7 +1441,7 @@ public final class NativeImageSizeAndroidTest {
                     .put("sourceRgbSha256", capturedRgb).put("rasterRgbSha256", rgbHash(rasterPixels))
                     .put("constructedFromActualCapture", true).put("callerPixelAliasRetained", false);
         } finally { rasterPixels.recycle(); }
-        JSONObject row = new JSONObject().put("command", selected).put("mode", mode).put("decision", result.decision.name())
+        JSONObject row = descriptor.put("command", selected).put("mode", mode).put("decision", result.decision.name())
                 .put("reason", result.reason.name()).put("layoutReason", result.layoutReason)
                 .put("arrivalMode", arrivalMode == null ? JSONObject.NULL : arrivalMode).put("afterCommand", afterCommand)
                 .put("syntheticOnly", true).put("realClientQualified", false).put("metadataComplete", before.completeReportedTree() && after.completeReportedTree())

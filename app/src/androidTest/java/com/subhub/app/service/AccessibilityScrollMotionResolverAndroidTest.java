@@ -37,6 +37,58 @@ public final class AccessibilityScrollMotionResolverAndroidTest {
         companion.recycle();
     }
 
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 28)
+    @Test public void provisionalWebViewBoundaryKeepsOneStepThenReverses() {
+        var resolver = new AccessibilityScrollMotionResolver();
+        var identities = new AccessibilitySurfaceIdentityResolver();
+        var rule = new ScrollCompanionDeduplicator();
+        long camera = 22966;
+        // source, receipt, absolute position (or -1 for a companion), content delta, camera after
+        int[][] steps = {
+                {455096, 455126, -1, 400, 23366},
+                {455512, 455531, 23366, -1, 23366},
+                {455650, 455658, 23606, -1, 23606},
+                {455670, 455684, -1, 240, 23606},
+                {456550, 456669, -1, -145, 23461}
+        };
+        for (int[] step : steps) {
+            boolean position = step[2] >= 0;
+            String name = position ? "android.webkit.WebView" : "android.view.View";
+            var identity = identities.resolveForNode(7, "com.example.feed",
+                    new AccessibilitySurfaceIdentityResolver.Node() {
+                        public boolean isScrollable() { return position; }
+                        public String uniqueId() { return null; }
+                        public String viewId() { return null; }
+                        public String className() { return name; }
+                        public AccessibilitySurfaceIdentityResolver.Node parent() { return null; }
+                        public void close() { }
+                    });
+            AccessibilityEvent event = scrollEvent();
+            try {
+                event.setClassName(name);
+                event.setEventTime(step[0]);
+                event.setScrollX(0);
+                event.setMaxScrollX(0);
+                event.setScrollY(position ? step[2] : 0);
+                event.setMaxScrollY(position ? 23606 : 0);
+                event.setScrollDeltaX(position ? -1 : 0);
+                event.setScrollDeltaY(step[3]);
+                event.setItemCount(position ? 0 : -1);
+                long producer = identity.telemetryToken();
+                var motion = resolver.resolve(event, 1344, 2992, Long.toString(producer));
+                var sample = AccessibilityScrollMotionResolver.webSample(event, identity, 7, step[0], camera, motion.dy);
+                org.junit.Assert.assertNotNull(sample);
+                org.junit.Assert.assertNull(AccessibilityScrollMotionResolver.webSample(
+                        event, identity, 8, step[0], camera, motion.dy));
+                boolean duplicate = rule.observe(4, 17, producer, 1344, 2992, false, true,
+                        motion.evidence, motion.dx, motion.dy, step[0], step[1], sample);
+                assertEquals(step[0] == 455670, duplicate);
+                if (!duplicate) camera -= motion.dy;
+                assertEquals(step[4], camera);
+            } finally { event.recycle(); }
+        }
+    }
+
     @Test public void explicitContentDeltaBecomesOppositeScreenMotion() {
         AccessibilityScrollMotionResolver resolver = new AccessibilityScrollMotionResolver();
         AccessibilityEvent event = scrollEvent();
