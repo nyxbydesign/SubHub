@@ -197,7 +197,12 @@ public final class AccessibilityCensorController implements AutoCloseable {
             @Override public void trace(CensorEngine.Trace trace) { observer.trace(trace); }
             @Override public void scrollReceived(ScrollMotionLedger.Receipt receipt) {
                 if (receipt.sample != null && scrollCurrent(receipt.sample.scope)
-                        && scrollPresentation.observe(receipt)) surfaceChanged();
+                        && scrollPresentation.observe(receipt)) {
+                    // The scroll reader delivers on main. Reserve the next display frame before
+                    // returning to the looper instead of queuing another main-thread message.
+                    if (Looper.myLooper() == Looper.getMainLooper()) surface.requestFrame();
+                    else surfaceChanged();
+                }
                 observer.scrollReceived(receipt);
             }
             @Override public void providerReady(SceneEngine.Lane lane, String provider, long millis) {
