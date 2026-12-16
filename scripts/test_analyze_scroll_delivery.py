@@ -52,6 +52,34 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(0, report["swipesWithDraw"])
         self.assertEqual(1, report["byCaptureInterval"]["outsideFailure"]["total"])
 
+    def test_layer_counts_distinguish_empty_text_and_legacy_inputs(self):
+        self.assertIsNone(analyze(replay())["inputLayers"])
+        for visual, text, label in ((0, 0, "empty"), (0, 1, "text"), (2, 0, "visual"), (1, 3, "both")):
+            lines = [line.replace("predictionPeakMs=32",
+                                  f"predictionPeakMs=32 visualCount={visual} textCount={text}")
+                     for line in replay()]
+            if label == "empty":
+                with self.assertRaisesRegex(ValueError, "empty input"):
+                    analyze(lines)
+                lines = [line for line in lines if "DRAW seq=" not in line]
+            report = analyze(lines)
+            self.assertEqual({label: 1}, report["inputLayers"])
+            self.assertEqual(0, report["populatedInputsWithoutOwnDraw"])
+            self.assertEqual(report["raw"], report["parsed"])
+            if label != "empty":
+                self.assertEqual(19, report["inputToOwnDrawLogMs"]["p50"])
+                self.assertEqual(1, analyze([line for line in lines if "DRAW seq=" not in line])
+                                 ["populatedInputsWithoutOwnDraw"])
+
+    def test_mixed_partial_or_invalid_counts_are_incomplete(self):
+        original = next(line for line in replay() if "INPUT seq=" in line)
+        for suffix in (" visualCount=0", " visualCount=-1 textCount=1", " textCount=0",
+                       " visualCount=1 textCount=1 extra=2"):
+            with self.assertRaises(ValueError):
+                analyze([line + suffix if line == original else line for line in replay()])
+        with self.assertRaisesRegex(ValueError, "Mixed INPUT schemas"):
+            analyze(replay() + [original + " visualCount=0 textCount=0"])
+
     def test_bad_record_or_ambiguous_origin_fails(self):
         for before, after in [("DRAW seq=1", "DRAW seq=2"), ("seq=1", "seq=1 extra=2"),
                               ("status=released", "status=lost"), ("INPUT seq=1", "INPUT seq=2"),

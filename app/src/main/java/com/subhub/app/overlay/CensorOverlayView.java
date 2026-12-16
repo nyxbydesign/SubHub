@@ -312,9 +312,7 @@ final class CensorOverlayView extends View {
         for (RenderTrackSnapshot track : textTracks) activeIds.add(track.id());
         solidRenderLayers.keySet().retainAll(activeIds);
         customImages.retainAssignments(activeIds);
-        setVisibility(tracks.isEmpty() && textTracks.isEmpty() ? INVISIBLE : VISIBLE);
-        postInvalidateOnAnimation();
-        scheduleNextFrame(tracksPublishedAtMillis);
+        publishLayers(tracksPublishedAtMillis);
     }
 
     /**
@@ -419,9 +417,7 @@ final class CensorOverlayView extends View {
         for (RenderTrackSnapshot track : textTracks) activeIds.add(track.id());
         solidRenderLayers.keySet().retainAll(activeIds);
         customImages.retainAssignments(activeIds);
-        setVisibility(tracks.isEmpty() && textTracks.isEmpty() ? INVISIBLE : VISIBLE);
-        postInvalidateOnAnimation();
-        scheduleNextFrame(tracksPublishedAtMillis);
+        publishLayers(tracksPublishedAtMillis);
     }
 
     /** Replaces only render memory; live tracks, source frame, tracker, and stats remain untouched. */
@@ -457,9 +453,7 @@ final class CensorOverlayView extends View {
                 tracks.size(), liveTracks.size(), liveTracks.size(),
                 cachedRegions == null ? 0 : cachedRegions.size(), cachedTracks.size());
         retainRenderAssignments();
-        setVisibility(tracks.isEmpty() && textTracks.isEmpty() ? INVISIBLE : VISIBLE);
-        postInvalidateOnAnimation();
-        scheduleNextFrame(nowMillis);
+        publishLayers(nowMillis);
     }
 
     private void updateVisualSteeringForDisplay(long nowMillis) {
@@ -610,9 +604,7 @@ final class CensorOverlayView extends View {
         for (RenderTrackSnapshot track : textTracks) activeIds.add(track.id());
         solidRenderLayers.keySet().retainAll(activeIds);
         customImages.retainAssignments(activeIds);
-        setVisibility(tracks.isEmpty() && textTracks.isEmpty() ? INVISIBLE : VISIBLE);
-        postInvalidateOnAnimation();
-        scheduleNextFrame(SystemClock.uptimeMillis());
+        publishLayers(SystemClock.uptimeMillis());
     }
 
     void setWorldTextDetections(
@@ -653,9 +645,27 @@ final class CensorOverlayView extends View {
         for (RenderTrackSnapshot track : textTracks) activeIds.add(track.id());
         solidRenderLayers.keySet().retainAll(activeIds);
         customImages.retainAssignments(activeIds);
-        setVisibility(tracks.isEmpty() && textTracks.isEmpty() ? INVISIBLE : VISIBLE);
-        postInvalidateOnAnimation();
+        publishLayers(nowMillis);
+    }
+
+    private void publishLayers(long nowMillis) {
+        if (tracks.isEmpty() && textTracks.isEmpty()) {
+            hideLayers();
+            return;
+        }
+        setVisibility(VISIBLE);
+        // Publication already runs on the UI thread. Dirty the next traversal immediately,
+        // just as an event offset does, without waiting for another animation callback.
+        invalidate();
         scheduleNextFrame(nowMillis);
+    }
+
+    private void hideLayers() {
+        motionDrawPending = false;
+        motionAnimationWasActive = false;
+        presentationFrameTimeMillis = -1L;
+        setVisibility(INVISIBLE);
+        stopFrameCallback();
     }
 
     void setNativeScrollSpline(boolean enabled) {
@@ -785,8 +795,7 @@ final class CensorOverlayView extends View {
         sourceFrameOffsetY = 0;
         releaseFrame();
         customImages.retainAssignments(new HashSet<>());
-        setVisibility(INVISIBLE);
-        stopFrameCallback();
+        hideLayers();
         invalidate();
     }
 
@@ -1831,7 +1840,8 @@ final class CensorOverlayView extends View {
         long now = SystemClock.uptimeMillis();
         motionSequence++;
         motionInputUptime = now;
-        motionDrawPending = true;
+        // An empty scene still advances both cameras, but owns no future draw.
+        motionDrawPending = !tracks.isEmpty() || !textTracks.isEmpty();
         if (forceTrace || now - lastMotionTraceInputUptime >= MOTION_TRACE_INTERVAL_MS) {
             lastMotionTraceInputUptime = now;
             dependencies.trace(MOTION_TAG, "INPUT seq=" + motionSequence + " source=" + source
@@ -1839,7 +1849,8 @@ final class CensorOverlayView extends View {
                     + " prediction="
                     + Math.round(viewportMotion.predictionAmplitude().x) + ','
                     + Math.round(viewportMotion.predictionAmplitude().y)
-                    + " predictionPeakMs=" + viewportMotion.predictionPeakMillis());
+                    + " predictionPeakMs=" + viewportMotion.predictionPeakMillis()
+                    + " visualCount=" + tracks.size() + " textCount=" + textTracks.size());
         }
     }
 

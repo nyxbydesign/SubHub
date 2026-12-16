@@ -1997,8 +1997,16 @@ final class AccessibilityLegacyPipeline {
             if (rowMotionShadow) {
                 long rowStarted = SystemClock.uptimeMillis();
                 long rowCpuStarted = android.os.Debug.threadCpuTimeNanos();
-                if (capturePhase.phaseUncertain) rowMotionObserver.clear();
-                else {
+                if (capturePhase.phaseUncertain) {
+                    rowMotionObserver.clear();
+                    // The armed emulator recorder can witness detector input even when its
+                    // camera is unresolved. Never feed these pixels into motion estimation.
+                    if (preparedFrameRecorder != null && isCurrentCapture(requestedEpoch)
+                            && request.matches(captureEpoch.token(), visualDocumentEpoch.get(),
+                                    activeApplicationWindowId.get())) {
+                        preparedFrameRecorder.offerPrepared(frame, capturePhase.screenshotUptimeMillis);
+                    }
+                } else {
                     int fw=frame.getWidth(), fh=frame.getHeight();
                     int[] rowPixels=new int[fw*fh];
                     frame.getPixels(rowPixels,0,fw,0,0,fw,fh);

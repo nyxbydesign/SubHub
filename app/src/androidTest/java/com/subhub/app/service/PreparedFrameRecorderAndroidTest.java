@@ -18,7 +18,9 @@ public final class PreparedFrameRecorderAndroidTest {
         Arrays.fill(first, 0xff123456);
         int[] second = new int[16];
         Arrays.fill(second, 0xff654321);
-        assertTrue(recorder.offer(first, 4, 4, 10));
+        Bitmap prepared = Bitmap.createBitmap(first, 4, 4, Bitmap.Config.ARGB_8888);
+        try { assertTrue(recorder.offerPrepared(prepared, 10)); }
+        finally { prepared.recycle(); }
         assertTrue(recorder.offer(second, 4, 4, 20));
         assertFalse(recorder.offer(second, 4, 4, 30));
         assertTrue(recorder.awaitFinished(5000));

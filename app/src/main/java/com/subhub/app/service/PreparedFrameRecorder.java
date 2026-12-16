@@ -50,6 +50,16 @@ final class PreparedFrameRecorder implements AutoCloseable {
                 });
     }
 
+    synchronized boolean offerPrepared(Bitmap frame, long timestamp) {
+        if (offered >= limit || writer.isShutdown() || frame == null || frame.isRecycled()
+                || timestamp < 0L || frame.getConfig() == Bitmap.Config.HARDWARE) return false;
+        int width = frame.getWidth(), height = frame.getHeight();
+        if (width < 1 || height < 1 || width > 512 || height > 512) return false;
+        int[] pixels = new int[width * height];
+        frame.getPixels(pixels, 0, width, 0, 0, width, height);
+        return offer(pixels, width, height, timestamp);
+    }
+
     /** Transfers the fresh pixel array; the caller must not mutate it after offering. */
     synchronized boolean offer(int[] pixels, int width, int height, long timestamp) {
         if (offered >= limit || writer.isShutdown()) return false;

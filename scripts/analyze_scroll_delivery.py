@@ -32,6 +32,7 @@ def require(ok, message):
 def parse(lines):
     rows = defaultdict(list)
     raw = Counter()
+    counted_inputs = None
     for line in lines:
         match = re.search(r"\b(ScreenshotA11y|SubHubReplay|CensorMotion):\s+(\w+)", line)
         if not match or match[2] not in FIELDS:
@@ -42,7 +43,16 @@ def parse(lines):
         require(record and record[4] == tag, f"Invalid monotonic {tag} record")
         tokens = record[5].split()
         fields = dict(token.split("=", 1) for token in tokens)
-        require(len(fields) == len(tokens) and set(fields) == set(FIELDS[tag].split()),
+        expected = set(FIELDS[tag].split())
+        if tag == "INPUT":
+            counted = "visualCount" in fields or "textCount" in fields
+            require(counted_inputs is None or counted_inputs == counted, "Mixed INPUT schemas")
+            counted_inputs = counted
+            if counted:
+                for key in ("visualCount", "textCount"):
+                    require(re.fullmatch(r"[0-9]+", fields.get(key, "")), "Invalid layer count")
+                    expected.add(key)
+        require(len(fields) == len(tokens) and set(fields) == expected,
                 f"Unsupported {tag} schema")
         rows[tag].append((int(record[1]) * 1000 + int(record[2]), fields))
     require(raw and all(len(rows[tag]) == n for tag, n in raw.items()), "Incomplete trace")
@@ -93,16 +103,21 @@ def analyze(lines):
             steps.append((source, at, event["dx"], event["dy"]))
     require(len(steps) == len(rows["INPUT"]), "Missing or mixed motion inputs")
     inputs = {}
+    layers = {}
     for (source, at, dx, dy), (stamp, motion) in zip(steps, rows["INPUT"]):
         seq = int(motion["seq"])
         require(seq not in inputs and stamp >= at and motion["source"] == "event"
                 and (dx, dy) == (motion["dx"], motion["dy"]), "Ambiguous motion input")
         inputs[seq] = (source, stamp)
+        if "visualCount" in motion:
+            visual, text = int(motion["visualCount"]), int(motion["textCount"])
+            layers[seq] = ("both" if text else "visual") if visual else ("text" if text else "empty")
     drawn = {}
     for stamp, draw in rows["DRAW"]:
         seq = int(draw["seq"])
         require(seq in inputs and draw["drawClock"] == "uptime" and stamp >= inputs[seq][1],
                 "Unknown draw origin")
+        require(layers.get(seq) != "empty", "Draw attributed to empty input")
         drawn.setdefault(seq, stamp)
 
     dispatch = {}
@@ -148,6 +163,11 @@ def analyze(lines):
         "sourceToApplyMs": distribution(at - source for _, source, _, at in applied),
         "sourceToFirstDrawLogMs": distribution(t - inputs[i][0] for i, t in drawn.items()),
         "inputsWithoutOwnDraw": len(inputs) - len(drawn),
+        # Counts describe retained render lists. They do not prove on-screen intersection.
+        "inputLayers": dict(Counter(layers.values())) if layers else None,
+        "populatedInputsWithoutOwnDraw": (sum(layer != "empty" and seq not in drawn
+                                             for seq, layer in layers.items()) if layers else None),
+        "inputToOwnDrawLogMs": distribution(t - inputs[i][1] for i, t in drawn.items()),
         "acceptanceEligible": False,
     }
 
