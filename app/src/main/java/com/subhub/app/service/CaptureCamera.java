@@ -1,0 +1,44 @@
+package com.subhub.app.service;
+
+/** Screen-pixel camera and its replay history. Publish each event only after recording it. */
+final class CaptureCamera {
+    record Pose(long x, long y, long generation) {}
+
+    /** One request retains its original baseline through callback and delayed inference. */
+    record Request(long epoch, long document, int window, long admittedAt, Pose baseline) {
+        boolean matches(long currentEpoch, long currentDocument, int currentWindow) {
+            return epoch == currentEpoch && document == currentDocument
+                    && (window < 0 || window == currentWindow);
+        }
+    }
+
+    private final CaptureScrollTimeline timeline = new CaptureScrollTimeline();
+    private volatile Pose current = new Pose(0, 0, 0);
+    private long resetGeneration;
+
+    Pose pose() { return current; }
+
+    synchronized Pose move(int dx, int dy, Long expectedGeneration,
+            long effectiveAt, long receivedAt) {
+        Pose before = current;
+        if ((dx == 0 && dy == 0)
+                || expectedGeneration != null && expectedGeneration != before.generation()) return null;
+        Pose next = new Pose(before.x() - dx, before.y() - dy, before.generation() + 1);
+        timeline.record(effectiveAt, receivedAt, -dx, -dy, next.generation());
+        current = next;
+        return next;
+    }
+
+    synchronized Pose reset() {
+        timeline.clear();
+        resetGeneration = current.generation() + 1;
+        current = new Pose(0, 0, resetGeneration);
+        return current;
+    }
+
+    synchronized CaptureScrollTimeline.Phase resolve(Request request, CaptureTimeReference time) {
+        Pose baseline = request.baseline();
+        if (baseline.generation() < resetGeneration) return null;
+        return timeline.resolve(time, baseline.x(), baseline.y(), baseline.generation());
+    }
+}

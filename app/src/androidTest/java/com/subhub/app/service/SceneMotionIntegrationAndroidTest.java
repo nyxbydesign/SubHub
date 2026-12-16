@@ -25,6 +25,9 @@ public final class SceneMotionIntegrationAndroidTest {
         AccessibilityLegacyPipeline pipeline = new AccessibilityLegacyPipeline(new ScreenshotAccessibilityService());
         Field active = AccessibilityLegacyPipeline.class.getDeclaredField("recognitionActive");
         active.setAccessible(true); active.setBoolean(pipeline, true); fixtures.add(pipeline);
+        AccessibilityPipelineFixture.set(pipeline, "censorScreen",
+                new com.subhub.app.censor.android.CensorScreenState(
+                        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().getTargetContext()));
         return pipeline;
     }
     @After public void restoreRecognitionScope() throws Exception {
@@ -33,6 +36,48 @@ public final class SceneMotionIntegrationAndroidTest {
             AccessibilityPipelineFixture.set(pipeline, "running", false);
         }
         fixtures.clear();
+    }
+
+    @Test public void resetDuringWindowDiscoveryCannotBindOldMotionToNewDocument() throws Exception {
+        AccessibilityLegacyPipeline service = freshPipeline();
+        AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
+        service.commitScrollMotion(0, -2200, null, 1, 2);
+        var old = service.bindCapture(1, 7, 3);
+        ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder().build());
+        tracker.update(List.of(face(40)));
+        assertEquals(1, tracker.activeTracks().size());
+        AccessibilityPipelineFixture.set(service, "tracker", tracker);
+        CaptureCamera camera = (CaptureCamera) field(service, "cameraState");
+        Method reset = AccessibilityLegacyPipeline.class.getDeclaredMethod("resetScrollCompensation");
+        reset.setAccessible(true);
+        reset.invoke(service);
+        var next = service.bindCapture(1, 7, 4);
+        assertFalse(old.matches(next.epoch(), next.document(), next.window()));
+        assertEquals(0, next.baseline().y());
+        assertTrue(tracker.activeTracks().isEmpty());
+        assertEquals(next.baseline(), field(service, "trackerPose"));
+        service.commitScrollMotion(0, 76, null, 5, 9);
+        var time = CaptureTimeReference.accessibility(true, 4, 6, 8);
+        assertNull(camera.resolve(old, time));
+        assertEquals(-76, camera.resolve(next, time).scrollY);
+    }
+
+    @Test public void trackerConsumesEachPartialWindowDisplacementOnlyOnce() throws Exception {
+        AccessibilityLegacyPipeline service = freshPipeline();
+        ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+        tracker.update(List.of(face(40)));
+        AccessibilityPipelineFixture.set(service, "tracker", tracker);
+        Method consume = AccessibilityLegacyPipeline.class.getDeclaredMethod("consumeTrackerMotion",
+                int.class, int.class, android.graphics.Rect.class, SpatialRegionCache.Frame.class,
+                long.class, long.class, List.class, boolean.class);
+        consume.setAccessible(true);
+        android.graphics.Rect display = new android.graphics.Rect(0, 0, 200, 400);
+        for (int dy : new int[]{-60, 0, 60}) {
+            if (dy != 0) service.commitScrollMotion(0, dy, null, 1, 1);
+            consume.invoke(service, 100, 200, display, null, 0L, 0L, List.of(), true);
+            assertEquals(dy == 60 ? 80 : 50, tracker.activeTracks().get(0).getRawBox().getY());
+            assertEquals(service.scrollSnapshot(), field(service, "trackerPose"));
+        }
     }
 
     @Test public void captureAndReplayShareOneMotionCommitAcrossReversal() throws Exception {
@@ -48,19 +93,17 @@ public final class SceneMotionIntegrationAndroidTest {
         assertEquals(160, reversed.y());
         assertNull(service.commitScrollMotion(0, 900, image.generation(), 135, 180));
         assertEquals(reversed, service.scrollSnapshot());
-        assertEquals(-4, ((AtomicLong) field(service, "pendingTrackerOffsetX")).get());
-        assertEquals(-160, ((AtomicLong) field(service, "pendingTrackerOffsetY")).get());
-
-        CaptureScrollTimeline timeline = (CaptureScrollTimeline) field(service, "captureScrollTimeline");
+        assertEquals(0, ((CaptureCamera.Pose) field(service, "trackerPose")).generation());
+        CaptureCamera camera = (CaptureCamera) field(service, "cameraState");
         for (var baseline : List.of(before, image)) {
-            var phase = timeline.resolve(CaptureTimeReference.verifiedPixelTime(100, 115, 120),
-                    baseline.x(), baseline.y(), baseline.generation());
+            var phase = camera.resolve(new CaptureCamera.Request(1, 1, 1, 100, baseline),
+                    CaptureTimeReference.verifiedPixelTime(100, 115, 120));
             assertEquals(image.x(), phase.scrollX);
             assertEquals(image.y(), phase.scrollY);
             assertEquals(image.generation(), phase.motionGeneration);
         }
-        var late = timeline.resolve(CaptureTimeReference.accessibility(true, 120, 140, 150),
-                image.x(), image.y(), image.generation());
+        var late = camera.resolve(new CaptureCamera.Request(1, 1, 1, 120, image),
+                CaptureTimeReference.accessibility(true, 120, 140, 150));
         assertEquals(reversed.y(), late.scrollY);
         assertEquals(reversed.generation(), late.motionGeneration);
         assertFalse(late.pixelTimeKnown);
@@ -83,7 +126,7 @@ public final class SceneMotionIntegrationAndroidTest {
             deliveries.removeFirst().release();
             assertNull(service.commitScrollMotion(0, -67, before.generation(), 107072, 107344));
             assertEquals(250, event.y());
-            assertEquals(-250, ((AtomicLong) field(service, "pendingTrackerOffsetY")).get());
+            assertEquals(before, field(service, "trackerPose"));
             var fallback = service.commitScrollMotion(0, 40, event.generation(), 109000, 109020);
             assertEquals(210, fallback.y());
         }
@@ -137,7 +180,7 @@ public final class SceneMotionIntegrationAndroidTest {
             Object scene = begin(service, 1, SystemClock.uptimeMillis(), false, false);
             if (scope.equals("epoch")) ((CaptureEpoch) field(service, "captureEpoch")).invalidate();
             if (scope.equals("document")) ((AtomicLong) field(service, "visualDocumentEpoch")).incrementAndGet();
-            if (scope.equals("motion")) ((AtomicLong) field(service, "motionGeneration")).incrementAndGet();
+            if (scope.equals("motion")) service.commitScrollMotion(0, -1, null, 1, 1);
             if (scope.equals("window")) ((java.util.concurrent.atomic.AtomicInteger)
                     field(service, "activeApplicationWindowId")).set(2);
             if (scope.equals("stopped")) {
@@ -174,8 +217,8 @@ public final class SceneMotionIntegrationAndroidTest {
             recovery.setAccessible(true);
             recovery.invoke(service, pending, "queue-age");
             assertEquals(2, ((AtomicLong) field(service, "visualDocumentEpoch")).get());
-            assertEquals(1, ((AtomicLong) field(service, "motionGeneration")).get());
-            assertEquals(0, ((AtomicLong) field(service, "cumulativeScrollY")).get());
+            assertEquals(1, service.scrollSnapshot().generation());
+            assertEquals(0, service.scrollSnapshot().y());
         } finally { event.recycle(); }
     }
 
@@ -276,7 +319,7 @@ public final class SceneMotionIntegrationAndroidTest {
         Field surface = AccessibilityLegacyPipeline.class.getDeclaredField("activeScrollSurfaceKey");
         surface.setAccessible(true);
         surface.set(service, "test");
-        ((AtomicLong) field(service, "motionGeneration")).set(10);
+        for (int i = 0; i < 10; i++) service.commitScrollMotion(0, i % 2 == 0 ? 1 : -1, null, i, i);
         ContentSpaceRegionCache cache = (ContentSpaceRegionCache) field(service, "contentSpaceRegionCache");
         ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
         tracker.update(List.of(face(20)));
@@ -313,8 +356,7 @@ public final class SceneMotionIntegrationAndroidTest {
             Field trackerField = AccessibilityLegacyPipeline.class.getDeclaredField("tracker");
             trackerField.setAccessible(true);
             trackerField.set(service, tracker);
-            ((AtomicLong) field(service, "cumulativeScrollY")).set(scroll);
-            ((AtomicLong) field(service, "pendingTrackerOffsetY")).set(-scroll);
+            service.commitScrollMotion(0, -scroll, null, 1, 1);
             Method snapshot = AccessibilityLegacyPipeline.class.getDeclaredMethod(
                     "identityTracksForSource", int.class, int.class, long.class, long.class);
             snapshot.setAccessible(true);
@@ -326,8 +368,8 @@ public final class SceneMotionIntegrationAndroidTest {
                             Collections.emptyList(), sourceTracks);
             assertEquals(1, identity.detections().get(0).getTrackId());
             assertEquals(2, identity.detections().get(1).getTrackId());
-            assertEquals(-scroll, ((AtomicLong) field(service, "pendingTrackerOffsetY")).get());
-            assertEquals(scroll, ((AtomicLong) field(service, "cumulativeScrollY")).get());
+            assertEquals(0, ((CaptureCamera.Pose) field(service, "trackerPose")).y());
+            assertEquals(scroll, service.scrollSnapshot().y());
             assertEquals(500, tracker.activeTracks().get(0).getRawBox().getY());
             tracker.offsetActiveTracks(0, -scroll, viewport.width(), viewport.height());
             List<TrackedObject> updated = tracker.update(identity.detections(), 1_430_000_000L);
@@ -380,7 +422,9 @@ public final class SceneMotionIntegrationAndroidTest {
         running.setBoolean(service, true);
         CaptureEpoch epoch = (CaptureEpoch) field(service, "captureEpoch");
         if (epoch.token() == 0) epoch.invalidate();
-        ((AtomicLong) field(service, "motionGeneration")).set(1);
+        if (service.scrollSnapshot().generation() == 0) {
+            ((CaptureCamera) field(service, "cameraState")).reset();
+        }
         ((java.util.concurrent.atomic.AtomicInteger) field(service, "activeApplicationWindowId")).set(1);
         Method method = AccessibilityLegacyPipeline.class.getDeclaredMethod("stageScene", long.class,
                 long.class, long.class, long.class, long.class, boolean.class, boolean.class,
@@ -397,11 +441,12 @@ public final class SceneMotionIntegrationAndroidTest {
         constructor.setAccessible(true);
         SceneTransactionCoordinator.SceneKey stamp = key(scene);
         long now = stamp.screenshotUptimeMillis();
-        Object frame = constructor.newInstance(null, stamp.captureEpoch(), 0L, 0L,
+        CaptureCamera.Request request = new CaptureCamera.Request(stamp.captureEpoch(), 1, 1, now,
+                new CaptureCamera.Pose(0, 0, stamp.motionGeneration()));
+        Object frame = constructor.newInstance(null, request, 0L, 0L,
                 stamp.motionGeneration(), 100, 200, false, field(scene, "continuousMotionInference"),
-                false, false, now, 0L, 0L, stamp.motionGeneration(),
-                CaptureTimeReference.accessibility(false, now, now, now), false, 0L, 1L, "",
-                stamp.fastSequence(), 1, scene);
+                CaptureTimeReference.accessibility(false, now, now, now), "",
+                stamp.fastSequence(), scene, CaptureViewport.FULL);
         Method method = AccessibilityLegacyPipeline.class.getDeclaredMethod(
                 "completeFastScene", frameType, long.class, List.class);
         method.setAccessible(true);

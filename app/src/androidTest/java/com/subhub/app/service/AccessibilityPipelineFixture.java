@@ -6,6 +6,10 @@ import static org.junit.Assert.*;
 /** Test-only detached pipeline ownership. Never connects a Service or starts native capture. */
 public final class AccessibilityPipelineFixture {
     private AccessibilityPipelineFixture() { }
+    public static long[] camera(Object owner) {
+        var pose = ((AccessibilityLegacyPipeline) owner).scrollSnapshot();
+        return new long[]{pose.y(), pose.generation()};
+    }
     public static Class<?> type() { return AccessibilityLegacyPipeline.class; }
     public static Object detached(ScreenshotAccessibilityService host) {
         return new AccessibilityLegacyPipeline(host);

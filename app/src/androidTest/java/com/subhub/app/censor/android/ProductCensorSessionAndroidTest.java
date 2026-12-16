@@ -2245,8 +2245,6 @@ public final class ProductCensorSessionAndroidTest {
                     ((Number) ScreenshotAccessibilityService.nativeImageSizeDiagnostics().getOrDefault("visualTracks", 0)).intValue() > 0);
             assertNull(ProductCensorQualification.current());
             Object pipeline = boundCensorService();
-            AtomicLong y = (AtomicLong) censorField(pipeline, "cumulativeScrollY");
-            AtomicLong generation = (AtomicLong) censorField(pipeline, "motionGeneration");
             AtomicLong lookups = (AtomicLong) censorField(pipeline, "scrollLookupSequence");
             var queue = (com.subhub.app.service.SerialOwnedLookup<?>) censorField(pipeline, "scrollLookup");
             ScreenshotAccessibilityService service = (ScreenshotAccessibilityService) censorField(pipeline, "host");
@@ -2261,8 +2259,9 @@ public final class ProductCensorSessionAndroidTest {
             photo.awaitStationaryMask();
             motion.sample(() -> {
                 assertSame(pipeline, boundCensorService());
+                long[] camera = com.subhub.app.service.AccessibilityPipelineFixture.camera(pipeline);
                 return new JSONObject(ScreenshotAccessibilityService.nativeImageSizeDiagnostics())
-                        .put("cameraY", y.get()).put("motionGeneration", generation.get())
+                        .put("cameraY", camera[0]).put("motionGeneration", camera[1])
                         .put("lookups", lookups.get()).put("pending", queue.outstanding())
                         .put("timeout", service.getServiceInfo().notificationTimeout);
             });
@@ -2306,15 +2305,16 @@ public final class ProductCensorSessionAndroidTest {
             assertNull(ProductCensorQualification.current());
             Object pipeline = boundCensorService();
             AtomicLong calls = (AtomicLong) censorField(pipeline, "legacyFastNativeRuns");
-            AtomicLong scroll = (AtomicLong) censorField(pipeline, "cumulativeScrollY");
+            java.util.function.LongSupplier scroll = () ->
+                    com.subhub.app.service.AccessibilityPipelineFixture.camera(pipeline)[0];
             AtomicBoolean published = (AtomicBoolean) censorField(pipeline, "firstVisualFrameReported");
             await("Actual FAST inference and publication", 25000, () -> calls.get() > 0 && published.get());
             context.startActivity(targetIntent().putExtra("scrollToY", 60));
             context.startActivity(targetIntent().putExtra("scrollToY", 420));
-            await("Forward content displacement", () -> scroll.get() > 0);
-            long forward = scroll.get();
+            await("Forward content displacement", () -> scroll.getAsLong() > 0);
+            long forward = scroll.getAsLong();
             context.startActivity(targetIntent().putExtra("scrollToY", 0));
-            await("Reverse content displacement", () -> scroll.get() < forward);
+            await("Reverse content displacement", () -> scroll.getAsLong() < forward);
             assertSame(pipeline, boundCensorService());
         } finally {
             secure(previousServices, previousEnabled);

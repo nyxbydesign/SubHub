@@ -20,11 +20,10 @@ final class InferenceScrollReprojector {
             long requestedScrollY,
             long currentScrollX,
             long currentScrollY) {
-        ScreenMotion motion = screenMotion(
-                requestedScrollX, requestedScrollY, currentScrollX, currentScrollY);
+        ScreenMotion motion = frameMotion(requestedScrollX, requestedScrollY,
+                currentScrollX, currentScrollY, frameWidth, frameHeight, viewportWidth, viewportHeight);
         if (!motion.moved() || detections.isEmpty()) return detections;
-        int dx = Math.round(motion.dx * frameWidth / (float) Math.max(1, viewportWidth));
-        int dy = Math.round(motion.dy * frameHeight / (float) Math.max(1, viewportHeight));
+        int dx = motion.dx, dy = motion.dy;
         List<Detection> shifted = new ArrayList<>(detections.size());
         for (Detection detection : detections) {
             BBox box = detection.getBox();
@@ -47,6 +46,19 @@ final class InferenceScrollReprojector {
             shifted.add(projected);
         }
         return shifted;
+    }
+
+    /** Difference of projected positions avoids accumulating rounding error on long reversals. */
+    static ScreenMotion frameMotion(long fromX, long fromY, long toX, long toY,
+            int width, int height, int viewportWidth, int viewportHeight) {
+        return new ScreenMotion(frameDelta(fromX, toX, width, viewportWidth),
+                frameDelta(fromY, toY, height, viewportHeight));
+    }
+
+    private static int frameDelta(long from, long to, int size, int viewport) {
+        if (from == to) return 0;
+        double scale = size / (double) Math.max(1, viewport);
+        return saturatingInt(Math.round(from * scale) - Math.round(to * scale));
     }
 
     static ScreenMotion screenMotion(

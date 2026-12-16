@@ -12,10 +12,10 @@ final class TrackerPhaseProjection {
     static List<TrackedObject> forSource(List<TrackedObject> tracks,
             long trackerCameraX, long trackerCameraY, long sourceCameraX, long sourceCameraY,
             int sourceWidth, int sourceHeight, int viewportWidth, int viewportHeight) {
-        InferenceScrollReprojector.ScreenMotion motion = InferenceScrollReprojector.screenMotion(
-                trackerCameraX, trackerCameraY, sourceCameraX, sourceCameraY);
-        int dx = Math.round((long) motion.dx * sourceWidth / (float) Math.max(1, viewportWidth));
-        int dy = Math.round((long) motion.dy * sourceHeight / (float) Math.max(1, viewportHeight));
+        InferenceScrollReprojector.ScreenMotion motion = InferenceScrollReprojector.frameMotion(
+                trackerCameraX, trackerCameraY, sourceCameraX, sourceCameraY,
+                sourceWidth, sourceHeight, viewportWidth, viewportHeight);
+        int dx = motion.dx, dy = motion.dy;
         List<TrackedObject> projected = new ArrayList<>(tracks.size());
         for (TrackedObject track : tracks) {
             if (track == null || !track.isActive()) continue;
