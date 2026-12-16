@@ -23,6 +23,17 @@ public final class VisualInferencePolicy {
         return source.toBuilder().censorCoverage(CensorCoverage.DETECTED_AREAS).build();
     }
 
+    /** Recover small subjects after motion without exceeding a square FAST tensor. */
+    public static int[] settledInput(int width, int height, int configuredEdge,
+            boolean settled, boolean phaseCertain, boolean firstFrameReported) {
+        final int edge = 448;
+        if (!settled || !phaseCertain || !firstFrameReported || configuredEdge < edge
+                || Math.max(width, height) < edge) return null;
+        int[] shape = rectangularInput(width, height, edge);
+        return shape != null && shape[0] * shape[1] <= FAST_RESOLUTION * FAST_RESOLUTION
+                ? shape : null;
+    }
+
     public static int[] rectangularInput(int width, int height, int longEdge) {
         if (width <= 0 || height <= 0 || longEdge < 32) return null;
         int longest = Math.max(width, height);

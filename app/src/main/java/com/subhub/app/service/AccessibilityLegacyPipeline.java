@@ -1983,6 +1983,15 @@ final class AccessibilityLegacyPipeline {
                     lastSuccessfulQualityDurationMs, fastFrames.hasPending(), false));
             int fastFrameResolution = fastInferenceFrameResolution(
                     currentConfig, streamingFast, overlayNeedsSourceFrame);
+            // Bind the tensor shape to these pixels before enqueue. A later scroll can
+            // change publication geometry, but must never resample this frame a second time.
+            int[] settledInput = captureWindow && captureTime.valid && !requestedLabCensor
+                    && !overlayNeedsSourceFrame && usesStreamingQualityPipeline(currentConfig)
+                    && readyFast != null && "CPU".equals(readyFast.getActiveProvider())
+                    && !rectangularFastInputDisabled.get()
+                    ? VisualInferencePolicy.settledInput(pixelWidth, pixelHeight, inferenceResolution,
+                            motionSettled, !capturePhase.phaseUncertain, firstFrameReported.get()) : null;
+            if (settledInput != null) fastFrameResolution = Math.max(settledInput[0], settledInput[1]);
             traceCaptureStage(requestedAtUptimeMillis, "prepare-start");
             // Only the original source may back quality crops. FAST keeps model-sized pixels.
             boolean shareQuality = qualityRefine && qualityReadback.get() == null;
@@ -2093,7 +2102,7 @@ final class AccessibilityLegacyPipeline {
                     sourceScrollY, inferenceMotionGeneration,
                     prepared.sourceWidth, prepared.sourceHeight,
                     prepared.retainedSourceFrame, continuousMotionInference,
-                    captureTime, inferenceSurfaceKey, submissionSequence, scene, projection);
+                    captureTime, inferenceSurfaceKey, submissionSequence, scene, projection, settledInput);
             frame = null; // enqueueInference takes ownership, including on refusal.
             long submittedFastSequence = enqueueInference(inferenceFrame);
             maybeRequestOcr(fastSource, sharedReadback, requestedAtUptimeMillis,
@@ -3348,9 +3357,10 @@ final class AccessibilityLegacyPipeline {
     private List<Detection> detectFastFrame(DetectionEngine engine, InferenceFrame candidate) throws Exception {
         Bitmap frame = candidate.frame;
         int sourceWidth = candidate.sourceWidth, sourceHeight = candidate.sourceHeight;
-        int[] inputShape = rectangularFastInputShape(
-                sourceWidth, sourceHeight, engine.getInferenceResolution());
         boolean legacyFast = engine == fastDetector && !candidate.labCensorFrame;
+        int[] inputShape = legacyFast && candidate.settledInput != null
+                ? candidate.settledInput
+                : rectangularFastInputShape(sourceWidth, sourceHeight, engine.getInferenceResolution());
         DetectionEngine.LegacyFastScope scope = legacyFast
                 ? new DetectionEngine.LegacyFastScope(candidate.epoch, candidate.visualDocumentEpoch,
                         candidate.captureWindowId) : null;
@@ -6960,6 +6970,7 @@ final class AccessibilityLegacyPipeline {
     }
 
     private static final class InferenceFrame {
+        private final int[] settledInput;
         private final CaptureViewport projection;
         private Bitmap frame;
         private final long epoch;
@@ -6997,7 +7008,8 @@ final class AccessibilityLegacyPipeline {
                 CaptureTimeReference captureTime,
                 String scrollSurfaceKey,
                 long fastSubmissionSequence,
-                SceneContext scene, CaptureViewport projection) {
+                SceneContext scene, CaptureViewport projection, int[] settledInput) {
+            this.settledInput = settledInput;
             this.projection = projection;
             this.frame = frame;
             this.request = request;

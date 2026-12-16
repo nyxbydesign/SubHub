@@ -36,6 +36,19 @@ public final class VisualInferencePolicyTest {
         assertNull(VisualInferencePolicy.rectangularInput(1080, 2400, 16));
     }
 
+    @Test public void settledDetailPreservesColdMotionAndTensorBudget() {
+        assertArrayEquals(new int[]{224, 448},
+                VisualInferencePolicy.settledInput(1344, 2856, 512, true, true, true));
+        assertArrayEquals(new int[]{448, 224},
+                VisualInferencePolicy.settledInput(2992, 1344, 512, true, true, true));
+        assertNull(VisualInferencePolicy.settledInput(1344, 2856, 512, false, true, true));
+        assertNull(VisualInferencePolicy.settledInput(1344, 2856, 512, true, false, true));
+        assertNull(VisualInferencePolicy.settledInput(1344, 2856, 512, true, true, false));
+        assertNull(VisualInferencePolicy.settledInput(1344, 2856, 384, true, true, true));
+        assertNull(VisualInferencePolicy.settledInput(160, 320, 512, true, true, true));
+        assertNull(VisualInferencePolicy.settledInput(1600, 2560, 512, true, true, true));
+    }
+
     @Test public void qualityCropsPreserveWholeTopBottomControlsAndNativeDetail() {
         crop(VisualInferencePolicy.qualityCrop(1080, 2400, 0), 0, 0, 1080, 2400);
         crop(VisualInferencePolicy.qualityCrop(1080, 2400, 1), 0, 0, 1080, 1968);
