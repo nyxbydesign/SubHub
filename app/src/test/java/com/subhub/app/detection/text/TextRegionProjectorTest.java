@@ -63,6 +63,23 @@ public final class TextRegionProjectorTest {
         org.junit.Assert.assertNull(projectLines("porn\n\n\n\n\n\n\n\n\n\n\n\n\nporn", 70, 300, 1010, 1700));
     }
 
+    @Test public void departedEstimatesCannotCreateEdgeMasks() {
+        org.junit.Assert.assertNull(project("porn", -80, 100, 0, 170));
+        org.junit.Assert.assertNull(project("porn", 1080, 100, 1180, 170));
+        org.junit.Assert.assertNull(project("porn", 10, -70, 90, 0));
+        org.junit.Assert.assertNull(project("porn", 10, 2400, 90, 2470));
+    }
+
+    @Test public void partiallyVisibleNodeKeepsItsOriginalLinePositions() {
+        String text = "ordinary first line that is safe touch yourself like a needy pet";
+        BBox original = project(text, 70, 700, 1010, 810);
+        BBox clipped = project(text, 70, -60, 1010, 50);
+        assertNotNull(clipped);
+        org.junit.Assert.assertEquals(0, clipped.getY());
+        org.junit.Assert.assertEquals(original.getBottom() - 760, clipped.getBottom());
+        org.junit.Assert.assertNull(project(text, 70, 2350, 1010, 2460));
+    }
+
     private List<BBox> projectLines(String text, int left, int top, int right, int bottom) {
         SmutTextClassifier.Match match = classifier.classify(text, new TextSmutConfig(
                 true, TextSmutConfig.SENSITIVITY_BALANCED, TextSmutConfig.DEFAULT_CATEGORIES));

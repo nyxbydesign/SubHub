@@ -24,12 +24,12 @@ final class TextRegionProjector {
         if (match == null || !match.isMatched() || sourceRight <= sourceLeft
                 || sourceBottom <= sourceTop || screenWidth <= 0 || screenHeight <= 0) return null;
 
-        int left = clamp(sourceLeft, 0, screenWidth - 1);
-        int top = clamp(sourceTop, 0, screenHeight - 1);
-        int right = clamp(sourceRight, left + 1, screenWidth);
-        int bottom = clamp(sourceBottom, top + 1, screenHeight);
-        int width = right - left;
-        int height = bottom - top;
+        // Layout belongs to the original node. Clipping first reflows its lines
+        // during scroll and pins fully departed text to the viewport edge.
+        if (sourceRight <= 0 || sourceBottom <= 0
+                || sourceLeft >= screenWidth || sourceTop >= screenHeight) return null;
+        long width = (long) sourceRight - sourceLeft;
+        long height = (long) sourceBottom - sourceTop;
 
         int targetLineHeight = clamp(Math.round(screenWidth * 0.045f), 32, 68);
         int normalizedLength = Math.max(1, match.getNormalizedLength());
@@ -43,9 +43,9 @@ final class TextRegionProjector {
         lineCount = Math.max(1, Math.min(MAX_PROJECTED_LINES,
                 Math.min(lineCount, Math.max(explicitLines, linesFromHeight))));
 
-        int naturalTextHeight = Math.min(height, targetLineHeight * lineCount);
+        int naturalTextHeight = (int) Math.min(height, targetLineHeight * lineCount);
         boolean tightTextNode = height <= Math.round(naturalTextHeight * 1.45f);
-        int textHeight = tightTextNode ? height : naturalTextHeight;
+        int textHeight = tightTextNode ? (int) height : naturalTextHeight;
         float lineHeight = textHeight / (float) lineCount;
         int charactersInLine = Math.max(1,
                 (normalizedLength + lineCount - 1) / lineCount);
@@ -53,15 +53,13 @@ final class TextRegionProjector {
         int finalCharacter = Math.max(match.getStartIndex(), match.getEndIndex() - 1);
         int lastLine = clamp(finalCharacter / charactersInLine, firstLine, lineCount - 1);
 
-        int projectedTop = top + Math.round(firstLine * lineHeight) - VERTICAL_PADDING_PX;
-        int projectedBottom = top + Math.round((lastLine + 1) * lineHeight)
-                + VERTICAL_PADDING_PX;
-        int projectedLeft = left - HORIZONTAL_PADDING_PX;
-        int projectedRight = right + HORIZONTAL_PADDING_PX;
-        projectedLeft = clamp(projectedLeft, 0, screenWidth - 1);
-        projectedTop = clamp(projectedTop, 0, screenHeight - 1);
-        projectedRight = clamp(projectedRight, projectedLeft + 1, screenWidth);
-        projectedBottom = clamp(projectedBottom, projectedTop + 1, screenHeight);
+        long top = (long) sourceTop + Math.round(firstLine * lineHeight);
+        long bottom = (long) sourceTop + Math.round((lastLine + 1) * lineHeight);
+        if (bottom <= 0 || top >= screenHeight) return null;
+        int projectedLeft = (int) Math.max(0L, (long) sourceLeft - HORIZONTAL_PADDING_PX);
+        int projectedRight = (int) Math.min(screenWidth, (long) sourceRight + HORIZONTAL_PADDING_PX);
+        int projectedTop = (int) Math.max(0L, top - VERTICAL_PADDING_PX);
+        int projectedBottom = (int) Math.min(screenHeight, bottom + VERTICAL_PADDING_PX);
         return new BBox(projectedLeft, projectedTop,
                 projectedRight - projectedLeft, projectedBottom - projectedTop);
     }

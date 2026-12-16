@@ -148,6 +148,27 @@ public final class AccessibilityTextSmutDetectorTest {
         }
     }
 
+    @Test public void menuLabelDoesNotMaskTheControlOrExemptLongerCaptions() {
+        SmutTextClassifier classifier = new SmutTextClassifier(
+                androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().getTargetContext());
+        AccessibilityTextSmutDetector detector = new AccessibilityTextSmutDetector(classifier);
+        AccessibilityNodeInfo node = AccessibilityNodeInfo.obtain();
+        try {
+            node.setVisibleToUser(true);
+            node.setClickable(true);
+            node.setText("Hauptmenü");
+            node.setBoundsInScreen(new Rect(0, 304, 180, 496));
+            assertTrue(detector.detect(node, balanced(), 1344, 2992, true, true).isEmpty());
+            node.setText("Hauptmenü: send nudes");
+            assertEquals(1, detector.detect(node, balanced(), 1344, 2992, true, true).size());
+            node.setText("Hauptmenü");
+            node.setContentDescription("send nudes");
+            assertEquals(1, detector.detect(node, balanced(), 1344, 2992, true, true).size());
+        } finally {
+            node.recycle();
+        }
+    }
+
     private static TextSmutConfig balanced() {
         return new TextSmutConfig(true, TextSmutConfig.SENSITIVITY_BALANCED,
                 TextSmutConfig.DEFAULT_CATEGORIES);

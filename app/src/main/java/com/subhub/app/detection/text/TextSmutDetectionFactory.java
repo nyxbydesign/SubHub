@@ -59,6 +59,7 @@ final class TextSmutDetectionFactory {
             String sourcePrefix) {
         if (source == null || source.isEmpty() || width <= 0 || height <= 0
                 || match == null || !match.isMatched()) return null;
+        if (source.right <= 0 || source.bottom <= 0 || source.left >= width || source.top >= height) return null;
         int left = clamp(source.left, 0, width - 1);
         int top = clamp(source.top, 0, height - 1);
         int right = clamp(source.right, left + 1, width);

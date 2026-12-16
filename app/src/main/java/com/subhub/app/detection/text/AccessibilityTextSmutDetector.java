@@ -434,6 +434,11 @@ public final class AccessibilityTextSmutDetector {
         if (!second.isEmpty() && !second.equalsIgnoreCase(first)) {
             combined = first.isEmpty() ? second : first + " " + second;
         }
+        // The semantic model flags the German main-menu label even at strict
+        // sensitivity. Never discard longer captions or text in editable controls.
+        if (node.isClickable() && !node.isEditable() && "Hauptmenü".equalsIgnoreCase(combined)) {
+            return "";
+        }
         return combined.length() <= MAX_TEXT_LENGTH
                 ? combined : combined.substring(0, MAX_TEXT_LENGTH);
     }
