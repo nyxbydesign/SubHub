@@ -2,20 +2,21 @@ package com.subhub.app.service;
 
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
 /** Single-flight worker that always processes the newest pending observation and drops stale work. */
 final class LatestFrameBroker<T> implements AutoCloseable {
+    enum Release { PROCESSED, REPLACED, DISCARDED, REJECTED }
+
     private final Executor executor;
     private final Consumer<T> processor;
-    private final Consumer<T> disposer;
+    private final java.util.function.BiConsumer<T, Release> disposer;
+    private final Runnable idle;
     private final int maximumPerDispatch;
-    private final AtomicReference<T> pending = new AtomicReference<>();
-    private final AtomicBoolean draining = new AtomicBoolean();
-    private final AtomicBoolean closed = new AtomicBoolean();
-    private final AtomicLong dropped = new AtomicLong();
+    private T pending;
+    private Turn turn;
+    private boolean closed;
+    private long dropped;
 
     LatestFrameBroker(Executor executor, Consumer<T> processor, Consumer<T> disposer) {
         this(executor, processor, disposer, Integer.MAX_VALUE);
@@ -23,72 +24,121 @@ final class LatestFrameBroker<T> implements AutoCloseable {
 
     LatestFrameBroker(Executor executor, Consumer<T> processor, Consumer<T> disposer,
             int maximumPerDispatch) {
+        this(executor, processor, (value, reason) -> disposer.accept(value), maximumPerDispatch, () -> {});
+    }
+
+    LatestFrameBroker(Executor executor, Consumer<T> processor,
+            java.util.function.BiConsumer<T, Release> disposer, int maximumPerDispatch, Runnable idle) {
         if (maximumPerDispatch < 1) throw new IllegalArgumentException("positive dispatch limit required");
         this.executor = executor;
         this.processor = processor;
         this.disposer = disposer;
         this.maximumPerDispatch = maximumPerDispatch;
+        this.idle = idle;
     }
 
-    void submit(T value) {
-        if (value == null) return;
-        if (closed.get()) {
-            disposer.accept(value);
-            return;
-        }
-        T replaced = pending.getAndSet(value);
-        if (replaced != null) {
-            dropped.incrementAndGet();
-            disposer.accept(replaced);
-        }
-        // close() can win after the first check but before insertion. Reclaim the orphan even
-        // when close already drained its earlier snapshot and scheduleDrain will now refuse.
-        if (closed.get()) {
-            T orphan = pending.getAndSet(null);
-            if (orphan != null) disposer.accept(orphan);
-            return;
-        }
-        scheduleDrain();
-    }
-
-    long droppedCount() { return dropped.get(); }
-
-    private void scheduleDrain() {
-        if (closed.get() || !draining.compareAndSet(false, true)) return;
-        try {
-            executor.execute(this::drain);
-        } catch (RuntimeException | Error rejected) {
-            draining.set(false);
-            T undeliverable = pending.getAndSet(null);
-            if (undeliverable != null) disposer.accept(undeliverable);
-            throw rejected;
-        }
-    }
-
-    private void drain() {
-        try {
-            int processed = 0;
-            while (!closed.get()) {
-                T value = pending.getAndSet(null);
-                if (value == null) return;
-                try {
-                    processor.accept(value);
-                } finally {
-                    disposer.accept(value);
-                }
-                if (++processed >= maximumPerDispatch) return;
+    /** Takes ownership even on rejection. A queued turn never owns a particular frame. */
+    boolean submit(T value) {
+        if (value == null) return false;
+        T replaced;
+        boolean rejected;
+        synchronized (this) {
+            rejected = closed;
+            if (rejected) replaced = null;
+            else {
+                replaced = pending;
+                pending = value;
+                if (replaced != null) dropped++;
             }
+        }
+        if (rejected) {
+            disposer.accept(value, Release.REJECTED);
+            return false;
+        }
+        try {
+            if (replaced != null) disposer.accept(replaced, Release.REPLACED);
         } finally {
-            draining.set(false);
-            if (!closed.get() && pending.get() != null) scheduleDrain();
+            schedule();
+        }
+        return true;
+    }
+
+    synchronized long droppedCount() { return dropped; }
+    synchronized boolean hasPending() { return pending != null; }
+    synchronized boolean busy() { return turn != null || pending != null; }
+
+    private void schedule() {
+        Turn next;
+        synchronized (this) {
+            if (closed || turn != null || pending == null) return;
+            turn = next = new Turn();
+        }
+        try {
+            executor.execute(next);
+        } catch (RuntimeException | Error failure) {
+            T abandoned = null;
+            synchronized (this) {
+                // A throwing executor may still deliver its callback. Revoke only
+                // this unentered turn, never a later submission or a running frame.
+                if (turn == next && !next.entered) {
+                    turn = null;
+                    abandoned = pending;
+                    pending = null;
+                }
+            }
+            if (abandoned != null) disposer.accept(abandoned, Release.REJECTED);
+            throw failure;
         }
     }
 
-    @Override
-    public void close() {
-        if (!closed.compareAndSet(false, true)) return;
-        T value = pending.getAndSet(null);
-        if (value != null) disposer.accept(value);
+    private final class Turn implements Runnable {
+        private boolean entered;
+
+        @Override public void run() {
+            T value;
+            synchronized (LatestFrameBroker.this) {
+                if (turn != this || entered) return;
+                entered = true;
+                value = closed ? null : pending;
+                if (value != null) pending = null;
+            }
+            try {
+                for (int i = 0; value != null; i++) {
+                    try { processor.accept(value); }
+                    finally { disposer.accept(value, Release.PROCESSED); }
+                    if (i + 1 == maximumPerDispatch) break;
+                    synchronized (LatestFrameBroker.this) {
+                        if (closed) break;
+                        value = pending;
+                        pending = null;
+                    }
+                }
+            } finally {
+                boolean notifyIdle;
+                synchronized (LatestFrameBroker.this) {
+                    turn = null;
+                    notifyIdle = !closed && pending == null;
+                }
+                if (notifyIdle) idle.run();
+                else schedule();
+            }
+        }
+    }
+
+    /** Invalidate queued delivery before a settings or model-lifecycle barrier. */
+    void discardPending() {
+        T discarded;
+        synchronized (this) {
+            discarded = pending;
+            pending = null;
+            if (turn != null && !turn.entered) turn = null;
+        }
+        if (discarded != null) disposer.accept(discarded, Release.DISCARDED);
+    }
+
+    @Override public void close() {
+        synchronized (this) { closed = true; }
+        discardPending();
     }
 
     /**

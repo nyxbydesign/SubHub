@@ -2322,6 +2322,51 @@ public final class ProductCensorSessionAndroidTest {
         }
     }
 
+    @Test public void queuedFastFrameUsesNewCategoriesBeforeQueuedReload() throws Exception {
+        assertTrue(qualification.edit().putBoolean("enabled", false).commit());
+        assertTrue(preferences.edit().putString(SettingsRepository.KEY_DETECTION_PRESET, "high").commit());
+        context.startActivity(targetIntent().putExtra("artworkFixture", true));
+        String component = new ComponentName(context, ScreenshotAccessibilityService.class).flattenToString();
+        secure(previousServices == null || previousServices.isEmpty() ? component : previousServices + ":" + component, 1);
+        await("Ordinary recognition active", ScreenshotAccessibilityService::isRecognitionActive);
+        Object pipeline = boundCensorService();
+        var calls = (java.util.concurrent.atomic.AtomicLong) censorField(pipeline, "legacyFastNativeRuns");
+        var drops = (java.util.concurrent.atomic.AtomicLong) censorField(pipeline, "droppedInferenceFrames");
+        await("Initial native visual inference", () -> calls.get() > 0);
+        var lane = (java.util.concurrent.ExecutorService) censorField(pipeline, "inferenceWorker");
+        Object broker = censorField(pipeline, "fastFrames");
+        Hold held = hold();
+        lane.execute(held::run);
+        try {
+            assertTrue(held.entered.await(5, TimeUnit.SECONDS));
+            await("Frame already queued ahead of the settings callback", 4000, () -> {
+                synchronized (broker) {
+                    try { return censorField(broker, "pending") != null; }
+                    catch (Exception failure) { throw new AssertionError(failure); }
+                }
+            });
+            long before = calls.get();
+            Object model = censorField(pipeline, "fastDetector");
+            assertEquals(Collections.singleton("face"), ((DetectorConfig) censorField(model, "config")).getEnabledCategories());
+            // The probe runs behind the already queued frame but ahead of any
+            // reload task. Later configuration work cannot satisfy this check.
+            var observed = lane.submit(() -> {
+                assertTrue("New raster scope reached native inference", calls.get() > before);
+                return ((DetectorConfig) censorField(model, "config")).getEnabledCategories();
+            });
+            var categories = java.util.Set.of("face", "feet");
+            main(() -> assertTrue(preferences.edit().putStringSet(SettingsRepository.KEY_ENABLED_CATEGORIES, categories).commit()));
+            await("New settings visible on the service", 3000, () -> {
+                try { return categories.equals(((DetectorConfig) censorField(pipeline, "detectorConfig")).getEnabledCategories()); }
+                catch (Exception failure) { throw new AssertionError(failure); }
+            });
+            long replaced = drops.get();
+            await("Latest source replaces the waiting frame", 4000, () -> drops.get() > replaced);
+            held.release.countDown();
+            assertEquals(categories, observed.get(5, TimeUnit.SECONDS));
+        } finally { held.release.countDown(); }
+    }
+
     @Test public void ordinaryAccessibilityWindowRetiresBeforeItsHeldArtwork() throws Exception {
         // A text-only target clears visual masks independently of the held detector.
         // Keep this artwork lifecycle test on an actual image-bearing window.

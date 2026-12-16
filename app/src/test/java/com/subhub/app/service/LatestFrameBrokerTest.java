@@ -101,6 +101,79 @@ public final class LatestFrameBrokerTest {
         assertEquals(List.of(1, 2), disposed);
     }
 
+    @Test public void fastTurnYieldsToModelControlAndReleasesBeforeQualityWake() {
+        ManualExecutor lane = new ManualExecutor();
+        List<String> events = new ArrayList<>();
+        AtomicReference<LatestFrameBroker<Integer>> owner = new AtomicReference<>();
+        AtomicReference<String> settings = new AtomicReference<>("A");
+        owner.set(new LatestFrameBroker<>(lane, frame -> {
+            events.add("infer " + frame + settings.get());
+            if (frame == 1) {
+                lane.execute(() -> settings.set("B"));
+                owner.get().submit(2);
+                owner.get().submit(3);
+            }
+        }, (frame, reason) -> events.add(reason + " " + frame), 1, () -> {
+            assertEquals(false, owner.get().busy());
+            events.add("idle");
+        }));
+        owner.get().submit(1);
+        lane.runOne();
+        assertEquals(List.of("infer 1A", "REPLACED 2", "PROCESSED 1"), events);
+        assertEquals(true, owner.get().hasPending());
+        lane.runAll();
+        assertEquals(List.of("infer 1A", "REPLACED 2", "PROCESSED 1",
+                "infer 3B", "PROCESSED 3", "idle"), events);
+        assertEquals(1, owner.get().droppedCount());
+    }
+
+    @Test public void staleCallbackCannotTakeReboundFrameAheadOfInitialization() {
+        ManualExecutor lane = new ManualExecutor();
+        List<String> events = new ArrayList<>();
+        LatestFrameBroker<Integer> broker = new LatestFrameBroker<>(lane,
+                value -> events.add("infer " + value),
+                (value, reason) -> events.add(reason + " " + value), 1, () -> {});
+        broker.submit(1);
+        broker.discardPending();
+        lane.execute(() -> events.add("init"));
+        broker.submit(2);
+        lane.runAll();
+        assertEquals(List.of("DISCARDED 1", "init", "infer 2", "PROCESSED 2"), events);
+    }
+
+    @Test public void acceptedThenThrowingDispatcherCannotStealLaterPayload() {
+        ManualExecutor lane = new ManualExecutor();
+        List<String> events = new ArrayList<>();
+        LatestFrameBroker<Integer> broker = new LatestFrameBroker<>(action -> {
+            lane.execute(action);
+            if (lane.pendingCount() == 1) throw new RejectedExecutionException();
+        }, value -> events.add("infer " + value),
+                (value, reason) -> events.add(reason + " " + value), 1, () -> {});
+        assertThrows(RejectedExecutionException.class, () -> broker.submit(1));
+        broker.submit(2);
+        lane.runOne();
+        assertEquals(List.of("REJECTED 1"), events);
+        lane.runAll();
+        assertEquals(List.of("REJECTED 1", "infer 2", "PROCESSED 2"), events);
+    }
+
+    @Test public void closeDuringInferenceDiscardsOnlyWaitingFrameUntilWorkerReturns() {
+        ManualExecutor lane = new ManualExecutor();
+        List<String> events = new ArrayList<>();
+        AtomicReference<LatestFrameBroker<Integer>> owner = new AtomicReference<>();
+        owner.set(new LatestFrameBroker<>(lane, value -> {
+            owner.get().submit(2);
+            owner.get().close();
+            assertEquals(true, owner.get().busy());
+            assertEquals(false, owner.get().submit(3));
+            events.add("returned");
+        }, (value, reason) -> events.add(reason + " " + value), 1, () -> events.add("idle")));
+        owner.get().submit(1);
+        lane.runAll();
+        assertEquals(List.of("DISCARDED 2", "REJECTED 3", "returned", "PROCESSED 1"), events);
+        assertEquals(false, owner.get().busy());
+    }
+
     private static final class ManualExecutor implements Executor {
         private final ArrayDeque<Runnable> tasks = new ArrayDeque<>();
 

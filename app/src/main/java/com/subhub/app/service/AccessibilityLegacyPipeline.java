@@ -407,9 +407,10 @@ final class AccessibilityLegacyPipeline {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) requestScreenshot();
                     },
                     ACCESSIBILITY_SCREENSHOT_INTERVAL_MS);
-    private final AtomicBoolean inferenceDraining = new AtomicBoolean();
+    private final LatestFrameBroker<InferenceFrame> fastFrames = new LatestFrameBroker<>(
+            this::dispatchFastTurn, this::processInferenceFrame, this::releaseInferenceFrame,
+            1, this::scheduleQualityInference);
     private final AtomicBoolean settledInferenceNeeded = new AtomicBoolean();
-    private final AtomicReference<InferenceFrame> pendingInference = new AtomicReference<>();
     private final AtomicBoolean qualityInferenceDraining = new AtomicBoolean();
     private final AtomicBoolean qualityInferenceExecuting = new AtomicBoolean();
     private final Object qualityScheduleLock = new Object();
@@ -660,6 +661,8 @@ final class AccessibilityLegacyPipeline {
     private StatsRepository stats;
     private volatile DetectionEngine detector;
     private volatile DetectionEngine fastDetector;
+    // Accessed only by the serial FAST executor, alongside the session it describes.
+    private DetectorConfig installedFastConfig;
     private ObjectTracker tracker;
     private SmutTextClassifier smutTextClassifier;
     private AccessibilityTextSmutDetector accessibilityText;
@@ -887,7 +890,10 @@ final class AccessibilityLegacyPipeline {
     }
     private DetectionEngine detachVisualDetector(boolean fast) {
         DetectionEngine retired = fast ? fastDetector : detector;
-        if (fast) fastDetector = null; else detector = null;
+        if (fast) {
+            fastDetector = null;
+            installedFastConfig = null;
+        } else detector = null;
         return retired;
     }
 
@@ -923,7 +929,7 @@ final class AccessibilityLegacyPipeline {
         visualRetirement.start(worker, () -> {
             // A screenshot callback may have passed its stale fence before running became false.
             // This barrier is before payload drain, since QUALITY may still own that payload.
-            discardPendingInference();
+            fastFrames.close();
             clearQualityBackfill();
         }, inferenceWorker, () -> closeVisualLane(exact, true),
                 qualityInferenceWorker, () -> closeVisualLane(exact, false), this::failVisualRetirement);
@@ -1490,6 +1496,7 @@ final class AccessibilityLegacyPipeline {
             fastDetector.setConfig(fastConfig);
         }
         fastDetector.refreshPowerPolicy();
+        installedFastConfig = config;
         Log.i(TAG, "STARTUP session=" + startupSession + " phase=fast-init-end durationMs="
                 + (SystemClock.uptimeMillis() - fastInitStarted)
                 + " uptimeMs=" + SystemClock.uptimeMillis() + " provider=" + fastDetector.getActiveProvider());
@@ -1983,7 +1990,7 @@ final class AccessibilityLegacyPipeline {
                     && (concurrentQuality || motionSettled && shouldRunQualityRefinement(
                     nowUptime, lastMotionUptime, lastQualityInferenceUptime,
                     firstFrameReported.get(), false,
-                    lastSuccessfulQualityDurationMs, pendingInference.get() != null, false));
+                    lastSuccessfulQualityDurationMs, fastFrames.hasPending(), false));
             int fastFrameResolution = fastInferenceFrameResolution(
                     currentConfig, streamingFast, overlayNeedsSourceFrame);
             traceCaptureStage(requestedAtUptimeMillis, "prepare-start");
@@ -2117,8 +2124,8 @@ final class AccessibilityLegacyPipeline {
                     inferenceDocumentEpoch, inferenceSurfaceKey,
                     submissionSequence, requestedWindowId, scene, projection);
             inferenceFrame.labCensorFrame = requestedLabCensor;
+            frame = null; // enqueueInference takes ownership, including on refusal.
             long submittedFastSequence = enqueueInference(inferenceFrame);
-            frame = null;
             maybeRequestOcr(wrapped, requestedEpoch, sourceScrollX, sourceScrollY,
                     inferenceMotionGeneration, currentConfig, projection, false);
             // Transfer just one source. With software pixels, callback cleanup
@@ -2170,36 +2177,47 @@ final class AccessibilityLegacyPipeline {
                 && nativeImageSourceCurrent(source, windowId);
     }
 
+    private void dispatchFastTurn(Runnable action) {
+        inferenceWorker.execute(action);
+    }
+
     private long enqueueInference(InferenceFrame candidate) {
-        if (!running || inferenceWorker == null || inferenceWorker.isShutdown()) {
-            invalidateScene(candidate.scene, "fast-worker-unavailable");
-            candidate.recycle();
-            return Long.MIN_VALUE;
-        }
-        boolean concurrentQuality = concurrentQualityAllowed(SystemClock.uptimeMillis());
-        candidate.fastDemand = concurrentQuality ? null : inferenceGate.registerFastDemand();
-        long submissionSequence = candidate.fastSubmissionSequence;
-        // A fresh real-time frame outranks optional quality refinement. ORT cancellation is
-        // best-effort, but requesting it here avoids the check-then-start race where an idle
-        // quality lane begins immediately before new fast work arrives.
-        if (!concurrentQuality) preemptQualityInference("fast-arrived");
-        InferenceFrame replaced = pendingInference.getAndSet(candidate);
-        if (replaced != null) {
-            droppedInferenceFrames.incrementAndGet();
-            invalidateScene(replaced.scene, "fast-pending-replaced");
-            replaced.recycle();
-        }
-        if (inferenceWorker != null && inferenceDraining.compareAndSet(false, true)) {
-            try {
-                inferenceWorker.execute(this::drainInferenceQueue);
-            } catch (RejectedExecutionException rejected) {
-                inferenceDraining.set(false);
-                discardPendingInference();
-                invalidateScene(candidate.scene, "fast-executor-rejected");
-                return Long.MIN_VALUE;
+        boolean transferred = false;
+        try {
+            if (!running || inferenceWorker == null || inferenceWorker.isShutdown()) return Long.MIN_VALUE;
+            if (!concurrentQualityAllowed(SystemClock.uptimeMillis())) {
+                candidate.fastDemand = inferenceGate.registerFastDemand();
+                preemptQualityInference("fast-arrived");
             }
+            transferred = true;
+            return fastFrames.submit(candidate) ? candidate.fastSubmissionSequence : Long.MIN_VALUE;
+        } catch (RejectedExecutionException stopped) {
+            return Long.MIN_VALUE;
+        } finally {
+            if (!transferred) releaseInferenceFrame(candidate, LatestFrameBroker.Release.REJECTED);
         }
-        return submissionSequence;
+    }
+
+    private void releaseInferenceFrame(InferenceFrame candidate, LatestFrameBroker.Release reason) {
+        try {
+            switch (reason) {
+                case REPLACED:
+                    droppedInferenceFrames.incrementAndGet();
+                    invalidateScene(candidate.scene, "fast-pending-replaced");
+                    break;
+                case DISCARDED:
+                    invalidateScene(candidate.scene, "fast-pending-discarded");
+                    break;
+                case REJECTED:
+                    invalidateScene(candidate.scene, "fast-executor-rejected");
+                    break;
+                case PROCESSED:
+                    break;
+            }
+        } finally {
+            try { candidate.recycle(); }
+            catch (RuntimeException | Error failure) { failVisualRetirement(failure); }
+        }
     }
 
     private SceneContext stageScene(
@@ -2410,11 +2428,11 @@ final class AccessibilityLegacyPipeline {
                     Math::max);
         }
         // Fast demand is registered before this same-capture quality source is offered. Leave the
-        // latest source parked until drainInferenceQueue releases the fast lease; otherwise the
+        // latest source parked until the FAST worker releases the fast lease; otherwise the
         // quality worker would immediately reject and discard every useful settled observation.
         if (concurrentQualityAllowed(SystemClock.uptimeMillis())
                 || shouldScheduleQualityNow(
-                inferenceGate.hasFastDemand(), inferenceDraining.get())) {
+                inferenceGate.hasFastDemand(), fastFrames.busy())) {
             scheduleQualityInference();
         }
     }
@@ -2553,7 +2571,7 @@ final class AccessibilityLegacyPipeline {
             return null;
         }
         if (qualityConcurrencyGovernor.allows(now)) return CONCURRENT_QUALITY_PERMIT;
-        if (inferenceGate.hasFastDemand() || inferenceDraining.get()) return null;
+        if (inferenceGate.hasFastDemand() || fastFrames.busy()) return null;
         FastPriorityInferenceGate.QualityAdmission admission = tryAcquireQualityGate();
         if (!admission.admitted()) {
             logQualityGateSkip(admission.rejection(), fastSubmissionSequence.get());
@@ -2658,7 +2676,7 @@ final class AccessibilityLegacyPipeline {
                         > QualityBackfillCoordinator.DEFAULT_MAX_AGE_MS)
                 || !qualityBackfillRunner.circuitAllows(SystemClock.uptimeMillis())
                 || !concurrentQuality && inferenceGate.hasFastDemand()
-                || !concurrentQuality && inferenceDraining.get()
+                || !concurrentQuality && fastFrames.busy()
                 || !qualityCircuitAllows(
                         SystemClock.uptimeMillis(), qualityContention.until())
                 || current == null
@@ -3215,7 +3233,7 @@ final class AccessibilityLegacyPipeline {
         long count = qualityInferencePreemptions.incrementAndGet();
         Log.i(TAG, "QUALITY_PREEMPT reason=" + reason
                 + " count=" + count
-                + " fastPending=" + (pendingInference.get() != null)
+                + " fastPending=" + (fastFrames.hasPending())
                 + " qualityActive=" + qualityInferenceDraining.get());
     }
 
@@ -3310,48 +3328,26 @@ final class AccessibilityLegacyPipeline {
                         + QUALITY_RESERVATION_DISPATCH_GUARD_MS);
     }
 
-    /** Runs warmed ONNX work independently so screenshot motion sampling never waits on ML. */
-    private void drainInferenceQueue() {
+    /** Return after one frame so queued model changes run before the next admission. */
+    private void processInferenceFrame(InferenceFrame candidate) {
         try {
-            while (running) {
-                InferenceFrame candidate = pendingInference.getAndSet(null);
-                if (candidate == null) return;
-                try {
-                    if (!isCurrentCapture(candidate.epoch)
-                            || (!candidate.continuousMotionInference
-                            && candidate.motionGeneration != motionGeneration.get())) continue;
-                    runInference(candidate);
-                } catch (Exception | Error error) {
-                    if (error instanceof Error || DetectionEngine.resourceCleanupFailed(error)) {
-                        quarantineVisualDetector(detachVisualDetector(true), error);
-                    }
-                    DiagnosticsRepository.fail(DIAGNOSTICS_MODE, error);
-                    Log.w(TAG, "Could not process detector frame", error);
-                } finally {
-                    candidate.recycle();
-                }
+            if (!isCurrentCapture(candidate.epoch)
+                    || (!candidate.continuousMotionInference
+                    && candidate.motionGeneration != motionGeneration.get())) return;
+            runInference(candidate);
+        } catch (Exception | Error error) {
+            if (error instanceof Error || DetectionEngine.resourceCleanupFailed(error)) {
+                quarantineVisualDetector(detachVisualDetector(true), error);
             }
-        } finally {
-            inferenceDraining.set(false);
-            if (running && pendingInference.get() != null && inferenceWorker != null
-                    && !inferenceWorker.isShutdown()
-                    && inferenceDraining.compareAndSet(false, true)) {
-                try {
-                    inferenceWorker.execute(this::drainInferenceQueue);
-                } catch (RejectedExecutionException rejected) {
-                    inferenceDraining.set(false);
-                    discardPendingInference();
-                }
-            } else {
-                scheduleQualityInference();
-            }
+            DiagnosticsRepository.fail(DIAGNOSTICS_MODE, error);
+            Log.w(TAG, "Could not process detector frame", error);
         }
     }
 
     private void runInference(InferenceFrame candidate) throws Exception {
         DetectorConfig config = detectorConfig;
         if (config != null && config.getEnabledCategories().isEmpty()) {
-            processFastFrame(candidate, null);
+            processFastFrame(candidate, null, config);
             return;
         }
         DetectionEngine realtime = fastDetector;
@@ -3364,7 +3360,7 @@ final class AccessibilityLegacyPipeline {
             // CPU fast and NNAPI quality own distinct sessions/providers. They may execute at the
             // same time; the measured governor below can temporarily pause new quality work, but
             // fast never waits for or cancels an already-running quality invocation.
-            processFastFrame(candidate, realtime);
+            processFastFrame(candidate, realtime, config);
             return;
         }
         FastPriorityInferenceGate.Lease lease = fastDemand.tryAcquire(FAST_GATE_MAX_WAIT_MS);
@@ -3393,7 +3389,7 @@ final class AccessibilityLegacyPipeline {
             // The fast lane is the sole presentation authority, including source-frame effects.
             // Optional quality runs only through runStreamingQualityInference's cache-only path.
             if (!isCurrentCapture(candidate.epoch)) return;
-            processFastFrame(candidate, realtime);
+            processFastFrame(candidate, realtime, config);
         }
     }
 
@@ -3451,7 +3447,8 @@ final class AccessibilityLegacyPipeline {
         return VisualInferencePolicy.rectangularInput(sourceWidth, sourceHeight, longEdge);
     }
 
-    private void processFastFrame(InferenceFrame candidate, DetectionEngine engine) throws Exception {
+    private void processFastFrame(InferenceFrame candidate, DetectionEngine engine,
+            DetectorConfig config) throws Exception {
         if (!isCurrentVisualDocument(candidate.visualDocumentEpoch,
                 candidate.scrollSurfaceKey)) {
             invalidateScene(candidate.scene, "visual-document-changed-before-inference");
@@ -3460,6 +3457,18 @@ final class AccessibilityLegacyPipeline {
         long requestedEpoch = candidate.epoch;
         int width = candidate.sourceWidth;
         int height = candidate.sourceHeight;
+        // The settings callback can publish its new document before its queued
+        // configuration task runs. Apply that exact snapshot on the model owner.
+        if (engine != null && installedFastConfig != config) {
+            engine.setConfig(fastDetectorConfig(config));
+            engine.refreshPowerPolicy();
+            installedFastConfig = config;
+            if (detectorConfig != config || !isCurrentCapture(requestedEpoch)
+                    || !isCurrentVisualDocument(candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)) {
+                invalidateScene(candidate.scene, "fast-settings-changed");
+                return;
+            }
+        }
         boolean qualityActiveAtFastStart = qualityInferenceExecuting.get();
         List<Detection> visualDetections = engine == null ? Collections.emptyList()
                 : candidate.projection.map(detectFastFrame(engine, candidate));
@@ -3468,7 +3477,7 @@ final class AccessibilityLegacyPipeline {
         if (engine != null && !engine.wasLastRunReused()) {
             observeFastConcurrency(engine.getLastRuntimeMs(), concurrentQualityOverlap);
         }
-        if (!isCurrentVisualDocument(candidate.visualDocumentEpoch,
+        if (detectorConfig != config || !isCurrentVisualDocument(candidate.visualDocumentEpoch,
                 candidate.scrollSurfaceKey)) {
             invalidateScene(candidate.scene, "visual-document-changed-during-inference");
             return;
@@ -3492,7 +3501,7 @@ final class AccessibilityLegacyPipeline {
         int rawVisualCount = visualDetections.size();
         int qualityOnlyCount = 0;
         SceneTransactionCoordinator.Commit<Detection> sceneCommit = null;
-        visualDetections = FastVisualGate.filter(visualDetections, detectorConfig);
+        visualDetections = FastVisualGate.filter(visualDetections, config);
         List<Detection> qualityForScene;
         SceneContext scene = candidate.scene;
         if (scene != null) {
@@ -4919,11 +4928,7 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void discardPendingInference() {
-        InferenceFrame pending = pendingInference.getAndSet(null);
-        if (pending != null) {
-            invalidateScene(pending.scene, "fast-pending-discarded");
-            pending.recycle();
-        }
+        fastFrames.discardPending();
     }
 
     private void discardPendingQualityInference() {
@@ -5762,7 +5767,7 @@ final class AccessibilityLegacyPipeline {
             finishOcr(ocrBitmap, request, now);
             return;
         }
-        if (inferenceDraining.get() || pendingInference.get() != null) {
+        if (fastFrames.busy()) {
             if (now - queuedAtUptime >= OCR_VISUAL_IDLE_TIMEOUT_MS) {
                 finishOcr(ocrBitmap, request, now);
             } else {
@@ -6746,7 +6751,7 @@ final class AccessibilityLegacyPipeline {
                     @Override public AsyncViewportAnchorSampler.State state() { return anchorState(); }
                     @Override public List<AsyncViewportAnchorSampler.Anchor> acquire(
                             AsyncViewportAnchorSampler.State expected) {
-                        if (inferenceDraining.get() || textRefreshRunning.get()) {
+                        if (fastFrames.busy() || textRefreshRunning.get()) {
                             return Collections.emptyList();
                         }
                         AccessibilityNodeInfo root = host.getRootInActiveWindow();
@@ -6949,7 +6954,10 @@ final class AccessibilityLegacyPipeline {
                 try {
                     if (reloadConfig) {
                         DetectorConfig latest = detectorConfig;
-                        selected.setConfig(fast ? fastDetectorConfig(latest) : qualityDetectorConfig(latest));
+                        if (!fast || installedFastConfig != latest) {
+                            selected.setConfig(fast ? fastDetectorConfig(latest) : qualityDetectorConfig(latest));
+                            if (fast) installedFastConfig = latest;
+                        }
                     }
                     if (recognitionActive) selected.refreshPowerPolicy();
                 } catch (Exception | Error failure) {
