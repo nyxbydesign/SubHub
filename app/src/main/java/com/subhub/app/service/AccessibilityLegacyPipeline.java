@@ -528,6 +528,7 @@ final class AccessibilityLegacyPipeline {
     private volatile boolean legacyCloseFailed, legacyCaptureCleanupReturned;
     private final AtomicLong legacyFastNativeRuns = new AtomicLong();
     private final AtomicLong legacyFastReuses = new AtomicLong();
+    private final AtomicReference<Bitmap> qualityReadback = new AtomicReference<>();
     private final AtomicLong sharedSrgbHardwareCopies = new AtomicLong();
     private final AtomicLong sharedSrgbReuses = new AtomicLong();
     private final AtomicLong sharedSrgbAliasCopies = new AtomicLong();
@@ -1993,10 +1994,18 @@ final class AccessibilityLegacyPipeline {
                     gpuBitmapPreparer = null;
                 }
             }
-            if (prepared == null) prepared = InferenceBitmapPreparer.prepare(
-                    wrapped, fastFrameResolution, overlayNeedsSourceFrame,
-                    sharedReadback != null && mayShareCpuReadback(imageSource, requestedWindowId)
-                            ? sharedReadback : null);
+            if (prepared == null) {
+                // Both lanes consume this exact source. The quality crop stays on its
+                // worker and uses the original full-resolution pixels, never FAST output.
+                boolean shareQuality = qualityRefine && !gpuPreparationExperiment
+                        && qualityReadback.get() == null;
+                if (shareQuality && sharedReadback == null) {
+                    sharedReadback = InferenceBitmapPreparer.shareSrgbReadback(wrapped);
+                }
+                prepared = InferenceBitmapPreparer.prepare(wrapped, fastFrameResolution, overlayNeedsSourceFrame,
+                        sharedReadback != null && (shareQuality || mayShareCpuReadback(imageSource, requestedWindowId))
+                                ? sharedReadback : null);
+            }
             if (prepared == null) return;
             if (BuildConfig.DEBUG) {
                 CensorLabLog.i(TAG, "CAPTURE_PREPARE id=" + requestedAtUptimeMillis
@@ -2009,7 +2018,7 @@ final class AccessibilityLegacyPipeline {
             }
             traceCaptureStage(requestedAtUptimeMillis, "prepare-end");
             frame = prepared.bitmap;
-            if (sharedReadback != null) sharedReadback.close();
+            if (sharedReadback != null && !qualityRefine) sharedReadback.close();
             SpatialRegionCache.Frame spatialFrame = null;
             if (spatialCacheExperiment || spatialTrackingExperiment) {
                 long started = android.os.Debug.threadCpuTimeNanos();
@@ -2107,10 +2116,8 @@ final class AccessibilityLegacyPipeline {
             frame = null;
             maybeRequestOcr(wrapped, requestedEpoch, sourceScrollX, sourceScrollY,
                     inferenceMotionGeneration, currentConfig);
-            // Transfer the immutable hardware screenshot to the quality lane instead of making
-            // its 512 px software copy on the latency-critical capture callback. One retained
-            // source is allowed; a replacement or structural reset closes it, while ordinary
-            // motion leaves it available for cache-only old-frame refinement.
+            // Transfer just one source. With software pixels, callback cleanup
+            // still owns the hardware wrapper and the native screenshot lease.
             if (submittedFastSequence != Long.MIN_VALUE
                     && streamingQualityReady && qualityRefine && scene != null) {
                 Rect captureViewport = screenBounds();
@@ -2121,9 +2128,14 @@ final class AccessibilityLegacyPipeline {
                         submittedFastSequence, inferenceDocumentEpoch, inferenceSurfaceKey,
                         inferenceSurfaceTelemetryToken, !capturePhase.phaseUncertain,
                         captureViewport.width(), captureViewport.height(), requestedWindowId, scene);
-                // The QUALITY lane owns both the wrapper and its source release from this point.
-                wrapped = null;
-                releaseLocally = false;
+                Bitmap pixels = sharedReadback == null ? null : sharedReadback.transferToQuality(qualityReadback);
+                if (pixels != null) {
+                    qualityFrame.sourceFrame = pixels;
+                    qualityFrame.releaseSource = () -> qualityReadback.compareAndSet(pixels, null);
+                } else {
+                    wrapped = null;
+                    releaseLocally = false;
+                }
                 enqueueQualityInference(qualityFrame);
             }
         } catch (Exception error) {

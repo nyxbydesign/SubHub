@@ -177,6 +177,56 @@ public final class InferenceBitmapPreparerAndroidTest {
         }
     }
 
+    @Test public void qualityOwnsOneFullResolutionReadbackAndMatchesEveryHardwareCrop() {
+        Bitmap software = patternedSoftware();
+        Bitmap hardware = software.copy(Bitmap.Config.HARDWARE, false);
+        var slot = new java.util.concurrent.atomic.AtomicReference<Bitmap>();
+        Bitmap fast = null;
+        try {
+            Bitmap quality;
+            try (var first = InferenceBitmapPreparer.shareSrgbReadback(hardware)) {
+                assertSame(null, first.transferToQuality(slot));
+                fast = InferenceBitmapPreparer.prepare(hardware, 40, true, first).bitmap;
+                quality = first.transferToQuality(slot);
+                assertNotNull(quality);
+                assertSame(quality, slot.get());
+                assertNotSame(fast, quality);
+                assertEquals(1, first.hardwareCopies());
+                assertSame(null, first.transferToQuality(slot));
+            }
+            assertFalse(quality.isRecycled());
+            assertEquals(software.getWidth(), quality.getWidth());
+            assertEquals(software.getHeight(), quality.getHeight());
+            try (var second = InferenceBitmapPreparer.shareSrgbReadback(hardware)) {
+                InferenceBitmapPreparer.prepare(hardware, 40, false, second).bitmap.recycle();
+                assertSame(null, second.transferToQuality(slot));
+                assertSame(quality, slot.get());
+            }
+            for (int phase = 0; phase < 3; phase++) {
+                var tile = QualityTilePlanner.selectContinuous(64, 96, phase);
+                var control = InferenceBitmapPreparer.prepareRegion(hardware, tile, 72);
+                var actual = InferenceBitmapPreparer.prepareRegion(quality, tile, 72);
+                try {
+                    assertTrue(control.hardwareReadback);
+                    assertFalse(actual.hardwareReadback);
+                    assertArrayEquals(pixels(control.bitmap), pixels(actual.bitmap));
+                } finally {
+                    control.bitmap.recycle();
+                    actual.bitmap.recycle();
+                }
+            }
+            quality.recycle();
+            assertTrue(slot.compareAndSet(quality, null));
+            assertFalse(fast.isRecycled());
+            assertFalse(hardware.isRecycled());
+        } finally {
+            if (slot.get() != null) slot.get().recycle();
+            if (fast != null) fast.recycle();
+            hardware.recycle();
+            software.recycle();
+        }
+    }
+
     private static Bitmap patternedSoftware() {
         Bitmap source = Bitmap.createBitmap(64, 96, Bitmap.Config.ARGB_8888);
         int[] pattern = new int[64 * 96];

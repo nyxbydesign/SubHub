@@ -3,6 +3,7 @@ package com.subhub.app.service;
 import android.graphics.Bitmap;
 import android.graphics.ColorSpace;
 import android.graphics.Matrix;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Converts a hardware screenshot into the smallest software bitmap needed by ONNX. */
 public final class InferenceBitmapPreparer {
@@ -30,7 +31,7 @@ public final class InferenceBitmapPreparer {
         return prepare(source, inferenceResolution, retainSourceFrame);
     }
 
-    /** One capture callback owns the backing; only independently owned outputs can leave it. */
+    /** The callback owns the backing until close or explicit handoff to a single quality frame. */
     static final class SharedSrgbReadback implements AutoCloseable {
         private final Bitmap source;
         private Bitmap backing;
@@ -76,6 +77,18 @@ public final class InferenceBitmapPreparer {
             return new Prepared(owned, prepared.sourceWidth, prepared.sourceHeight,
                     prepared.retainedSourceFrame, prepared.scaleNanos,
                     prepared.readbackNanos + copyNanos, !reusing);
+        }
+
+        // A running crop and a pending replacement may overlap. Only one can retain
+        // a software source across callbacks. The other keeps its hardware buffer.
+        Bitmap transferToQuality(AtomicReference<Bitmap> slot) {
+            Bitmap owned = backing;
+            if (closed || owned == null || owned.getAllocationByteCount() > 16 * 1024 * 1024
+                    || !slot.compareAndSet(null, owned)) return null;
+            backing = null;
+            closed = true;
+            reuses++;
+            return owned;
         }
 
         @Override public void close() {
