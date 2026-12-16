@@ -4,6 +4,11 @@ import android.content.Intent;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.Assert.*;
 
@@ -39,6 +44,64 @@ public final class CensorScreenStateAndroidTest {
         assertFalse(screen.isCurrent(before));
         usable.set(true); assertFalse(screen.eligible()); assertFalse(screen.isCurrent(before));
         screen.refresh(null); assertTrue(screen.eligible()); assertFalse(screen.isCurrent(before));
+    }
+
+    @Test public void delayedPositiveCannotOutliveOffAndWake() throws Exception {
+        checkPendingRead(true, true);
+    }
+
+    @Test public void delayedNegativeCannotRevokeNewWake() throws Exception {
+        checkPendingRead(false, true);
+    }
+
+    @Test public void concurrentLockRevokesDelayedPositiveWithoutWaiting() throws Exception {
+        checkPendingRead(true, false);
+    }
+
+    private static void checkPendingRead(boolean lateResult, boolean wake) throws Exception {
+        CountDownLatch started = new CountDownLatch(1), release = new CountDownLatch(1);
+        AtomicBoolean hold = new AtomicBoolean(), usable = new AtomicBoolean(true);
+        CensorScreenState screen = new CensorScreenState(() -> {
+            if (!hold.compareAndSet(true, false)) return usable.get();
+            started.countDown();
+            try {
+                if (!release.await(10, TimeUnit.SECONDS)) throw new AssertionError("Reader timed out");
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            return lateResult;
+        });
+        long old = screen.generation();
+        ExecutorService workers = Executors.newFixedThreadPool(2);
+        try {
+            hold.set(true);
+            Future<Boolean> pending = workers.submit(() -> screen.isCurrent(old));
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            Future<?> change = workers.submit(() -> {
+                if (wake) {
+                    screen.refresh(Intent.ACTION_SCREEN_OFF);
+                    assertFalse(screen.eligible());
+                    screen.refresh(Intent.ACTION_SCREEN_ON);
+                } else {
+                    usable.set(false);
+                    assertFalse(screen.isCurrent(old));
+                    usable.set(true);
+                }
+            });
+            change.get(5, TimeUnit.SECONDS);
+            long current = screen.generation();
+            assertNotEquals(old, current);
+            release.countDown();
+            assertFalse(pending.get(5, TimeUnit.SECONDS));
+            assertEquals(current, screen.generation());
+            assertEquals(wake, screen.isCurrent(current));
+            assertFalse(screen.isCurrent(old));
+        } finally {
+            release.countDown();
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+        }
     }
 
     @Test public void unavailablePlatformFailsClosed() {

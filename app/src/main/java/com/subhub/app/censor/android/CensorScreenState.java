@@ -47,5 +47,20 @@ public final class CensorScreenState {
         return eligible;
     }
     public synchronized long generation() { return generation; }
-    public synchronized boolean isCurrent(long observed) { return generation == observed && eligible(); }
+    public boolean isCurrent(long observed) {
+        synchronized (this) {
+            if (generation != observed || !eligible || screenOff) return false;
+        }
+        // A platform read may block. Let screen-off and other readers revoke this generation
+        // while it runs. A late sample can neither revive it nor invalidate a newer generation.
+        boolean unlocked = sampled();
+        synchronized (this) {
+            if (generation != observed || !eligible || screenOff) return false;
+            if (!unlocked) {
+                eligible = false;
+                generation++;
+            }
+            return unlocked;
+        }
+    }
 }
