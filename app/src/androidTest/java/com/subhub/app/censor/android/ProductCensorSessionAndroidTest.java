@@ -2220,6 +2220,78 @@ public final class ProductCensorSessionAndroidTest {
         assertEquals(0, models.get()); assertFalse(ProductCensorQualification.enabled(context));
     }
 
+    @Test public void defaultPhotoScrollPreservesComposedEvidenceAcrossReversals() throws Exception {
+        String run = InstrumentationRegistry.getArguments().getString("product_first_visible_run");
+        org.junit.Assume.assumeTrue("Explicit photo fixture", run != null);
+        assertTrue(qualification.edit().putBoolean("enabled", false).commit());
+        assertTrue(preferences.edit().putString(SettingsRepository.KEY_DETECTION_PRESET, "medium")
+                .putBoolean(AppModeManager.KEY_CENSOR_ALL_APPS, false)
+                .putStringSet(AppModeManager.KEY_CENSOR_PACKAGES, Collections.singleton(TARGET))
+                .putInt(SettingsRepository.KEY_CONFIDENCE, 25)
+                .putString(SettingsRepository.KEY_CENSOR_COVERAGE, "detected_areas").commit());
+        android.accessibilityservice.AccessibilityServiceInfo info = ui.getServiceInfo();
+        info.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+        ui.setServiceInfo(info);
+        ProductFirstObservedCensor photo = new ProductFirstObservedCensor(context, ui, run, true);
+        PositivePhotoScrollObservation motion = new PositivePhotoScrollObservation(context, ui, photo, null);
+        boolean bound = false;
+        try {
+            photo.prepareInput();
+            photo.launchAndAwaitTarget();
+            String component = new ComponentName(context, ScreenshotAccessibilityService.class).flattenToString();
+            bound = true;
+            secure(previousServices == null || previousServices.isEmpty() ? component : previousServices + ":" + component, 1);
+            await("Real default service sees a visual target", 30000, () ->
+                    ((Number) ScreenshotAccessibilityService.nativeImageSizeDiagnostics().getOrDefault("visualTracks", 0)).intValue() > 0);
+            assertNull(ProductCensorQualification.current());
+            Object pipeline = boundCensorService();
+            AtomicLong y = (AtomicLong) censorField(pipeline, "cumulativeScrollY");
+            AtomicLong generation = (AtomicLong) censorField(pipeline, "motionGeneration");
+            AtomicLong lookups = (AtomicLong) censorField(pipeline, "scrollLookupSequence");
+            var queue = (com.subhub.app.service.SerialOwnedLookup<?>) censorField(pipeline, "scrollLookup");
+            ScreenshotAccessibilityService service = (ScreenshotAccessibilityService) censorField(pipeline, "host");
+            if ("true".equals(InstrumentationRegistry.getArguments().getString("direct_events"))) {
+                main(() -> {
+                    android.accessibilityservice.AccessibilityServiceInfo cadence = service.getServiceInfo();
+                    assertEquals(16, cadence.notificationTimeout);
+                    cadence.notificationTimeout = 0;
+                    service.setServiceInfo(cadence);
+                });
+            }
+            saveDefaultFrame(photo, "stationary.png");
+            motion.sample(() -> {
+                assertSame(pipeline, boundCensorService());
+                return new JSONObject(ScreenshotAccessibilityService.nativeImageSizeDiagnostics())
+                        .put("cameraY", y.get()).put("motionGeneration", generation.get())
+                        .put("lookups", lookups.get()).put("pending", queue.outstanding())
+                        .put("timeout", service.getServiceInfo().notificationTimeout);
+            });
+            saveDefaultFrame(photo, "returned.png");
+        } finally {
+            try {
+                if (bound) {
+                    secure(previousServices, previousEnabled);
+                    await("Default owner released", () -> !ScreenshotAccessibilityService.isRunning());
+                }
+            } finally {
+                try { photo.retireTargetAndInput(); }
+                finally { motion.exportAndRecycle(); }
+            }
+        }
+    }
+
+    private void saveDefaultFrame(ProductFirstObservedCensor photo, String name) throws Exception {
+        Bitmap frame = ui.takeScreenshot();
+        assertNotNull(frame);
+        try {
+            File file = new File(photo.outputDirectory(), name);
+            assertTrue(file.createNewFile());
+            try (FileOutputStream stream = new FileOutputStream(file)) {
+                assertTrue(frame.compress(Bitmap.CompressFormat.PNG, 100, stream));
+            }
+        } finally { frame.recycle(); }
+    }
+
     @Test public void defaultFastCaptureTracksBothScrollDirectionsWithoutAnEngineSwitch() throws Exception {
         assertTrue(qualification.edit().putBoolean("enabled", false).putBoolean("candidate_selected", true).commit());
         assertFalse(ProductCensorQualification.enabled(context));

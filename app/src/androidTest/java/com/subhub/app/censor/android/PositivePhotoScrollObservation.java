@@ -38,6 +38,12 @@ final class PositivePhotoScrollObservation {
 
     void run() throws Exception {
         assertTrue(recorder.visible()); assertNotNull(owner);
+        sample(() -> recorder.scrollContext(owner));
+    }
+
+    interface ContextRead { JSONObject read() throws Exception; }
+
+    void sample(ContextRead read) throws Exception {
         commandAt = ProductFirstObservedCensor.now();
         context.startActivity(new Intent().setComponent(new ComponentName(ProductFirstObservedCensor.TARGET, ProductTargetFixtureActivity.class.getName()))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION).putExtra("positiveScrollStart", true));
@@ -56,7 +62,7 @@ final class PositivePhotoScrollObservation {
             long attempt = ProductFirstObservedCensor.now();
             sample.put("attemptAtMillis", attempt).put("latenessMillis", attempt - requested);
             if (attempt >= start + PositivePhotoScrollMotion.DURATION_MILLIS) { sample.put("missed", true); continue; }
-            sample.put("missed", false).put("targetBefore", nullable(inspect())).put("contextBefore", recorder.scrollContext(owner));
+            sample.put("missed", false).put("targetBefore", nullable(inspect())).put("contextBefore", read.read());
             Bitmap captured = null;
             try {
                 sample.put("readStartedAtMillis", ProductFirstObservedCensor.now());
@@ -68,7 +74,7 @@ final class PositivePhotoScrollObservation {
                     assertTrue("Bounded retained screenshot allocation", bytes > 0 && retainedBytes + bytes <= MAX_RETAINED_BYTES);
                     retainedBytes += bytes; pixels.set(index, captured); captured = null;
                 }
-                sample.put("targetAfter", nullable(inspect())).put("contextAfter", recorder.scrollContext(owner));
+                sample.put("targetAfter", nullable(inspect())).put("contextAfter", read.read());
             } catch (Exception | Error failure) {
                 sample.put("failureType", failure.getClass().getName()); throw failure;
             } finally { if (captured != null) captured.recycle(); }
