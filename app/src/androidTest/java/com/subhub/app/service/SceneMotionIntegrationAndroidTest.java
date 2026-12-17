@@ -145,6 +145,42 @@ public final class SceneMotionIntegrationAndroidTest {
         return constructor.newInstance(args);
     }
 
+    @Test public void sameWindowReloadRejectsOldOcrAndRequiresFreshConfirmation() throws Exception {
+        var service = freshPipeline();
+        AccessibilityPipelineFixture.set(service, "running", true);
+        AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
+        AccessibilityPipelineFixture.set(service, "detectorConfig", DetectorConfig.builder().inferenceThreads(4).build());
+        var text = new com.subhub.app.detection.text.TextSmutConfig(true, 1, null);
+        AccessibilityPipelineFixture.set(service, "textSmutConfig", text);
+        var generation = (AtomicLong) field(service, "textSceneGeneration");
+        long epoch = ((CaptureEpoch) field(service, "captureEpoch")).token();
+        long motion = service.scrollSnapshot().generation();
+        var old = new AccessibilityLegacyPipeline.OcrSource(epoch, generation.get(), motion, text,
+                0, 0, 500, 1000, CaptureViewport.FULL);
+        var lines = List.of(new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut", .95f,
+                new BBox(30, 120, 180, 20), true, false));
+        assertTrue(service.acceptOcr(old, lines, SystemClock.uptimeMillis()).needsConfirmation());
+        var check = new java.util.concurrent.FutureTask<Void>(() -> {
+            service.invalidateProvisionalDocument();
+            return null;
+        });
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync(check);
+        check.get();
+        assertEquals(motion, service.scrollSnapshot().generation());
+        assertEquals(old.scene() + 1, generation.get());
+        assertNull(service.acceptOcr(old, lines, SystemClock.uptimeMillis()));
+        var current = new AccessibilityLegacyPipeline.OcrSource(epoch, generation.get(), motion, text,
+                0, 0, 500, 1000, CaptureViewport.FULL);
+        assertTrue(service.acceptOcr(current, lines, SystemClock.uptimeMillis()).getStableDetections().isEmpty());
+        assertNull(service.acceptOcr(old, List.of(), SystemClock.uptimeMillis()));
+        assertEquals(1, service.acceptOcr(current, lines, SystemClock.uptimeMillis()).getStableDetections().size());
+        Object fresh = field(service, "cachedOcrText");
+        assertNull(service.acceptOcr(old, List.of(), SystemClock.uptimeMillis()));
+        assertSame(fresh, field(service, "cachedOcrText"));
+        assertEquals(generation.get(), field(fresh, "sceneGeneration"));
+        assertEquals(1, ((List<?>) field(fresh, "detections")).size());
+    }
+
     @Test public void resetDuringWindowDiscoveryCannotBindOldMotionToNewDocument() throws Exception {
         AccessibilityLegacyPipeline service = freshPipeline();
         AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
