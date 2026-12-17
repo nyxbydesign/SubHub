@@ -28,6 +28,8 @@ public final class Detection {
     private final GeometryQuality geometryQuality;
     private final String anchorKey;
     private final RenderSourceReference renderSourceReference;
+    record Edge(BBox extent, int width, int height) {}
+    private final Edge edge;
     private int trackId = -1;
 
     public Detection(
@@ -52,13 +54,14 @@ public final class Detection {
             GeometryQuality geometryQuality,
             String anchorKey) {
         this(className, category, confidence, box, nsfw, exposed, source,
-                geometryQuality, anchorKey, RenderSourceReference.UNKNOWN);
+                geometryQuality, anchorKey, RenderSourceReference.UNKNOWN, null);
     }
 
     private Detection(String className, String category, float confidence, BBox box,
             boolean nsfw, boolean exposed, ObservationSource source,
             GeometryQuality geometryQuality, String anchorKey,
-            RenderSourceReference renderSourceReference) {
+            RenderSourceReference renderSourceReference, Edge edge) {
+        this.edge = edge;
         this.className = Objects.requireNonNull(className);
         this.category = Objects.requireNonNull(category);
         this.confidence = confidence;
@@ -84,19 +87,44 @@ public final class Detection {
     public int getTrackId() { return trackId; }
     public void setTrackId(int trackId) { this.trackId = trackId; }
 
+    Edge edge() { return edge; }
+
+    /** Keep only observed pixels recoverable when an in-flight result crosses an edge. */
+    public Detection project(BBox scaled, int dx, int dy, int width, int height) {
+        BBox visible = scaled.shiftedIntersection(dx, dy, width, height);
+        if (visible.getArea() == 0) return null;
+        Edge clipped = null;
+        if (visible.getArea() != scaled.getArea() && scaled.getX() >= 0 && scaled.getY() >= 0
+                && scaled.getRight() <= width && scaled.getBottom() <= height) {
+            clipped = new Edge(new BBox(scaled.getX() + dx, scaled.getY() + dy,
+                    scaled.getWidth(), scaled.getHeight()), width, height);
+        }
+        Detection copy = new Detection(className, category, confidence, visible, nsfw, exposed,
+                source, geometryQuality, anchorKey, renderSourceReference, clipped);
+        copy.trackId = trackId;
+        return copy;
+    }
+
+    /** Merge flags without transferring geometry from the supporting observation. */
+    public Detection supportedBy(Detection other) {
+        return new Detection(className, category, Math.max(confidence, other.confidence), box,
+                nsfw || other.nsfw, exposed || other.exposed, source, geometryQuality,
+                anchorKey, renderSourceReference, edge);
+    }
+
     public Detection withObservation(
             ObservationSource valueSource,
             GeometryQuality valueGeometryQuality,
             String valueAnchorKey) {
         Detection copy = new Detection(className, category, confidence, box, nsfw, exposed,
-                valueSource, valueGeometryQuality, valueAnchorKey, renderSourceReference);
+                valueSource, valueGeometryQuality, valueAnchorKey, renderSourceReference, edge);
         copy.trackId = trackId;
         return copy;
     }
 
     public Detection withRenderSourceReference(RenderSourceReference reference) {
         Detection copy = new Detection(className, category, confidence, box, nsfw, exposed,
-                source, geometryQuality, anchorKey, reference);
+                source, geometryQuality, anchorKey, reference, edge);
         copy.trackId = trackId;
         return copy;
     }

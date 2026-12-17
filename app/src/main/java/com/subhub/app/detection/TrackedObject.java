@@ -44,6 +44,7 @@ public final class TrackedObject {
         rawBox = detection.getBox();
         renderSourceReference = detection.getRenderSourceReference();
         predictionOriginBox = box;
+        partial = observedPartial(detection, box);
         confidence = detection.getConfidence();
         lastSeenNanos = nowNanos;
         framesTracked = 1;
@@ -143,7 +144,7 @@ public final class TrackedObject {
     void update(Detection detection, BBox renderedBox, float dx, float dy, long nowNanos) {
         rawBox = detection.getBox();
         renderSourceReference = detection.getRenderSourceReference();
-        partial = null;
+        partial = observedPartial(detection, renderedBox);
         box = renderedBox;
         predictionOriginBox = renderedBox;
         confidence = detection.getConfidence();
@@ -194,6 +195,14 @@ public final class TrackedObject {
                 predictionOriginBox.getHeight());
     }
 
+    private static Partial observedPartial(Detection detection, BBox rendered) {
+        Detection.Edge edge = detection.edge();
+        if (edge == null) return null;
+        // A smoothed or separately retained rectangle owns its own geometry.
+        BBox extent = rendered.equals(detection.getBox()) ? edge.extent() : rendered;
+        return new Partial(extent, edge.extent(), extent, 0, 0, edge.width(), edge.height());
+    }
+
     void offset(int dx, int dy, int frameWidth, int frameHeight) {
         Partial prior = partial;
         if (prior != null && (prior.width != frameWidth || prior.height != frameHeight)) prior = null;
@@ -202,21 +211,13 @@ public final class TrackedObject {
         BBox prediction = prior == null ? predictionOriginBox : prior.prediction;
         long x = prior == null ? dx : prior.dx + dx;
         long y = prior == null ? dy : prior.dy + dy;
-        box = shifted(rendered, x, y, frameWidth, frameHeight);
-        rawBox = raw == rendered ? box : shifted(raw, x, y, frameWidth, frameHeight);
-        predictionOriginBox = prediction == rendered ? box : shifted(prediction, x, y, frameWidth, frameHeight);
+        box = rendered.shiftedIntersection(x, y, frameWidth, frameHeight);
+        rawBox = raw == rendered ? box : raw.shiftedIntersection(x, y, frameWidth, frameHeight);
+        predictionOriginBox = prediction == rendered ? box : prediction.shiftedIntersection(x, y, frameWidth, frameHeight);
         if (box.getArea() == 0) active = false;
         partial = active && (box.getArea() != rendered.getArea() || rawBox.getArea() != raw.getArea()
                 || predictionOriginBox.getArea() != prediction.getArea())
                 ? new Partial(rendered, raw, prediction, x, y, frameWidth, frameHeight) : null;
-    }
-
-    private static BBox shifted(BBox value, long dx, long dy, int width, int height) {
-        int left = (int) Math.max(0L, Math.min(width, (long) value.getX() + dx));
-        int top = (int) Math.max(0L, Math.min(height, (long) value.getY() + dy));
-        int right = (int) Math.max(0L, Math.min(width, (long) value.getRight() + dx));
-        int bottom = (int) Math.max(0L, Math.min(height, (long) value.getBottom() + dy));
-        return new BBox(left, top, Math.max(0, right - left), Math.max(0, bottom - top));
     }
 
     void deactivate() {

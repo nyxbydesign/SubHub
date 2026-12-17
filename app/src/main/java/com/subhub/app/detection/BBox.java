@@ -26,6 +26,14 @@ public final class BBox {
     public int getCenterY() { return y + height / 2; }
     public long getArea() { return (long) width * height; }
 
+    BBox shiftedIntersection(long dx, long dy, int width, int height) {
+        int left = (int) Math.max(0L, Math.min(width, (long) getX() + dx));
+        int top = (int) Math.max(0L, Math.min(height, (long) getY() + dy));
+        int right = (int) Math.max(0L, Math.min(width, (long) getRight() + dx));
+        int bottom = (int) Math.max(0L, Math.min(height, (long) getBottom() + dy));
+        return new BBox(left, top, Math.max(0, right - left), Math.max(0, bottom - top));
+    }
+
     public BBox padded(float ratio, int frameWidth, int frameHeight) {
         int padX = (int) (width * Math.max(0f, ratio));
         int padY = (int) (height * Math.max(0f, ratio));

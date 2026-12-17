@@ -5,6 +5,8 @@ import static org.junit.Assert.assertSame;
 
 import com.subhub.app.detection.BBox;
 import com.subhub.app.detection.Detection;
+import com.subhub.app.detection.DetectorConfig;
+import com.subhub.app.detection.ObjectTracker;
 import com.subhub.app.detection.RenderSourceReference;
 
 import org.junit.Test;
@@ -12,6 +14,48 @@ import org.junit.Test;
 import java.util.List;
 
 public final class InferenceScrollReprojectorTest {
+    @Test public void delayedEdgeObservationsRecoverOnlyTheirOwnSourcePixels() {
+        for (var origin : List.of(Detection.ObservationSource.VISUAL,
+                Detection.ObservationSource.ACCESSIBILITY, Detection.ObservationSource.OCR)) {
+            boolean visual = origin == Detection.ObservationSource.VISUAL;
+            Detection input = visual ? detection(new BBox(50, 10, 150, 30)) : line(20, origin);
+            var text = visual ? InferenceScrollReprojector.TextSources.EMPTY
+                    : new InferenceScrollReprojector.TextSources(
+                            origin == Detection.ObservationSource.ACCESSIBILITY
+                                    ? new InferenceScrollReprojector.TextSource(List.of(input), 500, 1000, 0, 100) : null,
+                            origin == Detection.ObservationSource.OCR
+                                    ? new InferenceScrollReprojector.TextSource(List.of(input), 500, 1000, 0, 100) : null);
+            Detection edge = InferenceScrollReprojector.fuseAtViewport(
+                    visual ? List.of(input) : List.of(), text, 250, 500, 500, 1000,
+                    0, visual ? 100 : 700, 0, 150).get(0);
+            assertEquals(new BBox(50, 0, 150, 15), edge.getBox());
+            var tracker = new ObjectTracker(
+                    DetectorConfig.builder().motionPrediction(false).build());
+            var track = tracker.update(List.of(edge.withRenderSourceReference(
+                    RenderSourceReference.UNKNOWN)), 1_000_000_000L).get(0);
+            tracker.offsetActiveTracks(0, 25, 250, 500);
+            assertEquals(new BBox(50, 10, 150, 30), track.getBox());
+            assertEquals(track.getBox(), track.getRawBox());
+            assertEquals(origin, track.getObservationSource());
+        }
+    }
+
+    @Test public void fusedTextReversalRestoresOnlyThePreferredOcrExtent() {
+        var nativeLine = line(20, Detection.ObservationSource.ACCESSIBILITY);
+        var ocrLine = line(220, Detection.ObservationSource.OCR);
+        var text = new InferenceScrollReprojector.TextSources(
+                new InferenceScrollReprojector.TextSource(List.of(nativeLine), 500, 1000, 0, 700),
+                new InferenceScrollReprojector.TextSource(List.of(ocrLine), 500, 1000, 0, 490));
+        var projected = text.at(500, 1000, 500, 1000, 0, 750);
+        assertEquals(1, projected.size());
+        var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+        var track = tracker.update(projected, 1_000_000_000L).get(0);
+        assertEquals(new BBox(100, 0, 300, 20), track.getBox());
+        tracker.offsetActiveTracks(0, 50, 500, 1000);
+        assertEquals(new BBox(100, 10, 300, 60), track.getBox());
+        assertEquals(Detection.ObservationSource.OCR, track.getObservationSource());
+    }
+
     @Test public void projectionPreservesGeometryIdentityAndRenderReference() {
         RenderSourceReference reference = RenderSourceReference.known(
                 new RenderSourceReference.Origin(1, 2, 3, 1080, 2400, 4), 100, 0, 40);

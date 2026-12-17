@@ -41,16 +41,14 @@ final class InferenceScrollReprojector {
         List<Detection> result = new ArrayList<>(source.detections.size());
         for (Detection detection : source.detections) {
             BBox box = detection.getBox();
-            int left = Math.round(box.getX() * scaleX) + shift.dx;
-            int top = Math.round(box.getY() * scaleY) + shift.dy;
-            int right = Math.round(box.getRight() * scaleX) + shift.dx;
-            int bottom = Math.round(box.getBottom() * scaleY) + shift.dy;
-            if (right <= 0 || bottom <= 0 || left >= width || top >= height) continue;
-            left = Math.max(0, left);
-            top = Math.max(0, top);
-            BBox clipped = new BBox(left, top, Math.max(1, Math.min(width, right) - left),
-                    Math.max(1, Math.min(height, bottom) - top));
-            result.add(withBox(detection, clipped));
+            int left = Math.round(box.getX() * scaleX);
+            int top = Math.round(box.getY() * scaleY);
+            int right = Math.round(box.getRight() * scaleX);
+            int bottom = Math.round(box.getBottom() * scaleY);
+            if ((long) right + shift.dx <= 0 || (long) bottom + shift.dy <= 0) continue;
+            BBox scaled = new BBox(left, top, Math.max(1, right - left), Math.max(1, bottom - top));
+            Detection projected = detection.project(scaled, shift.dx, shift.dy, width, height);
+            if (projected != null) result.add(projected);
         }
         return result;
     }
@@ -71,24 +69,10 @@ final class InferenceScrollReprojector {
         int dx = motion.dx, dy = motion.dy;
         List<Detection> shifted = new ArrayList<>(detections.size());
         for (Detection detection : detections) {
-            BBox box = detection.getBox();
-            int left = clamp(box.getX() + dx, 0, frameWidth);
-            int top = clamp(box.getY() + dy, 0, frameHeight);
-            int right = clamp(box.getRight() + dx, 0, frameWidth);
-            int bottom = clamp(box.getBottom() + dy, 0, frameHeight);
-            if (right <= left || bottom <= top) continue;
-            shifted.add(withBox(detection, new BBox(left, top, right - left, bottom - top)));
+            Detection projected = detection.project(detection.getBox(), dx, dy, frameWidth, frameHeight);
+            if (projected != null) shifted.add(projected);
         }
         return shifted;
-    }
-
-    private static Detection withBox(Detection detection, BBox box) {
-        Detection projected = new Detection(detection.getClassName(), detection.getCategory(),
-                detection.getConfidence(), box, detection.isNsfw(), detection.isExposed(),
-                detection.getSource(), detection.getGeometryQuality(), detection.getAnchorKey())
-                .withRenderSourceReference(detection.getRenderSourceReference());
-        projected.setTrackId(detection.getTrackId());
-        return projected;
     }
 
     /** Difference of projected positions avoids accumulating rounding error on long reversals. */
@@ -116,10 +100,6 @@ final class InferenceScrollReprojector {
 
     private static int saturatingInt(long value) {
         return (int) Math.max(Integer.MIN_VALUE, Math.min(Integer.MAX_VALUE, value));
-    }
-
-    private static int clamp(int value, int minimum, int maximum) {
-        return Math.max(minimum, Math.min(maximum, value));
     }
 
     static final class ScreenMotion {

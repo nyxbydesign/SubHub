@@ -82,13 +82,15 @@ public final class DetectionFusion {
     }
 
     private static Detection mergedDetection(Detection first, Detection second) {
-        BBox fused = fusedBox(first, second);
         Detection preferred = preferredObservation(first, second);
+        if (isText(first) && isText(second)) {
+            return preferred.supportedBy(preferred == first ? second : first);
+        }
         return new Detection(
                 preferred.getClassName(),
                 preferred.getCategory(),
                 Math.max(first.getConfidence(), second.getConfidence()),
-                fused,
+                union(first.getBox(), second.getBox()),
                 first.isNsfw() || second.isNsfw(),
                 first.isExposed() || second.isExposed(),
                 preferred.getSource(),
@@ -103,17 +105,6 @@ public final class DetectionFusion {
     private static boolean isOcr(Detection detection) {
         return detection != null && detection.getClassName() != null
                 && detection.getClassName().startsWith("TEXT_SMUT_OCR_");
-    }
-
-    private static BBox fusedBox(Detection first, Detection second) {
-        boolean textPair = "text_smut".equals(first.getCategory())
-                && "text_smut".equals(second.getCategory());
-        if (textPair) {
-            // Text geometry is an anchored line, never a growing overlap component. Unioning a
-            // bridge box with neighboring lines made the complete group reshape for one frame.
-            return preferredObservation(first, second).getBox();
-        }
-        return union(first.getBox(), second.getBox());
     }
 
     private static boolean shouldFuse(Detection first, Detection second) {
