@@ -425,7 +425,10 @@ final class AccessibilityLegacyPipeline {
     private volatile QualityContention qualityContention = QualityContention.CLEAR;
     private final AtomicLong qualityReservationUntilUptime = new AtomicLong();
     private final QualityPresentationSlot<LateQualityPresentation, DisplayedQualityBasis> pendingLateQualityPresentation =
-            new QualityPresentationSlot<>();
+            new QualityPresentationSlot<>(SystemClock::uptimeMillis,
+                    source -> source.capturedAtUptime + QualityBackfillCoordinator.DEFAULT_MAX_AGE_MS + 1L,
+                    (action, delay) -> this.main.postDelayed(action, delay),
+                    action -> this.main.removeCallbacks(action), this::restoreQualityBasis);
     private final AtomicBoolean immediateQualityScheduled = new AtomicBoolean();
     private final AtomicLong fastSubmissionSequence = new AtomicLong();
     private final QualityTilePlanner.Cadence qualityTiles = new QualityTilePlanner.Cadence();
@@ -3059,7 +3062,7 @@ final class AccessibilityLegacyPipeline {
             return;
         }
         LateQualityPresentation staged = new LateQualityPresentation(
-                candidate, new ArrayList<>(worldRegions), readyAtUptime);
+                candidate, worldRegions, readyAtUptime);
         LateQualityPresentation replaced = pendingLateQualityPresentation.getAndSet(staged);
         CensorLabLog.i(TAG, "QUALITY_LATE_STAGE sourceFastSequence="
                 + candidate.fastSubmissionSequence
@@ -3069,30 +3072,28 @@ final class AccessibilityLegacyPipeline {
                 + " captureAgeMs=" + Math.max(0L,
                         readyAtUptime - candidate.capturedAtUptimeMillis));
         scheduleImmediateQualityRefresh();
-        // Pending and displayed ownership differ. A missing next screenshot cannot extend
-        // a single observation indefinitely, even on a surface with a durable cache.
-        main.postDelayed(() -> expireCurrentQualityPresentation(staged), Math.max(1L,
-                staged.capturedAtUptime + QualityBackfillCoordinator.DEFAULT_MAX_AGE_MS + 1L
-                        - SystemClock.uptimeMillis()));
     }
 
     private void expireCurrentQualityPresentation(LateQualityPresentation source) {
         synchronized (pendingLateQualityPresentation) {
-            DisplayedQualityBasis displayed = pendingLateQualityPresentation.expire(source);
-            if (displayed == null || !running || !recognitionActive || overlay == null
-                    || displayed.owner != overlay) return;
-            boolean sameDocument = isCurrentVisualDocument(
-                    displayed.stamp.documentEpoch, displayed.stamp.surfaceKey)
-                    && displayed.stamp.captureEpoch == captureEpoch.token()
-                    && displayed.stamp.applicationWindowId == activeApplicationWindowId.get()
-                    && displayed.stamp.surfaceToken == activeScrollTelemetryToken;
-            // Restore the base of this exact display. Its geometry belongs to the original
-            // camera even when a new motion event is about to offset the overlay.
-            LateQualityPresentationGate.Stamp basis = displayed.stamp;
-            overlay.updateWorldCache(sameDocument ? displayed.baseRegions : Collections.emptyList(),
-                    basis.sourceWidth, basis.sourceHeight,
-                    basis.cameraX, basis.cameraY, basis.viewportWidth, basis.viewportHeight);
+            restoreQualityBasis(pendingLateQualityPresentation.expire(source));
         }
+    }
+
+    private void restoreQualityBasis(DisplayedQualityBasis displayed) {
+        if (displayed == null || !running || !recognitionActive || overlay == null
+                || displayed.owner != overlay) return;
+        boolean sameDocument = isCurrentVisualDocument(
+                displayed.stamp.documentEpoch, displayed.stamp.surfaceKey)
+                && displayed.stamp.captureEpoch == captureEpoch.token()
+                && displayed.stamp.applicationWindowId == activeApplicationWindowId.get()
+                && displayed.stamp.surfaceToken == activeScrollTelemetryToken;
+        // Restore the base of this exact display. Its geometry belongs to the original
+        // camera even when a new motion event is about to offset the overlay.
+        LateQualityPresentationGate.Stamp basis = displayed.stamp;
+        overlay.updateWorldCache(sameDocument ? displayed.baseRegions : Collections.emptyList(),
+                basis.sourceWidth, basis.sourceHeight,
+                basis.cameraX, basis.cameraY, basis.viewportWidth, basis.viewportHeight);
     }
 
     /**

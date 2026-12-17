@@ -1,7 +1,32 @@
 package com.subhub.app.service;
 
-/** One replaceable presentation, not a durable detection cache. Identity is the publication fence. */
+import java.util.concurrent.RejectedExecutionException;
+import java.util.function.Consumer;
+import java.util.function.LongSupplier;
+import java.util.function.ToLongFunction;
+
+/** Owns pending and displayed evidence with one source-clock expiry on the UI queue. */
 final class QualityPresentationSlot<T, B> {
+    interface Queue {
+        boolean post(Runnable action, long delayMillis);
+    }
+
+    private final LongSupplier clock;
+    private final ToLongFunction<T> expiresAt;
+    private final Queue queue;
+    private final Consumer<Runnable> cancel;
+    private final Consumer<B> restore;
+    private Wake wake;
+
+    QualityPresentationSlot(LongSupplier clock, ToLongFunction<T> expiresAt, Queue queue,
+            Consumer<Runnable> cancel, Consumer<B> restore) {
+        this.clock = clock;
+        this.expiresAt = expiresAt;
+        this.queue = queue;
+        this.cancel = cancel;
+        this.restore = restore;
+    }
+
     private T value;
     private T displayed;
     private B basis;
@@ -14,36 +39,91 @@ final class QualityPresentationSlot<T, B> {
     synchronized void markDisplayed(T source, B restoreBasis) {
         basis = java.util.Objects.requireNonNull(restoreBasis);
         displayed = source;
+        cancelIfEmpty();
     }
 
     synchronized void clearDisplay() {
         displayed = null;
         basis = null;
+        cancelIfEmpty();
     }
 
     /** Release exactly this source and return only the geometry it actually overlaid. */
     synchronized B expire(T source) {
         if (source == null) return null;
         if (value == source) value = null;
-        if (displayed != source) return null;
+        if (displayed != source) {
+            cancelIfEmpty();
+            return null;
+        }
         B restore = basis;
         clearDisplay();
         return restore;
     }
 
     synchronized T getAndSet(T replacement) {
+        if (replacement != null && !arm(expiresAt.applyAsLong(replacement))) {
+            throw new RejectedExecutionException("Quality presentation expiry unavailable");
+        }
         T previous = value;
         value = replacement;
+        cancelIfEmpty();
         return previous;
     }
 
     synchronized boolean compareAndSet(T expected, T replacement) {
         if (value != expected) return false;
-        value = replacement;
+        getAndSet(replacement);
         return true;
     }
 
-    /** Current-only evidence survives fast reads; world-cache handoffs remain single-use. */
+    private void cancelIfEmpty() {
+        if (value != null || displayed != null || wake == null) return;
+        Wake old = wake;
+        wake = null;
+        cancel.accept(old);
+    }
+
+    // A replacement may move the deadline earlier, never postpone a displayed source.
+    // Later replacements share the existing wake without retaining their predecessors.
+    private boolean arm(long deadline) {
+        Wake old = wake;
+        if (old != null && old.deadline <= deadline) return true;
+        Wake next = new Wake(deadline);
+        if (!queue.post(next, Math.max(1L, deadline - clock.getAsLong()))) return false;
+        wake = next;
+        if (old != null) cancel.accept(old);
+        return true;
+    }
+
+    private final class Wake implements Runnable {
+        final long deadline;
+        Wake(long deadline) { this.deadline = deadline; }
+
+        @Override public void run() {
+            synchronized (QualityPresentationSlot.this) {
+                if (wake != this) return;
+                wake = null;
+                long now = clock.getAsLong();
+                if (value != null && expiresAt.applyAsLong(value) <= now) value = null;
+                B base = displayed != null && expiresAt.applyAsLong(displayed) <= now
+                        ? expire(displayed) : null;
+                if (value != null || displayed != null) {
+                    long next = Math.min(value == null ? Long.MAX_VALUE : expiresAt.applyAsLong(value),
+                            displayed == null ? Long.MAX_VALUE : expiresAt.applyAsLong(displayed));
+                    if (!arm(next)) {
+                        // A closed queue cannot guarantee another expiry. Retire only
+                        // supplemental evidence, preserving any FAST-only basis.
+                        value = null;
+                        if (displayed != null) base = expire(displayed);
+                    }
+                }
+                if (base != null) restore.accept(base);
+            }
+        }
+    }
+
+    /** Acquisition and display replacement share the caller's slot lock. */
     synchronized boolean acquire(T expected, boolean retain) {
         if (value != expected) return false;
         if (!retain) value = null;
