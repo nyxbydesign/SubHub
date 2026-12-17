@@ -31,6 +31,7 @@ final class LateQualityPresentationGate {
                 && consumer.viewportWidth == source.viewportWidth
                 && consumer.viewportHeight == source.viewportHeight
                 && consumer.applicationWindowId == source.applicationWindowId
+                && consumer.projection.equals(source.projection)
                 && consumer.currentOnly == source.currentOnly;
         if (source.currentOnly) {
             matches &= source.applicationWindowId >= 0
@@ -60,28 +61,13 @@ final class LateQualityPresentationGate {
         final int applicationWindowId;
         final boolean currentOnly;
 
-        Stamp(
-                long fastSequence,
-                long captureEpoch,
-                long documentEpoch,
-                String surfaceKey,
-                long surfaceToken,
-                long motionGeneration,
-                long cameraX,
-                long cameraY,
-                int sourceWidth,
-                int sourceHeight,
-                int viewportWidth,
-                int viewportHeight) {
-            this(fastSequence, captureEpoch, documentEpoch, surfaceKey, surfaceToken,
-                    motionGeneration, cameraX, cameraY, sourceWidth, sourceHeight,
-                    viewportWidth, viewportHeight, -1, false);
-        }
+        final CaptureViewport projection;
 
         Stamp(long fastSequence, long captureEpoch, long documentEpoch, String surfaceKey,
               long surfaceToken, long motionGeneration, long cameraX, long cameraY,
               int sourceWidth, int sourceHeight, int viewportWidth, int viewportHeight,
-              int applicationWindowId, boolean currentOnly) {
+              int applicationWindowId, boolean currentOnly, CaptureViewport projection) {
+            this.projection = Objects.requireNonNull(projection);
             this.fastSequence = fastSequence;
             this.captureEpoch = captureEpoch;
             this.documentEpoch = documentEpoch;

@@ -661,6 +661,7 @@ final class AccessibilityLegacyPipeline {
     private volatile boolean accessibilityTextCandidatesPresent;
     private volatile int latestCaptureWidth = 1;
     private volatile int latestCaptureHeight = 1;
+    private volatile CaptureViewport latestProjection = CaptureViewport.FULL;
     private volatile long lastTextRefreshMillis;
     private volatile long lastTextContentChangeUptime;
     private volatile long textContentBurstStartedUptime;
@@ -1812,8 +1813,11 @@ final class AccessibilityLegacyPipeline {
                     return;
                 }
             }
-            latestCaptureWidth = pixelWidth;
-            latestCaptureHeight = pixelHeight;
+            synchronized (cameraState) {
+                latestCaptureWidth = pixelWidth;
+                latestCaptureHeight = pixelHeight;
+                latestProjection = projection;
+            }
             DetectorConfig currentConfig = detectorConfig;
             if (imageSource != null && currentConfig != null && !currentConfig.getEnabledCategories().isEmpty()) {
                 NativeImageSizePolicy.Capture imageCapture = new NativeImageSizePolicy.Capture(
@@ -2569,11 +2573,12 @@ final class AccessibilityLegacyPipeline {
             QualityInferenceFrame candidate) {
         if (candidate == null) return null;
         try {
+            long transform = backfillTransformToken(candidate.sourceWidth, candidate.sourceHeight,
+                    candidate.viewportWidth, candidate.viewportHeight, candidate.projection);
             if (candidate.scrollSurfaceKey.isEmpty()) {
                 return QualityBackfillCoordinator.BackfillStamp.currentOnly(
                         candidate.epoch, candidate.visualDocumentEpoch, candidate.captureWindowId,
-                        backfillTransformToken(candidate.sourceWidth, candidate.sourceHeight,
-                                candidate.viewportWidth, candidate.viewportHeight),
+                        transform,
                         candidate.surfaceTelemetryToken, candidate.phaseCertain,
                         candidate.capturedAtUptimeMillis, candidate.motionGeneration,
                         candidate.scrollX, candidate.scrollY, candidate.fastSubmissionSequence);
@@ -2582,9 +2587,7 @@ final class AccessibilityLegacyPipeline {
                     candidate.epoch,
                     candidate.visualDocumentEpoch,
                     candidate.scrollSurfaceKey,
-                    backfillTransformToken(
-                            candidate.sourceWidth, candidate.sourceHeight,
-                            candidate.viewportWidth, candidate.viewportHeight),
+                    transform,
                     candidate.surfaceTelemetryToken,
                     candidate.phaseCertain,
                     candidate.capturedAtUptimeMillis,
@@ -2602,7 +2605,7 @@ final class AccessibilityLegacyPipeline {
             String surface = activeScrollSurfaceKey;
             try {
                 long transform = backfillTransformToken(latestCaptureWidth, latestCaptureHeight,
-                        viewport.width(), viewport.height());
+                        viewport.width(), viewport.height(), latestProjection);
                 if (surface == null || surface.isEmpty()) {
                     return QualityBackfillCoordinator.BackfillContext.currentOnly(
                             captureEpoch.token(), visualDocumentEpoch.get(),
@@ -2614,9 +2617,7 @@ final class AccessibilityLegacyPipeline {
                     captureEpoch.token(),
                     visualDocumentEpoch.get(),
                     surface,
-                    backfillTransformToken(
-                            latestCaptureWidth, latestCaptureHeight,
-                            viewport.width(), viewport.height()),
+                    transform,
                     activeScrollTelemetryToken,
                     true);
             } catch (IllegalArgumentException invalid) {
@@ -2913,7 +2914,8 @@ final class AccessibilityLegacyPipeline {
             synchronized (worldCacheLock) {
                 if (!isCurrentVisualDocument(
                         candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)
-                        || candidate.surfaceTelemetryToken != activeScrollTelemetryToken) {
+                        || candidate.surfaceTelemetryToken != activeScrollTelemetryToken
+                        || !candidate.projection.equals(latestProjection)) {
                     return result;
                 }
                 commitVisibleLateQuality = visibleLateQuality
@@ -3024,6 +3026,7 @@ final class AccessibilityLegacyPipeline {
                 && candidate.visualDocumentEpoch == visualDocumentEpoch.get()
                 && candidate.surfaceTelemetryToken == activeScrollTelemetryToken
                 && candidate.scrollSurfaceKey.equals(activeScrollSurfaceKey)
+                && candidate.projection.equals(latestProjection)
                 && latestCaptureWidth == candidate.sourceWidth
                 && latestCaptureHeight == candidate.sourceHeight
                 && viewport != null
@@ -3103,7 +3106,7 @@ final class AccessibilityLegacyPipeline {
                             activeScrollSurfaceKey, activeScrollTelemetryToken, cameraState.pose().generation(),
                             cameraState.pose().x(), cameraState.pose().y(), latestCaptureWidth,
                             latestCaptureHeight, viewport.width(), viewport.height(),
-                            activeApplicationWindowId.get(), activeScrollSurfaceKey.isEmpty());
+                            activeApplicationWindowId.get(), activeScrollSurfaceKey.isEmpty(), latestProjection);
                     long now = SystemClock.uptimeMillis();
                     if (!ImmediateQualityPresentationGate.allows(source.stamp(), displayed.stamp,
                             current, source.phaseCertain && displayed.phaseCertain,
@@ -3146,7 +3149,8 @@ final class AccessibilityLegacyPipeline {
             int sourceHeight,
             int viewportWidth,
             int viewportHeight,
-            int consumerWindowId) {
+            int consumerWindowId,
+            CaptureViewport consumerProjection) {
         while (true) {
             LateQualityPresentation staged = pendingLateQualityPresentation.get();
             if (staged == null) return null;
@@ -3163,7 +3167,7 @@ final class AccessibilityLegacyPipeline {
                     sourceHeight,
                     viewportWidth,
                     viewportHeight,
-                    consumerWindowId);
+                    consumerWindowId, consumerProjection);
             if (match == LateQualityPresentation.Match.WAIT_FOR_NEXT_FAST) return null;
             if (match != LateQualityPresentation.Match.MATCH) {
                 if (!pendingLateQualityPresentation.compareAndSet(staged, null)) continue;
@@ -3199,12 +3203,17 @@ final class AccessibilityLegacyPipeline {
     }
 
     static long backfillTransformToken(
-            int sourceWidth, int sourceHeight, int viewportWidth, int viewportHeight) {
+            int sourceWidth, int sourceHeight, int viewportWidth, int viewportHeight,
+            CaptureViewport projection) {
         long value = 0xcbf29ce484222325L;
         value = (value ^ Math.max(1, sourceWidth)) * 0x100000001b3L;
         value = (value ^ Math.max(1, sourceHeight)) * 0x100000001b3L;
         value = (value ^ Math.max(1, viewportWidth)) * 0x100000001b3L;
-        return (value ^ Math.max(1, viewportHeight)) * 0x100000001b3L;
+        value = (value ^ Math.max(1, viewportHeight)) * 0x100000001b3L;
+        // Quality boxes have already been mapped to display coordinates. Moving a
+        // split-screen window changes their origin without changing either size.
+        value = (value ^ projection.left()) * 0x100000001b3L;
+        return (value ^ projection.top()) * 0x100000001b3L;
     }
 
     private void preemptQualityInference(String reason) {
@@ -3596,7 +3605,7 @@ final class AccessibilityLegacyPipeline {
                 height,
                 cacheViewport.width(),
                 cacheViewport.height(),
-                candidate.captureWindowId);
+                candidate.captureWindowId, candidate.projection);
         List<Detection> lateQualityRegions = lateQualityForScene == null
                 ? Collections.emptyList()
                 : lateQualityForScene.additionalCoverage(alignment.scrollX, alignment.scrollY, renderTracks);
@@ -3694,7 +3703,7 @@ final class AccessibilityLegacyPipeline {
                                     captureEpoch.token(), visualDocumentEpoch.get(), activeScrollSurfaceKey,
                                     activeScrollTelemetryToken, pose.generation(), pose.x(), pose.y(),
                                     latestCaptureWidth, latestCaptureHeight, liveViewport.width(),
-                                    liveViewport.height(), activeApplicationWindowId.get())
+                                    liveViewport.height(), activeApplicationWindowId.get(), latestProjection)
                                     == LateQualityPresentation.Match.MATCH
                             && pendingLateQualityPresentation.acquire(
                                     lateQualityForScene, lateQualityForScene.surfaceKey.isEmpty());
@@ -3713,7 +3722,7 @@ final class AccessibilityLegacyPipeline {
                                         activeScrollTelemetryToken, inferenceMotionGeneration,
                                         alignment.scrollX, alignment.scrollY, width, height,
                                         publicationViewport.width(), publicationViewport.height(),
-                                        candidate.captureWindowId, candidate.scrollSurfaceKey.isEmpty()),
+                                        candidate.captureWindowId, candidate.scrollSurfaceKey.isEmpty(), candidate.projection),
                                 !capturePhaseUncertain, BuildConfig.IMMEDIATE_QUALITY_EXPERIMENT
                                         ? renderTracks : Collections.emptyList(), cachedRenderRegions, frameRenderReference);
                         pendingLateQualityPresentation.markDisplayed(added ? lateQualityForScene : null, basis);
@@ -7071,10 +7080,13 @@ final class AccessibilityLegacyPipeline {
         private final long capturedAtUptime;
         private final int captureWindowId;
 
+        private final CaptureViewport projection;
+
         private LateQualityPresentation(
                 QualityInferenceFrame source,
                 List<QualityBackfillCoordinator.BackfillRegion> worldRegions,
                 long readyAtUptime) {
+            this.projection = source.projection;
             this.worldRegions = Collections.unmodifiableList(new ArrayList<>(worldRegions));
             captureEpoch = source.epoch;
             documentEpoch = source.visualDocumentEpoch;
@@ -7101,7 +7113,7 @@ final class AccessibilityLegacyPipeline {
             return new LateQualityPresentationGate.Stamp(fastSubmissionSequence, captureEpoch,
                     documentEpoch, surfaceKey, surfaceTelemetryToken, motionGeneration,
                     scrollX, scrollY, sourceWidth, sourceHeight, viewportWidth, viewportHeight,
-                    captureWindowId, surfaceKey.isEmpty());
+                    captureWindowId, surfaceKey.isEmpty(), projection);
         }
 
         private List<Detection> additionalCoverage(long cameraX, long cameraY, List<TrackedObject> live) {
@@ -7123,22 +7135,17 @@ final class AccessibilityLegacyPipeline {
                 int consumerSourceHeight,
                 int consumerViewportWidth,
                 int consumerViewportHeight,
-                int consumerWindowId) {
+                int consumerWindowId, CaptureViewport consumerProjection) {
             LateQualityPresentationGate.Decision decision =
                     LateQualityPresentationGate.decide(
-                            new LateQualityPresentationGate.Stamp(
-                                    fastSubmissionSequence, captureEpoch, documentEpoch,
-                                    surfaceKey, surfaceTelemetryToken, motionGeneration,
-                                    scrollX, scrollY, sourceWidth, sourceHeight,
-                                    viewportWidth, viewportHeight, captureWindowId,
-                                    surfaceKey.isEmpty()),
+                            stamp(),
                             new LateQualityPresentationGate.Stamp(
                                     consumerFastSequence, consumerEpoch, consumerDocumentEpoch,
                                     consumerSurfaceKey, consumerSurfaceTelemetryToken,
                                     consumerMotionGeneration, consumerCameraX, consumerCameraY,
                                     consumerSourceWidth, consumerSourceHeight,
                                     consumerViewportWidth, consumerViewportHeight, consumerWindowId,
-                                    consumerSurfaceKey == null || consumerSurfaceKey.isEmpty()),
+                                    consumerSurfaceKey == null || consumerSurfaceKey.isEmpty(), consumerProjection),
                             phaseCertain, capturedAtUptime, SystemClock.uptimeMillis(),
                             QualityBackfillCoordinator.DEFAULT_MAX_AGE_MS);
             if (decision == LateQualityPresentationGate.Decision.MATCH) return Match.MATCH;

@@ -7,7 +7,7 @@ import org.junit.Test;
 public final class QualityPresentationSlotTest {
     private static LateQualityPresentationGate.Stamp stamp(long sequence, int window, long motion) {
         return new LateQualityPresentationGate.Stamp(sequence, 1, 2, "", 0, motion,
-                0, 0, 1344, 2992, 1344, 2992, window, true);
+                0, 0, 1344, 2992, 1344, 2992, window, true, CaptureViewport.FULL);
     }
 
     private static boolean acquire(QualityPresentationSlot<Object, String> slot, Object source,
@@ -34,7 +34,7 @@ public final class QualityPresentationSlotTest {
 
     private static LateQualityPresentationGate.Stamp keyed(long sequence, long generation, long y) {
         return new LateQualityPresentationGate.Stamp(sequence, 1, 2, "feed", 9, generation,
-                0, y, 1344, 2856, 1344, 2992, 3, false);
+                0, y, 1344, 2856, 1344, 2992, 3, false, CaptureViewport.FULL);
     }
 
     @Test public void heldKeyedHandoffCannotPublishAfterReversalOrOutage() {

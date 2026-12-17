@@ -68,7 +68,7 @@ public final class SceneMotionIntegrationAndroidTest {
             com.subhub.app.overlay.OverlayController overlay, String action) throws Exception {
         var slot = (QualityPresentationSlot<Object, Object>) field(service, "pendingLateQualityPresentation");
         var stamp = new LateQualityPresentationGate.Stamp(2, 0, 1, "feed", 0, 0,
-                0, 0, 500, 1000, 500, 1000, 7, false);
+                0, 0, 500, 1000, 500, 1000, 7, false, CaptureViewport.FULL);
         var durable = face(20).withObservation(Detection.ObservationSource.QUALITY_VISUAL,
                 Detection.GeometryQuality.MODEL, "confirmed");
         var temporary = face(360).withObservation(Detection.ObservationSource.QUALITY_VISUAL,

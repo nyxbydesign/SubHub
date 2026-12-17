@@ -397,8 +397,6 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
     static boolean qualityObservationAccepted(
             QualityBackfillCoordinator.ObservationStatus status) { return AccessibilityLegacyPipeline.qualityObservationAccepted(status); }
 
-    static long backfillTransformToken(
-            int sourceWidth, int sourceHeight, int viewportWidth, int viewportHeight) { return AccessibilityLegacyPipeline.backfillTransformToken(sourceWidth, sourceHeight, viewportWidth, viewportHeight); }
 
     static boolean isQualitySubmissionCurrent(
             long sourceMotionGeneration,

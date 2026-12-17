@@ -149,12 +149,16 @@ public final class CaptureEpochTest {
     }
 
     @Test public void backfillTransformTokenChangesOnlyWithGeometry() {
-        long portrait = ScreenshotAccessibilityService.backfillTransformToken(
-                1_344, 2_992, 1_344, 2_992);
-        assertEquals(portrait, ScreenshotAccessibilityService.backfillTransformToken(
-                1_344, 2_992, 1_344, 2_992));
-        assertFalse(portrait == ScreenshotAccessibilityService.backfillTransformToken(
-                2_992, 1_344, 2_992, 1_344));
+        long portrait = AccessibilityLegacyPipeline.backfillTransformToken(
+                1_344, 2_992, 1_344, 2_992, CaptureViewport.FULL);
+        assertEquals(portrait, AccessibilityLegacyPipeline.backfillTransformToken(
+                1_344, 2_992, 1_344, 2_992, CaptureViewport.FULL));
+        assertFalse(portrait == AccessibilityLegacyPipeline.backfillTransformToken(
+                2_992, 1_344, 2_992, 1_344, CaptureViewport.FULL));
+        long top = AccessibilityLegacyPipeline.backfillTransformToken(
+                1080, 1800, 1080, 2400, new CaptureViewport(0, 0, 1080, 1800, 1080, 2400));
+        assertFalse(top == AccessibilityLegacyPipeline.backfillTransformToken(
+                1080, 1800, 1080, 2400, new CaptureViewport(0, 400, 1080, 1800, 1080, 2400)));
     }
 
     @Test public void fastFrameBlockedBehindQualityMustStillBeNewest() {

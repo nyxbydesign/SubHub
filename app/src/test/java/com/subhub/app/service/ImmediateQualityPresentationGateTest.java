@@ -58,7 +58,7 @@ public final class ImmediateQualityPresentationGateTest {
                     changed == 2 ? "other" : "surface", changed == 3 ? 9 : 4,
                     3, 0, 500, changed == 4 ? 321 : 320, changed == 5 ? 715 : 714,
                     changed == 6 ? 1345 : 1344, changed == 7 ? 2993 : 2992,
-                    changed == 8 ? 8 : 7, changed == 9);
+                    changed == 8 ? 8 : 7, changed == 9, CaptureViewport.FULL);
             assertFalse(allow(s, s, other, true, 100, 250));
             assertFalse(allow(s, other, s, true, 100, 250));
         }
@@ -68,7 +68,7 @@ public final class ImmediateQualityPresentationGateTest {
         LateQualityPresentationGate.Stamp s = stamp(10, 3, 500, 7);
         assertFalse(allow(s, s, stamp(9, 3, 500, 7), true, 100, 250));
         LateQualityPresentationGate.Stamp empty = new LateQualityPresentationGate.Stamp(
-                10, 1, 2, "surface", 4, 3, 0, 500, 0, 714, 1344, 2992, 7, false);
+                10, 1, 2, "surface", 4, 3, 0, 500, 0, 714, 1344, 2992, 7, false, CaptureViewport.FULL);
         assertFalse(allow(empty, empty, empty, true, 100, 250));
         assertFalse(allow(s, s, null, true, 100, 250));
         assertFalse(ImmediateQualityPresentationGate.allows(s, s, s, true, 100, 250, 0));
@@ -84,6 +84,6 @@ public final class ImmediateQualityPresentationGateTest {
     private static LateQualityPresentationGate.Stamp stamp(
             long sequence, long generation, long y, int window) {
         return new LateQualityPresentationGate.Stamp(sequence, 1, 2, "surface", 4,
-                generation, 0, y, 320, 714, 1344, 2992, window, false);
+                generation, 0, y, 320, 714, 1344, 2992, window, false, CaptureViewport.FULL);
     }
 }
