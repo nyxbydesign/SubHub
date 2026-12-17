@@ -436,7 +436,6 @@ final class AccessibilityLegacyPipeline {
             new QualityConcurrencyGovernor();
     private final AtomicBoolean rectangularFastInputDisabled = new AtomicBoolean();
     private final AtomicBoolean rectangularFastInputReported = new AtomicBoolean();
-    private final AtomicLong startupSessionSequence = new AtomicLong();
     private final AtomicBoolean hardcoreGuardRefreshQueued = new AtomicBoolean();
     private final NativeTextDemand textDemand = new NativeTextDemand();
     private final AtomicBoolean textRefreshRunning = new AtomicBoolean();
@@ -670,7 +669,6 @@ final class AccessibilityLegacyPipeline {
     private volatile long lastOcrCompletionUptime;
     private volatile long lastMotionUptime;
     private volatile long lastInferenceUptime;
-    private volatile long activeStartupSession;
     private record PassiveWarmup(long screenGeneration, DetectorConfig config) {}
     private volatile PassiveWarmup passiveWarmup;
     private volatile long lastFastOverlayGeneration = Long.MIN_VALUE;
@@ -1053,7 +1051,7 @@ final class AccessibilityLegacyPipeline {
     void sealManagedDevice(DeviceAccessibilityAttachment exact) {
         if (managedAttachment != exact) return;
         detachLaunchBlocks();
-        running = false; recognitionActive = false; captureEpoch.invalidate();
+        running = false; recognitionActive = false; captureEpoch.endActivation();
         clearLegacyFastInput();
         if (managedPopups != null) managedPopups.seal();
         if (hardcoreSettingsGuard != null) hardcoreSettingsGuard.seal();
@@ -1372,19 +1370,19 @@ final class AccessibilityLegacyPipeline {
     private void initializePipeline(boolean keepTextTracks) {
         if (!running || screenRetirementFailed || !censorScreen.eligible() || !initializing.compareAndSet(false, true)) return;
         long screenGeneration = censorScreen.generation();
-        long epoch = captureEpoch.token();
+        CaptureEpoch.Startup startup = captureEpoch.startup();
         try {
             DetectorConfig config = settings.loadDetectorConfig();
             boolean mediaEnabled = !config.getEnabledCategories().isEmpty();
             if (!recognitionActive && (!mediaEnabled || config.getInferenceThreads() < 4 || powerSaveEnabled())) return;
             DetectorConfig fastConfig = fastDetectorConfig(config);
-            long startupSession = activeStartupSession;
+            long startupSession = startup.session();
             detectorConfig = config;
             textSmutConfig = settings.loadTextSmutConfig();
             // The new object revokes scans already queued during passive warmup.
             textDemand.request();
             warmTextModels(config);
-            if (!running || screenRetirementFailed || captureEpoch.token() != epoch
+            if (!running || screenRetirementFailed || !captureEpoch.ownsStartup(startup)
                     || !censorScreen.isCurrent(screenGeneration)) return;
             qualityConcurrencyGovernor.reset();
             DetectorConfig trackerConfig = accessibilityTrackerConfig(config);
@@ -1398,11 +1396,11 @@ final class AccessibilityLegacyPipeline {
                 passiveWarmup = new PassiveWarmup(screenGeneration, config);
             }
             if (earlyCapture) main.post(() -> {
-                if (!isCurrentCapture(epoch) || !censorScreen.isCurrent(screenGeneration)) return;
+                if (!startupReady(startup, screenGeneration)) return;
                 beginVisualCapture(config);
             });
             if (mediaEnabled) initializeFastModel(config, fastConfig, startupSession);
-            if (!running || screenRetirementFailed || captureEpoch.token() != epoch
+            if (!running || screenRetirementFailed || !captureEpoch.ownsStartup(startup)
                     || !censorScreen.isCurrent(screenGeneration)) return;
             if (!recognitionActive) {
                 Log.i(TAG, "Fast detector prewarmed; capture remains asleep");
@@ -1411,8 +1409,7 @@ final class AccessibilityLegacyPipeline {
             String provider = mediaEnabled ? fastDetector.getActiveProvider() : "",
                     model = mediaEnabled ? fastDetector.getActiveModel() : "";
             main.post(() -> {
-                if (screenRetirementFailed || !isCurrentCapture(epoch)
-                        || !censorScreen.isCurrent(screenGeneration)) return;
+                if (!startupReady(startup, screenGeneration)) return;
                 if (!earlyCapture) DiagnosticsRepository.begin(DIAGNOSTICS_MODE, config.getInferenceResolution());
                 DiagnosticsRepository.ready(DIAGNOSTICS_MODE, provider, model, fastConfig.getInferenceResolution());
                 if (!earlyCapture) screenshotScheduler.start();
@@ -1427,12 +1424,17 @@ final class AccessibilityLegacyPipeline {
             if (recognitionActive) DiagnosticsRepository.fail(DIAGNOSTICS_MODE, error);
             Log.e(TAG, "Could not initialize accessibility capture", error);
             main.post(() -> {
-                if (isCurrentCapture(epoch)) deactivateRecognition();
+                if (startupReady(startup, screenGeneration)) deactivateRecognition();
             });
         } finally {
             passiveWarmup = null;
             initializing.set(false);
         }
+    }
+
+    private boolean startupReady(CaptureEpoch.Startup startup, long screenGeneration) {
+        return running && recognitionActive && !screenRetirementFailed
+                && censorScreen.isCurrent(screenGeneration) && captureEpoch.ownsStartup(startup);
     }
 
     // Activation and model initialization both report readiness on main. The second
@@ -1500,7 +1502,7 @@ final class AccessibilityLegacyPipeline {
         long screenGeneration = censorScreen.generation();
         optionalInferenceLock.lock();
         DetectionEngine candidate = null;
-        long startupSession = activeStartupSession;
+        long startupSession = captureEpoch.activation();
         long started = SystemClock.uptimeMillis();
         Log.i(TAG, "STARTUP session=" + startupSession
                 + " phase=quality-init-begin uptimeMs=" + started);
@@ -3719,7 +3721,7 @@ final class AccessibilityLegacyPipeline {
                             + " visibleDeadlineMiss=" + (publishedAt > scene.visibleDeadlineUptimeMillis));
                 }
                 if (firstOverlayReported.compareAndSet(false, true)) {
-                    Log.i(TAG, "STARTUP session=" + activeStartupSession
+                    Log.i(TAG, "STARTUP session=" + captureEpoch.activation()
                             + " phase=first-fast-overlay uptimeMs=" + publishedAt);
                     // The presenter runs inside the display tick. Let this traversal
                     // finish before optional provider startup competes with the first draw.
@@ -6403,9 +6405,8 @@ final class AccessibilityLegacyPipeline {
     private void activateRecognition() {
         if (recognitionActive || !running || screenRetirementFailed || worker == null || !censorScreen.eligible()) return;
         retiredOverlaysDrained(); // Discard only controllers with both real terminal receipts.
-        captureEpoch.invalidate();
-        activeStartupSession = startupSessionSequence.incrementAndGet();
-        Log.i(TAG, "STARTUP session=" + activeStartupSession
+        captureEpoch.beginActivation();
+        Log.i(TAG, "STARTUP session=" + captureEpoch.activation()
                 + " phase=activation uptimeMs=" + SystemClock.uptimeMillis());
         try {
             droppedInferenceFrames.set(0L);
@@ -6464,7 +6465,7 @@ final class AccessibilityLegacyPipeline {
             }
         } catch (RuntimeException failure) {
             recognitionActive = false;
-            captureEpoch.invalidate();
+            captureEpoch.endActivation();
             durationChanged();
             LatestFrameBroker<PendingScenePresentation> presenter = scenePresenter;
             scenePresenter = null;
@@ -6506,7 +6507,7 @@ final class AccessibilityLegacyPipeline {
         windowReadback.clear();
         stopExperimentalAnchorSampler();
         durationChanged();
-        captureEpoch.invalidate();
+        captureEpoch.endActivation();
         invalidateCurrentScene("recognition-deactivated");
         Log.i(TAG, "Recognition suspended for foreground package " + foregroundPackage);
         screenshotScheduler.stop();
@@ -7128,7 +7129,7 @@ final class AccessibilityLegacyPipeline {
         legacyCloseStarted = true;
         if (!deviceInitialized) return;
         running = false;
-        captureEpoch.invalidate();
+        captureEpoch.endActivation();
         if (censorInstance == this) censorInstance = null;
         if (hardcoreSettingsGuard != null) hardcoreSettingsGuard.seal();
 

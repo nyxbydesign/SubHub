@@ -264,6 +264,35 @@ public final class AccessibilityCaptureSchedulerTest {
         assertEquals(1, h.admissions);
     }
 
+    @Test public void selectedAppSwitchBeforeFirstWakeKeepsStartupButRejectsOldPixels() {
+        Harness h = new Harness();
+        CaptureEpoch epoch = new CaptureEpoch();
+        var passive = epoch.startup();
+        epoch.beginActivation();
+        assertFalse(epoch.ownsStartup(passive));
+        var pending = epoch.startup();
+        long firstFrame = epoch.token();
+        epoch.invalidate();
+        assertFalse(epoch.accepts(firstFrame, true, true));
+        assertTrue(epoch.ownsStartup(pending));
+        if (epoch.ownsStartup(pending)) h.scheduler.startIfInactive();
+        h.runAt(0);
+        assertEquals(1, h.admissions);
+        long request = h.dispatch();
+        assertFalse(h.scheduler.startIfInactive());
+        assertTrue(h.scheduler.finish(request, h.now));
+        assertEquals(334, h.pendingAt());
+        h.scheduler.stop();
+        epoch.endActivation();
+        assertFalse(epoch.ownsStartup(pending));
+        var idle = epoch.startup();
+        epoch.invalidate();
+        assertFalse(epoch.ownsStartup(idle));
+        epoch.beginActivation();
+        assertFalse(epoch.ownsStartup(pending));
+        assertTrue(epoch.ownsStartup(epoch.startup()));
+    }
+
     private static final class Harness {
         long now;
         int admissions;
