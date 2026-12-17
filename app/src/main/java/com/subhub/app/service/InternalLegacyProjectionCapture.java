@@ -1,6 +1,7 @@
 package com.subhub.app.service;
 
-import android.graphics.Bitmap;
+import com.subhub.app.capture.ImageTime;
+import com.subhub.app.capture.ScreenCaptureManager.Sample;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.os.Handler;
@@ -46,7 +47,7 @@ public final class InternalLegacyProjectionCapture implements InternalRuntimeSes
     private final OwnedLegacyCensorData data;
     private final OwnedLegacyCensorData.LocalNotice notice;
     private final RuntimeExecution<RuntimeConfiguration>.Component component;
-    private final OwnedProjectionBinding<Bitmap> source;
+    private final OwnedProjectionBinding<Sample> source;
     private final ExecutorService inference, artwork;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final OwnedCaptureLifetime work = new OwnedCaptureLifetime();
@@ -316,7 +317,7 @@ public final class InternalLegacyProjectionCapture implements InternalRuntimeSes
     }
     private void process(Candidate candidate, LatestFrameBroker.Completion completion) {
         if (sealed.get()) { completion.complete(() -> {}); return; }
-        OwnedProjectionBinding<Bitmap>.Frame.Borrow<NativeFacts> pixels = candidate.frame.borrowComputation(() ->
+        OwnedProjectionBinding<Sample>.Frame.Borrow<NativeFacts> pixels = candidate.frame.borrowComputation(() ->
                 new NativeFacts(detector, adopted, sourceEpoch, evidence));
         if (pixels == null) {
             if (sealed.get() || candidate.snapshot != adopted || candidate.epoch != sourceEpoch) completion.complete(() -> {});
@@ -332,13 +333,19 @@ public final class InternalLegacyProjectionCapture implements InternalRuntimeSes
             completion.complete(() -> {}); return;
         }
         try {
-            List<Detection> detections = new ArrayList<>(); int[] size = new int[2];
-            pixels.use(bitmap -> {
-                size[0] = bitmap.getWidth(); size[1] = bitmap.getHeight();
+            List<Detection> detections = new ArrayList<>();
+            if (!pixels.use(sample -> {
+                var bitmap = sample.bitmap();
+                candidate.width = bitmap.getWidth();
+                candidate.height = bitmap.getHeight();
+                candidate.imageTime = sample.time();
                 try { detections.addAll(facts.detector.detect(bitmap)); }
                 catch (Exception error) { throw new NativeFailure(error); }
-            });
-            normal(() -> account(candidate, completion, facts, detections, size[0], size[1]),
+            })) {
+                completion.complete(() -> {});
+                return;
+            }
+            normal(() -> account(candidate, completion, facts, detections),
                     () -> completion.complete(() -> {}), 0);
         } catch (RuntimeException | Error error) {
             if (DetectionEngine.resourceCleanupFailed(error)) failed = true;
@@ -346,7 +353,7 @@ public final class InternalLegacyProjectionCapture implements InternalRuntimeSes
         }
     }
     private void account(Candidate candidate, LatestFrameBroker.Completion completion, NativeFacts facts,
-            List<Detection> detections, int width, int height) {
+            List<Detection> detections) {
         if (!current(candidate.snapshot, candidate.epoch, candidate.foreground) || detector != facts.detector) {
             completion.complete(() -> {}); return;
         }
@@ -355,7 +362,7 @@ public final class InternalLegacyProjectionCapture implements InternalRuntimeSes
             tracker.clear(); tracker.setConfig(candidate.snapshot.detector); dwell.clear();
             trackIds = data.nextTrackerEpoch(); trackerSource = candidate.epoch;
         }
-        List<TrackedObject> tracks = tracker.update(detections);
+        List<TrackedObject> tracks = tracker.update(detections, System.nanoTime(), candidate.imageTime);
         List<Integer> ids = new ArrayList<>();
         for (TrackedObject track : tracks) if (track.isConfirmed() && track.getFramesMissing() == 0)
             ids.add(trackIds.accountingId(track.getId()));
@@ -370,7 +377,7 @@ public final class InternalLegacyProjectionCapture implements InternalRuntimeSes
                         if (error != null) { fail(); return; } // Keep exact failed/uncertain payload and frame.
                         normal(() -> completion.complete(() -> {
                             if (!current(candidate.snapshot, candidate.epoch, candidate.foreground)) return;
-                            publish(candidate, tracks, width, height);
+                            publish(candidate, tracks, candidate.width, candidate.height);
                             assessment.notifyLocal(notice);
                         }), () -> completion.complete(() -> {}), 0);
                         pending.close();
@@ -387,7 +394,8 @@ public final class InternalLegacyProjectionCapture implements InternalRuntimeSes
         overlay.setTapSource(false, request.resources.taps.scope());
         if (candidate.snapshot.sourceFrame) {
             candidate.transferred = true; // Retain even when a View mutation throws after transfer.
-            candidate.pixels.use(bitmap -> overlay.updatePooledFrame(tracks, width, height, bitmap, candidate::release));
+            candidate.pixels.use(sample -> overlay.updatePooledFrame(
+                    tracks, width, height, sample.bitmap(), candidate::release));
         } else overlay.update(tracks, width, height, null);
     }
     /** Retained exact NORMAL demand; a busy gate is never converted to executed work. */
@@ -512,11 +520,13 @@ public final class InternalLegacyProjectionCapture implements InternalRuntimeSes
         NativeFailure(Throwable cause) { super(cause); }
     }
     private static final class Candidate implements AutoCloseable {
-        final OwnedProjectionBinding<Bitmap>.Frame frame;
+        final OwnedProjectionBinding<Sample>.Frame frame;
         final Snapshot snapshot; final long epoch; final InternalLimitsBinding.Evidence foreground;
-        OwnedProjectionBinding<Bitmap>.Frame.Borrow<NativeFacts> pixels;
+        OwnedProjectionBinding<Sample>.Frame.Borrow<NativeFacts> pixels;
+        ImageTime imageTime;
+        int width, height;
         boolean transferred;
-        Candidate(OwnedProjectionBinding<Bitmap>.Frame frame, Snapshot snapshot, long epoch, InternalLimitsBinding.Evidence foreground) {
+        Candidate(OwnedProjectionBinding<Sample>.Frame frame, Snapshot snapshot, long epoch, InternalLimitsBinding.Evidence foreground) {
             this.frame = frame; this.snapshot = snapshot; this.epoch = epoch; this.foreground = foreground;
         }
         void release() { if (pixels != null) pixels.close(); frame.close(); }

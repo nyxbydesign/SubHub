@@ -1,6 +1,5 @@
 package com.subhub.app.service;
 
-import android.graphics.Bitmap;
 import android.media.projection.MediaProjection;
 import android.media.projection.MediaProjectionManager;
 import android.app.Activity;
@@ -12,6 +11,7 @@ import android.os.Looper;
 import com.subhub.app.detection.DetectorConfig;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.capture.ScreenCaptureManager;
+import com.subhub.app.capture.ScreenCaptureManager.Sample;
 import com.subhub.app.runtime.ActiveRuntimeCoordinator;
 import com.subhub.app.runtime.RuntimeExecution;
 import com.subhub.app.runtime.RuntimeTarget;
@@ -72,7 +72,7 @@ public final class OwnedProjectionBinding<P> implements AutoCloseable {
      * Capture scaling comes from the immutable owner configuration, never physical settings.
      * This factory does not start capture or acquire another projection registry lease.
      */
-    public static OwnedProjectionBinding<Bitmap> prepareProjection(
+    public static OwnedProjectionBinding<Sample> prepareProjection(
             RuntimeCaptureHost.InternalRequest request, int width, int height, int densityDpi,
             ExecutorService ownedProducer, Handler main) {
         Objects.requireNonNull(request); Objects.requireNonNull(main);
@@ -338,7 +338,7 @@ public final class OwnedProjectionBinding<P> implements AutoCloseable {
         boolean drained() { return relay.drained(); }
     }
 
-    private static final class AndroidEndpoint implements Endpoint<Bitmap> {
+    private static final class AndroidEndpoint implements Endpoint<Sample> {
         private final RuntimeCaptureHost.InternalRequest request;
         private MediaProjection projection;
         private final int width, height, density, resolution;
@@ -380,11 +380,11 @@ public final class OwnedProjectionBinding<P> implements AutoCloseable {
             try { source.pauseSurface(paused); }
             catch (RuntimeException | Error failure) { startupUncertain = true; throw failure; }
         }
-        @Override public Bitmap acquire() {
-            try { return source.acquireLatestFrame(); }
+        @Override public Sample acquire() {
+            try { return source.acquireLatestSample(); }
             catch (RuntimeException | Error failure) { startupUncertain = true; throw failure; }
         }
-        @Override public void release(Bitmap pixels) { source.releaseFrame(pixels); }
+        @Override public void release(Sample sample) { source.releaseFrame(sample.bitmap()); }
         @Override public void seal() {
             sourceSealed = true;
             ScreenCaptureManager selected = source;
