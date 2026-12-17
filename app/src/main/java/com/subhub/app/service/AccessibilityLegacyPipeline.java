@@ -1395,10 +1395,24 @@ final class AccessibilityLegacyPipeline {
             if (mediaEnabled && !recognitionActive && !keepTextTracks) {
                 passiveWarmup = new PassiveWarmup(screenGeneration, config);
             }
-            if (earlyCapture) main.post(() -> {
-                if (!startupReady(startup, screenGeneration)) return;
-                beginVisualCapture(config);
-            });
+            if (earlyCapture) {
+                if (managedAttachment != null) {
+                    // Managed publication requires a main-thread NORMAL grant.
+                    main.post(() -> {
+                        if (startupReady(startup, screenGeneration)) beginVisualCapture(config);
+                    });
+                } else if (startupReady(startup, screenGeneration)) {
+                    // Window attachment already committed. Do not wait for the UI thread's
+                    // first surface traversal before dispatching to the capture worker.
+                    synchronized (screenshotScheduler) {
+                        // A stop can race the blocking lock-screen sample above. Recheck
+                        // ownership under the same monitor that stops the scheduler.
+                        if (running && recognitionActive && !screenRetirementFailed
+                                && captureEpoch.ownsStartup(startup)
+                                && censorScreen.generation() == screenGeneration) beginVisualCapture(config);
+                    }
+                }
+            }
             if (mediaEnabled) initializeFastModel(config, fastConfig, startupSession);
             if (!running || screenRetirementFailed || !captureEpoch.ownsStartup(startup)
                     || !censorScreen.isCurrent(screenGeneration)) return;
@@ -1437,8 +1451,8 @@ final class AccessibilityLegacyPipeline {
                 && censorScreen.isCurrent(screenGeneration) && captureEpoch.ownsStartup(startup);
     }
 
-    // Activation and model initialization both report readiness on main. The second
-    // notification must not invalidate an in-flight foreground lookup or dispatch.
+    // Activation and model readiness can race. Only one can start the scheduler,
+    // preserving an in-flight foreground lookup or dispatch.
     private void beginVisualCapture(DetectorConfig config) {
         if (screenshotScheduler.startIfInactive()) {
             DiagnosticsRepository.begin(DIAGNOSTICS_MODE, config.getInferenceResolution());
