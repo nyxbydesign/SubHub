@@ -1910,7 +1910,8 @@ final class AccessibilityLegacyPipeline {
             // The last applied event can look old while newer deltas await owner resolution.
             // Reset the image baseline across that interval instead of measuring it twice.
             long sampleEpoch = motionEstimator == null ? 0L : motionEstimator.sampleEpoch();
-            boolean estimateFrameMotion = !hasPendingScrollLookup()
+            boolean estimateFrameMotion = captureTime.valid && !capturePhase.phaseUncertain
+                    && !hasPendingScrollLookup()
                     && sampledGeneration == cameraState.pose().generation() && shouldEstimateFrameMotion(
                     currentConfig, motionSampledAt, lastScrollTraceEventUptime);
             if (estimateFrameMotion && motionEstimator != null && wrapped == null) {
@@ -1919,7 +1920,8 @@ final class AccessibilityLegacyPipeline {
             }
             ScrollFrameMotionEstimator.Motion motion = motionEstimator == null
                     || !estimateFrameMotion
-                    ? ScrollFrameMotionEstimator.Motion.NONE : motionEstimator.update(wrapped, sampleEpoch);
+                    ? ScrollFrameMotionEstimator.Motion.NONE : motionEstimator.update(
+                            wrapped, sampleEpoch, request, projection, captureTime);
             if (!estimateFrameMotion && motionEstimator != null) motionEstimator.reset();
             if (motion.moved()) {
                 CaptureCamera.Pose applied = applyFrameMotion(request,

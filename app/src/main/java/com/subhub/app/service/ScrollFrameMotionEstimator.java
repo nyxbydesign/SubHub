@@ -23,11 +23,16 @@ final class ScrollFrameMotionEstimator implements AutoCloseable {
     private int[] current = new int[SAMPLE_WIDTH * SAMPLE_HEIGHT];
     private final AtomicLong resetGeneration = new AtomicLong();
     private long appliedResetGeneration;
-    private boolean ready;
+    record Source(long epoch, long document, int window, CaptureViewport viewport,
+            int width, int height, CaptureTimeReference.Kind kind) {}
+
+    private Source previousSource;
+    private long previousTime;
 
     long sampleEpoch() { return resetGeneration.get(); }
 
-    synchronized Motion update(Bitmap frame, long epoch) {
+    synchronized Motion update(Bitmap frame, long epoch, CaptureCamera.Request request,
+            CaptureViewport viewport, CaptureTimeReference time) {
         if (frame == null || frame.isRecycled()) return Motion.NONE;
         Bitmap scaled = null;
         Bitmap readable = null;
@@ -47,10 +52,12 @@ final class ScrollFrameMotionEstimator implements AutoCloseable {
             }
             if (scaled != null && scaled != frame && !scaled.isRecycled()) scaled.recycle();
         }
-        return acceptPixels(pixels, frame.getWidth(), frame.getHeight(), epoch);
+        Source source = new Source(request.epoch(), request.document(), request.window(), viewport,
+                frame.getWidth(), frame.getHeight(), time.kind);
+        return acceptPixels(pixels, source, time.reportedUptimeMillis, epoch);
     }
 
-    synchronized Motion acceptPixels(int[] pixels, int width, int height, long epoch) {
+    synchronized Motion acceptPixels(int[] pixels, Source source, long reportedAt, long epoch) {
         // The image belongs to the epoch before readback. A concurrent reset must
         // discard it, otherwise the next pair can include already applied motion.
         if (epoch != resetGeneration.get()) return Motion.NONE;
@@ -59,21 +66,23 @@ final class ScrollFrameMotionEstimator implements AutoCloseable {
             current[index] = (((color >>> 16) & 0xff) * 3
                     + ((color >>> 8) & 0xff) * 6 + (color & 0xff)) / 10;
         }
-        if (epoch != appliedResetGeneration) {
-            ready = false;
-            appliedResetGeneration = epoch;
-        }
-        if (!ready) {
+        // The thumbnail size is fixed even when the document, crop or display changes.
+        // Never translate masks using a pair from different coordinate systems.
+        boolean continuing = epoch == appliedResetGeneration && source.equals(previousSource);
+        if (continuing && reportedAt <= previousTime) return Motion.NONE;
+        previousSource = source;
+        previousTime = reportedAt;
+        appliedResetGeneration = epoch;
+        if (!continuing) {
             swapFrames();
-            ready = true;
             return Motion.NONE;
         }
         SampleMotion sampleMotion = estimate(previous, current, SAMPLE_WIDTH, SAMPLE_HEIGHT);
         swapFrames();
         if (epoch != resetGeneration.get() || !sampleMotion.moved) return Motion.NONE;
         return new Motion(
-                Math.round(sampleMotion.dx * width / (float) SAMPLE_WIDTH),
-                Math.round(sampleMotion.dy * height / (float) SAMPLE_HEIGHT));
+                Math.round(sampleMotion.dx * source.width() / (float) SAMPLE_WIDTH),
+                Math.round(sampleMotion.dy * source.height() / (float) SAMPLE_HEIGHT));
     }
 
     void reset() {

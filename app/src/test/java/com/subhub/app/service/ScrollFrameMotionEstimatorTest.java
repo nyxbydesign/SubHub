@@ -45,12 +45,39 @@ public final class ScrollFrameMotionEstimatorTest {
         long stale = estimator.sampleEpoch();
         estimator.reset();
         long fresh = estimator.sampleEpoch();
-        assertFalse(estimator.acceptPixels(rgbFrame(0), 540, 960, stale).moved());
-        assertFalse(estimator.acceptPixels(rgbFrame(7), 540, 960, fresh).moved());
-        assertEquals(-70, estimator.acceptPixels(rgbFrame(14), 540, 960, fresh).dy);
-        assertEquals(70, estimator.acceptPixels(rgbFrame(7), 540, 960, fresh).dy);
+        assertFalse(estimator.acceptPixels(rgbFrame(0), SOURCE, 100, stale).moved());
+        assertFalse(estimator.acceptPixels(rgbFrame(7), SOURCE, 500, fresh).moved());
+        assertEquals(-70, estimator.acceptPixels(rgbFrame(14), SOURCE, 900, fresh).dy);
+        assertEquals(70, estimator.acceptPixels(rgbFrame(7), SOURCE, 1300, fresh).dy);
         estimator.reset();
-        assertFalse(estimator.acceptPixels(rgbFrame(21), 540, 960, estimator.sampleEpoch()).moved());
+        assertFalse(estimator.acceptPixels(rgbFrame(21), SOURCE, 1700, estimator.sampleEpoch()).moved());
+    }
+
+    private static final CaptureTimeReference.Kind WINDOW = CaptureTimeReference.Kind.WINDOW_CLIENT_RECEIPT;
+    private static final ScrollFrameMotionEstimator.Source SOURCE = new ScrollFrameMotionEstimator.Source(
+            1, 2, 3, CaptureViewport.FULL, 540, 960, WINDOW);
+
+    @Test public void changedSourceNeedsItsOwnPairBeforeMovingAndReversing() {
+        var crop = new CaptureViewport(0, 40, 540, 960, 540, 1000);
+        for (var next : new ScrollFrameMotionEstimator.Source[] {
+                new ScrollFrameMotionEstimator.Source(2, 2, 3, CaptureViewport.FULL, 540, 960, WINDOW),
+                new ScrollFrameMotionEstimator.Source(1, 3, 3, CaptureViewport.FULL, 540, 960, WINDOW),
+                new ScrollFrameMotionEstimator.Source(1, 2, 4, CaptureViewport.FULL, 540, 960, WINDOW),
+                new ScrollFrameMotionEstimator.Source(1, 2, 3, crop, 540, 960, WINDOW),
+                new ScrollFrameMotionEstimator.Source(1, 2, 3, CaptureViewport.FULL, 540, 1920, WINDOW),
+                new ScrollFrameMotionEstimator.Source(1, 2, 3, CaptureViewport.FULL, 1080, 960, WINDOW),
+                new ScrollFrameMotionEstimator.Source(1, 2, 3, CaptureViewport.FULL, 540, 960,
+                        CaptureTimeReference.Kind.DISPLAY_SERVER_COMPLETION)}) {
+            var estimator = new ScrollFrameMotionEstimator();
+            long epoch = estimator.sampleEpoch();
+            assertFalse(estimator.acceptPixels(rgbFrame(0), SOURCE, 100, epoch).moved());
+            assertFalse(estimator.acceptPixels(rgbFrame(7), next, 500, epoch).moved());
+            assertFalse(estimator.acceptPixels(rgbFrame(0), next, 500, epoch).moved());
+            assertFalse(estimator.acceptPixels(rgbFrame(0), next, 300, epoch).moved());
+            int step = 7 * next.height() / 96;
+            assertEquals(-step, estimator.acceptPixels(rgbFrame(14), next, 900, epoch).dy);
+            assertEquals(step, estimator.acceptPixels(rgbFrame(7), next, 1300, epoch).dy);
+        }
     }
 
     private static int[] rgbFrame(int offset) {
