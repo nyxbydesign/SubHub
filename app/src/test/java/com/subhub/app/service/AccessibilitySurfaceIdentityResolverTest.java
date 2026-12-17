@@ -178,6 +178,39 @@ public final class AccessibilitySurfaceIdentityResolverTest {
         assertEquals(1, next.parent.idReads);
     }
 
+    @Test public void retiredLookupClosesReturnedParentAndLetsTheNextDocumentProceed() {
+        var resolver = new AccessibilitySurfaceIdentityResolver();
+        var work = new java.util.ArrayDeque<Runnable>();
+        var disposed = new java.util.ArrayList<FakeNode>();
+        var results = new java.util.ArrayList<AccessibilitySurfaceIdentityResolver.Identity>();
+        var queue = new SerialOwnedLookup<FakeNode>(3, work::addLast, (node, lease) -> {
+            results.add(resolver.resolveForNode(1, "app", node, lease));
+            lease.release();
+        }, disposed::add, (node, error) -> { throw error; });
+        FakeNode old = newOwner("old");
+        old.parent = newOwner("parent");
+        old.parent.parent = newOwner("unread");
+        FakeNode waiting = newOwner("waiting");
+        FakeNode fresh = newOwner("fresh");
+        old.onParent = () -> {
+            queue.invalidate();
+            assertEquals(SerialOwnedLookup.Offer.ACCEPTED, queue.offer(fresh));
+        };
+        queue.offer(old);
+        queue.offer(waiting);
+        while (!work.isEmpty()) work.removeFirst().run();
+        assertEquals(java.util.List.of(waiting, old, fresh), disposed);
+        assertEquals(0, queue.outstanding());
+        assertEquals(1, old.closeCount);
+        assertEquals(1, old.parent.closeCount);
+        assertEquals(0, old.parent.idReads);
+        assertEquals(0, old.parent.parentReadCount);
+        assertEquals(0, old.parent.parent.closeCount);
+        assertEquals(2, results.size());
+        assertEquals(null, results.get(0));
+        assertTrue(results.get(1).sameSurface(resolver.resolveForNode(1, "app", newOwner("fresh"))));
+    }
+
     @Test public void nestedResolutionCannotOverwriteTheOuterOwner() {
         var resolver = new AccessibilitySurfaceIdentityResolver();
         FakeNode outer = newOwner("outer");

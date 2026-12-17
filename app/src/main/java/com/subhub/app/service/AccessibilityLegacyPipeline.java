@@ -5793,12 +5793,12 @@ final class AccessibilityLegacyPipeline {
             return;
         }
         AccessibilitySurfaceIdentityResolver.Identity identity =
-                scrollSurfaceIdentityResolver.resolve(pending.event);
+                scrollSurfaceIdentityResolver.resolve(pending.event, lease);
         pending.resolvedUptime = SystemClock.uptimeMillis();
         if (!main.post(() -> {
             pending.appliedUptime = SystemClock.uptimeMillis();
             try {
-                if (!lease.isCurrent() || !scrollLookupScopeCurrent(pending, identity)) {
+                if (identity == null || !lease.isCurrent() || !scrollLookupScopeCurrent(pending, identity)) {
                     traceScrollLookup(pending, "stale", 0L);
                     if (scrollLookupExternalCurrent(pending)
                             && pending.documentEpoch != visualDocumentEpoch.get()) {

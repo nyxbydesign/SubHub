@@ -26,7 +26,7 @@ public final class SerialOwnedLookupAndroidTest {
         SerialOwnedLookup<AccessibilityEvent> queue = new SerialOwnedLookup<>(2, worker, (event, lease) -> {
             try {
                 assertNotEquals(Looper.getMainLooper().getThread(), Thread.currentThread());
-                new AccessibilitySurfaceIdentityResolver().resolve(event);
+                new AccessibilitySurfaceIdentityResolver().resolve(event, lease);
                 assertTrue(main.post(() -> {
                     try {
                         assertTrue(lease.isCurrent());

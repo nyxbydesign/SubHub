@@ -31,7 +31,7 @@ final class AccessibilitySurfaceIdentityResolver {
     private static final long HASH_SEED_HI = randomSeed(0xD1B54A32D192ED03L);
 
     /** Resolves an event and recycles the source and every parent obtained during the walk. */
-    Identity resolve(AccessibilityEvent event) {
+    Identity resolve(AccessibilityEvent event, SerialOwnedLookup.Lease lease) {
         if (event == null) return Identity.empty();
         String packageName = null;
         try {
@@ -48,12 +48,13 @@ final class AccessibilitySurfaceIdentityResolver {
         }
         AccessibilityNodeInfo source = null;
         try {
+            if (!lease.isCurrent()) return null;
             source = event.getSource();
         } catch (RuntimeException ignored) {
             // Keep the low-confidence event fallback below.
         }
         return resolveForNode(windowId, packageName,
-                source == null ? null : new AndroidNode(source));
+                source == null ? null : new AndroidNode(source), lease);
     }
 
     /**
@@ -61,6 +62,11 @@ final class AccessibilitySurfaceIdentityResolver {
      * this method: {@code source} and all parents returned by {@link Node#parent()} are closed.
      */
     Identity resolveForNode(int windowId, String packageName, Node source) {
+        return resolveForNode(windowId, packageName, source, null);
+    }
+
+    /** Cancellation is distinct from a missing owner. A partial path must never become an identity. */
+    Identity resolveForNode(int windowId, String packageName, Node source, SerialOwnedLookup.Lease lease) {
         int count = 0, ownerDepth = -1;
         long sourceLo = 0L, sourceHi = 0L;
         long ownerLo = 0L, ownerHi = 0L, ownerClassLo = 0L, ownerClassHi = 0L;
@@ -71,6 +77,7 @@ final class AccessibilitySurfaceIdentityResolver {
         boolean traversalFailed = false;
         try {
             while (current != null && count <= MAX_PARENT_HOPS) {
+                if (lease != null && !lease.isCurrent()) return null;
                 // Unowned events use only the source class. Recycled children never contribute
                 // identifiers to the path, which starts at the nearest scrollable owner.
                 String sourceClass = count == 0 ? current.className() : null;
@@ -103,6 +110,8 @@ final class AccessibilitySurfaceIdentityResolver {
                 }
                 count++;
                 if (count > MAX_PARENT_HOPS) break;
+                // Each parent can block in another process. Once fenced, finish only the call in flight.
+                if (lease != null && !lease.isCurrent()) return null;
                 Node next = current.parent();
                 close(current);
                 current = next == current ? null : next;
@@ -114,6 +123,7 @@ final class AccessibilitySurfaceIdentityResolver {
             close(current);
         }
 
+        if (lease != null && !lease.isCurrent()) return null;
         long packageLo = hashString(packageName, HASH_SEED_LO);
         long packageHi = hashString(packageName, HASH_SEED_HI);
         if (ownerDepth < 0) {
