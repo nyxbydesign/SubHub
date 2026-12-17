@@ -371,16 +371,16 @@ public final class CaptureEpochTest {
     }
 
     @Test public void qualityReservationYieldsOnlyAnIdleOrdinaryTick() {
-        assertTrue(ScreenshotAccessibilityService.shouldReserveQualityTick(
-                1_000L, 0L, 1_200L, true, false));
-        assertTrue(ScreenshotAccessibilityService.shouldReserveQualityTick(
-                1_000L, 800L, 1_200L, false, true));
-        assertFalse(ScreenshotAccessibilityService.shouldReserveQualityTick(
-                1_000L, 950L, 1_200L, true, false));
-        assertFalse(ScreenshotAccessibilityService.shouldReserveQualityTick(
-                1_200L, 0L, 1_200L, true, false));
-        assertFalse(ScreenshotAccessibilityService.shouldReserveQualityTick(
-                1_000L, 0L, 1_200L, false, false));
+        assertTrue(AccessibilityLegacyPipeline.shouldReserveQualityTick(
+                1_000L, 0L, 1_200L, true, false, false));
+        assertTrue(AccessibilityLegacyPipeline.shouldReserveQualityTick(
+                1_000L, 800L, 1_200L, false, false, true));
+        assertFalse(AccessibilityLegacyPipeline.shouldReserveQualityTick(
+                1_000L, 950L, 1_200L, true, false, false));
+        assertFalse(AccessibilityLegacyPipeline.shouldReserveQualityTick(
+                1_200L, 0L, 1_200L, true, false, false));
+        assertFalse(AccessibilityLegacyPipeline.shouldReserveQualityTick(
+                1_000L, 0L, 1_200L, false, false, false));
     }
 
     @Test public void currentQualityMayRideNextFastAfterOneAcceptedObservation() {

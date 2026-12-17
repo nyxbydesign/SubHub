@@ -410,13 +410,6 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
 
     static long qualityAvailableSlackMs(long lastScreenshotRequestUptime, long nowUptime) { return AccessibilityLegacyPipeline.qualityAvailableSlackMs(lastScreenshotRequestUptime, nowUptime); }
 
-    static boolean shouldReserveQualityTick(
-            long nowUptime,
-            long lastMotionUptime,
-            long reservationUntilUptime,
-            boolean qualityPending,
-            boolean qualityActive) { return AccessibilityLegacyPipeline.shouldReserveQualityTick(nowUptime, lastMotionUptime, reservationUntilUptime, qualityPending, qualityActive); }
-
     static long qualityExecutionBudgetMs(long lastSuccessfulDurationMs) { return AccessibilityLegacyPipeline.qualityExecutionBudgetMs(lastSuccessfulDurationMs); }
 
     static long qualityReservationWindowMs(long lastSuccessfulDurationMs) { return AccessibilityLegacyPipeline.qualityReservationWindowMs(lastSuccessfulDurationMs); }

@@ -1581,7 +1581,8 @@ final class AccessibilityLegacyPipeline {
         if (!concurrentQuality && qualityBackfillRunner.circuitAllows(requestUptime)
                 && shouldReserveQualityTick(
                 requestUptime, lastMotionUptime, qualityReservationUntilUptime.get(),
-                qualityBackfillRunner.pendingCount() > 0, qualityInferenceDraining.get())) {
+                qualityBackfillRunner.pendingCount() > 0 || qualityInferenceDraining.get(),
+                textRefreshRunning.get(), qualityInferenceExecuting.get())) {
             CensorLabLog.i(TAG, "QUALITY_WINDOW action=reserve-quality activeMs=0"
                     + " remainingMs=" + Math.max(0L,
                             qualityReservationUntilUptime.get() - requestUptime)
@@ -3299,9 +3300,13 @@ final class AccessibilityLegacyPipeline {
             long nowUptime,
             long lastMotionUptime,
             long reservationUntilUptime,
-            boolean qualityPending,
-            boolean qualityActive) {
-        if (!qualityPending && !qualityActive || nowUptime >= reservationUntilUptime) return false;
+            boolean qualityWaiting,
+            boolean textActive,
+            boolean qualityExecuting) {
+        // The text lane prevents a new quality permit. A queued drain is not an
+        // executing model and cannot use a reserved capture tick while text is active.
+        if (nowUptime >= reservationUntilUptime) return false;
+        if (!qualityExecuting && (!qualityWaiting || textActive)) return false;
         return lastMotionUptime <= 0L || nowUptime - lastMotionUptime >= MOTION_SETTLE_MS;
     }
 

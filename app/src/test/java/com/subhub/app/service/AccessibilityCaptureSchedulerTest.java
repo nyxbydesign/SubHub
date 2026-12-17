@@ -54,6 +54,29 @@ public final class AccessibilityCaptureSchedulerTest {
         assertEquals(424, h.pendingAt());
     }
 
+    @Test public void textBlockedQualityCannotHoldAnEligibleCapture() {
+        Harness h = new Harness();
+        h.advance(303_529);
+        h.scheduler.start();
+        h.runAt(303_529);
+        long first = h.dispatch();
+        h.advance(303_896);
+        assertTrue(h.scheduler.finish(first, h.now));
+        h.runAt(303_896);
+        h.advance(303_938);
+        long until = 304_544;
+        assertTrue(AccessibilityLegacyPipeline.shouldReserveQualityTick(
+                h.now, 0, until, true, false, false));
+        assertTrue(AccessibilityLegacyPipeline.shouldReserveQualityTick(
+                h.now, 0, until, false, true, true));
+        assertFalse(AccessibilityLegacyPipeline.shouldReserveQualityTick(
+                h.now, 0, until, true, true, false));
+        long next = h.dispatch();
+        assertTrue(next > first);
+        assertEquals(304_272, h.scheduler.nextEligibleMillis());
+        assertEquals(0L, h.scheduler.acquire(h.now));
+    }
+
     @Test public void qualityBudgetUsesSameDispatchBoundaryAsCapture() {
         Harness h = new Harness();
         h.scheduler.start();
