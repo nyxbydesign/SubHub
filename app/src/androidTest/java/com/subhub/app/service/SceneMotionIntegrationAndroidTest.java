@@ -278,6 +278,80 @@ public final class SceneMotionIntegrationAndroidTest {
         check.get();
     }
 
+    @Test public void idleTextOverlayExpiresNativeAndOcrIndependently() throws Exception {
+        var service = freshPipeline();
+        var instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation();
+        var context = instrumentation.getTargetContext();
+        Method attach = android.content.ContextWrapper.class.getDeclaredMethod(
+                "attachBaseContext", android.content.Context.class);
+        attach.setAccessible(true);
+        attach.invoke(field(service, "host"), context);
+        AccessibilityPipelineFixture.set(service, "running", true);
+        AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
+        AccessibilityPipelineFixture.set(service, "detectorConfig", DetectorConfig.builder().inferenceThreads(4).build());
+        var config = new com.subhub.app.detection.text.TextSmutConfig(true, 1, null);
+        AccessibilityPipelineFixture.set(service, "textSmutConfig", config);
+        long scene = ((AtomicLong) field(service, "textSceneGeneration")).get();
+        long epoch = ((CaptureEpoch) field(service, "captureEpoch")).token();
+        var origin = new AccessibilityLegacyPipeline.OcrSource(epoch, scene,
+                service.scrollSnapshot().generation(), config, 0, 0, 500, 1000, CaptureViewport.FULL);
+        var lines = List.of(new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut", .95f,
+                new BBox(30, 120, 180, 20), true, false).withObservation(
+                        Detection.ObservationSource.OCR, Detection.GeometryQuality.EXACT, "ocr"));
+        var create = new java.util.concurrent.FutureTask<>(() ->
+                new com.subhub.app.overlay.OverlayController(context));
+        instrumentation.runOnMainSync(create);
+        var overlay = create.get();
+        try {
+            AccessibilityPipelineFixture.set(service, "overlay", overlay);
+            Object view = field(overlay, "view");
+            var snapshot = Class.forName(AccessibilityLegacyPipeline.class.getName() + "$TextDetectionSnapshot")
+                    .getDeclaredConstructor(List.class, int.class, int.class, long.class, long.class,
+                            long.class, long.class, long.class, config.getClass());
+            snapshot.setAccessible(true);
+            var nativeLine = new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", .95f,
+                    new BBox(30, 500, 180, 20), true, false).withObservation(
+                            Detection.ObservationSource.ACCESSIBILITY, Detection.GeometryQuality.EXACT, "native");
+            long now = SystemClock.uptimeMillis();
+            AccessibilityPipelineFixture.set(service, "cachedAccessibilityText", snapshot.newInstance(
+                    List.of(nativeLine), 500, 1000, 0L, 0L, now, epoch, scene, config));
+            assertNotNull(service.acceptOcr(origin, lines, now));
+            assertEquals(1, service.acceptOcr(origin, lines, now).getStableDetections().size());
+            Method publish = AccessibilityLegacyPipeline.class.getDeclaredMethod("publishTextLane",
+                    long.class, String.class);
+            publish.setAccessible(true);
+            publish.invoke(service, epoch, "fixture");
+            awaitTextCount(view, 2, 1500);
+            Method invalidate = AccessibilityLegacyPipeline.class.getDeclaredMethod("invalidateAccessibilityTextSnapshot");
+            invalidate.setAccessible(true);
+            invalidate.invoke(service);
+            Object first = field(service, "accessibilityTextInvalidatedAtUptime");
+            invalidate.invoke(service);
+            assertEquals(first, field(service, "accessibilityTextInvalidatedAtUptime"));
+            awaitTextCount(view, 1, 2000);
+            assertTrue(SystemClock.uptimeMillis() > (long) first + 1000);
+            awaitTextCount(view, 0, 5200);
+            assertTrue(SystemClock.uptimeMillis() > now + 5000);
+        } finally {
+            AccessibilityPipelineFixture.set(service, "running", false);
+            AccessibilityPipelineFixture.set(service, "overlay", null);
+            instrumentation.runOnMainSync(overlay::close);
+        }
+    }
+
+    private static void awaitTextCount(Object view, int expected, long timeout) throws Exception {
+        long end = SystemClock.uptimeMillis() + timeout;
+        int count;
+        do {
+            var read = new java.util.concurrent.FutureTask<>(() -> ((List<?>) field(view, "textTracks")).size());
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync(read);
+            count = read.get();
+            if (count == expected) return;
+            SystemClock.sleep(25);
+        } while (SystemClock.uptimeMillis() < end);
+        assertEquals(expected, count);
+    }
+
     @Test public void trackerConsumesEachPartialWindowDisplacementOnlyOnce() throws Exception {
         AccessibilityLegacyPipeline service = freshPipeline();
         ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());

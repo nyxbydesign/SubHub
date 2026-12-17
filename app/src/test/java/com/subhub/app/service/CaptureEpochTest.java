@@ -260,6 +260,14 @@ public final class CaptureEpochTest {
                 500L, 1_000L, 0L));
     }
 
+    @Test public void sameTickInvalidationAndOcrExpireAfterTheirLastFreshMillisecond() {
+        assertTrue(ScreenshotAccessibilityService.isAccessibilityTextSnapshotFresh(2_000, 1_000, 1_000));
+        assertFalse(ScreenshotAccessibilityService.isAccessibilityTextSnapshotFresh(2_001, 1_000, 1_000));
+        assertTrue(ScreenshotAccessibilityService.isAccessibilityTextSnapshotFresh(5_000, 1_000, 999));
+        assertTrue(ScreenshotAccessibilityService.isOcrSnapshotFresh(6_000, 1_000));
+        assertFalse(ScreenshotAccessibilityService.isOcrSnapshotFresh(6_001, 1_000));
+    }
+
     @Test public void semanticTextAndOcrAreGatedByPresetCost() {
         DetectorConfig medium = DetectorConfig.builder().inferenceThreads(2).build();
         DetectorConfig high = DetectorConfig.builder().inferenceThreads(3).build();

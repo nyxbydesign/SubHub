@@ -711,6 +711,8 @@ final class AccessibilityLegacyPipeline {
     };
     private final Runnable staleAccessibilityTextExpiry = () ->
             publishTextLane(captureEpoch.token(), "accessibility-expiry");
+    private final Runnable staleOcrTextExpiry = () ->
+            publishTextLane(captureEpoch.token(), "ocr-expiry");
     private final Runnable settledScrollTrace = () -> {
         long now = SystemClock.uptimeMillis();
         long idleMs = now - lastScrollTraceEventUptime;
@@ -1068,6 +1070,7 @@ final class AccessibilityLegacyPipeline {
         cancelTimerTick(); main.removeCallbacks(anchorTelemetry);
         main.removeCallbacks(settledHardcoreGuardRefresh); main.removeCallbacks(settledTextRefresh);
         main.removeCallbacks(contentTextRefresh); main.removeCallbacks(staleAccessibilityTextExpiry);
+        main.removeCallbacks(staleOcrTextExpiry);
         main.removeCallbacks(settledScrollTrace);
         if (idleRetirement != null) main.removeCallbacks(idleRetirement);
         if (managedPowerAttempted) {
@@ -4487,14 +4490,12 @@ final class AccessibilityLegacyPipeline {
     private synchronized void invalidateAccessibilityTextSnapshot() {
         TextDetectionSnapshot snapshot = cachedAccessibilityText;
         if (snapshot == TextDetectionSnapshot.EMPTY || snapshot.detections.isEmpty()) return;
-        long now = SystemClock.uptimeMillis();
-        if (accessibilityTextInvalidatedAtUptime <= snapshot.capturedAtUptimeMillis) {
-            accessibilityTextInvalidatedAtUptime = now;
-        }
-        long delay = Math.max(0L, ACCESSIBILITY_TEXT_STALE_TTL_MS
-                - (now - accessibilityTextInvalidatedAtUptime));
+        // A newly installed snapshot clears the invalidation stamp. Repeated events
+        // must neither postpone expiry nor enqueue another redraw once it has fired.
+        if (accessibilityTextInvalidatedAtUptime != 0L) return;
+        accessibilityTextInvalidatedAtUptime = SystemClock.uptimeMillis();
         main.removeCallbacks(staleAccessibilityTextExpiry);
-        main.postDelayed(staleAccessibilityTextExpiry, delay);
+        main.postDelayed(staleAccessibilityTextExpiry, ACCESSIBILITY_TEXT_STALE_TTL_MS + 1L);
     }
 
     private synchronized void cacheAccessibilityText(TextDetectionSnapshot snapshot) {
@@ -5061,7 +5062,7 @@ final class AccessibilityLegacyPipeline {
             long capturedAtUptime,
             long invalidatedAtUptime) {
         if (capturedAtUptime <= 0L || nowUptime < capturedAtUptime) return false;
-        if (invalidatedAtUptime <= capturedAtUptime) return true;
+        if (invalidatedAtUptime < capturedAtUptime) return true;
         return nowUptime >= invalidatedAtUptime
                 && nowUptime - invalidatedAtUptime <= ACCESSIBILITY_TEXT_STALE_TTL_MS;
     }
@@ -5412,6 +5413,13 @@ final class AccessibilityLegacyPipeline {
             var scene = ocrTextStabilizer.updateWithMetrics(origin.projection.map(detections), true);
             cachedOcrText = new TextDetectionSnapshot(scene.getStableDetections(), origin.width, origin.height,
                     origin.scrollX, origin.scrollY, completedAt, origin.epoch, origin.scene, origin.config);
+            // An unchanged result extends the displayed bar even when publication
+            // skips a duplicate. Expiry re-reads both sources if OCR stops responding.
+            if (!cachedOcrText.detections.isEmpty()) {
+                main.removeCallbacks(staleOcrTextExpiry);
+                long elapsed = Math.max(0L, SystemClock.uptimeMillis() - completedAt);
+                main.postDelayed(staleOcrTextExpiry, Math.max(0L, OCR_RESULT_TTL_MS + 1L - elapsed));
+            }
             ocrConfirmationRequested.set(scene.needsConfirmation());
             return scene;
         }
@@ -7209,6 +7217,7 @@ final class AccessibilityLegacyPipeline {
         main.removeCallbacks(settledTextRefresh);
         main.removeCallbacks(contentTextRefresh);
         main.removeCallbacks(staleAccessibilityTextExpiry);
+        main.removeCallbacks(staleOcrTextExpiry);
         main.removeCallbacks(settledScrollTrace);
         hardcoreGuardRefreshQueued.set(false);
         contentTextRefreshScheduled.set(false);
