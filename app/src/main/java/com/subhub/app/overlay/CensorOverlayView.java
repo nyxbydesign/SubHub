@@ -102,6 +102,7 @@ final class CensorOverlayView extends View {
     private long nativeAttachSequence, nativeDetachedSequence;
     private int nativeAttachDepth, nativeDetachDepth;
     private boolean nativeAttachAfterSeal, nativeHardwareDrawSeen;
+    private volatile String lastDrawPath = "none";
     private Bitmap frame;
     private Runnable frameRelease;
     private Bitmap effectScratch;
@@ -534,6 +535,7 @@ final class CensorOverlayView extends View {
             writer.println("SUBHUB_RENDER_LAYOUT " + RenderLayoutDiagnostics.encode(
                     liveTracks, cachedTracks, tracks, visualLayout, captureWidth, captureHeight,
                     getWidth(), getHeight(), appearance.getSizePadding(), contentOffsetX, contentOffsetY)
+                    .put("lastDrawPath", lastDrawPath)
                     .put("motion", scrollMotionDiagnostics.encode(SystemClock.uptimeMillis())));
         } catch (org.json.JSONException failure) {
             writer.println("SUBHUB_RENDER_LAYOUT_ERROR invalid-numeric-state");
@@ -897,8 +899,10 @@ final class CensorOverlayView extends View {
         activeEffectOffsetX = renderContentOffsetX;
         activeEffectOffsetY = renderContentOffsetY;
         updatePersonDecorations();
+        boolean layers = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && canUseSolidRenderLayers(canvas);
         if (appearance.isReverseMode()) drawReverse(canvas);
-        else drawNormal(canvas);
+        else drawNormal(canvas, layers);
+        lastDrawPath = layers ? "hardware-layers" : canvas.isHardwareAccelerated() ? "hardware" : "software";
         publishDisplayedTapGeometry();
         drawDiagnostics(canvas);
         traceRenderedMotion(viewportMotion.isAnimating(activeRenderTimeMillis));
@@ -978,39 +982,65 @@ final class CensorOverlayView extends View {
         }
     }
 
-    private void drawNormal(Canvas canvas) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && canUseSolidRenderLayers(canvas)) {
-            int save = canvas.save();
-            canvas.clipRect(0, 0, getWidth(), getHeight());
-            drawSolidRenderLayers(canvas);
-            drawSolidTextRenderLayers(canvas);
-            canvas.restoreToCount(save);
-            drawOverlayLabels(canvas);
-            return;
-        }
+    private void drawNormal(Canvas canvas, boolean layers) {
+        boolean solid = appearance.getType() == CensorAppearance.Type.BOX;
+        int save = solid ? canvas.save() : 0;
+        if (solid) canvas.clipRect(0, 0, getWidth(), getHeight());
         float scaleX = (float) getWidth() / captureWidth;
         float scaleY = (float) getHeight() / captureHeight;
         float ageMs = renderAgeMillis();
         for (RenderTrackSnapshot track : visualPaintOrder()) {
-            boolean textRegion = "text_smut".equals(track.category());
             BBox base = baseVisualBox(track, ageMs);
-            BBox predicted = expandVisualBox(track, base);
             // Coverage expansion is not object motion: keep effect sampling aligned to pixels.
             activePredictionX = (base.getX() - track.box().getX()) * scaleX;
             activePredictionY = (base.getY() - track.box().getY()) * scaleY;
-            setTrackRect(track, predicted, scaleX, scaleY, textRegion,
-                    renderContentOffsetX, renderContentOffsetY, worldSpaceTracks);
-            drawEffect(canvas, drawRect, track.id(), effectTypeFor(track),
-                    appearance.getIntensity());
-            recordDisplayedTapRegion(drawRect, false);
-            if (appearance.isShowBorder() && !suppressedPersonDecorations.contains(track.id())) {
-                drawBorder(canvas, drawRect);
-            }
+            drawMask(canvas, track, expandVisualBox(track, base), scaleX, scaleY,
+                    false, layers);
         }
         activePredictionX = 0f;
         activePredictionY = 0f;
-        drawTextTracks(canvas);
+        if (!textTracks.isEmpty()) {
+            float savedX = renderContentOffsetX, savedY = renderContentOffsetY;
+            if (!worldSpaceText) {
+                renderContentOffsetX = textContentOffsetX + renderViewportLeadX;
+                renderContentOffsetY = textContentOffsetY + renderViewportLeadY;
+            }
+            float textScaleX = (float) getWidth() / textCaptureWidth;
+            float textScaleY = (float) getHeight() / textCaptureHeight;
+            for (RenderTrackSnapshot track : textTracks) {
+                drawMask(canvas, track, textBox(track), textScaleX, textScaleY,
+                        true, layers);
+            }
+            renderContentOffsetX = savedX;
+            renderContentOffsetY = savedY;
+        }
+        if (solid) canvas.restoreToCount(save);
         drawOverlayLabels(canvas);
+    }
+
+    private void drawMask(Canvas canvas, RenderTrackSnapshot track, BBox box,
+            float scaleX, float scaleY, boolean text, boolean layers) {
+        boolean world = text ? worldSpaceText : worldSpaceTracks;
+        boolean textPadding = text || "text_smut".equals(track.category());
+        // A solid mask keeps its original corners across the viewport edge. Effects
+        // that sample a source bitmap still need its clipped destination rectangle.
+        if (appearance.getType() == CensorAppearance.Type.BOX) {
+            projectTrackRect(track, box, scaleX, scaleY, textPadding,
+                    renderContentOffsetX, renderContentOffsetY, world);
+        } else {
+            setTrackRect(track, box, scaleX, scaleY, textPadding,
+                    renderContentOffsetX, renderContentOffsetY, world);
+        }
+        if (drawRect.isEmpty()) return;
+        boolean decorate = text || !suppressedPersonDecorations.contains(track.id());
+        if (layers) {
+            drawSolidLayer(canvas, track.id(), decorate);
+        } else {
+            drawEffect(canvas, drawRect, track.id(), text ? appearance.getType() : effectTypeFor(track),
+                    appearance.getIntensity());
+            if (appearance.isShowBorder() && decorate) drawBorder(canvas, drawRect);
+        }
+        recordDisplayedTapRegion(drawRect, text);
     }
 
     private CensorAppearance.Type effectTypeFor(RenderTrackSnapshot track) {
@@ -1023,71 +1053,8 @@ final class CensorOverlayView extends View {
                 ? CensorAppearance.Type.BOX : appearance.getType();
     }
 
-    private void drawTextTracks(Canvas canvas) {
-        if (textTracks.isEmpty()) return;
-        float savedOffsetX = renderContentOffsetX;
-        float savedOffsetY = renderContentOffsetY;
-        renderContentOffsetX = worldSpaceText ? savedOffsetX
-                : textContentOffsetX + renderViewportLeadX;
-        renderContentOffsetY = worldSpaceText ? savedOffsetY
-                : textContentOffsetY + renderViewportLeadY;
-        float scaleX = (float) getWidth() / textCaptureWidth;
-        float scaleY = (float) getHeight() / textCaptureHeight;
-        activePredictionX = 0f;
-        activePredictionY = 0f;
-        for (RenderTrackSnapshot track : textTracks) {
-            setTrackRect(track, textBox(track), scaleX, scaleY, true,
-                    renderContentOffsetX, renderContentOffsetY, worldSpaceText);
-            drawEffect(canvas, drawRect, track.id(), appearance.getType(),
-                    appearance.getIntensity());
-            recordDisplayedTapRegion(drawRect, true);
-            if (appearance.isShowBorder()) drawBorder(canvas, drawRect);
-        }
-        renderContentOffsetX = savedOffsetX;
-        renderContentOffsetY = savedOffsetY;
-    }
-
-    /**
-     * Records each ordinary solid censor once and lets the hardware compositor translate it on
-     * every vsync. Geometry motion no longer replays paint, border, and label commands.
-     */
-    @SuppressLint("NewApi") // Called only behind the API 29 guard in drawNormal.
-    private void drawSolidRenderLayers(Canvas canvas) {
-        float scaleX = (float) getWidth() / captureWidth;
-        float scaleY = (float) getHeight() / captureHeight;
-        float ageMs = renderAgeMillis();
-        for (RenderTrackSnapshot track : visualPaintOrder()) {
-            BBox predicted = visualBox(track, ageMs);
-            projectTrackRect(track, predicted, scaleX, scaleY,
-                    "text_smut".equals(track.category()),
-                    renderContentOffsetX, renderContentOffsetY, worldSpaceTracks);
-            drawSolidLayer(canvas, track.id(), false, !suppressedPersonDecorations.contains(track.id()));
-        }
-    }
-
-    @SuppressLint("NewApi")
-    private void drawSolidTextRenderLayers(Canvas canvas) {
-        if (textTracks.isEmpty()) return;
-        float savedOffsetX = renderContentOffsetX;
-        float savedOffsetY = renderContentOffsetY;
-        renderContentOffsetX = worldSpaceText ? savedOffsetX
-                : textContentOffsetX + renderViewportLeadX;
-        renderContentOffsetY = worldSpaceText ? savedOffsetY
-                : textContentOffsetY + renderViewportLeadY;
-        float scaleX = (float) getWidth() / textCaptureWidth;
-        float scaleY = (float) getHeight() / textCaptureHeight;
-        for (RenderTrackSnapshot track : textTracks) {
-            projectTrackRect(track, textBox(track), scaleX, scaleY, true,
-                    renderContentOffsetX, renderContentOffsetY, worldSpaceText);
-            drawSolidLayer(canvas, track.id(), true, true);
-        }
-        renderContentOffsetX = savedOffsetX;
-        renderContentOffsetY = savedOffsetY;
-    }
-
-    @SuppressLint("NewApi") // Called only from the guarded RenderNode path.
-    private void drawSolidLayer(Canvas canvas, int id, boolean text, boolean decorate) {
-        if (drawRect.isEmpty()) return;
+    @SuppressLint("NewApi") // Called only for a hardware canvas on API 29 or newer.
+    private void drawSolidLayer(Canvas canvas, int id, boolean decorate) {
         // Clip the translated layer, not its rounded shape. A changing intersection
         // would create new corners and rerecord the node at every viewport edge.
         int width = Math.max(1, Math.round(drawRect.width()));
@@ -1103,7 +1070,6 @@ final class CensorOverlayView extends View {
         layer.node.setPosition(left, top, left + width, top + height);
         canvas.drawRenderNode(layer.node);
         drawRect.set(left, top, left + width, top + height);
-        recordDisplayedTapRegion(drawRect, text);
     }
 
     @SuppressLint("NewApi")

@@ -86,8 +86,58 @@ public final class CensorTapGeometryAndroidTest {
                     if (first == null) first = new java.util.HashMap<>(layers);
                     for (var entry : first.entrySet()) assertSame(entry.getValue(), layers.get(entry.getKey()));
                 }
+                assertEquals("hardware-layers", lastDrawPath(view));
                 node.discardDisplayList();
             } finally {
+                view.release();
+            }
+            return null;
+        });
+        instrumentation.runOnMainSync(check);
+        check.get();
+    }
+
+    private static String lastDrawPath(CensorOverlayView view) throws Exception {
+        var dump = new java.io.StringWriter();
+        view.dumpRenderLayout(new java.io.PrintWriter(dump));
+        String prefix = "SUBHUB_RENDER_LAYOUT ";
+        String record = dump.toString().trim();
+        assertTrue(record.startsWith(prefix));
+        return new org.json.JSONObject(record.substring(prefix.length())).getString("lastDrawPath");
+    }
+
+    @Test public void softwareWorldMasksClipTheOriginalImageAndTextShapes() throws Exception {
+        var instrumentation = InstrumentationRegistry.getInstrumentation();
+        var check = new java.util.concurrent.FutureTask<Void>(() -> {
+            var view = new CensorOverlayView(instrumentation.getTargetContext());
+            Bitmap pixels = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
+            try {
+                view.setAppearance(new CensorAppearance(CensorAppearance.Type.BOX, 100, 0f,
+                        false, false, CensorAppearance.BorderEffect.CLASSIC, false, Color.MAGENTA,
+                        List.of(), false, 100, "rectangle", "SubHub", "Blocked"));
+                view.layout(0, 0, WIDTH, HEIGHT);
+                view.setWorldTracksAndCache(tracks(new BBox(30, 160, 100, 100)), List.of(),
+                        WIDTH, HEIGHT, null, 0, 0, 0, 0, WIDTH, HEIGHT, null);
+                view.setWorldTextDetections(List.of(region(new BBox(170, 160, 100, 100), "text_smut", null)),
+                        WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT);
+                assertEquals("none", lastDrawPath(view));
+                Canvas canvas = new Canvas(pixels);
+                view.draw(canvas);
+                assertEquals("software", lastDrawPath(view));
+                int[] original = new int[WIDTH * 40];
+                pixels.getPixels(original, 0, WIDTH, 0, 220, WIDTH, 40);
+                assertEquals(Color.BLACK, original[33]);
+                assertEquals(Color.BLACK, original[173]);
+                view.offsetContent(0, -220, false);
+                view.setRenderTimeForTest(SystemClock.uptimeMillis() + 1000L);
+                pixels.eraseColor(Color.TRANSPARENT);
+                view.draw(canvas);
+                int[] clipped = new int[WIDTH * 40];
+                pixels.getPixels(clipped, 0, WIDTH, 0, 0, WIDTH, 40);
+                assertArrayEquals(original, clipped);
+                assertEquals(Color.TRANSPARENT, pixels.getPixel(70, 40));
+            } finally {
+                pixels.recycle();
                 view.release();
             }
             return null;
