@@ -347,7 +347,7 @@ final class QualityBackfillCoordinator<T> implements AutoCloseable {
         return first.captureSequence < second.captureSequence;
     }
 
-    private static boolean sameFence(BackfillStamp first, BackfillStamp second) {
+    static boolean sameFence(BackfillStamp first, BackfillStamp second) {
         return first.sourceMode == second.sourceMode
                 && first.captureEpoch == second.captureEpoch
                 && first.documentEpoch == second.documentEpoch

@@ -428,7 +428,7 @@ final class AccessibilityLegacyPipeline {
             new QualityPresentationSlot<>();
     private final AtomicBoolean immediateQualityScheduled = new AtomicBoolean();
     private final AtomicLong fastSubmissionSequence = new AtomicLong();
-    private final AtomicLong qualityTilePassSequence = new AtomicLong();
+    private final QualityTilePlanner.Cadence qualityTiles = new QualityTilePlanner.Cadence();
     private final SceneTransactionCoordinator sceneCoordinator = new SceneTransactionCoordinator();
     private final Object sceneLifecycleLock = new Object();
     private volatile LatestFrameBroker<PendingScenePresentation> scenePresenter;
@@ -2704,9 +2704,10 @@ final class AccessibilityLegacyPipeline {
         }
         List<Detection> detected;
         long bitmapPrepareMs;
-        QualityTilePlanner.Tile qualityTile = QualityTilePlanner.selectContinuous(
-                candidate.sourceWidth, candidate.sourceHeight,
-                qualityTilePassSequence.getAndIncrement());
+        QualityTilePlanner.Tile qualityTile = qualityTiles.next(
+                candidate.sourceWidth, candidate.sourceHeight, sourceStamp, candidate.captureWindowId,
+                !oldFrame && scene.mode == SceneTransactionCoordinator.Mode.SETTLED_FAST_ONLY
+                        && !hasPendingScrollLookup());
         long prepareStarted = SystemClock.elapsedRealtimeNanos();
         Log.i(TAG, "QUALITY_PREPARE_BEGIN sourceFastSequence="
                 + candidate.fastSubmissionSequence
@@ -2970,6 +2971,12 @@ final class AccessibilityLegacyPipeline {
                                         inspectedTile.width(), inspectedTile.height()), sameInput).inWindow(candidate.projection)
                                 .fromCapture(candidate.captureTime),
                         observations) : ContentSpaceRegionCache.Update.EMPTY;
+                // Confirm a new crop-only observation before the next scale change.
+                // Repeated FAST input only chooses the crop. It never counts as a hit.
+                if (commitVisibleLateQuality && !update.viewportReset && result.inserted() > 0
+                        && sameInput > 0 && sameInput < candidate.fastSubmissionSequence) {
+                    qualityTiles.requestConfirmation(inspectedTile, stamp, candidate.captureWindowId);
+                }
                 if (update.viewportReset) qualityBackfillCoordinator.clear();
                 if (update.viewportReset) presentationRegions = Collections.emptyList();
             }
@@ -4663,7 +4670,7 @@ final class AccessibilityLegacyPipeline {
         qualityWake.cancel();
         qualityBackfillRunner.clear();
         qualityBackfillRunner.resetPolicyState();
-        qualityTilePassSequence.set(0L);
+        qualityTiles.reset();
         qualityReservationUntilUptime.set(0L);
         wakeCaptureAt(SystemClock.uptimeMillis());
         clearLateQualityPresentation("structural-clear", false);

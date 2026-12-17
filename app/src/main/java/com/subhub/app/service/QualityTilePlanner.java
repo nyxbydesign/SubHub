@@ -37,6 +37,47 @@ final class QualityTilePlanner {
         return select(width, height, phase - 1L);
     }
 
+    /** One optional second look per sweep, using a new capture and the ordinary quality budget. */
+    static final class Cadence {
+        private long pass;
+        private Tile last;
+        private QualityBackfillCoordinator.BackfillStamp pending;
+        private int window;
+        private boolean repeated;
+
+        synchronized Tile next(int width, int height, QualityBackfillCoordinator.BackfillStamp source,
+                int windowId, boolean settled) {
+            var previous = pending;
+            pending = null;
+            if (previous != null && settled && window == windowId
+                    && source.captureSequence() == previous.captureSequence() + 1
+                    && source.captureUptimeMillis() > previous.captureUptimeMillis()
+                    && source.motionGeneration() == previous.motionGeneration()
+                    && QualityBackfillCoordinator.sameFence(previous, source)) {
+                repeated = true;
+                return last;
+            }
+            last = selectContinuous(width, height, pass++);
+            if (last.fullFrame()) repeated = false;
+            return last;
+        }
+
+        synchronized void requestConfirmation(Tile tile, QualityBackfillCoordinator.BackfillStamp source,
+                int windowId) {
+            if (tile != last || repeated || tile.fullFrame() || windowId < 0 || !source.phaseCertain()
+                    || source.sourceMode() != QualityBackfillCoordinator.SourceMode.CACHE_BACKFILL) return;
+            pending = source;
+            window = windowId;
+        }
+
+        synchronized void reset() {
+            pass = 0;
+            last = null;
+            pending = null;
+            repeated = false;
+        }
+    }
+
     static float productionSpanRatio() {
         return TILE_SPAN_RATIO;
     }
