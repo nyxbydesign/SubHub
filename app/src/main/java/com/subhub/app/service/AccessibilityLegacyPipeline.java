@@ -417,8 +417,6 @@ final class AccessibilityLegacyPipeline {
     private final AtomicBoolean settledInferenceNeeded = new AtomicBoolean();
     private final AtomicBoolean qualityInferenceDraining = new AtomicBoolean();
     private final AtomicBoolean qualityInferenceExecuting = new AtomicBoolean();
-    private final Object qualityScheduleLock = new Object();
-    private volatile ScheduledFuture<?> qualityRetrySchedule;
     private final AtomicLong droppedInferenceFrames = new AtomicLong();
     private final AtomicLong droppedQualityInferenceFrames = new AtomicLong();
     private final AtomicLong staleQualityInferenceFrames = new AtomicLong();
@@ -456,6 +454,8 @@ final class AccessibilityLegacyPipeline {
     private final AtomicBoolean hardcoreGuardRefreshQueued = new AtomicBoolean();
     private final NativeTextDemand textDemand = new NativeTextDemand();
     private final AtomicBoolean textRefreshRunning = new AtomicBoolean();
+    private final QualityWake qualityWake = new QualityWake(
+            this::scheduleQualityTimer, this::scheduleQualityInference, textRefreshRunning);
     private final Object textSubmissionLock = new Object();
     private volatile boolean textCleanupFailed;
     private final AtomicBoolean contentTextRefreshScheduled = new AtomicBoolean();
@@ -2439,29 +2439,23 @@ final class AccessibilityLegacyPipeline {
         }
     }
 
-    /** Quality is opportunistic shadow evidence; it must never get ahead of real-time work. */
+    /** Wake the quality worker without bypassing FAST priority or text admission. */
     private void scheduleQualityInference() {
         scheduleQualityInference(0L);
     }
 
+    private AccessibilityCaptureScheduler.Cancellation scheduleQualityTimer(Runnable task, long delay) {
+        ScheduledFuture<?> timer = qualityInferenceWorker.schedule(task, delay, TimeUnit.MILLISECONDS);
+        return () -> timer.cancel(false);
+    }
+
     private void scheduleQualityInference(long delayMillis) {
-        if (!running || qualityInferenceWorker == null || qualityInferenceWorker.isShutdown()
-                || qualityBackfillRunner.pendingCount() == 0) return;
-        if (delayMillis > 0L) {
-            synchronized (qualityScheduleLock) {
-                ScheduledFuture<?> existing = qualityRetrySchedule;
-                if (existing != null && !existing.isDone()) return;
-                try {
-                    qualityRetrySchedule = qualityInferenceWorker.schedule(() -> {
-                        synchronized (qualityScheduleLock) {
-                            qualityRetrySchedule = null;
-                        }
-                        scheduleQualityInference();
-                    }, delayMillis, TimeUnit.MILLISECONDS);
-                } catch (RejectedExecutionException rejected) {
-                    qualityRetrySchedule = null;
-                }
-            }
+        if (!running || qualityInferenceWorker == null || qualityInferenceWorker.isShutdown()) return;
+        long now = SystemClock.uptimeMillis();
+        long lifetime = qualityBackfillCoordinator.pendingLifetimeMillis(now);
+        try {
+            if (qualityWake.defer(now, delayMillis, lifetime)) return;
+        } catch (RejectedExecutionException stopped) {
             return;
         }
         if (qualityInferenceDraining.compareAndSet(false, true)) {
@@ -2476,7 +2470,7 @@ final class AccessibilityLegacyPipeline {
         }
     }
 
-    /** Runs one quality source after fast work; both current and old sources are cache-only. */
+    /** Only the runner may claim and release the pending source. */
     private void drainQualityInferenceQueue() {
         QualityBackfillRunner.RunResult lastResult = null;
         try {
@@ -2514,14 +2508,6 @@ final class AccessibilityLegacyPipeline {
                         qualityReservationUntilUptime.get(), QUALITY_RETRY_MS);
                 if (delay != Long.MAX_VALUE) scheduleQualityInference(delay);
             }
-        }
-    }
-
-    private void cancelQualityRetrySchedule() {
-        synchronized (qualityScheduleLock) {
-            ScheduledFuture<?> scheduled = qualityRetrySchedule;
-            qualityRetrySchedule = null;
-            if (scheduled != null) scheduled.cancel(false);
         }
     }
 
@@ -2775,12 +2761,9 @@ final class AccessibilityLegacyPipeline {
                     : !isCurrentCapture(candidate.epoch) ? "SOURCE_CHANGED" : "VISUAL_SCOPE_CHANGED"));
             return;
         }
-        // Quality never re-opens or mutates a visible scene. It only offers world-space evidence
-        // to the two-hit backfill accumulator, where ordinary motion is deliberately not a fence.
-        // DetectionPostProcessor already applied the user's configured category and confidence
-        // policy. The fast-only gate is intentionally stricter because a single real-time hit can
-        // flash immediately; quality is cache-only and requires repeated evidence before a later
-        // fast tick may render it, so applying FastVisualGate here silently destroys its recall.
+        // A current observation may supplement a compatible later FAST scene once
+        // admitted for display. Only repeated evidence earns durable world coverage.
+        // Keep the configured quality thresholds for both paths.
         List<Detection> coverage = markQualityCoverage(detected);
         candidate.renderReference = resolveRenderReference(candidate.epoch,
                 candidate.visualDocumentEpoch, candidate.captureWindowId,
@@ -4149,13 +4132,13 @@ final class AccessibilityLegacyPipeline {
                     : visualDocumentEpoch.get();
         }
         if (producerChanged) {
-            cancelQualityRetrySchedule();
+            qualityWake.cancel();
             qualityBackfillRunner.resetPolicyState();
             CensorLabLog.i(TAG, "QUALITY_BACKFILL_RESET reason=producer-change documentEpoch="
                     + document);
         }
         if (changed && !producerChanged) {
-            cancelQualityRetrySchedule();
+            qualityWake.cancel();
             qualityBackfillRunner.resetPolicyState();
         }
         if (!changed) return false;
@@ -4188,7 +4171,7 @@ final class AccessibilityLegacyPipeline {
             document = advanceVisualDocument();
         }
         invalidateCurrentScene("world-surface-low-confidence");
-        cancelQualityRetrySchedule();
+        qualityWake.cancel();
         qualityBackfillRunner.resetPolicyState();
         CensorLabLog.i(TAG, "WORLD_CACHE_INVALIDATE reason=surface-low-confidence removed="
                 + removed + " documentEpoch=" + document
@@ -4224,7 +4207,7 @@ final class AccessibilityLegacyPipeline {
         // window. Let the next screenshot establish a fresh document-scoped provisional surface;
         // low-confidence event rejection still keeps its non-structural no-reseed behavior.
         lastScrollTraceEventUptime = 0L;
-        cancelQualityRetrySchedule();
+        qualityWake.cancel();
         qualityBackfillRunner.resetPolicyState();
         invalidateCurrentScene("world-cache-" + reason);
         CensorLabLog.i(TAG, "WORLD_CACHE_INVALIDATE reason=" + reason
@@ -4653,7 +4636,7 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void clearQualityBackfill() {
-        cancelQualityRetrySchedule();
+        qualityWake.cancel();
         qualityBackfillRunner.clear();
         qualityBackfillRunner.resetPolicyState();
         qualityTilePassSequence.set(0L);
@@ -4947,7 +4930,7 @@ final class AccessibilityLegacyPipeline {
             }
         };
         try {
-            if (!submitTextWork(work, 0L)) textRefreshRunning.set(false);
+            if (!submitTextWork(work, 0L)) qualityWake.textFinished();
         } catch (RuntimeException | Error uncertain) {
             // A throwing dispatcher may already have accepted the exact task.
             failTextCleanup(uncertain);
@@ -4956,7 +4939,8 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void finishTextRefresh() {
-        textRefreshRunning.set(false);
+        if (textCleanupFailed) textRefreshRunning.set(false);
+        else qualityWake.textFinished();
         // A stale worker cannot publish, but it may have occupied the lane when
         // the next scope requested a scan. The callback reads fresh authority.
         if (!running || !recognitionActive || textCleanupFailed || !textDemand.pending()) return;
@@ -6227,7 +6211,7 @@ final class AccessibilityLegacyPipeline {
             document = advanceVisualDocument();
         }
         invalidateCurrentScene("world-surface-provisional");
-        cancelQualityRetrySchedule();
+        qualityWake.cancel();
         qualityBackfillRunner.resetPolicyState();
         CensorLabLog.i(TAG, "WORLD_SURFACE_PROVISIONAL removed=" + removed
                 + " documentEpoch=" + document

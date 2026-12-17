@@ -336,6 +336,60 @@ public final class QualityBackfillRunnerTest {
         assertEquals(2, permitCloses.get());
     }
 
+    @Test public void textWakeRechecksTheLatestSourceAndStillExpiresWithoutAPermit() {
+        for (boolean releaseText : new boolean[]{true, false}) {
+            var mailbox = new QualityBackfillCoordinator<Payload>();
+            var clock = new AtomicLong(100);
+            var runner = new QualityBackfillRunner<>(mailbox,
+                    QualityBackfillRunner.Policy.unbounded(), clock::get);
+            var released = new AtomicInteger();
+            var permits = new AtomicInteger();
+            var observed = new AtomicLong();
+            var scanning = new java.util.concurrent.atomic.AtomicBoolean(true);
+            var timer = new AtomicReference<Runnable>();
+            var deadline = new AtomicLong();
+            var wake = new AtomicReference<QualityWake>();
+            Runnable attempt = () -> {
+                long now = clock.get();
+                if (wake.get().defer(now, 0, mailbox.pendingLifetimeMillis(now))) return;
+                runner.runOne(context(), clock::get, () -> {
+                    assertTrue(!scanning.get());
+                    return new Permit(permits);
+                }, (value, stamp) -> observed.set(value.capturedCamera));
+            };
+            wake.set(new QualityWake((action, delay) -> {
+                assertTrue(timer.compareAndSet(null, action));
+                deadline.set(clock.get() + delay);
+                return () -> timer.compareAndSet(action, null);
+            }, attempt, scanning));
+
+            runner.offer(frame(new Payload(10), 100, 1, 1, released), 100);
+            attempt.run();
+            clock.set(400);
+            runner.offer(frame(new Payload(20), 400, 1, 2, released), 400);
+            attempt.run();
+            assertEquals(1, released.get());
+            assertEquals(2601, deadline.get());
+            clock.set(deadline.get());
+            timer.getAndSet(null).run();
+            assertEquals(2901, deadline.get());
+            assertEquals(1, runner.pendingCount());
+            if (releaseText) {
+                clock.set(2700);
+                wake.get().textFinished();
+            } else {
+                clock.set(deadline.get());
+                timer.getAndSet(null).run();
+                wake.get().textFinished();
+            }
+            assertEquals(releaseText ? 20 : 0, observed.get());
+            assertEquals(releaseText ? 1 : 0, permits.get());
+            assertEquals(2, released.get());
+            assertEquals(0, runner.pendingCount());
+            assertSame(null, timer.get());
+        }
+    }
+
     private static QualityBackfillRunner<Payload> newRunner(
             QualityBackfillRunner.Policy policy) {
         return new QualityBackfillRunner<>(new QualityBackfillCoordinator<>(), policy);
