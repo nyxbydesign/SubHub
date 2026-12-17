@@ -298,6 +298,41 @@ public final class CensorOverlayViewTest {
         view.release();
     }
 
+    @Test public void delayedDrawConsumesOneCurrentPresentationTarget() throws Exception {
+        CensorOverlayView view = new CensorOverlayView(ApplicationProvider.getApplicationContext());
+        Field target = CensorOverlayView.class.getDeclaredField("presentationFrameTimeMillis");
+        Field active = CensorOverlayView.class.getDeclaredField("activeRenderTimeMillis");
+        target.setAccessible(true);
+        active.setAccessible(true);
+        try {
+            view.measure(exactly(100), exactly(100));
+            view.layout(0, 0, 100, 100);
+            ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder().build());
+            view.setTracks(tracker.update(List.of(new Detection("EXPOSED_A", "EXPOSED", 1f,
+                    new BBox(20, 40, 20, 20), true, true))), 100, 100, null);
+            long missed = SystemClock.uptimeMillis();
+            target.setLong(view, missed);
+            SystemClock.sleep(2L);
+            long before = SystemClock.uptimeMillis();
+            assertTrue(before > missed);
+            draw(view, 100, 100).recycle();
+            assertTrue(active.getLong(view) >= before);
+            assertTrue(active.getLong(view) <= SystemClock.uptimeMillis());
+            assertEquals(-1L, target.getLong(view));
+
+            long future = SystemClock.uptimeMillis() + 1000L;
+            target.setLong(view, future);
+            draw(view, 100, 100).recycle();
+            assertEquals(future, active.getLong(view));
+            assertEquals(-1L, target.getLong(view));
+            view.setRenderTimeForTest(missed);
+            draw(view, 100, 100).recycle();
+            assertEquals(missed, active.getLong(view));
+        } finally {
+            view.release();
+        }
+    }
+
     @Test public void delayedEventTimestampDoesNotStartPresentationInThePast() {
         Context context = ApplicationProvider.getApplicationContext();
         CensorOverlayView view = new CensorOverlayView(context);

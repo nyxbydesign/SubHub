@@ -128,7 +128,6 @@ final class CensorOverlayView extends View {
     private Set<Integer> suppressedPersonDecorations = Collections.emptySet();
     private final Runnable expirePersonCoverage = () -> {
         long now = SystemClock.uptimeMillis();
-        latestMutationUptime = now;
         schedulePersonCoverageExpiry(now);
         postInvalidateOnAnimation();
     };
@@ -155,7 +154,6 @@ final class CensorOverlayView extends View {
     private long presentationFrameTimeMillis = -1L;
     private long lastPresentationFrameTimeMillis = -1L;
     private long renderTickMillis;
-    private long latestMutationUptime;
     private long tracksPublishedAtMillis;
     private long activeRenderTimeMillis;
     private float maxExtrapolationMs = 180f;
@@ -271,7 +269,6 @@ final class CensorOverlayView extends View {
         List<RenderTrackSnapshot> snapshots = new ArrayList<>(value.size());
         for (TrackedObject track : value) snapshots.add(RenderTrackSnapshot.from(track));
         tracksPublishedAtMillis = SystemClock.uptimeMillis();
-        latestMutationUptime = tracksPublishedAtMillis;
         ViewportMotion.Position displayedViewport = viewportMotion.position(tracksPublishedAtMillis);
         int displayWidth = Math.max(1, getWidth() > 0 ? getWidth() : sourceWidth);
         int displayHeight = Math.max(1, getHeight() > 0 ? getHeight() : sourceHeight);
@@ -373,7 +370,6 @@ final class CensorOverlayView extends View {
                     sourceWidth, sourceHeight, viewportWidth, viewportHeight));
         }
         tracksPublishedAtMillis = SystemClock.uptimeMillis();
-        latestMutationUptime = tracksPublishedAtMillis;
         captureWidth = Math.max(1, sourceWidth);
         captureHeight = Math.max(1, sourceHeight);
         // Keep original head/body membership for cache refreshes. Feeding previously merged
@@ -573,7 +569,6 @@ final class CensorOverlayView extends View {
             if (detection != null) snapshots.add(RenderTrackSnapshot.fromTextDetection(detection));
         }
         long nowMillis = SystemClock.uptimeMillis();
-        latestMutationUptime = nowMillis;
         ViewportMotion.Position displayedViewport = viewportMotion.position(nowMillis);
         float oldDisplayedTextX = textContentOffsetX
                 + displayedViewport.x - contentOffsetX;
@@ -626,7 +621,6 @@ final class CensorOverlayView extends View {
             }
         }
         long nowMillis = SystemClock.uptimeMillis();
-        latestMutationUptime = nowMillis;
         textCaptureWidth = Math.max(1, sourceWidth);
         textCaptureHeight = Math.max(1, sourceHeight);
         Set<Integer> textIds = new HashSet<>();
@@ -687,7 +681,6 @@ final class CensorOverlayView extends View {
             boolean authoritative,
             long effectiveUptimeMillis) {
         long nowMillis = SystemClock.uptimeMillis();
-        latestMutationUptime = nowMillis;
         contentOffsetX += deltaX;
         contentOffsetY += deltaY;
         textContentOffsetX += deltaX;
@@ -712,7 +705,6 @@ final class CensorOverlayView extends View {
     void offsetPresentation(int deltaX, int deltaY) {
         if (tracks.isEmpty() && textTracks.isEmpty()) return;
         long nowMillis = SystemClock.uptimeMillis();
-        latestMutationUptime = nowMillis;
         if (deltaX == 0 && deltaY == 0) {
             viewportMotion.settlePresentation(nowMillis);
             noteMotionInput("anchor-settle", 0, 0, false);
@@ -742,7 +734,6 @@ final class CensorOverlayView extends View {
             measuredOrigin = origin;
             if (Math.abs(x - previous.x) > .5f || Math.abs(y - previous.y) > .5f
                     || viewportMotion.isAnimating(now)) {
-                latestMutationUptime = now;
                 noteMotionInput("anchor-absolute", x - previous.x, y - previous.y, false);
                 invalidate();
                 scheduleNextFrame(now);
@@ -767,7 +758,6 @@ final class CensorOverlayView extends View {
         removeRenderCallback(refreshDisplayedTapGeometry);
         clearPersonCoverage();
         long nowMillis = SystemClock.uptimeMillis();
-        latestMutationUptime = nowMillis;
         // Renderer snapshots may be immutable or shared by a consolidation result.
         liveTracks = Collections.emptyList();
         cachedTracks = Collections.emptyList();
@@ -800,15 +790,15 @@ final class CensorOverlayView extends View {
     }
 
     void setAppearance(CensorAppearance value) {
-        latestMutationUptime = SystemClock.uptimeMillis();
+        long now = SystemClock.uptimeMillis();
         CensorAppearance.Type previous = appearance.getType();
         appearance = value;
         visualLayout.clear();
         if (worldSpaceTracks) {
             tracks = visualLayout.update(mergedVisualTracks(liveTracks, cachedTracks),
-                    appearance.getSizePadding(), latestMutationUptime);
+                    appearance.getSizePadding(), now);
             visualSteering.clear();
-            updateVisualSteeringForDisplay(latestMutationUptime);
+            updateVisualSteeringForDisplay(now);
         }
         solidRenderLayers.clear();
         cyanShiftPaint.setColorFilter(new PorterDuffColorFilter(
@@ -889,7 +879,11 @@ final class CensorOverlayView extends View {
         displayedTapScope = tapTracker.scope();
         displayedTapRegions.clear();
         removeRenderCallback(refreshDisplayedTapGeometry);
-        activeRenderTimeMillis = renderTimeMillis();
+        // A busy gate can defer a traversal past its intended vsync. Sample once so every
+        // mask, decoration and label uses the same pose even when drawing spans several ticks.
+        activeRenderTimeMillis = renderTimeOverride >= 0L ? renderTimeOverride
+                : Math.max(SystemClock.uptimeMillis(), presentationFrameTimeMillis);
+        presentationFrameTimeMillis = -1L;
         ViewportMotion.Position viewport = viewportMotion.position(activeRenderTimeMillis);
         if (viewportMotion.isMeasuredPresentationMode()
                 && !viewportMotion.hasMeasuredPresentation(activeRenderTimeMillis)) {
@@ -918,7 +912,6 @@ final class CensorOverlayView extends View {
         drawDiagnostics(canvas);
         traceRenderedMotion(viewportMotion.isAnimating(activeRenderTimeMillis));
         scheduleNextFrame(activeRenderTimeMillis);
-        presentationFrameTimeMillis = -1L;
     }
 
     private void recordDisplayedTapRegion(RectF rect, boolean textRegion) {
@@ -1349,7 +1342,7 @@ final class CensorOverlayView extends View {
     }
 
     private void drawStatic(Canvas canvas, RectF rect, int stableId, int intensity) {
-        long tick = SystemClock.uptimeMillis() / 90L;
+        long tick = activeRenderTimeMillis / 90L;
         if (noiseBitmap == null) {
             noiseBitmap = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888);
             noisePixels = new int[128 * 128];
@@ -1404,7 +1397,7 @@ final class CensorOverlayView extends View {
         canvas.drawBitmap(frame, sourceRect, effectRect, redShiftPaint);
         int bands = Math.max(6, Math.round(8 + strength * 10));
         int sourceBandHeight = Math.max(3, sourceRect.height() / 11);
-        long tick = SystemClock.uptimeMillis() / 90L;
+        long tick = activeRenderTimeMillis / 90L;
         for (int band = 0; band < bands; band++) {
             int available = Math.max(1, sourceRect.height() - sourceBandHeight);
             int sourceTop = sourceRect.top + hashInt(
@@ -1438,7 +1431,7 @@ final class CensorOverlayView extends View {
         canvas.drawRect(rect, fill);
         float spacing = Math.max(16f, Math.min(52f,
                 50f - Math.max(1, Math.min(100, intensity)) * .25f));
-        float shift = (SystemClock.uptimeMillis() / 25f + stableId * 7f) % spacing;
+        float shift = (activeRenderTimeMillis / 25f + stableId * 7f) % spacing;
         tapeRedPaint.setStrokeWidth(Math.max(5f, spacing / 3f));
         tapeYellowPaint.setStrokeWidth(Math.max(3f, spacing / 5f));
         float rise = rect.height() * .45f;
@@ -1481,7 +1474,7 @@ final class CensorOverlayView extends View {
         border.setColor(appearance.getBorderColor());
         border.setAlpha(255);
         long animationTime = borderAnimationTimeOverride >= 0L
-                ? borderAnimationTimeOverride : SystemClock.uptimeMillis();
+                ? borderAnimationTimeOverride : activeRenderTimeMillis;
         float phase = appearance.isAnimateBorder()
                 ? (animationTime % 4000L) / 4000f * 360f : 0f;
         int save = canvas.save();
@@ -1659,19 +1652,8 @@ final class CensorOverlayView extends View {
                 || appearance.getType() == CensorAppearance.Type.ERROR_POPUP;
     }
 
-    private long renderTimeMillis() {
-        if (renderTimeOverride >= 0L) return renderTimeOverride;
-        if (presentationFrameTimeMillis >= latestMutationUptime) {
-            return presentationFrameTimeMillis;
-        }
-        // A callback timestamp describes the vsync that began the traversal. Accessibility can
-        // publish newer state between that callback and onDraw; evaluating that mutation in the
-        // past deliberately renders one stale frame and corrupts input-to-draw diagnostics.
-        return SystemClock.uptimeMillis();
-    }
-
     private float renderAgeMillis() {
-        return Math.max(0f, renderTimeMillis() - tracksPublishedAtMillis);
+        return Math.max(0f, activeRenderTimeMillis - tracksPublishedAtMillis);
     }
 
     /** Called immediately after publishing the matching raw frame, on the main thread. */
@@ -1683,7 +1665,6 @@ final class CensorOverlayView extends View {
         long token = personCoverage.begin(liveTracks, selected, support, captureWidth, captureHeight,
                 capturedAt, now, worldSpaceTracks, cameraX, cameraY,
                 viewportWidth, viewportHeight, reference);
-        latestMutationUptime = now;
         schedulePersonCoverageExpiry(now);
         postInvalidateOnAnimation();
         return token;
@@ -1693,8 +1674,7 @@ final class CensorOverlayView extends View {
             List<com.subhub.app.detection.PersonBox> people) {
         boolean applied = personCoverage.refine(token, people, SystemClock.uptimeMillis());
         if (applied) {
-            latestMutationUptime = SystemClock.uptimeMillis();
-            schedulePersonCoverageExpiry(latestMutationUptime);
+            schedulePersonCoverageExpiry(SystemClock.uptimeMillis());
             postInvalidateOnAnimation();
         }
         return applied;
@@ -1703,7 +1683,6 @@ final class CensorOverlayView extends View {
     void clearPersonCoverage() {
         removeRenderCallback(expirePersonCoverage);
         personCoverage.clear();
-        latestMutationUptime = SystemClock.uptimeMillis();
         postInvalidateOnAnimation();
     }
 
@@ -1856,7 +1835,7 @@ final class CensorOverlayView extends View {
 
     private void traceRenderedMotion(boolean animationActive) {
         long now = SystemClock.uptimeMillis();
-        long presentationTime = renderTimeMillis();
+        long presentationTime = activeRenderTimeMillis;
         if (motionDrawPending) {
             motionDrawPending = false;
             dependencies.trace(MOTION_TAG, "DRAW seq=" + motionSequence + " inputToDrawMs="
