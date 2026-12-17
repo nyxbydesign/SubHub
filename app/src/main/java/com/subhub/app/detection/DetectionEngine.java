@@ -975,6 +975,12 @@ public final class DetectionEngine implements AutoCloseable {
         }
     }
 
+    static native boolean equalArgb(int[] previous, int[] current);
+
+    static boolean sameModelPixels(int[] previous, int[] current) {
+        return NativeInput.AVAILABLE ? equalArgb(previous, current) : Arrays.equals(previous, current);
+    }
+
     private static native boolean writeRgbPlanes(int[] pixels, FloatBuffer output);
 
     static boolean writeDirectRgb(int[] pixels, FloatBuffer output) {

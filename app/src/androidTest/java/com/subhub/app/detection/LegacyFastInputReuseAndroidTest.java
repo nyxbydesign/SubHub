@@ -21,6 +21,30 @@ public final class LegacyFastInputReuseAndroidTest {
         return field.get(engine);
     }
 
+    @Test public void exactArgbComparisonIncludesLastBlockAndAlpha() {
+        var random = new java.util.Random(712);
+        for (int length : new int[]{1, 1023, 1024, 1025, 160 * 320, 192 * 416, 480 * 480, 512 * 512}) {
+            int[] first = new int[length];
+            for (int i = 0; i < length; i++) first[i] = random.nextInt();
+            int[] second = first.clone();
+            assertTrue(DetectionEngine.sameModelPixels(first, second));
+            assertTrue(DetectionEngine.equalArgb(first, second));
+            for (int position : new int[]{0, length / 2, length - 1, Math.min(1024, length - 1)}) {
+                for (int bit : new int[]{1, 256, 65536, 1 << 24, Integer.MIN_VALUE}) {
+                    second[position] ^= bit;
+                    assertFalse(DetectionEngine.equalArgb(first, second));
+                    second[position] ^= bit;
+                }
+            }
+            org.junit.Assert.assertArrayEquals(first, second);
+        }
+        assertFalse(DetectionEngine.equalArgb(null, new int[1]));
+        assertFalse(DetectionEngine.equalArgb(new int[0], new int[0]));
+        assertFalse(DetectionEngine.equalArgb(new int[3], new int[2]));
+        int[] oversized = new int[512 * 512 + 1];
+        assertFalse(DetectionEngine.equalArgb(oversized, oversized));
+    }
+
     @Test public void settledQualityChecksBothCropsAndCancellationBeforeReuse() throws Exception {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         DetectorConfig config = DetectorConfig.builder().inferenceResolution(480).build();

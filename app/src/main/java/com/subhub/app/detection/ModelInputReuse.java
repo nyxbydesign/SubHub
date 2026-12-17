@@ -1,7 +1,6 @@
 package com.subhub.app.detection;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 
 /** One exact model input and detached observations. Never shares tracking or scene authority. */
@@ -41,7 +40,7 @@ final class ModelInputReuse {
     synchronized List<Detection> lookup(long expectedGeneration, Key requested, int[] prepared) {
         if (generation != expectedGeneration) return null;
         boolean sameInputMapping = requested.matches(key);
-        if (!sameInputMapping || !Arrays.equals(pixels, prepared)) {
+        if (!sameInputMapping || !DetectionEngine.sameModelPixels(pixels, prepared)) {
             // A failed native attempt for this input cannot revive the previous result.
             key = null;
             observations = null;
@@ -62,7 +61,7 @@ final class ModelInputReuse {
         // Detail crops must reproduce their result natively on two fresh captures.
         // Never let one unconfirmed observation supply its own second look.
         confirmed = !(accepted.scope instanceof DetectionEngine.QualityScope)
-                || accepted.matches(key) && Arrays.equals(pixels, prepared) && next.equals(observations);
+                || accepted.matches(key) && DetectionEngine.sameModelPixels(pixels, prepared) && next.equals(observations);
         if (pixels == null || pixels.length != prepared.length) pixels = new int[prepared.length];
         System.arraycopy(prepared, 0, pixels, 0, prepared.length);
         observations = List.copyOf(next);
