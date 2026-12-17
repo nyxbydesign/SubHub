@@ -402,13 +402,6 @@ public final class OverlayController implements AutoCloseable {
         });
     }
 
-    /** Applies presentation-only motion sampled from a refreshable Accessibility node. */
-    public void offsetPresentation(int deltaX, int deltaY) {
-        dependencies.command(() -> {
-            view.offsetPresentation(deltaX, deltaY);
-        });
-    }
-
     public boolean measureViewport(float screenOffsetX, float screenOffsetY, long readStart, long sourceMillis) {
         return dependencies.value(() -> {
             return view.measureViewport(screenOffsetX, screenOffsetY, readStart, sourceMillis);

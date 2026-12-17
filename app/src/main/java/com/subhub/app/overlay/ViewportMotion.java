@@ -14,13 +14,8 @@ public final class ViewportMotion {
     private static final long MIN_FALLBACK_MS = 8L;
     private static final long MAX_FALLBACK_MS = 16L;
     private static final long PRESENTATION_DEFAULT_INTERVAL_MS = 16L;
-    private static final long PRESENTATION_MIN_HORIZON_MS = 12L;
-    private static final long PRESENTATION_MAX_HORIZON_MS = 32L;
     private static final long PRESENTATION_MAX_GAP_MS = 56L;
     private static final long PRESENTATION_SETTLE_MS = 16L;
-    private static final float MIN_POLLED_LEAD_PX = 96f;
-    private static final float MAX_POLLED_LEAD_VIEWPORT_FRACTION = 0.45f;
-    private static final int MIN_PHASE_LOCK_SAMPLES = 2;
 
     private final Axis x = new Axis();
     private final Axis y = new Axis();
@@ -65,23 +60,6 @@ public final class ViewportMotion {
     public void addReportedDelta(Float dx, Float dy, long nowMillis, int width, int height, long sourceMillis) {
         if (dx != null) x.addDelta(dx, nowMillis, width, true, sourceMillis);
         if (dy != null) y.addDelta(dy, nowMillis, height, true, sourceMillis);
-    }
-
-    /** Adds a fast, presentation-only motion sample without changing authoritative coordinates. */
-    void addPresentationDelta(
-            float dx,
-            float dy,
-            long nowMillis,
-            int viewportWidth,
-            int viewportHeight) {
-        x.addPresentationDelta(dx, nowMillis, viewportWidth);
-        y.addPresentationDelta(dy, nowMillis, viewportHeight);
-    }
-
-    /** Brakes presentation prediction at a measured zero-motion sample. */
-    void settlePresentation(long nowMillis) {
-        x.settlePresentation(nowMillis);
-        y.settlePresentation(nowMillis);
     }
 
     /** Absolute screen-space measurement; never changes the event-authoritative coordinate. */
@@ -142,10 +120,9 @@ public final class ViewportMotion {
         private long trajectoryDuration;
         private long lastEventTime;
         private long lastPresentationSampleTime;
-        private float pollMeasured;
-        private float pollVelocity;
-        private int consecutivePollSamples;
-        private boolean pollMoving;
+        private float anchorPosition;
+        private float anchorVelocity;
+        private boolean anchorMoving;
         private boolean absoluteMeasurement;
         private long absoluteSourceMillis = -1L;
         private long absoluteReadStartMillis, measurementOriginMillis, lastAuthoritySourceMillis;
@@ -169,15 +146,14 @@ public final class ViewportMotion {
             eventMode = false;
             long gap = sourceMillis - absoluteSourceMillis;
             float velocity = absoluteMeasurement && gap > 0L && gap <= 64L
-                    ? (value - pollMeasured) / gap : 0f;
-            pollMeasured = value;
-            pollVelocity = velocity;
-            consecutivePollSamples = MIN_PHASE_LOCK_SAMPLES;
+                    ? (value - anchorPosition) / gap : 0f;
+            anchorPosition = value;
+            anchorVelocity = velocity;
             lastPresentationSampleTime = sourceMillis;
             absoluteSourceMillis = sourceMillis;
             absoluteReadStartMillis = readStart;
             absoluteMeasurement = true;
-            pollMoving = Math.abs(velocity) > .001f;
+            anchorMoving = Math.abs(velocity) > .001f;
             segmentStart = value;
             segmentTarget = value + clamp(velocity * horizon, -32f, 32f);
             startVelocity = (segmentTarget - value) / horizon;
@@ -191,69 +167,12 @@ public final class ViewportMotion {
             absoluteMeasurement = false;
             absoluteSourceMillis = -1L;
             lastPresentationSampleTime = 0L;
-            consecutivePollSamples = 0;
-            pollMoving = false;
+            anchorMoving = false;
             segmentStart = displayed;
             segmentTarget = exact;
             startVelocity = 0f;
             anchorTime = nowMillis;
             trajectoryDuration = 16L;
-        }
-
-        void addPresentationDelta(float delta, long nowMillis, int viewportSize) {
-            if (absoluteMeasurement) clearMeasuredPresentation(nowMillis);
-            if (Math.abs(delta) < 0.5f) return;
-            eventMode = false;
-            long gap = lastPresentationSampleTime <= 0L
-                    ? Long.MAX_VALUE : nowMillis - lastPresentationSampleTime;
-            boolean continuing = gap > 0L && gap <= PRESENTATION_MAX_GAP_MS;
-            long interval = continuing ? gap : PRESENTATION_DEFAULT_INTERVAL_MS;
-            if (continuing) {
-                consecutivePollSamples++;
-                pollMeasured += delta;
-            } else {
-                consecutivePollSamples = 1;
-                // A new anchor baseline begins at the last coordinate-authoritative position,
-                // not at a speculative event trajectory that may already be ahead of it.
-                pollMeasured = exact + delta;
-            }
-            float maximumLead = Math.max(MIN_POLLED_LEAD_PX,
-                    Math.max(1, viewportSize) * MAX_POLLED_LEAD_VIEWPORT_FRACTION);
-            pollMeasured = clamp(pollMeasured, exact - maximumLead, exact + maximumLead);
-            pollVelocity = delta / Math.max(1f, interval);
-
-            // The page has already reached pollMeasured. Correct the estimator at mutation time;
-            // the correction is first visible on the next vsync, so there is no extra 32 ms glide
-            // behind a measurement. Subsequent frames continue the observed velocity until the
-            // next 16 ms sample instead of standing still between samples.
-            // This is a measured compositor phase, not a prediction. Showing a bounded fraction
-            // of it recreates the very mid-transit lag the poller exists to remove. The robust
-            // multi-anchor median owns presentation immediately; interpolation is only used to
-            // continue its measured velocity until the next display-rate sample.
-            segmentStart = pollMeasured;
-            trajectoryDuration = Math.max(PRESENTATION_MIN_HORIZON_MS,
-                    Math.min(PRESENTATION_MAX_HORIZON_MS, interval));
-            segmentTarget = clamp(
-                    pollMeasured + pollVelocity * trajectoryDuration,
-                    exact - maximumLead, exact + maximumLead);
-            startVelocity = pollVelocity;
-            anchorTime = nowMillis;
-            lastPresentationSampleTime = nowMillis;
-            pollMoving = true;
-        }
-
-        void settlePresentation(long nowMillis) {
-            if (lastPresentationSampleTime <= 0L) return;
-            float displayed = position(nowMillis);
-            segmentStart = displayed;
-            segmentTarget = pollMeasured;
-            startVelocity = 0f;
-            anchorTime = nowMillis;
-            trajectoryDuration = Math.abs(segmentTarget - segmentStart) < 0.5f
-                    ? 0L : PRESENTATION_SETTLE_MS;
-            lastPresentationSampleTime = nowMillis;
-            pollVelocity = 0f;
-            pollMoving = false;
         }
 
         void reset(float value, long nowMillis) {
@@ -272,10 +191,14 @@ public final class ViewportMotion {
             trajectoryDuration = 0L;
             lastEventTime = 0L;
             lastPresentationSampleTime = 0L;
-            pollMeasured = value;
-            pollVelocity = 0f;
-            consecutivePollSamples = 0;
-            pollMoving = false;
+            anchorPosition = value;
+            anchorVelocity = 0f;
+            anchorMoving = false;
+        }
+
+        private boolean hasRecentAnchor(long nowMillis) {
+            return lastPresentationSampleTime > 0L
+                    && nowMillis - lastPresentationSampleTime <= PRESENTATION_MAX_GAP_MS;
         }
 
         void rebase(float value, long nowMillis) {
@@ -286,13 +209,11 @@ public final class ViewportMotion {
             eventMode = false;
             eventTrajectory.reset(value, 0, nowMillis);
             if (nativeTrajectory != null) nativeTrajectory.reset(value, nowMillis);
-            boolean pollingLive = lastPresentationSampleTime > 0L
-                    && nowMillis - lastPresentationSampleTime <= PRESENTATION_MAX_GAP_MS;
             exact = value;
             segmentStart = value;
-            pollMeasured = value;
-            if (pollingLive && pollMoving) {
-                startVelocity = velocityBefore != 0f ? velocityBefore : pollVelocity;
+            anchorPosition = value;
+            if (hasRecentAnchor(nowMillis) && anchorMoving) {
+                startVelocity = velocityBefore != 0f ? velocityBefore : anchorVelocity;
                 trajectoryDuration = PRESENTATION_DEFAULT_INTERVAL_MS;
                 segmentTarget = value + startVelocity * trajectoryDuration;
             } else {
@@ -331,9 +252,8 @@ public final class ViewportMotion {
                 // A newer event (or one overlapping the read interval) supersedes the sample.
                 // Use the known absolute event position, never add its entire interval twice.
                 displayedBefore = exact;
-                consecutivePollSamples = 0;
                 lastPresentationSampleTime = 0L;
-                pollMoving = false;
+                anchorMoving = false;
                 absoluteMeasurement = false;
             }
             long gap = lastEventTime <= 0L
@@ -353,23 +273,15 @@ public final class ViewportMotion {
                 return;
             }
 
-            boolean livePolling = consecutivePollSamples >= MIN_PHASE_LOCK_SAMPLES
-                    && lastPresentationSampleTime > 0L
-                    && nowMillis - lastPresentationSampleTime <= PRESENTATION_MAX_GAP_MS;
-            if (livePolling) {
-                // The anchor ensemble has already presented this interval. Accessibility remains
-                // coordinate authority for trackers/captures, but visually applying the same
-                // displacement again creates the observed overshoot. Preserve the poll trajectory
-                // while moving; once it has braked, converge any final measurement error in one
-                // display frame.
-                if (!pollMoving) {
+            // Rebase clears the absolute origin but preserves the ongoing anchor trajectory.
+            if (hasRecentAnchor(nowMillis)) {
+                if (!anchorMoving) {
                     segmentStart = displayedBefore;
                     segmentTarget = exact;
                     startVelocity = 0f;
                     anchorTime = sampleMillis;
                     trajectoryDuration = Math.abs(segmentTarget - segmentStart) < 0.5f
                             ? 0L : PRESENTATION_SETTLE_MS;
-                    pollMeasured = exact;
                 }
                 lastEventTime = sampleMillis;
                 return;
@@ -383,15 +295,8 @@ public final class ViewportMotion {
             if (nativeTrajectory != null) nativeTrajectory.measure(exact, delta, sourceTime, sampleMillis, viewportSize);
             else eventTrajectory.measure(exact, delta, sourceTime, sampleMillis, viewportSize);
             lastEventTime = sampleMillis;
-            // This event, rather than the tentative single poll sample, owned presentation.
-            // Re-anchor the poll estimator so later samples cannot continue from the pre-event
-            // coordinate space and pull the overlay backward.
-            pollMeasured = nativeTrajectory != null ? nativeTrajectory.position(sampleMillis)
-                    : eventTrajectory.position(sampleMillis);
-            pollVelocity = 0f;
-            consecutivePollSamples = 0;
             lastPresentationSampleTime = 0L;
-            pollMoving = false;
+            anchorMoving = false;
         }
 
         float position(long nowMillis) {
@@ -406,7 +311,7 @@ public final class ViewportMotion {
             long age = Math.max(0L, nowMillis - anchorTime);
             if (age <= trajectoryDuration) {
                 float progress = age / (float) trajectoryDuration;
-                float endTangent = pollMoving
+                float endTangent = anchorMoving
                         ? startVelocity * trajectoryDuration : 0f;
                 float value = hermite(segmentStart, segmentTarget,
                         startVelocity * trajectoryDuration, endTangent, progress);
@@ -422,7 +327,7 @@ public final class ViewportMotion {
             long age = Math.max(0L, nowMillis - anchorTime);
             if (age < trajectoryDuration) {
                 float progress = age / (float) trajectoryDuration;
-                float endTangent = pollMoving
+                float endTangent = anchorMoving
                         ? startVelocity * trajectoryDuration : 0f;
                 float tangent = hermiteDerivative(segmentStart, segmentTarget,
                         startVelocity * trajectoryDuration, endTangent, progress);

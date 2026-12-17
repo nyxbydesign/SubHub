@@ -88,13 +88,7 @@ public final class ViewportMotionTest {
         }
     }
 
-    @Test public void pollAndAbsoluteMeasurementReplacePendingCorrection() {
-        ViewportMotion polled = pendingMeasurementCorrection();
-        polled.addPresentationDelta(0, -20, 1121, 1344, 2992);
-        assertEquals(-682f, polled.position(1121).y, .001f);
-        polled.settlePresentation(1125);
-        assertEquals(-682f, polled.position(1141).y, .001f);
-
+    @Test public void absoluteMeasurementReplacesPendingCorrection() {
         ViewportMotion measured = pendingMeasurementCorrection();
         assertTrue(measured.measurePresentation(0, -690, 1121, 1123, 1123, 1344, 2992, 16));
         assertEquals(-690f, measured.position(1123).y, .001f);
@@ -172,11 +166,12 @@ public final class ViewportMotionTest {
         assertFalse(motion.measurePresentation(0, -30, 1049, 1052, 1053, 1000, 2000, 16));
     }
 
-    @Test public void oldPollingCanResumeAfterAbsoluteModeExpires() {
+    @Test public void freshAbsoluteReadCanResumeAfterExpiry() {
         ViewportMotion motion = new ViewportMotion(); motion.reset(0, 0, 1000);
         assertTrue(motion.measurePresentation(0, -30, 1010, 1012, 1012, 1000, 2000, 16));
-        motion.addPresentationDelta(0, -10, 1100, 1000, 2000);
-        assertEquals(-10, motion.position(1100).y, .001f);
+        assertEquals(0f, motion.position(1100).y, .001f);
+        assertTrue(motion.measurePresentation(0, -10, 1100, 1102, 1102, 1000, 2000, 16));
+        assertEquals(-10, motion.position(1102).y, .001f);
     }
 
     @Test public void absolutePredictionUsesOneBoundedFrameAndStopsOnZeroMovement() {
@@ -390,67 +385,20 @@ public final class ViewportMotionTest {
         assertEquals(-500f, motion.position(32L).y, 0.001f);
     }
 
-    @Test
-    public void detectorCoordinateRebasePreservesLivePollPhaseAcrossEvent() {
+    @Test public void detectorRebasePreservesMovingAnchorWithoutAddingItsEventTwice() {
         ViewportMotion motion = new ViewportMotion();
-        motion.reset(0f, 0f, 0L);
-        motion.addDelta(0f, -300f, 16L, 1_344, 2_992, true);
-        motion.addPresentationDelta(0f, -40f, 80L, 1_344, 2_992);
-        motion.rebase(0f, 0f, 88L);
-        motion.addPresentationDelta(0f, -30f, 96L, 1_344, 2_992);
-        float beforeEvent = motion.position(112L).y;
-
-        motion.addDelta(0f, -260f, 112L, 1_344, 2_992, true);
-
-        assertEquals(beforeEvent, motion.position(112L).y, 0.001f);
-        assertTrue(Math.abs(motion.predictionAmplitude().y)
-                <= 2_992f * 0.45f + 0.001f);
-    }
-
-    @Test
-    public void presentationSamplesApplyMeasuredPhaseAndContinueBetweenPolls() {
-        ViewportMotion motion = new ViewportMotion();
-        motion.reset(0f, 0f, 0L);
-
-        motion.addPresentationDelta(0f, -180f, 40L, 1_344, 2_992);
-        assertEquals(-180f, motion.position(40L).y, 0.001f);
-        assertTrue(motion.position(48L).y < -180f);
-        motion.addPresentationDelta(0f, -180f, 80L, 1_344, 2_992);
-        motion.addPresentationDelta(0f, -180f, 120L, 1_344, 2_992);
-
-        assertTrue(Math.abs(motion.predictionAmplitude().y)
-                <= 2_992f * 0.45f + 0.001f);
-    }
-
-    @Test
-    public void phaseLockedEventDoesNotApplyPolledIntervalTwice() {
-        ViewportMotion motion = new ViewportMotion();
-        motion.reset(0f, 0f, 0L);
-        motion.addDelta(0f, -240f, 16L, 1_344, 2_992, true);
-        motion.addPresentationDelta(0f, -60f, 48L, 1_344, 2_992);
-        motion.addPresentationDelta(0f, -60f, 64L, 1_344, 2_992);
-        float beforeEvent = motion.position(72L).y;
-
-        motion.addDelta(0f, -120f, 72L, 1_344, 2_992, true);
-
-        assertEquals(beforeEvent, motion.position(72L).y, 0.001f);
-    }
-
-    @Test
-    public void measuredZeroBrakesPredictionImmediatelyAndCanBeReconciled() {
-        ViewportMotion motion = new ViewportMotion();
-        motion.reset(0f, 0f, 0L);
-        motion.addDelta(0f, -200f, 16L, 1_344, 2_992, true);
-        motion.addPresentationDelta(0f, -80f, 48L, 1_344, 2_992);
-        motion.addPresentationDelta(0f, -80f, 64L, 1_344, 2_992);
-        assertTrue(motion.position(72L).y < -360f);
-
-        motion.settlePresentation(80L);
-
-        assertEquals(-360f, motion.position(96L).y, 0.001f);
-        motion.addDelta(0f, -160f, 104L, 1_344, 2_992, true);
-        assertEquals(-360f, motion.position(120L).y, 0.001f);
-        assertEquals(-360f, motion.position(160L).y, 0.001f);
+        motion.reset(0, 0, 0);
+        assertTrue(motion.measurePresentation(0, -40, 46, 48, 48, 1344, 2992, 16));
+        assertTrue(motion.measurePresentation(0, -60, 62, 64, 64, 1344, 2992, 16));
+        motion.rebase(0, 0, 68);
+        float before = motion.position(72).y;
+        assertTrue(before < 0);
+        motion.addDelta(0, -60, 72, 1344, 2992, true, 62);
+        assertEquals(before, motion.position(72).y, .001f);
+        assertFalse(motion.measurePresentation(0, -80, 66, 74, 74, 1344, 2992, 16));
+        assertTrue(motion.measurePresentation(0, -80, 74, 76, 76, 1344, 2992, 16));
+        assertEquals(-80, motion.position(76).y, .001f);
+        assertEquals(-60, motion.position(150).y, .001f);
     }
 
     @Test

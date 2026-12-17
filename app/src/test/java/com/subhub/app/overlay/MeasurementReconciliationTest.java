@@ -42,17 +42,13 @@ public final class MeasurementReconciliationTest {
         return motion;
     }
 
-    @Test public void resetRebaseAndPollClearPendingCorrection() {
-        ViewportMotion reset = pending(), rebase = pending(), poll = pending();
+    @Test public void resetAndRebaseClearPendingCorrection() {
+        ViewportMotion reset = pending(), rebase = pending();
         reset.reset(0, 25, 1121);
         rebase.rebase(0, 25, 1121);
-        poll.addPresentationDelta(0, -20, 1121, 1344, 2992);
-        assertEquals(-682f, poll.position(1121).y, .001f);
-        poll.settlePresentation(1125);
         for (long time : new long[]{1141, 1200}) {
             assertEquals(25f, reset.position(time).y, .001f);
             assertEquals(25f, rebase.position(time).y, .001f);
-            assertEquals(-682f, poll.position(time).y, .001f);
         }
     }
 

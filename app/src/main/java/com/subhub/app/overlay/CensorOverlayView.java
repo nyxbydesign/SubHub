@@ -708,22 +708,6 @@ final class CensorOverlayView extends View {
         scheduleNextFrame(SystemClock.uptimeMillis());
     }
 
-    /** Moves presentation from a fast Accessibility bounds sample without aging tracker state. */
-    void offsetPresentation(int deltaX, int deltaY) {
-        if (tracks.isEmpty() && textTracks.isEmpty()) return;
-        long nowMillis = SystemClock.uptimeMillis();
-        if (deltaX == 0 && deltaY == 0) {
-            viewportMotion.settlePresentation(nowMillis);
-            noteMotionInput("anchor-settle", 0, 0, false);
-        } else {
-            viewportMotion.addPresentationDelta(deltaX, deltaY, nowMillis,
-                    Math.max(1, getWidth()), Math.max(1, getHeight()));
-            noteMotionInput("anchor-poll", deltaX, deltaY, false);
-        }
-        invalidate();
-        scheduleNextFrame(nowMillis);
-    }
-
     boolean measureViewport(float x, float y, long readStart, long sourceMillis) {
         return measureViewport(x, y, readStart, sourceMillis, null);
     }
