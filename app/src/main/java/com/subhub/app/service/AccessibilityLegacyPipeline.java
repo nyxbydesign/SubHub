@@ -4131,7 +4131,9 @@ final class AccessibilityLegacyPipeline {
     }
 
     private long advanceVisualDocument() {
-        return visualDocumentEpoch.incrementAndGet();
+        synchronized (worldCacheLock) {
+            return visualDocumentEpoch.incrementAndGet();
+        }
     }
 
     private void fenceScrollInputs(String reason) {
@@ -4243,13 +4245,23 @@ final class AccessibilityLegacyPipeline {
         }
     }
 
+    CaptureCamera.Pose commitFrameMotion(CaptureCamera.Request request,
+            int dx, int dy, long expectedGeneration, long effectiveAt, long receivedAt) {
+        // A same-window reload can advance the document without moving the camera.
+        // Match inference lock order and release both before scheduling presentation.
+        synchronized (cameraState) {
+            synchronized (worldCacheLock) {
+                if (!request.matches(captureEpoch.token(), visualDocumentEpoch.get(),
+                        activeApplicationWindowId.get())) return null;
+                return commitScrollMotion(dx, dy, expectedGeneration, effectiveAt, receivedAt);
+            }
+        }
+    }
+
     private CaptureCamera.Pose applyFrameMotion(CaptureCamera.Request request,
             int dx, int dy, long expectedGeneration, long effectiveAt, long receivedAt) {
         OverlayController target = overlay;
-        if (!request.matches(captureEpoch.token(), visualDocumentEpoch.get(), activeApplicationWindowId.get())) {
-            return null;
-        }
-        CaptureCamera.Pose applied = commitScrollMotion(dx, dy, expectedGeneration, effectiveAt, receivedAt);
+        CaptureCamera.Pose applied = commitFrameMotion(request, dx, dy, expectedGeneration, effectiveAt, receivedAt);
         if (applied != null) {
             applyScrollMotion(dx, dy, request, target, false, effectiveAt, receivedAt, applied.generation());
         }

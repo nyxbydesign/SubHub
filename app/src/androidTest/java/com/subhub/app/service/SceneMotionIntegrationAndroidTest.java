@@ -300,6 +300,32 @@ public final class SceneMotionIntegrationAndroidTest {
         }
     }
 
+    @Test public void reloadWhileFrameWaitsForCameraRejectsOldDisplacement() throws Exception {
+        var service = freshPipeline();
+        AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
+        ((java.util.concurrent.atomic.AtomicInteger) field(service, "activeApplicationWindowId")).set(7);
+        long epoch = ((CaptureEpoch) field(service, "captureEpoch")).token();
+        var request = service.bindCapture(epoch, 7, 100);
+        var before = request.baseline();
+        var pending = new java.util.concurrent.FutureTask<>(() ->
+                service.commitFrameMotion(request, 0, -180, before.generation(), 110, 125));
+        Thread worker = new Thread(pending, "waiting-frame");
+        synchronized (field(service, "cameraState")) {
+            worker.start();
+            long deadline = SystemClock.uptimeMillis() + 2000;
+            while (worker.getState() != Thread.State.BLOCKED && !pending.isDone()
+                    && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(1);
+            assertEquals(Thread.State.BLOCKED, worker.getState());
+            service.invalidateProvisionalDocument();
+        }
+        assertNull(pending.get(2, java.util.concurrent.TimeUnit.SECONDS));
+        assertEquals(before, service.scrollSnapshot());
+        var fresh = service.bindCapture(epoch, 7, 130);
+        assertNotEquals(request.document(), fresh.document());
+        assertEquals(before.y() - 42,
+                service.commitFrameMotion(fresh, 0, 42, before.generation(), 140, 150).y());
+    }
+
     @Test public void unresolvedEventExcludesCompetingImageMotionUntilDelivery() throws Exception {
         AccessibilityLegacyPipeline service = freshPipeline();
         var before = service.scrollSnapshot();
