@@ -12,6 +12,15 @@ final class CaptureCamera {
         }
     }
 
+    record Alignment(CaptureScrollTimeline.Phase source, Pose destination) {}
+
+    // Motion delivered while a frame waits for tracking may predate the screenshot.
+    // Reconstruct from the request, never from an already shifted detection.
+    synchronized Alignment align(Request request, CaptureTimeReference time, boolean unresolved) {
+        CaptureScrollTimeline.Phase source = resolve(request, time);
+        return source == null ? null : new Alignment(source.withUnresolvedMotion(unresolved), current);
+    }
+
     private final CaptureScrollTimeline timeline = new CaptureScrollTimeline();
     private volatile Pose current = new Pose(0, 0, 0);
     private long resetGeneration;

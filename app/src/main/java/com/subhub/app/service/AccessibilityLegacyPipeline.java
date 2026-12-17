@@ -3424,38 +3424,23 @@ final class AccessibilityLegacyPipeline {
             invalidateScene(candidate.scene, "camera-history-unavailable");
             return;
         }
-        long requestedScrollX = phase.scrollX;
-        long requestedScrollY = phase.scrollY;
-        long inferenceMotionGeneration = phase.motionGeneration;
-        boolean capturePhaseUncertain = phase.phaseUncertain;
-        long captureEventDeliveryDelayMs = phase.maximumDeliveryDelayMs;
-        if (requestedScrollX != candidate.scrollX || requestedScrollY != candidate.scrollY
-                || inferenceMotionGeneration != candidate.motionGeneration) {
-            CensorLabLog.i(TAG, "CAPTURE_PHASE_REFRESH sourceScroll="
-                    + candidate.scrollX + ',' + candidate.scrollY
-                    + " refreshedScroll=" + requestedScrollX + ',' + requestedScrollY
-                    + " sourceGeneration=" + candidate.motionGeneration
-                    + " refreshedGeneration=" + inferenceMotionGeneration
-                    + " phaseUncertain=" + capturePhaseUncertain
-                    + " eventDeliveryDelayMs=" + captureEventDeliveryDelayMs);
-        }
         int rawVisualCount = visualDetections.size();
         int qualityOnlyCount = 0;
         visualDetections = FastVisualGate.filter(visualDetections, config);
         int acceptedFastCount = visualDetections.size();
         stableFastInput = candidate.settledInput != null && candidate.projection == CaptureViewport.FULL
-                && !capturePhaseUncertain && acceptedFastCount > 0 && engine != null
+                && !phase.phaseUncertain && acceptedFastCount > 0 && engine != null
                 && engine == fastDetector && !candidate.labCensorFrame
                 && "CPU".equals(engine.getActiveProvider()) && !rectangularFastInputDisabled.get()
-                && candidate.motionGeneration == inferenceMotionGeneration
+                && candidate.motionGeneration == phase.motionGeneration
                 ? StableFastInput.next(stableFastInput, candidate.fastSubmissionSequence,
-                        inferenceMotionGeneration, candidate.captureTime, engine.wasLastRunReused())
+                        phase.motionGeneration, candidate.captureTime, engine.wasLastRunReused())
                 : null;
         SceneTransactionCoordinator.Scene scene = candidate.scene;
         if (scene != null) {
             long fastReadyAt = SystemClock.uptimeMillis();
             traceCaptureStage(candidate.capturedAtUptimeMillis, "fast-ready");
-            SceneTransactionCoordinator.Status status = completeFastScene(candidate, inferenceMotionGeneration);
+            SceneTransactionCoordinator.Status status = completeFastScene(candidate, phase.motionGeneration);
             if (status == null) {
                 CensorLabLog.i(TAG, "FAST_DROP reason=completed-scope-changed id=" + scene.key
                         + " sourceSequence=" + candidate.fastSubmissionSequence
@@ -3481,7 +3466,7 @@ final class AccessibilityLegacyPipeline {
             if (pause != QualityContention.CLEAR && pause.recovered(SystemClock.uptimeMillis(),
                     candidate.epoch, candidate.visualDocumentEpoch, candidate.motionGeneration,
                     cameraState.pose().generation(), scene.mode == SceneTransactionCoordinator.Mode.SETTLED_FAST_ONLY,
-                    capturePhaseUncertain || hasPendingScrollLookup())
+                    phase.phaseUncertain || hasPendingScrollLookup())
                     && isCurrentCapture(candidate.epoch)
                     && isCurrentVisualDocument(candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)
                     && candidate.fastSubmissionSequence == fastSubmissionSequence.get()) {
@@ -3489,26 +3474,49 @@ final class AccessibilityLegacyPipeline {
                 CensorLabLog.i(TAG, "QUALITY_CONTENTION_RECOVERED sequence=" + candidate.fastSubmissionSequence);
             }
         }
-        int linkedVisuals = visualDetections.isEmpty() ? 0 : VisualIdentityReconciler.associate(
-                visualDetections, identityTracksForSource(width, height, requestedScrollX, requestedScrollY));
-        for (Detection detection : visualDetections) {
-            if (detection != null && detection.getSource()
-                    == Detection.ObservationSource.QUALITY_VISUAL) {
-                qualityOnlyCount++;
-            }
-        }
-        Rect referenceViewport = screenBounds();
-        RenderSourceReference frameRenderReference = resolveRenderReference(
-                requestedEpoch, candidate.visualDocumentEpoch, candidate.captureWindowId,
-                referenceViewport.width(), referenceViewport.height(), candidate.screenshotUptimeMillis,
-                requestedScrollX, requestedScrollY, !capturePhaseUncertain);
         TextSmutConfig currentTextConfig = textSmutConfig;
         boolean includeText = currentTextConfig != null && currentTextConfig.isEnabled();
         var textSources = includeText ? currentTextSources() : InferenceScrollReprojector.TextSources.EMPTY;
         if (includeText) requestTextRefresh();
         if (!isCurrentCapture(requestedEpoch)
                 || (!candidate.continuousMotionInference
-                && inferenceMotionGeneration != cameraState.pose().generation())) return;
+                && phase.motionGeneration != cameraState.pose().generation())) return;
+        Rect viewport = screenBounds();
+        CaptureCamera.Alignment cameras = cameraState.align(candidate.request, candidate.captureTime,
+                phase.phaseUncertain || hasPendingScrollLookup());
+        if (cameras == null) {
+            invalidateScene(candidate.scene, "camera-history-unavailable");
+            return;
+        }
+        long requestedScrollX = cameras.source().scrollX;
+        long requestedScrollY = cameras.source().scrollY;
+        long inferenceMotionGeneration = cameras.source().motionGeneration;
+        // A late correction changes placement only. It cannot certify cache evidence.
+        boolean capturePhaseUncertain = cameras.source().phaseUncertain
+                || phase.motionGeneration != inferenceMotionGeneration;
+        long captureEventDeliveryDelayMs = cameras.source().maximumDeliveryDelayMs;
+        if (requestedScrollX != candidate.scrollX || requestedScrollY != candidate.scrollY
+                || inferenceMotionGeneration != candidate.motionGeneration) {
+            CensorLabLog.i(TAG, "CAPTURE_PHASE_REFRESH sourceScroll="
+                    + candidate.scrollX + ',' + candidate.scrollY
+                    + " refreshedScroll=" + requestedScrollX + ',' + requestedScrollY
+                    + " sourceGeneration=" + candidate.motionGeneration
+                    + " refreshedGeneration=" + inferenceMotionGeneration
+                    + " phaseUncertain=" + capturePhaseUncertain
+                    + " eventDeliveryDelayMs=" + captureEventDeliveryDelayMs);
+        }
+        int linkedVisuals = visualDetections.isEmpty() ? 0 : VisualIdentityReconciler.associate(
+                visualDetections, identityTracksForSource(width, height, requestedScrollX, requestedScrollY, viewport));
+        for (Detection detection : visualDetections) {
+            if (detection != null && detection.getSource()
+                    == Detection.ObservationSource.QUALITY_VISUAL) {
+                qualityOnlyCount++;
+            }
+        }
+        RenderSourceReference frameRenderReference = resolveRenderReference(
+                requestedEpoch, candidate.visualDocumentEpoch, candidate.captureWindowId,
+                viewport.width(), viewport.height(), candidate.screenshotUptimeMillis,
+                requestedScrollX, requestedScrollY, !capturePhaseUncertain);
         ScrollPosition alignment;
         List<TrackedObject> tracks;
         synchronized (sceneLifecycleLock) {
@@ -3520,10 +3528,10 @@ final class AccessibilityLegacyPipeline {
                         + " lane=commit reason=not-current-before-tracker");
                 return;
             }
-            Rect viewport = screenBounds();
-            alignment = consumeTrackerMotion(width, height, viewport);
+            // Non-continuous presets must still reject any motion since FAST admission.
             if (!candidate.continuousMotionInference
-                    && inferenceMotionGeneration != cameraState.pose().generation()) return;
+                    && phase.motionGeneration != cameraState.pose().generation()) return;
+            alignment = consumeTrackerMotion(width, height, viewport, cameras.destination());
             List<Detection> detections = InferenceScrollReprojector.fuseAtViewport(
                     visualDetections, textSources, width, height, viewport.width(), viewport.height(),
                     requestedScrollX, requestedScrollY, alignment.scrollX, alignment.scrollY);
@@ -3539,7 +3547,7 @@ final class AccessibilityLegacyPipeline {
         }
         VisualTrackArbitrator.Result renderArbitration = visualRenderTracks(tracks);
         List<TrackedObject> renderTracks = renderArbitration.tracks();
-        Rect cacheViewport = screenBounds();
+        Rect cacheViewport = viewport;
         LateQualityPresentation lateQualityForScene = peekLateQualityForFast(
                 candidate.fastSubmissionSequence,
                 requestedEpoch,
@@ -4485,10 +4493,9 @@ final class AccessibilityLegacyPipeline {
 
     /** Capture geometry and its consumed camera together; pending motion is not applied here. */
     private List<TrackedObject> identityTracksForSource(
-            int width, int height, long sourceCameraX, long sourceCameraY) {
+            int width, int height, long sourceCameraX, long sourceCameraY, Rect viewport) {
         ObjectTracker currentTracker = tracker;
         if (currentTracker == null) return Collections.emptyList();
-        Rect viewport = screenBounds();
         synchronized (currentTracker) {
             CaptureCamera.Pose tracked = trackerPose;
             return TrackerPhaseProjection.forSource(currentTracker.activeTracks(),
@@ -4498,8 +4505,11 @@ final class AccessibilityLegacyPipeline {
     }
 
     private ScrollPosition consumeTrackerMotion(int width, int height, Rect viewport) {
+        return consumeTrackerMotion(width, height, viewport, cameraState.pose());
+    }
+
+    private ScrollPosition consumeTrackerMotion(int width, int height, Rect viewport, CaptureCamera.Pose to) {
         CaptureCamera.Pose from = trackerPose;
-        CaptureCamera.Pose to = cameraState.pose();
         long scrollX = to.x(), scrollY = to.y();
         InferenceScrollReprojector.ScreenMotion shift = InferenceScrollReprojector.frameMotion(
                 from.x(), from.y(), scrollX, scrollY, width, height, viewport.width(), viewport.height());

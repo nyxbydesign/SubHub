@@ -28,6 +28,39 @@ public final class CaptureCameraTest {
         assertEquals(origin, camera.pose());
     }
 
+    @Test public void fusionPairsLateSourceCorrectionWithOnlySubsequentLiveMovement() {
+        var camera = new CaptureCamera();
+        var request = new CaptureCamera.Request(4, 7, 12, 355292, camera.pose());
+        var time = CaptureTimeReference.accessibility(true, 355292, 355354, 355368);
+        var ready = camera.resolve(request, time);
+        camera.move(0, 845, null, 355277, 355622);
+        var pair = camera.align(request, time, true);
+        assertEquals(845, ready.scrollY - pair.destination().y());
+        assertEquals(-845, pair.source().scrollY);
+        assertEquals(pair.destination().y(), pair.source().scrollY);
+        assertTrue(pair.source().phaseUncertain);
+        assertFalse(pair.source().pixelTimeKnown);
+
+        // A reversal sourced after the screenshot applies to its visuals exactly once.
+        camera.move(0, -200, null, 355595, 355763);
+        var reversed = camera.align(request, time, false);
+        assertEquals(-845, pair.destination().y());
+        assertEquals(-645, reversed.destination().y());
+        var visual = new com.subhub.app.detection.Detection("FACE_FEMALE", "face", .95f,
+                new com.subhub.app.detection.BBox(10, 300, 30, 40), true, false);
+        var line = new com.subhub.app.detection.Detection("TEXT", "text_smut", .95f,
+                new com.subhub.app.detection.BBox(10, 400, 200, 30), true, false);
+        var text = new InferenceScrollReprojector.TextSources(
+                new InferenceScrollReprojector.TextSource(java.util.List.of(line), 500, 1000, 0, -645), null);
+        var result = InferenceScrollReprojector.fuseAtViewport(java.util.List.of(visual), text,
+                500, 1000, 500, 1000, 0, reversed.source().scrollY, 0, reversed.destination().y());
+        assertEquals(2, result.size());
+        assertEquals(100, result.get(0).getBox().getY());
+        assertEquals(line.getBox(), result.get(1).getBox());
+        camera.reset();
+        assertNull(camera.align(request, time, false));
+    }
+
     @Test public void delayedCaptureNeedsEveryStepSinceItsOwnBaseline() {
         CaptureCamera camera = new CaptureCamera();
         var original = new CaptureCamera.Request(4, 7, 12, 100, camera.pose());

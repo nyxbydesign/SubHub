@@ -748,10 +748,10 @@ public final class SceneMotionIntegrationAndroidTest {
             trackerField.set(service, tracker);
             service.commitScrollMotion(0, -scroll, null, 1, 1);
             Method snapshot = AccessibilityLegacyPipeline.class.getDeclaredMethod(
-                    "identityTracksForSource", int.class, int.class, long.class, long.class);
+                    "identityTracksForSource", int.class, int.class, long.class, long.class, android.graphics.Rect.class);
             snapshot.setAccessible(true);
             @SuppressWarnings("unchecked") List<TrackedObject> sourceTracks = (List<TrackedObject>)
-                    snapshot.invoke(service, viewport.width(), viewport.height(), 0L, (long) scroll);
+                    snapshot.invoke(service, viewport.width(), viewport.height(), 0L, (long) scroll, viewport);
             List<Detection> observations = List.of(phaseFace(500 - scroll), phaseFace(900 - scroll));
             assertEquals(2, com.subhub.app.detection.VisualIdentityReconciler.associate(observations, sourceTracks));
             assertEquals(1, observations.get(0).getTrackId());
