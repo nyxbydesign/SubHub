@@ -12,6 +12,10 @@ import java.util.function.LongSupplier;
  * completed: its identity must release ownership before another request can start.</p>
  */
 final class AccessibilityCaptureScheduler {
+    // AOSP enforces a strict >333 ms per-window request interval. Schedule at the first safe
+    // millisecond instead of leaving an extra 16 ms idle on every capture.
+    static final long PLATFORM_INTERVAL_MS = 334L;
+
     interface Cancellation { void cancel(); }
 
     interface Queue {

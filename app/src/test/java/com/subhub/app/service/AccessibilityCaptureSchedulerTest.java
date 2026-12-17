@@ -65,11 +65,11 @@ public final class AccessibilityCaptureSchedulerTest {
         h.runAt(303_896);
         h.advance(303_938);
         long until = 304_544;
-        assertTrue(AccessibilityLegacyPipeline.shouldReserveQualityTick(
+        assertTrue(QualitySchedule.shouldReserveQualityTick(
                 h.now, 0, until, true, false, false));
-        assertTrue(AccessibilityLegacyPipeline.shouldReserveQualityTick(
+        assertTrue(QualitySchedule.shouldReserveQualityTick(
                 h.now, 0, until, false, true, true));
-        assertFalse(AccessibilityLegacyPipeline.shouldReserveQualityTick(
+        assertFalse(QualitySchedule.shouldReserveQualityTick(
                 h.now, 0, until, true, true, false));
         long next = h.dispatch();
         assertTrue(next > first);
@@ -84,7 +84,7 @@ public final class AccessibilityCaptureSchedulerTest {
         long id = h.scheduler.acquire(h.now);
         h.advance(90);
         assertTrue(h.scheduler.dispatched(id, h.now));
-        assertEquals(174, ScreenshotAccessibilityService.qualityAvailableSlackMs(
+        assertEquals(174, QualitySchedule.availableSlackMs(
                 h.scheduler.lastDispatchMillis(), 250));
         assertEquals(424, h.scheduler.nextEligibleMillis());
     }

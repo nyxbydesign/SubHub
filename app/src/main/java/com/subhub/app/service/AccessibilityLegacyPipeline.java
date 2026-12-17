@@ -371,10 +371,7 @@ final class AccessibilityLegacyPipeline {
     // instead of launching work that the next Accessibility scroll event immediately invalidates.
     private static final long SETTLED_SCROLL_REFRESH_MS = 240L;
     private static final long POST_SCROLL_TEXT_RECONCILE_MS = 900L;
-    private static final long MOTION_SETTLE_MS = 130L;
-    // AOSP enforces a strict >333 ms per-window request interval. Schedule at the first safe
-    // millisecond instead of leaving an extra 16 ms idle on every capture.
-    private static final long ACCESSIBILITY_SCREENSHOT_INTERVAL_MS = 334L;
+    private static final long MOTION_SETTLE_MS = QualitySchedule.MOTION_SETTLE_MS;
     private static final int CALIBRATION_MAX_LIVE_BOXES = 16;
     private static final int CALIBRATION_MAX_TOTAL_BOXES = 24;
     private static final long OCR_INTERVAL_MS = 3_000L;
@@ -385,19 +382,6 @@ final class AccessibilityLegacyPipeline {
     private static final long OCR_RESULT_TTL_MS = 5_000L;
     private static final int OCR_MAX_DIMENSION = 1_024;
     private static final int FAST_INFERENCE_RESOLUTION = VisualInferencePolicy.FAST_RESOLUTION;
-    private static final long QUALITY_REFRESH_INTERVAL_MS = 500L;
-    private static final long QUALITY_SLOW_REFRESH_INTERVAL_MS = 1_000L;
-    private static final long QUALITY_SLOW_RUNTIME_MS = 180L;
-    // The screenshot API already enforces a 334 ms cadence, so an additional 850 ms quality gate
-    // delayed confirmed coverage into a visibly separate two-second render. Start refinement on
-    // the first platform-safe settled capture; generation fences still discard resumed motion.
-    private static final long QUALITY_MOTION_SETTLE_MS = MOTION_SETTLE_MS;
-    private static final long QUALITY_CONFIRMATION_INTERVAL_MS = 250L;
-    private static final long QUALITY_DEFAULT_EXECUTION_BUDGET_MS = 160L;
-    private static final long QUALITY_EXECUTION_GUARD_MS = 16L;
-    private static final long QUALITY_MAX_EXECUTION_BUDGET_MS = 600L;
-    private static final long QUALITY_RESERVED_TICK_MS = 300L;
-    private static final long QUALITY_RESERVATION_DISPATCH_GUARD_MS = 48L;
     private static final long QUALITY_RETRY_MS = 48L;
     private static final long FAST_GATE_MAX_WAIT_MS = 0L;
     private static final long QUALITY_CIRCUIT_BREAKER_MS = 30_000L;
@@ -410,7 +394,7 @@ final class AccessibilityLegacyPipeline {
                     this::scheduleCaptureTask, () -> {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) requestScreenshot();
                     },
-                    ACCESSIBILITY_SCREENSHOT_INTERVAL_MS);
+                    AccessibilityCaptureScheduler.PLATFORM_INTERVAL_MS);
     private final LatestFrameBroker<InferenceFrame> fastFrames = new LatestFrameBroker<>(
             this::dispatchFastTurn, this::processInferenceFrame, this::releaseInferenceFrame,
             1, this::scheduleQualityInference);
@@ -423,7 +407,6 @@ final class AccessibilityLegacyPipeline {
     private final AtomicLong qualityInferencePreemptions = new AtomicLong();
     private final AtomicLong qualityInferenceCancelledRuns = new AtomicLong();
     private volatile QualityContention qualityContention = QualityContention.CLEAR;
-    private final AtomicLong qualityReservationUntilUptime = new AtomicLong();
     private final QualityPresentationSlot<LateQualityPresentation, DisplayedQualityBasis> pendingLateQualityPresentation =
             new QualityPresentationSlot<>(SystemClock::uptimeMillis,
                     source -> source.capturedAtUptime + QualityBackfillCoordinator.DEFAULT_MAX_AGE_MS + 1L,
@@ -491,6 +474,7 @@ final class AccessibilityLegacyPipeline {
                     qualityBackfillCoordinator, QualityBackfillRunner.Policy.defaults());
     private final Object worldCacheLock = new Object();
     private final AtomicLong visualDocumentEpoch = new AtomicLong(1L);
+    private final QualitySchedule qualitySchedule = new QualitySchedule(visualDocumentEpoch::get);
     private final AtomicInteger activeApplicationWindowId = new AtomicInteger(-1);
     private volatile String activeScrollSurfaceKey = "";
     private volatile int activeScrollSurfaceWindowId = -1;
@@ -685,8 +669,6 @@ final class AccessibilityLegacyPipeline {
     private volatile long lastOcrCompletionUptime;
     private volatile long lastMotionUptime;
     private volatile long lastInferenceUptime;
-    private volatile long lastQualityInferenceUptime;
-    private volatile long lastSuccessfulQualityDurationMs;
     private volatile long activeStartupSession;
     private record PassiveWarmup(long screenGeneration, DetectorConfig config) {}
     private volatile PassiveWarmup passiveWarmup;
@@ -1594,18 +1576,19 @@ final class AccessibilityLegacyPipeline {
             return;
         }
         boolean concurrentQuality = concurrentQualityAllowed(requestUptime);
+        long reservedUntil = qualitySchedule.reservation().until();
         if (!concurrentQuality && qualityBackfillRunner.circuitAllows(requestUptime)
-                && shouldReserveQualityTick(
-                requestUptime, lastMotionUptime, qualityReservationUntilUptime.get(),
+                && QualitySchedule.shouldReserveQualityTick(
+                requestUptime, lastMotionUptime, reservedUntil,
                 qualityBackfillRunner.pendingCount() > 0 || qualityInferenceDraining.get(),
                 textRefreshRunning.get(), qualityInferenceExecuting.get())) {
             CensorLabLog.i(TAG, "QUALITY_WINDOW action=reserve-quality activeMs=0"
                     + " remainingMs=" + Math.max(0L,
-                            qualityReservationUntilUptime.get() - requestUptime)
+                            reservedUntil - requestUptime)
                     + " pending=" + qualityBackfillRunner.pendingCount());
             scheduleQualityInference();
             traceCaptureAdmission("defer", 0L, "quality-reservation");
-            wakeCaptureAt(qualityReservationUntilUptime.get());
+            wakeCaptureAt(qualitySchedule.reservation().until());
             return;
         }
         long qualityActiveMs = inferenceGate.qualityActiveMs(System.nanoTime());
@@ -1641,7 +1624,7 @@ final class AccessibilityLegacyPipeline {
                         confirmedPackage, System.currentTimeMillis()));
                 traceCaptureAdmission("defer", requestId, "foreground-change");
                 finishScreenshotRequest(requestId,
-                        SystemClock.uptimeMillis() + ACCESSIBILITY_SCREENSHOT_INTERVAL_MS);
+                        SystemClock.uptimeMillis() + AccessibilityCaptureScheduler.PLATFORM_INTERVAL_MS);
                 return;
             }
             CaptureCamera.Request request = bindCapture(requestedEpoch, activeWindowId, requestUptime);
@@ -1757,7 +1740,7 @@ final class AccessibilityLegacyPipeline {
             Log.w(TAG, "Could not dispatch accessibility screenshot", error);
             traceCaptureAdmission("failure", requestId, "dispatch-exception");
             finishScreenshotRequest(requestId,
-                    SystemClock.uptimeMillis() + ACCESSIBILITY_SCREENSHOT_INTERVAL_MS);
+                    SystemClock.uptimeMillis() + AccessibilityCaptureScheduler.PLATFORM_INTERVAL_MS);
         }
     }
 
@@ -2014,10 +1997,8 @@ final class AccessibilityLegacyPipeline {
                     && qualityBackfillRunner.circuitAllows(nowUptime)
                     && qualityCircuitAllows(
                     nowUptime, qualityContention.until())
-                    && (concurrentQuality || motionSettled && shouldRunQualityRefinement(
-                    nowUptime, lastMotionUptime, lastQualityInferenceUptime,
-                    firstFrameReported.get(), false,
-                    lastSuccessfulQualityDurationMs, fastFrames.hasPending(), false));
+                    && (concurrentQuality || motionSettled && qualitySchedule.refinementDue(
+                    nowUptime, lastMotionUptime, firstFrameReported.get(), fastFrames.hasPending()));
             int fastFrameResolution = fastInferenceFrameResolution(
                     currentConfig, streamingFast, overlayNeedsSourceFrame);
             // Bind the tensor shape to these pixels before enqueue. A later scroll can
@@ -2341,7 +2322,7 @@ final class AccessibilityLegacyPipeline {
     }
 
     /** Records every completed fast native run, including scenes superseded before publication. */
-    private void observeFastConcurrency(long runtimeMs, boolean qualityOverlapped) {
+    private void observeFastConcurrency(long document, long runtimeMs, boolean qualityOverlapped) {
         QualityConcurrencyGovernor.Decision decision =
                 qualityConcurrencyGovernor.recordFast(
                         runtimeMs, qualityOverlapped, SystemClock.uptimeMillis());
@@ -2352,10 +2333,7 @@ final class AccessibilityLegacyPipeline {
                 + Math.round(qualityConcurrencyGovernor.idleRuntimeEmaMs())
                 + " pauseUntilUptimeMs="
                 + qualityConcurrencyGovernor.pausedUntilUptimeMillis());
-        long reservationStarted = SystemClock.uptimeMillis();
-        qualityReservationUntilUptime.accumulateAndGet(
-                reservationStarted + qualityReservationWindowMs(
-                        lastSuccessfulQualityDurationMs), Math::max);
+        qualitySchedule.reserve(document, SystemClock.uptimeMillis());
         preemptQualityInference("concurrency-governor");
     }
 
@@ -2442,11 +2420,7 @@ final class AccessibilityLegacyPipeline {
         long offeredAt = SystemClock.uptimeMillis();
         if ((offered.accepted() || qualityBackfillRunner.pendingCount() > 0)
                 && qualityBackfillRunner.circuitAllows(offeredAt)) {
-            long reservationStarted = offeredAt;
-            qualityReservationUntilUptime.accumulateAndGet(
-                    reservationStarted
-                            + qualityReservationWindowMs(lastSuccessfulQualityDurationMs),
-                    Math::max);
+            qualitySchedule.reserve(candidate.visualDocumentEpoch, offeredAt);
         }
         // Fast demand is registered before this same-capture quality source is offered. Leave the
         // latest source parked until the FAST worker releases the fast lease; otherwise the
@@ -2483,7 +2457,7 @@ final class AccessibilityLegacyPipeline {
             } catch (RejectedExecutionException rejected) {
                 qualityInferenceDraining.set(false);
                 qualityBackfillRunner.clear();
-                qualityReservationUntilUptime.set(0L);
+                qualitySchedule.cancelReservation();
                 wakeCaptureAt(SystemClock.uptimeMillis());
             }
         }
@@ -2492,8 +2466,10 @@ final class AccessibilityLegacyPipeline {
     /** Only the runner may claim and release the pending source. */
     private void drainQualityInferenceQueue() {
         QualityBackfillRunner.RunResult lastResult = null;
+        QualitySchedule.Reservation reservation = qualitySchedule.reservation();
         try {
             while (running) {
+                reservation = qualitySchedule.reservation();
                 QualityBackfillRunner.RunResult result = qualityBackfillRunner.runOne(
                         currentBackfillContext(), SystemClock::uptimeMillis, this::tryAcquireQualityBackfillPermit,
                         this::runQualityBackfillSource);
@@ -2519,12 +2495,12 @@ final class AccessibilityLegacyPipeline {
             if (lastResult == null || !lastResult.deferred()
                     || lastResult.status()
                     == QualityBackfillRunner.RunStatus.DEFERRED_CIRCUIT) {
-                qualityReservationUntilUptime.set(0L);
+                qualitySchedule.release(reservation);
                 wakeCaptureAt(now);
             }
             if (running && qualityBackfillRunner.pendingCount() > 0) {
                 long delay = qualityBackfillRunner.nextWakeDelay(lastResult, now,
-                        qualityReservationUntilUptime.get(), QUALITY_RETRY_MS);
+                        qualitySchedule.reservation().until(), QUALITY_RETRY_MS);
                 if (delay != Long.MAX_VALUE) scheduleQualityInference(delay);
             }
         }
@@ -2568,11 +2544,7 @@ final class AccessibilityLegacyPipeline {
         if (qualityConcurrencyGovernor.allows(now)) return CONCURRENT_QUALITY_PERMIT;
         if (inferenceGate.hasFastDemand() || fastFrames.busy()) return null;
         FastPriorityInferenceGate.QualityAdmission admission = tryAcquireQualityGate();
-        if (!admission.admitted()) {
-            logQualityGateSkip(admission.rejection(), fastSubmissionSequence.get());
-            return null;
-        }
-        return admission.lease();
+        return admission.admitted() ? admission.lease() : null;
     }
 
     private QualityBackfillCoordinator.BackfillStamp backfillStamp(
@@ -2635,8 +2607,8 @@ final class AccessibilityLegacyPipeline {
 
     private boolean isOldQualityFrame(QualityInferenceFrame candidate) {
         return candidate == null || candidate.scene == null
-                || candidate.fastSubmissionSequence != fastSubmissionSequence.get()
-                || candidate.motionGeneration != cameraState.pose().generation();
+                || !QualitySchedule.submissionCurrent(candidate.motionGeneration, cameraState.pose().generation(),
+                        candidate.fastSubmissionSequence, fastSubmissionSequence.get());
     }
 
     private void runQualityBackfillSource(
@@ -2696,7 +2668,7 @@ final class AccessibilityLegacyPipeline {
         if (!oldFrame && !concurrentQualityAllowed(SystemClock.uptimeMillis())
                 && (candidate.motionGeneration != currentGeneration
                 || (lastMotionUptime > 0L
-                && SystemClock.uptimeMillis() - lastMotionUptime < QUALITY_MOTION_SETTLE_MS))) {
+                && SystemClock.uptimeMillis() - lastMotionUptime < MOTION_SETTLE_MS))) {
             logStreamingQualityDrop("motion-generation-before", candidate, currentGeneration);
             return;
         }
@@ -2805,8 +2777,8 @@ final class AccessibilityLegacyPipeline {
                 && !qualityBackfillCancellationRequested(candidate, sourceStamp)) {
             stageLateQualityPresentation(candidate, currentOnlyRegions(candidate, coverage), readyAt);
         }
-        lastQualityInferenceUptime = readyAt;
-        lastSuccessfulQualityDurationMs = quality.getLastInferenceMs() + bitmapPrepareMs;
+        qualitySchedule.completed(candidate.visualDocumentEpoch, readyAt,
+                quality.getLastInferenceMs() + bitmapPrepareMs);
         String sceneId = scene == null
                 ? "backfill:" + candidate.fastSubmissionSequence : scene.key.toString();
         CensorLabLog.i(TAG, "QUALITY_READY id=" + sceneId
@@ -3260,79 +3232,32 @@ final class AccessibilityLegacyPipeline {
     }
 
     private FastPriorityInferenceGate.QualityAdmission tryAcquireQualityGate() {
-        long nowUptime = SystemClock.uptimeMillis();
-        long availableSlackMs = qualityAvailableSlackMs(
-                screenshotScheduler.lastDispatchMillis(), nowUptime);
-        availableSlackMs = Math.max(availableSlackMs,
-                Math.max(0L, qualityReservationUntilUptime.get() - nowUptime));
-        long requiredBudgetMs = qualityExecutionBudgetMs(lastSuccessfulQualityDurationMs);
-        return inferenceGate.tryAcquireQuality(availableSlackMs, requiredBudgetMs);
+        QualitySchedule.Budget budget = qualitySchedule.budget(
+                screenshotScheduler.lastDispatchMillis(), SystemClock.uptimeMillis());
+        FastPriorityInferenceGate.QualityAdmission admission = inferenceGate.tryAcquireQuality(
+                budget.available(), budget.required());
+        if (!admission.admitted()) {
+            logQualityGateSkip(admission.rejection(), fastSubmissionSequence.get(), budget);
+        }
+        return admission;
     }
 
-    private void logQualityGateSkip(
-            FastPriorityInferenceGate.QualityRejection rejection,
-            long sourceFastSequence) {
+    private void logQualityGateSkip(FastPriorityInferenceGate.QualityRejection rejection,
+            long sourceFastSequence, QualitySchedule.Budget budget) {
         Log.i(TAG, "QUALITY_GATE_SKIP reason=" + rejection.name().toLowerCase()
                 + " fastDemand=" + inferenceGate.hasFastDemand()
                 + " activeLane=" + inferenceGate.activeLane().name().toLowerCase()
-                + " availableSlackMs=" + Math.max(
-                        qualityAvailableSlackMs(
-                                screenshotScheduler.lastDispatchMillis(), SystemClock.uptimeMillis()),
-                        Math.max(0L, qualityReservationUntilUptime.get()
-                                - SystemClock.uptimeMillis()))
-                + " requiredBudgetMs="
-                + qualityExecutionBudgetMs(lastSuccessfulQualityDurationMs)
-                + " lastSuccessfulQualityMs=" + lastSuccessfulQualityDurationMs
+                + " availableSlackMs=" + budget.available()
+                + " requiredBudgetMs=" + budget.required()
+                + " lastSuccessfulQualityMs=" + budget.lastDuration()
                 + " sourceFastSequence=" + sourceFastSequence
                 + " currentFastSequence=" + fastSubmissionSequence.get());
-    }
-
-    static boolean isQualitySubmissionCurrent(
-            long sourceMotionGeneration,
-            long currentMotionGeneration,
-            long sourceFastSequence,
-            long currentFastSequence) {
-        return sourceMotionGeneration == currentMotionGeneration
-                && sourceFastSequence == currentFastSequence;
     }
 
     static boolean isFastSubmissionCurrent(
             long sourceFastSequence,
             long currentFastSequence) {
         return sourceFastSequence == currentFastSequence;
-    }
-
-    static long qualityAvailableSlackMs(long lastScreenshotRequestUptime, long nowUptime) {
-        if (lastScreenshotRequestUptime <= 0L) return 0L;
-        long nextMandatoryFast = lastScreenshotRequestUptime
-                + ACCESSIBILITY_SCREENSHOT_INTERVAL_MS;
-        return Math.max(0L, nextMandatoryFast - nowUptime);
-    }
-
-    static boolean shouldReserveQualityTick(
-            long nowUptime,
-            long lastMotionUptime,
-            long reservationUntilUptime,
-            boolean qualityWaiting,
-            boolean textActive,
-            boolean qualityExecuting) {
-        // The text lane prevents a new quality permit. A queued drain is not an
-        // executing model and cannot use a reserved capture tick while text is active.
-        if (nowUptime >= reservationUntilUptime) return false;
-        if (!qualityExecuting && (!qualityWaiting || textActive)) return false;
-        return lastMotionUptime <= 0L || nowUptime - lastMotionUptime >= MOTION_SETTLE_MS;
-    }
-
-    static long qualityExecutionBudgetMs(long lastSuccessfulDurationMs) {
-        if (lastSuccessfulDurationMs <= 0L) return QUALITY_DEFAULT_EXECUTION_BUDGET_MS;
-        return Math.max(140L, Math.min(QUALITY_MAX_EXECUTION_BUDGET_MS,
-                lastSuccessfulDurationMs + QUALITY_EXECUTION_GUARD_MS));
-    }
-
-    static long qualityReservationWindowMs(long lastSuccessfulDurationMs) {
-        return Math.max(QUALITY_RESERVED_TICK_MS,
-                qualityExecutionBudgetMs(lastSuccessfulDurationMs)
-                        + QUALITY_RESERVATION_DISPATCH_GUARD_MS);
     }
 
     /** Return after one frame so queued model changes run before the next admission. */
@@ -3483,7 +3408,7 @@ final class AccessibilityLegacyPipeline {
         boolean concurrentQualityOverlap = concurrentQualityConfigured()
                 && (qualityActiveAtFastStart || qualityInferenceExecuting.get());
         if (engine != null && !engine.wasLastRunReused()) {
-            observeFastConcurrency(engine.getLastRuntimeMs(), concurrentQualityOverlap);
+            observeFastConcurrency(candidate.visualDocumentEpoch, engine.getLastRuntimeMs(), concurrentQualityOverlap);
         }
         if (detectorConfig != config || !isCurrentVisualDocument(candidate.visualDocumentEpoch,
                 candidate.scrollSurfaceKey)) {
@@ -3998,50 +3923,6 @@ final class AccessibilityLegacyPipeline {
                 .build();
     }
 
-    static boolean shouldRunQualityRefinement(
-            long nowUptime,
-            long lastMotionUptime,
-            long lastQualityUptime,
-            boolean firstFrameReported,
-            boolean qualityCacheEmpty) {
-        return shouldRunQualityRefinement(nowUptime, lastMotionUptime, lastQualityUptime,
-                firstFrameReported, qualityCacheEmpty, 0L, false, false);
-    }
-
-    static boolean shouldRunQualityRefinement(
-            long nowUptime,
-            long lastMotionUptime,
-            long lastQualityUptime,
-            boolean firstFrameReported,
-            boolean qualityCacheEmpty,
-            long lastQualityRuntimeMs,
-            boolean fastFramePending) {
-        return shouldRunQualityRefinement(nowUptime, lastMotionUptime, lastQualityUptime,
-                firstFrameReported, qualityCacheEmpty, lastQualityRuntimeMs,
-                fastFramePending, false);
-    }
-
-    static boolean shouldRunQualityRefinement(
-            long nowUptime,
-            long lastMotionUptime,
-            long lastQualityUptime,
-            boolean firstFrameReported,
-            boolean qualityCacheEmpty,
-            long lastQualityRuntimeMs,
-            boolean fastFramePending,
-            boolean confirmationRequested) {
-        if (fastFramePending) return false;
-        if (lastMotionUptime > 0L
-                && nowUptime - lastMotionUptime < QUALITY_MOTION_SETTLE_MS) return false;
-        if (confirmationRequested) {
-            return nowUptime - lastQualityUptime >= QUALITY_CONFIRMATION_INTERVAL_MS;
-        }
-        if (!firstFrameReported || qualityCacheEmpty) return true;
-        long interval = lastQualityRuntimeMs >= QUALITY_SLOW_RUNTIME_MS
-                ? QUALITY_SLOW_REFRESH_INTERVAL_MS : QUALITY_REFRESH_INTERVAL_MS;
-        return nowUptime - lastQualityUptime >= interval;
-    }
-
     static List<Detection> transactionalQualityCoverage(
             List<Detection> qualityCoverage,
             int pendingCandidates,
@@ -4129,12 +4010,6 @@ final class AccessibilityLegacyPipeline {
 
     static boolean usesScreenshotOcr(DetectorConfig config) {
         return config != null && config.getInferenceThreads() >= 4;
-    }
-
-    static long capturePollDelayMs(DetectorConfig config) {
-        // Android rejects tighter Accessibility screenshots with
-        // AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT. Scroll events own the real-time path.
-        return ACCESSIBILITY_SCREENSHOT_INTERVAL_MS;
     }
 
     private boolean acceptScrollSurface(
@@ -4471,7 +4346,7 @@ final class AccessibilityLegacyPipeline {
             long effectiveUptimeMillis,
             long receivedUptimeMillis,
             long expectedMotionGeneration) {
-        qualityReservationUntilUptime.set(0L);
+        qualitySchedule.cancelReservation();
         wakeCaptureAt(SystemClock.uptimeMillis());
         // Continuous fast observations are reprojected before tracking and presentation. Closing
         // their transaction here discards useful work even when no newer capture exists.
@@ -4680,7 +4555,7 @@ final class AccessibilityLegacyPipeline {
         qualityBackfillRunner.clear();
         qualityBackfillRunner.resetPolicyState();
         qualityTiles.reset();
-        qualityReservationUntilUptime.set(0L);
+        qualitySchedule.cancelReservation();
         wakeCaptureAt(SystemClock.uptimeMillis());
         clearLateQualityPresentation("structural-clear", false);
         preemptQualityInference("quality-cleared");
@@ -4700,7 +4575,7 @@ final class AccessibilityLegacyPipeline {
     static long settledCaptureDelayMs(
             long nowUptime, long lastMotionUptime, long lastRequestUptime) {
         long motionWait = MOTION_SETTLE_MS - (nowUptime - lastMotionUptime);
-        long platformWait = ACCESSIBILITY_SCREENSHOT_INTERVAL_MS
+        long platformWait = AccessibilityCaptureScheduler.PLATFORM_INTERVAL_MS
                 - (nowUptime - lastRequestUptime);
         return Math.max(0L, Math.max(motionWait, platformWait));
     }
@@ -6806,8 +6681,7 @@ final class AccessibilityLegacyPipeline {
         clearQualityBackfill();
         lastMotionUptime = 0L;
         lastInferenceUptime = 0L;
-        lastQualityInferenceUptime = 0L;
-        lastSuccessfulQualityDurationMs = 0L;
+        qualitySchedule.reset();
         // screenshotScheduler retains actual dispatch spacing across logical scene changes.
         lastOcrCompletionUptime = 0L;
         if (motionEstimator != null) motionEstimator.reset();

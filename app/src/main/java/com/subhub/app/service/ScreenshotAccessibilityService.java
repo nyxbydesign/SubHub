@@ -398,21 +398,9 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
             QualityBackfillCoordinator.ObservationStatus status) { return AccessibilityLegacyPipeline.qualityObservationAccepted(status); }
 
 
-    static boolean isQualitySubmissionCurrent(
-            long sourceMotionGeneration,
-            long currentMotionGeneration,
-            long sourceFastSequence,
-            long currentFastSequence) { return AccessibilityLegacyPipeline.isQualitySubmissionCurrent(sourceMotionGeneration, currentMotionGeneration, sourceFastSequence, currentFastSequence); }
-
     static boolean isFastSubmissionCurrent(
             long sourceFastSequence,
             long currentFastSequence) { return AccessibilityLegacyPipeline.isFastSubmissionCurrent(sourceFastSequence, currentFastSequence); }
-
-    static long qualityAvailableSlackMs(long lastScreenshotRequestUptime, long nowUptime) { return AccessibilityLegacyPipeline.qualityAvailableSlackMs(lastScreenshotRequestUptime, nowUptime); }
-
-    static long qualityExecutionBudgetMs(long lastSuccessfulDurationMs) { return AccessibilityLegacyPipeline.qualityExecutionBudgetMs(lastSuccessfulDurationMs); }
-
-    static long qualityReservationWindowMs(long lastSuccessfulDurationMs) { return AccessibilityLegacyPipeline.qualityReservationWindowMs(lastSuccessfulDurationMs); }
 
     public static int[] rectangularFastInputShape(
             int sourceWidth, int sourceHeight, int longEdge) { return AccessibilityLegacyPipeline.rectangularFastInputShape(sourceWidth, sourceHeight, longEdge); }
@@ -424,32 +412,6 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
     static DetectorConfig qualityDetectorConfig(DetectorConfig source) { return AccessibilityLegacyPipeline.qualityDetectorConfig(source); }
 
     static DetectorConfig accessibilityTrackerConfig(DetectorConfig configured) { return AccessibilityLegacyPipeline.accessibilityTrackerConfig(configured); }
-
-    static boolean shouldRunQualityRefinement(
-            long nowUptime,
-            long lastMotionUptime,
-            long lastQualityUptime,
-            boolean firstFrameReported,
-            boolean qualityCacheEmpty) { return AccessibilityLegacyPipeline.shouldRunQualityRefinement(nowUptime, lastMotionUptime, lastQualityUptime, firstFrameReported, qualityCacheEmpty); }
-
-    static boolean shouldRunQualityRefinement(
-            long nowUptime,
-            long lastMotionUptime,
-            long lastQualityUptime,
-            boolean firstFrameReported,
-            boolean qualityCacheEmpty,
-            long lastQualityRuntimeMs,
-            boolean fastFramePending) { return AccessibilityLegacyPipeline.shouldRunQualityRefinement(nowUptime, lastMotionUptime, lastQualityUptime, firstFrameReported, qualityCacheEmpty, lastQualityRuntimeMs, fastFramePending); }
-
-    static boolean shouldRunQualityRefinement(
-            long nowUptime,
-            long lastMotionUptime,
-            long lastQualityUptime,
-            boolean firstFrameReported,
-            boolean qualityCacheEmpty,
-            long lastQualityRuntimeMs,
-            boolean fastFramePending,
-            boolean confirmationRequested) { return AccessibilityLegacyPipeline.shouldRunQualityRefinement(nowUptime, lastMotionUptime, lastQualityUptime, firstFrameReported, qualityCacheEmpty, lastQualityRuntimeMs, fastFramePending, confirmationRequested); }
 
     static List<Detection> transactionalQualityCoverage(
             List<Detection> qualityCoverage,
@@ -481,8 +443,6 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
     static boolean usesSemanticTextModel(DetectorConfig config) { return AccessibilityLegacyPipeline.usesSemanticTextModel(config); }
 
     static boolean usesScreenshotOcr(DetectorConfig config) { return AccessibilityLegacyPipeline.usesScreenshotOcr(config); }
-
-    static long capturePollDelayMs(DetectorConfig config) { return AccessibilityLegacyPipeline.capturePollDelayMs(config); }
 
     static ContentSpaceRegionCache.Evidence worldCacheEvidence(
             SceneTransactionCoordinator.Mode kind, boolean motionCurrent, long capturedAtUptime) { return AccessibilityLegacyPipeline.worldCacheEvidence(kind, motionCurrent, capturedAtUptime); }

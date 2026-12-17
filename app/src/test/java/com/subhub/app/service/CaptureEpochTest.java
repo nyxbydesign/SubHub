@@ -43,9 +43,7 @@ public final class CaptureEpochTest {
         assertEquals(300L, ScreenshotAccessibilityService.captureDelayMs(low));
         assertEquals(240L, ScreenshotAccessibilityService.captureDelayMs(medium));
         assertEquals(180L, ScreenshotAccessibilityService.captureDelayMs(high));
-        assertEquals(334L, ScreenshotAccessibilityService.capturePollDelayMs(low));
-        assertEquals(334L, ScreenshotAccessibilityService.capturePollDelayMs(medium));
-        assertEquals(334L, ScreenshotAccessibilityService.capturePollDelayMs(high));
+        assertEquals(334L, AccessibilityCaptureScheduler.PLATFORM_INTERVAL_MS);
     }
 
     @Test public void settledCaptureHonorsMotionAndPlatformGates() {
@@ -84,16 +82,16 @@ public final class CaptureEpochTest {
     }
 
     @Test public void qualityBudgetMustFitBeforeTheNextFastCapture() {
-        assertEquals(160L, ScreenshotAccessibilityService.qualityExecutionBudgetMs(0L));
-        assertEquals(176L, ScreenshotAccessibilityService.qualityExecutionBudgetMs(160L));
-        assertEquals(516L, ScreenshotAccessibilityService.qualityExecutionBudgetMs(500L));
-        assertEquals(600L, ScreenshotAccessibilityService.qualityExecutionBudgetMs(1_000L));
-        assertEquals(300L, ScreenshotAccessibilityService.qualityReservationWindowMs(0L));
-        assertEquals(564L, ScreenshotAccessibilityService.qualityReservationWindowMs(500L));
-        assertEquals(648L, ScreenshotAccessibilityService.qualityReservationWindowMs(1_000L));
-        assertEquals(134L, ScreenshotAccessibilityService.qualityAvailableSlackMs(
+        assertEquals(160L, QualitySchedule.executionBudgetMs(0L));
+        assertEquals(176L, QualitySchedule.executionBudgetMs(160L));
+        assertEquals(516L, QualitySchedule.executionBudgetMs(500L));
+        assertEquals(600L, QualitySchedule.executionBudgetMs(1_000L));
+        assertEquals(300L, QualitySchedule.reservationWindowMs(0L));
+        assertEquals(564L, QualitySchedule.reservationWindowMs(500L));
+        assertEquals(648L, QualitySchedule.reservationWindowMs(1_000L));
+        assertEquals(134L, QualitySchedule.availableSlackMs(
                 1_000L, 1_200L));
-        assertEquals(0L, ScreenshotAccessibilityService.qualityAvailableSlackMs(
+        assertEquals(0L, QualitySchedule.availableSlackMs(
                 1_000L, 1_700L));
     }
 
@@ -350,36 +348,30 @@ public final class CaptureEpochTest {
     }
 
     @Test public void qualityRefinementUsesTheFirstPlatformSafeSettledCapture() {
-        assertFalse(ScreenshotAccessibilityService.shouldRunQualityRefinement(
-                10_129L, 10_000L, 0L, true, true));
-        assertTrue(ScreenshotAccessibilityService.shouldRunQualityRefinement(
-                10_130L, 10_000L, 0L, true, true));
-        assertTrue(ScreenshotAccessibilityService.shouldRunQualityRefinement(
-                11_500L, 10_000L, 11_400L, true, true));
-        assertFalse(ScreenshotAccessibilityService.shouldRunQualityRefinement(
-                11_499L, 10_000L, 11_000L, true, false));
-        assertTrue(ScreenshotAccessibilityService.shouldRunQualityRefinement(
-                11_500L, 10_000L, 11_000L, true, false));
-        assertTrue(ScreenshotAccessibilityService.shouldRunQualityRefinement(
-                100L, 0L, 0L, false, true));
-        assertFalse(ScreenshotAccessibilityService.shouldRunQualityRefinement(
-                11_999L, 10_000L, 11_000L, true, false, 180L, false));
-        assertTrue(ScreenshotAccessibilityService.shouldRunQualityRefinement(
-                12_000L, 10_000L, 11_000L, true, false, 180L, false));
-        assertFalse(ScreenshotAccessibilityService.shouldRunQualityRefinement(
-                20_000L, 0L, 0L, false, true, 0L, true));
+        var schedule = new QualitySchedule(() -> 1L);
+        assertFalse(schedule.refinementDue(10_129L, 10_000L, true, false));
+        assertTrue(schedule.refinementDue(10_130L, 10_000L, true, false));
+        assertTrue(schedule.refinementDue(100L, 0L, false, false));
+        assertFalse(schedule.refinementDue(100L, 0L, false, true));
+        schedule.completed(1L, 11_000L, 179L);
+        assertFalse(schedule.refinementDue(11_499L, 10_000L, true, false));
+        assertTrue(schedule.refinementDue(11_500L, 10_000L, true, false));
+        schedule.completed(1L, 11_000L, 180L);
+        assertFalse(schedule.refinementDue(11_999L, 10_000L, true, false));
+        assertTrue(schedule.refinementDue(12_000L, 10_000L, true, false));
+        assertFalse(schedule.refinementDue(20_000L, 0L, false, true));
     }
 
     @Test public void qualityReservationYieldsOnlyAnIdleOrdinaryTick() {
-        assertTrue(AccessibilityLegacyPipeline.shouldReserveQualityTick(
+        assertTrue(QualitySchedule.shouldReserveQualityTick(
                 1_000L, 0L, 1_200L, true, false, false));
-        assertTrue(AccessibilityLegacyPipeline.shouldReserveQualityTick(
+        assertTrue(QualitySchedule.shouldReserveQualityTick(
                 1_000L, 800L, 1_200L, false, false, true));
-        assertFalse(AccessibilityLegacyPipeline.shouldReserveQualityTick(
+        assertFalse(QualitySchedule.shouldReserveQualityTick(
                 1_000L, 950L, 1_200L, true, false, false));
-        assertFalse(AccessibilityLegacyPipeline.shouldReserveQualityTick(
+        assertFalse(QualitySchedule.shouldReserveQualityTick(
                 1_200L, 0L, 1_200L, true, false, false));
-        assertFalse(AccessibilityLegacyPipeline.shouldReserveQualityTick(
+        assertFalse(QualitySchedule.shouldReserveQualityTick(
                 1_000L, 0L, 1_200L, false, false, false));
     }
 
@@ -416,23 +408,22 @@ public final class CaptureEpochTest {
     }
 
     @Test public void qualityCommitCannotCrossANewerFastSubmission() {
-        assertTrue(ScreenshotAccessibilityService.isQualitySubmissionCurrent(
+        assertTrue(QualitySchedule.submissionCurrent(
                 12L, 12L, 40L, 40L));
-        assertFalse(ScreenshotAccessibilityService.isQualitySubmissionCurrent(
+        assertFalse(QualitySchedule.submissionCurrent(
                 12L, 12L, 40L, 41L));
-        assertFalse(ScreenshotAccessibilityService.isQualitySubmissionCurrent(
+        assertFalse(QualitySchedule.submissionCurrent(
                 12L, 13L, 40L, 40L));
     }
 
-    @Test public void qualityConfirmationBurstStillRespectsMotionAndFastWork() {
-        assertFalse(ScreenshotAccessibilityService.shouldRunQualityRefinement(
-                11_129L, 11_000L, 11_000L, true, false, 0L, false, true));
-        assertTrue(ScreenshotAccessibilityService.shouldRunQualityRefinement(
-                11_250L, 10_000L, 11_000L, true, false, 0L, false, true));
-        assertFalse(ScreenshotAccessibilityService.shouldRunQualityRefinement(
-                10_129L, 10_000L, 10_000L, true, false, 0L, false, true));
-        assertFalse(ScreenshotAccessibilityService.shouldRunQualityRefinement(
-                11_500L, 10_000L, 11_000L, true, false, 0L, true, true));
+    @Test public void repeatedQualityStillRespectsMotionFastWorkAndTheRealRefreshInterval() {
+        var schedule = new QualitySchedule(() -> 1L);
+        schedule.completed(1L, 11_000L, 100L);
+        assertFalse(schedule.refinementDue(11_129L, 11_000L, true, false));
+        assertFalse(schedule.refinementDue(11_250L, 10_000L, true, false));
+        assertFalse(schedule.refinementDue(11_500L, 11_400L, true, false));
+        assertFalse(schedule.refinementDue(11_500L, 10_000L, true, true));
+        assertTrue(schedule.refinementDue(11_500L, 10_000L, true, false));
     }
 
     @Test public void pendingCandidatesDoNotDelayIndependentlyStableCoverage() {
