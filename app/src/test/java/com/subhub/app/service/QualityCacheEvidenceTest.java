@@ -36,6 +36,101 @@ public final class QualityCacheEvidenceTest {
         assertEquals(1, cache.size());
         return cache;
     }
+    private static ContentSpaceRegionCache.Observation fastHit() {
+        return new ContentSpaceRegionCache.Observation(1, "FACE_FEMALE", "face", .9f,
+                new BBox(50, 100, 100, 90), true, false, 2, 0, false);
+    }
+
+    private static ContentSpaceRegionCache.Evidence fast(CaptureTimeReference source) {
+        return ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST,
+                source.requestUptimeMillis).fromCapture(source);
+    }
+
+    private static ContentSpaceRegionCache.Evidence quality(CaptureTimeReference source) {
+        return ContentSpaceRegionCache.Evidence.quality(source.reportedUptimeMillis, FULL).fromCapture(source);
+    }
+
+    @Test public void sameScreenshotHitOutranksSecondMissInEitherOrder() {
+        for (boolean fastFirst : new boolean[]{true, false}) {
+            ContentSpaceRegionCache cache = confirmed();
+            observe(cache, 200, ContentSpaceRegionCache.Evidence.quality(200, FULL));
+            var source = CaptureTimeReference.accessibility(true, 210, 250, 260);
+            assertEquals(250, fast(source).sourceUptime);
+            if (fastFirst) observe(cache, 270, fast(source), fastHit());
+            observe(cache, 280, quality(source));
+            if (!fastFirst) {
+                assertTrue(cache.queryNearAsScreenDetections(1, "surface", 281,
+                        0, 0, 1000, 2000, 1000, 2000).isEmpty());
+                observe(cache, 290, fast(source), fastHit());
+            }
+            assertEquals(1, cache.size());
+            observe(cache, 300, ContentSpaceRegionCache.Evidence.quality(300, FULL));
+            assertEquals(1, cache.size());
+            observe(cache, 400, ContentSpaceRegionCache.Evidence.quality(400, FULL));
+            assertEquals(0, cache.size());
+        }
+    }
+
+    @Test public void sameSourceValidatedQualityUpgradesOnceInEitherOrder() {
+        for (boolean fastFirst : new boolean[]{true, false}) {
+            ContentSpaceRegionCache cache = new ContentSpaceRegionCache();
+            var source = CaptureTimeReference.accessibility(true, 210, 250, 260);
+            if (fastFirst) observe(cache, 270, fast(source), fastHit());
+            observe(cache, fastFirst ? 280 : 270, quality(source), avatar(false), avatar(true));
+            if (!fastFirst) observe(cache, 280, fast(source), fastHit());
+            observe(cache, 300, ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST, 300));
+            observe(cache, 400, ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST, 400));
+            assertEquals(1, cache.size());
+            assertTrue(cache.queryNearAsScreenDetections(1, "surface",
+                    ContentSpaceRegionCache.VISUAL_TTL_MS + 271, 0, 0, 1000, 2000, 1000, 2000).isEmpty());
+        }
+    }
+
+    @Test public void withdrawnSlotNeverRendersAndIsReleasedOnNextSourceOrClear() {
+        for (boolean reset : new boolean[]{true, false}) {
+            var cache = confirmed();
+            observe(cache, 200, ContentSpaceRegionCache.Evidence.quality(200, FULL));
+            var source = CaptureTimeReference.accessibility(true, 210, 250, 260);
+            observe(cache, 270, quality(source));
+            assertEquals(0, cache.size());
+            int held = cache.metadataBytes();
+            observe(cache, 280, quality(source), avatar(true));
+            assertEquals(0, cache.size());
+            if (reset) {
+                assertEquals(0, cache.clear());
+                assertEquals(0, cache.metadataBytes());
+            } else {
+                observe(cache, 300, ContentSpaceRegionCache.Evidence.quality(300, FULL));
+                assertTrue(cache.metadataBytes() < held);
+            }
+            assertEquals(0, cache.size());
+        }
+    }
+
+    @Test public void sameSourceUnconfirmedQualityCorrectsMissWithoutPromotingOrRenewing() {
+        var cache = new ContentSpaceRegionCache();
+        observe(cache, 100, ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST, 100), fastHit());
+        observe(cache, 200, ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST, 200));
+        var source = CaptureTimeReference.accessibility(true, 210, 250, 260);
+        observe(cache, 270, fast(source));
+        assertEquals(0, cache.size());
+        observe(cache, 280, quality(source), avatar(false));
+        assertEquals(1, cache.size());
+        observe(cache, 300, ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST, 300));
+        assertEquals(1, cache.size());
+        assertTrue(cache.queryNearAsScreenDetections(1, "surface",
+                ContentSpaceRegionCache.VISUAL_TTL_MS + 101, 0, 0, 1000, 2000, 1000, 2000).isEmpty());
+    }
+
+    @Test public void equalClockWithoutSharedCaptureCannotClaimQuality() {
+        var cache = new ContentSpaceRegionCache();
+        observe(cache, 270, fast(CaptureTimeReference.accessibility(true, 210, 250, 260)), fastHit());
+        observe(cache, 280, quality(CaptureTimeReference.accessibility(true, 210, 250, 260)), avatar(true));
+        observe(cache, 300, ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST, 300));
+        observe(cache, 400, ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST, 400));
+        assertEquals(0, cache.size());
+    }
+
     @Test public void fastMissesNeverEraseConfirmedQualityAvatar() {
         ContentSpaceRegionCache cache = confirmed();
         for (long time = 200; time < 3000; time += 100) {

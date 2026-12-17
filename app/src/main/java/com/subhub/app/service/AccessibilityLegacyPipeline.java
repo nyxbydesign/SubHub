@@ -2958,7 +2958,8 @@ final class AccessibilityLegacyPipeline {
                         candidate.viewportHeight,
                         ContentSpaceRegionCache.Evidence.quality(candidate.capturedAtUptimeMillis,
                                 new BBox(inspectedTile.left(), inspectedTile.top(),
-                                        inspectedTile.width(), inspectedTile.height())).inWindow(candidate.projection),
+                                        inspectedTile.width(), inspectedTile.height())).inWindow(candidate.projection)
+                                .fromCapture(candidate.captureTime),
                         observations) : ContentSpaceRegionCache.Update.EMPTY;
                 if (update.viewportReset) qualityBackfillCoordinator.clear();
                 if (update.viewportReset) presentationRegions = Collections.emptyList();
@@ -3607,8 +3608,8 @@ final class AccessibilityLegacyPipeline {
                 renderTracks, alignment.scrollX, alignment.scrollY,
                 width, height, cacheViewport.width(), cacheViewport.height(),
                 worldCacheEvidence(sceneCommit == null ? null : sceneCommit.kind(),
-                        inferenceMotionGeneration == cameraState.pose().generation(), candidate.capturedAtUptimeMillis)
-                        .inWindow(candidate.projection),
+                        inferenceMotionGeneration == cameraState.pose().generation(), candidate.screenshotUptimeMillis)
+                        .inWindow(candidate.projection).fromCapture(candidate.captureTime),
                 sceneCommit == null ? "legacy-fast" : sceneCommit.kind().name(),
                 candidate.visualDocumentEpoch, candidate.scrollSurfaceKey,
                 inferenceMotionGeneration, !capturePhaseUncertain);

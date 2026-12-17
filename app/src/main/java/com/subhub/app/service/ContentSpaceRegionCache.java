@@ -39,7 +39,8 @@ final class ContentSpaceRegionCache {
     private static final int INDEX_NODE_CAPACITY = MAX_ENTRIES * MAX_BUCKETS_PER_ENTRY;
 
     /* Conservative Java-heap estimate for dynamic metadata, not a pixel buffer size. */
-    private static final int ENTRY_FIXED_METADATA_BYTES = 80;
+    // Budget for the timing reference even when many entries share the same source.
+    private static final int ENTRY_FIXED_METADATA_BYTES = 80 + 64;
     private static final int RENDER_SOURCE_REFERENCE_METADATA_BYTES = 128;
     private static final int STRING_OBJECT_BYTES = 24;
     private static final int STRING_CHAR_BYTES = 2;
@@ -62,6 +63,10 @@ final class ContentSpaceRegionCache {
     private final boolean[] dormantUntilDeparture = new boolean[MAX_ENTRIES];
     private final boolean[] qualityConfirmedEntries = new boolean[MAX_ENTRIES];
     private final long[] lastEvidenceSourceUptime = new long[MAX_ENTRIES];
+    private final CaptureTimeReference[] lastCapture = new CaptureTimeReference[MAX_ENTRIES];
+    private final byte[] lastLane = new byte[MAX_ENTRIES];
+    private final boolean[] durableHit = new boolean[MAX_ENTRIES];
+    private int withdrawnCount;
     private final RenderSourceReference[] renderSourceReferences = new RenderSourceReference[MAX_ENTRIES];
     private final long[] lastSeenUptimeMillis = new long[MAX_ENTRIES];
     private final int[] inViewContradictions = new int[MAX_ENTRIES];
@@ -153,7 +158,7 @@ final class ContentSpaceRegionCache {
 
         long now = Math.max(0L, nowUptimeMillis);
         int evicted = activateContext(documentEpoch, safeSurface);
-        evicted += evictExpired(now);
+        evicted += evictExpired(now, evidence.sourceUptime);
         int stamp = nextSceneStamp();
         int inserted = 0;
         int updated = 0;
@@ -177,11 +182,23 @@ final class ContentSpaceRegionCache {
                 int match = findMatch(documentEpoch, safeSurface, observation,
                         category, worldX, worldY, worldWidth, worldHeight);
                 if (match >= 0) {
-                    if (evidence.sourceUptime < lastEvidenceSourceUptime[match]
-                            || evidence.sourceUptime == lastEvidenceSourceUptime[match]
-                            && observedSceneStamp[match] != stamp) continue;
+                    if (evidence.sourceUptime < lastEvidenceSourceUptime[match]) continue;
+                    boolean sameTime = evidence.sourceUptime == lastEvidenceSourceUptime[match];
+                    if (sameTime && observedSceneStamp[match] != stamp) {
+                        // Only the other lane of this exact screenshot may correct its first result.
+                        // A promoted detail hit upgrades authority without moving or renewing a hit.
+                        if (evidence.capture == null || evidence.capture != lastCapture[match]
+                                || evidence.lane == lastLane[match]) continue;
+                        if (durableHit[match]) {
+                            if (evidence.lane == Evidence.QUALITY && observation.qualityConfirmed) {
+                                qualityConfirmedEntries[match] = true;
+                            }
+                            continue;
+                        }
+                    }
+                    if (withdrawn(match)) withdrawnCount--;
                     observedSceneStamp[match] = stamp;
-                    lastEvidenceSourceUptime[match] = evidence.sourceUptime;
+                    recordEvidence(match, evidence, observation.cacheable());
                     inViewContradictions[match] = 0;
                     // A fresh unpromoted hit can contradict a miss, but cannot create a
                     // durable region, move its geometry or renew its positive lifetime.
@@ -219,7 +236,7 @@ final class ContentSpaceRegionCache {
                         sourceAnchor, worldX, worldY, worldWidth, worldHeight, now, exactBytes);
                 observedSceneStamp[slot] = stamp;
                 qualityConfirmedEntries[slot] = observation.qualityConfirmed;
-                lastEvidenceSourceUptime[slot] = evidence.sourceUptime;
+                recordEvidence(slot, evidence, true);
                 inserted++;
             }
         }
@@ -244,15 +261,28 @@ final class ContentSpaceRegionCache {
                         || evidence.inspected != null && !fullyCovered(slot, inspectedWorld)
                         || !intersects(worldXs[slot], worldYs[slot], worldWidths[slot],
                         worldHeights[slot], viewLeft, viewTop, viewRight, viewBottom)) continue;
-                lastEvidenceSourceUptime[slot] = evidence.sourceUptime;
+                recordEvidence(slot, evidence, false);
                 inViewContradictions[slot]++;
-                if (inViewContradictions[slot] >= REQUIRED_IN_VIEW_CONTRADICTIONS) {
-                    removeEntry(slot);
+                if (withdrawn(slot)) {
+                    // Hide immediately. Keep the bounded slot only for a racing sibling hit.
+                    withdrawnCount++;
+                    if (evidence.capture == null) removeEntry(slot);
                     evicted++;
                 }
             }
         }
         return new Update(inserted, updated, evicted, false);
+    }
+
+    private void recordEvidence(int slot, Evidence evidence, boolean durable) {
+        lastEvidenceSourceUptime[slot] = evidence.sourceUptime;
+        lastCapture[slot] = evidence.capture;
+        lastLane[slot] = (byte) evidence.lane;
+        durableHit[slot] = durable;
+    }
+
+    private boolean withdrawn(int slot) {
+        return inViewContradictions[slot] >= REQUIRED_IN_VIEW_CONTRADICTIONS;
     }
 
     private boolean fullyCovered(int slot, int[] coverage) {
@@ -267,9 +297,20 @@ final class ContentSpaceRegionCache {
         final int lane;
         final long sourceUptime;
         final BBox inspected;
+        final CaptureTimeReference capture;
 
         private Evidence(int lane, long sourceUptime, BBox inspected) {
+            this(lane, sourceUptime, inspected, null);
+        }
+
+        private Evidence(int lane, long sourceUptime, BBox inspected, CaptureTimeReference capture) {
             this.lane = lane; this.sourceUptime = sourceUptime; this.inspected = inspected;
+            this.capture = capture;
+        }
+
+        // The API stamp orders screenshots. Only the shared capture instance joins the two lanes.
+        Evidence fromCapture(CaptureTimeReference source) {
+            return new Evidence(lane, source.valid ? source.reportedUptimeMillis : -1L, inspected, source);
         }
 
         static Evidence full(int lane, long sourceUptime) {
@@ -284,8 +325,8 @@ final class ContentSpaceRegionCache {
             BBox local = inspected == null
                     ? new BBox(0, 0, viewport.width(), viewport.height()) : inspected;
             BBox covered = viewport.inspected(local);
-            return covered.getArea() > 0 ? new Evidence(lane, sourceUptime, covered)
-                    : full(NONE, sourceUptime);
+            return covered.getArea() > 0 ? new Evidence(lane, sourceUptime, covered, capture)
+                    : new Evidence(NONE, sourceUptime, null, capture);
         }
 
         static Evidence quality(long sourceUptime, BBox inspected) {
@@ -299,7 +340,7 @@ final class ContentSpaceRegionCache {
     /** Only the camera of a completed query in this geometry can cover another scroll step. */
     synchronized boolean needsViewportQuery(long document, String surface, long cameraX, long cameraY,
             int width, int height, int displayWidth, int displayHeight) {
-        if (entryCount == 0) return false;
+        if (size() == 0) return false;
         return !queried || document != activeDocumentEpoch || !activeSurfaceKey.equals(surface)
                 || !geometryMatches(width, height, displayWidth, displayHeight)
                 || Math.abs(cameraX - queryX) >= Math.max(96L, viewportWidth / 3L)
@@ -331,8 +372,8 @@ final class ContentSpaceRegionCache {
         queryX = cameraX;
         queryY = cameraY;
         queried = true;
-        evictExpired(Math.max(0L, nowUptimeMillis));
-        if (entryCount == 0) return Collections.emptyList();
+        evictExpired(Math.max(0L, nowUptimeMillis), -1L);
+        if (size() == 0) return Collections.emptyList();
         armDormantAfterViewportDeparture(cameraX, cameraY);
 
         long horizontalMargin = Math.max(viewportWidth / 2L, 1L);
@@ -407,7 +448,7 @@ final class ContentSpaceRegionCache {
     }
 
     synchronized int clear() {
-        int removed = entryCount;
+        int removed = size();
         clearEntries();
         sourceWidth = 0;
         sourceHeight = 0;
@@ -420,7 +461,7 @@ final class ContentSpaceRegionCache {
         return removed;
     }
 
-    synchronized int size() { return entryCount; }
+    synchronized int size() { return entryCount - withdrawnCount; }
 
     /** Conservative live metadata estimate; it never exceeds {@link #MAX_METADATA_BYTES}. */
     synchronized int metadataBytes() { return metadataByteCount; }
@@ -522,7 +563,7 @@ final class ContentSpaceRegionCache {
             contextSet = true;
         } else if (activeDocumentEpoch != documentEpoch
                 || !activeSurfaceKey.equals(surfaceKey)) {
-            removed = entryCount;
+            removed = size();
             clearEntries();
         }
         activeDocumentEpoch = documentEpoch;
@@ -534,17 +575,22 @@ final class ContentSpaceRegionCache {
         return removed;
     }
 
-    private int evictExpired(long nowUptimeMillis) {
+    private int evictExpired(long nowUptimeMillis, long incomingSource) {
         int removed = 0;
         for (int slot = 0; slot < MAX_ENTRIES; slot++) {
             if (!used[slot]) continue;
+            if (withdrawn(slot) && (incomingSource > lastEvidenceSourceUptime[slot]
+                    || nowUptimeMillis - lastEvidenceSourceUptime[slot] > QualityBackfillCoordinator.DEFAULT_MAX_AGE_MS)) {
+                removeEntry(slot);
+                continue; // Already counted at withdrawal.
+            }
             long lastSeen = lastSeenUptimeMillis[slot];
             long age = nowUptimeMillis >= lastSeen ? nowUptimeMillis - lastSeen : 0L;
             long ttl = isAnchoredText(categories[slot]) && sourceAnchors[slot] != null
                     ? ANCHORED_TEXT_TTL_MS : VISUAL_TTL_MS;
             if (age > ttl) {
+                if (!withdrawn(slot)) removed++;
                 removeEntry(slot);
-                removed++;
             }
         }
         return removed;
@@ -704,8 +750,8 @@ final class ContentSpaceRegionCache {
                 || (long) metadataByteCount + candidateBytes > MAX_METADATA_BYTES) {
             int victim = lruHead;
             if (victim < 0) return -1;
+            if (!withdrawn(victim)) removed++;
             removeEntry(victim);
-            removed++;
         }
         return removed;
     }
@@ -717,8 +763,8 @@ final class ContentSpaceRegionCache {
             int victim = lruHead;
             if (victim == protectedSlot) victim = lruNext[victim];
             if (victim < 0) return -1;
+            if (!withdrawn(victim)) removed++;
             removeEntry(victim);
-            removed++;
         }
         return removed;
     }
@@ -731,6 +777,8 @@ final class ContentSpaceRegionCache {
     private void removeEntry(int slot) {
         if (!used[slot]) return;
         removeFromIndex(slot);
+        if (withdrawn(slot)) withdrawnCount--;
+        lastCapture[slot] = null;
         int previous = lruPrevious[slot];
         int next = lruNext[slot];
         if (previous >= 0) lruNext[previous] = next;
@@ -754,7 +802,7 @@ final class ContentSpaceRegionCache {
 
     private int clearEntries() {
         queried = false;
-        int removed = entryCount;
+        int removed = size();
         for (int slot = 0; slot < MAX_ENTRIES; slot++) {
             classNames[slot] = null;
             categories[slot] = null;
@@ -768,6 +816,8 @@ final class ContentSpaceRegionCache {
             used[slot] = false;
             entryMetadataBytes[slot] = 0;
         }
+        Arrays.fill(lastCapture, null);
+        withdrawnCount = 0;
         entryCount = 0;
         lruHead = -1;
         lruTail = -1;
@@ -960,6 +1010,7 @@ final class ContentSpaceRegionCache {
 
     /** Backfill evidence stays invisible in its source viewport, then arms after departure. */
     private boolean suppressUntilViewportDeparture(int slot, long cameraX, long cameraY) {
+        if (withdrawn(slot)) return true;
         if (!dormantUntilDeparture[slot]) return false;
         boolean stillInSourceViewport = intersects(
                 worldXs[slot], worldYs[slot], worldWidths[slot], worldHeights[slot],
