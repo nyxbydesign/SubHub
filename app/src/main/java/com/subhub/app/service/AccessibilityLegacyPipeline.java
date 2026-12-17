@@ -3789,11 +3789,13 @@ final class AccessibilityLegacyPipeline {
                 if (firstOverlayReported.compareAndSet(false, true)) {
                     Log.i(TAG, "STARTUP session=" + activeStartupSession
                             + " phase=first-fast-overlay uptimeMs=" + publishedAt);
-                                        // Session/provider construction can contend for the same
-                                        // resources as the
-                                        // fast lane. Optional refinement starts only after coverage
-                                        // is visible.
-                                        scheduleQualityDetectorInitialization(detectorConfig);
+                    // The presenter runs inside the display tick. Let this traversal
+                    // finish before optional provider startup competes with the first draw.
+                    main.post(() -> {
+                        if (isCurrentCapture(requestedEpoch)) {
+                            scheduleQualityDetectorInitialization(detectorConfig);
+                        }
+                    });
                 }
                 VisualGeometryDelta geometry = recordVisualGeometry(renderTracks);
                 DiagnosticsRepository.recordPublishDelay(DIAGNOSTICS_MODE, publishDelay);
