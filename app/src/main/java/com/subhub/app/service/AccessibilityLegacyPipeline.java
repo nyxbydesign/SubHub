@@ -455,13 +455,14 @@ final class AccessibilityLegacyPipeline {
     private final AtomicBoolean ocrConfirmationRequested = new AtomicBoolean();
     private final AtomicReference<Bitmap> activeOcrBitmap = new AtomicReference<>();
     private final CaptureEpoch captureEpoch = new CaptureEpoch();
-    private final AccessibilityScrollMotionResolver scrollMotionResolver =
-            new AccessibilityScrollMotionResolver();
-    private final ScrollCompanionDeduplicator scrollCompanionDeduplicator =
-            new ScrollCompanionDeduplicator();
+    static final class ScrollHistory {
+        final AccessibilityScrollMotionResolver resolver = new AccessibilityScrollMotionResolver();
+        final ScrollCompanionDeduplicator companions = new ScrollCompanionDeduplicator();
+        final ScrollDeltaStabilizer direction = new ScrollDeltaStabilizer();
+    }
+    private volatile ScrollHistory scrollHistory = new ScrollHistory();
     private final AccessibilitySurfaceIdentityResolver scrollSurfaceIdentityResolver =
             new AccessibilitySurfaceIdentityResolver();
-    private final ScrollDeltaStabilizer scrollDeltaStabilizer = new ScrollDeltaStabilizer();
     private final RenderSourceTimeline renderSourceTimeline = new RenderSourceTimeline();
     private final AtomicReference<RenderSourceReference.Origin> renderSourceOrigin = new AtomicReference<>();
     private final ContentSpaceRegionCache contentSpaceRegionCache =
@@ -4134,6 +4135,9 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void fenceScrollInputs(String reason) {
+        // Android can reuse the same node and window across documents. Retire all three
+        // histories together so an in-flight callback can only update its old state.
+        scrollHistory = new ScrollHistory();
         scrollInputGeneration.incrementAndGet();
         if (scrollLookup != null) {
             if (scrollLookup.outstanding() > 1) CensorLabLog.i(TAG, "SCROLL_LOOKUP_GAP reason=" + reason);
@@ -5839,7 +5843,8 @@ final class AccessibilityLegacyPipeline {
             viewportWidth = Math.max(1, metrics.widthPixels);
             viewportHeight = Math.max(1, metrics.heightPixels);
         }
-        AccessibilityScrollMotionResolver.Motion rawMotion = scrollMotionResolver.resolve(
+        ScrollHistory history = scrollHistory;
+        AccessibilityScrollMotionResolver.Motion rawMotion = history.resolver.resolve(
                 event, viewportWidth, viewportHeight, motionSurface,
                 surfaceDecision == ScrollSurfaceHysteresis.Decision.USE_OBSERVED
                         && surfaceIdentity.ownerDepth == 0 && surfaceIdentity.isCacheable()
@@ -5858,7 +5863,7 @@ final class AccessibilityLegacyPipeline {
                 && surfaceDecision == ScrollSurfaceHysteresis.Decision.REUSE_ACTIVE
                 ? AccessibilityScrollMotionResolver.webSample(event, surfaceIdentity, activeApplicationWindowId.get(),
                         sourceTime, cameraState.pose().y(), rawMotion.dy) : null;
-        boolean companionDuplicate = scrollCompanionDeduplicator.observe(
+        boolean companionDuplicate = history.companions.observe(
                 visualDocumentEpoch.get(), surfaceTelemetryToken, observedMotionToken,
                 viewportWidth, viewportHeight,
                 surfaceCacheable && surfaceDecision == ScrollSurfaceHysteresis.Decision.USE_OBSERVED,
@@ -5875,7 +5880,7 @@ final class AccessibilityLegacyPipeline {
                     surfaceIdentity.confidence, surfaceDecision, observedMotionToken);
             return;
         }
-        ScrollDeltaStabilizer.Result filteredMotion = scrollDeltaStabilizer.filter(
+        ScrollDeltaStabilizer.Result filteredMotion = history.direction.filter(
                 rawMotion.dx, rawMotion.dy, sourceTime, viewportWidth, viewportHeight,
                 rawMotion.authoritative());
         // Trace adjustment totals remain relative to Android's original producer delta,
@@ -6685,9 +6690,6 @@ final class AccessibilityLegacyPipeline {
         // screenshotScheduler retains actual dispatch spacing across logical scene changes.
         lastOcrCompletionUptime = 0L;
         if (motionEstimator != null) motionEstimator.reset();
-        scrollMotionResolver.reset();
-        scrollCompanionDeduplicator.reset();
-        scrollDeltaStabilizer.reset();
         main.removeCallbacks(settledScrollTrace);
         lastScrollTraceEventUptime = 0L;
         touchInteractionActive = false;

@@ -383,6 +383,38 @@ public final class SceneMotionIntegrationAndroidTest {
         }
     }
 
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 28)
+    @Test public void sameWindowNavigationRetiresScrollOriginsButKeepsNewDeltas() throws Exception {
+        var service = freshPipeline();
+        AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
+        AccessibilityEvent event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_VIEW_SCROLLED);
+        try {
+            var old = ((AccessibilityLegacyPipeline.ScrollHistory) field(service, "scrollHistory")).resolver;
+            event.setScrollY(900);
+            event.setFromIndex(8);
+            event.setToIndex(17);
+            assertFalse(old.resolve(event, 600, 1000, "same").moved());
+            service.invalidateProvisionalDocument();
+            var current = ((AccessibilityLegacyPipeline.ScrollHistory) field(service, "scrollHistory")).resolver;
+            assertNotSame(old, current);
+            event.setScrollY(100);
+            event.setFromIndex(1);
+            event.setToIndex(10);
+            // Control simulates a late callback still holding the retired history.
+            assertEquals(800, old.resolve(event, 600, 1000, "same").dy);
+            assertFalse(current.resolve(event, 600, 1000, "same").moved());
+            event.setScrollY(120);
+            assertEquals(-20, current.resolve(event, 600, 1000, "same").dy);
+            event.setFromIndex(2);
+            event.setToIndex(11);
+            assertEquals(-100, current.resolve(event, 600, 1000, "same").dy);
+            service.invalidateProvisionalDocument();
+            var next = ((AccessibilityLegacyPipeline.ScrollHistory) field(service, "scrollHistory")).resolver;
+            event.setScrollDeltaY(-45);
+            assertEquals(45, next.resolve(event, 600, 1000, "same").dy);
+        } finally { event.recycle(); }
+    }
+
     @Test public void obsoleteLookupRecoveryCannotResetNewerDocument() throws Exception {
         AccessibilityLegacyPipeline service = freshPipeline();
         long now = SystemClock.uptimeMillis();
