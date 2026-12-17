@@ -1,37 +1,92 @@
-<p align="center"><img src="app/src/main/res/drawable-nodpi/ic_launcher_foreground.png" width="92" alt="" /></p>
-<h1 align="center">SubHub</h1>
-<p align="center"><strong>One Contract, two Android workspaces.</strong><br/>
-Agree on limits, run sessions, review tasks and spend earned Points together.</p>
+<h1 align="center"><img src="docs/brand/date-night.svg" width="100%" alt="SubHub for Android · Your rules. Your rituals. Your rewards." /></h1>
+
+<p align="center">
+  <strong>For D/s couples who like a little structure with their flirting.</strong><br/>
+  Set a Contract together, trade check-ins for Points and decide who gets the aux tonight.
+</p>
 
 <p align="center">
   <a href="https://github.com/nyxbydesign/SubHub/releases/latest"><strong>Download for Android</strong></a> ·
-  <a href="#get-started">Get started</a> ·
-  <a href="docs/screenshots/walkthrough/README.md">Gallery</a> ·
+  <a href="#get-started">Pair your phones</a> ·
+  <a href="#explore-the-app">All features</a> ·
+  <a href="#privacy-and-control">Privacy</a> ·
   <a href="#updates-and-development">Build</a>
 </p>
 
-<p align="center">
-  <a href="docs/screenshots/walkthrough/dom-overview.webp"><img src="docs/screenshots/walkthrough/dom-overview.webp" width="31%" alt="Dom overview" /></a>
-  <a href="docs/screenshots/walkthrough/sub-overview.webp"><img src="docs/screenshots/walkthrough/sub-overview.webp" width="31%" alt="Sub overview" /></a>
-  <a href="docs/screenshots/walkthrough/dom-subs.webp"><img src="docs/screenshots/walkthrough/dom-subs.webp" width="31%" alt="Dom subs" /></a>
-</p>
+## Friday with Mira and Kit
 
-In **Dom**, choose a partner, edit their Contract and review requests. **Sub** shows what’s active on this phone, what’s due next and what you’ve agreed to share.
+> **Mira · Dom** “Two mugs, one film. I’m picking the genre.”<br/>
+> **Kit · Sub** “Then I’m buying the veto.”
 
-Every screenshot comes from the Android app. The examples use several demo setups with synthetic profiles, tasks and balances. Tap any screen to enlarge it.
+Mira plans their rituals in **Dom**. Kit checks the rules and spends rewards in **Sub**. Each has a separate workspace, even if they share a phone.
 
 <p align="center">
-  <a href="#contract">Contract</a> · <a href="#censor">Censor</a> · <a href="#atmosphere">Atmosphere</a> ·
-  <a href="#tasks">Tasks</a> · <a href="#points">Points</a> · <a href="#wallet">Wallet</a> ·
-  <a href="#journal-and-progress">Journal</a> · <a href="#privacy-and-control">Privacy</a>
+  <a href="docs/screenshots/walkthrough/contract.png"><img src="docs/screenshots/walkthrough/contract.png" width="31%" alt="Kit’s Contract with Mira, 12 filters and two limits" /></a>
+  <a href="docs/screenshots/walkthrough/rituals.png"><img src="docs/screenshots/walkthrough/rituals.png" width="31%" alt="Mira’s Tasks for Kit with two routines and a one-time assignment" /></a>
+  <a href="docs/screenshots/walkthrough/points-overview-native.png"><img src="docs/screenshots/walkthrough/points-overview-native.png" width="31%" alt="Kit’s shop and inventory after spending 70 Points" /></a>
 </p>
+
+*Mira and Kit are fictional. Their screens are real Android captures with demo data. Tap any screen to open it at full size.*
+
+## <img src="docs/brand/contract.svg" width="28" alt="" /> Their Contract
+
+Mira asks for fewer distractions before the film. Kit wants time for trailers. They agree on **20 minutes of Chrome** and **40 minutes of YouTube** each day. Two separate clocks mean a long search for the perfect cookie recipe won’t eat into trailer time.
+
+<p align="center">
+  <a href="docs/screenshots/walkthrough/limits.png"><img src="docs/screenshots/walkthrough/limits.png" width="42%" alt="Individual daily allowances for Chrome and YouTube with the shared limit off" /></a>
+  <a href="docs/screenshots/walkthrough/filters.png"><img src="docs/screenshots/walkthrough/filters.png" width="42%" alt="Kit’s High detection, Blackout and App Mode settings" /></a>
+</p>
+
+- **Out of minutes?** Kit can request more. Mira can decline or grant an extension just for today. A shared allowance is also available if you prefer one pool.
+- **Set the mood.** They use High detection with Blackout in App Mode. Kit leaves Whispers on and opts out of Popup Storm. Gagging is unconfirmed in this demo.
+- **Make it mutual.** The Sub chooses which features to participate in from Profile. Agree on a stop signal and how to end a session before you start. Check the applied Contract on Sub after each change.
+
+## <img src="docs/brand/tasks.svg" width="28" alt="" /> Three little rituals
+
+| When | Mira’s request | On approval |
+| --- | --- | ---: |
+| 09:00 · Daily | **Morning check-in** — “Send one intention and one boundary for today.” | +5 |
+| 18:00 · Friday | **Set the scene** — “Set out two mugs and choose a film for us.” | +15 |
+| 22:00 · Daily | **Goodnight report** — “Tell me one thing you loved and one thing to change.” | +10 |
+
+Kit can submit a note or photo, or ask Mira to review in person. Each approved occurrence pays once. All three are still scheduled in the screenshot. Together they’re worth **30 Points**, enough for dessert and the playlist.
+
+<details>
+<summary><strong>See an example submission and review from another demo pair</strong></summary>
+
+<p align="center">
+  <a href="docs/screenshots/walkthrough/sub-tasks.webp"><img src="docs/screenshots/walkthrough/sub-tasks.webp" width="31%" alt="Daily check-in awaiting review" /></a>
+  <a href="docs/screenshots/walkthrough/sub-task-proof.webp"><img src="docs/screenshots/walkthrough/sub-task-proof.webp" width="31%" alt="Sub preparing a photo and a note" /></a>
+  <a href="docs/screenshots/walkthrough/dom-task-review.webp"><img src="docs/screenshots/walkthrough/dom-task-review.webp" width="31%" alt="Dom reviewing the submitted proof" /></a>
+</p>
+
+Choose a single date or repeat on selected weekdays. The week view keeps each occurrence separate. Editing a routine preserves earlier submissions. [Scheduling, deadlines and review](docs/tasks.md)
+
+</details>
+
+## <img src="docs/brand/points.svg" width="28" alt="" /> Kit’s little luxuries
+
+Mira adds **190 Points** as a separate *Friday treats* bonus. Kit immediately tests the limits of her generosity.
+
+<p align="center">
+  <a href="docs/screenshots/walkthrough/shop.png"><img src="docs/screenshots/walkthrough/shop.png" width="31%" alt="Dessert and movie veto pending sync with 45 Points held" /></a>
+  <a href="docs/screenshots/walkthrough/points-inventory-native.png"><img src="docs/screenshots/walkthrough/points-inventory-native.png" width="31%" alt="Kit’s three rewards with Request use and Use actions" /></a>
+  <a href="docs/screenshots/walkthrough/points-history-native.png"><img src="docs/screenshots/walkthrough/points-history-native.png" width="31%" alt="Mira’s view of Kit’s purchases and playlist redemption" /></a>
+</p>
+
+| In the shop | Price | What happens next |
+| --- | ---: | --- |
+| Dessert first | 5 | Kit requests it. Mira gets to say yes to cookies before dinner. |
+| Date night veto | 40 | Mira approves a change of film. The third sequel can wait. |
+| Pick the playlist | 25 | Kit taps **Use**. No second approval needed. |
+
+The first two purchases hold **45 Points** while they sync. Once all three settle, Kit has **120 left**. Mira can return the playlist reward to Inventory from History if the speakers die halfway through dinner.
+
+You can also offer extra app time or a temporary feature pause. Pick an icon, set the price and decide which rewards need approval. **Points are for play.** Agreeing to a film and consenting to a scene are separate decisions. Either partner can always say stop.
 
 ## Get started
 
-<p align="center">
-  <a href="docs/screenshots/walkthrough/tour.png"><img src="docs/screenshots/walkthrough/tour.png" width="42%" alt="Choose Sub and Dom roles" /></a>
-  <a href="docs/screenshots/walkthrough/setup-sub.png"><img src="docs/screenshots/walkthrough/setup-sub.png" width="42%" alt="Setting a PIN for switching to Dom" /></a>
-</p>
+<img src="docs/brand/people.svg" width="28" alt="" /> **Choose your roles together**
 
 1. Install SubHub on **Android 8.0 or newer**. Choose the `-universal.apk` file if you’re unsure which APK to use. Each release includes SHA-256 checksums.
 2. Select **Dom**, **Sub**, or both roles. Selecting both gives you separate workspaces on one device and asks you to set a PIN for switching from Sub to Dom.
@@ -40,38 +95,39 @@ Every screenshot comes from the Android app. The examples use several demo setup
 
 On separate phones, check the applied Contract after a change. If a phone is offline, the update can still be waiting to sync.
 
+<details>
+<summary><strong>Setup, roles and keyholder codes</strong></summary>
+
 <p align="center">
-  <a href="docs/screenshots/walkthrough/dom-paired-profile.webp"><img src="docs/screenshots/walkthrough/dom-paired-profile.webp" width="42%" alt="Dom paired profile" /></a>
-  <a href="docs/screenshots/walkthrough/sub-keyholder.webp"><img src="docs/screenshots/walkthrough/sub-keyholder.webp" width="42%" alt="Sub keyholder" /></a>
+  <a href="docs/screenshots/walkthrough/tour.png"><img src="docs/screenshots/walkthrough/tour.png" width="42%" alt="Selecting roles" /></a>
+  <a href="docs/screenshots/walkthrough/setup-sub.png"><img src="docs/screenshots/walkthrough/setup-sub.png" width="42%" alt="PIN setup for switching to Dom" /></a>
 </p>
 
 **Keyholder codes** · When using an authenticator, scan the setup code and confirm with a fresh six-digit code. Keep automatic time enabled on both phones.
 
 **Trying it solo?** Open Demo Sub to explore a local profile. Its sessions, limits and ledger stay separate from a paired person’s records.
 
-## Contract
+</details>
 
-**Dom sets the terms. Sub checks what arrived.** Choose apps, duration and features, then apply the Contract. A delivered change can still be waiting for artwork or for the other phone to apply it.
+## Explore the app
 
-<p align="center">
-  <a href="docs/screenshots/walkthrough/dom-contract.webp"><img src="docs/screenshots/walkthrough/dom-contract.webp" width="42%" alt="Dom contract" /></a>
-  <a href="docs/screenshots/walkthrough/dom-apps.webp"><img src="docs/screenshots/walkthrough/dom-apps.webp" width="42%" alt="Dom apps" /></a>
-</p>
+The [full screen gallery](docs/screenshots/walkthrough/README.md) and the examples below use additional demo profiles. Open a section to see the settings on each side.
 
-### Daily limits and extra time
-
-Chrome gets **20 minutes** and Google Play Store gets **10 minutes** each day. After 12 minutes in Chrome, 8 remain. The store still has all 10. Switch to a shared allowance to let both draw from one pool.
-
-When an app runs out of time, Sub can request more. Dom can decline or grant an extension for today. An extra 5 minutes tonight leaves tomorrow’s allowance unchanged.
+<details>
+<summary><strong>Contract · included apps, session duration and remote controls</strong></summary>
 
 <p align="center">
-  <a href="docs/screenshots/walkthrough/dom-limits.webp"><img src="docs/screenshots/walkthrough/dom-limits.webp" width="42%" alt="Dom limits" /></a>
-  <a href="docs/screenshots/walkthrough/sub-contract.webp"><img src="docs/screenshots/walkthrough/sub-contract.webp" width="42%" alt="Sub contract" /></a>
+  <a href="docs/screenshots/walkthrough/dom-contract.webp"><img src="docs/screenshots/walkthrough/dom-contract.webp" width="31%" alt="Dom editing a Contract" /></a>
+  <a href="docs/screenshots/walkthrough/dom-apps.webp"><img src="docs/screenshots/walkthrough/dom-apps.webp" width="31%" alt="App selection" /></a>
+  <a href="docs/screenshots/walkthrough/dom-paired-profile.webp"><img src="docs/screenshots/walkthrough/dom-paired-profile.webp" width="31%" alt="Paired Sub profile" /></a>
 </p>
 
 **Session controls** · With the Sub’s Hardcore control consent and App Mode ready, Dom can start a permanent session using the applied Contract. Dom can also end the observed active session from the paired profile. [Remote controls and recovery](docs/remote-pairing.md#shared-information-and-controls)
 
-## Censor
+</details>
+
+<details>
+<summary><strong>Censor · live filters, presets and photo or video exports</strong></summary>
 
 Choose which images and visible text to cover in the included apps. Detection runs on the phone. **App Mode** uses Accessibility. **Screen Capture** uses Android’s capture permission. Detection can miss content, especially during fast movement.
 
@@ -97,7 +153,10 @@ Keep the same filters and change how covered regions look. Try a blur, pixelatio
   <a href="docs/screenshots/walkthrough/presets.png"><img src="docs/screenshots/walkthrough/presets.png" width="42%" alt="Presets" /></a>
 </p>
 
-## Atmosphere
+</details>
+
+<details>
+<summary><strong>Atmosphere · Whispers, Popup Storm and Gagging</strong></summary>
 
 <p align="center">
   <a href="docs/screenshots/walkthrough/whispers.png"><img src="docs/screenshots/walkthrough/whispers.png" width="42%" alt="Whispers" /></a>
@@ -117,43 +176,10 @@ Keep the same filters and change how covered regions look. Try a blur, pixelatio
 
 **Keyboard settings** belong to this phone. Preview English and German layouts, change suggestions, key sizes and colors, or manage clipboard shortcuts. Turning off clipboard history stops new collection and keeps existing pins.
 
-## Tasks
+</details>
 
-For the daily **Evening check-in**, Sub sends a photo and a note, then Dom reviews the submission. A pending review earns no Points yet.
-
-<p align="center">
-  <a href="docs/screenshots/walkthrough/sub-tasks.webp"><img src="docs/screenshots/walkthrough/sub-tasks.webp" width="31%" alt="Sub tasks" /></a>
-  <a href="docs/screenshots/walkthrough/sub-task-proof.webp"><img src="docs/screenshots/walkthrough/sub-task-proof.webp" width="31%" alt="Sub task proof" /></a>
-  <a href="docs/screenshots/walkthrough/dom-task-review.webp"><img src="docs/screenshots/walkthrough/dom-task-review.webp" width="31%" alt="Dom task review" /></a>
-</p>
-
-Mix one-time assignments with weekday routines. For example, give **5 Points** for a daily check-in and **15** for packing the telescope on Friday. The week view shows each occurrence. Changing a routine keeps earlier submissions intact. [Deadlines, proof and review](docs/tasks.md)
-
-## Points
-
-Each approved task earns its reward once. Dom can also give a bonus. Follow the **190-point Friday bonus** through the shop.
-
-<p align="center">
-  <a href="docs/screenshots/walkthrough/shop.png"><img src="docs/screenshots/walkthrough/shop.png" width="42%" alt="Two purchases waiting to sync with 45 Points held" /></a>
-  <a href="docs/screenshots/walkthrough/points-overview-native.png"><img src="docs/screenshots/walkthrough/points-overview-native.png" width="42%" alt="Shop with 120 available and 70 spent" /></a>
-</p>
-
-| Purchase | Price | How to use it |
-| --- | ---: | --- |
-| Pick dessert | 5 | Request approval |
-| Movie night | 40 | Request approval |
-| Choose music | 25 | Use directly |
-
-The first two purchases put **45 on hold**, leaving **145 available** while they sync. After all three purchases settle, **70 spent** and **120 available** add up to the original 190. Sub uses *Choose music*. Dom can return it to Inventory from History.
-
-<p align="center">
-  <a href="docs/screenshots/walkthrough/points-inventory-native.png"><img src="docs/screenshots/walkthrough/points-inventory-native.png" width="42%" alt="Inventory with two approval requests and one direct use" /></a>
-  <a href="docs/screenshots/walkthrough/points-history-native.png"><img src="docs/screenshots/walkthrough/points-history-native.png" width="42%" alt="Dom history with the option to return Choose music" /></a>
-</p>
-
-Dom sets prices, item icons and approval rules. Sub can buy rewards in the shop, keep them in Inventory and use them later. A custom reward can mean choosing dessert. Other items can grant app time or pause selected features. Activity records what happened.
-
-## Wallet
+<details>
+<summary><strong>Wallet · Tributes, caps and paid pauses</strong></summary>
 
 **Points and payments are separate.** A movie-night reward uses Points. An optional Tribute uses Wallet. Dom can set rules, spending caps and paid pauses. Sub can inspect the terms and settle eligible Tributes through PayPal.
 
@@ -164,7 +190,10 @@ Dom sets prices, item icons and approval rules. Sub can buy rewards in the shop,
 
 An assessed Tribute and a completed payment appear separately. Auto-Pay during permanent sessions requires separate local consent. [Wallet and Tributes](docs/paypal-penance.md) · [PayPal setup](docs/paypal-setup.md)
 
-## Journal and progress
+</details>
+
+<details>
+<summary><strong>Journal · private notes, sharing, statistics and achievements</strong></summary>
 
 Write a private note, record a voice entry or add an attachment. Both roles can share individual entries with a paired person. For example, share *“Three meteors before the tea went cold”* and keep the rest of the night’s notes private.
 
@@ -177,6 +206,8 @@ Write a private note, record a voice entry or add an attachment. Both roles can 
 
 Open **Profile** for statistics and achievements. Dom’s [Activity](docs/remote-pairing.md#activity) shows tracked app visits, limits reached, assessed Tributes and verified payments. Check when the other phone last synced before treating those records as current.
 
+</details>
+
 ## Privacy and control
 
 Detection runs on-device. Paired devices exchange supported data over encrypted peer connections. A relay can carry the encrypted traffic when a direct connection is unavailable. Pending changes stay on the devices until they reconnect.
@@ -187,7 +218,8 @@ The optional **Device Access** feature requires Hardcore Mode, separate Sub appr
 
 With the corresponding permissions, Device Access can share contacts, messages, notifications, apps, files and a current device status snapshot. Switching it off stops future access. Files already downloaded stay with the recipient.
 
-### Settings on each phone
+<details>
+<summary><strong>Settings · App Lock, Discreet Mode, notifications and diagnostics</strong></summary>
 
 **App Lock** uses the phone’s biometric or screen lock. **Discreet Mode** uses a neutral launcher icon and name, plain notifications and hidden Recents previews. Android settings can still identify SubHub.
 
@@ -203,6 +235,8 @@ Choose which notifications to receive, check Android permissions in Device Setup
   <a href="docs/screenshots/walkthrough/diagnostics.png"><img src="docs/screenshots/walkthrough/diagnostics.png" width="31%" alt="Diagnostics" /></a>
   <a href="docs/screenshots/walkthrough/updates.png"><img src="docs/screenshots/walkthrough/updates.png" width="31%" alt="Updates" /></a>
 </p>
+
+</details>
 
 ## Updates and development
 
