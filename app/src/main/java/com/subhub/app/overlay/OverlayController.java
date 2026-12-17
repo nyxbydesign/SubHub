@@ -280,6 +280,11 @@ public final class OverlayController implements AutoCloseable {
         });
     }
 
+    /** Withdraw only supplemental geometry when its document is retired. */
+    public void clearWorldCache() {
+        dependencies.command(view::clearWorldCache);
+    }
+
     /** Re-queries scroll memory while preserving live geometry and the current source frame. */
     public void updateWorldCache(
             List<Detection> cachedRegions,

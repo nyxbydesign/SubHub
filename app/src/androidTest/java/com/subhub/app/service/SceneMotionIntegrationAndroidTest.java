@@ -49,9 +49,13 @@ public final class SceneMotionIntegrationAndroidTest {
         var check = new java.util.concurrent.FutureTask<Void>(() -> {
             try (var overlay = new com.subhub.app.overlay.OverlayController(instrumentation.getTargetContext())) {
                 AccessibilityPipelineFixture.set(service, "overlay", overlay);
-                for (String action : List.of("expiry", "motion", "navigation")) {
+                AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
+                for (String action : List.of("expiry", "motion", "navigation", "document")) {
+                    AccessibilityPipelineFixture.set(service, "activeScrollSurfaceKey", "feed");
                     exerciseTemporaryCoverage(service, overlay, action);
                 }
+            } finally {
+                AccessibilityPipelineFixture.set(service, "overlay", null);
             }
             return null;
         });
@@ -71,7 +75,8 @@ public final class SceneMotionIntegrationAndroidTest {
                 Detection.GeometryQuality.MODEL, "temporary");
         long now = SystemClock.uptimeMillis();
         Object frame = construct("QualityInferenceFrame", null, null, 0L, 0L, 0L, 0L,
-                500, 1000, 320, now, 1L, 1L, "feed", 0L, true, 500, 1000, 7, null, CaptureViewport.FULL);
+                500, 1000, 320, CaptureTimeReference.accessibility(true, now, now, now),
+                1L, 1L, "feed", 0L, true, 500, 1000, 7, null, CaptureViewport.FULL);
         Object source = construct("LateQualityPresentation", frame, List.of(), now);
         Object newer = construct("LateQualityPresentation", frame, List.of(), now);
         Object basis = construct("DisplayedQualityBasis", overlay, stamp, true, List.of(), List.of(durable),
@@ -83,6 +88,36 @@ public final class SceneMotionIntegrationAndroidTest {
         slot.markDisplayed(source, basis);
         assertEquals(2, overlay.admittedCachedRegionCount(List.of(durable, temporary)));
         slot.getAndSet(newer);
+        if (action.equals("document")) {
+            var tracker = new ObjectTracker(DetectorConfig.builder().build());
+            var live = tracker.update(List.of(face(160)));
+            overlay.updateWorldWithCache(live, List.of(durable, temporary), 500, 1000,
+                    null, 0, 0, 0, 0, 500, 1000);
+            overlay.updateWorldText(List.of(new Detection("TEXT", "text_smut", 1f,
+                    new BBox(10, 500, 200, 30), true, false)), 500, 1000, 0, 0, 500, 1000);
+            Object view = field(overlay, "view");
+            Object text = field(view, "textTracks");
+            Object visual = field(view, "liveTracks");
+            assertEquals(1, ((List<?>) text).size());
+            assertEquals(1, ((List<?>) visual).size());
+            assertEquals(2, overlay.admittedCachedRegionCount(List.of(durable, temporary)));
+            service.invalidateProvisionalDocument();
+            assertNull(slot.get());
+            assertNull(slot.basis());
+            assertNull(slot.displayed());
+            assertEquals(0, overlay.admittedCachedRegionCount(List.of(durable, temporary)));
+            assertSame(text, field(view, "textTracks"));
+            assertSame(visual, field(view, "liveTracks"));
+            assertEquals(1, ((List<?>) field(view, "tracks")).size());
+            overlay.updateWorldCache(List.of(temporary), 500, 1000, 0, 0, 500, 1000);
+            Method expire = AccessibilityLegacyPipeline.class.getDeclaredMethod(
+                    "expireCurrentQualityPresentation", source.getClass());
+            expire.setAccessible(true);
+            expire.invoke(service, source);
+            assertEquals(1, overlay.admittedCachedRegionCount(List.of(temporary)));
+            assertEquals(0, overlay.admittedCachedRegionCount(List.of(durable)));
+            return;
+        }
         if (action.equals("motion")) {
             Method clear = AccessibilityLegacyPipeline.class.getDeclaredMethod(
                     "clearLateQualityPresentation", String.class, boolean.class);

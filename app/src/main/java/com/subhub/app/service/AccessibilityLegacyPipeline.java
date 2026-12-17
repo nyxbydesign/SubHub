@@ -6116,9 +6116,7 @@ final class AccessibilityLegacyPipeline {
             if (shouldInvalidateProvisionalDocument(
                     event.getEventType(), activeScrollSurfaceProvisional,
                     confirmedWindowId, activeScrollSurfaceWindowId)) {
-                invalidateWorldCache("provisional-window-state-change");
-                qualityConcurrencyGovernor.resetForDocument();
-                qualityBackfillRunner.resetPolicyState();
+                invalidateProvisionalDocument();
             }
             if (liveWindow != null) acceptApplicationWindow(liveWindow.windowId);
             if (!packageName.equals(confirmedPackage)) {
@@ -6177,6 +6175,15 @@ final class AccessibilityLegacyPipeline {
             invalidateWorldCache("application-window-change");
             lastScrollTraceEventUptime = 0L;
         }
+    }
+
+    // The window event runs on main. Retire the displayed copy before a new document can
+    // publish, without clearing live tracks, text, or the retained effect frame.
+    void invalidateProvisionalDocument() {
+        invalidateWorldCache("provisional-window-state-change");
+        clearLateQualityPresentation("provisional-window-state-change", false);
+        if (overlay != null) overlay.clearWorldCache();
+        qualityConcurrencyGovernor.resetForDocument();
     }
 
     static boolean shouldInvalidateProvisionalDocument(

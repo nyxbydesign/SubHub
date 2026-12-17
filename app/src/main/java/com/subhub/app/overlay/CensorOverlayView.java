@@ -439,15 +439,22 @@ final class CensorOverlayView extends View {
                 cachedSnapshots.add(candidate);
             }
         }
+        replaceCachedTracks(cachedSnapshots, cachedRegions == null ? 0 : cachedRegions.size());
+    }
+
+    void clearWorldCache() {
+        if (worldSpaceTracks && !cachedTracks.isEmpty()) replaceCachedTracks(Collections.emptyList(), 0);
+    }
+
+    private void replaceCachedTracks(List<RenderTrackSnapshot> cachedSnapshots, int requested) {
         cachedTracks = cachedSnapshots;
         long nowMillis = SystemClock.uptimeMillis();
         tracks = visualLayout.update(mergedVisualTracks(liveTracks, cachedTracks),
                 appearance.getSizePadding(), nowMillis);
         updateVisualSteeringForDisplay(nowMillis);
         traceVisualConsolidation(
-                liveTracks.size() + (cachedRegions == null ? 0 : cachedRegions.size()),
-                tracks.size(), liveTracks.size(), liveTracks.size(),
-                cachedRegions == null ? 0 : cachedRegions.size(), cachedTracks.size());
+                liveTracks.size() + requested, tracks.size(), liveTracks.size(), liveTracks.size(),
+                requested, cachedTracks.size());
         retainRenderAssignments();
         publishLayers(nowMillis);
     }
