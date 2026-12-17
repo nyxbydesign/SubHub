@@ -39,7 +39,7 @@ final class RenderTrackSnapshot {
         return new RenderTrackSnapshot(
                 track.getId(),
                 track.getCategory(),
-                ContentSpaceCoordinates.toWorld(track.getWorldRenderInput(), cameraX, cameraY,
+                ContentSpaceCoordinates.toWorld(track.worldLayerExtent(sourceWidth, sourceHeight), cameraX, cameraY,
                         sourceWidth, sourceHeight, viewportWidth, viewportHeight),
                 track.getVelocityX(),
                 track.getVelocityY(), false, track.getRenderSourceReference());

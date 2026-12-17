@@ -33,6 +33,23 @@ import org.junit.runner.RunWith;
 public final class CensorTapGeometryAndroidTest {
     private static final int WIDTH = 320, HEIGHT = 480;
 
+    @Test public void delayedPartialWorldMaskRestoresPixelsAndHitsBeforeAnotherInference() {
+        InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        withView(0f, view -> {
+            BBox observed = new BBox(100, 160, 120, 100);
+            var reference = RenderSourceReference.known(
+                    new RenderSourceReference.Origin(1, 2, 3, WIDTH, HEIGHT, 4), 100, 0, 0);
+            Detection edge = region(observed, "face", null)
+                    .project(observed, 0, -220, WIDTH, HEIGHT).withRenderSourceReference(reference);
+            var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+            var tracks = tracker.update(List.of(edge));
+            assertEquals(new BBox(100, 0, 120, 40), tracks.get(0).getBox());
+            view.offsetContent(0, -220, false);
+            view.setWorldTracksAndCache(tracks, List.of(), WIDTH, HEIGHT, null,
+                    0, 220, 0, 0, WIDTH, HEIGHT, null, reference);
+        }, new Rect(135, 175, 175, 195), true, view -> view.offsetContent(0, 220, false), true);
+    }
+
     @Test public void worldMaskKeepsItsStraightEdgeWhenPartiallyScrolled() {
         assertClippedLayer(false);
     }

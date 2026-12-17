@@ -89,6 +89,17 @@ public final class TrackedObject {
         return renderSourceReference.isKnown() ? rawBox : box;
     }
 
+    /** World layers move between detector commits. Clip at draw time so a reversal
+     * can reveal the rest of the same observation without changing tracker bounds. */
+    public BBox worldLayerExtent(int width, int height) {
+        BBox visibleBox = getWorldRenderInput();
+        if (!active || partial == null || partial.width != width || partial.height != height
+                || visibleBox.getArea() == 0) return visibleBox;
+        BBox observed = renderSourceReference.isKnown() ? partial.raw : partial.rendered;
+        return new BBox((int) (observed.getX() + partial.dx), (int) (observed.getY() + partial.dy),
+                observed.getWidth(), observed.getHeight());
+    }
+
     public RenderSourceReference getRenderSourceReference() { return renderSourceReference; }
     public float getConfidence() { return confidence; }
     public long getLastSeenNanos() { return lastSeenNanos; }
