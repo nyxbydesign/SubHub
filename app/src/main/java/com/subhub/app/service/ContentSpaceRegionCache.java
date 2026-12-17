@@ -101,6 +101,7 @@ final class ContentSpaceRegionCache {
     private int freeNodeCount;
     /* Reused conversion scratch; all public methods are synchronized. */
     private final int[] convertedWorld = new int[4];
+    private final int[] inspectedWorld = new int[4];
 
     private long nextEntryId = 1L;
     private int sourceWidth;
@@ -179,7 +180,7 @@ final class ContentSpaceRegionCache {
                 int worldY = convertedWorld[1];
                 int worldWidth = convertedWorld[2];
                 int worldHeight = convertedWorld[3];
-                int match = findMatch(documentEpoch, safeSurface, observation,
+                int match = findMatch(documentEpoch, safeSurface, observation, observations, evidence, cameraX, cameraY,
                         category, worldX, worldY, worldWidth, worldHeight);
                 if (match >= 0) {
                     if (evidence.sourceUptime < lastEvidenceSourceUptime[match]) continue;
@@ -192,6 +193,14 @@ final class ContentSpaceRegionCache {
                         if (durableHit[match]) {
                             if (evidence.lane == Evidence.QUALITY && observation.qualityConfirmed) {
                                 qualityConfirmedEntries[match] = true;
+                            } else if (lastLane[match] == Evidence.QUALITY
+                                    && evidence.lane == Evidence.FAST && observation.liveTrackId >= 0
+                                    && observation.cacheable()) {
+                                // Detail finished first. Keep its geometry and lifetime, but let
+                                // the confirmed live track carry this region across a camera jump.
+                                liveTrackIds[match] = observation.liveTrackId;
+                                dormantUntilDeparture[match] &= observation.deferUntilDeparture;
+                                lastLane[match] = Evidence.COMPLETE;
                             }
                             continue;
                         }
@@ -246,7 +255,6 @@ final class ContentSpaceRegionCache {
             long viewTop = cameraY;
             long viewRight = safeAdd(cameraX, viewportWidth);
             long viewBottom = safeAdd(cameraY, viewportHeight);
-            int[] inspectedWorld = new int[4];
             BBox inspected = evidence.inspected == null
                     ? new BBox(0, 0, sourceWidth, sourceHeight) : evidence.inspected;
             boolean knownCoverage = convertScreenToWorld(inspected, cameraX, cameraY,
@@ -596,7 +604,34 @@ final class ContentSpaceRegionCache {
         return removed;
     }
 
+    // Geometry can reconnect a retired track under a new ID. It cannot replace an owner
+    // that still appears in this batch, even when the neighbor is processed first.
+    private boolean reservedForOtherTrack(int slot, Observation incoming, List<Observation> batch,
+            Evidence evidence, long cameraX, long cameraY, float overlap) {
+        int owner = liveTrackIds[slot];
+        if (incoming.liveTrackId < 0 || owner == incoming.liveTrackId || batch.size() < 2) return false;
+        boolean detailFirst = evidence.lane == Evidence.FAST && evidence.capture != null
+                && lastCapture[slot] == evidence.capture && lastLane[slot] == Evidence.QUALITY
+                && durableHit[slot];
+        if (owner < 0 && !detailFirst) return false;
+        for (Observation other : batch) {
+            if (other == null || other.liveTrackId < 0 || other.liveTrackId == incoming.liveTrackId
+                    || other.framesMissing != 0 || !sameFamily(categories[slot], other.category)) continue;
+            if (other.liveTrackId == owner) return true;
+            if (!detailFirst || !other.cacheable()) continue;
+            // An unclaimed detail result belongs to the closest confirmed sibling in this
+            // screenshot. Use the same rounded world coordinates as the main overlap search.
+            if (!convertScreenToWorld(other.screenBox, cameraX, cameraY, sourceWidth, sourceHeight,
+                    viewportWidth, viewportHeight, inspectedWorld)) continue;
+            float score = intersectionOverUnion(worldXs[slot], worldYs[slot], worldWidths[slot],
+                    worldHeights[slot], inspectedWorld[0], inspectedWorld[1], inspectedWorld[2], inspectedWorld[3]);
+            if (score > overlap || score == overlap && other.liveTrackId < incoming.liveTrackId) return true;
+        }
+        return false;
+    }
+
     private int findMatch(long documentEpoch, String surfaceKey, Observation observation,
+            List<Observation> batch, Evidence evidence, long cameraX, long cameraY,
             String category, int worldX, int worldY, int worldWidth, int worldHeight) {
         /* Context is activated before this call; the arguments fence future API changes. */
         if (!contextSet || activeDocumentEpoch != documentEpoch
@@ -623,7 +658,8 @@ final class ContentSpaceRegionCache {
                     float iou = intersectionOverUnion(worldXs[candidate], worldYs[candidate],
                             worldWidths[candidate], worldHeights[candidate],
                             worldX, worldY, worldWidth, worldHeight);
-                    if (iou >= MATCH_IOU && iou > bestIou) {
+                    if (iou >= MATCH_IOU && iou > bestIou
+                            && !reservedForOtherTrack(candidate, observation, batch, evidence, cameraX, cameraY, iou)) {
                         best = candidate;
                         bestIou = iou;
                     }
@@ -640,7 +676,8 @@ final class ContentSpaceRegionCache {
                 float iou = intersectionOverUnion(worldXs[candidate], worldYs[candidate],
                         worldWidths[candidate], worldHeights[candidate],
                         worldX, worldY, worldWidth, worldHeight);
-                if (iou >= MATCH_IOU && iou > bestIou) {
+                if (iou >= MATCH_IOU && iou > bestIou
+                        && !reservedForOtherTrack(candidate, observation, batch, evidence, cameraX, cameraY, iou)) {
                     best = candidate;
                     bestIou = iou;
                 }
@@ -669,7 +706,8 @@ final class ContentSpaceRegionCache {
             float iou = intersectionOverUnion(worldXs[candidate], worldYs[candidate],
                     worldWidths[candidate], worldHeights[candidate],
                     worldX, worldY, worldWidth, worldHeight);
-            if (iou >= MATCH_IOU && iou > bestIou) {
+            if (iou >= MATCH_IOU && iou > bestIou
+                    && !reservedForOtherTrack(candidate, observation, batch, evidence, cameraX, cameraY, iou)) {
                 best = candidate;
                 bestIou = iou;
             }

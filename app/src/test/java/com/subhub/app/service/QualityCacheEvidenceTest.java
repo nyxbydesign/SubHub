@@ -50,6 +50,102 @@ public final class QualityCacheEvidenceTest {
         return ContentSpaceRegionCache.Evidence.quality(source.reportedUptimeMillis, FULL).fromCapture(source);
     }
 
+    private static ContentSpaceRegionCache.Observation tracked(int id, int x, int frames) {
+        return new ContentSpaceRegionCache.Observation(id, "FACE_FEMALE", "face", .9f,
+                new BBox(x, 100, 100, 90), true, false, frames, 0, false);
+    }
+
+    private static List<com.subhub.app.detection.Detection> visible(ContentSpaceRegionCache cache, long now) {
+        return cache.queryNearAsScreenDetections(1, "surface", now, 0, 0, 1000, 2000, 1000, 2000);
+    }
+
+    @Test public void sameScreenshotKeepsLiveIdentityAcrossLargeMoveInEitherOrder() {
+        for (boolean fastFirst : new boolean[]{true, false}) {
+            var cache = new ContentSpaceRegionCache();
+            var source = CaptureTimeReference.accessibility(true, 210, 250, 260);
+            if (fastFirst) observe(cache, 270, fast(source), fastHit());
+            observe(cache, fastFirst ? 280 : 270, quality(source), avatar(false), avatar(true));
+            if (!fastFirst) observe(cache, 280, fast(source), fastHit());
+            String anchor = visible(cache, 281).get(0).getAnchorKey();
+            observe(cache, 300, ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST, 300),
+                    tracked(1, 600, 3));
+            var moved = visible(cache, 301);
+            assertEquals(1, moved.size());
+            assertEquals(600, moved.get(0).getBox().getX());
+            assertEquals(anchor, moved.get(0).getAnchorKey());
+        }
+    }
+
+    @Test public void newNeighborCannotTakeTheCurrentOwnersAnchor() {
+        for (boolean first : new boolean[]{true, false}) {
+            var cache = new ContentSpaceRegionCache();
+            observe(cache, 100, ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST, 100), fastHit());
+            String anchor = visible(cache, 101).get(0).getAnchorKey();
+            var neighbor = tracked(2, 85, 2);
+            var original = tracked(1, 50, 3);
+            observe(cache, 200, ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST, 200),
+                    first ? original : neighbor, first ? neighbor : original);
+            var pair = visible(cache, 201);
+            assertEquals(2, pair.size());
+            assertTrue(pair.stream().anyMatch(d -> d.getBox().getX() == 50 && anchor.equals(d.getAnchorKey())));
+            assertTrue(pair.stream().anyMatch(d -> d.getBox().getX() == 85 && !anchor.equals(d.getAnchorKey())));
+        }
+    }
+
+    @Test public void qualityFirstKeepsTheClosestLiveTrackEvenWhenItsNeighborArrivesFirst() {
+        for (boolean first : new boolean[]{true, false}) {
+            var cache = new ContentSpaceRegionCache();
+            var source = CaptureTimeReference.accessibility(true, 210, 250, 260);
+            observe(cache, 270, quality(source), avatar(true));
+            String anchor = visible(cache, 271).get(0).getAnchorKey();
+            var neighbor = tracked(2, 85, 2);
+            var original = tracked(1, 50, 3);
+            observe(cache, 280, fast(source), first ? original : neighbor, first ? neighbor : original);
+            var pair = visible(cache, 281);
+            assertEquals(2, pair.size());
+            assertTrue(pair.stream().anyMatch(d -> d.getBox().getX() == 85 && !anchor.equals(d.getAnchorKey())));
+            observe(cache, 300, ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST, 300),
+                    tracked(1, 600, 4));
+            assertTrue(visible(cache, 301).stream().anyMatch(d -> d.getBox().getX() == 600
+                    && anchor.equals(d.getAnchorKey())));
+        }
+    }
+
+    @Test public void replacementTrackCanStillRejoinWhenOriginalHasLeft() {
+        var cache = new ContentSpaceRegionCache();
+        observe(cache, 100, ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST, 100), fastHit());
+        String anchor = visible(cache, 101).get(0).getAnchorKey();
+        observe(cache, 200, ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST, 200),
+                tracked(2, 60, 2));
+        var rejoined = visible(cache, 201);
+        assertEquals(1, rejoined.size());
+        assertEquals(anchor, rejoined.get(0).getAnchorKey());
+        assertEquals(60, rejoined.get(0).getBox().getX());
+    }
+
+    @Test public void siblingIdentityCanOnlyBeAttachedOnce() {
+        var cache = new ContentSpaceRegionCache();
+        var source = CaptureTimeReference.accessibility(true, 210, 250, 260);
+        observe(cache, 270, quality(source), avatar(true));
+        observe(cache, 280, fast(source), tracked(1, 55, 2));
+        observe(cache, 290, fast(source), tracked(2, 65, 2));
+        assertEquals(50, visible(cache, 291).get(0).getBox().getX());
+        observe(cache, 300, ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST, 300),
+                tracked(1, 600, 3));
+        assertEquals(1, cache.size());
+        assertEquals(600, visible(cache, 301).get(0).getBox().getX());
+    }
+
+    @Test public void unconfirmedSiblingCannotMoveAnExistingQualityRegionById() {
+        var cache = new ContentSpaceRegionCache();
+        var source = CaptureTimeReference.accessibility(true, 210, 250, 260);
+        observe(cache, 270, quality(source), avatar(true));
+        observe(cache, 280, fast(source), tracked(1, 50, 1));
+        observe(cache, 300, ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST, 300),
+                tracked(1, 600, 2));
+        assertEquals(2, visible(cache, 301).size());
+    }
+
     @Test public void sameScreenshotHitOutranksSecondMissInEitherOrder() {
         for (boolean fastFirst : new boolean[]{true, false}) {
             ContentSpaceRegionCache cache = confirmed();
