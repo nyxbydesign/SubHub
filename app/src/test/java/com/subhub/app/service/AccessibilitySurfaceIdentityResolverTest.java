@@ -162,102 +162,39 @@ public final class AccessibilitySurfaceIdentityResolverTest {
         assertFalse(first.sameSurface(differentPackage));
     }
 
-    @Test public void verifiedStructureIgnoresRuntimeWindowAndUniqueIds() {
-        AccessibilitySurfaceIdentityResolver resolver = new AccessibilitySurfaceIdentityResolver();
-        AccessibilitySurfaceIdentityResolver.Identity first = resolver.resolveForNode(
-                1, "com.example.app", nativeOwner("runtime-one", "feed"), name -> true);
-        AccessibilitySurfaceIdentityResolver.Identity second = resolver.resolveForNode(
-                92, "com.example.app", nativeOwner("runtime-two", "feed"), name -> true);
-        assertTrue(first.durableDigest.matches("[0-9a-f]{64}"));
-        assertEquals(first.durableDigest, second.durableDigest);
-        assertFalse(first.sameSurface(second));
-        assertEquals(first.durableDigest, first.learningDigest());
+    @Test public void unownedChildrenNeverSupplyIdentifiers() {
+        var resolver = new AccessibilitySurfaceIdentityResolver();
+        FakeNode child = new FakeNode(false, "Image", "private", "private");
+        child.parent = new FakeNode(false, "Row", "private", "private");
+        var fallback = resolver.resolveForNode(1, "app", child);
+        assertEquals(0, child.idReads + child.parent.idReads);
+        assertFalse(fallback.isCacheable());
+        assertTrue(fallback.sameSurface(resolver.resolveForNode(1, "app",
+                new FakeNode(false, "Image", null, null))));
+        FakeNode next = sourceWithoutInnerOwner();
+        assertTrue(resolver.resolveForNode(1, "app", next).sameSurface(
+                resolver.resolveForNode(1, "app", newOwner("outer-page"))));
+        assertEquals(0, next.idReads);
+        assertEquals(1, next.parent.idReads);
     }
 
-    @Test public void unverifiedResourceShapedIdsAreSessionOnly() {
-        AccessibilitySurfaceIdentityResolver resolver = new AccessibilitySurfaceIdentityResolver();
-        AccessibilitySurfaceIdentityResolver.Identity first = resolver.resolveForNode(
-                1, "com.example.app", nativeOwner("first", "feed"), name -> false);
-        AccessibilitySurfaceIdentityResolver.Identity second = resolver.resolveForNode(
-                2, "com.example.app", nativeOwner("first", "feed"), name -> false);
-        assertEquals(null, first.durableDigest);
-        assertNotEquals(first.learningDigest(), second.learningDigest());
-        assertTrue(first.learningDigest().matches("[0-9a-f]{64}"));
+    @Test public void nestedResolutionCannotOverwriteTheOuterOwner() {
+        var resolver = new AccessibilitySurfaceIdentityResolver();
+        FakeNode outer = newOwner("outer");
+        outer.onParent = () -> resolver.resolveForNode(1, "app", newOwner("inner"));
+        var actual = resolver.resolveForNode(1, "app", outer);
+        assertTrue(actual.sameSurface(resolver.resolveForNode(1, "app", newOwner("outer"))));
+        assertEquals(1, outer.closeCount);
     }
 
-    @Test public void ordinaryCallbackDoesNotComputeADurableKey() {
-        AccessibilitySurfaceIdentityResolver.Identity identity =
-                new AccessibilitySurfaceIdentityResolver().resolveForNode(
-                        1, "com.example.app", nativeOwner("first", "feed"));
-        assertEquals(null, identity.durableDigest);
-    }
-
-    @Test public void rawDomIdsAndForeignResourcesNeverReachVerifier() {
-        String[] invalidIds = {"private-page-id", "com.foreign.app:id/feed",
-                "com.example.app:id/url?secret", "com.example.app:id/123"};
-        for (String id : invalidIds) {
-            AccessibilitySurfaceIdentityResolver.Identity identity =
-                    new AccessibilitySurfaceIdentityResolver().resolveForNode(1, "com.example.app",
-                            new FakeNode(true, "android.view.View", "virtual-owner", id), name -> {
-                                throw new AssertionError("Unvalidated id must not reach Resources");
-                            });
-            assertEquals(null, identity.durableDigest);
-        }
-    }
-
-    @Test public void browserStructureIsNeverDurableEvenWithACompiledResource() {
-        FakeNode owner = nativeOwner("virtual-owner", "content");
-        owner.parent = new FakeNode(false, "android.webkit.WebView", null, null);
-        AccessibilitySurfaceIdentityResolver.Identity identity =
-                new AccessibilitySurfaceIdentityResolver().resolveForNode(
-                        1, "com.example.app", owner, name -> true);
-        assertEquals(null, identity.durableDigest);
-        assertFalse(identity.learningDigest().contains("content"));
-    }
-
-    @Test public void nestedOwnersAndAncestorStructureHaveDifferentKeys() {
-        AccessibilitySurfaceIdentityResolver resolver = new AccessibilitySurfaceIdentityResolver();
-        FakeNode inner = nativeOwner("inner", "feed");
-        inner.parent = nativeOwner("outer", "page");
-        String innerKey = resolver.resolveForNode(1, "com.example.app", inner, name -> true).durableDigest;
-        String outerKey = resolver.resolveForNode(1, "com.example.app",
-                nativeOwner("outer", "page"), name -> true).durableDigest;
-        FakeNode other = nativeOwner("inner", "feed");
-        other.parent = nativeOwner("outer", "other_page");
-        String otherKey = resolver.resolveForNode(1, "com.example.app", other, name -> true).durableDigest;
-        assertTrue(innerKey != null && outerKey != null && otherKey != null);
-        assertNotEquals(innerKey, outerKey);
-        assertNotEquals(innerKey, otherKey);
-    }
-
-    @Test public void recycledChildrenDoNotEnterDurableSignature() {
-        AccessibilitySurfaceIdentityResolver resolver = new AccessibilitySurfaceIdentityResolver();
-        FakeNode child = new FakeNode(false, "android.view.View", "private-item-123", "private-dom-id");
-        child.parent = nativeOwner("one", "feed");
-        String childKey = resolver.resolveForNode(1, "com.example.app", child, name -> true).durableDigest;
-        String ownerKey = resolver.resolveForNode(1, "com.example.app",
-                nativeOwner("different", "feed"), name -> true).durableDigest;
-        assertTrue(childKey != null);
-        assertEquals(ownerKey, childKey);
-        assertEquals(1, child.closeCount);
-        assertEquals(1, child.parent.closeCount);
-    }
-
-    @Test public void truncatedAncestryAndFailedVerifierNeverBecomeDurable() {
-        FakeNode owner = nativeOwner("one", "feed");
-        FakeNode tail = owner;
-        for (int index = 0; index < 8; index++) {
-            tail.parent = new FakeNode(false, "android.view.View", null, null);
-            tail = tail.parent;
-        }
-        AccessibilitySurfaceIdentityResolver resolver = new AccessibilitySurfaceIdentityResolver();
-        assertEquals(null, resolver.resolveForNode(1, "com.example.app", owner, name -> true).durableDigest);
-        FakeNode broken = nativeOwner("two", "feed");
-        AccessibilitySurfaceIdentityResolver.Identity failed = resolver.resolveForNode(
-                1, "com.example.app", broken, name -> { throw new IllegalStateException("lookup"); });
-        assertEquals(null, failed.durableDigest);
-        assertFalse(failed.isCacheable());
-        assertEquals(1, broken.closeCount);
+    @Test public void sameOwnerUnderDifferentParentsStaysDistinct() {
+        var resolver = new AccessibilitySurfaceIdentityResolver();
+        FakeNode left = newOwner("feed");
+        FakeNode right = newOwner("feed");
+        left.parent = newOwner("left");
+        right.parent = newOwner("right");
+        assertFalse(resolver.resolveForNode(1, "app", left).sameSurface(
+                resolver.resolveForNode(1, "app", right)));
     }
 
     @Test public void outcomeCountsDistinguishMissingSourceFromMissingOwnerAndFailure() {
@@ -272,19 +209,16 @@ public final class AccessibilitySurfaceIdentityResolverTest {
         assertEquals(1, noOwner.nodeCount);
         assertEquals(-1, noOwner.ownerDepth);
         assertFalse(noOwner.traversalFailed);
-        AccessibilitySurfaceIdentityResolver.Identity failed = resolver.resolveForNode(1,
-                "com.example.app", nativeOwner("one", "feed"), name -> { throw new IllegalStateException(); });
+        FakeNode broken = newOwner("one");
+        broken.onParent = () -> { throw new IllegalStateException(); };
+        var failed = resolver.resolveForNode(1, "com.example.app", broken);
+        assertEquals(1, broken.closeCount);
         assertTrue(failed.sourcePresent);
         assertTrue(failed.traversalFailed);
         assertFalse(failed.isCacheable());
         AccessibilitySurfaceIdentityResolver.Identity owner = resolver.resolveForNode(1, "com.example.app", sourceWithoutInnerOwner());
         assertEquals(2, owner.nodeCount);
         assertEquals(1, owner.ownerDepth);
-    }
-
-    private static FakeNode nativeOwner(String unique, String resource) {
-        return new FakeNode(true, "android.widget.ScrollView", unique,
-                "com.example.app:id/" + resource);
     }
 
     private static FakeNode newOwner(String uniqueId) {
@@ -305,6 +239,8 @@ public final class AccessibilitySurfaceIdentityResolverTest {
         private FakeNode parent;
         private int closeCount;
         private int parentReadCount;
+        private int idReads;
+        private Runnable onParent;
 
         private FakeNode(
                 boolean scrollable,
@@ -318,12 +254,13 @@ public final class AccessibilitySurfaceIdentityResolverTest {
         }
 
         @Override public boolean isScrollable() { return scrollable; }
-        @Override public String uniqueId() { return uniqueId; }
-        @Override public String viewId() { return viewId; }
+        @Override public String uniqueId() { idReads++; return uniqueId; }
+        @Override public String viewId() { idReads++; return viewId; }
         @Override public String className() { return className; }
 
         @Override public AccessibilitySurfaceIdentityResolver.Node parent() {
             parentReadCount++;
+            if (onParent != null) onParent.run();
             return parent;
         }
 

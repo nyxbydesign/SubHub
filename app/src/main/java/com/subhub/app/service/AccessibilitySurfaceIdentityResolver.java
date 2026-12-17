@@ -5,9 +5,6 @@ import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
 import java.security.SecureRandom;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 
 /**
  * Resolves the scroll owner of an Accessibility event without retaining Accessibility content.
@@ -33,17 +30,8 @@ final class AccessibilitySurfaceIdentityResolver {
     private static final long HASH_SEED_LO = randomSeed(0x9E3779B97F4A7C15L);
     private static final long HASH_SEED_HI = randomSeed(0xD1B54A32D192ED03L);
 
-    /* A resolver is used on the Accessibility callback thread. Reused scratch avoids per-event
-     * arrays while synchronization makes the helper also safe for deterministic tests. */
-    private final long[] classHashesLo = new long[MAX_PARENT_HOPS + 1];
-    private final long[] classHashesHi = new long[MAX_PARENT_HOPS + 1];
-    private final long[] stableIdHashesLo = new long[MAX_PARENT_HOPS + 1];
-    private final long[] stableIdHashesHi = new long[MAX_PARENT_HOPS + 1];
-    private final byte[] stableIdKinds = new byte[MAX_PARENT_HOPS + 1];
-    private final boolean[] scrollable = new boolean[MAX_PARENT_HOPS + 1];
-
     /** Resolves an event and recycles the source and every parent obtained during the walk. */
-    synchronized Identity resolve(AccessibilityEvent event) {
+    Identity resolve(AccessibilityEvent event) {
         if (event == null) return Identity.empty();
         String packageName = null;
         try {
@@ -72,60 +60,51 @@ final class AccessibilitySurfaceIdentityResolver {
      * Package-private adapter seam for the service and deterministic tests. Ownership transfers to
      * this method: {@code source} and all parents returned by {@link Node#parent()} are closed.
      */
-    synchronized Identity resolveForNode(int windowId, String packageName, Node source) {
-        return resolveForNode(windowId, packageName, source, null);
-    }
-
-    /** Worker-only learning path; resource verification must never perform I/O in callbacks. */
-    synchronized Identity resolveForNode(int windowId, String packageName, Node source,
-            ResourceVerifier verifier) {
-        clearScratch();
-        String[] structuralParts = verifier == null ? null : new String[MAX_PARENT_HOPS + 1];
-        boolean[] compiledIds = verifier == null ? null : new boolean[MAX_PARENT_HOPS + 1];
-        int count = 0;
+    Identity resolveForNode(int windowId, String packageName, Node source) {
+        int count = 0, ownerDepth = -1;
+        long sourceLo = 0L, sourceHi = 0L;
+        long ownerLo = 0L, ownerHi = 0L, ownerClassLo = 0L, ownerClassHi = 0L;
+        byte ownerKind = OWNER_NONE;
+        long pathLo = HASH_SEED_LO ^ 0xA24BAED4963EE407L;
+        long pathHi = HASH_SEED_HI ^ 0x3C79AC492BA7B653L;
         Node current = source;
         boolean traversalFailed = false;
-        boolean reachedRoot = false;
         try {
             while (current != null && count <= MAX_PARENT_HOPS) {
-                String className = current.className();
-                classHashesLo[count] = hashString(className, HASH_SEED_LO);
-                classHashesHi[count] = hashString(className, HASH_SEED_HI);
-                // The Android adapter gates this call by API level. Keeping the generic seam
-                // unguarded makes it usable by deterministic in-process node adapters too.
-                String uniqueId = current.uniqueId();
-                String viewId = current.viewId();
-                if (verifier != null) {
-                    // A resource-shaped DOM id is not proof of a compiled Android resource.
-                    // Only the worker's package Resources adapter may establish that proof.
-                    boolean compiled = resourceShape(viewId, packageName)
-                            && verifier.isCompiledResource(viewId);
-                    compiledIds[count] = compiled;
-                    if (classShape(className) && !className.contains("WebView")
-                            && (viewId == null || viewId.isEmpty() || compiled)) {
-                        structuralParts[count] = className + "|" + (compiled ? viewId : "")
-                                + "|" + current.isScrollable();
+                // Unowned events use only the source class. Recycled children never contribute
+                // identifiers to the path, which starts at the nearest scrollable owner.
+                String sourceClass = count == 0 ? current.className() : null;
+                if (count == 0) {
+                    sourceLo = hashString(sourceClass, HASH_SEED_LO);
+                    sourceHi = hashString(sourceClass, HASH_SEED_HI);
+                }
+                if (ownerDepth >= 0 || current.isScrollable()) {
+                    String name = count == 0 ? sourceClass : current.className();
+                    long classLo = count == 0 ? sourceLo : hashString(name, HASH_SEED_LO);
+                    long classHi = count == 0 ? sourceHi : hashString(name, HASH_SEED_HI);
+                    String id = current.uniqueId();
+                    byte kind = OWNER_UNIQUE_ID;
+                    if (id == null || id.isEmpty()) {
+                        id = current.viewId();
+                        kind = id == null || id.isEmpty() ? OWNER_NONE : OWNER_VIEW_ID;
                     }
+                    long idLo = kind == OWNER_NONE ? 0L : hashString(id, HASH_SEED_LO);
+                    long idHi = kind == OWNER_NONE ? 0L : hashString(id, HASH_SEED_HI);
+                    if (ownerDepth < 0) {
+                        ownerDepth = count;
+                        ownerKind = kind;
+                        ownerLo = idLo;
+                        ownerHi = idHi;
+                        ownerClassLo = classLo;
+                        ownerClassHi = classHi;
+                    }
+                    pathLo = mix(mix(mix(pathLo, classLo), idLo), kind);
+                    pathHi = mix(mix(mix(pathHi, classHi), idHi), kind);
                 }
-                if (uniqueId != null && !uniqueId.isEmpty()) {
-                    stableIdKinds[count] = OWNER_UNIQUE_ID;
-                    stableIdHashesLo[count] = hashString(uniqueId, HASH_SEED_LO);
-                    stableIdHashesHi[count] = hashString(uniqueId, HASH_SEED_HI);
-                } else if (viewId != null && !viewId.isEmpty()) {
-                    stableIdKinds[count] = OWNER_VIEW_ID;
-                    stableIdHashesLo[count] = hashString(viewId, HASH_SEED_LO);
-                    stableIdHashesHi[count] = hashString(viewId, HASH_SEED_HI);
-                } else {
-                    stableIdKinds[count] = OWNER_NONE;
-                    stableIdHashesLo[count] = 0L;
-                    stableIdHashesHi[count] = 0L;
-                }
-                scrollable[count] = current.isScrollable();
                 count++;
                 if (count > MAX_PARENT_HOPS) break;
                 Node next = current.parent();
                 close(current);
-                reachedRoot = next == null;
                 current = next == current ? null : next;
             }
         } catch (RuntimeException ignored) {
@@ -137,105 +116,30 @@ final class AccessibilitySurfaceIdentityResolver {
 
         long packageLo = hashString(packageName, HASH_SEED_LO);
         long packageHi = hashString(packageName, HASH_SEED_HI);
-        int ownerDepth = firstScrollable(count);
         if (ownerDepth < 0) {
-            long fallbackLo = mix(packageLo ^ windowId, classHashesLo[0]);
-            long fallbackHi = mix(packageHi ^ windowId, classHashesHi[0]);
+            long fallbackLo = mix(packageLo ^ windowId, sourceLo);
+            long fallbackHi = mix(packageHi ^ windowId, sourceHi);
             return new Identity(windowId, fallbackHi, fallbackLo,
-                    0L, 0L, OWNER_NONE, CONFIDENCE_LOW, false, null,
+                    0L, 0L, OWNER_NONE, CONFIDENCE_LOW, false,
                     source != null, count, -1, traversalFailed);
         }
 
-        byte ownerKind = stableIdKinds[ownerDepth];
         byte confidence = ownerKind == OWNER_UNIQUE_ID ? CONFIDENCE_HIGH
                 : ownerKind == OWNER_VIEW_ID ? CONFIDENCE_MEDIUM : CONFIDENCE_LOW;
-        long pathLo = HASH_SEED_LO ^ 0xA24BAED4963EE407L;
-        long pathHi = HASH_SEED_HI ^ 0x3C79AC492BA7B653L;
-        for (int index = ownerDepth; index < count; index++) {
-            pathLo = mix(pathLo, classHashesLo[index]);
-            pathLo = mix(pathLo, stableIdHashesLo[index]);
-            pathLo = mix(pathLo, stableIdKinds[index]);
-            pathHi = mix(pathHi, classHashesHi[index]);
-            pathHi = mix(pathHi, stableIdHashesHi[index]);
-            pathHi = mix(pathHi, stableIdKinds[index]);
-        }
-        long ownerLo = stableIdHashesLo[ownerDepth];
-        long ownerHi = stableIdHashesHi[ownerDepth];
         long tokenLo = mix(mix(packageLo, windowId), ownerLo);
-        tokenLo = mix(tokenLo, classHashesLo[ownerDepth]);
+        tokenLo = mix(tokenLo, ownerClassLo);
         tokenLo = mix(tokenLo, pathLo);
         long tokenHi = mix(mix(packageHi, windowId), ownerHi);
-        tokenHi = mix(tokenHi, classHashesHi[ownerDepth]);
+        tokenHi = mix(tokenHi, ownerClassHi);
         tokenHi = mix(tokenHi, pathHi);
         boolean knownPackage = packageName != null && !packageName.isEmpty();
         boolean stableWindow = windowId >= 0;
         if (traversalFailed || !knownPackage || !stableWindow) confidence = CONFIDENCE_LOW;
         boolean cacheable = !traversalFailed && knownPackage && stableWindow
                 && (ownerKind == OWNER_UNIQUE_ID || ownerKind == OWNER_VIEW_ID);
-        String durableDigest = null;
-        if (verifier != null && cacheable && reachedRoot && compiledIds[ownerDepth]) {
-            durableDigest = structuralDigest(packageName, structuralParts, ownerDepth, count);
-        }
         return new Identity(windowId, tokenHi, tokenLo, ownerHi, ownerLo,
                 ownerKind == OWNER_NONE ? OWNER_STRUCTURAL : ownerKind,
-                confidence, cacheable, durableDigest, source != null, count, ownerDepth, traversalFailed);
-    }
-
-    interface ResourceVerifier { boolean isCompiledResource(String resourceName); }
-
-    private static boolean resourceShape(String value, String packageName) {
-        if (value == null || value.length() > 300 || packageName == null) return false;
-        String prefix = packageName + ":id/";
-        if (!value.startsWith(prefix) && !value.startsWith("android:id/")) return false;
-        return value.substring(value.indexOf('/') + 1).matches("[A-Za-z_][A-Za-z0-9_]{0,127}");
-    }
-
-    private static boolean classShape(String value) {
-        return value != null && value.length() <= 255
-                && value.matches("[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)+");
-    }
-
-    private static String structuralDigest(String packageName, String[] parts, int start, int end) {
-        StringBuilder canonical = new StringBuilder("scroll-surface-v1|").append(packageName);
-        for (int index = start; index < end; index++) {
-            if (parts[index] == null) return null;
-            canonical.append('\n').append(parts[index]);
-        }
-        return digest(canonical.toString());
-    }
-
-    private static String digest(String value) {
-        try {
-            byte[] bytes = MessageDigest.getInstance("SHA-256")
-                    .digest(value.getBytes(StandardCharsets.UTF_8));
-            char[] hex = new char[bytes.length * 2];
-            final String digits = "0123456789abcdef";
-            for (int index = 0; index < bytes.length; index++) {
-                hex[index * 2] = digits.charAt((bytes[index] >>> 4) & 15);
-                hex[index * 2 + 1] = digits.charAt(bytes[index] & 15);
-            }
-            return new String(hex);
-        } catch (NoSuchAlgorithmException impossible) {
-            throw new IllegalStateException("SHA-256 unavailable", impossible);
-        }
-    }
-
-    private int firstScrollable(int count) {
-        for (int index = 0; index < count; index++) {
-            if (scrollable[index]) return index;
-        }
-        return -1;
-    }
-
-    private void clearScratch() {
-        for (int index = 0; index <= MAX_PARENT_HOPS; index++) {
-            classHashesLo[index] = 0L;
-            classHashesHi[index] = 0L;
-            stableIdHashesLo[index] = 0L;
-            stableIdHashesHi[index] = 0L;
-            stableIdKinds[index] = OWNER_NONE;
-            scrollable[index] = false;
-        }
+                confidence, cacheable, source != null, count, ownerDepth, traversalFailed);
     }
 
     private static void close(Node node) {
@@ -293,8 +197,6 @@ final class AccessibilitySurfaceIdentityResolver {
         final byte ownerKind;
         final byte confidence;
         final boolean cacheable;
-        // A prior-candidate key only. Every runtime producer still needs independent validation.
-        final String durableDigest;
         final boolean sourcePresent, traversalFailed;
         final int nodeCount, ownerDepth;
 
@@ -307,17 +209,12 @@ final class AccessibilitySurfaceIdentityResolver {
                 byte ownerKind,
                 byte confidence,
                 boolean cacheable) {
-            this(windowId, tokenHi, tokenLo, ownerHi, ownerLo, ownerKind, confidence, cacheable, null);
-        }
-
-        private Identity(int windowId, long tokenHi, long tokenLo, long ownerHi, long ownerLo,
-                byte ownerKind, byte confidence, boolean cacheable, String durableDigest) {
             this(windowId, tokenHi, tokenLo, ownerHi, ownerLo, ownerKind, confidence,
-                    cacheable, durableDigest, false, 0, -1, false);
+                    cacheable, false, 0, -1, false);
         }
 
         private Identity(int windowId, long tokenHi, long tokenLo, long ownerHi, long ownerLo,
-                byte ownerKind, byte confidence, boolean cacheable, String durableDigest,
+                byte ownerKind, byte confidence, boolean cacheable,
                 boolean sourcePresent, int nodeCount, int ownerDepth, boolean traversalFailed) {
             this.windowId = windowId;
             this.tokenHi = tokenHi;
@@ -327,7 +224,6 @@ final class AccessibilitySurfaceIdentityResolver {
             this.ownerKind = ownerKind;
             this.confidence = confidence;
             this.cacheable = cacheable;
-            this.durableDigest = durableDigest;
             this.sourcePresent = sourcePresent;
             this.nodeCount = nodeCount;
             this.ownerDepth = ownerDepth;
@@ -338,12 +234,6 @@ final class AccessibilitySurfaceIdentityResolver {
 
         boolean isCacheable() { return cacheable; }
         boolean isLowConfidence() { return confidence == CONFIDENCE_LOW; }
-
-        /** Unknown structures are process/window-local and must never be persisted. */
-        String learningDigest() {
-            return durableDigest != null ? durableDigest
-                    : digest("scroll-session-v1|" + tokenHi + "|" + tokenLo + "|" + windowId);
-        }
 
         /** A salted token suitable for allowlisted telemetry; it is not a raw identifier. */
         long telemetryToken() {
