@@ -38,6 +38,15 @@ import java.util.Set;
 @RunWith(AndroidJUnit4.class)
 public final class CorpusAccessibilitySetupAndroidTest {
     @Test public void configureMaximumImageOnlyPlayback() throws Exception {
+        configurePlayback(DetectionPreset.HIGH);
+    }
+
+    @Test public void configureMediumPlayback() throws Exception {
+        configurePlayback(DetectionPreset.MEDIUM);
+    }
+
+    private void configurePlayback(DetectionPreset preset) throws Exception {
+        boolean medium = preset == DetectionPreset.MEDIUM;
         assertTrue("Explicit emulator fixture opt-in required", "true".equals(
                 InstrumentationRegistry.getArguments().getString("corpusAccessibilitySetup")));
         assertTrue("Debug emulator only", BuildConfig.DEBUG
@@ -75,8 +84,8 @@ public final class CorpusAccessibilitySetupAndroidTest {
                 .putBoolean(FeatureModuleManager.KEY_SUBLIMINAL_ENABLED, false)
                 .putBoolean(PopupStormSettings.K_ENABLED, false)
                 .putString(SettingsRepository.KEY_CAPTURE_METHOD, CaptureMethod.APP_MODE.preferenceValue())
-                .putString(SettingsRepository.KEY_DETECTION_PRESET, DetectionPreset.HIGH.preferenceValue())
-                .putInt(SettingsRepository.KEY_CONFIDENCE, 18)
+                .putString(SettingsRepository.KEY_DETECTION_PRESET, preset.preferenceValue())
+                .putInt(SettingsRepository.KEY_CONFIDENCE, medium ? 25 : 18)
                 .putStringSet(SettingsRepository.KEY_ENABLED_CATEGORIES, categories)
                 .putString(SettingsRepository.KEY_CENSOR_COVERAGE, "detected_areas")
                 .putString(SettingsRepository.KEY_CENSOR_TYPE, "box")
@@ -102,12 +111,12 @@ public final class CorpusAccessibilitySetupAndroidTest {
         Set<String> scope = Collections.singleton(foregroundPackage);
         appMode.save(true, scope);
         DetectorConfig config = settings.loadDetectorConfig();
-        assertEquals(DetectionPreset.HIGH, settings.loadDetectionPreset());
+        assertEquals(preset, settings.loadDetectionPreset());
         assertEquals(CaptureMethod.APP_MODE, settings.loadCaptureMethod());
-        assertEquals(.18f, config.getConfidenceThreshold(), .000001f);
-        assertEquals(6, config.getMinDetectionSize());
-        assertEquals(4, config.getInferenceThreads());
-        assertEquals(512, config.getInferenceResolution());
+        assertEquals(medium ? .25f : .18f, config.getConfidenceThreshold(), .000001f);
+        assertEquals(medium ? 12 : 6, config.getMinDetectionSize());
+        assertEquals(medium ? 3 : 4, config.getInferenceThreads());
+        assertEquals(medium ? 480 : 512, config.getInferenceResolution());
         assertEquals(categories, config.getEnabledCategories());
         assertEquals(.14f, settings.loadAppearance().getSizePadding(), .000001f);
         assertTrue(settings.loadTextSmutConfig().isEnabled());
@@ -123,7 +132,7 @@ public final class CorpusAccessibilitySetupAndroidTest {
                 .put("status", "configured-not-live-verified").put("uptimeMs", SystemClock.uptimeMillis())
                 .put("targetApkSha256", hash(new FileInputStream(context.getApplicationInfo().sourceDir)))
                 .put("modelSha256", hash(context.getAssets().open(config.getModelFilename())))
-                .put("preset", "high").put("presetDescription", DetectionPreset.HIGH.getDescription())
+                .put("preset", preset.preferenceValue()).put("presetDescription", preset.getDescription())
                 .put("captureMethod", "app_mode").put("selectedPackages", new JSONArray(scope))
                 .put("categories", new JSONArray(categories)).put("confidence", config.getConfidenceThreshold())
                 .put("minimumSize", config.getMinDetectionSize()).put("inferenceThreads", config.getInferenceThreads())

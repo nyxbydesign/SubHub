@@ -58,6 +58,16 @@ class CaptureSpanTest(unittest.TestCase):
                       [span("ocr-reused", 230)], [span("ocr-other", 245)]):
             self.assertEqual(1, analyze(self.full() + extra)["counts"]["invalidRequests"])
 
+    def test_motion_sample_requires_direct_window_and_preserves_absence(self):
+        self.assertIsNone(analyze(self.full())["timings"]["motionSharedMs"])
+        lines = self.full()
+        lines[4] += " directWindow=true motionSharedUs=1525"
+        self.assertEqual(1.525, analyze(lines)["timings"]["motionSharedMs"]["p50"])
+        for bad in ("directWindow=false motionSharedUs=3", "motionSharedUs=1",
+                    "directWindow=true motionSharedUs=-1", "directWindow=true motionSharedUs=bad"):
+            lines[4] = self.full()[4] + " " + bad
+            self.assertEqual(1, analyze(lines)["malformedRecords"])
+
     def test_direct_window_records_require_a_hardware_source(self):
         for flag, key in (("true", "directWindow"), ("false", "otherPreparation")):
             lines = self.full()

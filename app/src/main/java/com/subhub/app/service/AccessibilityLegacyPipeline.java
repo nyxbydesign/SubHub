@@ -1930,10 +1930,13 @@ final class AccessibilityLegacyPipeline {
                 if (wrapped == null) return;
                 motionSource = wrapped;
             }
+            long sampleStart = BuildConfig.DEBUG && readForMotion && sharedReadback != null
+                    ? System.nanoTime() : 0L;
             ScrollFrameMotionEstimator.Motion motion = motionEstimator == null
                     || !estimateFrameMotion
                     ? ScrollFrameMotionEstimator.Motion.NONE : motionEstimator.update(
                             motionSource, sampleEpoch, request, projection, captureTime);
+            long sampleUs = sampleStart == 0L ? -1L : (System.nanoTime() - sampleStart) / 1000L;
             if (!estimateFrameMotion && motionEstimator != null) motionEstimator.reset();
             if (motion.moved()) {
                 CaptureCamera.Pose applied = applyFrameMotion(request,
@@ -2042,6 +2045,8 @@ final class AccessibilityLegacyPipeline {
                         + " readbackUs=" + prepared.readbackNanos / 1_000L
                         + " hardwareReadback=" + prepared.hardwareReadback
                         + " directWindow=" + (sharedReadback != null && sharedReadback.direct())
+                        + (sampleUs >= 0L && shareFast && motionSource == fastSource
+                                ? " motionSharedUs=" + sampleUs : "")
                         + " source=" + prepared.sourceWidth + 'x' + prepared.sourceHeight
                         + " output=" + prepared.bitmap.getWidth() + 'x'
                         + prepared.bitmap.getHeight());

@@ -71,6 +71,11 @@ def analyze(lines, start=None, end=None):
                         fields["directWindow"] == "true" and fields.get("hardwareReadback") != "true"):
                     raise ValueError("Invalid window readback")
                 request["direct"] = fields["directWindow"] == "true"
+            if match[1] == "CAPTURE_PREPARE" and "motionSharedUs" in fields:
+                expected.add("motionSharedUs")
+                if fields.get("directWindow") != "true" or int(fields["motionSharedUs"]) < 0:
+                    raise ValueError("Invalid shared motion sample")
+                request["motionSharedMs"] = int(fields["motionSharedUs"]) / 1000
             if match[1] == "CAPTURE_PREPARE" and ("source" in fields or "output" in fields):
                 expected.update(("source", "output"))
             if (len(fields) != len(pairs) or set(fields) != expected
@@ -97,7 +102,7 @@ def analyze(lines, start=None, end=None):
                 request["bad"] = True
 
     counts = Counter()
-    samples = {key: [] for key in (*PAIRS, "dispatchToSubmissionMs", "scaleApiMs", "explicitReadbackMs", "failureAgeMs",
+    samples = {key: [] for key in (*PAIRS, "dispatchToSubmissionMs", "scaleApiMs", "explicitReadbackMs", "motionSharedMs", "failureAgeMs",
                                   "failureDispatchToSubmissionMs", "failureQueueMs")}
     for request_id, request in requests.items():
         stages = request["stages"]
@@ -153,6 +158,8 @@ def analyze(lines, start=None, end=None):
             else:
                 if "direct" in request:
                     counts["directWindow" if request["direct"] else "otherPreparation"] += 1
+                if "motionSharedMs" in request:
+                    samples["motionSharedMs"].append(request["motionSharedMs"])
                 samples["scaleApiMs"].append(request["prepare"][0])
                 samples["explicitReadbackMs"].append(request["prepare"][1])
     return {"schema": 2, "requests": len(requests), "malformedRecords": malformed,
@@ -161,6 +168,7 @@ def analyze(lines, start=None, end=None):
             "limitations": ["Dispatch-to-callback includes platform AND callback scheduling delay.",
                             "Submission is executor ingress. Older traces lack this boundary.",
                             "Scale API may include hidden transfers; not isolated GPU timing.",
+                            "Shared motion sampling excludes the window copy. Both precede prepare-start.",
                             "Staging does not prove scene activation. A tick does not prove presentation.",
                             "Missing/partial records are excluded and counted, never treated as zero."]}
 
