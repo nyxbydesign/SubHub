@@ -214,6 +214,56 @@ public final class QualityPresentationSlotTest {
                 == LateQualityPresentationGate.Decision.MATCH && slot.acquire(source, true);
     }
 
+    @Test public void sameCaptureCompletionCannotStealThePrecedingFastTick() {
+        for (boolean beforeRead : new boolean[]{true, false}) {
+            var t = new Timeline();
+            Source first = new Source(1000), second = new Source(1360);
+            t.slot.stage(first, () -> true);
+            t.advance(1370);
+            Source selected = beforeRead ? null : t.slot.forFast(204);
+            assertEquals(REPLACED, t.slot.stage(second, () -> true, first, 204));
+            if (beforeRead) selected = t.slot.forFast(204);
+            assertSame(first, selected);
+            assertFalse(t.slot.acquireForFast(first, true, 205));
+            assertFalse(t.slot.acquireForFast(second, true, 204));
+            assertTrue(t.slot.acquireForFast(first, true, 204));
+            t.slot.markDisplayed(first, "old");
+            assertSame(second, t.slot.forFast(205));
+            t.advance(3501);
+            assertEquals(java.util.List.of("old"), t.restored);
+            assertSame(second, t.slot.get());
+            t.advance(3861);
+            assertNull(t.slot.get());
+            assertEquals(0, t.owner.outstanding());
+            t.owner.seal(() -> {});
+            assertTrue(t.owner.drained());
+        }
+    }
+
+    @Test public void previousTickDoesNotCrossClearsExpiryOrNewEvidence() {
+        for (int action = 0; action < 4; action++) {
+            var t = new Timeline();
+            Source first = new Source(1000), second = new Source(1360);
+            t.slot.stage(first, () -> true);
+            t.advance(1370);
+            t.slot.stage(second, () -> true, first, 204);
+            switch (action) {
+                case 0 -> t.slot.invalidate();
+                case 1 -> t.slot.stage(new Source(1370), () -> true);
+                case 2 -> t.advance(3501);
+                case 3 -> t.slot.discard(first);
+            }
+            assertFalse(t.slot.acquireForFast(first, true, 204));
+            if (action >= 2) assertSame(second, t.slot.get());
+        }
+        var previous = stamp(203, 3, 5);
+        assertTrue(LateQualityPresentationGate.canPrecede(previous, stamp(204, 3, 5)));
+        assertFalse(LateQualityPresentationGate.canPrecede(previous, stamp(205, 3, 5)));
+        assertFalse(LateQualityPresentationGate.canPrecede(previous, stamp(204, 4, 5)));
+        assertFalse(LateQualityPresentationGate.canPrecede(previous, stamp(204, 3, 6)));
+        assertFalse(LateQualityPresentationGate.canPrecede(keyed(203, 5, 0), keyed(204, 5, 0)));
+    }
+
     @Test public void allThreeRecordedSecondFastTicksRetainCurrentQuality() {
         // source sequence/capture, first and second fast publication observed uptimes.
         long[][] timeline = {{1169, 348610244, 348611037, 348611354},

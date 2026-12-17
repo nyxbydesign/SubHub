@@ -20,6 +20,12 @@ final class LateQualityPresentationGate {
         return decide(source, consumer);
     }
 
+    static boolean canPrecede(Stamp previous, Stamp incoming) {
+        return previous.currentOnly && incoming.currentOnly
+                && incoming.fastSequence == previous.fastSequence + 1
+                && decide(previous, incoming) == Decision.MATCH;
+    }
+
     static Decision decide(Stamp source, Stamp consumer) {
         if (source == null || consumer == null) return Decision.STALE;
         boolean matches = consumer.captureEpoch == source.captureEpoch

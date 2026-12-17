@@ -31,6 +31,19 @@ final class QualityPresentationSlot<T, B> {
 
     private long revision;
     private T value;
+    // A verified crop can finish before its own FAST tick. That tick still belongs
+    // to the preceding source. Later ticks see only the newest staged result.
+    private T preceding;
+    private long precedingTick;
+
+    synchronized T forFast(long sequence) {
+        return preceding != null && sequence == precedingTick ? preceding : value;
+    }
+
+    private void clearPending() {
+        value = null;
+        preceding = null;
+    }
     private T displayed;
     private B basis;
 
@@ -54,7 +67,8 @@ final class QualityPresentationSlot<T, B> {
     /** Release exactly this source and return only the geometry it actually overlaid. */
     synchronized B expire(T source) {
         if (source == null) return null;
-        if (value == source) value = null;
+        if (value == source) clearPending();
+        if (preceding == source) preceding = null;
         if (displayed != source) {
             cancelIfEmpty();
             return null;
@@ -66,6 +80,10 @@ final class QualityPresentationSlot<T, B> {
 
     /** Screen and camera checks can block. No slot lock is held during validation. */
     Stage stage(T source, BooleanSupplier current) {
+        return stage(source, current, null, 0);
+    }
+
+    Stage stage(T source, BooleanSupplier current, T eligiblePrevious, long consumerSequence) {
         long before;
         synchronized (this) { before = revision; }
         if (!current.getAsBoolean()) return Stage.STALE;
@@ -73,6 +91,8 @@ final class QualityPresentationSlot<T, B> {
             if (before != revision) return Stage.STALE;
             if (!arm(expiresAt.applyAsLong(source))) return Stage.REJECTED;
             Stage result = value == null ? Stage.STAGED : Stage.REPLACED;
+            preceding = eligiblePrevious == value ? eligiblePrevious : null;
+            precedingTick = consumerSequence;
             value = source;
             revision++;
             return result;
@@ -83,15 +103,19 @@ final class QualityPresentationSlot<T, B> {
     synchronized T invalidate() {
         revision++;
         T previous = value;
-        value = null;
+        clearPending();
         cancelIfEmpty();
         return previous;
     }
 
     /** A consumer dropping one stale result must not revoke a newer source in flight. */
     synchronized boolean discard(T expected) {
+        if (preceding != null && preceding == expected) {
+            preceding = null;
+            return true;
+        }
         if (value != expected) return false;
-        value = null;
+        clearPending();
         cancelIfEmpty();
         return true;
     }
@@ -124,16 +148,18 @@ final class QualityPresentationSlot<T, B> {
                 if (wake != this) return;
                 wake = null;
                 long now = clock.getAsLong();
-                if (value != null && expiresAt.applyAsLong(value) <= now) value = null;
+                if (value != null && expiresAt.applyAsLong(value) <= now) clearPending();
+                if (preceding != null && expiresAt.applyAsLong(preceding) <= now) preceding = null;
                 B base = displayed != null && expiresAt.applyAsLong(displayed) <= now
                         ? expire(displayed) : null;
                 if (value != null || displayed != null) {
                     long next = Math.min(value == null ? Long.MAX_VALUE : expiresAt.applyAsLong(value),
                             displayed == null ? Long.MAX_VALUE : expiresAt.applyAsLong(displayed));
+                    if (preceding != null) next = Math.min(next, expiresAt.applyAsLong(preceding));
                     if (!arm(next)) {
                         // A closed queue cannot guarantee another expiry. Retire only
                         // supplemental evidence, preserving any FAST-only basis.
-                        value = null;
+                        clearPending();
                         if (displayed != null) base = expire(displayed);
                     }
                 }
@@ -143,9 +169,18 @@ final class QualityPresentationSlot<T, B> {
     }
 
     /** Acquisition and display replacement share the caller's slot lock. */
+    synchronized boolean acquireForFast(T expected, boolean retain, long sequence) {
+        if (expected == null || forFast(sequence) != expected) return false;
+        if (expected == preceding) {
+            preceding = null;
+            return true;
+        }
+        return acquire(expected, retain);
+    }
+
     synchronized boolean acquire(T expected, boolean retain) {
         if (value != expected) return false;
-        if (!retain) value = null;
+        if (!retain) clearPending();
         return true;
     }
 }

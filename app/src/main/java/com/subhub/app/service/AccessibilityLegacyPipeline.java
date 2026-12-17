@@ -2811,7 +2811,8 @@ final class AccessibilityLegacyPipeline {
                         candidate, sourceStamp, coverage, readyAt, visibleLateQuality, qualityTile);
         if (currentOnly && visibleLateQuality
                 && !qualityBackfillCancellationRequested(candidate, sourceStamp)) {
-            stageLateQualityPresentation(candidate, currentOnlyRegions(candidate, coverage), readyAt);
+            stageLateQualityPresentation(candidate, currentOnlyRegions(candidate, coverage), readyAt,
+                    quality.wasLastRunReused());
         }
         if (quality.wasLastRunReused()) {
             qualitySchedule.reused(candidate.visualDocumentEpoch, readyAt);
@@ -3011,7 +3012,7 @@ final class AccessibilityLegacyPipeline {
                 + " sourceGeneration=" + candidate.motionGeneration
                 + " currentGeneration=" + cameraState.pose().generation());
         if (commitVisibleLateQuality && !presentationRegions.isEmpty()) {
-            stageLateQualityPresentation(candidate, presentationRegions, readyAtUptime);
+            stageLateQualityPresentation(candidate, presentationRegions, readyAtUptime, false);
         }
         return result;
     }
@@ -3065,12 +3066,18 @@ final class AccessibilityLegacyPipeline {
     private void stageLateQualityPresentation(
             QualityInferenceFrame candidate,
             List<QualityBackfillCoordinator.BackfillRegion> worldRegions,
-            long readyAtUptime) {
+            long readyAtUptime, boolean repeatedCrop) {
         if (candidate == null || worldRegions == null) return;
         LateQualityPresentation staged = new LateQualityPresentation(
                 candidate, worldRegions, readyAtUptime);
+        LateQualityPresentation previous = pendingLateQualityPresentation.get();
+        boolean preserve = repeatedCrop && !BuildConfig.IMMEDIATE_QUALITY_EXPERIMENT && previous != null
+                && !previous.worldRegions.isEmpty() && !staged.worldRegions.isEmpty()
+                && previous.phaseCertain && staged.phaseCertain
+                && LateQualityPresentationGate.canPrecede(previous.stamp(), staged.stamp());
         QualityPresentationSlot.Stage result = pendingLateQualityPresentation.stage(
-                staged, () -> lateQualitySceneIsCurrent(candidate));
+                staged, () -> lateQualitySceneIsCurrent(candidate),
+                preserve ? previous : null, staged.fastSubmissionSequence);
         if (result == QualityPresentationSlot.Stage.STALE || result == QualityPresentationSlot.Stage.REJECTED) {
             CensorLabLog.i(TAG, "QUALITY_LATE_DROP reason="
                     + (result == QualityPresentationSlot.Stage.STALE ? "stale-before-stage" : "expiry-unavailable")
@@ -3178,7 +3185,7 @@ final class AccessibilityLegacyPipeline {
             int consumerWindowId,
             CaptureViewport consumerProjection) {
         while (true) {
-            LateQualityPresentation staged = pendingLateQualityPresentation.get();
+            LateQualityPresentation staged = pendingLateQualityPresentation.forFast(consumerFastSequence);
             if (staged == null) return null;
             LateQualityPresentation.Match match = staged.matchFast(
                     consumerFastSequence,
@@ -3696,8 +3703,9 @@ final class AccessibilityLegacyPipeline {
                                     latestCaptureWidth, latestCaptureHeight, liveViewport.width(),
                                     liveViewport.height(), activeApplicationWindowId.get(), latestProjection)
                                     == LateQualityPresentation.Match.MATCH
-                            && pendingLateQualityPresentation.acquire(
-                                    lateQualityForScene, lateQualityForScene.surfaceKey.isEmpty());
+                            && pendingLateQualityPresentation.acquireForFast(
+                                    lateQualityForScene, lateQualityForScene.surfaceKey.isEmpty(),
+                                    candidate.fastSubmissionSequence);
                     regionsForView = lateQualityPublished ? presentationRenderRegions : cachedRenderRegions;
                     overlay.setTapSourceLabOwned(candidate.labCensorFrame);
                     overlay.updateWorldWithCache(
