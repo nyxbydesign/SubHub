@@ -51,6 +51,17 @@ class DeliveryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Wrong discontinuity source"):
             analyze(lines)
 
+    def test_direct_reset_does_not_invent_a_lookup_or_motion(self):
+        lines = replay()
+        lines.append("  1.410 101 103 I ScreenshotA11y: SCROLL_LOOKUP_GAP reason=explicit-discontinuity")
+        lines.append("  1.420 101 103 I ScreenshotA11y: SCROLL_LOOKUP_GAP reason=stale-direct-reset")
+        report = analyze(lines)
+        self.assertEqual(report["raw"], report["parsed"])
+        self.assertEqual(1, report["directResets"])
+        self.assertEqual(1, report["staleDirectResets"])
+        self.assertEqual({"applied": 1, "expired": 1}, report["lookupOutcomes"])
+        self.assertEqual(1, report["sourceToApplyMs"]["count"])
+
     def test_expiry_and_stale_share_one_outcome(self):
         report = analyze(replay())
         self.assertEqual(report["raw"], report["parsed"])

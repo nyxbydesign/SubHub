@@ -185,6 +185,10 @@ def analyze(lines):
     return {
         "raw": dict(raw), "parsed": {tag: len(rows[tag]) for tag in raw},
         "lookupOutcomes": dict(outcomes), "swipes": len(swipes),
+        "staleDirectResets": sum(item["reason"] == "stale-direct-reset"
+                                 for _, item in rows["SCROLL_LOOKUP_GAP"]),
+        "directResets": sum(item["reason"] == "explicit-discontinuity"
+                            for _, item in rows["SCROLL_LOOKUP_GAP"]),
         "swipesWithDraw": sum(sum(v) for v in groups.values()),
         "byCaptureInterval": {k: {"total": len(v), "withDraw": sum(v)} for k, v in groups.items()},
         "failedCaptureMs": [b - a for a, b in interruptions],

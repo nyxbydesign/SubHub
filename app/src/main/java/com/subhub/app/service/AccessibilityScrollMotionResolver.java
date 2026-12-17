@@ -114,6 +114,25 @@ final class AccessibilityScrollMotionResolver {
         firstVisibleIndex = -1;
     }
 
+    // The full resolver rejects an oversized record before using any owner history.
+    // Only use this shortcut with known capture dimensions and no earlier queued event.
+    static boolean immediateDiscontinuity(AccessibilityEvent event, int width, int height,
+            boolean pendingLookup) {
+        if (pendingLookup || width <= 1 || height <= 1 || Build.VERSION.SDK_INT < Build.VERSION_CODES.P
+                || event.getEventType() != AccessibilityEvent.TYPE_VIEW_SCROLLED) return false;
+        if (oversized(event, width, height)) return true;
+        for (int i = 0; i < event.getRecordCount(); i++) {
+            if (oversized(event.getRecord(i), width, height)) return true;
+        }
+        return false;
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    private static boolean oversized(AccessibilityRecord record, int width, int height) {
+        return Math.abs((long) record.getScrollDeltaX()) > 2L * width
+                || Math.abs((long) record.getScrollDeltaY()) > 2L * height;
+    }
+
     private static Motion explicitMotion(
             AccessibilityEvent event, int viewportWidth, int viewportHeight) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return Motion.NONE;
@@ -131,15 +150,11 @@ final class AccessibilityScrollMotionResolver {
     @RequiresApi(Build.VERSION_CODES.P)
     private static Motion motionFromRecord(
             AccessibilityRecord record, int viewportWidth, int viewportHeight) {
-        int contentDx = normalizeDelta(record.getScrollDeltaX());
-        int contentDy = normalizeDelta(record.getScrollDeltaY());
         // Truncating a jump invents a camera position and lets old masks re-enter
         // over unrelated content. Retire the scene and reacquire from fresh pixels.
-        if (Math.abs((long) contentDx) > 2L * viewportWidth
-                || Math.abs((long) contentDy) > 2L * viewportHeight) {
-            return Motion.DISCONTINUITY;
-        }
-        return screenMotion(contentDx, contentDy, viewportWidth, viewportHeight,
+        if (oversized(record, viewportWidth, viewportHeight)) return Motion.DISCONTINUITY;
+        return screenMotion(normalizeDelta(record.getScrollDeltaX()), normalizeDelta(record.getScrollDeltaY()),
+                viewportWidth, viewportHeight,
                 Motion.Evidence.EXPLICIT);
     }
 

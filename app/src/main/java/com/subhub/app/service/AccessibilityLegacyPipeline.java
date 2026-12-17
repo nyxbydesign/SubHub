@@ -5770,10 +5770,19 @@ final class AccessibilityLegacyPipeline {
         long received = SystemClock.uptimeMillis();
         SerialOwnedLookup<PendingScrollEvent> queue = scrollLookup;
         if (queue == null) return;
-        PendingScrollEvent pending = new PendingScrollEvent(AccessibilityEvent.obtain(event),
+        // Only a queued lookup needs a copy beyond the callback.
+        boolean directReset = AccessibilityScrollMotionResolver.immediateDiscontinuity(
+                event, latestCaptureWidth, latestCaptureHeight, queue.outstanding() != 0);
+        PendingScrollEvent pending = new PendingScrollEvent(directReset ? event : AccessibilityEvent.obtain(event),
                 scrollLookupSequence.incrementAndGet(), received, captureEpoch.token(),
                 visualDocumentEpoch.get(), activeApplicationWindowId.get(), packageName,
                 scrollInputGeneration.get(), activeScrollSurfaceProvisional);
+        // A jump outside the resolver's domain retires the document, never translates
+        // it. Keep FIFO admission when an older event still owns a lookup or UI delivery.
+        if (directReset) {
+            recoverScrollLookupGap(pending, "explicit-discontinuity");
+            return;
+        }
         SerialOwnedLookup.Offer offered = queue.offer(pending);
         traceScrollLookup(pending, offered == SerialOwnedLookup.Offer.ACCEPTED
                 ? "queued" : "rejected", (System.nanoTime() - started) / 1_000L);
@@ -5852,7 +5861,11 @@ final class AccessibilityLegacyPipeline {
                             || !origin.scope.externalMatches(captureEpoch.token(), scrollInputGeneration.get(),
                                     activeApplicationWindowId.get(), foregroundPackage)
                             || origin.documentEpoch != visualDocumentEpoch.get()) {
-                        traceScrollLookup(origin, "stale", 0L);
+                        if ("explicit-discontinuity".equals(reason)) {
+                            CensorLabLog.i(TAG, "SCROLL_LOOKUP_GAP reason=stale-direct-reset");
+                        } else {
+                            traceScrollLookup(origin, "stale", 0L);
+                        }
                         return;
                     }
                     CensorLabLog.i(TAG, "SCROLL_LOOKUP_GAP reason=" + reason);
