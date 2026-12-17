@@ -15,6 +15,66 @@ import org.junit.runner.RunWith;
 
 @RunWith(AndroidJUnit4.class)
 public final class LegacyFastInputReuseAndroidTest {
+    private static Object buffer(DetectionEngine engine, String name) throws Exception {
+        var field = DetectionEngine.class.getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(engine);
+    }
+
+    @Test public void rectangularFastAllocatesOnlyUsedStorageAndMatchesFallback() throws Exception {
+        var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        var config = DetectorConfig.builder().inferenceResolution(320).build();
+        var engine = new DetectionEngine(context, config, true);
+        try (engine) {
+            engine.initializeForProvider("CPU");
+            assertEquals(null, buffer(engine, "pixels"));
+            assertEquals(null, buffer(engine, "directInput"));
+            for (int height : new int[]{416, 320, 416}) {
+                int width = height == 416 ? 192 : 160;
+                int content = height == 416 ? 187 : 144;
+                Bitmap frame = Bitmap.createBitmap(content, height, Bitmap.Config.ARGB_8888);
+                try {
+                    frame.eraseColor(Color.rgb(17, 91, 233));
+                    frame.setPixel(content - 1, height - 1, Color.RED);
+                    engine.detectLegacyFast(frame, 1344, 2992, new int[]{width, height},
+                            new LegacyFastScope(1, 1, 7), () -> true);
+                    assertFalse(engine.wasLastRunReused());
+                    assertEquals(null, buffer(engine, "letterbox"));
+                    assertEquals(null, buffer(engine, "inputValues"));
+                    var input = (java.nio.FloatBuffer) buffer(engine, "directInput");
+                    assertEquals(width * height * 3, input.capacity());
+                    float[] direct = new float[input.capacity()];
+                    var view = input.duplicate();
+                    view.clear();
+                    view.get(direct);
+                    engine.detectRectangular(frame, 1344, 2992, width, height);
+                    org.junit.Assert.assertSame(input, buffer(engine, "directInput"));
+                    float[] fallback = (float[]) buffer(engine, "inputValues");
+                    assertEquals(direct.length, fallback.length);
+                    for (int i = 0; i < direct.length; i++) {
+                        assertEquals(Float.floatToRawIntBits(fallback[i]), Float.floatToRawIntBits(direct[i]));
+                    }
+                } finally { frame.recycle(); }
+            }
+            Bitmap small = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888);
+            try {
+                small.eraseColor(Color.GREEN);
+                engine.detect(small);
+                Bitmap scaled = (Bitmap) buffer(engine, "letterbox");
+                assertEquals(320, scaled.getWidth());
+                assertEquals(Color.GREEN, scaled.getPixel(150, 150));
+                engine.setConfig(config.toBuilder().inferenceResolution(480).build());
+                assertTrue(scaled.isRecycled());
+                assertEquals(null, buffer(engine, "directInput"));
+                engine.detect(small);
+                assertEquals(480, ((Bitmap) buffer(engine, "letterbox")).getHeight());
+            } finally { small.recycle(); }
+        }
+        for (String name : new String[]{"pixels", "inputValues", "directInput", "letterbox", "letterboxCanvas"}) {
+            assertEquals(null, buffer(engine, name));
+        }
+    }
+
     @Test
     public void exactRasterReuseRunsNativeOnPixelShapeAndScopeChanges() throws Exception {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();

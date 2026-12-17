@@ -163,7 +163,7 @@ public final class DetectionEngine implements AutoCloseable {
                 ? REALTIME_PREPROCESS_EXECUTOR : QUALITY_PREPROCESS_EXECUTOR;
         this.environment = OrtEnvironment.getEnvironment();
         performanceHints = new InferencePerformanceHints(this.context);
-        allocateBuffers(config.getInferenceResolution());
+        inputBytes(config.getInferenceResolution(), config.getInferenceResolution());
     }
 
     /** Replacement workers must learn about failed context disposal instead of quietly retrying. */
@@ -515,6 +515,10 @@ public final class DetectionEngine implements AutoCloseable {
                 Arrays.fill(pixels, Color.BLACK);
                 frame.getPixels(pixels, 0, inputWidth, 0, 0, expectedWidth, expectedHeight);
             } else {
+                if (letterboxCanvas == null) {
+                    letterbox = Bitmap.createBitmap(inputWidth, inputHeight, Bitmap.Config.ARGB_8888);
+                    letterboxCanvas = new Canvas(letterbox);
+                }
                 letterbox.eraseColor(Color.BLACK);
                 letterboxCanvas.drawBitmap(
                         frame,
@@ -707,9 +711,13 @@ public final class DetectionEngine implements AutoCloseable {
             executionBudget.requireSameSession(config, value);
         }
         boolean resize = value.getInferenceResolution() != config.getInferenceResolution();
+        if (resize) {
+            inputBytes(value.getInferenceResolution(), value.getInferenceResolution());
+            closeInputTensor();
+            releaseBuffers();
+        }
         legacyFastInput.clear();
         config = value;
-        if (resize) allocateBuffers(value.getInferenceResolution());
     }
 
     public String getActiveProvider() { return activeProvider; }
@@ -901,25 +909,32 @@ public final class DetectionEngine implements AutoCloseable {
         }
     }
 
-    private void allocateBuffers(int size) {
-        allocateBuffers(size, size);
+    private static int inputBytes(int width, int height) {
+        if (width <= 0 || height <= 0) throw new IllegalArgumentException("input dimensions");
+        return Math.multiplyExact(Math.multiplyExact(width, height), 3 * Float.BYTES);
     }
 
-    private void allocateBuffers(int width, int height) {
+    private void releaseBuffers() {
+        bufferWidth = bufferHeight = 0;
+        pixels = null;
+        inputValues = null;
+        directInput = null;
+        Bitmap retired = letterbox;
+        letterbox = null;
+        letterboxCanvas = null;
+        if (retired != null) retired.recycle();
+    }
+
+    // The configured square is only a default. Allocate for the actual tensor shape.
+    private void ensureBuffers(int width, int height) {
+        if (bufferWidth == width && bufferHeight == height) return;
+        int bytes = inputBytes(width, height);
         closeInputTensor();
+        releaseBuffers();
+        pixels = new int[width * height];
+        directInput = ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder()).asFloatBuffer();
         bufferWidth = width;
         bufferHeight = height;
-        pixels = new int[width * height];
-        inputValues = new float[width * height * 3];
-        directInput = ByteBuffer.allocateDirect(width * height * 3 * Float.BYTES)
-                .order(ByteOrder.nativeOrder()).asFloatBuffer();
-        if (letterbox != null) letterbox.recycle();
-        letterbox = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-        letterboxCanvas = new Canvas(letterbox);
-    }
-
-    private void ensureBuffers(int width, int height) {
-        if (bufferWidth != width || bufferHeight != height) allocateBuffers(width, height);
     }
 
     private static final class NativeInput {
@@ -939,6 +954,7 @@ public final class DetectionEngine implements AutoCloseable {
     }
 
     private void populateInputValues(int plane) {
+        if (inputValues == null) inputValues = new float[plane * 3];
         if (boundedRgbInput != null) {
             boundedRgbInput.write(pixels, inputValues, plane);
             return;
@@ -1131,19 +1147,11 @@ public final class DetectionEngine implements AutoCloseable {
                         OrtSession retired = session; session = null;
                         closeQuietly(retired);
                     },
-                    () -> {
-                        inputValues = null; directInput = null;
-                        Bitmap retired = letterbox; letterbox = null; letterboxCanvas = null;
-                        if (retired != null) retired.recycle();
-                    }, boundedRgbInput::close);
+                    this::releaseBuffers, boundedRgbInput::close);
             return;
         }
         performanceHints.close();
         closeSession();
-        inputValues = null;
-        directInput = null;
-        if (letterbox != null) letterbox.recycle();
-        letterbox = null;
-        letterboxCanvas = null;
+        releaseBuffers();
     }
 }
