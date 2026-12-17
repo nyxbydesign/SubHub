@@ -80,6 +80,48 @@ public final class InferenceScrollReprojectorTest {
         assertEquals("a11y:id:post-1", shifted.getAnchorKey());
     }
 
+    @Test public void disjointVisualFrameCannotEraseCurrentTextInEitherDirection() {
+        for (int previous : new int[] {0, 4000}) {
+            Detection line = line(400, Detection.ObservationSource.ACCESSIBILITY);
+            line.setTrackId(23);
+            var text = new InferenceScrollReprojector.TextSources(
+                    new InferenceScrollReprojector.TextSource(List.of(line), 1000, 2000, 0, 2000), null);
+            // The old two-step mapping lost this line at the intermediate clip.
+            assertEquals(0, text.at(500, 1000, 1000, 2000, 0, previous).size());
+            var result = InferenceScrollReprojector.fuseAtViewport(
+                    List.of(detection(new BBox(10, 200, 200, 60))), text,
+                    500, 1000, 1000, 2000, 0, previous, 0, 2000);
+            assertEquals(1, result.size());
+            assertEquals(new BBox(50, 200, 150, 30), result.get(0).getBox());
+            assertEquals("line", result.get(0).getAnchorKey());
+            assertEquals(23, result.get(0).getTrackId());
+        }
+    }
+
+    @Test public void nativeAndOcrFuseAtTheirCommonDestinationWithoutIntermediateClipping() {
+        var nativeLine = line(20, Detection.ObservationSource.ACCESSIBILITY);
+        var ocrLine = line(220, Detection.ObservationSource.OCR);
+        var text = new InferenceScrollReprojector.TextSources(
+                new InferenceScrollReprojector.TextSource(List.of(nativeLine), 500, 1000, 0, 700),
+                new InferenceScrollReprojector.TextSource(List.of(ocrLine), 500, 1000, 0, 500));
+        var result = InferenceScrollReprojector.fuseAtViewport(
+                List.of(detection(new BBox(10, 500, 30, 60))), text,
+                500, 1000, 500, 1000, 0, 750, 0, 700);
+        assertEquals(2, result.size());
+        assertEquals(new BBox(10, 550, 30, 60), result.get(0).getBox());
+        assertEquals(nativeLine.getBox(), result.get(1).getBox());
+        assertEquals(Detection.ObservationSource.OCR, result.get(1).getSource());
+        assertEquals(new BBox(100, 0, 300, 30), text.at(500, 1000, 500, 1000, 0, 750).get(0).getBox());
+        assertEquals(0, text.at(500, 1000, 500, 1000, 0, 900).size());
+    }
+
+    private static Detection line(int y, Detection.ObservationSource source) {
+        return new Detection(source == Detection.ObservationSource.OCR
+                ? "TEXT_SMUT_OCR_EXPLICIT" : "TEXT_SMUT_ACCESSIBILITY_EXPLICIT",
+                "text_smut", .95f, new BBox(100, y, 300, 60), true, false,
+                source, Detection.GeometryQuality.EXACT, "line");
+    }
+
     private static Detection detection(BBox box) {
         return new Detection("EXPOSED_TEST", "EXPOSED", 1f, box, true, true);
     }

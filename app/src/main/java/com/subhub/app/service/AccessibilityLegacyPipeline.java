@@ -3500,14 +3500,9 @@ final class AccessibilityLegacyPipeline {
                 referenceViewport.width(), referenceViewport.height(), candidate.screenshotUptimeMillis,
                 requestedScrollX, requestedScrollY, !capturePhaseUncertain);
         TextSmutConfig currentTextConfig = textSmutConfig;
-        List<Detection> accessibilityDetections = Collections.emptyList();
-        if (currentTextConfig != null && currentTextConfig.isEnabled()) {
-            accessibilityDetections = cachedTextForFrame(
-                    width, height, requestedScrollX, requestedScrollY);
-            requestTextRefresh();
-        }
-        List<Detection> detections = DetectionFusion.merge(
-                visualDetections, accessibilityDetections);
+        boolean includeText = currentTextConfig != null && currentTextConfig.isEnabled();
+        var textSources = includeText ? currentTextSources() : InferenceScrollReprojector.TextSources.EMPTY;
+        if (includeText) requestTextRefresh();
         if (!isCurrentCapture(requestedEpoch)
                 || (!candidate.continuousMotionInference
                 && inferenceMotionGeneration != cameraState.pose().generation())) return;
@@ -3526,12 +3521,9 @@ final class AccessibilityLegacyPipeline {
             alignment = consumeTrackerMotion(width, height, viewport);
             if (!candidate.continuousMotionInference
                     && inferenceMotionGeneration != cameraState.pose().generation()) return;
-            if (candidate.continuousMotionInference) {
-                detections = InferenceScrollReprojector.toCurrentViewport(
-                        detections, width, height, viewport.width(), viewport.height(),
-                        requestedScrollX, requestedScrollY,
-                        alignment.scrollX, alignment.scrollY);
-            }
+            List<Detection> detections = InferenceScrollReprojector.fuseAtViewport(
+                    visualDetections, textSources, width, height, viewport.width(), viewport.height(),
+                    requestedScrollX, requestedScrollY, alignment.scrollX, alignment.scrollY);
             // Opaque provenance follows raw observations; tracking never consumes its values.
             List<Detection> referenced = new ArrayList<>(detections.size());
             for (Detection detection : detections) {
@@ -5076,22 +5068,23 @@ final class AccessibilityLegacyPipeline {
 
     private List<Detection> cachedTextForFrame(
             int width, int height, long requestedScrollX, long requestedScrollY) {
+        var sources = currentTextSources();
+        if (sources.isEmpty()) return Collections.emptyList();
+        Rect viewport = screenBounds();
+        return sources.at(width, height, viewport.width(), viewport.height(), requestedScrollX, requestedScrollY);
+    }
+
+    private InferenceScrollReprojector.TextSources currentTextSources() {
         long nowUptime = SystemClock.uptimeMillis();
-        TextDetectionSnapshot accessibilitySnapshot = cachedAccessibilityText;
-        List<Detection> accessibility = currentNativeTextSnapshot(accessibilitySnapshot) && isAccessibilityTextSnapshotFresh(
-                nowUptime, accessibilitySnapshot.capturedAtUptimeMillis,
-                accessibilityTextInvalidatedAtUptime)
-                ? shiftTextSource(accessibilitySnapshot,
-                        width, height, requestedScrollX, requestedScrollY)
-                : Collections.emptyList();
-        TextDetectionSnapshot ocrSnapshot = cachedOcrText;
-        List<Detection> ocr = ocrSnapshot.sceneGeneration == textSceneGeneration.get()
-                && ocrSnapshot.epoch == captureEpoch.token() && ocrSnapshot.config == textSmutConfig
-                && isOcrSnapshotFresh(nowUptime, ocrSnapshot.capturedAtUptimeMillis)
-                ? shiftTextSource(ocrSnapshot,
-                        width, height, requestedScrollX, requestedScrollY)
-                : Collections.emptyList();
-        return DetectionFusion.merge(Collections.emptyList(), accessibility, ocr);
+        TextDetectionSnapshot nativeText = cachedAccessibilityText;
+        TextDetectionSnapshot ocr = cachedOcrText;
+        return new InferenceScrollReprojector.TextSources(
+                currentNativeTextSnapshot(nativeText) && isAccessibilityTextSnapshotFresh(
+                        nowUptime, nativeText.capturedAtUptimeMillis, accessibilityTextInvalidatedAtUptime)
+                        ? nativeText.source() : null,
+                ocr.sceneGeneration == textSceneGeneration.get() && ocr.epoch == captureEpoch.token()
+                        && ocr.config == textSmutConfig && isOcrSnapshotFresh(nowUptime, ocr.capturedAtUptimeMillis)
+                        ? ocr.source() : null);
     }
 
     static boolean isQualityCacheGenerationCurrent(
@@ -5270,59 +5263,6 @@ final class AccessibilityLegacyPipeline {
                     box.getWidth(),
                     box.getHeight()));
         }
-    }
-
-    private List<Detection> shiftTextSource(
-            TextDetectionSnapshot snapshot,
-            int width,
-            int height,
-            long requestedScrollX,
-            long requestedScrollY) {
-        return shiftDetectionSource(snapshot.detections,
-                snapshot.width, snapshot.height, snapshot.scrollX, snapshot.scrollY,
-                width, height, requestedScrollX, requestedScrollY);
-    }
-
-    private List<Detection> shiftDetectionSource(
-            List<Detection> source,
-            int sourceWidth,
-            int sourceHeight,
-            long sourceScrollX,
-            long sourceScrollY,
-            int width,
-            int height,
-            long requestedScrollX,
-            long requestedScrollY) {
-        if (source == null || source.isEmpty()) return Collections.emptyList();
-        float scaleX = width / (float) Math.max(1, sourceWidth);
-        float scaleY = height / (float) Math.max(1, sourceHeight);
-        Rect screen = screenBounds();
-        float scrollScaleX = width / (float) Math.max(1, screen.width());
-        float scrollScaleY = height / (float) Math.max(1, screen.height());
-        int offsetX = Math.round(-(requestedScrollX - sourceScrollX) * scrollScaleX);
-        int offsetY = Math.round(-(requestedScrollY - sourceScrollY) * scrollScaleY);
-        List<Detection> shifted = new ArrayList<>(source.size());
-        for (Detection detection : source) {
-            BBox box = detection.getBox();
-            int left = Math.round(box.getX() * scaleX) + offsetX;
-            int top = Math.round(box.getY() * scaleY) + offsetY;
-            int right = Math.round(box.getRight() * scaleX) + offsetX;
-            int bottom = Math.round(box.getBottom() * scaleY) + offsetY;
-            if (right <= 0 || bottom <= 0 || left >= width || top >= height) continue;
-            left = Math.max(0, left);
-            top = Math.max(0, top);
-            right = Math.min(width, right);
-            bottom = Math.min(height, bottom);
-            Detection shiftedDetection = new Detection(
-                    detection.getClassName(), detection.getCategory(),
-                    detection.getConfidence(),
-                    new BBox(left, top, Math.max(1, right - left), Math.max(1, bottom - top)),
-                    detection.isNsfw(), detection.isExposed(), detection.getSource(),
-                    detection.getGeometryQuality(), detection.getAnchorKey());
-            if (detection.getTrackId() >= 0) shiftedDetection.setTrackId(detection.getTrackId());
-            shifted.add(shiftedDetection);
-        }
-        return shifted;
     }
 
     private void maybeRequestOcr(
@@ -7117,6 +7057,11 @@ final class AccessibilityLegacyPipeline {
     }
 
     private static final class TextDetectionSnapshot {
+        InferenceScrollReprojector.TextSource source() {
+            return detections.isEmpty() ? null : new InferenceScrollReprojector.TextSource(
+                    detections, width, height, scrollX, scrollY);
+        }
+
         private static final TextDetectionSnapshot EMPTY = new TextDetectionSnapshot(
                 Collections.emptyList(), 1, 1, 0L, 0L, 0L);
         private final List<Detection> detections;
