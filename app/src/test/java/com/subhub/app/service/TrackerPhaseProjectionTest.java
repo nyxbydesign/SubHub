@@ -20,15 +20,13 @@ public final class TrackerPhaseProjectionTest {
             List<Detection> source = List.of(face(500 - scroll), face(900 - scroll));
             List<TrackedObject> sourceTracks = TrackerPhaseProjection.forSource(
                     tracker.activeTracks(), 0, 0, 0, scroll, 1344, 2992, 1344, 2992);
-            VisualIdentityReconciler.Result identity = VisualIdentityReconciler.reconcile(
-                    source, List.of(), sourceTracks);
-            assertEquals(2, identity.realtimeLinked());
-            assertEquals(1, identity.detections().get(0).getTrackId());
-            assertEquals(2, identity.detections().get(1).getTrackId());
+            assertEquals(2, VisualIdentityReconciler.associate(source, sourceTracks));
+            assertEquals(1, source.get(0).getTrackId());
+            assertEquals(2, source.get(1).getTrackId());
             // Identity analysis is read-only. The normal consume-motion/update path still owns mutation.
             assertEquals(500, tracker.activeTracks().get(0).getRawBox().getY());
             tracker.offsetActiveTracks(0, -scroll, 1344, 2992);
-            List<TrackedObject> result = tracker.update(identity.detections(), 1_430_000_000L);
+            List<TrackedObject> result = tracker.update(source, 1_430_000_000L);
             assertEquals(2, result.size());
             assertEquals(500 - scroll, result.get(0).getRawBox().getY());
             assertEquals(900 - scroll, result.get(1).getRawBox().getY());

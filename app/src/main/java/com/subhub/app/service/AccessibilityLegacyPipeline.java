@@ -3505,10 +3505,8 @@ final class AccessibilityLegacyPipeline {
                 CensorLabLog.i(TAG, "QUALITY_CONTENTION_RECOVERED sequence=" + candidate.fastSubmissionSequence);
             }
         }
-        VisualIdentityReconciler.Result identity = VisualIdentityReconciler.reconcile(
-                visualDetections, Collections.emptyList(),
-                identityTracksForSource(width, height, requestedScrollX, requestedScrollY));
-        visualDetections = identity.detections();
+        int linkedVisuals = visualDetections.isEmpty() ? 0 : VisualIdentityReconciler.associate(
+                visualDetections, identityTracksForSource(width, height, requestedScrollX, requestedScrollY));
         for (Detection detection : visualDetections) {
             if (detection != null && detection.getSource()
                     == Detection.ObservationSource.QUALITY_VISUAL) {
@@ -3626,11 +3624,6 @@ final class AccessibilityLegacyPipeline {
                 droppedInferenceFrames.get(), tracks.size(), width, height);
         String diagnosticText = diagnosticsOverlayText(diagnostics);
         int publishedQualityOnlyCount = qualityOnlyCount;
-        int publishedIdentityRealtimeLinked = identity.realtimeLinked();
-        int publishedIdentityQualityLinked = identity.qualityLinked();
-        int publishedIdentityFused = identity.fused();
-        int publishedIdentityCarriedQuality = identity.carriedQuality();
-        int publishedIdentityUnlinkedQuality = identity.unlinkedQuality();
         int publishedQualityOnlyTrackCount = qualityOnlyTrackCount;
         int publishedVisibleRenderTrackCount = visibleRenderTrackCount(
                 renderTracks, width, height);
@@ -3775,11 +3768,8 @@ final class AccessibilityLegacyPipeline {
                         + " rawVisual=" + rawVisualCount
                         + " cachedQuality=0"
                         + " qualityOnly=" + publishedQualityOnlyCount
-                        + " identityRealtimeLinked=" + publishedIdentityRealtimeLinked
-                        + " identityQualityLinked=" + publishedIdentityQualityLinked
-                        + " identityFused=" + publishedIdentityFused
-                        + " identityCarriedQuality=" + publishedIdentityCarriedQuality
-                        + " identityUnlinkedQuality=" + publishedIdentityUnlinkedQuality
+                        + " identityRealtimeLinked=" + linkedVisuals
+                        + " identityQualityLinked=0 identityFused=0 identityCarriedQuality=0 identityUnlinkedQuality=0"
                         + " geometryMatched=" + geometry.matched
                         + " geometryChanged=" + geometry.changed
                         + " maxCenterDeltaPx=" + geometry.maxCenterDeltaPx

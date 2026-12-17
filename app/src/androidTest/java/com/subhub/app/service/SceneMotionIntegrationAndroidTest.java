@@ -548,16 +548,14 @@ public final class SceneMotionIntegrationAndroidTest {
             @SuppressWarnings("unchecked") List<TrackedObject> sourceTracks = (List<TrackedObject>)
                     snapshot.invoke(service, viewport.width(), viewport.height(), 0L, (long) scroll);
             List<Detection> observations = List.of(phaseFace(500 - scroll), phaseFace(900 - scroll));
-            com.subhub.app.detection.VisualIdentityReconciler.Result identity =
-                    com.subhub.app.detection.VisualIdentityReconciler.reconcile(observations,
-                            Collections.emptyList(), sourceTracks);
-            assertEquals(1, identity.detections().get(0).getTrackId());
-            assertEquals(2, identity.detections().get(1).getTrackId());
+            assertEquals(2, com.subhub.app.detection.VisualIdentityReconciler.associate(observations, sourceTracks));
+            assertEquals(1, observations.get(0).getTrackId());
+            assertEquals(2, observations.get(1).getTrackId());
             assertEquals(0, ((CaptureCamera.Pose) field(service, "trackerPose")).y());
             assertEquals(scroll, service.scrollSnapshot().y());
             assertEquals(500, tracker.activeTracks().get(0).getRawBox().getY());
             tracker.offsetActiveTracks(0, -scroll, viewport.width(), viewport.height());
-            List<TrackedObject> updated = tracker.update(identity.detections(), 1_430_000_000L);
+            List<TrackedObject> updated = tracker.update(observations, 1_430_000_000L);
             assertEquals(2, updated.size());
             assertEquals(0, updated.get(0).getFramesMissing());
             assertEquals(0, updated.get(1).getFramesMissing());
