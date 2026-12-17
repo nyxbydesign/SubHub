@@ -1052,7 +1052,7 @@ final class AccessibilityLegacyPipeline {
         if (managedAttachment != exact) return;
         detachLaunchBlocks();
         running = false; recognitionActive = false; captureEpoch.endActivation();
-        clearLegacyFastInput();
+        clearModelInputs();
         if (managedPopups != null) managedPopups.seal();
         if (hardcoreSettingsGuard != null) hardcoreSettingsGuard.seal();
     }
@@ -2366,7 +2366,7 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void invalidateCurrentScene(String reason) {
-        clearLegacyFastInput();
+        clearModelInputs();
         SceneTransactionCoordinator.SceneKey invalidated;
         synchronized (sceneLifecycleLock) {
             invalidated = sceneCoordinator.invalidateCurrent();
@@ -2376,9 +2376,10 @@ final class AccessibilityLegacyPipeline {
         }
     }
 
-    private void clearLegacyFastInput() {
+    private void clearModelInputs() {
         DetectionEngine realtime = fastDetector;
-        if (realtime != null) realtime.invalidateLegacyFastInput();
+        if (realtime != null) realtime.invalidateModelInputs();
+        clearDetailInputs();
     }
 
     private void invalidateNonReprojectableSceneForMotion() {
@@ -2738,9 +2739,24 @@ final class AccessibilityLegacyPipeline {
                         candidate, cameraState.pose().generation());
                 return;
             }
-            detected = quality.detect(
-                    prepared.bitmap, qualityTile.width(), qualityTile.height(),
-                    () -> qualityBackfillCancellationRequested(candidate, sourceStamp));
+            BooleanSupplier cancel = () -> qualityBackfillCancellationRequested(candidate, sourceStamp);
+            if (!oldFrame && candidate.phaseCertain && candidate.captureTime.valid
+                    && candidate.captureTime.kind == CaptureTimeReference.Kind.WINDOW_CLIENT_RECEIPT
+                    && scene.mode == SceneTransactionCoordinator.Mode.SETTLED_FAST_ONLY
+                    && !CensorLabCensorSession.isActive()) {
+                var scope = new DetectionEngine.QualityScope(candidate.epoch, candidate.visualDocumentEpoch,
+                        candidate.captureWindowId, candidate.motionGeneration, candidate.sourceWidth,
+                        candidate.sourceHeight, qualityTile.left(), qualityTile.top());
+                detected = quality.detectQualityCrop(prepared.bitmap, qualityTile.width(), qualityTile.height(),
+                        cancel, scope, () -> detector == quality && !nativeImageTextOnly
+                                && !isOldQualityFrame(candidate) && !hasPendingScrollLookup()
+                                && candidate.captureWindowId == activeApplicationWindowId.get()
+                                && isCurrentVisualDocument(candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)
+                                && !CensorLabCensorSession.isActive() && !cancel.getAsBoolean());
+            } else {
+                quality.invalidateModelInputs();
+                detected = quality.detect(prepared.bitmap, qualityTile.width(), qualityTile.height(), cancel);
+            }
             detected = QualityTilePlanner.toFullFrame(
                     detected, qualityTile, candidate.sourceWidth, candidate.sourceHeight);
             detected = candidate.projection.map(detected);
@@ -2797,8 +2813,12 @@ final class AccessibilityLegacyPipeline {
                 && !qualityBackfillCancellationRequested(candidate, sourceStamp)) {
             stageLateQualityPresentation(candidate, currentOnlyRegions(candidate, coverage), readyAt);
         }
-        qualitySchedule.completed(candidate.visualDocumentEpoch, readyAt,
-                quality.getLastInferenceMs() + bitmapPrepareMs);
+        if (quality.wasLastRunReused()) {
+            qualitySchedule.reused(candidate.visualDocumentEpoch, readyAt);
+        } else {
+            qualitySchedule.completed(candidate.visualDocumentEpoch, readyAt,
+                    quality.getLastInferenceMs() + bitmapPrepareMs);
+        }
         String sceneId = scene == null
                 ? "backfill:" + candidate.fastSubmissionSequence : scene.key.toString();
         CensorLabLog.i(TAG, "QUALITY_READY id=" + sceneId
@@ -3364,7 +3384,7 @@ final class AccessibilityLegacyPipeline {
                 && !CensorLabCensorSession.isActive();
         long nativeBefore = legacyFast ? engine.legacyFastNativeRuns() : 0L;
         long reusedBefore = legacyFast ? engine.legacyFastReuses() : 0L;
-        if (!legacyFast) engine.invalidateLegacyFastInput();
+        if (!legacyFast) engine.invalidateModelInputs();
         try {
             if (inputShape != null && "CPU".equals(engine.getActiveProvider())
                     && !rectangularFastInputDisabled.get()) {
@@ -4359,6 +4379,7 @@ final class AccessibilityLegacyPipeline {
         // Continuous fast observations are reprojected before tracking and presentation. Closing
         // their transaction here discards useful work even when no newer capture exists.
         invalidateNonReprojectableSceneForMotion();
+        clearDetailInputs();
         clearLateQualityPresentation("motion", true);
         discardPendingQualityInference();
         resetTextConfirmationForMotion();
@@ -4558,7 +4579,13 @@ final class AccessibilityLegacyPipeline {
         }
     }
 
+    private void clearDetailInputs() {
+        DetectionEngine detail = detector;
+        if (detail != null) detail.invalidateModelInputs();
+    }
+
     private void clearQualityBackfill() {
+        clearDetailInputs();
         qualityWake.cancel();
         qualityBackfillRunner.clear();
         qualityBackfillRunner.resetPolicyState();

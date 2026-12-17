@@ -21,6 +21,35 @@ public final class LegacyFastInputReuseAndroidTest {
         return field.get(engine);
     }
 
+    @Test public void settledQualityChecksBothCropsAndCancellationBeforeReuse() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        DetectorConfig config = DetectorConfig.builder().inferenceResolution(480).build();
+        Bitmap image = Bitmap.createBitmap(263, 480, Bitmap.Config.ARGB_8888);
+        try (var engine = new DetectionEngine(context, config, false)) {
+            engine.initializeForProvider("NNAPI");
+            var top = new DetectionEngine.QualityScope(5, 7, 3, 10, 1344, 2992, 0, 0);
+            var bottom = new DetectionEngine.QualityScope(5, 7, 3, 10, 1344, 2992, 0, 539);
+            for (int pass = 0; pass < 3; pass++) {
+                for (var scope : java.util.List.of(top, bottom)) {
+                    image.eraseColor(scope == top ? Color.BLUE : Color.GREEN);
+                    engine.detectQualityCrop(image, 1344, 2453, () -> false, scope, () -> true);
+                    assertEquals(pass == 2, engine.wasLastRunReused());
+                }
+            }
+            var polls = new java.util.concurrent.atomic.AtomicInteger();
+            engine.detectQualityCrop(image, 1344, 2453, () -> polls.incrementAndGet() >= 2, bottom, () -> true);
+            assertTrue(engine.wasLastRunCancelled());
+            assertFalse(engine.wasLastRunReused());
+            image.setPixel(10, 10, Color.RED);
+            engine.detectQualityCrop(image, 1344, 2453, () -> false, bottom, () -> true);
+            assertFalse(engine.wasLastRunReused());
+            image.eraseColor(Color.BLUE);
+            engine.invalidateModelInputs();
+            engine.detectQualityCrop(image, 1344, 2453, () -> false, top, () -> true);
+            assertFalse(engine.wasLastRunReused());
+        } finally { image.recycle(); }
+    }
+
     @Test public void rectangularFastAllocatesOnlyUsedStorageAndMatchesFallback() throws Exception {
         var context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         var config = DetectorConfig.builder().inferenceResolution(320).build();

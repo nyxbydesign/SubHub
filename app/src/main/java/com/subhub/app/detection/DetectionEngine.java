@@ -49,7 +49,7 @@ public final class DetectionEngine implements AutoCloseable {
     private static final String TAG = "DetectionEngine";
     private static final String PROVIDER_CONFIG_REVISION = "ep-v3";
     private static final float INV_255 = 1f / 255f;
-    private static final int MAX_LEGACY_FAST_REUSE_EDGE = 512;
+    private static final int MAX_REUSE_EDGE = 512;
     private static final AtomicLong NATIVE_RUN_SEQUENCE = new AtomicLong();
     private static final ExecutorService REALTIME_PREPROCESS_EXECUTOR =
             Executors.newFixedThreadPool(3, runnable -> preprocessThread(
@@ -95,7 +95,7 @@ public final class DetectionEngine implements AutoCloseable {
     private boolean strictResourceCleanup;
     private volatile long lastCancellationMs;
     private final AtomicReference<InferenceRun> activeInference = new AtomicReference<>();
-    private final LegacyFastInputReuse legacyFastInput = new LegacyFastInputReuse();
+    private final ModelInputReuse[] inputsByRegion;
     private long legacyFastNativeRuns;
     private long legacyFastReuses;
     private boolean lastRunReused;
@@ -147,6 +147,8 @@ public final class DetectionEngine implements AutoCloseable {
         this.context = context.getApplicationContext();
         this.config = config;
         this.latencyPriority = latencyPriority;
+        inputsByRegion = new ModelInputReuse[latencyPriority ? 1 : 3];
+        Arrays.setAll(inputsByRegion, ignored -> new ModelInputReuse());
         this.nnapiFp16Relaxation = nnapiFp16Relaxation;
         this.executionBudget = executionBudget;
         this.strictResourceCleanup = executionBudget != null;
@@ -317,7 +319,24 @@ public final class DetectionEngine implements AutoCloseable {
                 frame, sourceWidth, sourceHeight, size, size, cancellationProbe, false);
     }
 
-    public record LegacyFastScope(long captureEpoch, long documentEpoch, int windowId) {}
+    public interface InputScope { int windowId(); }
+    public record LegacyFastScope(long captureEpoch, long documentEpoch, int windowId) implements InputScope {}
+
+    public record QualityScope(long captureEpoch, long documentEpoch, int windowId,
+            long motionGeneration, int frameWidth, int frameHeight, int left, int top) implements InputScope {
+        int region(int width, int height) {
+            if (width == frameWidth && height == frameHeight) return 0;
+            return left == 0 && top == 0 ? 1 : 2;
+        }
+    }
+
+    /** The caller supplies only current, settled Accessibility window crops. */
+    public synchronized List<Detection> detectQualityCrop(Bitmap frame, int width, int height,
+            BooleanSupplier cancelled, QualityScope scope, BooleanSupplier current) throws OrtException {
+        if (latencyPriority || scope == null || current == null) throw new IllegalArgumentException();
+        int size = config.getInferenceResolution();
+        return detectInternal(frame, width, height, size, size, cancelled, false, null, scope, current);
+    }
 
     /** Only the live legacy FAST producer may opt in to exact CPU model-input reuse. */
     public synchronized List<Detection> detectLegacyFast(Bitmap frame, int sourceWidth, int sourceHeight,
@@ -336,7 +355,9 @@ public final class DetectionEngine implements AutoCloseable {
     }
 
     /** Invalidates this cache without waiting for any in-flight native inference. */
-    public void invalidateLegacyFastInput() { legacyFastInput.clear(); }
+    public void invalidateModelInputs() {
+        for (ModelInputReuse input : inputsByRegion) input.clear();
+    }
 
     public synchronized long legacyFastNativeRuns() { return legacyFastNativeRuns; }
     public synchronized long legacyFastReuses() { return legacyFastReuses; }
@@ -462,26 +483,31 @@ public final class DetectionEngine implements AutoCloseable {
 
     private List<Detection> detectInternal(Bitmap frame, int sourceWidth, int sourceHeight,
             int inputWidth, int inputHeight, BooleanSupplier cancellationProbe, boolean rectangularInput,
-            Consumer<RunCancellation> cancellationBinding, LegacyFastScope legacyScope,
+            Consumer<RunCancellation> cancellationBinding, InputScope scope,
             BooleanSupplier scopeCurrent) throws OrtException {
         lastRunComplete = false;
         lastRunCancelled = false;
         lastRunReused = false;
+        boolean detail = scope instanceof QualityScope;
         if (session == null || frame == null || frame.getWidth() <= 0 || frame.getHeight() <= 0) {
-            if (legacyScope != null) legacyFastInput.clear();
+            if (scope != null) invalidateModelInputs();
             return Collections.emptyList();
         }
-        long reuseGeneration = legacyScope == null ? -1L : legacyFastInput.generation();
-        LegacyFastInputReuse.Key reuseKey = null;
-        if (legacyScope != null) {
-            if (latencyPriority && executionBudget == null && "CPU".equals(activeProvider)
-                    && legacyScope.windowId() >= 0 && sourceWidth > 0 && sourceHeight > 0
-                    && inputWidth <= MAX_LEGACY_FAST_REUSE_EDGE && inputHeight <= MAX_LEGACY_FAST_REUSE_EDGE
+        ModelInputReuse slot = inputsByRegion[scope instanceof QualityScope tile
+                ? tile.region(sourceWidth, sourceHeight) : 0];
+        long reuseGeneration = slot.generation();
+        ModelInputReuse.Key reuseKey = null;
+        if (scope != null) {
+            boolean supported = detail ? !latencyPriority && "NNAPI".equals(activeProvider)
+                    && "320n_fp16.onnx".equals(activeModel) : latencyPriority && "CPU".equals(activeProvider);
+            if (supported && executionBudget == null && scope.windowId() >= 0
+                    && sourceWidth > 0 && sourceHeight > 0
+                    && inputWidth <= MAX_REUSE_EDGE && inputHeight <= MAX_REUSE_EDGE
                     && scopeCurrent.getAsBoolean()) {
-                reuseKey = new LegacyFastInputReuse.Key(legacyScope, session, config, activeModel,
+                reuseKey = new ModelInputReuse.Key(scope, session, config, activeModel,
                         activeProvider, sourceWidth, sourceHeight, inputWidth, inputHeight);
             } else {
-                legacyFastInput.clear();
+                slot.clear();
             }
         }
         sourceWidth = Math.max(1, sourceWidth);
@@ -529,19 +555,23 @@ public final class DetectionEngine implements AutoCloseable {
             }
 
             if (reuseKey != null) {
-                List<Detection> reused = legacyFastInput.lookup(reuseGeneration, reuseKey, pixels);
+                List<Detection> reused = slot.lookup(reuseGeneration, reuseKey, pixels);
                 if (reused != null && scopeCurrent.getAsBoolean()
-                        && reuseGeneration == legacyFastInput.generation()) {
+                        && reuseGeneration == slot.generation()) {
+                    if (shouldCancel(inferenceRun, cancellationProbe)
+                            || inferenceRun != null && !inferenceRun.finishForCommit()) {
+                        return recordCancelledRun(started);
+                    }
                     lastPreprocessMs = nanosToMillis(SystemClock.elapsedRealtimeNanos() - started);
                     lastRuntimeMs = 0L;
                     lastPostprocessMs = 0L;
                     lastInferenceMs = lastPreprocessMs;
                     lastRunComplete = true;
                     lastRunReused = true;
-                    legacyFastReuses++;
+                    if (!detail) legacyFastReuses++;
                     return reused;
                 }
-                if (reused != null) legacyFastInput.clear();
+                if (reused != null) slot.clear();
                 performanceHints.begin(hintInterval);
             }
 
@@ -549,7 +579,7 @@ public final class DetectionEngine implements AutoCloseable {
             directInput.clear();
             // The window lane already owns packed, letterboxed pixels. Fill the reusable
             // tensor directly after the exact-input reuse check, before cancellation.
-            if (legacyScope == null || !latencyPriority || boundedRgbInput != null
+            if (scope == null || !latencyPriority || boundedRgbInput != null
                     || !"CPU".equals(activeProvider) || !writeDirectRgb(pixels, directInput)) {
                 populateInputValues(plane);
                 directInput.put(inputValues, 0, plane * 3);
@@ -566,7 +596,7 @@ public final class DetectionEngine implements AutoCloseable {
             boolean nativeCompleted = false;
             OrtSession.Result nativeResult;
             if (inferenceRun != null) inferenceRun.enterNativeRun();
-            if (legacyScope != null) legacyFastNativeRuns++;
+            if (scope instanceof LegacyFastScope) legacyFastNativeRuns++;
             Log.i(TAG, "INFERENCE_NATIVE_BEGIN lane=" + lane
                     + " runId=" + nativeRunId
                     + " provider=" + activeProvider
@@ -660,7 +690,7 @@ public final class DetectionEngine implements AutoCloseable {
                 performanceHints.report(finished - started);
             }
             if (retain && scopeCurrent.getAsBoolean()) {
-                legacyFastInput.remember(reuseGeneration, reuseKey, pixels, detections);
+                slot.remember(reuseGeneration, reuseKey, pixels, detections);
             }
             return detections;
         } finally {
@@ -716,7 +746,7 @@ public final class DetectionEngine implements AutoCloseable {
             closeInputTensor();
             releaseBuffers();
         }
-        legacyFastInput.clear();
+        invalidateModelInputs();
         config = value;
     }
 
@@ -1019,7 +1049,7 @@ public final class DetectionEngine implements AutoCloseable {
     }
 
     private void closeSession() {
-        legacyFastInput.clear();
+        invalidateModelInputs();
         closeInputTensor();
         OrtSession retired = session;
         session = null;

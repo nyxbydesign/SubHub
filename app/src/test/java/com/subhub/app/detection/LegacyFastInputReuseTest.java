@@ -6,16 +6,40 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import com.subhub.app.detection.DetectionEngine.LegacyFastScope;
-import com.subhub.app.detection.LegacyFastInputReuse.Key;
+import com.subhub.app.detection.ModelInputReuse.Key;
 import java.util.List;
 import org.junit.Test;
 
 public final class LegacyFastInputReuseTest {
-    private final LegacyFastInputReuse reuse = new LegacyFastInputReuse();
+    private final ModelInputReuse reuse = new ModelInputReuse();
     private final LegacyFastScope scope = new LegacyFastScope(5L, 7L, 3);
     private final Object session = new Object();
     private final DetectorConfig config = DetectorConfig.builder().build();
     private final Key key = new Key(scope, session, config, "original.onnx", "CPU", 80, 160, 2, 2);
+
+    @Test public void qualityRequiresRepeatedExactObservationsBeforeFreshReplay() {
+        var crop = new DetectionEngine.QualityScope(5, 7, 3, 10, 80, 200, 0, 40);
+        var key = new Key(crop, session, config, "original.onnx", "NNAPI", 80, 160, 2, 2);
+        int[] pixels = {1, 2, 3, 4};
+        long generation = reuse.generation();
+        Detection face = new Detection("FACE", "face", .91f, new BBox(10, 30, 20, 20), false, false);
+        reuse.remember(generation, key, pixels, List.of());
+        assertNull(reuse.lookup(generation, key, pixels));
+        reuse.remember(generation, key, pixels, List.of(face));
+        assertNull(reuse.lookup(generation, key, pixels));
+        reuse.remember(generation, key, pixels, List.of(face));
+        face.setTrackId(7);
+        assertEquals(-1, reuse.lookup(generation, key, pixels).get(0).getTrackId());
+        var other = new DetectionEngine.QualityScope(5, 7, 3, 11, 80, 200, 0, 40);
+        assertNull(reuse.lookup(generation, new Key(other, session, config,
+                "original.onnx", "NNAPI", 80, 160, 2, 2), pixels));
+        assertNull(reuse.lookup(generation, key, pixels));
+        reuse.remember(generation, key, pixels, List.of());
+        reuse.remember(generation, key, pixels, List.of());
+        assertTrue(reuse.lookup(generation, key, pixels).isEmpty());
+        pixels[0]++;
+        assertNull(reuse.lookup(generation, key, pixels));
+    }
 
     @Test
     public void aSinglePreparedPixelChangeMissesAndCannotRecoverAnOlderObservation() {

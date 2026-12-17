@@ -5,6 +5,16 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public final class QualityScheduleTest {
+    @Test public void identicalTileKeepsItsNativeTimeBudget() {
+        var schedule = new QualitySchedule(() -> 7L);
+        schedule.completed(7, 1000, 250);
+        schedule.reused(7, 2000);
+        schedule.reused(6, 2500);
+        assertEquals(250, schedule.budget(2000, 2100).lastDuration());
+        assertFalse(schedule.refinementDue(2999, 0, true, false));
+        assertTrue(schedule.refinementDue(3000, 0, true, false));
+    }
+
     @Test public void oldDrainCannotReleaseNewOfferWithIdenticalDeadline() {
         var schedule = new QualitySchedule(() -> 3L);
         schedule.reserve(3, 1000);

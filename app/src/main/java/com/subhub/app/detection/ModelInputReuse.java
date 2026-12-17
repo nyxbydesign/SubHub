@@ -4,9 +4,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
-/** One complete CPU observation of an exact prepared model input, owned by a legacy FAST session. */
-final class LegacyFastInputReuse {
-    record Key(DetectionEngine.LegacyFastScope scope, Object session, DetectorConfig config,
+/** One exact model input and detached observations. Never shares tracking or scene authority. */
+final class ModelInputReuse {
+    record Key(DetectionEngine.InputScope scope, Object session, DetectorConfig config,
             String model, String provider, int sourceWidth, int sourceHeight, int inputWidth, int inputHeight) {
         boolean matches(Key other) {
             return other != null && session == other.session && config == other.config
@@ -29,6 +29,7 @@ final class LegacyFastInputReuse {
         }
     }
 
+    private boolean confirmed;
     private long generation;
     private Key key;
     private int[] pixels;
@@ -47,6 +48,7 @@ final class LegacyFastInputReuse {
             if (!sameInputMapping) pixels = null;
             return null;
         }
+        if (!confirmed) return null;
         List<Detection> result = new ArrayList<>(observations.size());
         for (Observation observation : observations) result.add(observation.newDetection());
         return List.copyOf(result);
@@ -57,6 +59,10 @@ final class LegacyFastInputReuse {
         if (generation != expectedGeneration) return;
         List<Observation> next = new ArrayList<>(detections.size());
         for (Detection detection : detections) next.add(Observation.from(detection));
+        // Detail crops must reproduce their result natively on two fresh captures.
+        // Never let one unconfirmed observation supply its own second look.
+        confirmed = !(accepted.scope instanceof DetectionEngine.QualityScope)
+                || accepted.matches(key) && Arrays.equals(pixels, prepared) && next.equals(observations);
         if (pixels == null || pixels.length != prepared.length) pixels = new int[prepared.length];
         System.arraycopy(prepared, 0, pixels, 0, prepared.length);
         observations = List.copyOf(next);
@@ -65,6 +71,7 @@ final class LegacyFastInputReuse {
 
     synchronized void clear() {
         generation++;
+        confirmed = false;
         key = null;
         pixels = null;
         observations = null;

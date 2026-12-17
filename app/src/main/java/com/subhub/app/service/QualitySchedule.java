@@ -32,6 +32,11 @@ final class QualitySchedule {
         duration = elapsed;
     }
 
+    /** A fresh matching crop advances cadence without shrinking the next native budget. */
+    synchronized void reused(long sourceDocument, long readyAt) {
+        if (sourceDocument == document.getAsLong()) completedAt = readyAt;
+    }
+
     synchronized void reserve(long sourceDocument, long now) {
         if (sourceDocument != document.getAsLong()) return;
         // The deadline can be identical even when a new offer owns the next turn.
