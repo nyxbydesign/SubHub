@@ -506,6 +506,19 @@ final class AccessibilityLegacyPipeline {
     private volatile boolean legacyCloseFailed, legacyCaptureCleanupReturned;
     private final AtomicLong legacyFastNativeRuns = new AtomicLong();
     private final AtomicLong legacyFastReuses = new AtomicLong();
+    private volatile StableFastInput stableFastInput;
+
+    // The CPU detector verifies its entire prepared input and mapping before reuse.
+    // Only consecutive settled observations can corroborate an unchanged view.
+    record StableFastInput(long first, long sequence, long generation, CaptureTimeReference capture) {
+        static StableFastInput next(StableFastInput previous, long sequence, long generation,
+                CaptureTimeReference capture, boolean reused) {
+            boolean same = reused && previous != null && previous.sequence + 1 == sequence
+                    && previous.generation == generation
+                    && previous.capture.reportedUptimeMillis < capture.reportedUptimeMillis;
+            return new StableFastInput(same ? previous.first : sequence, sequence, generation, capture);
+        }
+    }
     private final AtomicReference<Bitmap> qualityReadback = new AtomicReference<>();
     private final InferenceBitmapPreparer.WindowReadback windowReadback =
             new InferenceBitmapPreparer.WindowReadback();
@@ -2938,6 +2951,10 @@ final class AccessibilityLegacyPipeline {
                                 region.anchorKey(), !commitVisibleLateQuality, candidate.renderReference));
                     }
                 }
+                StableFastInput input = stableFastInput;
+                long sameInput = input != null && input.capture() == candidate.captureTime
+                        && input.sequence() == candidate.fastSubmissionSequence
+                        && input.generation() == candidate.motionGeneration ? input.first() : 0;
                 update = cacheGenerationAccepted ? contentSpaceRegionCache.observeCommittedScene(
                         candidate.visualDocumentEpoch,
                         candidate.scrollSurfaceKey,
@@ -2950,7 +2967,7 @@ final class AccessibilityLegacyPipeline {
                         candidate.viewportHeight,
                         ContentSpaceRegionCache.Evidence.quality(candidate.capturedAtUptimeMillis,
                                 new BBox(inspectedTile.left(), inspectedTile.top(),
-                                        inspectedTile.width(), inspectedTile.height())).inWindow(candidate.projection)
+                                        inspectedTile.width(), inspectedTile.height()), sameInput).inWindow(candidate.projection)
                                 .fromCapture(candidate.captureTime),
                         observations) : ContentSpaceRegionCache.Update.EMPTY;
                 if (update.viewportReset) qualityBackfillCoordinator.clear();
@@ -3484,6 +3501,13 @@ final class AccessibilityLegacyPipeline {
         int qualityOnlyCount = 0;
         visualDetections = FastVisualGate.filter(visualDetections, config);
         int acceptedFastCount = visualDetections.size();
+        stableFastInput = candidate.settledInput != null && candidate.projection == CaptureViewport.FULL
+                && !capturePhaseUncertain && acceptedFastCount > 0 && engine != null
+                && engine == fastDetector && !candidate.labCensorFrame
+                && candidate.motionGeneration == inferenceMotionGeneration
+                ? StableFastInput.next(stableFastInput, candidate.fastSubmissionSequence,
+                        inferenceMotionGeneration, candidate.captureTime, engine.wasLastRunReused())
+                : null;
         SceneTransactionCoordinator.Scene scene = candidate.scene;
         if (scene != null) {
             long fastReadyAt = SystemClock.uptimeMillis();

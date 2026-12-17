@@ -6,6 +6,53 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public final class QualityCacheEvidenceTest {
+    private static final BBox TOP = new BBox(0, 0, 1000, 1640);
+    private static final BBox BOTTOM = new BBox(0, 360, 1000, 1640);
+
+    private static void tile(ContentSpaceRegionCache cache, int time, BBox crop, long input, boolean hit) {
+        var evidence = ContentSpaceRegionCache.Evidence.quality(time, crop, input)
+                .fromCapture(CaptureTimeReference.accessibility(true, time - 10, time, time));
+        var subject = new ContentSpaceRegionCache.Observation(-1, "FACE_FEMALE", "face", .9f,
+                new BBox(240, 680, 100, 90), true, false, 0, 0, true);
+        observe(cache, time, evidence, hit ? new ContentSpaceRegionCache.Observation[]{subject}
+                : new ContentSpaceRegionCache.Observation[0]);
+    }
+
+    @Test public void stableDetailSurvivesOnlyOneMixedScalePairPerHit() {
+        for (boolean wholeFirst : new boolean[]{true, false}) {
+            var cache = new ContentSpaceRegionCache();
+            for (int t = 100; t < 1000; t += 300) {
+                tile(cache, t, BOTTOM, 4, true);
+                tile(cache, t + 100, wholeFirst ? FULL : TOP, 4, false);
+                tile(cache, t + 200, wholeFirst ? TOP : FULL, 4, false);
+                assertEquals(1, visible(cache, t + 200).size());
+            }
+            tile(cache, 1000, BOTTOM, 4, false);
+            assertTrue(visible(cache, 1000).isEmpty());
+        }
+    }
+
+    @Test public void changedInputOrEqualScaleMissesStillWithdrawOnTheSecondMiss() {
+        for (int mode = 0; mode < 6; mode++) {
+            var cache = new ContentSpaceRegionCache();
+            tile(cache, 100, mode == 0 ? FULL : BOTTOM, 4, true);
+            tile(cache, 200, mode == 1 ? TOP : FULL, mode == 2 ? 5 : 4, false);
+            tile(cache, 300, mode == 3 ? FULL : TOP, mode == 4 ? 5 : mode == 5 ? 0 : 4, false);
+            assertTrue("mode " + mode, visible(cache, 300).isEmpty());
+        }
+    }
+
+    @Test public void stableInputRequiresConsecutiveOrderedReusesAtOnePose() {
+        var t = CaptureTimeReference.accessibility(true, 10, 11, 12);
+        var later = CaptureTimeReference.accessibility(true, 20, 21, 22);
+        var previous = AccessibilityLegacyPipeline.StableFastInput.next(null, 5, 3, t, false);
+        assertEquals(5, AccessibilityLegacyPipeline.StableFastInput.next(previous, 6, 3, later, true).first());
+        assertEquals(6, AccessibilityLegacyPipeline.StableFastInput.next(previous, 6, 3, later, false).first());
+        assertEquals(6, AccessibilityLegacyPipeline.StableFastInput.next(previous, 6, 4, later, true).first());
+        assertEquals(7, AccessibilityLegacyPipeline.StableFastInput.next(previous, 7, 3, later, true).first());
+        assertEquals(6, AccessibilityLegacyPipeline.StableFastInput.next(previous, 6, 3, t, true).first());
+    }
+
     @Test public void onlySettledFastCanContradictFastCoverage() {
         for (SceneTransactionCoordinator.Mode kind : SceneTransactionCoordinator.Mode.values()) {
             ContentSpaceRegionCache.Evidence evidence = ScreenshotAccessibilityService.worldCacheEvidence(kind, true, 123);

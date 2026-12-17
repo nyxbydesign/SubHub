@@ -40,7 +40,7 @@ final class ContentSpaceRegionCache {
 
     /* Conservative Java-heap estimate for dynamic metadata, not a pixel buffer size. */
     // Budget for the timing reference even when many entries share the same source.
-    private static final int ENTRY_FIXED_METADATA_BYTES = 80 + 64;
+    private static final int ENTRY_FIXED_METADATA_BYTES = 80 + 64 + Long.BYTES;
     private static final int RENDER_SOURCE_REFERENCE_METADATA_BYTES = 128;
     private static final int STRING_OBJECT_BYTES = 24;
     private static final int STRING_CHAR_BYTES = 2;
@@ -70,6 +70,9 @@ final class ContentSpaceRegionCache {
     private final RenderSourceReference[] renderSourceReferences = new RenderSourceReference[MAX_ENTRIES];
     private final long[] lastSeenUptimeMillis = new long[MAX_ENTRIES];
     private final int[] inViewContradictions = new int[MAX_ENTRIES];
+    // Positive for a confirmed detail hit, negative after a full-frame first miss.
+    // Zero disables cross-scale reconciliation until the next confirmed detail hit.
+    private final long[] detailInput = new long[MAX_ENTRIES];
     private final int[] entryMetadataBytes = new int[MAX_ENTRIES];
 
     /* Access order is maintained without LinkedHashMap nodes or boxed Long keys. */
@@ -193,6 +196,7 @@ final class ContentSpaceRegionCache {
                         if (durableHit[match]) {
                             if (evidence.lane == Evidence.QUALITY && observation.qualityConfirmed) {
                                 qualityConfirmedEntries[match] = true;
+                                detailInput[match] = detailOrigin(evidence);
                             } else if (lastLane[match] == Evidence.QUALITY
                                     && evidence.lane == Evidence.FAST && observation.liveTrackId >= 0
                                     && observation.cacheable()) {
@@ -207,6 +211,7 @@ final class ContentSpaceRegionCache {
                     }
                     if (withdrawn(match)) withdrawnCount--;
                     observedSceneStamp[match] = stamp;
+                    detailInput[match] = observation.qualityConfirmed ? detailOrigin(evidence) : 0;
                     recordEvidence(match, evidence, observation.cacheable());
                     inViewContradictions[match] = 0;
                     // A fresh unpromoted hit can contradict a miss, but cannot create a
@@ -245,6 +250,7 @@ final class ContentSpaceRegionCache {
                         sourceAnchor, worldX, worldY, worldWidth, worldHeight, now, exactBytes);
                 observedSceneStamp[slot] = stamp;
                 qualityConfirmedEntries[slot] = observation.qualityConfirmed;
+                detailInput[slot] = observation.qualityConfirmed ? detailOrigin(evidence) : 0;
                 recordEvidence(slot, evidence, true);
                 inserted++;
             }
@@ -270,6 +276,7 @@ final class ContentSpaceRegionCache {
                         || !intersects(worldXs[slot], worldYs[slot], worldWidths[slot],
                         worldHeights[slot], viewLeft, viewTop, viewRight, viewBottom)) continue;
                 recordEvidence(slot, evidence, false);
+                if (mixedScaleMiss(slot, evidence)) continue;
                 inViewContradictions[slot]++;
                 if (withdrawn(slot)) {
                     // Hide immediately. Keep the bounded slot only for a racing sibling hit.
@@ -280,6 +287,28 @@ final class ContentSpaceRegionCache {
             }
         }
         return new Update(inserted, updated, evicted, false);
+    }
+
+    private long detailOrigin(Evidence evidence) {
+        return evidence.lane == Evidence.QUALITY && evidence.inspected != null
+                && (evidence.inspected.getWidth() < sourceWidth
+                || evidence.inspected.getHeight() < sourceHeight) ? evidence.inputRun : 0;
+    }
+
+    private boolean mixedScaleMiss(int slot, Evidence evidence) {
+        long origin = detailInput[slot];
+        if (origin == 0) return false;
+        detailInput[slot] = 0;
+        if (evidence.lane != Evidence.QUALITY || evidence.inputRun != Math.abs(origin)) return false;
+        boolean detail = detailOrigin(evidence) != 0;
+        if (inViewContradictions[slot] == 0) {
+            detailInput[slot] = detail ? origin : -origin;
+            return false;
+        }
+        // A broad pass can miss a subject repeatedly found in a higher-resolution tile.
+        // Count that mixed pair once, without refreshing the hit. Even identical FAST
+        // pixels do not prove the full source is unchanged, so the next miss still wins.
+        return detail == (origin < 0);
     }
 
     private void recordEvidence(int slot, Evidence evidence, boolean durable) {
@@ -306,19 +335,21 @@ final class ContentSpaceRegionCache {
         final long sourceUptime;
         final BBox inspected;
         final CaptureTimeReference capture;
+        final long inputRun;
 
         private Evidence(int lane, long sourceUptime, BBox inspected) {
-            this(lane, sourceUptime, inspected, null);
+            this(lane, sourceUptime, inspected, null, 0);
         }
 
-        private Evidence(int lane, long sourceUptime, BBox inspected, CaptureTimeReference capture) {
+        private Evidence(int lane, long sourceUptime, BBox inspected, CaptureTimeReference capture, long inputRun) {
+            this.inputRun = inputRun;
             this.lane = lane; this.sourceUptime = sourceUptime; this.inspected = inspected;
             this.capture = capture;
         }
 
         // The API stamp orders screenshots. Only the shared capture instance joins the two lanes.
         Evidence fromCapture(CaptureTimeReference source) {
-            return new Evidence(lane, source.valid ? source.reportedUptimeMillis : -1L, inspected, source);
+            return new Evidence(lane, source.valid ? source.reportedUptimeMillis : -1L, inspected, source, inputRun);
         }
 
         static Evidence full(int lane, long sourceUptime) {
@@ -333,15 +364,19 @@ final class ContentSpaceRegionCache {
             BBox local = inspected == null
                     ? new BBox(0, 0, viewport.width(), viewport.height()) : inspected;
             BBox covered = viewport.inspected(local);
-            return covered.getArea() > 0 ? new Evidence(lane, sourceUptime, covered, capture)
-                    : new Evidence(NONE, sourceUptime, null, capture);
+            return covered.getArea() > 0 ? new Evidence(lane, sourceUptime, covered, capture, 0)
+                    : new Evidence(NONE, sourceUptime, null, capture, 0);
         }
 
         static Evidence quality(long sourceUptime, BBox inspected) {
+            return quality(sourceUptime, inspected, 0);
+        }
+
+        static Evidence quality(long sourceUptime, BBox inspected, long inputRun) {
             if (inspected == null || inspected.getArea() <= 0) {
                 throw new IllegalArgumentException("Quality evidence needs an inspected crop");
             }
-            return new Evidence(QUALITY, sourceUptime, inspected);
+            return new Evidence(QUALITY, sourceUptime, inspected, null, Math.max(0, inputRun));
         }
     }
 
@@ -817,6 +852,7 @@ final class ContentSpaceRegionCache {
         removeFromIndex(slot);
         if (withdrawn(slot)) withdrawnCount--;
         lastCapture[slot] = null;
+        detailInput[slot] = 0;
         int previous = lruPrevious[slot];
         int next = lruNext[slot];
         if (previous >= 0) lruNext[previous] = next;
@@ -855,6 +891,7 @@ final class ContentSpaceRegionCache {
             entryMetadataBytes[slot] = 0;
         }
         Arrays.fill(lastCapture, null);
+        Arrays.fill(detailInput, 0);
         withdrawnCount = 0;
         entryCount = 0;
         lruHead = -1;
