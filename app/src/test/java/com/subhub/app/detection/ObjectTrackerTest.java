@@ -10,6 +10,54 @@ import java.util.Collections;
 import java.util.List;
 
 public final class ObjectTrackerTest {
+    @Test public void partialScrollReversalRestoresObservedExtentWithoutNewDetection() {
+        for (boolean text : new boolean[]{false, true}) {
+            BBox source = new BBox(30, 60, 100, 120);
+            ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder()
+                    .motionPrediction(false).build());
+            if (text) {
+                assertTrue(tracker.update(List.of(textDetection(source)), 950_000_000L).isEmpty());
+            }
+            TrackedObject track = tracker.update(List.of(text ? textDetection(source) : detection(source)),
+                    1_000_000_000L).get(0);
+            tracker.offsetActiveTracks(-100, -160, 200, 300);
+            BBox strip = new BBox(0, 0, 30, 20);
+            assertEquals(strip, track.getBox());
+            TrackedObject evidence = track.snapshotOffsetToViewport(100, 160, 200, 300);
+            assertEquals(source, evidence.getRawBox());
+            assertEquals(strip, track.getBox());
+            tracker.update(List.of(), 1_020_000_000L);
+            tracker.offsetActiveTracks(50, 80, 200, 300);
+            assertEquals(new BBox(0, 0, 80, 100), track.getBox());
+            tracker.offsetActiveTracks(50, 80, 200, 300);
+            assertEquals(source, track.getBox());
+            assertEquals(source, track.getRawBox());
+            assertEquals(source, track.predict(1_030_000_000L, 50f));
+            assertEquals(1, track.getFramesMissing());
+            assertEquals(1_000_000_000L, track.getLastSeenNanos());
+            assertEquals(track.getId(), tracker.activeTracks().get(0).getId());
+        }
+    }
+
+    @Test public void clippedGeometryDoesNotOutliveItsObservationOrViewport() {
+        BBox source = new BBox(40, 100, 100, 120);
+        TrackedObject track = new TrackedObject(1, detection(source), 1L);
+        track.offset(130, 170, 200, 300);
+        TrackedObject original = track.snapshot();
+        assertEquals(new BBox(170, 270, 30, 30), track.getBox());
+        BBox replacement = new BBox(165, 265, 35, 35);
+        track.update(detection(replacement), replacement, 0, 0, 2L);
+        track.offset(-130, -170, 200, 300);
+        assertEquals(new BBox(35, 95, 35, 35), track.getRawBox());
+        TrackedObject resized = original.snapshotOffsetToViewport(-130, -170, 400, 600);
+        assertEquals(new BBox(40, 100, 30, 30), resized.getBox());
+        original.offset(-130, -170, 200, 300);
+        assertEquals(source, original.getBox());
+        original.offset(0, -220, 200, 300);
+        assertFalse(original.isActive());
+        assertFalse(original.snapshotOffsetToViewport(0, 220, 200, 300).isActive());
+    }
+
     @Test public void projectionVelocityAndMissPredictionIgnoreCompletionJitter() {
         for (long latency : new long[]{1_000_000L, 300_000_000L}) {
             var clock = new com.subhub.app.capture.ImageTime.Clock();

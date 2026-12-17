@@ -9,6 +9,11 @@ public final class TrackedObject {
     private final String className;
     private BBox box;
     private BBox rawBox;
+    // Keep the observed extent only while a live track straddles the viewport.
+    // Matching and presentation still see the intersection at the current pose.
+    private record Partial(BBox rendered, BBox raw, BBox prediction, long dx, long dy,
+            int width, int height) {}
+    private Partial partial;
     private float confidence;
     private long lastSeenNanos;
     private ImageTime imageTime;
@@ -54,6 +59,7 @@ public final class TrackedObject {
         className = source.className;
         box = source.box;
         rawBox = source.rawBox;
+        partial = source.partial;
         renderSourceReference = source.renderSourceReference;
         confidence = source.confidence;
         lastSeenNanos = source.lastSeenNanos;
@@ -115,6 +121,7 @@ public final class TrackedObject {
         if (geometrySource == null) return rendered;
         rendered.box = geometrySource.box;
         rendered.rawBox = geometrySource.rawBox;
+        rendered.partial = geometrySource.partial;
         rendered.renderSourceReference = geometrySource.renderSourceReference;
         rendered.predictionOriginBox = geometrySource.predictionOriginBox;
         rendered.confidence = Math.max(confidence, geometrySource.confidence);
@@ -136,6 +143,7 @@ public final class TrackedObject {
     void update(Detection detection, BBox renderedBox, float dx, float dy, long nowNanos) {
         rawBox = detection.getBox();
         renderSourceReference = detection.getRenderSourceReference();
+        partial = null;
         box = renderedBox;
         predictionOriginBox = renderedBox;
         confidence = detection.getConfidence();
@@ -155,7 +163,10 @@ public final class TrackedObject {
 
     void miss(BBox predicted) {
         framesMissing++;
-        if (predicted != null) box = predicted;
+        if (predicted != null && !predicted.equals(box)) {
+            partial = null;
+            box = predicted;
+        }
     }
 
     void stampImage(ImageTime time) { imageTime = time; }
@@ -184,13 +195,23 @@ public final class TrackedObject {
     }
 
     void offset(int dx, int dy, int frameWidth, int frameHeight) {
-        box = shifted(box, dx, dy, frameWidth, frameHeight);
-        rawBox = shifted(rawBox, dx, dy, frameWidth, frameHeight);
-        predictionOriginBox = shifted(predictionOriginBox, dx, dy, frameWidth, frameHeight);
-        if (box.getWidth() == 0 || box.getHeight() == 0) active = false;
+        Partial prior = partial;
+        if (prior != null && (prior.width != frameWidth || prior.height != frameHeight)) prior = null;
+        BBox rendered = prior == null ? box : prior.rendered;
+        BBox raw = prior == null ? rawBox : prior.raw;
+        BBox prediction = prior == null ? predictionOriginBox : prior.prediction;
+        long x = prior == null ? dx : prior.dx + dx;
+        long y = prior == null ? dy : prior.dy + dy;
+        box = shifted(rendered, x, y, frameWidth, frameHeight);
+        rawBox = raw == rendered ? box : shifted(raw, x, y, frameWidth, frameHeight);
+        predictionOriginBox = prediction == rendered ? box : shifted(prediction, x, y, frameWidth, frameHeight);
+        if (box.getArea() == 0) active = false;
+        partial = active && (box.getArea() != rendered.getArea() || rawBox.getArea() != raw.getArea()
+                || predictionOriginBox.getArea() != prediction.getArea())
+                ? new Partial(rendered, raw, prediction, x, y, frameWidth, frameHeight) : null;
     }
 
-    private static BBox shifted(BBox value, int dx, int dy, int width, int height) {
+    private static BBox shifted(BBox value, long dx, long dy, int width, int height) {
         int left = (int) Math.max(0L, Math.min(width, (long) value.getX() + dx));
         int top = (int) Math.max(0L, Math.min(height, (long) value.getY() + dy));
         int right = (int) Math.max(0L, Math.min(width, (long) value.getRight() + dx));
