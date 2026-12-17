@@ -33,6 +33,69 @@ import org.junit.runner.RunWith;
 public final class CensorTapGeometryAndroidTest {
     private static final int WIDTH = 320, HEIGHT = 480;
 
+    @Test public void worldMaskKeepsItsStraightEdgeWhenPartiallyScrolled() {
+        assertClippedLayer(false);
+    }
+
+    @Test public void worldTextKeepsItsStraightEdgeWhenPartiallyScrolled() {
+        assertClippedLayer(true);
+    }
+
+    private static void assertClippedLayer(boolean text) {
+        InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        BBox box = new BBox(100, 160, 120, 100);
+        withView(0f, view -> {
+            if (text) {
+                view.setWorldTextDetections(List.of(region(box, "text_smut", null)),
+                        WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT);
+            } else {
+                view.setWorldTracksAndCache(tracks(box), List.of(), WIDTH, HEIGHT,
+                        null, 0, 0, 0, 0, WIDTH, HEIGHT, null);
+            }
+        }, new Rect(102, 2, 104, 4), true, view -> {
+            // The top corners are now 60 pixels outside the viewport. The visible
+            // strip starts on the straight section of the original rounded shape.
+            view.offsetContent(0, -220, false);
+        }, true);
+    }
+
+    @Test public void solidWorldLayersSurviveClippingExitAndReversal() throws Exception {
+        var instrumentation = InstrumentationRegistry.getInstrumentation();
+        var check = new java.util.concurrent.FutureTask<Void>(() -> {
+            CensorOverlayView view = new CensorOverlayView(instrumentation.getTargetContext());
+            try {
+                view.setAppearance(new CensorAppearance(CensorAppearance.Type.BOX, 100, 0f,
+                        false, false, CensorAppearance.BorderEffect.CLASSIC, false, Color.MAGENTA,
+                        List.of(), false, 100, "rectangle", "SubHub", "Blocked"));
+                view.layout(0, 0, WIDTH, HEIGHT);
+                view.setWorldTracksAndCache(tracks(new BBox(30, 160, 100, 100)), List.of(),
+                        WIDTH, HEIGHT, null, 0, 0, 0, 0, WIDTH, HEIGHT, null);
+                view.setWorldTextDetections(List.of(region(new BBox(170, 160, 100, 100), "text_smut", null)),
+                        WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT);
+                var field = CensorOverlayView.class.getDeclaredField("solidRenderLayers");
+                field.setAccessible(true);
+                var node = new android.graphics.RenderNode("edge fixture");
+                java.util.Map<?, ?> first = null;
+                for (int dy : new int[]{0, -180, -40, -80, 80, 40, 180}) {
+                    if (dy != 0) view.offsetContent(0, dy, false);
+                    view.setRenderTimeForTest(SystemClock.uptimeMillis() + 1000L);
+                    Canvas canvas = node.beginRecording(WIDTH, HEIGHT);
+                    try { view.draw(canvas); } finally { node.endRecording(); }
+                    var layers = (java.util.Map<?, ?>) field.get(view);
+                    assertEquals(2, layers.size());
+                    if (first == null) first = new java.util.HashMap<>(layers);
+                    for (var entry : first.entrySet()) assertSame(entry.getValue(), layers.get(entry.getKey()));
+                }
+                node.discardDisplayList();
+            } finally {
+                view.release();
+            }
+            return null;
+        });
+        instrumentation.runOnMainSync(check);
+        check.get();
+    }
+
     @Test public void visibleTextOnlyCensorIsATapTarget() {
         withView(0f, view -> {
             view.setTextDetections(List.of(region(new BBox(100, 160, 120, 100), "text_smut", null)),

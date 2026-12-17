@@ -980,8 +980,11 @@ final class CensorOverlayView extends View {
 
     private void drawNormal(Canvas canvas) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && canUseSolidRenderLayers(canvas)) {
+            int save = canvas.save();
+            canvas.clipRect(0, 0, getWidth(), getHeight());
             drawSolidRenderLayers(canvas);
             drawSolidTextRenderLayers(canvas);
+            canvas.restoreToCount(save);
             drawOverlayLabels(canvas);
             return;
         }
@@ -1055,24 +1058,10 @@ final class CensorOverlayView extends View {
         float ageMs = renderAgeMillis();
         for (RenderTrackSnapshot track : visualPaintOrder()) {
             BBox predicted = visualBox(track, ageMs);
-            setTrackRect(track, predicted, scaleX, scaleY,
+            projectTrackRect(track, predicted, scaleX, scaleY,
                     "text_smut".equals(track.category()),
                     renderContentOffsetX, renderContentOffsetY, worldSpaceTracks);
-            if (drawRect.isEmpty()) continue;
-            int width = Math.max(1, Math.round(drawRect.width()));
-            int height = Math.max(1, Math.round(drawRect.height()));
-            boolean decorate = !suppressedPersonDecorations.contains(track.id());
-            SolidRenderLayer layer = solidRenderLayers.get(track.id());
-            if (layer == null || layer.width != width || layer.height != height
-                    || layer.decorations != decorate) {
-                layer = recordSolidLayer(track.id(), width, height, decorate);
-                solidRenderLayers.put(track.id(), layer);
-            }
-            int left = Math.round(drawRect.left);
-            int top = Math.round(drawRect.top);
-            layer.node.setPosition(left, top, left + width, top + height);
-            canvas.drawRenderNode(layer.node);
-            recordDisplayedTapRegion(new RectF(left, top, left + width, top + height), false);
+            drawSolidLayer(canvas, track.id(), false, !suppressedPersonDecorations.contains(track.id()));
         }
     }
 
@@ -1088,29 +1077,33 @@ final class CensorOverlayView extends View {
         float scaleX = (float) getWidth() / textCaptureWidth;
         float scaleY = (float) getHeight() / textCaptureHeight;
         for (RenderTrackSnapshot track : textTracks) {
-            setTrackRect(track, textBox(track), scaleX, scaleY, true,
+            projectTrackRect(track, textBox(track), scaleX, scaleY, true,
                     renderContentOffsetX, renderContentOffsetY, worldSpaceText);
-            if (drawRect.isEmpty()) continue;
-            int width = Math.max(1, Math.round(drawRect.width()));
-            int height = Math.max(1, Math.round(drawRect.height()));
-            SolidRenderLayer layer = solidRenderLayers.get(track.id());
-            if (layer == null || layer.width != width || layer.height != height) {
-                layer = recordSolidLayer(track.id(), width, height);
-                solidRenderLayers.put(track.id(), layer);
-            }
-            int left = Math.round(drawRect.left);
-            int top = Math.round(drawRect.top);
-            layer.node.setPosition(left, top, left + width, top + height);
-            canvas.drawRenderNode(layer.node);
-            recordDisplayedTapRegion(new RectF(left, top, left + width, top + height), true);
+            drawSolidLayer(canvas, track.id(), true, true);
         }
         renderContentOffsetX = savedOffsetX;
         renderContentOffsetY = savedOffsetY;
     }
 
     @SuppressLint("NewApi") // Called only from the guarded RenderNode path.
-    private SolidRenderLayer recordSolidLayer(int stableId, int width, int height) {
-        return recordSolidLayer(stableId, width, height, true);
+    private void drawSolidLayer(Canvas canvas, int id, boolean text, boolean decorate) {
+        if (drawRect.isEmpty()) return;
+        // Clip the translated layer, not its rounded shape. A changing intersection
+        // would create new corners and rerecord the node at every viewport edge.
+        int width = Math.max(1, Math.round(drawRect.width()));
+        int height = Math.max(1, Math.round(drawRect.height()));
+        SolidRenderLayer layer = solidRenderLayers.get(id);
+        if (layer == null || layer.width != width || layer.height != height
+                || layer.decorations != decorate) {
+            layer = recordSolidLayer(id, width, height, decorate);
+            solidRenderLayers.put(id, layer);
+        }
+        int left = Math.round(drawRect.left);
+        int top = Math.round(drawRect.top);
+        layer.node.setPosition(left, top, left + width, top + height);
+        canvas.drawRenderNode(layer.node);
+        drawRect.set(left, top, left + width, top + height);
+        recordDisplayedTapRegion(drawRect, text);
     }
 
     @SuppressLint("NewApi")
@@ -1195,7 +1188,13 @@ final class CensorOverlayView extends View {
                 Math.min(getHeight(), box.getBottom() * scaleY + vertical));
     }
 
-    private void setTrackRect(
+    private void setTrackRect(RenderTrackSnapshot track, BBox box, float scaleX, float scaleY,
+            boolean textRegion, float offsetX, float offsetY, boolean worldSpace) {
+        projectTrackRect(track, box, scaleX, scaleY, textRegion, offsetX, offsetY, worldSpace);
+        if (worldSpace && !drawRect.isEmpty()) drawRect.intersect(0, 0, getWidth(), getHeight());
+    }
+
+    private void projectTrackRect(
             RenderTrackSnapshot track,
             BBox box,
             float scaleX,
@@ -1233,8 +1232,11 @@ final class CensorOverlayView extends View {
             drawRect.setEmpty();
             return;
         }
-        drawRect.set(Math.max(0f, left), Math.max(0f, top),
-                Math.min(getWidth(), right), Math.min(getHeight(), bottom));
+        drawRect.set(left, top, right, bottom);
+        // Keep oversized merged or heavily padded layers bounded by the display.
+        if (drawRect.width() > getWidth() || drawRect.height() > getHeight()) {
+            drawRect.intersect(0, 0, getWidth(), getHeight());
+        }
     }
 
     private void drawEffect(
