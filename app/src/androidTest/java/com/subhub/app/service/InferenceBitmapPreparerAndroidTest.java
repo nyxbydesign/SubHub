@@ -296,6 +296,7 @@ public final class InferenceBitmapPreparerAndroidTest {
                     assertEquals(expectedFull.getDensity(), first.source().getDensity());
                     assertEquals(expectedFull.isPremultiplied(), first.source().isPremultiplied());
                 } finally { expectedFull.recycle(); }
+                verifyMotionSample(hardware, first.source());
                 assertPreparedPixelsEqual(hardware, first, 320);
                 assertTrue(first.direct());
                 backing = ownedBacking(first);
@@ -421,6 +422,34 @@ public final class InferenceBitmapPreparerAndroidTest {
         }
         source.setPixels(pattern, 0, 64, 0, 0, 64, 96);
         return source;
+    }
+
+    private static void verifyMotionSample(Bitmap hardware, Bitmap direct) throws Exception {
+        var request = new CaptureCamera.Request(1, 2, 3, 100, new CaptureCamera().pose());
+        var estimators = new ScrollFrameMotionEstimator[] {
+                new ScrollFrameMotionEstimator(), new ScrollFrameMotionEstimator() };
+        var pixels = ScrollFrameMotionEstimator.class.getDeclaredField("pixels");
+        pixels.setAccessible(true);
+        var samples = new long[2][6];
+        try {
+            for (int i = 0; i < samples[0].length; i++) {
+                var time = CaptureTimeReference.accessibility(true, 100, 110 + i, 125);
+                for (int j = 0; j < estimators.length; j++) {
+                    int lane = (i + j) % 2;
+                    var estimator = estimators[lane];
+                    long start = System.nanoTime();
+                    var motion = estimator.update(lane == 0 ? hardware : direct, estimator.sampleEpoch(),
+                            request, CaptureViewport.FULL, time);
+                    samples[lane][i] = (System.nanoTime() - start) / 1000;
+                    assertFalse(motion.moved());
+                }
+                assertArrayEquals((int[]) pixels.get(estimators[0]), (int[]) pixels.get(estimators[1]));
+            }
+            Log.i(TAG, "MOTION_SAMPLE hardwareUs=" + Arrays.toString(samples[0])
+                    + " sharedUs=" + Arrays.toString(samples[1]));
+        } finally {
+            for (var estimator : estimators) estimator.close();
+        }
     }
 
     private static void assertPreparedPixelsEqual(Bitmap hardware,

@@ -37,9 +37,8 @@ final class ScrollFrameMotionEstimator implements AutoCloseable {
         Bitmap scaled = null;
         Bitmap readable = null;
         try {
-            // Accessibility supplies a hardware bitmap. Scale that first so the GPU/native path
-            // reduces the frame before the tiny CPU readback; never copy the full display merely
-            // to estimate scroll motion.
+            // Sample the original window, never a detector-sized intermediate. When FAST
+            // already owns a software copy, this also avoids a hardware bitmap round trip.
             scaled = Bitmap.createScaledBitmap(frame, SAMPLE_WIDTH, SAMPLE_HEIGHT, true);
             readable = scaled.getConfig() == Bitmap.Config.HARDWARE
                     ? scaled.copy(Bitmap.Config.ARGB_8888, false) : scaled;

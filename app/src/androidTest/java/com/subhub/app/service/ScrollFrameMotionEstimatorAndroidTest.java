@@ -12,6 +12,40 @@ import org.junit.runner.RunWith;
 
 @RunWith(AndroidJUnit4.class)
 public final class ScrollFrameMotionEstimatorAndroidTest {
+    @Test public void softwareAndHardwareWindowSamplesAgreeAcrossReversal() {
+        var request = new CaptureCamera.Request(1, 2, 3, 100, new CaptureCamera().pose());
+        try (var hardwareEstimator = new ScrollFrameMotionEstimator();
+             var softwareEstimator = new ScrollFrameMotionEstimator()) {
+            int[] argb = new int[540 * 960];
+            int i = 0;
+            for (int offset : new int[]{0, 7, 14, 7, 0}) {
+                for (int index = 0; index < argb.length; index++) {
+                    int x = index % 540 / 10, y = index / 540 / 10 + offset;
+                    int value = (x * 37 + y * 17 + x * y * 3 + (x ^ y) * 11) & 255;
+                    argb[index] = Color.rgb(value, value, value);
+                }
+                Bitmap software = Bitmap.createBitmap(argb, 540, 960, Bitmap.Config.ARGB_8888);
+                Bitmap hardware = software.copy(Bitmap.Config.HARDWARE, false);
+                try {
+                    assertNotNull(hardware);
+                    long at = 100 + i * 400L;
+                    var time = CaptureTimeReference.accessibility(true, 100, at, at);
+                    var expected = hardwareEstimator.update(hardware, hardwareEstimator.sampleEpoch(),
+                            request, CaptureViewport.FULL, time);
+                    var actual = softwareEstimator.update(software, softwareEstimator.sampleEpoch(),
+                            request, CaptureViewport.FULL, time);
+                    org.junit.Assert.assertEquals(i == 0 ? 0 : i < 3 ? -70 : 70, expected.dy);
+                    org.junit.Assert.assertEquals(expected.dx, actual.dx);
+                    org.junit.Assert.assertEquals(expected.dy, actual.dy);
+                    i++;
+                } finally {
+                    if (hardware != null) hardware.recycle();
+                    software.recycle();
+                }
+            }
+        }
+    }
+
     @Test public void samplesAccessibilityStyleHardwareBitmapWithoutFullReadback() {
         Bitmap software = Bitmap.createBitmap(216, 384, Bitmap.Config.ARGB_8888);
         for (int y = 0; y < software.getHeight(); y++) {

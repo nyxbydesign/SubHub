@@ -1914,14 +1914,26 @@ final class AccessibilityLegacyPipeline {
                     && !hasPendingScrollLookup()
                     && sampledGeneration == cameraState.pose().generation() && shouldEstimateFrameMotion(
                     currentConfig, motionSampledAt, lastScrollTraceEventUptime);
-            if (estimateFrameMotion && motionEstimator != null && wrapped == null) {
+            // Continuous inference can use the same full-resolution window copy for the
+            // motion thumbnail and FAST. A motion-only callback must not reserve a copy.
+            boolean readForMotion = estimateFrameMotion && motionEstimator != null
+                    && continuousMotionInference && captureWindow && !requestedLabCensor
+                    && sharedReadback == null && wrapped == null && qualityReadback.get() == null
+                    && (settledInferenceNeeded.get()
+                    || motionSampledAt - lastInferenceUptime >= captureDelayMs(currentConfig));
+            if (readForMotion && Build.VERSION.SDK_INT >= 34) {
+                sharedReadback = windowReadback.forWindow(buffer, result.getColorSpace());
+            }
+            Bitmap motionSource = readForMotion && sharedReadback != null ? sharedReadback.source() : wrapped;
+            if (estimateFrameMotion && motionEstimator != null && motionSource == null) {
                 wrapped = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
                 if (wrapped == null) return;
+                motionSource = wrapped;
             }
             ScrollFrameMotionEstimator.Motion motion = motionEstimator == null
                     || !estimateFrameMotion
                     ? ScrollFrameMotionEstimator.Motion.NONE : motionEstimator.update(
-                            wrapped, sampleEpoch, request, projection, captureTime);
+                            motionSource, sampleEpoch, request, projection, captureTime);
             if (!estimateFrameMotion && motionEstimator != null) motionEstimator.reset();
             if (motion.moved()) {
                 CaptureCamera.Pose applied = applyFrameMotion(request,
@@ -2002,7 +2014,8 @@ final class AccessibilityLegacyPipeline {
             boolean shareOcr = usesScreenshotOcr(currentConfig) && text != null && text.isEnabled()
                     && Math.max(pixelWidth, pixelHeight) > fastFrameResolution;
             // FAST and OCR may still read directly while a deferred crop owns the first copy.
-            boolean directCandidate = (!qualityRefine || shareQuality) && sharedReadback == null && captureWindow
+            boolean directCandidate = !readForMotion && (!qualityRefine || shareQuality)
+                    && sharedReadback == null && captureWindow
                     && captureTime.valid;
             if (directCandidate && Build.VERSION.SDK_INT >= 34) {
                 sharedReadback = windowReadback.forWindow(buffer, result.getColorSpace(),
@@ -2015,7 +2028,7 @@ final class AccessibilityLegacyPipeline {
                 if (wrapped == null) return;
             }
             boolean shareFast = shareQuality || (sharedReadback == null
-                    ? shareOcr : directCandidate || mayShareCpuReadback(imageSource, requestedWindowId));
+                    ? shareOcr : sharedReadback.direct() || mayShareCpuReadback(imageSource, requestedWindowId));
             if (shareFast && sharedReadback == null) {
                 sharedReadback = InferenceBitmapPreparer.shareSrgbReadback(wrapped);
             }
