@@ -1,6 +1,6 @@
 package com.subhub.app.service;
 
-import java.util.concurrent.RejectedExecutionException;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.ToLongFunction;
@@ -27,6 +27,9 @@ final class QualityPresentationSlot<T, B> {
         this.restore = restore;
     }
 
+    enum Stage { STAGED, REPLACED, STALE, REJECTED }
+
+    private long revision;
     private T value;
     private T displayed;
     private B basis;
@@ -61,19 +64,35 @@ final class QualityPresentationSlot<T, B> {
         return restore;
     }
 
-    synchronized T getAndSet(T replacement) {
-        if (replacement != null && !arm(expiresAt.applyAsLong(replacement))) {
-            throw new RejectedExecutionException("Quality presentation expiry unavailable");
+    /** Screen and camera checks can block. No slot lock is held during validation. */
+    Stage stage(T source, BooleanSupplier current) {
+        long before;
+        synchronized (this) { before = revision; }
+        if (!current.getAsBoolean()) return Stage.STALE;
+        synchronized (this) {
+            if (before != revision) return Stage.STALE;
+            if (!arm(expiresAt.applyAsLong(source))) return Stage.REJECTED;
+            Stage result = value == null ? Stage.STAGED : Stage.REPLACED;
+            value = source;
+            revision++;
+            return result;
         }
+    }
+
+    /** Even an empty slot can have a writer validating the previous scene. */
+    synchronized T invalidate() {
+        revision++;
         T previous = value;
-        value = replacement;
+        value = null;
         cancelIfEmpty();
         return previous;
     }
 
-    synchronized boolean compareAndSet(T expected, T replacement) {
+    /** A consumer dropping one stale result must not revoke a newer source in flight. */
+    synchronized boolean discard(T expected) {
         if (value != expected) return false;
-        getAndSet(replacement);
+        value = null;
+        cancelIfEmpty();
         return true;
     }
 

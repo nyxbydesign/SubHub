@@ -3055,20 +3055,22 @@ final class AccessibilityLegacyPipeline {
             List<QualityBackfillCoordinator.BackfillRegion> worldRegions,
             long readyAtUptime) {
         if (candidate == null || worldRegions == null) return;
-        if (!lateQualitySceneIsCurrent(candidate)) {
-            CensorLabLog.i(TAG, "QUALITY_LATE_DROP reason=stale-before-stage"
+        LateQualityPresentation staged = new LateQualityPresentation(
+                candidate, worldRegions, readyAtUptime);
+        QualityPresentationSlot.Stage result = pendingLateQualityPresentation.stage(
+                staged, () -> lateQualitySceneIsCurrent(candidate));
+        if (result == QualityPresentationSlot.Stage.STALE || result == QualityPresentationSlot.Stage.REJECTED) {
+            CensorLabLog.i(TAG, "QUALITY_LATE_DROP reason="
+                    + (result == QualityPresentationSlot.Stage.STALE ? "stale-before-stage" : "expiry-unavailable")
                     + " sourceFastSequence=" + candidate.fastSubmissionSequence
                     + " sourceGeneration=" + candidate.motionGeneration);
             return;
         }
-        LateQualityPresentation staged = new LateQualityPresentation(
-                candidate, worldRegions, readyAtUptime);
-        LateQualityPresentation replaced = pendingLateQualityPresentation.getAndSet(staged);
         CensorLabLog.i(TAG, "QUALITY_LATE_STAGE sourceFastSequence="
                 + candidate.fastSubmissionSequence
                 + " sourceGeneration=" + candidate.motionGeneration
                 + " regions=" + worldRegions.size()
-                + " replaced=" + (replaced != null)
+                + " replaced=" + (result == QualityPresentationSlot.Stage.REPLACED)
                 + " captureAgeMs=" + Math.max(0L,
                         readyAtUptime - candidate.capturedAtUptimeMillis));
         scheduleImmediateQualityRefresh();
@@ -3182,7 +3184,7 @@ final class AccessibilityLegacyPipeline {
                     consumerWindowId, consumerProjection);
             if (match == LateQualityPresentation.Match.WAIT_FOR_NEXT_FAST) return null;
             if (match != LateQualityPresentation.Match.MATCH) {
-                if (!pendingLateQualityPresentation.compareAndSet(staged, null)) continue;
+                if (!pendingLateQualityPresentation.discard(staged)) continue;
                 CensorLabLog.i(TAG, "QUALITY_LATE_DROP reason="
                         + "fast-fence"
                         + " sourceFastSequence=" + staged.fastSubmissionSequence
@@ -3199,7 +3201,7 @@ final class AccessibilityLegacyPipeline {
         LateQualityPresentation removed;
         LateQualityPresentation displayed;
         synchronized (pendingLateQualityPresentation) {
-            removed = pendingLateQualityPresentation.getAndSet(null);
+            removed = pendingLateQualityPresentation.invalidate();
             displayed = pendingLateQualityPresentation.displayed();
             if (!restoreBase || displayed == null) pendingLateQualityPresentation.clearDisplay();
         }

@@ -81,13 +81,13 @@ public final class SceneMotionIntegrationAndroidTest {
         Object newer = construct("LateQualityPresentation", frame, List.of(), now);
         Object basis = construct("DisplayedQualityBasis", overlay, stamp, true, List.of(), List.of(durable),
                 com.subhub.app.detection.RenderSourceReference.UNKNOWN);
-        slot.getAndSet(source);
+        assertEquals(QualityPresentationSlot.Stage.STAGED, slot.stage(source, () -> true));
         assertTrue(slot.acquire(source, false));
         overlay.updateWorldWithCache(List.of(), List.of(durable, temporary), 500, 1000,
                 null, 0, 0, 0, 0, 500, 1000);
         slot.markDisplayed(source, basis);
         assertEquals(2, overlay.admittedCachedRegionCount(List.of(durable, temporary)));
-        slot.getAndSet(newer);
+        assertEquals(QualityPresentationSlot.Stage.STAGED, slot.stage(newer, () -> true));
         if (action.equals("document")) {
             var tracker = new ObjectTracker(DetectorConfig.builder().build());
             var live = tracker.update(List.of(face(160)));
@@ -101,7 +101,10 @@ public final class SceneMotionIntegrationAndroidTest {
             assertEquals(1, ((List<?>) text).size());
             assertEquals(1, ((List<?>) visual).size());
             assertEquals(2, overlay.admittedCachedRegionCount(List.of(durable, temporary)));
-            service.invalidateProvisionalDocument();
+            assertEquals(QualityPresentationSlot.Stage.STALE, slot.stage(source, () -> {
+                service.invalidateProvisionalDocument();
+                return true;
+            }));
             assertNull(slot.get());
             assertNull(slot.basis());
             assertNull(slot.displayed());
@@ -131,6 +134,7 @@ public final class SceneMotionIntegrationAndroidTest {
             expire.setAccessible(true);
             expire.invoke(service, source);
             assertSame(newer, slot.get());
+            assertSame(newer, slot.invalidate());
         }
         assertNull(slot.displayed());
         assertNull(slot.basis());
