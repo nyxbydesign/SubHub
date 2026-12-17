@@ -33,6 +33,20 @@ import org.junit.runner.RunWith;
 public final class CensorTapGeometryAndroidTest {
     private static final int WIDTH = 320, HEIGHT = 480;
 
+    @Test public void delayedWorldTextReversesBeforeAnotherScan() {
+        InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        for (String type : new String[]{"TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "TEXT_SMUT_OCR_EXPLICIT"}) {
+            withView(0f, view -> {
+                BBox observed = new BBox(60, 160, 200, 60);
+                Detection line = new Detection(type, "text_smut", .95f, observed, true, false);
+                Detection edge = line.project(observed, 0, -200, WIDTH, HEIGHT);
+                assertEquals(new BBox(60, 0, 200, 20), edge.getBox());
+                view.offsetContent(0, -200, false);
+                view.setWorldTextDetections(List.of(edge), WIDTH, HEIGHT, 0, 200, WIDTH, HEIGHT);
+            }, new Rect(135, 167, 175, 187), true, view -> view.offsetContent(0, 200, false), true);
+        }
+    }
+
     @Test public void delayedPartialWorldMaskRestoresPixelsAndHitsBeforeAnotherInference() {
         InstrumentationRegistry.getInstrumentation().getUiAutomation();
         withView(0f, view -> {

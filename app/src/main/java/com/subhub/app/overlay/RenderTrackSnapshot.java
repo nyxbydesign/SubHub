@@ -61,7 +61,7 @@ final class RenderTrackSnapshot {
             int viewportWidth,
             int viewportHeight) {
         BBox world = ContentSpaceCoordinates.toWorld(
-                detection.getBox(), cameraX, cameraY,
+                detection.worldLayerExtent(sourceWidth, sourceHeight), cameraX, cameraY,
                 sourceWidth, sourceHeight, viewportWidth, viewportHeight);
         return new RenderTrackSnapshot(
                 stableTextId(detection, world),

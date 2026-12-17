@@ -11,6 +11,25 @@ import com.subhub.app.detection.RenderSourceReference;
 import org.junit.Test;
 
 public final class RenderTrackSnapshotTest {
+    @Test public void delayedTextLineKeepsWorldExtentAndIdentityThroughBothEdges() {
+        for (String type : new String[]{"TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "TEXT_SMUT_OCR_EXPLICIT"}) {
+            BBox observed = new BBox(30, 50, 180, 40);
+            Detection line = new Detection(type, "text_smut", .95f, observed, true, false);
+            var baseline = RenderTrackSnapshot.fromWorldTextDetection(line, 0, 0, 240, 400, 480, 800);
+            for (int dy : new int[]{-80, 340}) {
+                Detection edge = line.project(observed, 0, dy, 240, 400);
+                assertEquals(10, edge.getBox().getHeight());
+                var snapshot = RenderTrackSnapshot.fromWorldTextDetection(edge, 0, -dy * 2L,
+                        240, 400, 480, 800);
+                assertEquals(baseline.box(), snapshot.box());
+                assertEquals(baseline.id(), snapshot.id());
+                assertEquals(edge.getBox(), RenderTrackSnapshot.fromTextDetection(edge).box());
+                assertEquals(edge.getBox(), RenderTrackSnapshot.fromWorldTextDetection(
+                        edge, 0, 0, 480, 800, 480, 800).box());
+            }
+        }
+    }
+
     @Test public void delayedPartialMaskReversesBetweenDetectorCommits() {
         for (boolean known : new boolean[]{true, false}) {
             RenderSourceReference reference = known ? RenderSourceReference.known(

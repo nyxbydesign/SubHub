@@ -5203,7 +5203,7 @@ final class AccessibilityLegacyPipeline {
                     width, height, current.scrollX, current.scrollY);
             String fingerprint = width + "x" + height + '@'
                     + current.scrollX + ',' + current.scrollY + '|'
-                    + detectionFingerprint(detections, false);
+                    + textLayerFingerprint(detections, width, height);
             if (fingerprint.equals(lastPublishedTextFingerprint)) {
                 skippedUnchangedTextPublishes++;
                 return;
@@ -5223,25 +5223,16 @@ final class AccessibilityLegacyPipeline {
         });
     }
 
-    private static String detectionFingerprint(
-            List<Detection> detections,
-            boolean coarseGeometry) {
+    static String textLayerFingerprint(List<Detection> detections, int width, int height) {
         if (detections == null || detections.isEmpty()) return "empty";
         List<String> parts = new ArrayList<>(detections.size());
         for (Detection detection : detections) {
             if (detection == null) continue;
-            BBox box = detection.getBox();
+            // Two identical visible strips can reveal different lines when the camera reverses.
+            BBox box = detection.worldLayerExtent(width, height);
             String anchor = detection.getAnchorKey();
-            if (coarseGeometry && anchor != null && !anchor.isEmpty()) {
-                parts.add(detection.getClassName() + '@' + anchor);
-            } else {
-                int x = coarseGeometry ? box.getX() / 32 : box.getX();
-                int y = coarseGeometry ? box.getY() / 24 : box.getY();
-                int width = coarseGeometry ? box.getWidth() / 32 : box.getWidth();
-                int height = coarseGeometry ? box.getHeight() / 16 : box.getHeight();
-                parts.add(detection.getClassName() + '@' + (anchor == null ? "" : anchor)
-                        + ':' + x + ',' + y + ',' + width + ',' + height);
-            }
+            parts.add(detection.getClassName() + '@' + (anchor == null ? "" : anchor)
+                    + ':' + box.getX() + ',' + box.getY() + ',' + box.getWidth() + ',' + box.getHeight());
         }
         Collections.sort(parts);
         return String.join(";", parts);

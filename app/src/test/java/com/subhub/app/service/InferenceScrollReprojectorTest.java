@@ -14,6 +14,16 @@ import org.junit.Test;
 import java.util.List;
 
 public final class InferenceScrollReprojectorTest {
+    @Test public void aMatchingVisibleStripCannotHideNewTextGeometry() {
+        var line = line(20, Detection.ObservationSource.OCR);
+        var clipped = line.project(line.getBox(), 0, -50, 500, 1000);
+        var shorter = line.project(new BBox(100, 40, 300, 40), 0, -50, 500, 1000);
+        assertEquals(clipped.getBox(), shorter.getBox());
+        org.junit.Assert.assertNotEquals(
+                AccessibilityLegacyPipeline.textLayerFingerprint(List.of(clipped), 500, 1000),
+                AccessibilityLegacyPipeline.textLayerFingerprint(List.of(shorter), 500, 1000));
+    }
+
     @Test public void delayedEdgeObservationsRecoverOnlyTheirOwnSourcePixels() {
         for (var origin : List.of(Detection.ObservationSource.VISUAL,
                 Detection.ObservationSource.ACCESSIBILITY, Detection.ObservationSource.OCR)) {

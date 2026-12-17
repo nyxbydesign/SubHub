@@ -89,6 +89,11 @@ public final class Detection {
 
     Edge edge() { return edge; }
 
+    /** Only the world renderer can expose the clipped portion again on a reversal. */
+    public BBox worldLayerExtent(int width, int height) {
+        return edge != null && edge.width == width && edge.height == height ? edge.extent : box;
+    }
+
     /** Keep only observed pixels recoverable when an in-flight result crosses an edge. */
     public Detection project(BBox scaled, int dx, int dy, int width, int height) {
         BBox visible = scaled.shiftedIntersection(dx, dy, width, height);
