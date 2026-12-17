@@ -4,6 +4,7 @@ import static org.junit.Assert.*;
 
 import com.subhub.app.detection.CensorCoverage;
 import com.subhub.app.detection.DetectorConfig;
+import com.subhub.app.detection.DetectionPreset;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import org.junit.Test;
@@ -37,16 +38,37 @@ public final class VisualInferencePolicyTest {
     }
 
     @Test public void settledDetailPreservesColdMotionAndTensorBudget() {
+        var high = DetectionPreset.HIGH.applyTo(DetectorConfig.builder()).build();
+        var small = high.toBuilder().inferenceResolution(384).build();
         assertArrayEquals(new int[]{224, 448},
-                VisualInferencePolicy.settledInput(1344, 2856, 512, true, true, true));
+                VisualInferencePolicy.settledInput(1344, 2856, high, true, true, true));
         assertArrayEquals(new int[]{448, 224},
-                VisualInferencePolicy.settledInput(2992, 1344, 512, true, true, true));
-        assertNull(VisualInferencePolicy.settledInput(1344, 2856, 512, false, true, true));
-        assertNull(VisualInferencePolicy.settledInput(1344, 2856, 512, true, false, true));
-        assertNull(VisualInferencePolicy.settledInput(1344, 2856, 512, true, true, false));
-        assertNull(VisualInferencePolicy.settledInput(1344, 2856, 384, true, true, true));
-        assertNull(VisualInferencePolicy.settledInput(160, 320, 512, true, true, true));
-        assertNull(VisualInferencePolicy.settledInput(1600, 2560, 512, true, true, true));
+                VisualInferencePolicy.settledInput(2992, 1344, high, true, true, true));
+        assertNull(VisualInferencePolicy.settledInput(1344, 2856, high, false, true, true));
+        assertNull(VisualInferencePolicy.settledInput(1344, 2856, high, true, false, true));
+        assertNull(VisualInferencePolicy.settledInput(1344, 2856, high, true, true, false));
+        assertNull(VisualInferencePolicy.settledInput(1344, 2856, small, true, true, true));
+        assertNull(VisualInferencePolicy.settledInput(160, 320, high, true, true, true));
+        assertNull(VisualInferencePolicy.settledInput(1600, 2560, high, true, true, true));
+    }
+
+    @Test public void mediumRecoversSmallFacesOnlyOnConfirmedSettledFrames() {
+        var medium = DetectionPreset.MEDIUM.applyTo(DetectorConfig.builder()).build();
+        assertArrayEquals(new int[]{192, 416},
+                VisualInferencePolicy.settledInput(1344, 2992, medium, true, true, true));
+        assertArrayEquals(new int[]{416, 192},
+                VisualInferencePolicy.settledInput(2992, 1344, medium, true, true, true));
+        assertNull(VisualInferencePolicy.settledInput(1344, 2992, medium, false, true, true));
+        assertNull(VisualInferencePolicy.settledInput(1344, 2992, medium, true, false, true));
+        assertNull(VisualInferencePolicy.settledInput(1344, 2992, medium, true, true, false));
+        assertNull(VisualInferencePolicy.settledInput(1600, 2560, medium, true, true, true));
+        for (var unsupported : Arrays.asList(
+                medium.toBuilder().inferenceResolution(512).build(),
+                medium.toBuilder().inferenceThreads(4).inferenceResolution(320).build(),
+                medium.toBuilder().enabledCategories(java.util.Collections.emptySet()).build(),
+                DetectionPreset.LOW.applyTo(DetectorConfig.builder()).build())) {
+            assertNull(VisualInferencePolicy.settledInput(1344, 2992, unsupported, true, true, true));
+        }
     }
 
     @Test public void qualityCropsPreserveWholeTopBottomControlsAndNativeDetail() {

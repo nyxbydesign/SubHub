@@ -2,6 +2,7 @@ package com.subhub.app.censor.engine;
 
 import com.subhub.app.detection.CensorCoverage;
 import com.subhub.app.detection.DetectorConfig;
+import com.subhub.app.detection.DetectionPreset;
 import com.subhub.app.detection.NudeNetClassCatalog;
 
 import java.util.Collections;
@@ -24,11 +25,20 @@ public final class VisualInferencePolicy {
     }
 
     /** Recover small subjects after motion without exceeding a square FAST tensor. */
-    public static int[] settledInput(int width, int height, int configuredEdge,
+    public static int[] settledInput(int width, int height, DetectorConfig config,
             boolean settled, boolean phaseCertain, boolean firstFrameReported) {
-        final int edge = 448;
-        if (!settled || !phaseCertain || !firstFrameReported || configuredEdge < edge
-                || Math.max(width, height) < edge) return null;
+        if (!settled || !phaseCertain || !firstFrameReported || config == null
+                || config.getEnabledCategories().isEmpty()) return null;
+        int edge;
+        if (config.getInferenceThreads() >= 4) {
+            edge = 448;
+        } else if (config.getInferenceThreads() == DetectionPreset.MEDIUM.getInferenceThreads()
+                && config.getInferenceResolution() == DetectionPreset.MEDIUM.getInferenceResolution()) {
+            edge = 416;
+        } else {
+            return null;
+        }
+        if (config.getInferenceResolution() < edge || Math.max(width, height) < edge) return null;
         int[] shape = rectangularInput(width, height, edge);
         return shape != null && shape[0] * shape[1] <= FAST_RESOLUTION * FAST_RESOLUTION
                 ? shape : null;

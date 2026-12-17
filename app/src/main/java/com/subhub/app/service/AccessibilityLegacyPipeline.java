@@ -2002,10 +2002,10 @@ final class AccessibilityLegacyPipeline {
             // Bind the tensor shape to these pixels before enqueue. A later scroll can
             // change publication geometry, but must never resample this frame a second time.
             int[] settledInput = captureWindow && captureTime.valid && !requestedLabCensor
-                    && !overlayNeedsSourceFrame && usesStreamingQualityPipeline(currentConfig)
+                    && !overlayNeedsSourceFrame && streamingFast
                     && readyFast != null && "CPU".equals(readyFast.getActiveProvider())
                     && !rectangularFastInputDisabled.get()
-                    ? VisualInferencePolicy.settledInput(pixelWidth, pixelHeight, inferenceResolution,
+                    ? VisualInferencePolicy.settledInput(pixelWidth, pixelHeight, currentConfig,
                             motionSettled, !capturePhase.phaseUncertain, firstFrameReported.get()) : null;
             if (settledInput != null) fastFrameResolution = Math.max(settledInput[0], settledInput[1]);
             traceCaptureStage(requestedAtUptimeMillis, "prepare-start");
@@ -4036,13 +4036,7 @@ final class AccessibilityLegacyPipeline {
         return config != null && config.getInferenceThreads() >= 3;
     }
 
-    static boolean usesStreamingQualityPipeline(DetectorConfig config) {
-        return config != null && config.getInferenceThreads() >= 4
-                && !config.getEnabledCategories().isEmpty()
-                && config.getInferenceResolution() > FAST_INFERENCE_RESOLUTION;
-    }
-
-    /** HIGH and ULTRA have a distinct higher-resolution settled observation to join atomically. */
+    /** Medium and High support independent FAST and detail observations. */
     static boolean usesAtomicScenePipeline(DetectorConfig config) {
         return config != null && !config.getEnabledCategories().isEmpty() && config.getInferenceThreads() >= 3
                 && config.getInferenceResolution() > FAST_INFERENCE_RESOLUTION;

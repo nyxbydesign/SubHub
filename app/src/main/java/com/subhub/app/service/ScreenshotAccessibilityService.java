@@ -472,7 +472,6 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
 
     static boolean usesContinuousMotionInference(DetectorConfig config) { return AccessibilityLegacyPipeline.usesContinuousMotionInference(config); }
 
-    static boolean usesStreamingQualityPipeline(DetectorConfig config) { return AccessibilityLegacyPipeline.usesStreamingQualityPipeline(config); }
 
     static boolean usesAtomicScenePipeline(DetectorConfig config) { return AccessibilityLegacyPipeline.usesAtomicScenePipeline(config); }
 
