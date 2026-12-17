@@ -7,11 +7,7 @@ import android.util.Log;
 import android.view.accessibility.AccessibilityEvent;
 
 import com.subhub.app.censor.android.ProductCensorQualification;
-import com.subhub.app.detection.Detection;
-import com.subhub.app.detection.DetectorConfig;
 import com.subhub.app.runtime.AppRuntimeGateway;
-
-import java.util.List;
 
 /** Neutral OS and exact-selection shell; each pipeline is a fresh resource owner. */
 public final class ScreenshotAccessibilityService extends AccessibilityService {
@@ -386,131 +382,9 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
         return Build.VERSION.SDK_INT >= 34 && selected != null ? selected.observedForeground() : AccessibilityLegacyPipeline.observedCensorForeground();
     }
 
-    static SceneTransactionCoordinator.Mode scenePresentationMode(boolean motionSettled) { return AccessibilityLegacyPipeline.scenePresentationMode(motionSettled); }
-
-    static boolean shouldScheduleQualityNow(boolean fastDemand, boolean fastDraining) { return AccessibilityLegacyPipeline.shouldScheduleQualityNow(fastDemand, fastDraining); }
-
-    static boolean qualityCircuitAllows(long nowUptime, long openUntilUptime) { return AccessibilityLegacyPipeline.qualityCircuitAllows(nowUptime, openUntilUptime); }
-
-    static boolean usesSplitHardwareQuality(String fastProvider, String qualityProvider) { return AccessibilityLegacyPipeline.usesSplitHardwareQuality(fastProvider, qualityProvider); }
-
-    static boolean qualityObservationAccepted(
-            QualityBackfillCoordinator.ObservationStatus status) { return AccessibilityLegacyPipeline.qualityObservationAccepted(status); }
-
-
-    static boolean isFastSubmissionCurrent(
-            long sourceFastSequence,
-            long currentFastSequence) { return AccessibilityLegacyPipeline.isFastSubmissionCurrent(sourceFastSequence, currentFastSequence); }
-
     public static int[] rectangularFastInputShape(
             int sourceWidth, int sourceHeight, int longEdge) { return AccessibilityLegacyPipeline.rectangularFastInputShape(sourceWidth, sourceHeight, longEdge); }
 
-    static long captureDelayMs(DetectorConfig config) { return AccessibilityLegacyPipeline.captureDelayMs(config); }
-
-    static DetectorConfig fastDetectorConfig(DetectorConfig quality) { return AccessibilityLegacyPipeline.fastDetectorConfig(quality); }
-
-    static DetectorConfig qualityDetectorConfig(DetectorConfig source) { return AccessibilityLegacyPipeline.qualityDetectorConfig(source); }
-
-    static DetectorConfig accessibilityTrackerConfig(DetectorConfig configured) { return AccessibilityLegacyPipeline.accessibilityTrackerConfig(configured); }
-
-    static List<Detection> transactionalQualityCoverage(
-            List<Detection> qualityCoverage,
-            int pendingCandidates,
-            boolean batchClosed) { return AccessibilityLegacyPipeline.transactionalQualityCoverage(qualityCoverage, pendingCandidates, batchClosed); }
-
-    static boolean shouldReplaceQualityCache(
-            int previousCount,
-            int candidateCount,
-            boolean completeScene) { return AccessibilityLegacyPipeline.shouldReplaceQualityCache(previousCount, candidateCount, completeScene); }
-
-    static boolean usesContinuousMotionInference(DetectorConfig config) { return AccessibilityLegacyPipeline.usesContinuousMotionInference(config); }
-
-
-    static boolean usesAtomicScenePipeline(DetectorConfig config) { return AccessibilityLegacyPipeline.usesAtomicScenePipeline(config); }
-
-    static boolean shouldPreemptQualityForCapture(boolean qualityActive) { return AccessibilityLegacyPipeline.shouldPreemptQualityForCapture(qualityActive); }
-
-    static int fastInferenceFrameResolution(
-            DetectorConfig config,
-            boolean fastDetectorReady,
-            boolean sourceFrameRequired) { return AccessibilityLegacyPipeline.fastInferenceFrameResolution(config, fastDetectorReady, sourceFrameRequired); }
-
-    static boolean shouldEstimateFrameMotion(
-            DetectorConfig config,
-            long nowUptime,
-            long lastAccessibilityScrollUptime) { return AccessibilityLegacyPipeline.shouldEstimateFrameMotion(config, nowUptime, lastAccessibilityScrollUptime); }
-
-    static boolean usesSemanticTextModel(DetectorConfig config) { return AccessibilityLegacyPipeline.usesSemanticTextModel(config); }
-
-    static boolean usesScreenshotOcr(DetectorConfig config) { return AccessibilityLegacyPipeline.usesScreenshotOcr(config); }
-
-    static ContentSpaceRegionCache.Evidence worldCacheEvidence(
-            SceneTransactionCoordinator.Mode kind, boolean motionCurrent, long capturedAtUptime) { return AccessibilityLegacyPipeline.worldCacheEvidence(kind, motionCurrent, capturedAtUptime); }
-
-    static long settledCaptureDelayMs(
-            long nowUptime, long lastMotionUptime, long lastRequestUptime) { return AccessibilityLegacyPipeline.settledCaptureDelayMs(nowUptime, lastMotionUptime, lastRequestUptime); }
-
-    static boolean shouldPublishTextScan(
-            long sampledMotionGeneration,
-            long currentMotionGeneration,
-            long sampledScrollX,
-            long sampledScrollY,
-            long currentScrollX,
-            long currentScrollY) { return AccessibilityLegacyPipeline.shouldPublishTextScan(sampledMotionGeneration, currentMotionGeneration, sampledScrollX, sampledScrollY, currentScrollX, currentScrollY); }
-
-    static boolean shouldBridgeTextMisses(
-            long scanStartedUptime,
-            long lastMotionUptime,
-            long lastContentChangeUptime) { return AccessibilityLegacyPipeline.shouldBridgeTextMisses(scanStartedUptime, lastMotionUptime, lastContentChangeUptime); }
-
-    static long textRefreshDelayAfterMotion(long nowUptime, long lastMotionUptime) { return AccessibilityLegacyPipeline.textRefreshDelayAfterMotion(nowUptime, lastMotionUptime); }
-
-    static long textScanStartDelayMs(
-            long nowUptime,
-            long lastMotionUptime,
-            long nowMillis,
-            long lastRefreshMillis) { return AccessibilityLegacyPipeline.textScanStartDelayMs(nowUptime, lastMotionUptime, nowMillis, lastRefreshMillis); }
-
-    static long contentTextRefreshDelayMs(
-            long nowUptime,
-            long lastContentChangeUptime,
-            long contentBurstStartedUptime) { return AccessibilityLegacyPipeline.contentTextRefreshDelayMs(nowUptime, lastContentChangeUptime, contentBurstStartedUptime); }
-
-    static boolean isAccessibilityTextSnapshotFresh(
-            long nowUptime,
-            long capturedAtUptime,
-            long invalidatedAtUptime) { return AccessibilityLegacyPipeline.isAccessibilityTextSnapshotFresh(nowUptime, capturedAtUptime, invalidatedAtUptime); }
-
-    static boolean isQualityCacheGenerationCurrent(
-            long cacheMotionGeneration,
-            long currentMotionGeneration) { return AccessibilityLegacyPipeline.isQualityCacheGenerationCurrent(cacheMotionGeneration, currentMotionGeneration); }
-
-    static long ocrDelayMs(
-            long nowUptime,
-            long lastCompletionUptime,
-            long lastMotionUptime,
-            boolean confirmationRequested) { return AccessibilityLegacyPipeline.ocrDelayMs(nowUptime, lastCompletionUptime, lastMotionUptime, confirmationRequested); }
-
-    static boolean ocrEligibleForViewport(
-            DetectorConfig config,
-            boolean textEnabled,
-            boolean firstVisualFramePublished,
-            boolean accessibilityTextCandidatesPresent) { return AccessibilityLegacyPipeline.ocrEligibleForViewport(config, textEnabled, firstVisualFramePublished, accessibilityTextCandidatesPresent); }
-
-    static boolean sameOcrViewport(
-            long requestedMotionGeneration,
-            long currentMotionGeneration,
-            boolean accessibilityTextCandidatesPresent) { return AccessibilityLegacyPipeline.sameOcrViewport(requestedMotionGeneration, currentMotionGeneration, accessibilityTextCandidatesPresent); }
-
-    static boolean isOcrSnapshotFresh(long nowUptime, long capturedAtUptime) { return AccessibilityLegacyPipeline.isOcrSnapshotFresh(nowUptime, capturedAtUptime); }
-
-    static boolean shouldInvalidateProvisionalDocument(
-            int eventType,
-            boolean activeProvisional,
-            int eventWindowId,
-            int activeWindowId) { return AccessibilityLegacyPipeline.shouldInvalidateProvisionalDocument(eventType, activeProvisional, eventWindowId, activeWindowId); }
-
-    static boolean isTextRelevantContentChange(int changeTypes) { return AccessibilityLegacyPipeline.isTextRelevantContentChange(changeTypes); }
     @Override protected void dump(java.io.FileDescriptor fd, java.io.PrintWriter writer, String[] args) {
         if (args != null && args.length == 1 && "native-image-size".equals(args[0])) {
             AccessibilityLegacyPipeline p = pipeline;

@@ -6,16 +6,11 @@ import static org.junit.Assert.assertTrue;
 
 import android.view.accessibility.AccessibilityEvent;
 
-import com.subhub.app.detection.BBox;
-import com.subhub.app.detection.Detection;
+import com.subhub.app.censor.android.NativeImageSizeOcrReadiness;
 import com.subhub.app.detection.DetectionPreset;
 import com.subhub.app.detection.DetectorConfig;
 
 import org.junit.Test;
-
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.List;
 
 public final class CaptureEpochTest {
     @Test public void foregroundTransitionRejectsAnInFlightFrame() {
@@ -40,18 +35,18 @@ public final class CaptureEpochTest {
         DetectorConfig medium = DetectionPreset.MEDIUM.applyTo(DetectorConfig.builder()).build();
         DetectorConfig high = DetectionPreset.HIGH.applyTo(DetectorConfig.builder()).build();
 
-        assertEquals(300L, ScreenshotAccessibilityService.captureDelayMs(low));
-        assertEquals(240L, ScreenshotAccessibilityService.captureDelayMs(medium));
-        assertEquals(180L, ScreenshotAccessibilityService.captureDelayMs(high));
+        assertEquals(300L, AccessibilityLegacyPipeline.captureDelayMs(low));
+        assertEquals(240L, AccessibilityLegacyPipeline.captureDelayMs(medium));
+        assertEquals(180L, AccessibilityLegacyPipeline.captureDelayMs(high));
         assertEquals(334L, AccessibilityCaptureScheduler.PLATFORM_INTERVAL_MS);
     }
 
     @Test public void settledCaptureHonorsMotionAndPlatformGates() {
-        assertEquals(130L, ScreenshotAccessibilityService.settledCaptureDelayMs(
+        assertEquals(130L, AccessibilityLegacyPipeline.settledCaptureDelayMs(
                 1_000L, 1_000L, 500L));
-        assertEquals(234L, ScreenshotAccessibilityService.settledCaptureDelayMs(
+        assertEquals(234L, AccessibilityLegacyPipeline.settledCaptureDelayMs(
                 1_000L, 700L, 900L));
-        assertEquals(0L, ScreenshotAccessibilityService.settledCaptureDelayMs(
+        assertEquals(0L, AccessibilityLegacyPipeline.settledCaptureDelayMs(
                 1_000L, 800L, 600L));
     }
 
@@ -59,26 +54,26 @@ public final class CaptureEpochTest {
         DetectorConfig high = DetectorConfig.builder().inferenceThreads(3).build();
         DetectorConfig ultra = DetectorConfig.builder().inferenceThreads(4).build();
 
-        assertFalse(ScreenshotAccessibilityService.usesContinuousMotionInference(DetectorConfig.builder().inferenceThreads(2).build()));
-        assertTrue(ScreenshotAccessibilityService.usesContinuousMotionInference(high));
-        assertTrue(ScreenshotAccessibilityService.usesContinuousMotionInference(ultra));
+        assertFalse(AccessibilityLegacyPipeline.usesContinuousMotionInference(DetectorConfig.builder().inferenceThreads(2).build()));
+        assertTrue(AccessibilityLegacyPipeline.usesContinuousMotionInference(high));
+        assertTrue(AccessibilityLegacyPipeline.usesContinuousMotionInference(ultra));
     }
 
     @Test public void ultraKeepsFastFramesCompactBeforeQualityIsReady() {
         DetectorConfig ultra = DetectorConfig.builder()
                 .inferenceThreads(4).inferenceResolution(512).build();
 
-        assertEquals(320, ScreenshotAccessibilityService.fastInferenceFrameResolution(
+        assertEquals(320, AccessibilityLegacyPipeline.fastInferenceFrameResolution(
                 ultra, true, false));
-        assertEquals(512, ScreenshotAccessibilityService.fastInferenceFrameResolution(
+        assertEquals(512, AccessibilityLegacyPipeline.fastInferenceFrameResolution(
                 ultra, false, false));
-        assertEquals(512, ScreenshotAccessibilityService.fastInferenceFrameResolution(
+        assertEquals(512, AccessibilityLegacyPipeline.fastInferenceFrameResolution(
                 ultra, true, true));
     }
 
     @Test public void dueFastCaptureAlwaysPreemptsOptionalQuality() {
-        assertTrue(ScreenshotAccessibilityService.shouldPreemptQualityForCapture(true));
-        assertFalse(ScreenshotAccessibilityService.shouldPreemptQualityForCapture(false));
+        assertTrue(AccessibilityLegacyPipeline.shouldPreemptQualityForCapture(true));
+        assertFalse(AccessibilityLegacyPipeline.shouldPreemptQualityForCapture(false));
     }
 
     @Test public void qualityBudgetMustFitBeforeTheNextFastCapture() {
@@ -97,28 +92,28 @@ public final class CaptureEpochTest {
 
     @Test public void visibleSceneNeverWaitsForOptionalQuality() {
         assertEquals(SceneTransactionCoordinator.Mode.ACTIVE_FAST,
-                ScreenshotAccessibilityService.scenePresentationMode(false));
+                AccessibilityLegacyPipeline.scenePresentationMode(false));
         assertEquals(SceneTransactionCoordinator.Mode.SETTLED_FAST_ONLY,
-                ScreenshotAccessibilityService.scenePresentationMode(true));
+                AccessibilityLegacyPipeline.scenePresentationMode(true));
     }
 
     @Test public void sameCaptureQualityWaitsBehindFastWork() {
-        assertFalse(ScreenshotAccessibilityService.shouldScheduleQualityNow(true, true));
-        assertFalse(ScreenshotAccessibilityService.shouldScheduleQualityNow(true, false));
-        assertFalse(ScreenshotAccessibilityService.shouldScheduleQualityNow(false, true));
-        assertTrue(ScreenshotAccessibilityService.shouldScheduleQualityNow(false, false));
+        assertFalse(AccessibilityLegacyPipeline.shouldScheduleQualityNow(true, true));
+        assertFalse(AccessibilityLegacyPipeline.shouldScheduleQualityNow(true, false));
+        assertFalse(AccessibilityLegacyPipeline.shouldScheduleQualityNow(false, true));
+        assertTrue(AccessibilityLegacyPipeline.shouldScheduleQualityNow(false, false));
     }
 
     @Test public void stuckQualityOpensABoundedCircuitBreaker() {
-        assertFalse(ScreenshotAccessibilityService.qualityCircuitAllows(1_000L, 31_000L));
-        assertTrue(ScreenshotAccessibilityService.qualityCircuitAllows(31_000L, 31_000L));
+        assertFalse(AccessibilityLegacyPipeline.qualityCircuitAllows(1_000L, 31_000L));
+        assertTrue(AccessibilityLegacyPipeline.qualityCircuitAllows(31_000L, 31_000L));
     }
 
     @Test public void backgroundQualityRequiresSplitCpuAndNnapiHardware() {
-        assertTrue(ScreenshotAccessibilityService.usesSplitHardwareQuality("CPU", "NNAPI"));
-        assertFalse(ScreenshotAccessibilityService.usesSplitHardwareQuality("CPU", "CPU"));
-        assertFalse(ScreenshotAccessibilityService.usesSplitHardwareQuality("CPU", "XNNPACK"));
-        assertFalse(ScreenshotAccessibilityService.usesSplitHardwareQuality("NNAPI", "NNAPI"));
+        assertTrue(AccessibilityLegacyPipeline.usesSplitHardwareQuality("CPU", "NNAPI"));
+        assertFalse(AccessibilityLegacyPipeline.usesSplitHardwareQuality("CPU", "CPU"));
+        assertFalse(AccessibilityLegacyPipeline.usesSplitHardwareQuality("CPU", "XNNPACK"));
+        assertFalse(AccessibilityLegacyPipeline.usesSplitHardwareQuality("NNAPI", "NNAPI"));
     }
 
     @Test public void portraitFastInputKeepsLongEdgeAndRoundsShortEdgeToModelStride() {
@@ -160,112 +155,105 @@ public final class CaptureEpochTest {
     }
 
     @Test public void fastFrameBlockedBehindQualityMustStillBeNewest() {
-        assertTrue(ScreenshotAccessibilityService.isFastSubmissionCurrent(7L, 7L));
-        assertFalse(ScreenshotAccessibilityService.isFastSubmissionCurrent(7L, 8L));
-    }
-
-    @Test public void partialOrEmptyQualityCannotShrinkAnExistingCache() {
-        assertFalse(ScreenshotAccessibilityService.shouldReplaceQualityCache(4, 0, true));
-        assertFalse(ScreenshotAccessibilityService.shouldReplaceQualityCache(4, 2, false));
-        assertTrue(ScreenshotAccessibilityService.shouldReplaceQualityCache(4, 3, true));
-        assertTrue(ScreenshotAccessibilityService.shouldReplaceQualityCache(0, 1, false));
+        assertTrue(AccessibilityLegacyPipeline.isFastSubmissionCurrent(7L, 7L));
+        assertFalse(AccessibilityLegacyPipeline.isFastSubmissionCurrent(7L, 8L));
     }
 
     @Test public void ultraNeverRunsCompetingScreenshotMotion() {
         DetectorConfig ultra = DetectorConfig.builder().inferenceThreads(4).build();
 
-        assertFalse(ScreenshotAccessibilityService.shouldEstimateFrameMotion(
+        assertFalse(AccessibilityLegacyPipeline.shouldEstimateFrameMotion(
                 ultra, 10_000L, 0L));
-        assertFalse(ScreenshotAccessibilityService.shouldEstimateFrameMotion(
+        assertFalse(AccessibilityLegacyPipeline.shouldEstimateFrameMotion(
                 ultra, 10_000L, 9_000L));
     }
 
     @Test public void slowerPresetUsesFrameMotionOnlyWithoutRecentAccessibilitySignal() {
         DetectorConfig balanced = DetectorConfig.builder().inferenceThreads(3).build();
 
-        assertTrue(ScreenshotAccessibilityService.shouldEstimateFrameMotion(
+        assertTrue(AccessibilityLegacyPipeline.shouldEstimateFrameMotion(
                 balanced, 10_000L, 0L));
-        assertFalse(ScreenshotAccessibilityService.shouldEstimateFrameMotion(
+        assertFalse(AccessibilityLegacyPipeline.shouldEstimateFrameMotion(
                 balanced, 10_000L, 9_500L));
-        assertTrue(ScreenshotAccessibilityService.shouldEstimateFrameMotion(
+        assertTrue(AccessibilityLegacyPipeline.shouldEstimateFrameMotion(
                 balanced, 10_000L, 9_000L));
     }
 
     @Test public void textScanMustMatchCurrentMotionGeneration() {
-        assertTrue(ScreenshotAccessibilityService.shouldPublishTextScan(
+        assertTrue(AccessibilityLegacyPipeline.shouldPublishTextScan(
                 12L, 12L, 40L, 80L, 40L, 80L));
-        assertFalse(ScreenshotAccessibilityService.shouldPublishTextScan(
+        assertFalse(AccessibilityLegacyPipeline.shouldPublishTextScan(
                 12L, 13L, 40L, 80L, 40L, 80L));
-        assertFalse(ScreenshotAccessibilityService.shouldPublishTextScan(
+        assertFalse(AccessibilityLegacyPipeline.shouldPublishTextScan(
                 12L, 12L, 40L, 80L, 40L, 120L));
     }
 
     @Test public void postScrollTextScanDropsMissesAndRetriesAfterSettle() {
-        assertFalse(ScreenshotAccessibilityService.shouldBridgeTextMisses(
+        assertFalse(AccessibilityLegacyPipeline.shouldBridgeTextMisses(
                 10_500L, 10_000L, 0L));
-        assertTrue(ScreenshotAccessibilityService.shouldBridgeTextMisses(
+        assertTrue(AccessibilityLegacyPipeline.shouldBridgeTextMisses(
                 10_900L, 10_000L, 0L));
-        assertFalse(ScreenshotAccessibilityService.shouldBridgeTextMisses(
+        assertFalse(AccessibilityLegacyPipeline.shouldBridgeTextMisses(
                 10_900L, 9_000L, 10_400L));
-        assertTrue(ScreenshotAccessibilityService.shouldBridgeTextMisses(
+        assertTrue(AccessibilityLegacyPipeline.shouldBridgeTextMisses(
                 10_900L, 9_000L, 9_500L));
         assertEquals(190L,
-                ScreenshotAccessibilityService.textRefreshDelayAfterMotion(10_050L, 10_000L));
+                AccessibilityLegacyPipeline.textRefreshDelayAfterMotion(10_050L, 10_000L));
         assertEquals(0L,
-                ScreenshotAccessibilityService.textRefreshDelayAfterMotion(10_250L, 10_000L));
-        assertEquals(190L, ScreenshotAccessibilityService.textScanStartDelayMs(
+                AccessibilityLegacyPipeline.textRefreshDelayAfterMotion(10_250L, 10_000L));
+        assertEquals(190L, AccessibilityLegacyPipeline.textScanStartDelayMs(
                 10_050L, 10_000L, 20_000L, 19_000L));
-        assertEquals(80L, ScreenshotAccessibilityService.textScanStartDelayMs(
+        assertEquals(80L, AccessibilityLegacyPipeline.textScanStartDelayMs(
                 10_250L, 10_000L, 20_000L, 19_960L));
-        assertEquals(0L, ScreenshotAccessibilityService.textScanStartDelayMs(
+        assertEquals(0L, AccessibilityLegacyPipeline.textScanStartDelayMs(
                 10_250L, 10_000L, 20_000L, 19_800L));
     }
 
     @Test public void textRefreshIgnoresStateOnlyAccessibilityChurn() {
-        assertTrue(ScreenshotAccessibilityService.isTextRelevantContentChange(
+        assertTrue(AccessibilityLegacyPipeline.isTextRelevantContentChange(
                 AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED));
-        assertTrue(ScreenshotAccessibilityService.isTextRelevantContentChange(
+        assertTrue(AccessibilityLegacyPipeline.isTextRelevantContentChange(
                 AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT));
-        assertTrue(ScreenshotAccessibilityService.isTextRelevantContentChange(
+        assertTrue(AccessibilityLegacyPipeline.isTextRelevantContentChange(
                 AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE));
-        assertFalse(ScreenshotAccessibilityService.isTextRelevantContentChange(
+        assertFalse(AccessibilityLegacyPipeline.isTextRelevantContentChange(
                 AccessibilityEvent.CONTENT_CHANGE_TYPE_STATE_DESCRIPTION));
-        assertFalse(ScreenshotAccessibilityService.isTextRelevantContentChange(
+        assertFalse(AccessibilityLegacyPipeline.isTextRelevantContentChange(
                 AccessibilityEvent.CONTENT_CHANGE_TYPE_ENABLED));
     }
 
     @Test public void contentRefreshDebouncesUntilQuietButCannotStarveForever() {
-        assertEquals(80L, ScreenshotAccessibilityService.contentTextRefreshDelayMs(
+        assertEquals(80L, AccessibilityLegacyPipeline.contentTextRefreshDelayMs(
                 10_000L, 10_000L, 10_000L));
-        assertEquals(10L, ScreenshotAccessibilityService.contentTextRefreshDelayMs(
+        assertEquals(10L, AccessibilityLegacyPipeline.contentTextRefreshDelayMs(
                 10_490L, 10_490L, 10_000L));
-        assertEquals(0L, ScreenshotAccessibilityService.contentTextRefreshDelayMs(
+        assertEquals(0L, AccessibilityLegacyPipeline.contentTextRefreshDelayMs(
                 10_500L, 10_500L, 10_000L));
-        assertEquals(0L, ScreenshotAccessibilityService.contentTextRefreshDelayMs(
+        assertEquals(0L, AccessibilityLegacyPipeline.contentTextRefreshDelayMs(
                 10_200L, 10_100L, 10_000L));
     }
 
     @Test public void accessibilityTextExpiresOnlyAfterANewerViewportInvalidatesIt() {
-        assertTrue(ScreenshotAccessibilityService.isAccessibilityTextSnapshotFresh(
+        assertTrue(AccessibilityLegacyPipeline.isAccessibilityTextSnapshotFresh(
                 5_000L, 1_000L, 0L));
-        assertTrue(ScreenshotAccessibilityService.isAccessibilityTextSnapshotFresh(
+        assertTrue(AccessibilityLegacyPipeline.isAccessibilityTextSnapshotFresh(
                 5_000L, 4_500L, 4_800L));
-        assertTrue(ScreenshotAccessibilityService.isAccessibilityTextSnapshotFresh(
+        assertTrue(AccessibilityLegacyPipeline.isAccessibilityTextSnapshotFresh(
                 5_800L, 4_500L, 4_800L));
-        assertFalse(ScreenshotAccessibilityService.isAccessibilityTextSnapshotFresh(
+        assertFalse(AccessibilityLegacyPipeline.isAccessibilityTextSnapshotFresh(
                 5_801L, 4_500L, 4_800L));
-        assertFalse(ScreenshotAccessibilityService.isAccessibilityTextSnapshotFresh(
+        assertFalse(AccessibilityLegacyPipeline.isAccessibilityTextSnapshotFresh(
                 5_000L, 1_000L, 3_999L));
-        assertFalse(ScreenshotAccessibilityService.isAccessibilityTextSnapshotFresh(
+        assertFalse(AccessibilityLegacyPipeline.isAccessibilityTextSnapshotFresh(
                 500L, 1_000L, 0L));
     }
 
     @Test public void sameTickInvalidationAndOcrExpireAfterTheirLastFreshMillisecond() {
-        assertTrue(ScreenshotAccessibilityService.isAccessibilityTextSnapshotFresh(2_000, 1_000, 1_000));
-        assertFalse(ScreenshotAccessibilityService.isAccessibilityTextSnapshotFresh(2_001, 1_000, 1_000));
-        assertTrue(ScreenshotAccessibilityService.isAccessibilityTextSnapshotFresh(5_000, 1_000, 999));
-        assertTrue(ScreenshotAccessibilityService.isOcrSnapshotFresh(6_000, 1_000));
-        assertFalse(ScreenshotAccessibilityService.isOcrSnapshotFresh(6_001, 1_000));
+        assertTrue(AccessibilityLegacyPipeline.isAccessibilityTextSnapshotFresh(2_000, 1_000, 1_000));
+        assertFalse(AccessibilityLegacyPipeline.isAccessibilityTextSnapshotFresh(2_001, 1_000, 1_000));
+        assertTrue(AccessibilityLegacyPipeline.isAccessibilityTextSnapshotFresh(5_000, 1_000, 999));
+        assertTrue(AccessibilityLegacyPipeline.isOcrSnapshotFresh(6_000, 1_000));
+        assertFalse(AccessibilityLegacyPipeline.isOcrSnapshotFresh(6_001, 1_000));
     }
 
     @Test public void semanticTextAndOcrAreGatedByPresetCost() {
@@ -273,43 +261,43 @@ public final class CaptureEpochTest {
         DetectorConfig high = DetectorConfig.builder().inferenceThreads(3).build();
         DetectorConfig ultra = DetectorConfig.builder().inferenceThreads(4).build();
 
-        assertFalse(ScreenshotAccessibilityService.usesSemanticTextModel(medium));
-        assertTrue(ScreenshotAccessibilityService.usesSemanticTextModel(high));
-        assertTrue(ScreenshotAccessibilityService.usesSemanticTextModel(ultra));
-        assertFalse(ScreenshotAccessibilityService.usesScreenshotOcr(medium));
-        assertFalse(ScreenshotAccessibilityService.usesScreenshotOcr(high));
-        assertTrue(ScreenshotAccessibilityService.usesScreenshotOcr(ultra));
+        assertFalse(AccessibilityLegacyPipeline.usesSemanticTextModel(medium));
+        assertTrue(AccessibilityLegacyPipeline.usesSemanticTextModel(high));
+        assertTrue(AccessibilityLegacyPipeline.usesSemanticTextModel(ultra));
+        assertFalse(AccessibilityLegacyPipeline.usesScreenshotOcr(medium));
+        assertFalse(AccessibilityLegacyPipeline.usesScreenshotOcr(high));
+        assertTrue(AccessibilityLegacyPipeline.usesScreenshotOcr(ultra));
     }
 
     @Test public void ocrWaitsForMotionAndUsesShortConfirmationBursts() {
-        assertEquals(0L, ScreenshotAccessibilityService.ocrDelayMs(
+        assertEquals(0L, AccessibilityLegacyPipeline.ocrDelayMs(
                 10_000L, 0L, 0L, false));
-        assertEquals(3_000L, ScreenshotAccessibilityService.ocrDelayMs(
+        assertEquals(3_000L, AccessibilityLegacyPipeline.ocrDelayMs(
                 10_000L, 10_000L, 0L, false));
-        assertEquals(650L, ScreenshotAccessibilityService.ocrDelayMs(
+        assertEquals(650L, AccessibilityLegacyPipeline.ocrDelayMs(
                 10_000L, 10_000L, 0L, true));
-        assertEquals(600L, ScreenshotAccessibilityService.ocrDelayMs(
+        assertEquals(600L, AccessibilityLegacyPipeline.ocrDelayMs(
                 10_000L, 0L, 10_000L, false));
     }
 
     @Test public void accessibilityTextOwnsNativeCaptionsBeforeOcr() {
         DetectorConfig ultra = DetectorConfig.builder().inferenceThreads(4).build();
 
-        assertFalse(ScreenshotAccessibilityService.ocrEligibleForViewport(
-                ultra, true, false, false));
-        assertTrue(ScreenshotAccessibilityService.ocrEligibleForViewport(
-                ultra, true, true, false));
-        assertFalse(ScreenshotAccessibilityService.ocrEligibleForViewport(
-                ultra, true, true, true));
-        assertFalse(ScreenshotAccessibilityService.sameOcrViewport(4L, 5L, false));
-        assertFalse(ScreenshotAccessibilityService.sameOcrViewport(5L, 5L, true));
-        assertTrue(ScreenshotAccessibilityService.sameOcrViewport(5L, 5L, false));
+        boolean enabled = AccessibilityLegacyPipeline.usesScreenshotOcr(ultra);
+        assertFalse(NativeImageSizeOcrReadiness.allowOcr(enabled, true, false, false, false));
+        assertTrue(NativeImageSizeOcrReadiness.allowOcr(enabled, true, true, false, false));
+        assertTrue(NativeImageSizeOcrReadiness.allowOcr(enabled, true, false, true, false));
+        assertFalse(NativeImageSizeOcrReadiness.allowOcr(enabled, true, true, false, true));
+        assertFalse(NativeImageSizeOcrReadiness.allowOcr(enabled, true, false, true, true));
+        assertFalse(AccessibilityLegacyPipeline.sameOcrViewport(4L, 5L, false));
+        assertFalse(AccessibilityLegacyPipeline.sameOcrViewport(5L, 5L, true));
+        assertTrue(AccessibilityLegacyPipeline.sameOcrViewport(5L, 5L, false));
     }
 
     @Test public void ocrSnapshotsExpireInsteadOfFlashingLongAfterTheirViewport() {
-        assertTrue(ScreenshotAccessibilityService.isOcrSnapshotFresh(5_000L, 1_000L));
-        assertFalse(ScreenshotAccessibilityService.isOcrSnapshotFresh(6_001L, 1_000L));
-        assertFalse(ScreenshotAccessibilityService.isOcrSnapshotFresh(500L, 1_000L));
+        assertTrue(AccessibilityLegacyPipeline.isOcrSnapshotFresh(5_000L, 1_000L));
+        assertFalse(AccessibilityLegacyPipeline.isOcrSnapshotFresh(6_001L, 1_000L));
+        assertFalse(AccessibilityLegacyPipeline.isOcrSnapshotFresh(500L, 1_000L));
     }
 
     @Test public void realtimeDetectorKeepsQualitySettingsAtA320PixelInput() {
@@ -320,7 +308,7 @@ public final class CaptureEpochTest {
                 .detectionIntervalMs(90L)
                 .build();
 
-        DetectorConfig fast = ScreenshotAccessibilityService.fastDetectorConfig(quality);
+        DetectorConfig fast = AccessibilityLegacyPipeline.fastDetectorConfig(quality);
 
         assertEquals(320, fast.getInferenceResolution());
         assertEquals(0L, fast.getDetectionIntervalMs());
@@ -333,8 +321,7 @@ public final class CaptureEpochTest {
         DetectorConfig configured = DetectionPreset.HIGH.applyTo(
                 DetectorConfig.builder()).build();
 
-        DetectorConfig tracker = ScreenshotAccessibilityService
-                .accessibilityTrackerConfig(configured);
+        DetectorConfig tracker = AccessibilityLegacyPipeline.accessibilityTrackerConfig(configured);
 
         assertFalse(tracker.isMotionPrediction());
         assertEquals(0f, tracker.getVelocitySmoothing(), 0f);
@@ -348,10 +335,10 @@ public final class CaptureEpochTest {
         DetectorConfig medium = DetectionPreset.MEDIUM.applyTo(DetectorConfig.builder()).build();
         DetectorConfig high = DetectionPreset.HIGH.applyTo(DetectorConfig.builder()).build();
 
-        assertFalse(ScreenshotAccessibilityService.usesAtomicScenePipeline(low));
-        assertTrue(ScreenshotAccessibilityService.usesAtomicScenePipeline(medium));
-        assertTrue(ScreenshotAccessibilityService.usesAtomicScenePipeline(high));
-        assertEquals(320, ScreenshotAccessibilityService.fastInferenceFrameResolution(
+        assertFalse(AccessibilityLegacyPipeline.usesAtomicScenePipeline(low));
+        assertTrue(AccessibilityLegacyPipeline.usesAtomicScenePipeline(medium));
+        assertTrue(AccessibilityLegacyPipeline.usesAtomicScenePipeline(high));
+        assertEquals(320, AccessibilityLegacyPipeline.fastInferenceFrameResolution(
                 high, true, false));
     }
 
@@ -384,35 +371,35 @@ public final class CaptureEpochTest {
     }
 
     @Test public void currentQualityMayRideNextFastAfterOneAcceptedObservation() {
-        assertTrue(ScreenshotAccessibilityService.qualityObservationAccepted(
+        assertTrue(AccessibilityLegacyPipeline.qualityObservationAccepted(
                 QualityBackfillCoordinator.ObservationStatus.ACCEPTED));
-        assertTrue(ScreenshotAccessibilityService.qualityObservationAccepted(
+        assertTrue(AccessibilityLegacyPipeline.qualityObservationAccepted(
                 QualityBackfillCoordinator.ObservationStatus.PROMOTED));
-        assertTrue(ScreenshotAccessibilityService.qualityObservationAccepted(
+        assertTrue(AccessibilityLegacyPipeline.qualityObservationAccepted(
                 QualityBackfillCoordinator.ObservationStatus.REFINED));
-        assertFalse(ScreenshotAccessibilityService.qualityObservationAccepted(
+        assertFalse(AccessibilityLegacyPipeline.qualityObservationAccepted(
                 QualityBackfillCoordinator.ObservationStatus.REJECTED_STALE));
-        assertFalse(ScreenshotAccessibilityService.qualityObservationAccepted(
+        assertFalse(AccessibilityLegacyPipeline.qualityObservationAccepted(
                 QualityBackfillCoordinator.ObservationStatus.REJECTED_FENCE));
-        assertFalse(ScreenshotAccessibilityService.qualityObservationAccepted(
+        assertFalse(AccessibilityLegacyPipeline.qualityObservationAccepted(
                 QualityBackfillCoordinator.ObservationStatus.REJECTED_CLOSED));
     }
 
     @Test public void sameWindowStateTransitionFencesAProvisionalDocument() {
-        assertTrue(ScreenshotAccessibilityService.shouldInvalidateProvisionalDocument(
+        assertTrue(AccessibilityLegacyPipeline.shouldInvalidateProvisionalDocument(
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, true, 7, 7));
-        assertFalse(ScreenshotAccessibilityService.shouldInvalidateProvisionalDocument(
+        assertFalse(AccessibilityLegacyPipeline.shouldInvalidateProvisionalDocument(
                 AccessibilityEvent.TYPE_WINDOWS_CHANGED, true, 7, 7));
-        assertFalse(ScreenshotAccessibilityService.shouldInvalidateProvisionalDocument(
+        assertFalse(AccessibilityLegacyPipeline.shouldInvalidateProvisionalDocument(
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, false, 7, 7));
-        assertFalse(ScreenshotAccessibilityService.shouldInvalidateProvisionalDocument(
+        assertFalse(AccessibilityLegacyPipeline.shouldInvalidateProvisionalDocument(
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED, true, 8, 7));
     }
 
     @Test public void qualityCacheCannotCrossAMotionGeneration() {
-        assertTrue(ScreenshotAccessibilityService.isQualityCacheGenerationCurrent(12L, 12L));
-        assertFalse(ScreenshotAccessibilityService.isQualityCacheGenerationCurrent(12L, 13L));
-        assertFalse(ScreenshotAccessibilityService.isQualityCacheGenerationCurrent(13L, 12L));
+        assertTrue(AccessibilityLegacyPipeline.isQualityCacheGenerationCurrent(12L, 12L));
+        assertFalse(AccessibilityLegacyPipeline.isQualityCacheGenerationCurrent(12L, 13L));
+        assertFalse(AccessibilityLegacyPipeline.isQualityCacheGenerationCurrent(13L, 12L));
     }
 
     @Test public void qualityCommitCannotCrossANewerFastSubmission() {
@@ -432,26 +419,5 @@ public final class CaptureEpochTest {
         assertFalse(schedule.refinementDue(11_500L, 11_400L, true, false));
         assertFalse(schedule.refinementDue(11_500L, 10_000L, true, true));
         assertTrue(schedule.refinementDue(11_500L, 10_000L, true, false));
-    }
-
-    @Test public void pendingCandidatesDoNotDelayIndependentlyStableCoverage() {
-        Detection linked = detection(10, 20, 100, 100);
-        linked.setTrackId(42);
-        Detection unlinkedA = detection(200, 20, 100, 100);
-        Detection unlinkedB = detection(340, 20, 100, 100);
-        List<Detection> quality = Arrays.asList(linked, unlinkedA, unlinkedB);
-
-        List<Detection> pending = ScreenshotAccessibilityService
-                .transactionalQualityCoverage(quality, 2, false);
-        List<Detection> closed = ScreenshotAccessibilityService
-                .transactionalQualityCoverage(quality, 0, true);
-
-        assertEquals(quality, pending);
-        assertEquals(Collections.singletonList(linked), closed);
-    }
-
-    private static Detection detection(int x, int y, int width, int height) {
-        return new Detection("FACE_FEMALE", "face_female", 0.9f,
-                new BBox(x, y, width, height), true, false);
     }
 }

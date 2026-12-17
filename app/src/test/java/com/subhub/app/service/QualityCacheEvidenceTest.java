@@ -55,16 +55,16 @@ public final class QualityCacheEvidenceTest {
 
     @Test public void onlySettledFastCanContradictFastCoverage() {
         for (SceneTransactionCoordinator.Mode kind : SceneTransactionCoordinator.Mode.values()) {
-            ContentSpaceRegionCache.Evidence evidence = ScreenshotAccessibilityService.worldCacheEvidence(kind, true, 123);
+            ContentSpaceRegionCache.Evidence evidence = AccessibilityLegacyPipeline.worldCacheEvidence(kind, true, 123);
             int expected = kind == SceneTransactionCoordinator.Mode.ACTIVE_FAST
                     ? ContentSpaceRegionCache.Evidence.NONE : ContentSpaceRegionCache.Evidence.FAST;
             assertEquals(expected, evidence.lane);
             assertEquals(123, evidence.sourceUptime);
             assertEquals(ContentSpaceRegionCache.Evidence.NONE,
-                    ScreenshotAccessibilityService.worldCacheEvidence(kind, false, 123).lane);
+                    AccessibilityLegacyPipeline.worldCacheEvidence(kind, false, 123).lane);
         }
         assertEquals(ContentSpaceRegionCache.Evidence.NONE,
-                ScreenshotAccessibilityService.worldCacheEvidence(null, true, 123).lane);
+                AccessibilityLegacyPipeline.worldCacheEvidence(null, true, 123).lane);
     }
     private static final BBox FULL = new BBox(0, 0, 1000, 2000);
     private static ContentSpaceRegionCache.Observation avatar(boolean confirmed) {

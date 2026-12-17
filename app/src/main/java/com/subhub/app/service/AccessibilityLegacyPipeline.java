@@ -3919,33 +3919,6 @@ final class AccessibilityLegacyPipeline {
                 .build();
     }
 
-    static List<Detection> transactionalQualityCoverage(
-            List<Detection> qualityCoverage,
-            int pendingCandidates,
-            boolean batchClosed) {
-        if (qualityCoverage == null || qualityCoverage.isEmpty()) {
-            return Collections.emptyList();
-        }
-        // VisualDetectionStabilizer has already confirmed every item in qualityCoverage. Pending
-        // candidates are separate observations and must not hold unrelated stable regions hostage.
-        if (!batchClosed) return qualityCoverage;
-        List<Detection> linkedCoverage = new ArrayList<>();
-        for (Detection detection : qualityCoverage) {
-            if (detection != null && detection.getTrackId() >= 0) {
-                linkedCoverage.add(detection);
-            }
-        }
-        return linkedCoverage;
-    }
-
-    static boolean shouldReplaceQualityCache(
-            int previousCount,
-            int candidateCount,
-            boolean completeScene) {
-        if (Math.max(0, previousCount) == 0) return true;
-        return Math.max(0, candidateCount) > 0 && completeScene;
-    }
-
     static boolean usesContinuousMotionInference(DetectorConfig config) {
         return config != null && config.getInferenceThreads() >= 3;
     }
@@ -5444,15 +5417,6 @@ final class AccessibilityLegacyPipeline {
         long motionWait = lastMotionUptime <= 0L ? 0L
                 : OCR_MOTION_SETTLE_MS - (nowUptime - lastMotionUptime);
         return Math.max(0L, Math.max(cadenceWait, motionWait));
-    }
-
-    static boolean ocrEligibleForViewport(
-            DetectorConfig config,
-            boolean textEnabled,
-            boolean firstVisualFramePublished,
-            boolean accessibilityTextCandidatesPresent) {
-        return usesScreenshotOcr(config) && textEnabled && firstVisualFramePublished
-                && !accessibilityTextCandidatesPresent;
     }
 
     static boolean sameOcrViewport(

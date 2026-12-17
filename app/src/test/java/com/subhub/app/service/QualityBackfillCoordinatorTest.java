@@ -303,6 +303,24 @@ public final class QualityBackfillCoordinatorTest {
         assertEquals(2, coordinator.candidateCount());
     }
 
+    @Test public void partialEvidenceConfirmsOnlyTheRepeatedRegionAndPreservesItsNeighbor() {
+        var coordinator = new QualityBackfillCoordinator<String>();
+        var context = context();
+        var left = region("FACE_FEMALE", "face_female", 0, 0);
+        var right = region("FACE_MALE", "face_male", 500, 0);
+        var pending = region("FACE_FEMALE", "face_female", 1000, 0);
+        coordinator.observe(stamp(1, 100, 1, 1), context, 100, List.of(left, right));
+        var partial = coordinator.observe(stamp(1, 200, 2, 2), context, 200, List.of(left, pending));
+        assertEquals(1, partial.newlyPromoted());
+        assertEquals(1, partial.readyRegions().size());
+        assertEquals("FACE_FEMALE", partial.readyRegions().get(0).className());
+        coordinator.observe(stamp(1, 300, 3, 3), context, 300, List.of());
+        assertEquals(3, coordinator.candidateCount());
+        var returned = coordinator.observe(stamp(1, 400, 4, 4), context, 400, List.of(right));
+        assertEquals(1, returned.newlyPromoted());
+        assertEquals("FACE_MALE", returned.readyRegions().get(0).className());
+    }
+
     @Test public void absentObservationsNeverRemoveCandidates() {
         QualityBackfillCoordinator<String> coordinator = new QualityBackfillCoordinator<>();
         QualityBackfillCoordinator.BackfillContext context = context();
