@@ -495,7 +495,7 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
     static long capturePollDelayMs(DetectorConfig config) { return AccessibilityLegacyPipeline.capturePollDelayMs(config); }
 
     static ContentSpaceRegionCache.Evidence worldCacheEvidence(
-            SceneTransactionCoordinator.CommitKind kind, boolean motionCurrent, long capturedAtUptime) { return AccessibilityLegacyPipeline.worldCacheEvidence(kind, motionCurrent, capturedAtUptime); }
+            SceneTransactionCoordinator.Mode kind, boolean motionCurrent, long capturedAtUptime) { return AccessibilityLegacyPipeline.worldCacheEvidence(kind, motionCurrent, capturedAtUptime); }
 
     static long settledCaptureDelayMs(
             long nowUptime, long lastMotionUptime, long lastRequestUptime) { return AccessibilityLegacyPipeline.settledCaptureDelayMs(nowUptime, lastMotionUptime, lastRequestUptime); }

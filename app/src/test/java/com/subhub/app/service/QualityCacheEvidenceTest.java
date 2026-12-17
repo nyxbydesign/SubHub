@@ -6,12 +6,11 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public final class QualityCacheEvidenceTest {
-    @Test public void serviceClassifiesFastOnlyAndDeadlineAsFastEvidenceNotQuality() {
-        for (SceneTransactionCoordinator.CommitKind kind : SceneTransactionCoordinator.CommitKind.values()) {
+    @Test public void onlySettledFastCanContradictFastCoverage() {
+        for (SceneTransactionCoordinator.Mode kind : SceneTransactionCoordinator.Mode.values()) {
             ContentSpaceRegionCache.Evidence evidence = ScreenshotAccessibilityService.worldCacheEvidence(kind, true, 123);
-            int expected = kind == SceneTransactionCoordinator.CommitKind.ACTIVE_FAST
-                    ? ContentSpaceRegionCache.Evidence.NONE : kind == SceneTransactionCoordinator.CommitKind.SETTLED_FUSED
-                    ? ContentSpaceRegionCache.Evidence.COMPLETE : ContentSpaceRegionCache.Evidence.FAST;
+            int expected = kind == SceneTransactionCoordinator.Mode.ACTIVE_FAST
+                    ? ContentSpaceRegionCache.Evidence.NONE : ContentSpaceRegionCache.Evidence.FAST;
             assertEquals(expected, evidence.lane);
             assertEquals(123, evidence.sourceUptime);
             assertEquals(ContentSpaceRegionCache.Evidence.NONE,

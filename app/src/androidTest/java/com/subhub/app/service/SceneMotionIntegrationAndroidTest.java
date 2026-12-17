@@ -287,48 +287,46 @@ public final class SceneMotionIntegrationAndroidTest {
         for (boolean settled : new boolean[] {false, true}) {
             AccessibilityLegacyPipeline service = freshPipeline();
             long now = SystemClock.uptimeMillis();
-            Object scene = begin(service, 1, now, settled, true);
-            SceneTransactionCoordinator<Detection> coordinator = coordinator(service);
-            SceneTransactionCoordinator.SceneKey key = key(scene);
+            var scene = begin(service, 1, now, settled, true);
+            SceneTransactionCoordinator coordinator = coordinator(service);
             for (int reversal = 0; reversal < 8; reversal++) motion(service);
-            assertFalse(cancelled(scene));
-            SceneTransactionCoordinator.Commit<Detection> commit = complete(service, scene).commit();
-            assertNotNull(commit);
+            assertFalse(scene.cancelled());
+            assertEquals(SceneTransactionCoordinator.Status.COMMITTED, complete(service, scene));
             motion(service);
-            assertTrue(coordinator.isPresentationCurrent(commit));
-            Object replacement = begin(service, 2, now + 2, settled, true);
+            assertTrue(coordinator.isPresentationCurrent(scene));
+            var replacement = begin(service, 2, now + 2, settled, true);
             // Staging/capture does not supersede available presentation or an executing scene.
-            assertFalse(cancelled(scene));
-            assertTrue(coordinator.isPresentationCurrent(commit));
-            assertNotNull(complete(service, replacement).commit());
-            assertTrue(cancelled(scene));
-            assertFalse(coordinator.isPresentationCurrent(commit));
+            assertFalse(scene.cancelled());
+            assertTrue(coordinator.isPresentationCurrent(scene));
+            assertEquals(SceneTransactionCoordinator.Status.COMMITTED, complete(service, replacement));
+            assertTrue(scene.cancelled());
+            assertFalse(coordinator.isPresentationCurrent(scene));
             motion(service);
-            assertFalse(cancelled(replacement));
+            assertFalse(replacement.cancelled());
             Method invalidate = AccessibilityLegacyPipeline.class.getDeclaredMethod("invalidateCurrentScene", String.class);
             invalidate.setAccessible(true);
             invalidate.invoke(service, "test-document-change");
-            assertTrue(cancelled(replacement));
+            assertTrue(replacement.cancelled());
             assertEquals(SceneTransactionCoordinator.Status.DROPPED_CLOSED,
-                    coordinator.fastReady(key(replacement), Collections.emptyList(), now + 3).status());
+                    coordinator.submitCompletedFast(replacement));
         }
     }
 
     @Test public void nonContinuousServiceSceneStillClosesForMotion() throws Exception {
         AccessibilityLegacyPipeline service = freshPipeline();
         long now = SystemClock.uptimeMillis();
-        Object scene = begin(service, 1, now, false, false);
-        assertNotNull(complete(service, scene).commit());
+        var scene = begin(service, 1, now, false, false);
+        assertEquals(SceneTransactionCoordinator.Status.COMMITTED, complete(service, scene));
         motion(service);
-        assertTrue(cancelled(scene));
+        assertTrue(scene.cancelled());
         assertEquals(SceneTransactionCoordinator.Status.DROPPED_CLOSED,
-                coordinator(service).fastReady(key(scene), Collections.emptyList(), now + 1).status());
+                coordinator(service).submitCompletedFast(scene));
     }
 
     @Test public void completedResultStillRejectsStructuralAndMotionScopeChanges() throws Exception {
         for (String scope : new String[] {"epoch", "document", "window", "motion", "stopped"}) {
             AccessibilityLegacyPipeline service = freshPipeline();
-            Object scene = begin(service, 1, SystemClock.uptimeMillis(), false, false);
+            var scene = begin(service, 1, SystemClock.uptimeMillis(), false, false);
             if (scope.equals("epoch")) ((CaptureEpoch) field(service, "captureEpoch")).invalidate();
             if (scope.equals("document")) ((AtomicLong) field(service, "visualDocumentEpoch")).incrementAndGet();
             if (scope.equals("motion")) service.commitScrollMotion(0, -1, null, 1, 1);
@@ -340,7 +338,7 @@ public final class SceneMotionIntegrationAndroidTest {
                 running.setBoolean(service, false);
             }
             assertNull(scope, complete(service, scene));
-            assertTrue(scope, cancelled(scene));
+            assertTrue(scope, scene.cancelled());
             assertNull(scope, coordinator(service).currentKey());
         }
     }
@@ -566,7 +564,7 @@ public final class SceneMotionIntegrationAndroidTest {
                 "test", generation, phaseCertain);
     }
 
-    private static Object begin(AccessibilityLegacyPipeline service, long sequence, long now,
+    private static SceneTransactionCoordinator.Scene begin(AccessibilityLegacyPipeline service, long sequence, long now,
             boolean settled, boolean continuous) throws Exception {
         Field running = AccessibilityLegacyPipeline.class.getDeclaredField("running");
         running.setAccessible(true);
@@ -581,48 +579,36 @@ public final class SceneMotionIntegrationAndroidTest {
                 long.class, long.class, long.class, long.class, boolean.class, boolean.class,
                 boolean.class);
         method.setAccessible(true);
-        return method.invoke(service, 1L, sequence, 1L, now, now, settled, false, continuous);
+        return (SceneTransactionCoordinator.Scene) method.invoke(service, 1L, sequence, 1L, now, now, settled, false, continuous);
     }
 
-    @SuppressWarnings("unchecked")
-    private static SceneTransactionCoordinator.Transition<Detection> complete(
-            AccessibilityLegacyPipeline service, Object scene) throws Exception {
+    private static SceneTransactionCoordinator.Status complete(
+            AccessibilityLegacyPipeline service, SceneTransactionCoordinator.Scene scene) throws Exception {
         Class<?> frameType = Class.forName(AccessibilityLegacyPipeline.class.getName() + "$InferenceFrame");
         Constructor<?> constructor = frameType.getDeclaredConstructors()[0];
         constructor.setAccessible(true);
-        SceneTransactionCoordinator.SceneKey stamp = key(scene);
+        SceneTransactionCoordinator.SceneKey stamp = scene.key;
         long now = stamp.screenshotUptimeMillis();
         CaptureCamera.Request request = new CaptureCamera.Request(stamp.captureEpoch(), 1, 1, now,
                 new CaptureCamera.Pose(0, 0, stamp.motionGeneration()));
         Object frame = constructor.newInstance(null, request, 0L, 0L,
-                stamp.motionGeneration(), 100, 200, false, field(scene, "continuousMotionInference"),
+                stamp.motionGeneration(), 100, 200, false, scene.continuousMotionInference,
                 CaptureTimeReference.accessibility(false, now, now, now), "",
-                stamp.fastSequence(), scene, CaptureViewport.FULL);
+                stamp.fastSequence(), scene, CaptureViewport.FULL, null);
         Method method = AccessibilityLegacyPipeline.class.getDeclaredMethod(
-                "completeFastScene", frameType, long.class, List.class);
+                "completeFastScene", frameType, long.class);
         method.setAccessible(true);
-        return (SceneTransactionCoordinator.Transition<Detection>) method.invoke(
-                service, frame, stamp.motionGeneration(), Collections.emptyList());
+        return (SceneTransactionCoordinator.Status) method.invoke(
+                service, frame, stamp.motionGeneration());
     }
     private static void motion(AccessibilityLegacyPipeline service) throws Exception {
         Method method = AccessibilityLegacyPipeline.class.getDeclaredMethod("invalidateNonReprojectableSceneForMotion");
         method.setAccessible(true);
         method.invoke(service);
     }
-    private static SceneTransactionCoordinator.SceneKey key(Object scene) throws Exception {
-        Field field = scene.getClass().getDeclaredField("key");
-        field.setAccessible(true);
-        return (SceneTransactionCoordinator.SceneKey) field.get(scene);
-    }
-    private static boolean cancelled(Object scene) throws Exception {
-        Field field = scene.getClass().getDeclaredField("cancelled");
-        field.setAccessible(true);
-        return ((AtomicBoolean) field.get(scene)).get();
-    }
-    @SuppressWarnings("unchecked")
-    private static SceneTransactionCoordinator<Detection> coordinator(AccessibilityLegacyPipeline service) throws Exception {
+    private static SceneTransactionCoordinator coordinator(AccessibilityLegacyPipeline service) throws Exception {
         Field field = AccessibilityLegacyPipeline.class.getDeclaredField("sceneCoordinator");
         field.setAccessible(true);
-        return (SceneTransactionCoordinator<Detection>) field.get(service);
+        return (SceneTransactionCoordinator) field.get(service);
     }
 }
