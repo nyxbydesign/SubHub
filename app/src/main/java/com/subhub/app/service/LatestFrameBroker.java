@@ -126,9 +126,13 @@ final class LatestFrameBroker<T> implements AutoCloseable {
     }
 
     /** Invalidate queued delivery before a settings or model-lifecycle barrier. */
-    void discardPending() {
+    void discardPending() { discardTurn(null); }
+
+    /** Cancellation of a posted callback cannot take a later turn or an executing frame. */
+    void discardTurn(Runnable scheduled) {
         T discarded;
         synchronized (this) {
+            if (scheduled != null && (turn != scheduled || turn.entered)) return;
             discarded = pending;
             pending = null;
             if (turn != null && !turn.entered) turn = null;

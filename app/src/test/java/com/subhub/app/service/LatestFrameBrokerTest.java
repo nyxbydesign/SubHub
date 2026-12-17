@@ -174,6 +174,37 @@ public final class LatestFrameBrokerTest {
         assertEquals(false, owner.get().busy());
     }
 
+    @Test public void delayedCancellationCannotDropResumedOrInProgressPresentation() {
+        var callbacks = new ArrayDeque<Runnable>();
+        List<String> events = new ArrayList<>();
+        var owner = new AtomicReference<LatestFrameBroker<Integer>>();
+        var current = new AtomicReference<Runnable>();
+        var broker = new LatestFrameBroker<Integer>(callbacks::add, value -> {
+            if (value == 2) {
+                owner.get().submit(3);
+                owner.get().discardTurn(current.get());
+            }
+            events.add("show " + value);
+        }, (value, reason) -> events.add(reason + " " + value), 1, () -> {});
+        owner.set(broker);
+        broker.submit(1);
+        Runnable obsolete = callbacks.remove();
+        broker.discardPending();
+        broker.submit(2);
+        broker.discardTurn(obsolete);
+        obsolete.run();
+        current.set(callbacks.remove());
+        current.get().run();
+        callbacks.remove().run();
+        broker.submit(4);
+        Runnable denied = callbacks.remove();
+        broker.discardTurn(denied);
+        denied.run();
+        assertEquals(List.of("DISCARDED 1", "show 2", "PROCESSED 2", "show 3", "PROCESSED 3",
+                "DISCARDED 4"), events);
+        assertEquals(false, broker.busy());
+    }
+
     private static final class ManualExecutor implements Executor {
         private final ArrayDeque<Runnable> tasks = new ArrayDeque<>();
 

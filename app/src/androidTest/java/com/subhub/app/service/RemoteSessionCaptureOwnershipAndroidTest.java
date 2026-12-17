@@ -55,6 +55,11 @@ public class RemoteSessionCaptureOwnershipAndroidTest {
     private ExecutorService executor, inference;
     private PopupStormManager.ServiceParticipation popup;
     private String originalForeground;
+    @java.lang.annotation.Retention(java.lang.annotation.RetentionPolicy.RUNTIME)
+    private @interface FrameOnly {}
+    @org.junit.Rule public final org.junit.rules.TestName testName = new org.junit.rules.TestName();
+    private boolean frameOnly;
+
     @Before public void setup() throws Exception {
         org.junit.Assume.assumeTrue(android.os.Build.MODEL.contains("sdk_gphone"));
         context = InstrumentationRegistry.getInstrumentation().getTargetContext().getApplicationContext();
@@ -74,6 +79,29 @@ public class RemoteSessionCaptureOwnershipAndroidTest {
             Method install = RemoteSessionNative.class.getDeclaredMethod("installFixture", Context.class, Supplier.class); install.setAccessible(true);
             fixture = (RemoteSessionNative) install.invoke(null, context, (Supplier<StatsRepository>) () -> stats);
         }
+        frameOnly = getClass().getMethod(testName.getMethodName()).isAnnotationPresent(FrameOnly.class);
+        if (frameOnly) {
+            // Unknown start commands deliberately stop before DEVICE initialization.
+            // Frame tests exercise the real main Handler with no OS projection grant.
+            service = new ScreenCaptureService();
+            Method attach = android.content.ContextWrapper.class.getDeclaredMethod("attachBaseContext", Context.class);
+            attach.setAccessible(true);
+            attach.invoke(service, context);
+            registry = (CaptureRunOwnership) field(null, "ownership");
+            put(service, "lastStartId", 1);
+            put(service, "stats", stats);
+            put(service, "tapTracker", CensorTapTracker.shared());
+            put(service, "censorScreen", new com.subhub.app.censor.android.CensorScreenState(context));
+            executor = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+            inference = java.util.concurrent.Executors.newSingleThreadExecutor();
+            put(service, "executor", executor);
+            put(service, "inferenceExecutor", inference);
+            synchronized (RuntimeSessionIdentity.LOCK) {
+                assertNull(live());
+                put(null, "liveInstance", service);
+            }
+            return;
+        }
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> context.startService(
                 new Intent(context, ScreenCaptureService.class).setAction("com.subhub.app.action.OWNERSHIP_PROBE")));
         await(() -> liveUnchecked() != null);
@@ -87,10 +115,24 @@ public class RemoteSessionCaptureOwnershipAndroidTest {
         assertFalse(executor.isShutdown()); assertFalse(inference.isShutdown());
     }
     @After public void cleanup() throws Exception {
-        if (service != null && live() == service) {
-            context.stopService(new Intent(context, ScreenCaptureService.class));
+        if (frameOnly && service != null) {
+            synchronized (RuntimeSessionIdentity.LOCK) {
+                put(service, "destroyed", true);
+                if (live() == service) put(null, "liveInstance", null);
+            }
+            ((LatestFrameBroker<?>) field(service, "presentations")).close();
+            if (executor != null) {
+                executor.shutdownNow();
+                assertTrue(executor.awaitTermination(3, TimeUnit.SECONDS));
+            }
+            if (inference != null) {
+                inference.shutdown();
+                assertTrue(inference.awaitTermination(3, TimeUnit.SECONDS));
+            }
+        } else if (service != null) {
+            if (live() == service) context.stopService(new Intent(context, ScreenCaptureService.class));
+            awaitDestroyed();
         }
-        if (service != null) awaitDestroyed();
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
         if (registry != null && registry.current() != null) registry.release(registry.current());
         PopupStormManager.get().stopOwnedService(popup);
@@ -242,7 +284,36 @@ public class RemoteSessionCaptureOwnershipAndroidTest {
             catch (InterruptedException error) { Thread.currentThread().interrupt(); throw new AssertionError(error); }
         };
     }
-    @Test public void queuedFrameRejectsAChangedPactWithoutRenderingOrClearingTheNewTapMap() throws Exception {
+    @FrameOnly @Test public void blockedDisplayKeepsOnlyNewestProjectionWithItsOwnGeometry() throws Exception {
+        admitSyntheticCapture();
+        var scope = frameScope();
+        var tracker = new com.subhub.app.detection.ObjectTracker(
+                com.subhub.app.detection.DetectorConfig.builder().motionPrediction(false).build());
+        var tracks = tracker.update(List.of(new com.subhub.app.detection.Detection(
+                "FACE_FEMALE", "face", .99f, new BBox(10, 200, 80, 90), true, false)));
+        var shown = new java.util.ArrayList<Integer>();
+        var discarded = new java.util.ArrayList<Integer>();
+        CountDownLatch entered = new CountDownLatch(1), resume = new CountDownLatch(1);
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(holdMain(entered, resume));
+        assertTrue(entered.await(3, TimeUnit.SECONDS));
+        try {
+            for (int i = 1; i <= 3; i++) {
+                int frame = i;
+                var snapshot = ScreenCaptureService.presentationTracks(tracks);
+                service.postFramePublication(scope, () -> shown.add(snapshot.get(0).getBox().getY()),
+                        () -> discarded.add(frame));
+                tracker.offsetActiveTracks(0, -20, 500, 1000);
+            }
+            assertEquals(List.of(1, 2), discarded);
+            assertTrue(shown.isEmpty());
+        } finally { resume.countDown(); }
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+        assertEquals(List.of(160), shown);
+        assertEquals(List.of(1, 2), discarded);
+        assertEquals(140, tracks.get(0).getBox().getY());
+    }
+
+    @FrameOnly @Test public void queuedFrameRejectsAChangedPactWithoutRenderingOrClearingTheNewTapMap() throws Exception {
         admitSyntheticCapture(); ScreenCaptureService.FrameScope scope = frameScope();
         AtomicInteger renders = new AtomicInteger(), releases = new AtomicInteger();
         service.postFramePublication(scope, renders::incrementAndGet, releases::incrementAndGet);
@@ -322,7 +393,7 @@ public class RemoteSessionCaptureOwnershipAndroidTest {
         } finally { release.countDown(); }
         InstrumentationRegistry.getInstrumentation().waitForIdleSync(); assertEquals(1, rechecks.get()); assertSame(previous, active.get(null));
     }
-    @Test public void queuedFrameRejectsChangedForegroundWithUnchangedRuntimeComponents() throws Exception {
+    @FrameOnly @Test public void queuedFrameRejectsChangedForegroundWithUnchangedRuntimeComponents() throws Exception {
         admitSyntheticCapture(); ForegroundAppState.update("synthetic.foreground.one"); ScreenCaptureService.FrameScope scope = frameScope();
         RuntimeSessionIdentity.ComponentObservation sameComponents = RuntimeSessionIdentity.componentObservation(context);
         AtomicInteger renders = new AtomicInteger(), releases = new AtomicInteger();
@@ -336,7 +407,7 @@ public class RemoteSessionCaptureOwnershipAndroidTest {
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
         assertFalse(scope.isCurrent()); assertEquals(0, renders.get()); assertEquals(1, releases.get());
     }
-    @Test public void queuedFrameRejectsInjectedScreenOffAndRapidWakeWithUnchangedSession() throws Exception {
+    @FrameOnly @Test public void queuedFrameRejectsInjectedScreenOffAndRapidWakeWithUnchangedSession() throws Exception {
         admitSyntheticCapture(); ScreenCaptureService.FrameScope scope = frameScope();
         String identity = stats.activeSessionIdentity();
         com.subhub.app.censor.android.CensorScreenState screen =
@@ -357,7 +428,7 @@ public class RemoteSessionCaptureOwnershipAndroidTest {
         assertTrue("A fresh synthetic frame scope remains possible", frameScope().isCurrent());
     }
 
-    @Test public void screenSuspensionCancelsCaptureTicksAndRevocationRejectsHeldPublication() throws Exception {
+    @FrameOnly @Test public void screenSuspensionCancelsCaptureTicksAndRevocationRejectsHeldPublication() throws Exception {
         CaptureRunOwnership.Token owner = admitSyntheticCapture(); ScreenCaptureService.FrameScope old = frameScope();
         java.util.concurrent.ScheduledFuture<?> schedule = ((java.util.concurrent.ScheduledExecutorService) executor)
                 .scheduleWithFixedDelay(() -> { }, 60000, 16, TimeUnit.MILLISECONDS);

@@ -124,6 +124,11 @@ public final class ScreenCaptureService extends Service {
     private ScheduledExecutorService executor;
     private ExecutorService inferenceExecutor;
     private LatestFrameBroker<ProjectionFrame> frameBroker;
+    private record Presentation(FrameScope scope, Runnable render, Runnable release) {}
+    private final LatestFrameBroker<Presentation> presentations = new LatestFrameBroker<>(
+            this::schedulePresentation, this::presentFrame, (item, reason) -> {
+                if (reason != LatestFrameBroker.Release.PROCESSED) item.release.run();
+            }, 1, () -> {});
     private LatestFrameBroker.Async<ProjectionFrame> managedFrames;
     private CaptureLoadGovernor loadGovernor;
     private MediaProjection projection;
@@ -296,6 +301,7 @@ public final class ScreenCaptureService extends Service {
         startingGeneration = -1;
         if (hadWork) durationChanged();
         if (hadWork) pipelineGeneration++;
+        presentations.discardPending();
         long transition = pipelineGeneration;
         if (managedAttachment != null) managedAttachment.cancelCaptureLoop();
         if (captureSchedule != null) { captureSchedule.cancel(false); captureSchedule = null; }
@@ -471,22 +477,37 @@ public final class ScreenCaptureService extends Service {
     }
 
     void postFramePublication(FrameScope scope, Runnable render, Runnable release) {
+        presentations.submit(new Presentation(scope, render, release));
+    }
+
+    private void schedulePresentation(Runnable turn) {
         DeviceProjectionAttachment exact = managedAttachment;
-        if (exact != null) {
-            exact.postMain(() -> {
-                if (scope == null || !scope.isCurrent()) { release.run(); return; }
-                try { render.run(); }
-                catch (RuntimeException | Error failed) {
-                    exact.stop(); // Fence the source pool before abandoning any partial View transfer.
-                    release.run(); throw failed;
-                }
-            }, release);
+        if (exact != null) exact.postMain(turn, () -> presentations.discardTurn(turn));
+        else if (!mainHandler.post(turn)) presentations.discardTurn(turn);
+    }
+
+    private void presentFrame(Presentation item) {
+        if (item.scope == null || !item.scope.isCurrent()) {
+            item.release.run();
             return;
         }
-        if (!postPipeline(() -> {
-            if (scope != null && scope.isCurrent()) render.run();
-            else release.run();
-        })) release.run();
+        try { item.render.run(); }
+        catch (RuntimeException | Error failed) {
+            DeviceProjectionAttachment exact = managedAttachment;
+            if (exact != null) {
+                exact.stop(); // Fence the source pool before abandoning any partial View transfer.
+                item.release.run();
+            }
+            throw failed;
+        }
+    }
+
+    // The tracker mutates active objects in place on the next inference. Queued
+    // geometry must continue to describe the bitmap that owns this presentation.
+    static List<TrackedObject> presentationTracks(List<TrackedObject> tracks) {
+        List<TrackedObject> snapshots = new java.util.ArrayList<>(tracks.size());
+        for (TrackedObject track : tracks) snapshots.add(track.snapshot());
+        return snapshots;
     }
 
     /** Managed callbacks never choose the process-wide legacy popup singleton. */
@@ -912,12 +933,14 @@ public final class ScreenCaptureService extends Service {
                     metrics.runtime,
                     metrics.postprocess,
                     SystemClock.uptimeMillis() - candidate.capturedAtUptimeMillis,
-                    managedFrames != null ? managedFrames.droppedCount() : frameBroker == null ? 0L : frameBroker.droppedCount(),
+                    presentations.droppedCount() + (managedFrames != null ? managedFrames.droppedCount()
+                            : frameBroker == null ? 0L : frameBroker.droppedCount()),
                     tracks.size(),
                     width,
                     height);
             }
             String diagnosticText = diagnosticsOverlayText(diagnostics);
+            List<TrackedObject> displayTracks = presentationTracks(tracks);
             Bitmap overlayFrame = overlayNeedsSourceFrame ? candidate.detachBitmap() : null;
             Runnable overlayFrameRelease = overlayFrame == null ? null
                     : () -> candidate.releaseDetachedBitmap(overlayFrame);
@@ -937,10 +960,10 @@ public final class ScreenCaptureService extends Service {
                     publishDiagnostics(diagnosticText);
                     overlay.setTapSource(false, admitted.tapScope);
                     if (overlayFrameRelease == null) {
-                        overlay.update(tracks, width, height, overlayFrame);
+                        overlay.update(displayTracks, width, height, overlayFrame);
                     } else {
                         overlay.updatePooledFrame(
-                                tracks, width, height, overlayFrame, overlayFrameRelease);
+                                displayTracks, width, height, overlayFrame, overlayFrameRelease);
                     }
                     updateDiagnostics(() -> DiagnosticsRepository.recordPublishDelay(DIAGNOSTICS_MODE,
                             SystemClock.uptimeMillis() - candidate.capturedAtUptimeMillis));
@@ -1114,6 +1137,7 @@ public final class ScreenCaptureService extends Service {
             return;
         }
         pipelineActive = false;
+        releaseResource("presentations", presentations::close);
         mainHandler.removeCallbacks(screenTick);
         if (screenReceiverRegistered) { unregisterReceiver(screenReceiver); screenReceiverRegistered = false; }
         CaptureRunOwnership.Token original = captureOwner;
@@ -1361,6 +1385,7 @@ public final class ScreenCaptureService extends Service {
         if (managedReceiverAttempted)
             managedCleanupAttempt(() -> getApplicationContext().unregisterReceiver(managedReceiver));
         if (loadGovernor != null) managedCleanupAttempt(loadGovernor::close);
+        managedCleanupAttempt(presentations::close);
         if (frameBroker != null) managedCleanupAttempt(frameBroker::close);
         if (managedFrames != null) managedCleanupAttempt(managedFrames::close);
         if (overlay != null) managedCleanupAttempt(overlay::closeFromFreshMainQueue);
