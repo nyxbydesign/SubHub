@@ -36,17 +36,22 @@ final class CaptureCamera {
         return current;
     }
 
+    // A surviving suffix cannot reconstruct the original pose, even after a full reversal.
+    private boolean canReplay(long generation) {
+        return generation >= resetGeneration && generation <= current.generation()
+                && timeline.retainsFrom(generation);
+    }
+
     /** Advance only the source estimate, never the live camera or the frame's admission stamp. */
     synchronized Pose backfillOrigin(CaptureTimeReference time, long x, long y, long generation) {
-        if (generation < resetGeneration || generation > current.generation()
-                || !timeline.retainsFrom(generation)) return null;
+        if (!canReplay(generation)) return null;
         CaptureScrollTimeline.Phase phase = timeline.resolve(time, x, y, generation);
         return phase.phaseUncertain ? null : new Pose(phase.scrollX, phase.scrollY, phase.motionGeneration);
     }
 
     synchronized CaptureScrollTimeline.Phase resolve(Request request, CaptureTimeReference time) {
         Pose baseline = request.baseline();
-        if (baseline.generation() < resetGeneration) return null;
+        if (!canReplay(baseline.generation())) return null;
         return timeline.resolve(time, baseline.x(), baseline.y(), baseline.generation());
     }
 }

@@ -28,6 +28,29 @@ public final class CaptureCameraTest {
         assertEquals(origin, camera.pose());
     }
 
+    @Test public void delayedCaptureNeedsEveryStepSinceItsOwnBaseline() {
+        CaptureCamera camera = new CaptureCamera();
+        var original = new CaptureCamera.Request(4, 7, 12, 100, camera.pose());
+        var time = CaptureTimeReference.accessibility(true, 100, 4100, 4120);
+        for (int i = 1; i <= 8; i++) camera.move(0, -100, null, 100 + i * 20, 100 + i * 20);
+        var later = new CaptureCamera.Request(4, 7, 12, 260, camera.pose());
+        var laterTime = CaptureTimeReference.accessibility(true, 260, 4100, 4120);
+        for (int i = 9; i <= 200; i++) {
+            long at = 100 + i * 20;
+            camera.move(0, i <= 100 ? -100 : 100, null, at, at);
+            if (i == 192) assertEquals(800, camera.resolve(original, time).scrollY);
+            if (i == 193) assertNull(camera.resolve(original, time));
+        }
+        assertEquals(0, camera.pose().y());
+        assertNull(camera.resolve(original, time));
+        assertNull(camera.backfillOrigin(time, 0, 0, 0));
+        assertEquals(0, camera.resolve(later, laterTime).scrollY);
+        assertEquals(0, camera.backfillOrigin(laterTime, 0, 800, 8).y());
+        var midpoint = CaptureTimeReference.verifiedPixelTime(260, 2100, 4120);
+        assertEquals(10000, camera.resolve(later, midpoint).scrollY);
+        assertEquals(0, camera.pose().y());
+    }
+
     @Test public void longPartialWindowScrollAndReversalHaveNoRoundingDrift() {
         long x = 0, y = 0;
         int sumX = 0, sumY = 0;

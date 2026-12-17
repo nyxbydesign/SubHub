@@ -3445,7 +3445,7 @@ final class AccessibilityLegacyPipeline {
         }
         CaptureScrollTimeline.Phase phase = resolveCapturePhase(candidate.request, candidate.captureTime);
         if (phase == null) {
-            invalidateScene(candidate.scene, "camera-reset");
+            invalidateScene(candidate.scene, "camera-history-unavailable");
             return;
         }
         long requestedScrollX = phase.scrollX;
