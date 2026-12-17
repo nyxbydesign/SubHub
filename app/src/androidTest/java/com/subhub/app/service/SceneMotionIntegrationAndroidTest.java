@@ -209,6 +209,75 @@ public final class SceneMotionIntegrationAndroidTest {
         assertEquals(-76, camera.resolve(next, time).scrollY);
     }
 
+    @Test public void mixedTextSourcesKeepOneWorldLineAcrossVisualReversals() throws Exception {
+        var service = freshPipeline();
+        AccessibilityPipelineFixture.set(service, "running", true);
+        var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+        AccessibilityPipelineFixture.set(service, "tracker", tracker);
+        var config = new com.subhub.app.detection.text.TextSmutConfig(true, 1, null);
+        AccessibilityPipelineFixture.set(service, "textSmutConfig", config);
+        var scene = (AtomicLong) field(service, "textSceneGeneration");
+        long epoch = ((CaptureEpoch) field(service, "captureEpoch")).token();
+        var snapshot = Class.forName(AccessibilityLegacyPipeline.class.getName() + "$TextDetectionSnapshot")
+                .getDeclaredConstructor(List.class, int.class, int.class, long.class, long.class,
+                        long.class, long.class, long.class, config.getClass());
+        snapshot.setAccessible(true);
+        var nativeLine = new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", .95f,
+                new BBox(100, 900, 400, 60), true, false, Detection.ObservationSource.ACCESSIBILITY,
+                Detection.GeometryQuality.EXACT, "line");
+        var ocrLine = new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut", .95f,
+                new BBox(50, 350, 200, 30), true, false, Detection.ObservationSource.OCR,
+                Detection.GeometryQuality.EXACT, "line");
+        var select = AccessibilityLegacyPipeline.class.getDeclaredMethod("currentTextSources");
+        select.setAccessible(true);
+        var consume = AccessibilityLegacyPipeline.class.getDeclaredMethod("consumeTrackerMotion",
+                int.class, int.class, android.graphics.Rect.class);
+        consume.setAccessible(true);
+        var viewport = new android.graphics.Rect(0, 0, 1000, 2000);
+        var instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation();
+        var check = new java.util.concurrent.FutureTask<Void>(() -> {
+            try (var overlay = new com.subhub.app.overlay.OverlayController(instrumentation.getTargetContext())) {
+                int id = -1;
+                for (int y : new int[]{0, 500, -500, 500, -500, 0}) {
+                    long now = SystemClock.uptimeMillis();
+                    int dy = (int) service.scrollSnapshot().y() - y;
+                    if (dy != 0) service.commitScrollMotion(0, dy, null, now, now);
+                    consume.invoke(service, 500, 1000, viewport);
+                    assertEquals(y, service.scrollSnapshot().y());
+                    AccessibilityPipelineFixture.set(service, "cachedAccessibilityText", snapshot.newInstance(
+                            List.of(nativeLine), 1000, 2000, 0L, 0L, now, epoch, scene.get(), config));
+                    AccessibilityPipelineFixture.set(service, "cachedOcrText", snapshot.newInstance(
+                            List.of(ocrLine), 500, 1000, 0L, 200L, now, epoch, scene.get(), config));
+                    var sources = (InferenceScrollReprojector.TextSources) select.invoke(service);
+                    assertNotNull(sources.accessibility());
+                    assertNotNull(sources.ocr());
+                    long oldY = y >= 0 ? -2200 : 2200;
+                    assertTrue(sources.at(500, 1000, 1000, 2000, 0, oldY).isEmpty());
+                    var detections = InferenceScrollReprojector.fuseAtViewport(
+                            List.of(face(40)), sources, 500, 1000, 1000, 2000, 0, oldY, 0, y);
+                    var tracks = tracker.update(detections);
+                    assertEquals(1, tracks.size());
+                    var line = tracks.get(0);
+                    if (id == -1) id = line.getId();
+                    assertEquals(id, line.getId());
+                    assertEquals(0, line.getFramesMissing());
+                    assertEquals(new BBox(50, 450 - y / 2, 200, 30), line.getBox());
+                    assertTrue(com.subhub.app.detection.VisualTrackArbitrator.arbitrate(tracks).tracks().isEmpty());
+                    overlay.updateWorldText(sources.at(500, 1000, 1000, 2000, 0, y),
+                            500, 1000, 0, y, 1000, 2000);
+                    var bars = (List<?>) field(field(overlay, "view"), "textTracks");
+                    assertEquals(1, bars.size());
+                    assertEquals(new BBox(50, 450, 200, 30), field(bars.get(0), "box"));
+                }
+                scene.incrementAndGet();
+                assertTrue(((InferenceScrollReprojector.TextSources) select.invoke(service)).isEmpty());
+            }
+            return null;
+        });
+        instrumentation.runOnMainSync(check);
+        check.get();
+    }
+
     @Test public void trackerConsumesEachPartialWindowDisplacementOnlyOnce() throws Exception {
         AccessibilityLegacyPipeline service = freshPipeline();
         ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
