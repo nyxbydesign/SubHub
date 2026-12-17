@@ -11,6 +11,61 @@ import static org.junit.Assert.*;
 /** Real ImageReader, injected display boundary; no claim of a user-approved MediaProjection run. */
 @RunWith(AndroidJUnit4.class)
 public final class ScreenCaptureManagerScreenStateAndroidTest {
+    @Test public void sourceStampStaysWithPixelsAndNeverCrossesAResumedSurface() {
+        AtomicReference<Surface> output = new AtomicReference<>();
+        try (var capture = new ScreenCaptureManager(64, 64, 160, 64, 1f,
+                (width, height, density, surface) -> new ScreenCaptureManager.DisplaySession() {
+                    @Override public void surface(Surface value) { output.set(value); }
+                    @Override public void release() { output.set(null); }
+                })) {
+            capture.start(true);
+            capture.pauseSurface(false);
+            ImageTime last;
+            try (var writer = android.media.ImageWriter.newInstance(output.get(), 2)) {
+                var first = transfer(capture, writer, 800_000_000L, 40);
+                last = transfer(capture, writer, 836_000_000L, 120);
+                assertEquals(36_000_000L, last.elapsedSince(first));
+            }
+            capture.pauseSurface(true);
+            assertNull(capture.acquireLatestSample());
+            capture.pauseSurface(false);
+            try (var writer = android.media.ImageWriter.newInstance(output.get(), 2)) {
+                var resumed = transfer(capture, writer, 900_000_000L, 200);
+                assertEquals(0L, resumed.elapsedSince(last));
+            }
+        }
+    }
+
+    private static ImageTime transfer(ScreenCaptureManager capture, android.media.ImageWriter writer,
+            long stamp, int gray) {
+        android.media.Image input = writer.dequeueInputImage();
+        var plane = input.getPlanes()[0];
+        var pixels = plane.getBuffer();
+        for (int y = 0; y < input.getHeight(); y++) {
+            for (int x = 0; x < input.getWidth(); x++) {
+                int i = y * plane.getRowStride() + x * plane.getPixelStride();
+                for (int c = 0; c < 3; c++) pixels.put(i + c, (byte) gray);
+                pixels.put(i + 3, (byte) 255);
+            }
+        }
+        input.setTimestamp(stamp);
+        writer.queueInputImage(input);
+        long start = android.os.SystemClock.uptimeMillis();
+        ScreenCaptureManager.Sample sample;
+        do {
+            sample = capture.acquireLatestSample();
+            if (sample == null) android.os.SystemClock.sleep(5);
+        } while (sample == null && android.os.SystemClock.uptimeMillis() - start < 2000);
+        assertNotNull(sample);
+        try {
+            assertEquals(stamp, sample.time().timestampNanos);
+            assertTrue(sample.acquiredAtUptimeMillis() >= start);
+            assertTrue(sample.acquiredAtUptimeMillis() <= android.os.SystemClock.uptimeMillis());
+            assertEquals(android.graphics.Color.rgb(gray, gray, gray), sample.bitmap().getPixel(10, 10));
+            return sample.time();
+        } finally { capture.releaseFrame(sample.bitmap()); }
+    }
+
     @Test public void suspendedDisplayHasOneCreationAndRejectsTheRetiredReaderSurface() throws Exception {
         AtomicInteger creates = new AtomicInteger(), releases = new AtomicInteger();
         AtomicReference<Surface> output = new AtomicReference<>();

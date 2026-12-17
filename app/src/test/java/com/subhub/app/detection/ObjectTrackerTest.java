@@ -10,6 +10,51 @@ import java.util.Collections;
 import java.util.List;
 
 public final class ObjectTrackerTest {
+    @Test public void projectionVelocityAndMissPredictionIgnoreCompletionJitter() {
+        for (long latency : new long[]{1_000_000L, 300_000_000L}) {
+            var clock = new com.subhub.app.capture.ImageTime.Clock();
+            var tracker = new ObjectTracker(DetectorConfig.builder().velocitySmoothing(1f)
+                    .trackingSmoothing(1f).motionPrediction(true).maxExtrapolationMs(100f)
+                    .minRemoveFrames(1).trackMaxAgeSeconds(.5f).build());
+            long start = 80_000_000_000L;
+            tracker.update(List.of(detection(new BBox(10, 100, 100, 100))), start, clock.observe(10_000_000L));
+            clock.observe(30_000_000L); // Captured but replaced before inference.
+            long ready = start + latency;
+            var moved = tracker.update(List.of(detection(new BBox(10, 120, 100, 100))),
+                    ready, clock.observe(50_000_000L)).get(0);
+            assertEquals(.5f, moved.getVelocityY(), .0001f);
+            assertEquals(ready, moved.getLastSeenNanos());
+            var miss = tracker.update(List.of(), ready + 400_000_000L, clock.observe(70_000_000L));
+            assertEquals(130, miss.get(0).getBox().getY());
+            var reversed = tracker.update(List.of(detection(new BBox(10, 100, 100, 100))),
+                    ready + 410_000_000L, clock.observe(90_000_000L)).get(0);
+            assertEquals(-.5f, reversed.getVelocityY(), .0001f);
+            assertTrue(tracker.update(List.of(), ready + 1_000_000_000L, clock.observe(91_000_000L)).isEmpty());
+        }
+    }
+
+    @Test public void readerChangeAndDroppedClockRegressionBreakPredictionWithoutLosingIdentity() {
+        var clock = new com.subhub.app.capture.ImageTime.Clock();
+        var tracker = new ObjectTracker(DetectorConfig.builder().velocitySmoothing(1f).build());
+        var first = tracker.update(List.of(detection(new BBox(0, 30, 80, 80))), 1L, clock.observe(10_000_000L)).get(0);
+        tracker.update(List.of(detection(new BBox(0, 40, 80, 80))), 2L, clock.observe(20_000_000L));
+        assertEquals(1f, first.getVelocityY(), 0f);
+        clock.observe(2L);
+        tracker.update(List.of(), 3L, clock.observe(30_000_000L));
+        assertEquals(0f, first.getVelocityY(), 0f);
+        assertEquals(40, first.getBox().getY());
+        long local = 4;
+        for (var time : List.of(clock.observe(35_000_000L), clock.observe(35_000_000L),
+                clock.observe(0), clock.observe(80_000_000L),
+                new com.subhub.app.capture.ImageTime.Clock().observe(100_000_000L))) {
+            var next = tracker.update(List.of(detection(new BBox(0, (int) local * 2 + 40, 80, 80))),
+                    local++, time);
+            assertEquals(1, next.size());
+            assertEquals(first.getId(), next.get(0).getId());
+            assertEquals(0f, next.get(0).getVelocityY(), 0f);
+        }
+    }
+
     @Test public void visualRetirementPreservesExactTextTrackIdentityAndAge() {
         ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder().build());
         Detection visual = detection(new BBox(10, 10, 50, 50));

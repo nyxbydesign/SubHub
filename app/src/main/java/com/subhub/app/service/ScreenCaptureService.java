@@ -33,6 +33,7 @@ import com.subhub.app.appmode.ProtectionSessionManager;
 import com.subhub.app.appmode.ResumeNotificationManager;
 import com.subhub.app.appmode.RuntimeSessionIdentity;
 import com.subhub.app.capture.MediaProjectionLeaseRegistry;
+import com.subhub.app.capture.ImageTime;
 import com.subhub.app.capture.ScreenCaptureManager;
 import com.subhub.app.censor.android.CensorScreenState;
 import com.subhub.app.censor.android.OwnedLegacyCensorData;
@@ -852,17 +853,20 @@ public final class ScreenCaptureService extends Service {
                 SystemClock.uptimeMillis(),
                 currentConfig == null ? 0L : currentConfig.getDetectionIntervalMs())) return;
         try {
-            Bitmap frame = capture.acquireLatestFrame();
+            ScreenCaptureManager owner = capture;
+            if (owner == null) return;
+            ScreenCaptureManager.Sample sample = owner.acquireLatestSample();
+            if (sample == null) return;
+            Bitmap frame = sample.bitmap();
             LatestFrameBroker<ProjectionFrame> broker = frameBroker;
-            if (frame == null) return;
             if (!pipelineActive || pipelineGeneration != transition || !censorScreen.isCurrent(screenGeneration)) {
-                capture.releaseFrame(frame); return;
+                owner.releaseFrame(frame); return;
             }
-            if (broker == null && managedFrames == null) frame.recycle();
+            if (broker == null && managedFrames == null) owner.releaseFrame(frame);
             else {
                 OwnedCaptureLifetime.Ticket borrow = managedAttachment == null ? null : managedAttachment.borrowFrame();
-                if (managedAttachment != null && borrow == null) { capture.releaseFrame(frame); return; }
-                ProjectionFrame value = new ProjectionFrame(frame, capture, SystemClock.uptimeMillis(), scope, screenGeneration, transition,
+                if (managedAttachment != null && borrow == null) { owner.releaseFrame(frame); return; }
+                ProjectionFrame value = new ProjectionFrame(sample, owner, scope, screenGeneration, transition,
                         managedAttachment, borrow);
                 if (managedFrames != null) managedFrames.submit(value); else broker.submit(value);
             }
@@ -885,7 +889,7 @@ public final class ScreenCaptureService extends Service {
             }
             List<Detection> detections = detector.detect(frame);
             if (!pipelineActive || pipelineGeneration != candidate.pipelineTransition || !censorScreen.isCurrent(candidate.screenGeneration) || !ownsCurrentRuntime() || !censorConfigured() || !ForegroundAppState.isCurrent(candidate.scope)) return;
-            List<TrackedObject> tracks = tracker.update(detections);
+            List<TrackedObject> tracks = tracker.update(detections, System.nanoTime(), candidate.imageTime);
             DetectorConfig currentConfig = detectorConfig;
             finishProcessedFrame(candidate, tracks, currentConfig, new FrameMetrics(detector),
                     capture.getCaptureWidth(), capture.getCaptureHeight(), null);
@@ -932,7 +936,7 @@ public final class ScreenCaptureService extends Service {
                     metrics.preprocess,
                     metrics.runtime,
                     metrics.postprocess,
-                    SystemClock.uptimeMillis() - candidate.capturedAtUptimeMillis,
+                    SystemClock.uptimeMillis() - candidate.acquiredAtUptimeMillis,
                     presentations.droppedCount() + (managedFrames != null ? managedFrames.droppedCount()
                             : frameBroker == null ? 0L : frameBroker.droppedCount()),
                     tracks.size(),
@@ -966,7 +970,7 @@ public final class ScreenCaptureService extends Service {
                                 displayTracks, width, height, overlayFrame, overlayFrameRelease);
                     }
                     updateDiagnostics(() -> DiagnosticsRepository.recordPublishDelay(DIAGNOSTICS_MODE,
-                            SystemClock.uptimeMillis() - candidate.capturedAtUptimeMillis));
+                            SystemClock.uptimeMillis() - candidate.acquiredAtUptimeMillis));
                 }
                 else releaseOverlayFrame.run();
             }, releaseOverlayFrame);
@@ -1001,7 +1005,7 @@ public final class ScreenCaptureService extends Service {
                         synchronized (RuntimeSessionIdentity.LOCK) { if (ownsFrameRuntimeLocked()) tapTracker.clear(); }
                         dwellTracker.clear(); processedScope = candidate.scope;
                     }
-                    List<TrackedObject> tracks = facts.tracker.update(detections);
+                    List<TrackedObject> tracks = facts.tracker.update(detections, System.nanoTime(), candidate.imageTime);
                     finishProcessedFrame(candidate, tracks, facts.config, metrics, facts.width, facts.height, facts.scope);
                 }), discarded);
             } catch (Exception error) {
@@ -1527,7 +1531,8 @@ public final class ScreenCaptureService extends Service {
         private final long pipelineTransition;
         private Bitmap bitmap;
         private final ScreenCaptureManager owner;
-        private final long capturedAtUptimeMillis;
+        private final long acquiredAtUptimeMillis;
+        private final ImageTime imageTime;
 
         private final ForegroundAppState.Snapshot scope;
         private final DeviceProjectionAttachment attachment;
@@ -1536,14 +1541,14 @@ public final class ScreenCaptureService extends Service {
         private boolean detached;
 
         private ProjectionFrame(
-                Bitmap bitmap,
+                ScreenCaptureManager.Sample sample,
                 ScreenCaptureManager owner,
-                long capturedAtUptimeMillis,
                 ForegroundAppState.Snapshot scope, long screenGeneration, long pipelineTransition,
                 DeviceProjectionAttachment attachment, OwnedCaptureLifetime.Ticket borrow) {
-            this.bitmap = bitmap;
+            this.bitmap = sample.bitmap();
             this.owner = owner;
-            this.capturedAtUptimeMillis = capturedAtUptimeMillis;
+            this.acquiredAtUptimeMillis = sample.acquiredAtUptimeMillis();
+            this.imageTime = sample.time();
             this.scope = scope;
             this.screenGeneration = screenGeneration;
             this.pipelineTransition = pipelineTransition;

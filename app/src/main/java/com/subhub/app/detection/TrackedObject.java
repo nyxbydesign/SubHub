@@ -1,5 +1,7 @@
 package com.subhub.app.detection;
 
+import com.subhub.app.capture.ImageTime;
+
 /** Mutable temporal state for one censored object. */
 public final class TrackedObject {
     private final int id;
@@ -9,6 +11,7 @@ public final class TrackedObject {
     private BBox rawBox;
     private float confidence;
     private long lastSeenNanos;
+    private ImageTime imageTime;
     private int framesTracked;
     private int framesMissing;
     /** Screen-space velocity in pixels per millisecond. */
@@ -54,6 +57,7 @@ public final class TrackedObject {
         renderSourceReference = source.renderSourceReference;
         confidence = source.confidence;
         lastSeenNanos = source.lastSeenNanos;
+        imageTime = source.imageTime;
         framesTracked = source.framesTracked;
         framesMissing = source.framesMissing;
         velocityX = source.velocityX;
@@ -115,6 +119,7 @@ public final class TrackedObject {
         rendered.predictionOriginBox = geometrySource.predictionOriginBox;
         rendered.confidence = Math.max(confidence, geometrySource.confidence);
         rendered.lastSeenNanos = geometrySource.lastSeenNanos;
+        rendered.imageTime = geometrySource.imageTime;
         rendered.framesMissing = 0;
         rendered.velocityX = geometrySource.velocityX;
         rendered.velocityY = geometrySource.velocityY;
@@ -135,6 +140,7 @@ public final class TrackedObject {
         predictionOriginBox = renderedBox;
         confidence = detection.getConfidence();
         lastSeenNanos = nowNanos;
+        imageTime = null;
         framesTracked++;
         framesMissing = 0;
         active = true;
@@ -152,9 +158,23 @@ public final class TrackedObject {
         if (predicted != null) box = predicted;
     }
 
+    void stampImage(ImageTime time) { imageTime = time; }
+
+    float motionInterval(long nowNanos, ImageTime time) {
+        if (time != null) return time.elapsedSince(imageTime) / 1_000_000f;
+        return imageTime == null ? Math.max(0f, (nowNanos - lastSeenNanos) / 1_000_000f) : 0f;
+    }
+
+    void resetVelocity() { velocityX = velocityY = 0f; }
+
     BBox predict(long nowNanos, float maxExtrapolationMs) {
+        return predict(nowNanos, maxExtrapolationMs, null);
+    }
+
+    BBox predict(long nowNanos, float maxExtrapolationMs, ImageTime time) {
         if (!active || maxExtrapolationMs <= 0f) return box;
-        float elapsedMs = Math.max(0f, (nowNanos - lastSeenNanos) / 1_000_000f);
+        float elapsedMs = motionInterval(nowNanos, time);
+        if (time != null && elapsedMs == 0f) return box;
         float predictionMs = Math.min(elapsedMs, maxExtrapolationMs);
         return new BBox(
                 Math.max(0, Math.round(predictionOriginBox.getX() + velocityX * predictionMs)),

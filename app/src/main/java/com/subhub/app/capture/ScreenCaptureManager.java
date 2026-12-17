@@ -22,7 +22,10 @@ public final class ScreenCaptureManager implements AutoCloseable {
     private final int densityDpi;
     private final int captureWidth;
     private final int captureHeight;
+    public record Sample(Bitmap bitmap, ImageTime time, long acquiredAtUptimeMillis) {}
+
     private ImageReader imageReader;
+    private ImageTime.Clock imageClock;
     private DisplaySession virtualDisplay;
     private Bitmap paddedBitmap;
     private final Canvas cropCanvas = new Canvas();
@@ -101,13 +104,21 @@ public final class ScreenCaptureManager implements AutoCloseable {
     }
 
     private ImageReader newReader() {
+        imageClock = new ImageTime.Clock();
         return ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2);
     }
 
-    public synchronized Bitmap acquireLatestFrame() {
+    public Bitmap acquireLatestFrame() {
+        Sample sample = acquireLatestSample();
+        return sample == null ? null : sample.bitmap();
+    }
+
+    public synchronized Sample acquireLatestSample() {
         if (submittedFramesSealed || imageReader == null || paused || closed) return null;
         try (Image image = imageReader.acquireLatestImage()) {
             if (image == null) return null;
+            long acquiredAt = android.os.SystemClock.uptimeMillis();
+            ImageTime time = imageClock.observe(image.getTimestamp());
             Image.Plane plane = image.getPlanes()[0];
             ByteBuffer buffer = plane.getBuffer();
             int pixelStride = plane.getPixelStride();
@@ -117,7 +128,7 @@ public final class ScreenCaptureManager implements AutoCloseable {
             Bitmap output = obtainFrame();
             if (paddedWidth == captureWidth) {
                 output.copyPixelsFromBuffer(buffer);
-                return output;
+                return new Sample(output, time, acquiredAt);
             }
             if (paddedBitmap == null
                     || paddedBitmap.getWidth() != paddedWidth
@@ -132,7 +143,7 @@ public final class ScreenCaptureManager implements AutoCloseable {
             cropDestination.set(0, 0, captureWidth, captureHeight);
             cropCanvas.drawBitmap(paddedBitmap, cropSource, cropDestination, null);
             cropCanvas.setBitmap(null);
-            return output;
+            return new Sample(output, time, acquiredAt);
         }
     }
 

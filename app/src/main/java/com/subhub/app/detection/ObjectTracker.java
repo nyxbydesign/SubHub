@@ -1,5 +1,7 @@
 package com.subhub.app.detection;
 
+import com.subhub.app.capture.ImageTime;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -32,6 +34,11 @@ public final class ObjectTracker {
 
     /** Deterministic-time entry point used by capture timestamps and replay verification. */
     public synchronized List<TrackedObject> update(List<Detection> detections, long nowNanos) {
+        return update(detections, nowNanos, null);
+    }
+
+    /** Local time expires tracks. Only comparable producer times measure projection motion. */
+    public synchronized List<TrackedObject> update(List<Detection> detections, long nowNanos, ImageTime time) {
         List<MatchCandidate> candidates = new ArrayList<>();
         for (int detectionIndex = 0; detectionIndex < detections.size(); detectionIndex++) {
             Detection detection = detections.get(detectionIndex);
@@ -41,7 +48,7 @@ public final class ObjectTracker {
                 // censor (and a new ledger event) merely because its label changed for one frame.
                 if (!canShareIdentity(detection, track)) continue;
                 boolean identityHint = detection.getTrackId() == track.getId();
-                float score = identityHint ? 3f : matchScore(detection, track, nowNanos,
+                float score = identityHint ? 3f : matchScore(detection, track, nowNanos, time,
                         config.getMaxExtrapolationMs());
                 if (score >= IOU_THRESHOLD) {
                     candidates.add(new MatchCandidate(detectionIndex, track.getId(), score));
@@ -59,8 +66,8 @@ public final class ObjectTracker {
             TrackedObject track = tracks.get(candidate.trackId);
             if (track == null) continue;
 
-            float elapsedMs = Math.max(1f,
-                    (nowNanos - track.getLastSeenNanos()) / 1_000_000f);
+            float interval = track.motionInterval(nowNanos, time);
+            float elapsedMs = Math.max(1f, interval);
             float measuredX = clamp(
                     (detection.getBox().getCenterX() - track.getRawBox().getCenterX()) / elapsedMs,
                     -MAX_VELOCITY_PER_MS,
@@ -74,6 +81,7 @@ public final class ObjectTracker {
                     + measuredX * velocitySmoothing;
             float dy = track.getVelocityY() * (1f - velocitySmoothing)
                     + measuredY * velocitySmoothing;
+            if (time != null && interval == 0f) dx = dy = 0f;
             boolean qualityCoverage = detection.getSource()
                     == Detection.ObservationSource.QUALITY_VISUAL;
             if (qualityCoverage) {
@@ -95,6 +103,7 @@ public final class ObjectTracker {
                             : smoothEventOwnedGeometry(track.getBox(), detection.getBox(),
                                     config.getTrackingSmoothing());
             track.update(detection, rendered, dx, dy, nowNanos);
+            track.stampImage(time);
             detection.setTrackId(track.getId());
             matchedDetections[candidate.detectionIndex] = true;
             matchedTracks.add(track.getId());
@@ -129,6 +138,7 @@ public final class ObjectTracker {
                         || detection.getAnchorKey() != null;
                 TrackedObject track = new TrackedObject(
                         id, detection, nowNanos, visibleImmediately);
+                track.stampImage(time);
                 tracks.put(id, track);
                 detection.setTrackId(id);
             }
@@ -138,8 +148,9 @@ public final class ObjectTracker {
         while (iterator.hasNext()) {
             TrackedObject track = iterator.next().getValue();
             if (matchedTracks.contains(track.getId()) || track.getLastSeenNanos() == nowNanos) continue;
+            if (time != null && track.motionInterval(nowNanos, time) == 0f) track.resetVelocity();
             BBox predicted = config.isMotionPrediction() && track.getFramesMissing() < 4
-                    ? track.predict(nowNanos, config.getMaxExtrapolationMs())
+                    ? track.predict(nowNanos, config.getMaxExtrapolationMs(), time)
                     : null;
             track.miss(predicted);
             float ageSeconds = (nowNanos - track.getLastSeenNanos()) / 1_000_000_000f;
@@ -266,13 +277,13 @@ public final class ObjectTracker {
     private static float matchScore(
             Detection detection,
             TrackedObject track,
-            long nowNanos,
+            long nowNanos, ImageTime time,
             float maxExtrapolationMs) {
         if (detection.getAnchorKey() != null
                 && detection.getAnchorKey().equals(track.getAnchorKey())) return 2f;
         BBox detectionBox = detection.getBox();
         float iou = detectionBox.intersectionOverUnion(track.getBox());
-        BBox predicted = track.predict(nowNanos, maxExtrapolationMs);
+        BBox predicted = track.predict(nowNanos, maxExtrapolationMs, time);
         iou = Math.max(iou, detectionBox.intersectionOverUnion(predicted));
         float dx = detectionBox.getCenterX() - track.getBox().getCenterX();
         float dy = detectionBox.getCenterY() - track.getBox().getCenterY();
