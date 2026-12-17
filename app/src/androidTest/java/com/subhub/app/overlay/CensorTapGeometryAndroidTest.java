@@ -46,6 +46,36 @@ public final class CensorTapGeometryAndroidTest {
         }, new Rect(135, 146, 175, 150));
     }
 
+    @Test public void lineEditsCoverTheCurrentWordOnTheFirstDraw() throws Exception {
+        var instrumentation = InstrumentationRegistry.getInstrumentation();
+        var check = new java.util.concurrent.FutureTask<Void>(() -> {
+            CensorOverlayView view = new CensorOverlayView(instrumentation.getTargetContext());
+            Bitmap pixels = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
+            try {
+                view.setAppearance(new CensorAppearance(CensorAppearance.Type.BOX, 100, 0f,
+                        false, false, CensorAppearance.BorderEffect.CLASSIC, false, Color.MAGENTA,
+                        List.of(), false, 100, "rectangle", "SubHub", "Blocked"));
+                view.setMaxExtrapolationMs(0f);
+                view.layout(0, 0, WIDTH, HEIGHT);
+                Canvas canvas = new Canvas(pixels);
+                for (int width : new int[]{60, 200, 60}) {
+                    view.setRenderTimeForTest(SystemClock.uptimeMillis());
+                    view.setWorldTextDetections(List.of(region(new BBox(60, 80, width, 36), "text_smut", "line")),
+                            WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT);
+                    pixels.eraseColor(Color.WHITE);
+                    view.draw(canvas);
+                    assertEquals(Color.BLACK, pixels.getPixel(90, 98));
+                    assertEquals("suffix width " + width, width == 200 ? Color.BLACK : Color.WHITE,
+                            pixels.getPixel(225, 98));
+                    assertEquals(Color.WHITE, pixels.getPixel(280, 98));
+                }
+            } finally { view.release(); pixels.recycle(); }
+            return null;
+        });
+        instrumentation.runOnMainSync(check);
+        check.get();
+    }
+
     @Test public void reflowReplacesRowBeforeAnyAnimationCallback() throws Exception {
         var instrumentation = InstrumentationRegistry.getInstrumentation();
         var check = new java.util.concurrent.FutureTask<Void>(() -> {

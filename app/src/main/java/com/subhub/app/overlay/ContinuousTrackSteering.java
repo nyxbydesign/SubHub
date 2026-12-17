@@ -22,14 +22,21 @@ final class ContinuousTrackSteering {
 
     private final Map<Integer, State> states = new HashMap<>();
 
-    /** Reflow replaces a line. Only overlapping corrections describe continuous drift. */
+    /** Reflow replaces a line. An edit at a fixed edge changes coverage without moving the row. */
     void updateTextTarget(int id, BBox box, int width, int height, long nowMillis) {
         BBox drawn = position(id, width, height, nowMillis);
         if (drawn != null && (drawn.getRight() <= box.getX() || box.getRight() <= drawn.getX()
-                || drawn.getBottom() <= box.getY() || box.getBottom() <= drawn.getY())) {
+                || drawn.getBottom() <= box.getY() || box.getBottom() <= drawn.getY()
+                || isLineEdit(drawn, box))) {
             forget(id);
         }
         updateTarget(id, box, width, height, nowMillis, false);
+    }
+
+    private static boolean isLineEdit(BBox drawn, BBox box) {
+        return drawn.getY() == box.getY() && drawn.getHeight() == box.getHeight()
+                && drawn.getWidth() != box.getWidth()
+                && (drawn.getX() == box.getX() || drawn.getRight() == box.getRight());
     }
 
     void updateTarget(

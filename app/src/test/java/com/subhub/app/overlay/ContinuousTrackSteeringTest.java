@@ -11,6 +11,18 @@ import org.junit.Test;
 import java.util.Collections;
 
 public final class ContinuousTrackSteeringTest {
+    @Test public void lineEditsCoverNewGlyphsImmediatelyFromEitherEdge() {
+        var steering = new ContinuousTrackSteering();
+        long t = 10;
+        for (BBox line : new BBox[]{box(10), new BBox(10, 200, 320, 100),
+                new BBox(230, 200, 100, 100), new BBox(10, 200, 320, 100), box(10)}) {
+            steering.updateTextTarget(7, line, 1000, 1000, t);
+            assertEquals(line, steering.position(7, 1000, 1000, t));
+            assertFalse(steering.isAnimating(t));
+            t += 16;
+        }
+    }
+
     @Test public void textReflowSnapsButOverlappingCorrectionsStillSteer() {
         var steering = new ContinuousTrackSteering();
         steering.updateTextTarget(7, box(10), 1000, 1000, 10);
