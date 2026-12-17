@@ -1261,7 +1261,7 @@ final class AccessibilityLegacyPipeline {
             limits.resetUsage();
             captureEpoch.invalidate();
             invalidateWorldCache("lab-boundary");
-            resetTextSnapshots();
+            resetTextEvidence();
             if (overlay != null) overlay.clear();
             if (worker != null) worker.execute(() -> { if (tracker != null) tracker.clear(); });
             reevaluateRecognition();
@@ -6128,7 +6128,7 @@ final class AccessibilityLegacyPipeline {
         }
         com.subhub.app.appmode.ForegroundAppState.update(packageName);
         durationChanged();
-        if (!productQualificationRoute) resetTextSnapshots();
+        if (!productQualificationRoute) resetTextEvidence();
         if (!productQualificationRoute && !CensorLabCensorSession.isActive()) {
             boolean eligible = new AppModeManager(host).isActivityApp(packageName);
             com.subhub.app.remote.RemoteActivityRecorder.foreground(activityPreviousPackage, packageName, eligible, now);
@@ -6143,6 +6143,8 @@ final class AccessibilityLegacyPipeline {
         if (!productQualificationRoute) reevaluateRecognition();
     }
 
+    // The owner clears or retires its own window synchronously. Posting another
+    // empty text layer here can hide the next window or overwrite its first result.
     private void resetTextEvidence() {
         textSceneGeneration.incrementAndGet();
         cancelPendingTextConfirmation();
@@ -6165,20 +6167,6 @@ final class AccessibilityLegacyPipeline {
         clearVisualGeometryHistory();
         accessibilityTextCandidatesPresent = false;
         textDemand.request();
-    }
-
-    private void resetTextSnapshots() {
-        resetTextEvidence();
-        main.post(() -> {
-            if (overlay != null) {
-                Rect viewport = screenBounds();
-                ScrollPosition current = currentScrollPosition();
-                overlay.updateWorldText(Collections.emptyList(),
-                        latestCaptureWidth, latestCaptureHeight,
-                        current.scrollX, current.scrollY,
-                        viewport.width(), viewport.height());
-            }
-        });
     }
 
     private void recordCensoredTap(AccessibilityEvent event, String packageName) {
@@ -6434,6 +6422,9 @@ final class AccessibilityLegacyPipeline {
             DetectorConfig config = settings.loadDetectorConfig();
             overlay.setMaxExtrapolationMs(0f);
             publishDiagnostics(diagnosticsOverlayText());
+            // A normal empty window can complete its first transparent traversal while
+            // the detector starts. Reverse mode would fill the screen without any holes.
+            if (appearance.isReverseMode()) overlay.clear();
             overlay.show();
             LatestFrameBroker<PendingScenePresentation> oldPresenter = scenePresenter;
             if (oldPresenter != null) oldPresenter.close();
@@ -6522,7 +6513,7 @@ final class AccessibilityLegacyPipeline {
         clearPopupDetections();
         dwellTracker.clear();
         tapTracker.clear();
-        resetTextSnapshots();
+        resetTextEvidence();
         resetScrollCompensation();
         scheduleIdleRetirement();
     }
