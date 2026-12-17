@@ -2019,12 +2019,15 @@ final class AccessibilityLegacyPipeline {
                     currentConfig, streamingFast, overlayNeedsSourceFrame);
             // Bind the tensor shape to these pixels before enqueue. A later scroll can
             // change publication geometry, but must never resample this frame a second time.
+            // Capture can beat CPU initialization. Prepare the first settled Medium
+            // input without waiting. detectFastFrame still checks the actual provider.
+            boolean reported = firstFrameReported.get();
             int[] settledInput = captureWindow && captureTime.valid && !requestedLabCensor
                     && !overlayNeedsSourceFrame && streamingFast
-                    && readyFast != null && "CPU".equals(readyFast.getActiveProvider())
+                    && (warming && !reported || readyFast != null && "CPU".equals(readyFast.getActiveProvider()))
                     && !rectangularFastInputDisabled.get()
                     ? VisualInferencePolicy.settledInput(pixelWidth, pixelHeight, currentConfig,
-                            motionSettled, !capturePhase.phaseUncertain, firstFrameReported.get()) : null;
+                            motionSettled, !capturePhase.phaseUncertain, reported) : null;
             if (settledInput != null) fastFrameResolution = Math.max(settledInput[0], settledInput[1]);
             traceCaptureStage(requestedAtUptimeMillis, "prepare-start");
             // Only the original source may back quality crops. FAST keeps model-sized pixels.
@@ -3511,6 +3514,7 @@ final class AccessibilityLegacyPipeline {
         stableFastInput = candidate.settledInput != null && candidate.projection == CaptureViewport.FULL
                 && !capturePhaseUncertain && acceptedFastCount > 0 && engine != null
                 && engine == fastDetector && !candidate.labCensorFrame
+                && "CPU".equals(engine.getActiveProvider()) && !rectangularFastInputDisabled.get()
                 && candidate.motionGeneration == inferenceMotionGeneration
                 ? StableFastInput.next(stableFastInput, candidate.fastSubmissionSequence,
                         inferenceMotionGeneration, candidate.captureTime, engine.wasLastRunReused())

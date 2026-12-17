@@ -27,13 +27,16 @@ public final class VisualInferencePolicy {
     /** Recover small subjects after motion without exceeding a square FAST tensor. */
     public static int[] settledInput(int width, int height, DetectorConfig config,
             boolean settled, boolean phaseCertain, boolean firstFrameReported) {
-        if (!settled || !phaseCertain || !firstFrameReported || config == null
+        if (!settled || !phaseCertain || config == null
                 || config.getEnabledCategories().isEmpty()) return null;
         int edge;
         if (config.getInferenceThreads() >= 4) {
+            if (!firstFrameReported) return null;
             edge = 448;
         } else if (config.getInferenceThreads() == DetectionPreset.MEDIUM.getInferenceThreads()
                 && config.getInferenceResolution() == DetectionPreset.MEDIUM.getInferenceResolution()) {
+            // The caller already has a ready CPU session. Keep the same sampling
+            // grid from the first settled capture so small faces need no second shot.
             edge = 416;
         } else {
             return null;

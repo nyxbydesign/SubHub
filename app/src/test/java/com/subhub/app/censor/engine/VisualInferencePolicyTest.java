@@ -60,7 +60,10 @@ public final class VisualInferencePolicyTest {
                 VisualInferencePolicy.settledInput(2992, 1344, medium, true, true, true));
         assertNull(VisualInferencePolicy.settledInput(1344, 2992, medium, false, true, true));
         assertNull(VisualInferencePolicy.settledInput(1344, 2992, medium, true, false, true));
-        assertNull(VisualInferencePolicy.settledInput(1344, 2992, medium, true, true, false));
+        assertArrayEquals(new int[]{192, 416},
+                VisualInferencePolicy.settledInput(1344, 2992, medium, true, true, false));
+        assertNull(VisualInferencePolicy.settledInput(1344, 2992, medium, false, true, false));
+        assertNull(VisualInferencePolicy.settledInput(1344, 2992, medium, true, false, false));
         assertNull(VisualInferencePolicy.settledInput(1600, 2560, medium, true, true, true));
         for (var unsupported : Arrays.asList(
                 medium.toBuilder().inferenceResolution(512).build(),
