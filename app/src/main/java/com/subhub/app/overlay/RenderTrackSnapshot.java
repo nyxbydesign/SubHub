@@ -92,6 +92,29 @@ final class RenderTrackSnapshot {
         return positive == Integer.MIN_VALUE ? Integer.MIN_VALUE + 1 : -positive;
     }
 
+    /** A coarse position or an anchor hash can identify more than one visible line.
+     * Resolve collisions in reading order without reordering paint or touching tracker IDs. */
+    static java.util.Set<Integer> assignTextIds(java.util.List<RenderTrackSnapshot> lines) {
+        java.util.Set<Integer> ids = new java.util.HashSet<>();
+        for (RenderTrackSnapshot line : lines) ids.add(line.id);
+        if (ids.size() == lines.size()) return ids;
+        var order = new java.util.ArrayList<Integer>(lines.size());
+        for (int i = 0; i < lines.size(); i++) order.add(i);
+        order.sort(java.util.Comparator.comparingInt((Integer i) -> lines.get(i).box.getY())
+                .thenComparingInt(i -> lines.get(i).box.getX())
+                .thenComparingInt(i -> lines.get(i).box.getWidth())
+                .thenComparingInt(i -> lines.get(i).box.getHeight()));
+        var assigned = new java.util.HashSet<Integer>();
+        int available = -1;
+        for (int i : order) {
+            var line = lines.get(i);
+            if (assigned.add(line.id)) continue;
+            while (!ids.add(available)) available--;
+            lines.set(i, line.withRenderBox(line.box, available--));
+        }
+        return ids;
+    }
+
     private static int stableTextId(Detection detection, BBox identityBox) {
         String anchor = detection.getAnchorKey();
         String identity = anchor == null || anchor.isEmpty()

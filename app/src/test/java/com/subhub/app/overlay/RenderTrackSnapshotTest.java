@@ -11,6 +11,22 @@ import com.subhub.app.detection.RenderSourceReference;
 import org.junit.Test;
 
 public final class RenderTrackSnapshotTest {
+    @Test public void collidingRowsHaveIndependentLayersRegardlessOfScanOrder() {
+        var a = RenderTrackSnapshot.fromTextDetection(new Detection("TEXT_SMUT_OCR_EXPLICIT",
+                "text_smut", 1f, new BBox(60, 144, 200, 8), true, false));
+        var b = RenderTrackSnapshot.fromTextDetection(new Detection("TEXT_SMUT_OCR_EXPLICIT",
+                "text_smut", 1f, new BBox(60, 160, 200, 8), true, false));
+        assertEquals(a.id(), b.id());
+        var first = new java.util.ArrayList<>(java.util.List.of(a, b));
+        var second = new java.util.ArrayList<>(java.util.List.of(b, a));
+        assertEquals(2, RenderTrackSnapshot.assignTextIds(first).size());
+        assertEquals(2, RenderTrackSnapshot.assignTextIds(second).size());
+        assertEquals(a.id(), first.get(0).id());
+        assertEquals(first.get(0).id(), second.get(1).id());
+        assertEquals(first.get(1).id(), second.get(0).id());
+        assertEquals(b.box(), second.get(0).box());
+    }
+
     @Test public void delayedTextLineKeepsWorldExtentAndIdentityThroughBothEdges() {
         for (String type : new String[]{"TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "TEXT_SMUT_OCR_EXPLICIT"}) {
             BBox observed = new BBox(30, 50, 180, 40);

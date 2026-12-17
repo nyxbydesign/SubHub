@@ -22,6 +22,16 @@ final class ContinuousTrackSteering {
 
     private final Map<Integer, State> states = new HashMap<>();
 
+    /** Reflow replaces a line. Only overlapping corrections describe continuous drift. */
+    void updateTextTarget(int id, BBox box, int width, int height, long nowMillis) {
+        BBox drawn = position(id, width, height, nowMillis);
+        if (drawn != null && (drawn.getRight() <= box.getX() || box.getRight() <= drawn.getX()
+                || drawn.getBottom() <= box.getY() || box.getBottom() <= drawn.getY())) {
+            forget(id);
+        }
+        updateTarget(id, box, width, height, nowMillis, false);
+    }
+
     void updateTarget(
             int id,
             BBox box,

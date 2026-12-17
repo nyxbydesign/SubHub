@@ -33,10 +33,66 @@ import org.junit.runner.RunWith;
 public final class CensorTapGeometryAndroidTest {
     private static final int WIDTH = 320, HEIGHT = 480;
 
+    @Test public void twoUnanchoredOcrLinesInOneBucketBothRemainVisible() {
+        InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        withView(0f, view -> {
+            view.setMaxExtrapolationMs(0f);
+            var upper = new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut", .95f,
+                    new BBox(60, 144, 200, 8), true, false);
+            var lower = new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut", .95f,
+                    new BBox(60, 160, 200, 8), true, false);
+            view.setWorldTextDetections(List.of(upper, lower), WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT);
+            view.setRenderTimeForTest(SystemClock.uptimeMillis() + 1000);
+        }, new Rect(135, 146, 175, 150));
+    }
+
+    @Test public void reflowReplacesRowBeforeAnyAnimationCallback() throws Exception {
+        var instrumentation = InstrumentationRegistry.getInstrumentation();
+        var check = new java.util.concurrent.FutureTask<Void>(() -> {
+            CensorOverlayView view = new CensorOverlayView(instrumentation.getTargetContext());
+            Bitmap pixels = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
+            try {
+                view.setAppearance(new CensorAppearance(CensorAppearance.Type.BOX, 100, 0f,
+                        false, false, CensorAppearance.BorderEffect.CLASSIC, false, Color.MAGENTA,
+                        List.of(), false, 100, "rectangle", "SubHub", "Blocked"));
+                view.setMaxExtrapolationMs(0f);
+                view.layout(0, 0, WIDTH, HEIGHT);
+                Canvas canvas = new Canvas(pixels);
+                for (int y : new int[]{80, 320, 80}) {
+                    view.setRenderTimeForTest(SystemClock.uptimeMillis());
+                    view.setWorldTextDetections(List.of(region(new BBox(60, y, 200, 36), "text_smut", "line")),
+                            WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT);
+                    pixels.eraseColor(Color.WHITE);
+                    view.draw(canvas);
+                    assertEquals("new row " + y, Color.BLACK, pixels.getPixel(155, y + 18));
+                    assertEquals(Color.WHITE, pixels.getPixel(155, 400 - y + 18));
+                    assertEquals(Color.WHITE, pixels.getPixel(155, 210));
+                }
+            } finally { view.release(); pixels.recycle(); }
+            return null;
+        });
+        instrumentation.runOnMainSync(check);
+        check.get();
+    }
+
+    @Test public void displayedReflowedTextMatchesItsNewTapTarget() {
+        InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        withView(0f, view -> {
+            view.setMaxExtrapolationMs(0f);
+            view.setWorldTextDetections(List.of(region(new BBox(60, 80, 200, 36), "text_smut", "line")),
+                    WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT);
+        }, new Rect(135, 328, 175, 348), true, view -> {
+            view.setWorldTextDetections(List.of(region(new BBox(60, 320, 200, 36), "text_smut", "line")),
+                    WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT);
+            view.setRenderTimeForTest(SystemClock.uptimeMillis());
+        }, true);
+    }
+
     @Test public void delayedWorldTextReversesBeforeAnotherScan() {
         InstrumentationRegistry.getInstrumentation().getUiAutomation();
         for (String type : new String[]{"TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "TEXT_SMUT_OCR_EXPLICIT"}) {
             withView(0f, view -> {
+                view.setMaxExtrapolationMs(0f);
                 BBox observed = new BBox(60, 160, 200, 60);
                 Detection line = new Detection(type, "text_smut", .95f, observed, true, false);
                 Detection edge = line.project(observed, 0, -200, WIDTH, HEIGHT);

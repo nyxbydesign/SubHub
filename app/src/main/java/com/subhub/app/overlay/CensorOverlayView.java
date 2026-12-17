@@ -564,6 +564,20 @@ final class CensorOverlayView extends View {
                 viewportWidth, viewportHeight, frameRelease, bitmapReference);
     }
 
+    private void installTextLayers(List<RenderTrackSnapshot> snapshots,
+            int sourceWidth, int sourceHeight, long nowMillis) {
+        textCaptureWidth = Math.max(1, sourceWidth);
+        textCaptureHeight = Math.max(1, sourceHeight);
+        Set<Integer> ids = RenderTrackSnapshot.assignTextIds(snapshots);
+        for (RenderTrackSnapshot track : snapshots) {
+            updateSteeringReference(textSteering, textReferences, track);
+            textSteering.updateTextTarget(track.id(), track.box(), textCaptureWidth, textCaptureHeight, nowMillis);
+        }
+        textSteering.retain(ids);
+        textReferences.keySet().retainAll(ids);
+        textTracks = snapshots;
+    }
+
     void setTextDetections(
             List<Detection> detections,
             int sourceWidth,
@@ -589,18 +603,7 @@ final class CensorOverlayView extends View {
                 (oldDisplayedTextX - motionX) / displayWidth,
                 (oldDisplayedTextY - motionY) / displayHeight,
                 nowMillis);
-        textCaptureWidth = Math.max(1, sourceWidth);
-        textCaptureHeight = Math.max(1, sourceHeight);
-        Set<Integer> textIds = new HashSet<>();
-        for (RenderTrackSnapshot track : snapshots) {
-            textIds.add(track.id());
-            updateSteeringReference(textSteering, textReferences, track);
-            textSteering.updateTarget(track.id(), track.box(),
-                    textCaptureWidth, textCaptureHeight, nowMillis, false);
-        }
-        textSteering.retain(textIds);
-        textReferences.keySet().retainAll(textIds);
-        textTracks = snapshots;
+        installTextLayers(snapshots, sourceWidth, sourceHeight, nowMillis);
         textContentOffsetX = motionX;
         textContentOffsetY = motionY;
         Set<Integer> activeIds = new HashSet<>();
@@ -630,18 +633,7 @@ final class CensorOverlayView extends View {
             }
         }
         long nowMillis = SystemClock.uptimeMillis();
-        textCaptureWidth = Math.max(1, sourceWidth);
-        textCaptureHeight = Math.max(1, sourceHeight);
-        Set<Integer> textIds = new HashSet<>();
-        for (RenderTrackSnapshot track : snapshots) {
-            textIds.add(track.id());
-            updateSteeringReference(textSteering, textReferences, track);
-            textSteering.updateTarget(track.id(), track.box(),
-                    textCaptureWidth, textCaptureHeight, nowMillis, false);
-        }
-        textSteering.retain(textIds);
-        textReferences.keySet().retainAll(textIds);
-        textTracks = snapshots;
+        installTextLayers(snapshots, sourceWidth, sourceHeight, nowMillis);
         worldSpaceText = true;
         Set<Integer> activeIds = new HashSet<>();
         for (RenderTrackSnapshot track : tracks) activeIds.add(track.id());
