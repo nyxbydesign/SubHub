@@ -85,7 +85,34 @@ final class CensorOverlayView extends View {
     private boolean visualTapSourceLabOwned;
     private boolean textTapSourceLabOwned;
     private final Runnable refreshDisplayedTapGeometry = this::refreshDisplayedTapGeometry;
+    // Main-thread only. Every draw publishes its own hit map. During motion only the
+    // deadline moves, so native callback tracking retains a single pending refresh.
+    private long tapRefreshDue;
+
+    private void renewTapRefresh(long drawnAt) {
+        boolean pending = tapRefreshDue != 0;
+        tapRefreshDue = drawnAt + CensorTapTracker.DISPLAY_REFRESH_MILLIS;
+        if (!pending) postTapRefresh(CensorTapTracker.DISPLAY_REFRESH_MILLIS);
+    }
+
+    private void postTapRefresh(long delay) {
+        if (!postRenderDelayed(refreshDisplayedTapGeometry, delay)) tapRefreshDue = 0;
+    }
+
+    private void cancelTapRefresh() {
+        if (tapRefreshDue == 0) return;
+        tapRefreshDue = 0;
+        removeRenderCallback(refreshDisplayedTapGeometry);
+    }
+
     private void refreshDisplayedTapGeometry() {
+        if (tapRefreshDue == 0) return;
+        long remaining = tapRefreshDue - SystemClock.uptimeMillis();
+        if (remaining > 0) {
+            postTapRefresh(remaining);
+            return;
+        }
+        tapRefreshDue = 0;
         if (isAttachedToWindow() && isShown() && getWindowVisibility() == VISIBLE) invalidate();
         else tapTracker.clearDisplayed(this);
     }
@@ -742,7 +769,7 @@ final class CensorOverlayView extends View {
     /** Hide all censor pixels without treating an empty track list as reverse-mode content. */
     void clearContent() {
         tapTracker.clearDisplayed(this);
-        removeRenderCallback(refreshDisplayedTapGeometry);
+        cancelTapRefresh();
         clearPersonCoverage();
         long nowMillis = SystemClock.uptimeMillis();
         // Renderer snapshots may be immutable or shared by a consolidation result.
@@ -865,7 +892,6 @@ final class CensorOverlayView extends View {
         // A session change during this draw cannot relabel already collected geometry.
         displayedTapScope = tapTracker.scope();
         displayedTapRegions.clear();
-        removeRenderCallback(refreshDisplayedTapGeometry);
         // A busy gate can defer a traversal past its intended vsync. Sample once so every
         // mask, decoration and label uses the same pose even when drawing spans several ticks.
         activeRenderTimeMillis = renderTimeOverride >= 0L ? renderTimeOverride
@@ -923,6 +949,7 @@ final class CensorOverlayView extends View {
     private void publishDisplayedTapGeometry() {
         if (!isAttachedToWindow() || !isShown() || getWindowVisibility() != VISIBLE
                 || dependencies.labActive() || !getLocalVisibleRect(tapVisibleRect)) {
+            cancelTapRefresh();
             tapTracker.clearDisplayed(this);
             return;
         }
@@ -938,17 +965,15 @@ final class CensorOverlayView extends View {
             if (right > left && bottom > top) screenRegions.add(new BBox(left, top, right - left, bottom - top));
         }
         if (screenRegions.isEmpty()) {
+            cancelTapRefresh();
             synchronized (tapTracker) {
                 if (displayedTapScope == tapTracker.scope()) tapTracker.withdrawDisplayed(this);
             }
             return;
         }
-        tapTracker.publishDisplayed(this, displayedTapScope, screenRegions, viewport,
-                SystemClock.uptimeMillis(), false);
-        // A stationary BOX still has visible pixels. Renew only through another actual draw,
-        // at a bounded cadence; this does not request captures or run any detector.
-        if (!screenRegions.isEmpty()) postRenderDelayed(refreshDisplayedTapGeometry,
-                CensorTapTracker.DISPLAY_REFRESH_MILLIS);
+        long drawnAt = SystemClock.uptimeMillis();
+        tapTracker.publishDisplayed(this, displayedTapScope, screenRegions, viewport, drawnAt, false);
+        renewTapRefresh(drawnAt);
     }
 
     private void drawDiagnostics(Canvas canvas) {
@@ -1840,7 +1865,11 @@ final class CensorOverlayView extends View {
     private boolean postRenderDelayed(Runnable action, long delay) {
         if (!dependencies.tracksNativeRetirement()) return postDelayed(action, delay);
         return dependencies.callbacks.dispatch(action, ignored -> {
-            if (!dependencies.tryNormal(action)) dependencies.deferRendering();
+            if (!dependencies.tryNormal(action)) {
+                // Delivery consumed this wake. A reconciled draw must be able to rearm it.
+                if (action == refreshDisplayedTapGeometry) tapRefreshDue = 0;
+                dependencies.deferRendering();
+            }
         }, callback -> renderCallbacks.postDelayed(() -> callback.accept(null), delay));
     }
 
@@ -1854,7 +1883,7 @@ final class CensorOverlayView extends View {
     private void releaseResources(boolean terminal) {
         if (terminal && dependencies.tracksNativeRetirement()) dependencies.close();
         tapTracker.clearDisplayed(this);
-        removeRenderCallback(refreshDisplayedTapGeometry);
+        cancelTapRefresh();
         clearPersonCoverage();
         stopFrameCallback();
         releaseFrame();
@@ -1914,7 +1943,7 @@ final class CensorOverlayView extends View {
             if (dependencies.nativeRetiring()) {
                 // Detach precedes RenderThread destruction. Only fence/unpublish here; the fresh
                 // removal call must actually return before terminal resource references retire.
-                tapTracker.clearDisplayed(this); removeRenderCallback(refreshDisplayedTapGeometry); stopFrameCallback();
+                tapTracker.clearDisplayed(this); cancelTapRefresh(); stopFrameCallback();
             } else {
                 // Existing same-owner transient detach/re-attach semantics remain unchanged.
                 release(!dependencies.tracksNativeRetirement() || !dependencies.open());
@@ -1936,7 +1965,7 @@ final class CensorOverlayView extends View {
         super.onVisibilityChanged(changedView, visibility);
         if (tapTracker != null && !isShown()) {
             tapTracker.clearDisplayed(this);
-            removeRenderCallback(refreshDisplayedTapGeometry);
+            cancelTapRefresh();
         }
     }
 
@@ -1944,7 +1973,7 @@ final class CensorOverlayView extends View {
         super.onWindowVisibilityChanged(visibility);
         if (tapTracker != null && visibility != VISIBLE) {
             tapTracker.clearDisplayed(this);
-            removeRenderCallback(refreshDisplayedTapGeometry);
+            cancelTapRefresh();
         }
     }
 

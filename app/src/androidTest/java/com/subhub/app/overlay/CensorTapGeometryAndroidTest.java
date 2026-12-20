@@ -308,6 +308,60 @@ public final class CensorTapGeometryAndroidTest {
         }, new Rect(130, 190, 170, 230));
     }
 
+    @Test public void repeatedVisibleDrawsShareOneTrackedRefresh() throws Exception {
+        InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        var loader = java.util.concurrent.Executors.newSingleThreadExecutor();
+        var taps = new CensorTapTracker();
+        var reference = new AtomicReference<CensorOverlayView>();
+        var dependencies = new AtomicReference<LegacyRenderDependencies>();
+        var pending = LegacyRenderDependencies.Callbacks.class.getDeclaredField("pending");
+        pending.setAccessible(true);
+        try (var scenario = ActivityScenario.launch(CensorTapFixtureActivity.class)) {
+            scenario.onActivity(activity -> {
+                var renderer = LegacyRenderDependencies.accessibility(activity,
+                        new com.subhub.app.settings.SettingsRepository(activity),
+                        new com.subhub.app.capture.CustomImageManager(activity), taps, loader);
+                dependencies.set(renderer);
+                var view = new CensorOverlayView(activity, renderer);
+                reference.set(view);
+                view.setAppearance(new CensorAppearance(CensorAppearance.Type.BOX, 100, 0f,
+                        false, false, CensorAppearance.BorderEffect.CLASSIC, false, Color.MAGENTA,
+                        List.of(), false, 100, "rectangle", "SubHub", "Blocked"));
+                ((FrameLayout) activity.findViewById(android.R.id.content)).addView(view,
+                        new FrameLayout.LayoutParams(WIDTH, HEIGHT));
+                view.setTracks(tracks(new BBox(100, 160, 120, 100)), WIDTH, HEIGHT, null);
+            });
+            awaitCommittedFrame(scenario);
+            scenario.onActivity(activity -> {
+                var view = reference.get();
+                var renderer = dependencies.get();
+                var image = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888);
+                try {
+                    var canvas = new Canvas(image);
+                    var tasks = (java.util.Set<?>) pending.get(renderer.callbacks);
+                    int before = tasks.size();
+                    for (int frame = 0; frame < 64; frame++) view.draw(canvas);
+                    assertEquals(Color.BLACK, image.getPixel(150, 210));
+                    int[] xy = new int[2];
+                    view.getLocationOnScreen(xy);
+                    assertTrue(taps.matchesPoint(xy[0] + 150, xy[1] + 210, WIDTH, HEIGHT,
+                            SystemClock.uptimeMillis()));
+                    assertTrue("Extra tracked wakes: " + (tasks.size() - before),
+                            tasks.size() <= before + 1);
+                    view.clearContent();
+                    assertFalse(taps.matchesPoint(xy[0] + 150, xy[1] + 210, WIDTH, HEIGHT,
+                            SystemClock.uptimeMillis()));
+                } catch (IllegalAccessException error) { throw new AssertionError(error); }
+                finally { image.recycle(); }
+            });
+        } finally {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
+                if (reference.get() != null) reference.get().release();
+            });
+            loader.shutdownNow();
+        }
+    }
+
     @Test public void stationaryVisibleDrawRefreshesWithoutAnotherInference() {
         withView(0f, view -> view.setTracks(tracks(new BBox(100, 160, 120, 100)),
                 WIDTH, HEIGHT, null), new Rect(130, 190, 170, 230), true,
