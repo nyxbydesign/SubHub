@@ -69,7 +69,14 @@ final class AccessibilityScrollMotionResolver {
             origin = new NativeOrigin(key, verifiedDocument, viewportWidth, viewportHeight, range, bias, time);
             rememberAbsolute(event, key);
             rememberIndex(event, key);
-            if (screenDy == explicit.dy) return explicit;
+            if (screenDy == explicit.dy) {
+                // A verified endpoint still contributes its full step, but there is
+                // no remaining travel to predict in the outgoing direction.
+                if ((y == 0 && screenDy > 0) || (y == range && screenDy < 0)) {
+                    return new Motion(0, explicit.dy, explicit.evidence, false);
+                }
+                return explicit;
+            }
             // Do not turn a catch-up correction into a new fling.
             return screenDy == 0 ? Motion.NONE
                     : new Motion(0, (int) screenDy, Motion.Evidence.ABSOLUTE, false);

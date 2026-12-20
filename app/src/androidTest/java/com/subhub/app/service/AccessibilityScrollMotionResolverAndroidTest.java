@@ -278,6 +278,49 @@ public final class AccessibilityScrollMotionResolverAndroidTest {
         assertEquals(900, camera);
     }
 
+    @Test
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 28)
+    public void verifiedEndpointsStopWithoutForecastAndReleaseOnReversal() {
+        for (int sign : new int[]{1, -1}) {
+            var resolver = new AccessibilityScrollMotionResolver();
+            var viewport = new com.subhub.app.overlay.ViewportMotion();
+            viewport.reset(0, 0, 100400);
+            int endpoint = sign > 0 ? 0 : 6400;
+            long camera = 1406L * sign;
+            // Delayed native positions and callbacks, mirrored to test both endpoints.
+            int[][] steps = {
+                    {100540, 100733, 1146, -260},
+                    {100656, 100788, 909, -237},
+                    {100772, 100864, 657, -252},
+                    {100889, 101123, 410, -247},
+                    {101008, 101204, 160, -250},
+                    {101120, 101252, 0, -160}
+            };
+            for (int[] step : steps) {
+                var motion = nativeMove(resolver, step[0], endpoint + sign * step[2],
+                        sign * step[3], 7, camera);
+                assertEquals(AccessibilityScrollMotionResolver.Motion.Evidence.EXPLICIT, motion.evidence);
+                assertEquals(-sign * step[3], motion.dy);
+                assertTrue(motion.authoritative());
+                assertEquals(step[2] != 0, motion.allowPrediction);
+                camera -= motion.dy;
+                viewport.addDelta(0, motion.dy, step[1], 720, 1600, motion.allowPrediction, step[0]);
+            }
+            assertEquals(0, camera);
+            for (int age = 16; age <= 320; age += 8) {
+                assertEquals(1406, sign * viewport.position(101252 + age).y, .01f);
+            }
+            var back = nativeMove(resolver, 101264, endpoint + sign * 200, sign * 200, 7, camera);
+            assertTrue(back.allowPrediction);
+            assertEquals(-200 * sign, back.dy);
+            viewport.addDelta(0, back.dy, 101270, 720, 1600, back.allowPrediction, 101264);
+            assertEquals(1206, sign * viewport.position(101600).y, .01f);
+
+            var unverified = nativeMove(resolver, 101390, endpoint, -sign * 200, -1, 200L * sign);
+            assertTrue(unverified.allowPrediction);
+        }
+    }
+
     @Test public void positionAccountsForMotionAlreadyAppliedAndRejectsLateSamples() {
         var resolver = new AccessibilityScrollMotionResolver();
         nativeMove(resolver, 100, 800, 100, 7, 0);
