@@ -1259,11 +1259,7 @@ final class AccessibilityLegacyPipeline {
             if (!running || labCensorSubscription == null) return;
             // Detach usage at the session boundary; Lab must not count as normal Limits time.
             limits.resetUsage();
-            captureEpoch.invalidate();
-            invalidateWorldCache("lab-boundary");
-            resetTextEvidence();
-            if (overlay != null) overlay.clear();
-            if (worker != null) worker.execute(() -> { if (tracker != null) tracker.clear(); });
+            resetLabScene();
             reevaluateRecognition();
             reevaluateSubliminals();
             dwellTracker.clear();
@@ -6208,9 +6204,8 @@ final class AccessibilityLegacyPipeline {
 
     // The owner clears or retires its own window synchronously. Posting another
     // empty text layer here can hide the next window or overwrite its first result.
-    private void resetTextEvidence() {
+    private void invalidateTextRequests() {
         textSceneGeneration.incrementAndGet();
-        cancelPendingTextConfirmation();
         textContentGeneration.incrementAndGet();
         textContentEvents.set(0);
         textContentChangeTypes.set(0);
@@ -6221,6 +6216,11 @@ final class AccessibilityLegacyPipeline {
         main.removeCallbacks(contentTextRefresh);
         main.removeCallbacks(staleAccessibilityTextExpiry);
         contentTextRefreshScheduled.set(false);
+    }
+
+    private void resetTextEvidence() {
+        invalidateTextRequests();
+        cancelPendingTextConfirmation();
         cacheAccessibilityText(TextDetectionSnapshot.EMPTY);
         clearCachedOcr();
         accessibilityTextStabilizer.clear();
@@ -6642,12 +6642,25 @@ final class AccessibilityLegacyPipeline {
         main.postDelayed(idleRetirement, delay);
     }
 
+    void resetLabScene() {
+        // Recognition can stay active across a Lab transition. Clear the camera and
+        // tracker with the overlay so the next scene starts from one shared origin.
+        captureEpoch.invalidate();
+        invalidateTextRequests();
+        resetScrollCompensation("lab-boundary");
+        if (overlay != null) overlay.clear();
+    }
+
     private void resetScrollCompensation() {
+        resetScrollCompensation("scroll-state-reset");
+    }
+
+    private void resetScrollCompensation(String reason) {
         nativeImageDecision = null;
         nativeImageTextOnly = false;
         nativeImageOcrReadiness.clear();
         qualityConcurrencyGovernor.resetForDocument();
-        invalidateCurrentScene("scroll-state-reset");
+        invalidateCurrentScene(reason);
         synchronized (sceneLifecycleLock) {
             CaptureCamera.Pose origin = cameraState.reset();
             ObjectTracker current = tracker;
@@ -6659,7 +6672,7 @@ final class AccessibilityLegacyPipeline {
                     trackerPose = origin;
                 }
             }
-            invalidateWorldCache("scroll-state-reset");
+            invalidateWorldCache(reason);
         }
         cancelPendingTextConfirmation();
         cacheAccessibilityText(TextDetectionSnapshot.EMPTY);

@@ -185,6 +185,45 @@ public final class SceneMotionIntegrationAndroidTest {
         assertEquals(1, ((List<?>) field(fresh, "detections")).size());
     }
 
+    @Test public void labTransitionsResetCameraTrackerAndOverlayTogether() throws Exception {
+        AccessibilityLegacyPipeline service = freshPipeline();
+        AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
+        ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder().build());
+        AccessibilityPipelineFixture.set(service, "tracker", tracker);
+        var instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation();
+        var check = new java.util.concurrent.FutureTask<Void>(() -> {
+            try (var overlay = new com.subhub.app.overlay.OverlayController(instrumentation.getTargetContext())) {
+                AccessibilityPipelineFixture.set(service, "overlay", overlay);
+                Object view = field(overlay, "view");
+                for (int dy : new int[]{-2200, 1300}) {
+                    long now = SystemClock.uptimeMillis();
+                    service.commitScrollMotion(0, dy, null, now, now);
+                    overlay.offsetContent(0, dy, false, now);
+                    tracker.update(List.of(face(40)));
+                    var before = service.bindCapture(1, 7, now);
+                    assertEquals(-dy, before.baseline().y());
+                    assertEquals((float) dy, (float) field(view, "contentOffsetY"), 0f);
+                    assertEquals(1, tracker.activeTracks().size());
+
+                    service.resetLabScene();
+
+                    var next = service.bindCapture(1, 7, now + 1);
+                    assertFalse(before.matches(next.epoch(), next.document(), next.window()));
+                    assertEquals(0, next.baseline().y());
+                    assertEquals(next.baseline(), field(service, "trackerPose"));
+                    assertTrue(tracker.activeTracks().isEmpty());
+                    assertEquals(0f, (float) field(view, "contentOffsetY"), 0f);
+                    assertEquals(0f, (float) field(view, "textContentOffsetY"), 0f);
+                }
+            } finally {
+                AccessibilityPipelineFixture.set(service, "overlay", null);
+            }
+            return null;
+        });
+        instrumentation.runOnMainSync(check);
+        check.get();
+    }
+
     @Test public void resetDuringWindowDiscoveryCannotBindOldMotionToNewDocument() throws Exception {
         AccessibilityLegacyPipeline service = freshPipeline();
         AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
