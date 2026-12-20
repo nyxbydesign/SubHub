@@ -37,3 +37,28 @@ JNIEXPORT jint JNICALL Java_com_subhub_app_service_InferenceBitmapPreparer_copyW
     if (AHardwareBuffer_unlock(hw, NULL) != 0) status = 8;
     return status;
 }
+
+// The Image remains open for the entire copy. No borrowed address survives this call.
+JNIEXPORT jint JNICALL Java_com_subhub_app_capture_ProjectionRows_copyRows(
+        JNIEnv *env, jclass type, jobject source, jint start, jint limit, jint stride, jobject bitmap) {
+    (void)type;
+    if (!source || !bitmap || start < 0 || limit < start || stride <= 0 ||
+            (*env)->GetDirectBufferCapacity(env, source) < limit) return 1;
+    const uint8_t *in = (*env)->GetDirectBufferAddress(env, source);
+    AndroidBitmapInfo info;
+    if (!in || AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
+            info.format != ANDROID_BITMAP_FORMAT_RGBA_8888 || !info.width || !info.height) return 1;
+    uint64_t row = (uint64_t)info.width * 4;
+    if (row > (uint64_t)stride || row > info.stride ||
+            (uint64_t)(info.height - 1) * stride + row > (uint64_t)(limit - start) ||
+            (uint64_t)info.height * info.stride > SIZE_MAX) return 1;
+
+    void *out = NULL;
+    if (AndroidBitmap_lockPixels(env, bitmap, &out) != ANDROID_BITMAP_RESULT_SUCCESS) return 1;
+    if (out) {
+        for (size_t y = 0; y < info.height; ++y)
+            memcpy((uint8_t *)out + y * info.stride, in + start + y * stride, (size_t)row);
+    }
+    if (AndroidBitmap_unlockPixels(env, bitmap) != ANDROID_BITMAP_RESULT_SUCCESS) return -1;
+    return out ? 0 : 1;
+}

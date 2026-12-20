@@ -11,6 +11,49 @@ import static org.junit.Assert.*;
 /** Real ImageReader, injected display boundary; no claim of a user-approved MediaProjection run. */
 @RunWith(AndroidJUnit4.class)
 public final class ScreenCaptureManagerScreenStateAndroidTest {
+    @Test public void visibleRowsMatchTightInputWithoutReadingFinalPadding() {
+        var rows = new ProjectionRows();
+        int width = 65, height = 37, row = width * 4;
+        var output = android.graphics.Bitmap.createBitmap(width, height, android.graphics.Bitmap.Config.ARGB_8888);
+        try {
+            for (int stride : new int[]{row, row + 60}) {
+                for (boolean direct : new boolean[]{true, false}) {
+                    int start = 7, limit = start + stride * (height - 1) + row;
+                    var pixels = direct ? java.nio.ByteBuffer.allocateDirect(limit + 9)
+                            : java.nio.ByteBuffer.allocate(limit + 9);
+                    pixels.position(start);
+                    pixels.limit(limit);
+                    for (int y = 0; y < height; y++) {
+                        for (int x = 0; x < width; x++) {
+                            int i = start + y * stride + x * 4;
+                            pixels.put(i, (byte) x).put(i + 1, (byte) y)
+                                    .put(i + 2, (byte) (x + y)).put(i + 3, (byte) 255);
+                        }
+                    }
+                    output.eraseColor(0);
+                    int generation = output.getGenerationId();
+                    rows.copy(pixels, 4, stride, output);
+                    assertNotEquals(generation, output.getGenerationId());
+                    assertEquals(start, pixels.position());
+                    assertEquals(limit, pixels.limit());
+                    for (int y = 0; y < height; y++) {
+                        for (int x = 0; x < width; x++) {
+                            assertEquals(android.graphics.Color.rgb(x, y, x + y), output.getPixel(x, y));
+                        }
+                    }
+                    pixels.limit(limit - 1);
+                    assertThrows(IllegalArgumentException.class, () -> rows.copy(pixels, 4, stride, output));
+                    pixels.limit(limit);
+                    assertThrows(IllegalArgumentException.class, () -> rows.copy(pixels, 3, stride, output));
+                    assertThrows(IllegalArgumentException.class, () -> rows.copy(pixels, 4, row - 1, output));
+                }
+            }
+        } finally {
+            rows.clear();
+            output.recycle();
+        }
+    }
+
     @Test public void sourceStampStaysWithPixelsAndNeverCrossesAResumedSurface() {
         AtomicReference<Surface> output = new AtomicReference<>();
         try (var capture = new ScreenCaptureManager(64, 64, 160, 64, 1f,

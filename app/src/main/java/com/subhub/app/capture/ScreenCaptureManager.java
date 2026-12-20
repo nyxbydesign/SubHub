@@ -1,9 +1,7 @@
 package com.subhub.app.capture;
 
 import android.graphics.Bitmap;
-import android.graphics.Canvas;
 import android.graphics.PixelFormat;
-import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.hardware.display.VirtualDisplay;
 import android.media.Image;
@@ -11,7 +9,6 @@ import android.media.ImageReader;
 import android.media.projection.MediaProjection;
 import android.view.Surface;
 
-import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 
 /** Captures scaled RGBA frames from a user-approved MediaProjection session. */
@@ -27,10 +24,7 @@ public final class ScreenCaptureManager implements AutoCloseable {
     private ImageReader imageReader;
     private ImageTime.Clock imageClock;
     private DisplaySession virtualDisplay;
-    private Bitmap paddedBitmap;
-    private final Canvas cropCanvas = new Canvas();
-    private final Rect cropSource = new Rect();
-    private final Rect cropDestination = new Rect();
+    private final ProjectionRows rows = new ProjectionRows();
     private final ArrayDeque<Bitmap> framePool = new ArrayDeque<>();
     private boolean closed;
     private boolean paused;
@@ -92,6 +86,7 @@ public final class ScreenCaptureManager implements AutoCloseable {
                 // A late GPU buffer belongs to the old queue, which must never enter the resumed scope.
                 if (imageReader != null) imageReader.close();
                 imageReader = null;
+                rows.clear();
             }
         } else {
             imageReader = newReader();
@@ -120,29 +115,8 @@ public final class ScreenCaptureManager implements AutoCloseable {
             long acquiredAt = android.os.SystemClock.uptimeMillis();
             ImageTime time = imageClock.observe(image.getTimestamp());
             Image.Plane plane = image.getPlanes()[0];
-            ByteBuffer buffer = plane.getBuffer();
-            int pixelStride = plane.getPixelStride();
-            int rowStride = plane.getRowStride();
-            int paddedWidth = captureWidth + (rowStride - pixelStride * captureWidth) / pixelStride;
-            buffer.rewind();
             Bitmap output = obtainFrame();
-            if (paddedWidth == captureWidth) {
-                output.copyPixelsFromBuffer(buffer);
-                return new Sample(output, time, acquiredAt);
-            }
-            if (paddedBitmap == null
-                    || paddedBitmap.getWidth() != paddedWidth
-                    || paddedBitmap.getHeight() != captureHeight) {
-                if (paddedBitmap != null) paddedBitmap.recycle();
-                paddedBitmap = Bitmap.createBitmap(
-                        paddedWidth, captureHeight, Bitmap.Config.ARGB_8888);
-            }
-            paddedBitmap.copyPixelsFromBuffer(buffer);
-            cropCanvas.setBitmap(output);
-            cropSource.set(0, 0, captureWidth, captureHeight);
-            cropDestination.set(0, 0, captureWidth, captureHeight);
-            cropCanvas.drawBitmap(paddedBitmap, cropSource, cropDestination, null);
-            cropCanvas.setBitmap(null);
+            rows.copy(plane.getBuffer(), plane.getPixelStride(), plane.getRowStride(), output);
             return new Sample(output, time, acquiredAt);
         }
     }
@@ -185,9 +159,7 @@ public final class ScreenCaptureManager implements AutoCloseable {
         virtualDisplay = null;
         if (imageReader != null) imageReader.close();
         imageReader = null;
-        if (paddedBitmap != null) paddedBitmap.recycle();
-        paddedBitmap = null;
-        cropCanvas.setBitmap(null);
+        rows.clear();
         synchronized (this) {
             while (!framePool.isEmpty()) {
                 Bitmap frame = framePool.removeFirst();
@@ -206,11 +178,7 @@ public final class ScreenCaptureManager implements AutoCloseable {
         catch (RuntimeException | Error uncertain) { failure = rememberFailure(failure, uncertain); }
         try { if (imageReader != null) imageReader.close(); imageReader = null; }
         catch (RuntimeException | Error uncertain) { failure = rememberFailure(failure, uncertain); }
-        // Crop scratch was never submitted to a View; actual CPU borrows must have returned first.
-        try { if (paddedBitmap != null) paddedBitmap.recycle(); paddedBitmap = null; }
-        catch (RuntimeException | Error uncertain) { failure = rememberFailure(failure, uncertain); }
-        try { cropCanvas.setBitmap(null); }
-        catch (RuntimeException | Error uncertain) { failure = rememberFailure(failure, uncertain); }
+        rows.clear();
         framePool.clear(); // Reference-only for every potentially submitted terminal-owner frame.
         terminalCloseFailure = failure;
         if (failure != null) throw failure;
