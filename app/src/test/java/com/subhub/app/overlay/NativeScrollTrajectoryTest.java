@@ -44,6 +44,54 @@ public final class NativeScrollTrajectoryTest {
         assertEquals(0, t.predictionAmplitude(), 0);
         assertFalse(t.isAnimating(2250));
     }
+    @Test public void expiredSlowdownCorrectsFromTheDisplayedPositionWithoutRestartingTheFling() {
+        for (int sign : new int[]{-1, 1}) {
+            ViewportMotion motion = new ViewportMotion();
+            motion.reset(0, 0, 900);
+            motion.setNativeSpline(true, 3, .015f, 900);
+            motion.addDelta(0, sign * 480, 1000, 1344, 2992, true, 1000);
+            motion.addDelta(0, sign * 480, 1220, 1344, 2992, true, 1100);
+            float before = sign * motion.position(1325).y;
+            assertTrue(before > 1080);
+            motion.addDelta(0, sign * 120, 1325, 1344, 2992, true, 1200);
+            assertEquals(before, sign * motion.position(1325).y, .001f);
+            assertEquals(0, motion.predictionAmplitude().y, 0);
+            float previous = before;
+            for (int age = 1; age <= 32; age++) {
+                float current = sign * motion.position(1325 + age).y;
+                assertTrue(current <= previous && current >= 1080);
+                previous = current;
+            }
+            assertEquals(1080, previous, 0);
+            assertFalse(motion.isAnimating(1357));
+            motion.addDelta(0, -sign * 200, 1360, 1344, 2992, true, 1350);
+            assertEquals(880, sign * motion.position(1392).y, .001f);
+        }
+    }
+
+    @Test public void lateShortIntervalUsesRemainingReturnTimeAndYieldsToReversal() {
+        for (int sign : new int[]{-1, 1}) {
+            NativeScrollTrajectory t = new NativeScrollTrajectory(3, .015f);
+            t.reset(0, 900);
+            t.measure(sign * 480, sign * 480, 1000, 1000, 2992);
+            t.measure(sign * 960, sign * 480, 1100, 1110, 2992);
+            float before = sign * t.position(1156);
+            assertTrue(before > 1000);
+            t.measure(sign * 1000, sign * 40, 1112, 1156, 2992);
+            // 44 ms have elapsed out of the 96 ms return. No new forecast is due.
+            assertEquals(before, sign * t.position(1156), .001f);
+            assertEquals((before + 1000) / 2, sign * t.position(1182), .001f);
+            assertTrue(t.isAnimating(1207));
+            assertEquals(1000, sign * t.position(1208), .001f);
+            assertFalse(t.isAnimating(1208));
+            float interrupted = t.position(1172);
+            t.measure(sign * 880, -sign * 120, 1160, 1172, 2992);
+            assertEquals(interrupted, t.position(1172), .001f);
+            assertEquals(880, sign * t.position(1204), .001f);
+            assertFalse(t.isAnimating(1204));
+        }
+    }
+
     @Test public void explicitStopAndReverseAreBoundedAndResetClearsState() {
         NativeScrollTrajectory t = steady(0);
         t.measure(1200, 0, 1700, 1710, 2400);

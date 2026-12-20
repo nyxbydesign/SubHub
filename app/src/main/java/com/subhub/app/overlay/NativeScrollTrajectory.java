@@ -2,7 +2,10 @@ package com.subhub.app.overlay;
 
 /** Source-clocked, bounded continuation for native X RecyclerView scroll events. */
 final class NativeScrollTrajectory {
+    private static final float BRAKE_MS = 32;
+    private static final float RETURN_MS = 96;
     private final AndroidSplineScroll spline;
+    private float catchUpMs;
     private float exact, speed, budget, error, errorVelocity, previousDelta, previousInterval;
     private float olderDelta, olderInterval;
     private float heldPosition, direction, expiry, peak;
@@ -16,6 +19,7 @@ final class NativeScrollTrajectory {
         exact = value; source = -1; delivered = now;
         speed = budget = error = errorVelocity = previousDelta = previousInterval = peak = 0;
         olderDelta = olderInterval = 0;
+        catchUpMs = 0;
         sampled = useSpline = hold = braking = false;
     }
     void measure(float measured, float delta, long sourceTime, long now, int viewport) {
@@ -25,6 +29,7 @@ final class NativeScrollTrajectory {
             float before = position(now);
             exact = measured; delivered = now; error = before - exact;
             errorVelocity = speed = peak = previousInterval = olderInterval = 0;
+            catchUpMs = 0;
             useSpline = hold = false; braking = true;
             return;
         }
@@ -63,8 +68,14 @@ final class NativeScrollTrajectory {
         error = before - exact - forecast(Math.max(0, now - source));
         errorVelocity = beforeVelocity - forecastVelocity(Math.max(0, now - source));
         heldPosition = before; direction = Math.signum(delta);
-        hold = sameDirection && direction * (before - exact) > 0;
-        braking = contiguous && (!sameDirection || delta == 0);
+        // A late slowdown can arrive while the previous projection is still ahead.
+        // Its forecast has already expired, but the displayed correction starts now.
+        boolean ahead = sameDirection && direction * (before - exact) > 0;
+        hold = ahead && !expired;
+        // Spread the remaining distance evenly so a short interval cannot concentrate
+        // the correction into the middle frame. Never add fresh prediction time.
+        catchUpMs = expired && ahead ? Math.max(BRAKE_MS, RETURN_MS - deliveryAge) : 0;
+        braking = (contiguous && !sameDirection) || catchUpMs > 0;
         if (braking) {
             useSpline = false; speed = peak = 0; error = before - exact;
             errorVelocity = 0;
@@ -78,7 +89,11 @@ final class NativeScrollTrajectory {
     float position(long now) {
         if (!sampled) return exact;
         float age = Math.max(0, now - source), correctionAge = Math.max(0, now - delivered);
-        if (braking) return exact + error * (1 - smooth(Math.min(1, correctionAge / 32)));
+        if (braking) {
+            float progress = catchUpMs > 0 ? Math.min(1, correctionAge / catchUpMs)
+                    : smooth(Math.min(1, correctionAge / BRAKE_MS));
+            return exact + error * (1 - progress);
+        }
         float projected = exact + forecast(age);
         if (hold && age <= expiry) return direction > 0
                 ? Math.max(heldPosition, projected + correction(correctionAge))
@@ -87,7 +102,7 @@ final class NativeScrollTrajectory {
             float end = peak + correction(Math.max(0, source + expiry - delivered));
             float lead = direction > 0 ? Math.max(heldPosition - exact, end)
                     : Math.min(heldPosition - exact, end);
-            return exact + lead * (1 - smooth(Math.min(1, (age - expiry) / 96)));
+            return exact + lead * (1 - smooth(Math.min(1, (age - expiry) / RETURN_MS)));
         }
         return projected + correction(correctionAge);
     }
@@ -104,13 +119,13 @@ final class NativeScrollTrajectory {
     }
     private float forecast(float age) {
         if (age <= expiry) return rawAhead(age);
-        return peak * (1 - smooth(Math.min(1, (age - expiry) / 96)));
+        return peak * (1 - smooth(Math.min(1, (age - expiry) / RETURN_MS)));
     }
     private float forecastVelocity(float age) { return forecast(age + 1) - forecast(age); }
     boolean isAnimating(long now) {
         if (!sampled) return false;
-        if (braking) return Math.abs(error) > .001f && now - delivered < 32;
-        return (now - source < expiry + 96 || now - delivered < 160)
+        if (braking) return Math.abs(error) > .001f && now - delivered < Math.max(BRAKE_MS, catchUpMs);
+        return (now - source < expiry + RETURN_MS || now - delivered < 160)
                 && (Math.abs(peak) > .001f || Math.abs(error) > .001f || Math.abs(errorVelocity) > .001f);
     }
     float predictionAmplitude() { return peak; }
