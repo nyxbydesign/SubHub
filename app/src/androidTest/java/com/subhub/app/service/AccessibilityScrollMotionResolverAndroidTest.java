@@ -195,6 +195,52 @@ public final class AccessibilityScrollMotionResolverAndroidTest {
         absoluteFollowUp.recycle();
     }
 
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 28)
+    @Test public void switchingEvidenceDoesNotReplayTravelOnTheReturnTrip() {
+        for (int direction : new int[]{1, -1}) {
+            int move = 480 * direction;
+            var resolver = new AccessibilityScrollMotionResolver();
+            assertEquals(0, feedStep(resolver, 600, -1, 0));
+            assertEquals(-move, feedStep(resolver, -1, -1, move));
+            assertEquals(0, feedStep(resolver, 600 + move, -1, 0));
+            assertEquals(move, feedStep(resolver, 600, -1, 0));
+
+            resolver.reset();
+            assertEquals(0, feedStep(resolver, -1, 10, 0));
+            assertEquals(-move, feedStep(resolver, -1, -1, move));
+            assertEquals(0, feedStep(resolver, -1, 10 + direction, 0));
+            assertEquals(move, feedStep(resolver, -1, 10, 0));
+
+            resolver.reset();
+            assertEquals(0, feedStep(resolver, 600, 10, 0));
+            assertEquals(-move, feedStep(resolver, 600 + move, -1, 0));
+            assertEquals(0, feedStep(resolver, -1, 10 + direction, 0));
+            assertEquals(move, feedStep(resolver, -1, 10, 0));
+
+            resolver.reset();
+            assertEquals(0, feedStep(resolver, 600, 10, 0));
+            assertEquals(-move, feedStep(resolver, -1, 10 + direction, 0));
+            assertEquals(0, feedStep(resolver, 600 + move, -1, 0));
+            assertEquals(move, feedStep(resolver, 600, -1, 0));
+        }
+    }
+
+    @androidx.annotation.RequiresApi(28)
+    private static int feedStep(AccessibilityScrollMotionResolver resolver, int position,
+            int index, int delta) {
+        AccessibilityEvent event = scrollEvent();
+        try {
+            event.setScrollX(-1);
+            event.setScrollY(position);
+            event.setFromIndex(index);
+            event.setToIndex(index < 0 ? -1 : index + 4);
+            event.setScrollDeltaY(delta);
+            return resolver.resolve(event, 1080, 2400, "list").dy;
+        } finally {
+            event.recycle();
+        }
+    }
+
     @Test public void visibleItemIndexProvidesLastResortFeedMotion() {
         AccessibilityScrollMotionResolver resolver = new AccessibilityScrollMotionResolver();
         AccessibilityEvent first = scrollEvent();

@@ -102,7 +102,9 @@ final class AccessibilityScrollMotionResolver {
                 }
             }
         }
-        return indexedMotion(event, key, safeWidth, safeHeight);
+        Motion indexed = indexedMotion(event, key, safeWidth, safeHeight);
+        if (indexed.moved()) rememberAbsolute(event, key);
+        return indexed;
     }
 
     synchronized void reset() {
@@ -181,7 +183,8 @@ final class AccessibilityScrollMotionResolver {
     private void rememberAbsolute(AccessibilityEvent event, String key) {
         int currentX = event.getScrollX();
         int currentY = event.getScrollY();
-        if (currentX < 0 && currentY < 0) return;
+        // A delta already moved the camera. Missing coordinates cannot bridge that
+        // step when a later event switches back to absolute positions.
         absoluteKey = key;
         absoluteX = currentX;
         absoluteY = currentY;
@@ -213,9 +216,8 @@ final class AccessibilityScrollMotionResolver {
     private void rememberIndex(AccessibilityEvent event, String key) {
         int currentFrom = event.getFromIndex();
         int currentTo = event.getToIndex();
-        if (currentFrom < 0 || currentTo < currentFrom) return;
         indexKey = key;
-        firstVisibleIndex = currentFrom;
+        firstVisibleIndex = currentFrom >= 0 && currentTo >= currentFrom ? currentFrom : -1;
     }
 
     /** Classify only direct structural positions and unowned vertical delta reports. */
