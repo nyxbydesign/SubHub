@@ -10,39 +10,42 @@ import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.HardcoreModeManager;
 import com.subhub.app.security.HardcoreSettingsGuard;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /** Application window observations for device Accessibility effects. */
 final class AccessibilityDeviceWindows {
     private AccessibilityDeviceWindows() { }
 
-    static ForegroundWindowResolver.Candidate application(AccessibilityService host, String preferredPackage) {
-        List<ForegroundWindowResolver.Candidate> candidates = new ArrayList<>();
-        List<AccessibilityWindowInfo> windows = host.getWindows();
-        if (windows != null) {
-            for (AccessibilityWindowInfo window : windows) {
-                if (window == null || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) {
-                    continue;
-                }
-                AccessibilityNodeInfo root = window.getRoot();
-                try {
-                    String packageName = root != null && root.getPackageName() != null
-                            ? root.getPackageName().toString() : "";
-                    android.graphics.Rect bounds = new android.graphics.Rect();
-                    window.getBoundsInScreen(bounds);
-                    candidates.add(new ForegroundWindowResolver.Candidate(
-                            packageName, window.getId(), window.isActive(), window.isFocused(),
-                            window.getLayer(), bounds.left, bounds.top, bounds.right, bounds.bottom));
-                } finally {
-                    if (root != null) root.recycle();
-                }
+    private static final ForegroundWindowResolver.Windows<AccessibilityWindowInfo> APPLICATIONS =
+            new ForegroundWindowResolver.Windows<>() {
+        @Override public boolean isApplication(AccessibilityWindowInfo window) {
+            return window.getType() == AccessibilityWindowInfo.TYPE_APPLICATION;
+        }
+
+        @Override public int rank(AccessibilityWindowInfo window) {
+            return ForegroundWindowResolver.rank(window.isFocused(), window.isActive(), window.getLayer());
+        }
+
+        @Override public ForegroundWindowResolver.Candidate read(AccessibilityWindowInfo window) {
+            AccessibilityNodeInfo root = window.getRoot();
+            try {
+                String packageName = root != null && root.getPackageName() != null
+                        ? root.getPackageName().toString() : "";
+                android.graphics.Rect bounds = new android.graphics.Rect();
+                window.getBoundsInScreen(bounds);
+                return new ForegroundWindowResolver.Candidate(packageName, window.getId(),
+                        window.isActive(), window.isFocused(), window.getLayer(),
+                        bounds.left, bounds.top, bounds.right, bounds.bottom);
+            } finally {
+                if (root != null) root.recycle();
             }
         }
+    };
+
+    static ForegroundWindowResolver.Candidate application(AccessibilityService host, String preferredPackage) {
         AppModeManager mode = new AppModeManager(host);
-        ForegroundWindowResolver.Candidate selected = ForegroundWindowResolver.select(
-                candidates, mode.inputMethodPackage(),
-                preferredPackage);
+        ForegroundWindowResolver.Candidate selected = ForegroundWindowResolver.readApplication(
+                host.getWindows(), APPLICATIONS, preferredPackage, mode::inputMethodPackage);
         if (selected != null) return selected;
 
         // Some OEMs briefly omit the interactive-window list during transitions. Keep the old
