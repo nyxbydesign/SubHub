@@ -358,16 +358,25 @@ public final class RuntimeConfigurationDispatchTest {
     @Test public void actualRunningModuleMustReturnBeforeAnyClosure() throws Exception {
         ExecutorService worker = Executors.newSingleThreadExecutor(), main = Executors.newSingleThreadExecutor();
         Fixture f = new Fixture(worker); CountDownLatch entered = new CountDownLatch(1), release = new CountDownLatch(1);
+        // Keep the stop pending until the caller returns. Otherwise a fast lifecycle
+        // worker can commit STOPPING before requestStop reads its result.
+        CountDownLatch writingStop = new CountDownLatch(1), allowStop = new CountDownLatch(1);
+        f.backend.beforeWrite = update -> {
+            if (update.phase == STOPPING) { writingStop.countDown(); await(allowStop); }
+        };
         f.onModule = ignored -> { entered.countDown(); await(release); };
         try {
             CompletableFuture<ActiveRuntimeCoordinator.Result> result = f.apply(3, main); await(entered);
             nonblocking(() -> assertEquals(NOT_READY, f.execution.requestStop()));
+            await(writingStop);
+            assertNull(f.close.get());
+            allowStop.countDown();
             worker.submit(() -> { }).get(2, TimeUnit.SECONDS);
             assertEquals(STOPPING, f.backend.record.phase); assertNull(f.close.get()); assertFalse(result.isDone());
             release.countDown(); assertEquals(STALE_LEASE, result.get(2, TimeUnit.SECONDS));
             assertNotNull(f.close.get()); assertEquals(2, f.execution.appliedConfigurationRevision());
         } finally {
-            release.countDown(); main.shutdownNow(); worker.shutdownNow();
+            allowStop.countDown(); release.countDown(); main.shutdownNow(); worker.shutdownNow();
             assertTrue(main.awaitTermination(5, TimeUnit.SECONDS)); assertTrue(worker.awaitTermination(5, TimeUnit.SECONDS));
         }
     }
