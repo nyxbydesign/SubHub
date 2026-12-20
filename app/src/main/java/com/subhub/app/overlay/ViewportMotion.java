@@ -52,8 +52,13 @@ public final class ViewportMotion {
 
     public void addDelta(float dx, float dy, long nowMillis, int viewportWidth, int viewportHeight,
             boolean authoritative, long eventSourceMillis) {
+        addDelta(dx, dy, nowMillis, viewportWidth, viewportHeight, authoritative, eventSourceMillis, Integer.MAX_VALUE);
+    }
+
+    public void addDelta(float dx, float dy, long nowMillis, int viewportWidth, int viewportHeight,
+            boolean authoritative, long eventSourceMillis, int remainingY) {
         x.addDelta(dx, nowMillis, viewportWidth, authoritative, eventSourceMillis);
-        y.addDelta(dy, nowMillis, viewportHeight, authoritative, eventSourceMillis);
+        y.addDelta(dy, nowMillis, viewportHeight, authoritative, eventSourceMillis, remainingY);
     }
 
     /** Missing provider axes are not stationary measurements and must not brake that axis. */
@@ -232,6 +237,11 @@ public final class ViewportMotion {
                 int viewportSize,
                 boolean authoritative,
                 long eventSourceMillis) {
+            addDelta(delta, nowMillis, viewportSize, authoritative, eventSourceMillis, Integer.MAX_VALUE);
+        }
+
+        void addDelta(float delta, long nowMillis, int viewportSize, boolean authoritative,
+                long eventSourceMillis, int remaining) {
             // Animation starts at delivery, never retroactively at the source timestamp.
             // Source time still estimates event velocity and fences stale anchor reads.
             long sampleMillis = lastEventTime > 0L
@@ -293,7 +303,7 @@ public final class ViewportMotion {
             }
             eventMode = true;
             if (nativeTrajectory != null) nativeTrajectory.measure(exact, delta, sourceTime, sampleMillis, viewportSize);
-            else eventTrajectory.measure(exact, delta, sourceTime, sampleMillis, viewportSize);
+            else eventTrajectory.measure(exact, delta, sourceTime, sampleMillis, viewportSize, remaining);
             lastEventTime = sampleMillis;
             lastPresentationSampleTime = 0L;
             anchorMoving = false;

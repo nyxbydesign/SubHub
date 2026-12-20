@@ -4283,18 +4283,18 @@ final class AccessibilityLegacyPipeline {
         OverlayController target = overlay;
         CaptureCamera.Pose applied = commitFrameMotion(request, dx, dy, expectedGeneration, effectiveAt, receivedAt);
         if (applied != null) {
-            applyScrollMotion(dx, dy, request, target, false, effectiveAt, receivedAt, applied.generation());
+            applyScrollMotion(dx, dy, request, target, false, Integer.MAX_VALUE, effectiveAt, receivedAt, applied.generation());
         }
         return applied;
     }
 
-    private void applyEventMotion(int dx, int dy, boolean allowPrediction,
+    private void applyEventMotion(int dx, int dy, boolean allowPrediction, int remainingY,
             long effectiveAt, long receivedAt) {
         CaptureCamera.Pose applied = commitScrollMotion(dx, dy, null, effectiveAt, receivedAt);
         if (applied == null) return;
         // The next screenshot must not measure the event displacement a second time.
         if (motionEstimator != null) motionEstimator.reset();
-        applyScrollMotion(dx, dy, null, overlay, allowPrediction, effectiveAt, receivedAt, applied.generation());
+        applyScrollMotion(dx, dy, null, overlay, allowPrediction, remainingY, effectiveAt, receivedAt, applied.generation());
     }
 
     private void traceScrollEvent(
@@ -4383,6 +4383,7 @@ final class AccessibilityLegacyPipeline {
             CaptureCamera.Request frameRequest,
             OverlayController target,
             boolean allowPrediction,
+            int remainingY,
             long effectiveUptimeMillis,
             long receivedUptimeMillis,
             long expectedMotionGeneration) {
@@ -4455,7 +4456,7 @@ final class AccessibilityLegacyPipeline {
                     // This cache query supersedes the last temporary addition and its expiry.
                     pendingLateQualityPresentation.clearDisplay();
                     target.offsetContentWithWorldCache(
-                            dx, dy, allowPrediction, effectiveAt, cachedForFrame,
+                            dx, dy, allowPrediction, effectiveAt, remainingY, cachedForFrame,
                             cacheSourceWidth, cacheSourceHeight,
                             cacheCamera.scrollX, cacheCamera.scrollY,
                             cacheViewport.width(), cacheViewport.height());
@@ -4464,7 +4465,7 @@ final class AccessibilityLegacyPipeline {
                             + " camera=" + cacheCamera.scrollX + ',' + cacheCamera.scrollY
                             + " documentEpoch=" + cacheDocument);
                 } else {
-                    target.offsetContent(dx, dy, allowPrediction, effectiveAt);
+                    target.offsetContent(dx, dy, allowPrediction, effectiveAt, remainingY);
                 }
             }
         };
@@ -5900,7 +5901,7 @@ final class AccessibilityLegacyPipeline {
                         sourceTime, motion.dx, motion.dy, cameraState.pose().y());
             }
             applyEventMotion(motion.dx, motion.dy, motion.authoritative && rawMotion.allowPrediction,
-                    sourceTime, appliedNow);
+                    motion.dy == rawMotion.dy ? rawMotion.remainingY : Integer.MAX_VALUE, sourceTime, appliedNow);
         } else {
             if (rawMotion.moved() && motionEstimator != null) {
                 // Prevent screenshot phase-correlation from applying a rejected producer

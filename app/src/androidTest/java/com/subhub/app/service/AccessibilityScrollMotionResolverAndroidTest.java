@@ -280,6 +280,34 @@ public final class AccessibilityScrollMotionResolverAndroidTest {
 
     @Test
     @androidx.test.filters.SdkSuppress(minSdkVersion = 28)
+    public void nearEdgeForecastUsesProducerTravelWithBiasedCamera() {
+        for (int sign : new int[]{1, -1}) {
+            var resolver = new AccessibilityScrollMotionResolver();
+            var viewport = new com.subhub.app.overlay.ViewportMotion();
+            viewport.reset(0, 0, 1000);
+            int endpoint = sign > 0 ? 0 : 6400;
+            long camera = 900L * sign;
+            for (int i = 0; i < 3; i++) {
+                int remaining = 602 - 250 * i;
+                int source = 1100 + i * 116;
+                var step = nativeMove(resolver, source, endpoint + sign * remaining, -250 * sign, 7, camera);
+                assertEquals(250 * sign, step.dy);
+                assertEquals(remaining, step.remainingY);
+                camera -= step.dy;
+                viewport.addDelta(0, step.dy, source + 20, 720, 1600,
+                        step.allowPrediction, source, step.remainingY);
+            }
+            float peak = 0;
+            for (int t = 1352; t <= 1700; t++) peak = Math.max(peak, sign * viewport.position(t).y);
+            assertEquals(852, peak, .1f);
+            assertEquals(750, sign * viewport.position(1700).y, .01f);
+            assertEquals(Integer.MAX_VALUE, nativeMove(resolver, 1710, endpoint + sign * 50,
+                    -52 * sign, -1, camera).remainingY);
+        }
+    }
+
+    @Test
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 28)
     public void verifiedEndpointsStopWithoutForecastAndReleaseOnReversal() {
         for (int sign : new int[]{1, -1}) {
             var resolver = new AccessibilityScrollMotionResolver();

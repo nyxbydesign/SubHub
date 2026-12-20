@@ -710,6 +710,11 @@ final class CensorOverlayView extends View {
             int deltaY,
             boolean authoritative,
             long effectiveUptimeMillis) {
+        offsetContent(deltaX, deltaY, authoritative, effectiveUptimeMillis, Integer.MAX_VALUE);
+    }
+
+    void offsetContent(int deltaX, int deltaY, boolean authoritative,
+            long effectiveUptimeMillis, int remainingY) {
         long nowMillis = SystemClock.uptimeMillis();
         contentOffsetX += deltaX;
         contentOffsetY += deltaY;
@@ -720,7 +725,7 @@ final class CensorOverlayView extends View {
         // compresses or entirely skips its first visible segment when delivery is delayed.
         viewportMotion.addDelta(deltaX, deltaY, nowMillis,
                 Math.max(1, getWidth()), Math.max(1, getHeight()), authoritative,
-                effectiveUptimeMillis);
+                effectiveUptimeMillis, remainingY);
         noteMotionInput("event", deltaX, deltaY, true);
         if (tracks.isEmpty() && textTracks.isEmpty()) return;
         // This mutation already runs on the UI thread. postInvalidateOnAnimation() waits for a

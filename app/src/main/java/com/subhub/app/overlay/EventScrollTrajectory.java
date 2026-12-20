@@ -39,6 +39,10 @@ final class EventScrollTrajectory {
     }
 
     void measure(float measured, float delta, long sourceTime, long now, int viewportSize) {
+        measure(measured, delta, sourceTime, now, viewportSize, Integer.MAX_VALUE);
+    }
+
+    void measure(float measured, float delta, long sourceTime, long now, int viewportSize, int remaining) {
         float displayed = position(now);
         float displayedVelocity = velocity(now);
         zeroResidualBrake = false;
@@ -83,6 +87,9 @@ final class EventScrollTrajectory {
         // the next observation can then acquire velocity without delaying known coverage.
         float budget = Math.min(Math.abs(delta) * (firstObservation ? .25f : 1.25f),
                 Math.max(24f, Math.max(1, viewportSize) * .18f));
+        // Bound only the outgoing forecast. The measured position and velocity history
+        // still describe the entire step, even when a reversal skips the endpoint.
+        budget = Math.min(budget, Math.max(0, remaining));
         float requestedCoast = Math.max(40f, Math.min(180f, interval * 1.15f));
         float returnDelay = interval + 24;
         float travelTime = Math.abs(speed) < .001f ? 0 : budget / Math.abs(speed);

@@ -306,6 +306,7 @@ public final class OverlayController implements AutoCloseable {
             int deltaY,
             boolean authoritative,
             long effectiveUptimeMillis,
+            int remainingY,
             List<Detection> cachedRegions,
             int captureWidth,
             int captureHeight,
@@ -314,7 +315,7 @@ public final class OverlayController implements AutoCloseable {
             int viewportWidth,
             int viewportHeight) {
         dependencies.command(() -> {
-            view.offsetContent(deltaX, deltaY, authoritative, effectiveUptimeMillis);
+            view.offsetContent(deltaX, deltaY, authoritative, effectiveUptimeMillis, remainingY);
             view.setWorldCacheRegions(cachedRegions, captureWidth, captureHeight,
                     cacheCameraX, cacheCameraY, viewportWidth, viewportHeight);
         });
@@ -397,8 +398,13 @@ public final class OverlayController implements AutoCloseable {
             int deltaY,
             boolean authoritative,
             long effectiveUptimeMillis) {
+        offsetContent(deltaX, deltaY, authoritative, effectiveUptimeMillis, Integer.MAX_VALUE);
+    }
+
+    public void offsetContent(int deltaX, int deltaY, boolean authoritative,
+            long effectiveUptimeMillis, int remainingY) {
         dependencies.command(() -> {
-            view.offsetContent(deltaX, deltaY, authoritative, effectiveUptimeMillis);
+            view.offsetContent(deltaX, deltaY, authoritative, effectiveUptimeMillis, remainingY);
         });
     }
 

@@ -70,12 +70,10 @@ final class AccessibilityScrollMotionResolver {
             rememberAbsolute(event, key);
             rememberIndex(event, key);
             if (screenDy == explicit.dy) {
-                // A verified endpoint still contributes its full step, but there is
-                // no remaining travel to predict in the outgoing direction.
-                if ((y == 0 && screenDy > 0) || (y == range && screenDy < 0)) {
-                    return new Motion(0, explicit.dy, explicit.evidence, false);
-                }
-                return explicit;
+                // Native positions include skipped steps. Bound only matching explicit motion,
+                // using producer space even when the camera started mid-document.
+                int remaining = screenDy > 0 ? y : range - y;
+                return new Motion(0, explicit.dy, explicit.evidence, remaining > 0, remaining);
             }
             // Do not turn a catch-up correction into a new fling.
             return screenDy == 0 ? Motion.NONE
@@ -272,6 +270,7 @@ final class AccessibilityScrollMotionResolver {
         static final Motion NONE = new Motion(0, 0, Evidence.NONE);
         static final Motion DISCONTINUITY = new Motion(0, 0, Evidence.NONE);
         final boolean allowPrediction;
+        final int remainingY;
         final int dx;
         final int dy;
         final Evidence evidence;
@@ -281,6 +280,11 @@ final class AccessibilityScrollMotionResolver {
         }
 
         private Motion(int dx, int dy, Evidence evidence, boolean allowPrediction) {
+            this(dx, dy, evidence, allowPrediction, Integer.MAX_VALUE);
+        }
+
+        private Motion(int dx, int dy, Evidence evidence, boolean allowPrediction, int remainingY) {
+            this.remainingY = remainingY;
             this.allowPrediction = allowPrediction;
             this.dx = dx;
             this.dy = dy;
