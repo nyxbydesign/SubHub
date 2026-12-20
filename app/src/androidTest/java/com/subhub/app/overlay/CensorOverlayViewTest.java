@@ -21,6 +21,7 @@ import com.subhub.app.detection.Detection;
 import com.subhub.app.detection.DetectorConfig;
 import com.subhub.app.detection.ObjectTracker;
 import com.subhub.app.detection.TrackedObject;
+import com.subhub.app.detection.RenderSourceReference;
 import com.subhub.app.settings.CensorAppearance;
 
 import org.junit.Test;
@@ -271,6 +272,59 @@ public final class CensorOverlayViewTest {
                 } finally { frame.recycle(); }
             }
         } finally { view.release(); }
+    }
+
+    @Test public void lateOriginMovesOnlyItsOwnVisualsAndSurvivesAHeldFrame() {
+        CensorOverlayView view = new CensorOverlayView(ApplicationProvider.getApplicationContext());
+        view.setAppearance(new CensorAppearance(
+                CensorAppearance.Type.BOX, 1, 0f, false, false,
+                CensorAppearance.BorderEffect.CLASSIC, false, Color.MAGENTA,
+                List.of(), false, 100, "rectangle", "SubHub", "Blocked"));
+        view.measure(exactly(400), exactly(300));
+        view.layout(0, 0, 400, 300);
+        var current = RenderSourceReference.unmeasuredFrame();
+        var other = RenderSourceReference.unmeasuredFrame();
+        ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder().build());
+        var tracks = tracker.update(List.of(
+                new Detection("EXPOSED_A", "EXPOSED", 1f, new BBox(10, 20, 20, 20), true, true)
+                        .withRenderSourceReference(current),
+                new Detection("EXPOSED_B", "EXPOSED", 1f, new BBox(60, 20, 20, 20), true, true)
+                        .withRenderSourceReference(other)));
+        var cached = List.of(new Detection("EXPOSED_C", "EXPOSED", 1f,
+                new BBox(110, 20, 20, 20), true, true).withRenderSourceReference(current));
+        view.setWorldTextDetections(List.of(new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut",
+                1f, new BBox(160, 20, 20, 20), true, false)), 200, 150, 0, 0, 400, 300);
+        for (var reference : List.of(current, RenderSourceReference.UNKNOWN)) {
+            view.setWorldTracksAndCache(tracks, cached, 200, 150, null,
+                    0, 0, 0, reference == current ? 120 : 0, 400, 300, null, reference);
+            Bitmap pixels = draw(view, 400, 300);
+            try {
+                assertEquals(Color.BLACK, pixels.getPixel(40, 180));
+                assertEquals(0, Color.alpha(pixels.getPixel(40, 60)));
+                for (int x : new int[]{140, 240, 340}) {
+                    assertTrue(Color.alpha(pixels.getPixel(x, 60)) > 0);
+                    assertEquals(0, Color.alpha(pixels.getPixel(x, 180)));
+                }
+            } finally { pixels.recycle(); }
+        }
+        // A delayed scroll already accounted for by the source must cancel on
+        // this track only. Subsequent motion still moves the entire viewport.
+        view.offsetContent(0, -120, false);
+        view.setRenderTimeForTest(SystemClock.uptimeMillis() + 400L);
+        Bitmap caughtUp = draw(view, 400, 300);
+        try {
+            assertEquals(Color.BLACK, caughtUp.getPixel(40, 60));
+            assertEquals(0, Color.alpha(caughtUp.getPixel(40, 180)));
+            assertEquals(0, Color.alpha(caughtUp.getPixel(240, 60)));
+        } finally { caughtUp.recycle(); }
+        view.offsetContent(0, 60, false);
+        view.setRenderTimeForTest(SystemClock.uptimeMillis() + 500L);
+        Bitmap reversed = draw(view, 400, 300);
+        try {
+            assertEquals(Color.BLACK, reversed.getPixel(40, 120));
+            assertEquals(0, Color.alpha(reversed.getPixel(40, 60)));
+        } finally { reversed.recycle(); }
+        assertEquals(20, tracks.get(0).getBox().getY());
     }
 
     @Test public void worldSpaceBirthSharesTheEstablishedTrackCamera() {

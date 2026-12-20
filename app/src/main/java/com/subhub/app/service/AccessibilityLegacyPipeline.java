@@ -3556,10 +3556,17 @@ final class AccessibilityLegacyPipeline {
                 qualityOnlyCount++;
             }
         }
-        RenderSourceReference frameRenderReference = resolveRenderReference(
+        RenderSourceReference measuredReference = resolveRenderReference(
                 requestedEpoch, candidate.visualDocumentEpoch, candidate.captureWindowId,
                 viewport.width(), viewport.height(), candidate.screenshotUptimeMillis,
                 requestedScrollX, requestedScrollY, !capturePhaseUncertain);
+        // Only a visual batch still at its own source pose can be corrected at publication.
+        // A reprojected or measured batch already has a distinct coordinate basis.
+        RenderSourceReference frameRenderReference = capturePhaseUncertain && !measuredReference.isKnown()
+                && candidate.captureTime.kind == CaptureTimeReference.Kind.WINDOW_CLIENT_RECEIPT
+                && candidate.captureWindowId >= 0 && candidate.continuousMotionInference
+                && requestedScrollX == cameras.destination().x() && requestedScrollY == cameras.destination().y()
+                ? RenderSourceReference.unmeasuredFrame() : measuredReference;
         ScrollPosition alignment;
         List<TrackedObject> tracks;
         synchronized (sceneLifecycleLock) {
@@ -3694,6 +3701,13 @@ final class AccessibilityLegacyPipeline {
                 List<Detection> regionsForView;
                 boolean lateQualityPublished;
                 Rect liveViewport = lateQualityForScene == null ? null : screenBounds();
+                // A resolved event can reach main after tracking but predate this screenshot.
+                // Replay only that source's suffix. Never advance the display camera a second time.
+                CaptureCamera.Pose origin = frameRenderReference.isUnmeasuredFrame()
+                        && candidate.captureWindowId == activeApplicationWindowId.get()
+                        && cameraState.pose().generation() != inferenceMotionGeneration
+                        ? cameraState.backfillOrigin(candidate.captureTime,
+                                requestedScrollX, requestedScrollY, inferenceMotionGeneration) : null;
                 synchronized (pendingLateQualityPresentation) {
                     CaptureCamera.Pose pose = cameraState.pose();
                     lateQualityPublished = lateQualityForScene != null && !capturePhaseUncertain
@@ -3711,7 +3725,8 @@ final class AccessibilityLegacyPipeline {
                     overlay.updateWorldWithCache(
                             renderTracks, regionsForView, width, height, overlayFrame,
                             alignment.scrollX, alignment.scrollY,
-                            requestedScrollX, requestedScrollY,
+                            origin == null ? requestedScrollX : origin.x(),
+                            origin == null ? requestedScrollY : origin.y(),
                             publicationViewport.width(), publicationViewport.height(), frameRenderReference);
                     boolean added = lateQualityPublished && !lateQualityRegions.isEmpty();
                     if (BuildConfig.IMMEDIATE_QUALITY_EXPERIMENT || added) {

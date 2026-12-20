@@ -51,6 +51,13 @@ public final class RenderSourceReference {
         this.biasY = biasY;
     }
 
+    /** Identifies one visual batch by object identity without claiming a measured pixel time. */
+    public static RenderSourceReference unmeasuredFrame() {
+        return new RenderSourceReference(null, -1L, 0.0, 0.0);
+    }
+
+    public boolean isUnmeasuredFrame() { return this != UNKNOWN && origin == null; }
+
     public static RenderSourceReference known(
             Origin origin, long sourceUptimeMillis, double biasX, double biasY) {
         Objects.requireNonNull(origin, "origin");

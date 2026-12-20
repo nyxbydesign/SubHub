@@ -118,6 +118,8 @@ final class CensorOverlayView extends View {
     }
 
     private List<RenderTrackSnapshot> liveTracks = new ArrayList<>();
+    private record OriginShift(long x, long y) {}
+    private final Map<RenderSourceReference, OriginShift> originShifts = new java.util.IdentityHashMap<>();
     private List<RenderTrackSnapshot> cachedTracks = new ArrayList<>();
     private List<RenderTrackSnapshot> tracks = new ArrayList<>();
     private List<RenderTrackSnapshot> textTracks = new ArrayList<>();
@@ -293,6 +295,7 @@ final class CensorOverlayView extends View {
             visualLayout.clear();
         }
         worldSpaceTracks = false;
+        originShifts.clear();
         advancePersonFrame();
         List<RenderTrackSnapshot> snapshots = new ArrayList<>(value.size());
         for (TrackedObject track : value) snapshots.add(RenderTrackSnapshot.from(track));
@@ -391,15 +394,27 @@ final class CensorOverlayView extends View {
             visualSteering.clear();
             visualLayout.clear();
         }
+        // Held tracks keep the correction of their own observation, even across a
+        // new publication. Cache and text already carry independent world coordinates.
+        if (sourceReference != null && sourceReference.isUnmeasuredFrame()
+                && (sourceCameraX != trackCameraX || sourceCameraY != trackCameraY)) {
+            originShifts.putIfAbsent(sourceReference, new OriginShift(
+                    sourceCameraX - trackCameraX, sourceCameraY - trackCameraY));
+        }
+        Set<RenderSourceReference> retained = originShifts.isEmpty() ? null : new HashSet<>();
         List<RenderTrackSnapshot> snapshots = new ArrayList<>(value.size());
         for (TrackedObject track : value) {
+            OriginShift shift = originShifts.get(track.getRenderSourceReference());
+            if (shift != null) retained.add(track.getRenderSourceReference());
             snapshots.add(RenderTrackSnapshot.fromWorld(
-                    track, trackCameraX, trackCameraY,
+                    track, shift == null ? trackCameraX : trackCameraX + shift.x(),
+                    shift == null ? trackCameraY : trackCameraY + shift.y(),
                     sourceWidth, sourceHeight, viewportWidth, viewportHeight));
         }
         tracksPublishedAtMillis = SystemClock.uptimeMillis();
         captureWidth = Math.max(1, sourceWidth);
         captureHeight = Math.max(1, sourceHeight);
+        if (retained != null) originShifts.keySet().retainAll(retained);
         // Keep original head/body membership for cache refreshes. Feeding previously merged
         // rectangles back into grouping loses head anchors and can bridge neighboring people.
         liveTracks = Collections.unmodifiableList(snapshots);
@@ -791,6 +806,7 @@ final class CensorOverlayView extends View {
         textContentOffsetX = 0;
         textContentOffsetY = 0;
         worldSpaceTracks = false;
+        originShifts.clear();
         worldSpaceText = false;
         viewportMotion.reset(0f, 0f, nowMillis);
         scrollMotionDiagnostics.clear();

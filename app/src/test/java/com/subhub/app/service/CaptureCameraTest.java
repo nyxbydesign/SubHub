@@ -5,6 +5,20 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public final class CaptureCameraTest {
+    @Test public void publicationIncludesOnlyNewlyResolvedMotionWithinTheReceipt() {
+        CaptureCamera camera = new CaptureCamera();
+        var time = CaptureTimeReference.accessibility(true, 100, 145, 150);
+        var tracked = camera.move(0, -180, null, 90, 155);
+        camera.move(0, -250, null, 125, 173);
+        camera.move(0, 330, null, 160, 181);
+        var corrected = camera.backfillOrigin(time, tracked.x(), tracked.y(), tracked.generation());
+        assertEquals(new CaptureCamera.Pose(0, 430, 2), corrected);
+        assertEquals(new CaptureCamera.Pose(0, 100, 3), camera.pose());
+        assertEquals(corrected, camera.backfillOrigin(time, 0, corrected.y(), corrected.generation()));
+        camera.reset();
+        assertNull(camera.backfillOrigin(time, tracked.x(), tracked.y(), tracked.generation()));
+    }
+
     @Test public void refreshReplaysLateEventsOnlyWithinTheOriginalCamera() {
         CaptureCamera camera = new CaptureCamera();
         var request = new CaptureCamera.Request(4, 7, 12, 100, camera.pose());
