@@ -83,6 +83,7 @@ public final class DetectionEngine implements AutoCloseable {
     private int bufferHeight;
     private int[] pixels;
     private float[] inputValues;
+    private ByteBuffer fastInputStorage;
     private FloatBuffer directInput;
     private OnnxTensor inputTensor;
     private Map<String, OnnxTensor> inferenceInputs;
@@ -949,6 +950,7 @@ public final class DetectionEngine implements AutoCloseable {
         pixels = null;
         inputValues = null;
         directInput = null;
+        fastInputStorage = null;
         Bitmap retired = letterbox;
         letterbox = null;
         letterboxCanvas = null;
@@ -960,9 +962,18 @@ public final class DetectionEngine implements AutoCloseable {
         if (bufferWidth == width && bufferHeight == height) return;
         int bytes = inputBytes(width, height);
         closeInputTensor();
+        boolean reusable = latencyPriority && executionBudget == null
+                && width <= MAX_REUSE_EDGE && height <= MAX_REUSE_EDGE;
+        ByteBuffer storage = reusable ? fastInputStorage : null;
         releaseBuffers();
         pixels = new int[width * height];
-        directInput = ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder()).asFloatBuffer();
+        if (storage == null || storage.capacity() < bytes) {
+            storage = ByteBuffer.allocateDirect(bytes).order(ByteOrder.nativeOrder());
+        }
+        // JNI and ORT must see only this shape, even after shrinking from a larger input.
+        storage.limit(bytes);
+        directInput = storage.asFloatBuffer();
+        if (reusable) fastInputStorage = storage;
         bufferWidth = width;
         bufferHeight = height;
     }

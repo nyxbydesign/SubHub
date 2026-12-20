@@ -82,6 +82,7 @@ public final class LegacyFastInputReuseAndroidTest {
             engine.initializeForProvider("CPU");
             assertEquals(null, buffer(engine, "pixels"));
             assertEquals(null, buffer(engine, "directInput"));
+            java.nio.ByteBuffer storage = null;
             for (int height : new int[]{416, 320, 416}) {
                 int width = height == 416 ? 192 : 160;
                 int content = height == 416 ? 187 : 144;
@@ -95,6 +96,11 @@ public final class LegacyFastInputReuseAndroidTest {
                     assertEquals(null, buffer(engine, "letterbox"));
                     assertEquals(null, buffer(engine, "inputValues"));
                     var input = (java.nio.FloatBuffer) buffer(engine, "directInput");
+                    if (storage == null) storage = (java.nio.ByteBuffer) buffer(engine, "fastInputStorage");
+                    org.junit.Assert.assertSame(storage, buffer(engine, "fastInputStorage"));
+                    assertEquals(192 * 416 * 3 * Float.BYTES, storage.capacity());
+                    assertEquals(width * height * 3 * Float.BYTES, storage.limit());
+                    assertEquals(java.nio.ByteOrder.nativeOrder(), input.order());
                     assertEquals(width * height * 3, input.capacity());
                     float[] direct = new float[input.capacity()];
                     var view = input.duplicate();
@@ -118,12 +124,13 @@ public final class LegacyFastInputReuseAndroidTest {
                 assertEquals(Color.GREEN, scaled.getPixel(150, 150));
                 engine.setConfig(config.toBuilder().inferenceResolution(480).build());
                 assertTrue(scaled.isRecycled());
+                assertEquals(null, buffer(engine, "fastInputStorage"));
                 assertEquals(null, buffer(engine, "directInput"));
                 engine.detect(small);
                 assertEquals(480, ((Bitmap) buffer(engine, "letterbox")).getHeight());
             } finally { small.recycle(); }
         }
-        for (String name : new String[]{"pixels", "inputValues", "directInput", "letterbox", "letterboxCanvas"}) {
+        for (String name : new String[]{"pixels", "inputValues", "directInput", "fastInputStorage", "letterbox", "letterboxCanvas"}) {
             assertEquals(null, buffer(engine, name));
         }
     }
