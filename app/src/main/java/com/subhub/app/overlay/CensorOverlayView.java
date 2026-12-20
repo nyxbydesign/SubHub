@@ -463,7 +463,9 @@ final class CensorOverlayView extends View {
     private void updateVisualSteeringForDisplay(long nowMillis) {
         Set<Integer> visualIds = new HashSet<>();
         for (RenderTrackSnapshot track : tracks) {
-            if (track.isCached()) continue;
+            // Layout already owns the complete footprint, including singletons.
+            // Steering an ignored target would keep posting frames after the camera stops.
+            if (track.isCached() || track.isConsolidated()) continue;
             visualIds.add(track.id());
             updateSteeringReference(visualSteering, visualReferences, track);
             visualSteering.updateTarget(track.id(), track.box(), captureWidth, captureHeight,
@@ -1691,7 +1693,7 @@ final class CensorOverlayView extends View {
                     track.id(), captureWidth, captureHeight, activeRenderTimeMillis);
             if (steered != null) return track.preserveGroupCoverage(steered);
         }
-        return track.preserveGroupCoverage(track.predict(ageMs, maxExtrapolationMs));
+        return track.predict(ageMs, maxExtrapolationMs);
     }
 
     private BBox textBox(RenderTrackSnapshot track) {

@@ -244,6 +244,35 @@ public final class CensorOverlayViewTest {
         view.release();
     }
 
+    @Test public void fixedWorldMasksDoNotKeepSteeringAfterTheCameraStops() throws Exception {
+        CensorOverlayView view = new CensorOverlayView(ApplicationProvider.getApplicationContext());
+        try {
+            view.setAppearance(new CensorAppearance(
+                    CensorAppearance.Type.BOX, 100, 0f, false, false,
+                    CensorAppearance.BorderEffect.CLASSIC, false, Color.MAGENTA,
+                    List.of(), false, 100, "rectangle", "SubHub", "Blocked"));
+            view.setMaxExtrapolationMs(0f);
+            view.measure(exactly(100), exactly(100));
+            view.layout(0, 0, 100, 100);
+            var tracker = new ObjectTracker(DetectorConfig.builder().build());
+            var tracks = tracker.update(List.of(new Detection(
+                    "EXPOSED_A", "EXPOSED", 1f, new BBox(10, 20, 20, 20), true, true)));
+            Field field = CensorOverlayView.class.getDeclaredField("visualSteering");
+            field.setAccessible(true);
+            ContinuousTrackSteering steering = (ContinuousTrackSteering) field.get(view);
+            for (int y : new int[]{20, 60, 20}) {
+                view.setWorldTracks(tracks, 100, 100, null,
+                        0, y - 20, 0, y - 20, 100, 100, null);
+                Bitmap frame = draw(view, 100, 100);
+                try {
+                    assertEquals(Color.BLACK, frame.getPixel(20, y + 10));
+                    assertEquals(Color.TRANSPARENT, frame.getPixel(20, 90 - y));
+                    assertEquals(0, steering.size());
+                } finally { frame.recycle(); }
+            }
+        } finally { view.release(); }
+    }
+
     @Test public void worldSpaceBirthSharesTheEstablishedTrackCamera() {
         Context context = ApplicationProvider.getApplicationContext();
         CensorOverlayView view = new CensorOverlayView(context);

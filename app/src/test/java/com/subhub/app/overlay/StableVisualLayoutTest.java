@@ -152,6 +152,16 @@ public final class StableVisualLayoutTest {
         assertEquals(group.box(), group.preserveGroupCoverage(new BBox(100, 1200, 100, 200)));
     }
 
+    @Test public void layoutOwnsPredictionEvenWhenTheInputTrackHasVelocity() {
+        var input = new RenderTrackSnapshot(7, "face", new BBox(30, 400, 160, 160), 1, 1, false);
+        assertTrue(input.isMoving());
+        assertEquals(new BBox(46, 416, 160, 160), input.predict(16, 32));
+        var rendered = new StableVisualLayout().update(List.of(input), 0, 100).get(0);
+        assertTrue(rendered.isConsolidated());
+        assertFalse(rendered.isMoving());
+        assertSame(rendered.box(), rendered.predict(16, 32));
+    }
+
     @Test public void settledSingletonDoesNotAnimateEverySmallGeometryCorrection() {
         StableVisualLayout layout = new StableVisualLayout();
         RenderTrackSnapshot rendered = layout.update(List.of(box(1, "face", 100, 100, 100, 100)), .2f, 100).get(0);

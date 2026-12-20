@@ -167,6 +167,7 @@ final class RenderTrackSnapshot {
     float velocityXPerMs() { return velocityXPerMs; }
     float velocityYPerMs() { return velocityYPerMs; }
     boolean isCached() { return cached; }
+    boolean isConsolidated() { return consolidated; }
     RenderSourceReference reference() { return reference; }
     BBox associationBox() { return associationBox; }
     boolean paddingApplied() { return paddingApplied; }
@@ -201,7 +202,7 @@ final class RenderTrackSnapshot {
     BBox predict(float ageMs, float maxExtrapolationMs) {
         // Accessibility/OCR rectangles already follow content through the viewport transform.
         // Extrapolating classifier geometry turns tiny line-bound changes into visible drift.
-        if ("text_smut".equals(category)) return box;
+        if (consolidated || "text_smut".equals(category)) return box;
         float predictionMs = Math.max(0f, Math.min(ageMs, maxExtrapolationMs));
         return new BBox(
                 Math.max(0, Math.round(box.getX() + velocityXPerMs * predictionMs)),
@@ -211,7 +212,7 @@ final class RenderTrackSnapshot {
     }
 
     boolean isMoving() {
-        return !"text_smut".equals(category)
+        return !consolidated && !"text_smut".equals(category)
                 && (Math.abs(velocityXPerMs) >= 0.005f
                 || Math.abs(velocityYPerMs) >= 0.005f);
     }
