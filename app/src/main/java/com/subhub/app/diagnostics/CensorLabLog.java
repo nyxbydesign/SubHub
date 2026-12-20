@@ -1,6 +1,7 @@
 package com.subhub.app.diagnostics;
 
 import android.util.Log;
+import com.subhub.app.BuildConfig;
 
 /** Mirrors selected, sanitized performance log lines into an explicit Censor Lab session. */
 public final class CensorLabLog {
@@ -13,6 +14,12 @@ public final class CensorLabLog {
     };
 
     private CensorLabLog() {}
+
+    /** Check before assembling high-frequency records on the scroll and draw paths. */
+    public static boolean motionTracing() {
+        return BuildConfig.DEBUG || CensorLabRecorder.isActive()
+                || Log.isLoggable("CensorMotion", Log.DEBUG);
+    }
 
     public static int i(String tag, String message) {
         int result = Log.i(tag, message);

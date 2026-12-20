@@ -714,7 +714,7 @@ final class AccessibilityLegacyPipeline {
     private final Runnable settledScrollTrace = () -> {
         long now = SystemClock.uptimeMillis();
         long idleMs = now - lastScrollTraceEventUptime;
-        if (lastScrollTraceEventUptime > 0L && idleMs >= MOTION_SETTLE_MS) {
+        if (lastScrollTraceEventUptime > 0L && idleMs >= MOTION_SETTLE_MS && CensorLabLog.motionTracing()) {
             CensorLabLog.i(TAG, "SCROLL_IDLE id=" + scrollTraceId + " afterLastEventMs=" + idleMs
                     + " durationMs=" + (now - scrollTraceStartedUptime));
         }
@@ -4162,7 +4162,7 @@ final class AccessibilityLegacyPipeline {
         scrollHistory = new ScrollHistory();
         scrollInputGeneration.incrementAndGet();
         if (scrollLookup != null) {
-            if (scrollLookup.outstanding() > 1) CensorLabLog.i(TAG, "SCROLL_LOOKUP_GAP reason=" + reason);
+            if (scrollLookup.outstanding() > 1) traceScrollGap(reason);
             scrollLookup.invalidate();
         }
     }
@@ -4317,12 +4317,16 @@ final class AccessibilityLegacyPipeline {
             long motionProducerToken) {
         long gap = lastScrollTraceEventUptime <= 0L
                 ? Long.MAX_VALUE : nowUptime - lastScrollTraceEventUptime;
+        // The fallback estimator needs the event clock even without a trace.
+        lastScrollTraceEventUptime = nowUptime;
         if (gap > 250L) {
             scrollTraceId++;
             scrollTraceStartedUptime = nowUptime;
+        }
+        if (!CensorLabLog.motionTracing()) return;
+        if (gap > 250L) {
             CensorLabLog.i(TAG, "SCROLL_START id=" + scrollTraceId + " source=" + source);
         }
-        lastScrollTraceEventUptime = nowUptime;
         CensorLabLog.i(TAG, "SCROLL_EVENT id=" + scrollTraceId + " source=" + source
                 + " gapMs=" + (gap == Long.MAX_VALUE ? 0L : gap)
                 + " eventAgeMs=" + eventAgeMs
@@ -4455,7 +4459,7 @@ final class AccessibilityLegacyPipeline {
                             cacheSourceWidth, cacheSourceHeight,
                             cacheCamera.scrollX, cacheCamera.scrollY,
                             cacheViewport.width(), cacheViewport.height());
-                    CensorLabLog.i(TAG, "WORLD_CACHE_REENTRY candidates=" + cachedForFrame.size()
+                    if (CensorLabLog.motionTracing()) CensorLabLog.i(TAG, "WORLD_CACHE_REENTRY candidates=" + cachedForFrame.size()
                             + " generation=" + expectedMotionGeneration
                             + " camera=" + cacheCamera.scrollX + ',' + cacheCamera.scrollY
                             + " documentEpoch=" + cacheDocument);
@@ -5689,7 +5693,7 @@ final class AccessibilityLegacyPipeline {
                     traceScrollLookup(pending, "stale", 0L);
                     if (scrollLookupExternalCurrent(pending)
                             && pending.documentEpoch != visualDocumentEpoch.get()) {
-                        CensorLabLog.i(TAG, "SCROLL_LOOKUP_GAP reason=unresolved-document");
+                        traceScrollGap("unresolved-document");
                     }
                     settledInferenceNeeded.set(true);
                     queueSettledCapture();
@@ -5707,6 +5711,10 @@ final class AccessibilityLegacyPipeline {
         }, lease::release)) lease.release();
     }
 
+    private void traceScrollGap(String reason) {
+        if (CensorLabLog.motionTracing()) CensorLabLog.i(TAG, "SCROLL_LOOKUP_GAP reason=" + reason);
+    }
+
     private void recoverScrollLookupGap(PendingScrollEvent origin, String reason) {
         if (!running || !recognitionActive || !scrollLookupExternalCurrent(origin)) return;
         // Missing unknown-producer deltas cannot be coalesced or silently treated as zero motion.
@@ -5720,13 +5728,13 @@ final class AccessibilityLegacyPipeline {
                                     activeApplicationWindowId.get(), foregroundPackage)
                             || origin.documentEpoch != visualDocumentEpoch.get()) {
                         if ("explicit-discontinuity".equals(reason)) {
-                            CensorLabLog.i(TAG, "SCROLL_LOOKUP_GAP reason=stale-direct-reset");
+                            traceScrollGap("stale-direct-reset");
                         } else {
                             traceScrollLookup(origin, "stale", 0L);
                         }
                         return;
                     }
-                    CensorLabLog.i(TAG, "SCROLL_LOOKUP_GAP reason=" + reason);
+                    traceScrollGap(reason);
                     resetScrollCompensation();
                 }
             }
@@ -5737,6 +5745,7 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void traceScrollLookup(PendingScrollEvent pending, String status, long callbackUs) {
+        if (!CensorLabLog.motionTracing()) return;
         // Queue admission can race the worker. Its record describes admission, not a partial
         // sample of concurrently changing completion clocks.
         boolean admission = status.equals("queued") || status.equals("rejected");
@@ -5804,11 +5813,13 @@ final class AccessibilityLegacyPipeline {
         // to the actually observed producer so an explicit-delta callback cannot overwrite
         // another node's absolute-position baseline and manufacture multi-viewport jumps.
         long observedMotionToken = surfaceIdentity.telemetryToken();
-        CensorLabLog.i(TAG, ScrollMetadataTrace.encode(event.getEventTime(), observedMotionToken,
-                ScrollMetadataTrace.classKind(event.getClassName()), event.getScrollX(), event.getScrollY(),
-                event.getMaxScrollX(), event.getMaxScrollY(), event.getFromIndex(), event.getToIndex(),
-                event.getItemCount(), Build.VERSION.SDK_INT >= 28 ? event.getScrollDeltaX() : -1,
-                Build.VERSION.SDK_INT >= 28 ? event.getScrollDeltaY() : -1, surfaceIdentity));
+        if (CensorLabLog.motionTracing()) {
+            CensorLabLog.i(TAG, ScrollMetadataTrace.encode(event.getEventTime(), observedMotionToken,
+                    ScrollMetadataTrace.classKind(event.getClassName()), event.getScrollX(), event.getScrollY(),
+                    event.getMaxScrollX(), event.getMaxScrollY(), event.getFromIndex(), event.getToIndex(),
+                    event.getItemCount(), Build.VERSION.SDK_INT >= 28 ? event.getScrollDeltaX() : -1,
+                    Build.VERSION.SDK_INT >= 28 ? event.getScrollDeltaY() : -1, surfaceIdentity));
+        }
         String motionSurface = observedMotionToken == 0L
                 ? AccessibilityScrollMotionResolver.surfaceKey(event)
                 : "event:" + Long.toUnsignedString(observedMotionToken, 16);

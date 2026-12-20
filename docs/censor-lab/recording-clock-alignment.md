@@ -1,5 +1,11 @@
 # Recording clocks and native analysis dependencies
 
+Debug builds and active Censor Lab sessions emit detailed scroll and overlay motion records.
+For release logcat collection outside a session, enable the `CensorMotion` tag at DEBUG before
+the gesture and restore its previous setting after collection. This enables both the
+`ScreenshotA11y` scroll records and the corresponding `CensorMotion` draw records.
+Missing motion records in an ordinary release log cannot establish that no scrolling occurred.
+
 Android screenrecord output is variable-frame-rate. Average FPS is not an exact mapping from
 frame index to screenshot timestamps. Prefer validated Winscope timing metadata when present;
 scripts/screenrecord_timestamps.py accepts version2 and requires one unique metadata payload,

@@ -488,7 +488,7 @@ final class CensorOverlayView extends View {
             int selectedLiveCount,
             int rawCacheCount,
             int selectedCacheCount) {
-        if (inputCount <= outputCount) return;
+        if (inputCount <= outputCount || !dependencies.motionTracing()) return;
         long now = SystemClock.uptimeMillis();
         if (inputCount == lastConsolidationInput
                 && outputCount == lastConsolidationOutput
@@ -1774,7 +1774,8 @@ final class CensorOverlayView extends View {
         motionInputUptime = now;
         // An empty scene still advances both cameras, but owns no future draw.
         motionDrawPending = !tracks.isEmpty() || !textTracks.isEmpty();
-        if (forceTrace || now - lastMotionTraceInputUptime >= MOTION_TRACE_INTERVAL_MS) {
+        if ((forceTrace || now - lastMotionTraceInputUptime >= MOTION_TRACE_INTERVAL_MS)
+                && dependencies.motionTracing()) {
             lastMotionTraceInputUptime = now;
             dependencies.trace(MOTION_TAG, "INPUT seq=" + motionSequence + " source=" + source
                     + " dx=" + Math.round(dx) + " dy=" + Math.round(dy)
@@ -1787,10 +1788,14 @@ final class CensorOverlayView extends View {
     }
 
     private void traceRenderedMotion(boolean animationActive) {
+        boolean drawn = motionDrawPending;
+        boolean settled = motionAnimationWasActive && !animationActive;
+        motionDrawPending = false;
+        motionAnimationWasActive = animationActive;
+        if ((!drawn && !settled) || !dependencies.motionTracing()) return;
         long now = SystemClock.uptimeMillis();
         long presentationTime = activeRenderTimeMillis;
-        if (motionDrawPending) {
-            motionDrawPending = false;
+        if (drawn) {
             dependencies.trace(MOTION_TAG, "DRAW seq=" + motionSequence + " inputToDrawMs="
                     + Math.max(0L, now - motionInputUptime)
                     + " drawClock=uptime inputToPresentationMs="
@@ -1802,13 +1807,12 @@ final class CensorOverlayView extends View {
                     + Math.round(renderViewportLeadY)
                     + " renderTickMs=" + renderTickMillis);
         }
-        if (motionAnimationWasActive && !animationActive) {
+        if (settled) {
             dependencies.trace(MOTION_TAG, "SETTLED seq=" + motionSequence + " inputToSettledMs="
                     + Math.max(0L, now - motionInputUptime)
                     + " visual=" + Math.round(renderContentOffsetX) + ','
                     + Math.round(renderContentOffsetY));
         }
-        motionAnimationWasActive = animationActive;
     }
 
     private void stopFrameCallback() {

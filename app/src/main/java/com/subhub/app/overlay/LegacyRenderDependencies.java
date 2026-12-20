@@ -161,6 +161,7 @@ public final class LegacyRenderDependencies implements AutoCloseable {
     boolean tracksNativeRetirement() { return managed || ordinaryAccessibility(); }
     boolean open() { return callbacks.open(); }
     boolean labActive() { return !internal && CensorLabCensorSession.isActive(); }
+    boolean motionTracing() { return !internal && CensorLabLog.motionTracing(); }
     void trace(String tag, String message) { if (!internal) CensorLabLog.i(tag, message); }
 
     /** Main, inside the registered configuration-adoption receiver. Never starts decode before ACK. */
