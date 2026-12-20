@@ -482,6 +482,33 @@ public final class SceneMotionIntegrationAndroidTest {
         }
     }
 
+    @Test public void reloadRetiresOnlyUndeliveredFrameMotion() throws Exception {
+        var service = freshPipeline();
+        AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
+        ((java.util.concurrent.atomic.AtomicInteger) field(service, "activeApplicationWindowId")).set(7);
+        long epoch = ((CaptureEpoch) field(service, "captureEpoch")).token();
+        var request = service.bindCapture(epoch, 7, 100);
+        var shown = service.commitFrameMotion(request, 8, -240, request.baseline().generation(), 110, 125);
+        assertTrue(service.claimFrameShift(request, shown.generation(), true));
+        var pending = service.commitFrameMotion(request, -4, -180, shown.generation(), 150, 165);
+        var reversal = service.commitScrollMotion(0, 70, null, 170, 180);
+        assertEquals(350, reversal.y());
+
+        service.invalidateProvisionalDocument();
+        var fresh = service.bindCapture(epoch, 7, 200);
+        assertEquals(-8, fresh.baseline().x());
+        assertEquals(170, fresh.baseline().y());
+        assertFalse(service.claimFrameShift(request, pending.generation(), true));
+        assertNull(((CaptureCamera) field(service, "cameraState")).resolve(request,
+                CaptureTimeReference.accessibility(true, 100, 160, 165)));
+        var next = service.commitFrameMotion(fresh, 0, 40, fresh.baseline().generation(), 210, 220);
+        assertEquals(130, next.y());
+        assertTrue(service.claimFrameShift(fresh, next.generation(), true));
+        assertFalse(service.claimFrameShift(fresh, next.generation(), true));
+        service.invalidateProvisionalDocument();
+        assertEquals(next, service.scrollSnapshot());
+    }
+
     @Test public void reloadWhileFrameWaitsForCameraRejectsOldDisplacement() throws Exception {
         var service = freshPipeline();
         AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());

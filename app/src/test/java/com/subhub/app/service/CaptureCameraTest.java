@@ -5,6 +5,34 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public final class CaptureCameraTest {
+    @Test public void rejectionAndResetCannotUndoAnotherFrameOrAnEvent() {
+        CaptureCamera camera = new CaptureCamera();
+        var first = camera.moveFrame(10, -180, 0, 100, 110);
+        var second = camera.moveFrame(-3, 80, first.generation(), 120, 130);
+        camera.move(0, -42, null, 140, 145);
+        assertFalse(camera.finishFrame(first.generation(), false));
+        assertEquals(3, camera.pose().x());
+        assertEquals(-38, camera.pose().y());
+        assertTrue(camera.finishFrame(second.generation(), true));
+        camera.retirePendingFrames();
+        assertEquals(-38, camera.pose().y());
+        var pending = camera.moveFrame(0, 20, camera.pose().generation(), 150, 155);
+        var reset = camera.reset();
+        assertFalse(camera.finishFrame(pending.generation(), false));
+        assertEquals(reset, camera.pose());
+    }
+
+    @Test public void oppositeUndeliveredShiftsStillFenceIntermediateRequests() {
+        CaptureCamera camera = new CaptureCamera();
+        var first = camera.moveFrame(0, -180, 0, 100, 110);
+        var between = new CaptureCamera.Request(1, 2, 3, 115, first);
+        camera.moveFrame(0, 180, first.generation(), 120, 130);
+        camera.retirePendingFrames();
+        assertEquals(0, camera.pose().y());
+        assertNull(camera.resolve(between, CaptureTimeReference.accessibility(true, 115, 118, 120)));
+        assertFalse(camera.finishFrame(first.generation(), true));
+    }
+
     @Test public void publicationIncludesOnlyNewlyResolvedMotionWithinTheReceipt() {
         CaptureCamera camera = new CaptureCamera();
         var time = CaptureTimeReference.accessibility(true, 100, 145, 150);

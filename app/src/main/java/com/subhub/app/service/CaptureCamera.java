@@ -25,6 +25,37 @@ final class CaptureCamera {
     private volatile Pose current = new Pose(0, 0, 0);
     private long resetGeneration;
 
+    // Image motion commits on the capture worker. Only the main thread can claim
+    // the corresponding overlay shift. Event motion already runs there.
+    private record Shift(int dx, int dy) {}
+    private final java.util.Map<Long, Shift> pendingFrames = new java.util.HashMap<>();
+
+    synchronized Pose moveFrame(int dx, int dy, long expected, long effectiveAt, long receivedAt) {
+        Pose next = move(dx, dy, expected, effectiveAt, receivedAt);
+        if (next != null) pendingFrames.put(next.generation(), new Shift(dx, dy));
+        return next;
+    }
+
+    synchronized boolean finishFrame(long generation, boolean deliver) {
+        Shift pending = pendingFrames.remove(generation);
+        if (pending == null) return false;
+        if (!deliver) rebase(current.x() + pending.dx(), current.y() + pending.dy());
+        return deliver;
+    }
+
+    synchronized void retirePendingFrames() {
+        if (pendingFrames.isEmpty()) return;
+        long x = current.x(), y = current.y();
+        for (Shift pending : pendingFrames.values()) {
+            x += pending.dx();
+            y += pending.dy();
+        }
+        pendingFrames.clear();
+        // This is a new origin, not a compensating scroll. Old requests may no
+        // longer replay across it, even when opposing shifts sum to zero.
+        rebase(x, y);
+    }
+
     Pose pose() { return current; }
 
     synchronized Pose move(int dx, int dy, Long expectedGeneration,
@@ -39,9 +70,14 @@ final class CaptureCamera {
     }
 
     synchronized Pose reset() {
+        pendingFrames.clear();
+        return rebase(0, 0);
+    }
+
+    private Pose rebase(long x, long y) {
         timeline.clear();
         resetGeneration = current.generation() + 1;
-        current = new Pose(0, 0, resetGeneration);
+        current = new Pose(x, y, resetGeneration);
         return current;
     }
 

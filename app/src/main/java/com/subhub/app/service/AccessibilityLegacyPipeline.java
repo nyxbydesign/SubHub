@@ -4050,29 +4050,31 @@ final class AccessibilityLegacyPipeline {
         long document;
         boolean changed;
         boolean producerChanged;
-        synchronized (worldCacheLock) {
-            changed = !safe.equals(activeScrollSurfaceKey);
-            int nextWindowId = identity == null ? -1 : identity.windowId;
-            long nextTelemetryToken = identity == null ? 0L : identity.telemetryToken();
-            producerChanged = !changed && (activeScrollSurfaceWindowId != nextWindowId
-                    || activeScrollTelemetryToken != nextTelemetryToken);
-            boolean confirmingProvisional = activeScrollSurfaceProvisional
-                    && activeScrollSurfaceWindowId == nextWindowId
-                    && identity != null && identity.isCacheable();
-            if (producerChanged || changed && !confirmingProvisional) fenceScrollInputs("owner-change");
-            removed = changed ? contentSpaceRegionCache.clear() : 0;
-            if (changed || producerChanged) qualityBackfillCoordinator.clear();
-            activeScrollSurfaceKey = safe;
-            activeScrollSurfaceWindowId = nextWindowId;
-            activeScrollTelemetryToken = nextTelemetryToken;
-            activeScrollSurfaceProvisional = false;
-            activeScrollSurfaceConfidence = identity == null
-                    ? AccessibilitySurfaceIdentityResolver.CONFIDENCE_LOW
-                    : identity.confidence;
-            activeScrollSurfaceLastTrustedUptime = Math.max(0L, trustedAtUptime);
-            activeScrollSurfaceLowReuseCount = 0;
-            document = changed ? advanceVisualDocument()
-                    : visualDocumentEpoch.get();
+        synchronized (cameraState) {
+            synchronized (worldCacheLock) {
+                changed = !safe.equals(activeScrollSurfaceKey);
+                int nextWindowId = identity == null ? -1 : identity.windowId;
+                long nextTelemetryToken = identity == null ? 0L : identity.telemetryToken();
+                producerChanged = !changed && (activeScrollSurfaceWindowId != nextWindowId
+                        || activeScrollTelemetryToken != nextTelemetryToken);
+                boolean confirmingProvisional = activeScrollSurfaceProvisional
+                        && activeScrollSurfaceWindowId == nextWindowId
+                        && identity != null && identity.isCacheable();
+                if (producerChanged || changed && !confirmingProvisional) fenceScrollInputs("owner-change");
+                removed = changed ? contentSpaceRegionCache.clear() : 0;
+                if (changed || producerChanged) qualityBackfillCoordinator.clear();
+                activeScrollSurfaceKey = safe;
+                activeScrollSurfaceWindowId = nextWindowId;
+                activeScrollTelemetryToken = nextTelemetryToken;
+                activeScrollSurfaceProvisional = false;
+                activeScrollSurfaceConfidence = identity == null
+                        ? AccessibilitySurfaceIdentityResolver.CONFIDENCE_LOW
+                        : identity.confidence;
+                activeScrollSurfaceLastTrustedUptime = Math.max(0L, trustedAtUptime);
+                activeScrollSurfaceLowReuseCount = 0;
+                document = changed ? advanceVisualDocument()
+                        : visualDocumentEpoch.get();
+            }
         }
         if (producerChanged) {
             qualityWake.cancel();
@@ -4098,20 +4100,22 @@ final class AccessibilityLegacyPipeline {
             String expectedActiveSurface) {
         int removed;
         long document;
-        synchronized (worldCacheLock) {
-            if (!Objects.equals(activeScrollSurfaceKey, expectedActiveSurface)) return;
-            if (activeScrollSurfaceKey == null || activeScrollSurfaceKey.isEmpty()) return;
-            fenceScrollInputs("unstable-owner");
-            removed = contentSpaceRegionCache.clear();
-            qualityBackfillCoordinator.clear();
-            activeScrollSurfaceKey = "";
-            activeScrollSurfaceWindowId = -1;
-            activeScrollTelemetryToken = 0L;
-            activeScrollSurfaceProvisional = false;
-            activeScrollSurfaceConfidence = AccessibilitySurfaceIdentityResolver.CONFIDENCE_LOW;
-            activeScrollSurfaceLastTrustedUptime = 0L;
-            activeScrollSurfaceLowReuseCount = 0;
-            document = advanceVisualDocument();
+        synchronized (cameraState) {
+            synchronized (worldCacheLock) {
+                if (!Objects.equals(activeScrollSurfaceKey, expectedActiveSurface)) return;
+                if (activeScrollSurfaceKey == null || activeScrollSurfaceKey.isEmpty()) return;
+                fenceScrollInputs("unstable-owner");
+                removed = contentSpaceRegionCache.clear();
+                qualityBackfillCoordinator.clear();
+                activeScrollSurfaceKey = "";
+                activeScrollSurfaceWindowId = -1;
+                activeScrollTelemetryToken = 0L;
+                activeScrollSurfaceProvisional = false;
+                activeScrollSurfaceConfidence = AccessibilitySurfaceIdentityResolver.CONFIDENCE_LOW;
+                activeScrollSurfaceLastTrustedUptime = 0L;
+                activeScrollSurfaceLowReuseCount = 0;
+                document = advanceVisualDocument();
+            }
         }
         invalidateCurrentScene("world-surface-low-confidence");
         qualityWake.cancel();
@@ -4133,18 +4137,20 @@ final class AccessibilityLegacyPipeline {
         main.post(() -> { if (overlay != null) overlay.clearPersonCoverage(); });
         int removed;
         long document;
-        synchronized (worldCacheLock) {
-            fenceScrollInputs("document-change");
-            removed = contentSpaceRegionCache.clear();
-            qualityBackfillCoordinator.clear();
-            activeScrollSurfaceKey = "";
-            activeScrollSurfaceWindowId = -1;
-            activeScrollTelemetryToken = 0L;
-            activeScrollSurfaceProvisional = false;
-            activeScrollSurfaceConfidence = AccessibilitySurfaceIdentityResolver.CONFIDENCE_LOW;
-            activeScrollSurfaceLastTrustedUptime = 0L;
-            activeScrollSurfaceLowReuseCount = 0;
-            document = advanceVisualDocument();
+        synchronized (cameraState) {
+            synchronized (worldCacheLock) {
+                fenceScrollInputs("document-change");
+                removed = contentSpaceRegionCache.clear();
+                qualityBackfillCoordinator.clear();
+                activeScrollSurfaceKey = "";
+                activeScrollSurfaceWindowId = -1;
+                activeScrollTelemetryToken = 0L;
+                activeScrollSurfaceProvisional = false;
+                activeScrollSurfaceConfidence = AccessibilitySurfaceIdentityResolver.CONFIDENCE_LOW;
+                activeScrollSurfaceLastTrustedUptime = 0L;
+                activeScrollSurfaceLowReuseCount = 0;
+                document = advanceVisualDocument();
+            }
         }
         // A structural reset starts a new document even if Android reuses the same application
         // window. Let the next screenshot establish a fresh document-scoped provisional surface;
@@ -4158,8 +4164,11 @@ final class AccessibilityLegacyPipeline {
     }
 
     private long advanceVisualDocument() {
-        synchronized (worldCacheLock) {
-            return visualDocumentEpoch.incrementAndGet();
+        synchronized (cameraState) {
+            synchronized (worldCacheLock) {
+                cameraState.retirePendingFrames();
+                return visualDocumentEpoch.incrementAndGet();
+            }
         }
     }
 
@@ -4259,8 +4268,10 @@ final class AccessibilityLegacyPipeline {
     // under the same ownership boundary as reset, without holding it during platform I/O.
     CaptureCamera.Request bindCapture(long epoch, int window, long admittedAt) {
         synchronized (sceneLifecycleLock) {
-            return new CaptureCamera.Request(epoch, visualDocumentEpoch.get(), window,
-                    admittedAt, cameraState.pose());
+            synchronized (cameraState) {
+                return new CaptureCamera.Request(epoch, visualDocumentEpoch.get(), window,
+                        admittedAt, cameraState.pose());
+            }
         }
     }
 
@@ -4280,7 +4291,8 @@ final class AccessibilityLegacyPipeline {
             synchronized (worldCacheLock) {
                 if (!request.matches(captureEpoch.token(), visualDocumentEpoch.get(),
                         activeApplicationWindowId.get())) return null;
-                return commitScrollMotion(dx, dy, expectedGeneration, effectiveAt, receivedAt);
+                if (hasPendingScrollLookup()) return null;
+                return cameraState.moveFrame(dx, dy, expectedGeneration, effectiveAt, receivedAt);
             }
         }
     }
@@ -4289,10 +4301,15 @@ final class AccessibilityLegacyPipeline {
             int dx, int dy, long expectedGeneration, long effectiveAt, long receivedAt) {
         OverlayController target = overlay;
         CaptureCamera.Pose applied = commitFrameMotion(request, dx, dy, expectedGeneration, effectiveAt, receivedAt);
-        if (applied != null) {
-            applyScrollMotion(dx, dy, request, target, false, Integer.MAX_VALUE, effectiveAt, receivedAt, applied.generation());
+        if (applied == null) return null;
+        boolean handedOff = false;
+        try {
+            handedOff = applyScrollMotion(dx, dy, request, target, false, Integer.MAX_VALUE,
+                    effectiveAt, receivedAt, applied.generation());
+            return handedOff ? applied : null;
+        } finally {
+            if (!handedOff) cameraState.finishFrame(applied.generation(), false);
         }
-        return applied;
     }
 
     private void applyEventMotion(int dx, int dy, boolean allowPrediction, int remainingY,
@@ -4384,7 +4401,7 @@ final class AccessibilityLegacyPipeline {
         if (!started) touchInteractionActive = false;
     }
 
-    private void applyScrollMotion(
+    private boolean applyScrollMotion(
             int dx,
             int dy,
             CaptureCamera.Request frameRequest,
@@ -4453,9 +4470,9 @@ final class AccessibilityLegacyPipeline {
         Runnable moveOverlay = () -> {
             // A newer delta in this document does not supersede an earlier incremental shift.
             // A new document or overlay must never inherit an old frame's queued offset.
-            if (frameRequest != null && !frameRequest.matches(captureEpoch.token(),
-                    visualDocumentEpoch.get(), activeApplicationWindowId.get())) return;
-            if (recognitionActive && target != null && target == overlay) {
+            boolean active = recognitionActive && target != null && target == overlay;
+            if (frameRequest != null && !claimFrameShift(frameRequest, expectedMotionGeneration, active)) return;
+            if (active) {
                 if (publishCacheWindow
                         && cameraState.pose().generation() == expectedMotionGeneration
                         && isCurrentVisualDocument(cacheDocument, cacheSurface)) {
@@ -4476,8 +4493,17 @@ final class AccessibilityLegacyPipeline {
                 }
             }
         };
-        if (frameRequest == null || Looper.myLooper() == main.getLooper()) moveOverlay.run();
-        else main.post(moveOverlay);
+        if (frameRequest != null && Looper.myLooper() != main.getLooper()) return main.post(moveOverlay);
+        moveOverlay.run();
+        return true;
+    }
+
+    boolean claimFrameShift(CaptureCamera.Request request, long generation, boolean active) {
+        synchronized (cameraState) {
+            boolean current = active && request.matches(captureEpoch.token(),
+                    visualDocumentEpoch.get(), activeApplicationWindowId.get());
+            return cameraState.finishFrame(generation, current);
+        }
     }
 
     private void resetTextConfirmationForMotion() {
@@ -6125,18 +6151,20 @@ final class AccessibilityLegacyPipeline {
         if (!provisional.valid()) return;
         int removed;
         long document;
-        synchronized (worldCacheLock) {
-            if (activeScrollSurfaceKey != null && !activeScrollSurfaceKey.isEmpty()) return;
-            removed = contentSpaceRegionCache.clear();
-            qualityBackfillCoordinator.clear();
-            activeScrollSurfaceKey = provisional.key();
-            activeScrollSurfaceWindowId = provisional.windowId();
-            activeScrollTelemetryToken = provisional.telemetryToken();
-            activeScrollSurfaceProvisional = true;
-            activeScrollSurfaceConfidence = AccessibilitySurfaceIdentityResolver.CONFIDENCE_LOW;
-            activeScrollSurfaceLastTrustedUptime = 0L;
-            activeScrollSurfaceLowReuseCount = 0;
-            document = advanceVisualDocument();
+        synchronized (cameraState) {
+            synchronized (worldCacheLock) {
+                if (activeScrollSurfaceKey != null && !activeScrollSurfaceKey.isEmpty()) return;
+                removed = contentSpaceRegionCache.clear();
+                qualityBackfillCoordinator.clear();
+                activeScrollSurfaceKey = provisional.key();
+                activeScrollSurfaceWindowId = provisional.windowId();
+                activeScrollTelemetryToken = provisional.telemetryToken();
+                activeScrollSurfaceProvisional = true;
+                activeScrollSurfaceConfidence = AccessibilitySurfaceIdentityResolver.CONFIDENCE_LOW;
+                activeScrollSurfaceLastTrustedUptime = 0L;
+                activeScrollSurfaceLowReuseCount = 0;
+                document = advanceVisualDocument();
+            }
         }
         invalidateCurrentScene("world-surface-provisional");
         qualityWake.cancel();
