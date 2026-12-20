@@ -613,22 +613,13 @@ public final class SceneMotionIntegrationAndroidTest {
     }
 
     @Test public void completedPresentationIsCoalescedBeforeBlockedMainAndReleasedOnce() throws Exception {
-        AccessibilityLegacyPipeline service = freshPipeline();
         java.util.ArrayDeque<Runnable> ticks = new java.util.ArrayDeque<>();
         java.util.ArrayList<Integer> presented = new java.util.ArrayList<>();
         java.util.concurrent.atomic.AtomicInteger released = new java.util.concurrent.atomic.AtomicInteger();
         java.util.concurrent.atomic.AtomicReference<Throwable> mainFailure = new java.util.concurrent.atomic.AtomicReference<>();
         java.util.concurrent.CountDownLatch blocked = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.CountDownLatch unblock = new java.util.concurrent.CountDownLatch(1);
-        LatestFrameBroker<Object> broker = new LatestFrameBroker<>(ticks::addLast,
-                packet -> invokePresentationPacket(packet, "present"),
-                packet -> invokePresentationPacket(packet, "dispose"), 1);
-        Field presenter = AccessibilityLegacyPipeline.class.getDeclaredField("scenePresenter");
-        presenter.setAccessible(true);
-        presenter.set(service, broker);
-        Method submit = AccessibilityLegacyPipeline.class.getDeclaredMethod(
-                "submitScenePresentation", String.class, Runnable.class, Runnable.class);
-        submit.setAccessible(true);
+        var broker = new AccessibilityScenePresenter(new AccessibilityTaskQueues(), ticks::add, null);
         assertTrue(new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
             blocked.countDown();
             try {
@@ -641,11 +632,11 @@ public final class SceneMotionIntegrationAndroidTest {
             assertTrue(blocked.await(5, java.util.concurrent.TimeUnit.SECONDS));
             for (int id = 1; id <= 24; id++) {
                 final int sceneId = id;
-                submit.invoke(service, "synthetic-" + id, (Runnable) () -> {
+                broker.submit(new AccessibilityScenePresenter.Frame(() -> {
                     assertEquals(android.os.Looper.getMainLooper(), android.os.Looper.myLooper());
                     presented.add(sceneId);
                     released.incrementAndGet(); // Consumer adopts and releases this synthetic frame.
-                }, (Runnable) released::incrementAndGet);
+                }, released::incrementAndGet));
             }
             assertEquals("Only one callback can wait behind main", 1, ticks.size());
             assertEquals("Replaced frames close before main resumes", 23, released.get());
@@ -656,8 +647,8 @@ public final class SceneMotionIntegrationAndroidTest {
             assertNull(mainFailure.get());
             assertEquals(List.of(24), presented);
             assertEquals(24, released.get());
-            submit.invoke(service, "synthetic-close", (Runnable) () -> fail("Closed presenter must not publish"),
-                    (Runnable) released::incrementAndGet);
+            broker.submit(new AccessibilityScenePresenter.Frame(
+                    () -> fail("Closed presenter must not publish"), released::incrementAndGet));
             broker.close();
             androidx.test.platform.app.InstrumentationRegistry.getInstrumentation()
                     .runOnMainSync(() -> ticks.removeFirst().run());
@@ -668,12 +659,33 @@ public final class SceneMotionIntegrationAndroidTest {
         }
     }
 
-    private static void invokePresentationPacket(Object packet, String action) {
-        try {
-            Method method = packet.getClass().getDeclaredMethod(action);
-            method.setAccessible(true);
-            method.invoke(packet);
-        } catch (Exception error) { throw new AssertionError("Synthetic presentation callback failed", error); }
+    @Test public void workerRequestsTheMainDisplayAndRejectedTurnsReleaseTheirFrames() throws Exception {
+        AccessibilityLegacyPipeline service = freshPipeline();
+        var instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation();
+        var owner = new java.util.concurrent.atomic.AtomicReference<AccessibilityScenePresenter>();
+        instrumentation.runOnMainSync(() -> owner.set(service.createScenePresenter()));
+        var queues = AccessibilityLegacyPipeline.class.getDeclaredField("pipelineCallbacks");
+        queues.setAccessible(true);
+        var callbacks = (AccessibilityTaskQueues) queues.get(service);
+        var presented = new java.util.concurrent.CountDownLatch(1);
+        var released = new java.util.concurrent.atomic.AtomicInteger();
+        var onMain = new AtomicBoolean();
+        try (var presenter = owner.get()) {
+            presenter.submit(new AccessibilityScenePresenter.Frame(() -> {
+                onMain.set(android.os.Looper.myLooper() == android.os.Looper.getMainLooper());
+                presented.countDown();
+            }, released::incrementAndGet));
+            assertTrue(presented.await(5, java.util.concurrent.TimeUnit.SECONDS));
+            instrumentation.runOnMainSync(() -> {});
+            assertTrue(onMain.get());
+            assertEquals(0, released.get());
+            callbacks.seal(() -> {});
+            assertTrue(callbacks.drained());
+            presenter.submit(new AccessibilityScenePresenter.Frame(
+                    () -> fail("Sealed queue presented pixels"), released::incrementAndGet));
+            assertEquals(1, released.get());
+        }
+        assertEquals(1, released.get());
     }
 
     @Test public void uncertainScrollCannotWriteOrContradictConfirmedReentry() throws Exception {

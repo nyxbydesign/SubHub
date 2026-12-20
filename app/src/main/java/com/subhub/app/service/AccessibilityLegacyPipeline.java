@@ -314,7 +314,7 @@ final class AccessibilityLegacyPipeline {
             Rect viewport = screenBounds();
             RenderSourceReference reference = resolveRenderReference(source.captureEpoch, document, windowId,
                     viewport.width(), viewport.height(), capturedAt, sourceScrollX, sourceScrollY, phaseCertain);
-            PendingScenePresentation presentation = new PendingScenePresentation("below-minimum:" + sequence, () -> {
+            AccessibilityScenePresenter.Frame presentation = presentationFrame("below-minimum:" + sequence, () -> {
                 if (!isCurrentCapture(source.captureEpoch) || !nativeImageTextOnly || overlay == null
                         || visualDocumentEpoch.get() != document || fastSubmissionSequence.get() != sequence
                         || nativeImageContentGeneration.get() != source.contentGeneration
@@ -417,7 +417,7 @@ final class AccessibilityLegacyPipeline {
     private final QualityTilePlanner.Cadence qualityTiles = new QualityTilePlanner.Cadence();
     private final SceneTransactionCoordinator sceneCoordinator = new SceneTransactionCoordinator();
     private final Object sceneLifecycleLock = new Object();
-    private volatile LatestFrameBroker<PendingScenePresentation> scenePresenter;
+    private volatile AccessibilityScenePresenter scenePresenter;
     private final CaptureCamera cameraState = new CaptureCamera();
     // Only scene commits advance the tracker. Unconsumed motion is the difference of two poses.
     private volatile CaptureCamera.Pose trackerPose = cameraState.pose();
@@ -1084,7 +1084,7 @@ final class AccessibilityLegacyPipeline {
         stopExperimentalAnchorSampler();
         discardPendingInference(); clearQualityBackfill(); retireTextWorker();
         retireVisualWorkers();
-        LatestFrameBroker<PendingScenePresentation> presenter = scenePresenter; scenePresenter = null;
+        AccessibilityScenePresenter presenter = scenePresenter; scenePresenter = null;
         if (presenter != null) presenter.close();
         if (overlay != null) { retireOverlay(overlay); overlay = null; }
         if (productSession != null) {
@@ -3429,6 +3429,9 @@ final class AccessibilityLegacyPipeline {
 
     private void processFastFrame(InferenceFrame candidate, DetectionEngine engine,
             DetectorConfig config) throws Exception {
+        // A restart while inference is running must not let an old completion
+        // displace a pending scene in the next activation's queue.
+        AccessibilityScenePresenter destination = scenePresenter;
         if (!isCurrentVisualDocument(candidate.visualDocumentEpoch,
                 candidate.scrollSurfaceKey)) {
             invalidateScene(candidate.scene, "visual-document-changed-before-inference");
@@ -3840,20 +3843,13 @@ final class AccessibilityLegacyPipeline {
         String presentationId = scene == null
                 ? "legacy-" + candidate.fastSubmissionSequence
                 : scene.key.toString();
-        submitScenePresentation(presentationId, publication, () -> {
+        AccessibilityScenePresenter.Frame presentation = presentationFrame(presentationId, publication, () -> {
             if (overlayFrame != null && !overlayFrame.isRecycled()) {
                 overlayFrame.recycle();
             }
         });
-    }
-
-    /** Admission is worker-side; an unavailable main looper must never become a frame queue. */
-    private void submitScenePresentation(String sceneId, Runnable publication, Runnable disposer) {
-        PendingScenePresentation presentation = new PendingScenePresentation(
-                sceneId, publication, disposer);
-        LatestFrameBroker<PendingScenePresentation> presenter = scenePresenter;
-        if (presenter == null) presentation.dispose();
-        else presenter.submit(presentation);
+        if (destination == null) presentation.dispose();
+        else destination.submit(presentation);
     }
 
     /** Numeric-only teacher record used to mask/score censors against the recorded pixels. */
@@ -6493,7 +6489,7 @@ final class AccessibilityLegacyPipeline {
             // the detector starts. Reverse mode would fill the screen without any holes.
             if (appearance.isReverseMode()) overlay.clear();
             overlay.show();
-            LatestFrameBroker<PendingScenePresentation> oldPresenter = scenePresenter;
+            AccessibilityScenePresenter oldPresenter = scenePresenter;
             if (oldPresenter != null) oldPresenter.close();
             scenePresenter = createScenePresenter();
             // Publish active only after every synchronous authority surface exists. A failed
@@ -6525,7 +6521,7 @@ final class AccessibilityLegacyPipeline {
             recognitionActive = false;
             captureEpoch.endActivation();
             durationChanged();
-            LatestFrameBroker<PendingScenePresentation> presenter = scenePresenter;
+            AccessibilityScenePresenter presenter = scenePresenter;
             scenePresenter = null;
             if (presenter != null) presenter.close();
             if (overlay != null) retireOverlay(overlay);
@@ -6571,7 +6567,7 @@ final class AccessibilityLegacyPipeline {
         screenshotScheduler.stop();
         discardPendingInference();
         clearQualityBackfill();
-        LatestFrameBroker<PendingScenePresentation> presenter = scenePresenter;
+        AccessibilityScenePresenter presenter = scenePresenter;
         scenePresenter = null;
         if (presenter != null) presenter.close();
         DiagnosticsRepository.stop(DIAGNOSTICS_MODE);
@@ -6734,40 +6730,23 @@ final class AccessibilityLegacyPipeline {
         }, action);
     }
 
-    /** Latest-only presenter: one closed scene is sampled and applied on each display tick. */
-    private LatestFrameBroker<PendingScenePresentation> createScenePresenter() {
-        return new LatestFrameBroker<>(
-                command -> main.post(() -> postPipelineFrame(command)),
-                PendingScenePresentation::present,
-                PendingScenePresentation::dispose,
-                1);
+    private static AccessibilityScenePresenter.Frame presentationFrame(
+            String sceneId, Runnable publish, Runnable release) {
+        return new AccessibilityScenePresenter.Frame(publish, () -> {
+            release.run();
+            CensorLabLog.i(TAG, "SCENE_QUEUE_DROP id=" + sceneId + " reason=superseded");
+        });
     }
 
-    private static final class PendingScenePresentation {
-        private final String sceneId;
-        private final Runnable presenter;
-        private final Runnable disposer;
-        private boolean consumed;
-
-        private PendingScenePresentation(
-                String sceneId, Runnable presenter, Runnable disposer) {
-            this.sceneId = sceneId;
-            this.presenter = presenter;
-            this.disposer = disposer;
-        }
-
-        private synchronized void present() {
-            if (consumed) return;
-            consumed = true;
-            presenter.run();
-        }
-
-        private synchronized void dispose() {
-            if (consumed) return;
-            consumed = true;
-            disposer.run();
-            CensorLabLog.i(TAG, "SCENE_QUEUE_DROP id=" + sceneId + " reason=superseded");
-        }
+    AccessibilityScenePresenter createScenePresenter() {
+        // Bind to the overlay's looper at activation. A worker can request its display
+        // tick directly; only the main callback can adopt and present the pixels.
+        if (Looper.myLooper() != main.getLooper()) throw new IllegalStateException("Main display required");
+        Choreographer display = Choreographer.getInstance();
+        return new AccessibilityScenePresenter(pipelineCallbacks, callback -> {
+            display.postFrameCallback(frameTimeNanos -> callback.run());
+            return true;
+        }, managedAttachment == null ? null : main::post);
     }
 
     /** Bridges the pure scene state machine to the two inference workers without UI authority. */
@@ -7218,7 +7197,7 @@ final class AccessibilityLegacyPipeline {
         disposeLegacy(this::deactivateRecognition);
         disposeLegacy(this::stopExperimentalAnchorSampler);
         if (scenePresenter != null) {
-            LatestFrameBroker<PendingScenePresentation> retired = scenePresenter;
+            AccessibilityScenePresenter retired = scenePresenter;
             scenePresenter = null;
             disposeLegacy(retired::close);
         }
