@@ -291,8 +291,8 @@ final class ContentSpaceRegionCache {
 
     private long detailOrigin(Evidence evidence) {
         return evidence.lane == Evidence.QUALITY && evidence.inspected != null
-                && (evidence.inspected.getWidth() < sourceWidth
-                || evidence.inspected.getHeight() < sourceHeight) ? evidence.inputRun : 0;
+                && (evidence.sourceInspection.getWidth() < sourceWidth
+                || evidence.sourceInspection.getHeight() < sourceHeight) ? evidence.inputRun : 0;
     }
 
     private boolean mixedScaleMiss(int slot, Evidence evidence) {
@@ -334,6 +334,8 @@ final class ContentSpaceRegionCache {
         final int lane;
         final long sourceUptime;
         final BBox inspected;
+        // A whole inset window is still a whole-frame pass after mapping to display coordinates.
+        final BBox sourceInspection;
         final CaptureTimeReference capture;
         final long inputRun;
 
@@ -342,6 +344,12 @@ final class ContentSpaceRegionCache {
         }
 
         private Evidence(int lane, long sourceUptime, BBox inspected, CaptureTimeReference capture, long inputRun) {
+            this(lane, sourceUptime, inspected, capture, inputRun, inspected);
+        }
+
+        private Evidence(int lane, long sourceUptime, BBox inspected, CaptureTimeReference capture,
+                long inputRun, BBox sourceInspection) {
+            this.sourceInspection = sourceInspection;
             this.inputRun = inputRun;
             this.lane = lane; this.sourceUptime = sourceUptime; this.inspected = inspected;
             this.capture = capture;
@@ -349,7 +357,8 @@ final class ContentSpaceRegionCache {
 
         // The API stamp orders screenshots. Only the shared capture instance joins the two lanes.
         Evidence fromCapture(CaptureTimeReference source) {
-            return new Evidence(lane, source.valid ? source.reportedUptimeMillis : -1L, inspected, source, inputRun);
+            return new Evidence(lane, source.valid ? source.reportedUptimeMillis : -1L, inspected, source,
+                    inputRun, sourceInspection);
         }
 
         static Evidence full(int lane, long sourceUptime) {
@@ -364,7 +373,7 @@ final class ContentSpaceRegionCache {
             BBox local = inspected == null
                     ? new BBox(0, 0, viewport.width(), viewport.height()) : inspected;
             BBox covered = viewport.inspected(local);
-            return covered.getArea() > 0 ? new Evidence(lane, sourceUptime, covered, capture, 0)
+            return covered.getArea() > 0 ? new Evidence(lane, sourceUptime, covered, capture, inputRun, sourceInspection)
                     : new Evidence(NONE, sourceUptime, null, capture, 0);
         }
 

@@ -494,13 +494,17 @@ final class AccessibilityLegacyPipeline {
 
     // The CPU detector verifies its entire prepared input and mapping before reuse.
     // Only consecutive settled observations can corroborate an unchanged view.
-    record StableFastInput(long first, long sequence, long generation, CaptureTimeReference capture) {
+    record InputScope(long epoch, long document, int window, CaptureViewport projection) {}
+
+    record StableFastInput(long first, long sequence, long generation, CaptureTimeReference capture,
+            InputScope scope) {
         static StableFastInput next(StableFastInput previous, long sequence, long generation,
-                CaptureTimeReference capture, boolean reused) {
+                CaptureTimeReference capture, boolean reused, InputScope scope) {
             boolean same = reused && previous != null && previous.sequence + 1 == sequence
+                    && scope.equals(previous.scope)
                     && previous.generation == generation
                     && previous.capture.reportedUptimeMillis < capture.reportedUptimeMillis;
-            return new StableFastInput(same ? previous.first : sequence, sequence, generation, capture);
+            return new StableFastInput(same ? previous.first : sequence, sequence, generation, capture, scope);
         }
     }
     private final AtomicReference<Bitmap> qualityReadback = new AtomicReference<>();
@@ -2961,7 +2965,9 @@ final class AccessibilityLegacyPipeline {
                 StableFastInput input = stableFastInput;
                 long sameInput = input != null && input.capture() == candidate.captureTime
                         && input.sequence() == candidate.fastSubmissionSequence
-                        && input.generation() == candidate.motionGeneration ? input.first() : 0;
+                        && input.generation() == candidate.motionGeneration
+                        && input.scope().equals(new InputScope(candidate.epoch, candidate.visualDocumentEpoch,
+                                candidate.captureWindowId, candidate.projection)) ? input.first() : 0;
                 update = cacheGenerationAccepted ? contentSpaceRegionCache.observeCommittedScene(
                         candidate.visualDocumentEpoch,
                         candidate.scrollSurfaceKey,
@@ -3461,13 +3467,15 @@ final class AccessibilityLegacyPipeline {
         int qualityOnlyCount = 0;
         visualDetections = FastVisualGate.filter(visualDetections, config);
         int acceptedFastCount = visualDetections.size();
-        stableFastInput = candidate.settledInput != null && candidate.projection == CaptureViewport.FULL
+        stableFastInput = candidate.settledInput != null && candidate.captureWindowId >= 0
                 && !phase.phaseUncertain && acceptedFastCount > 0 && engine != null
                 && engine == fastDetector && !candidate.labCensorFrame
                 && "CPU".equals(engine.getActiveProvider()) && !rectangularFastInputDisabled.get()
                 && candidate.motionGeneration == phase.motionGeneration
                 ? StableFastInput.next(stableFastInput, candidate.fastSubmissionSequence,
-                        phase.motionGeneration, candidate.captureTime, engine.wasLastRunReused())
+                        phase.motionGeneration, candidate.captureTime, engine.wasLastRunReused(),
+                        new InputScope(candidate.epoch, candidate.visualDocumentEpoch,
+                                candidate.captureWindowId, candidate.projection))
                 : null;
         SceneTransactionCoordinator.Scene scene = candidate.scene;
         if (scene != null) {

@@ -45,12 +45,45 @@ public final class QualityCacheEvidenceTest {
     @Test public void stableInputRequiresConsecutiveOrderedReusesAtOnePose() {
         var t = CaptureTimeReference.accessibility(true, 10, 11, 12);
         var later = CaptureTimeReference.accessibility(true, 20, 21, 22);
-        var previous = AccessibilityLegacyPipeline.StableFastInput.next(null, 5, 3, t, false);
-        assertEquals(5, AccessibilityLegacyPipeline.StableFastInput.next(previous, 6, 3, later, true).first());
-        assertEquals(6, AccessibilityLegacyPipeline.StableFastInput.next(previous, 6, 3, later, false).first());
-        assertEquals(6, AccessibilityLegacyPipeline.StableFastInput.next(previous, 6, 4, later, true).first());
-        assertEquals(7, AccessibilityLegacyPipeline.StableFastInput.next(previous, 7, 3, later, true).first());
-        assertEquals(6, AccessibilityLegacyPipeline.StableFastInput.next(previous, 6, 3, t, true).first());
+        var scope = new AccessibilityLegacyPipeline.InputScope(1, 2, 7,
+                new CaptureViewport(0, 100, 1000, 2000, 1000, 2100));
+        var previous = AccessibilityLegacyPipeline.StableFastInput.next(null, 5, 3, t, false, scope);
+        assertEquals(5, AccessibilityLegacyPipeline.StableFastInput.next(previous, 6, 3, later, true, scope).first());
+        assertEquals(6, AccessibilityLegacyPipeline.StableFastInput.next(previous, 6, 3, later, false, scope).first());
+        assertEquals(6, AccessibilityLegacyPipeline.StableFastInput.next(previous, 6, 4, later, true, scope).first());
+        assertEquals(7, AccessibilityLegacyPipeline.StableFastInput.next(previous, 7, 3, later, true, scope).first());
+        assertEquals(6, AccessibilityLegacyPipeline.StableFastInput.next(previous, 6, 3, t, true, scope).first());
+        for (var changed : List.of(
+                new AccessibilityLegacyPipeline.InputScope(2, 2, 7, scope.projection()),
+                new AccessibilityLegacyPipeline.InputScope(1, 3, 7, scope.projection()),
+                new AccessibilityLegacyPipeline.InputScope(1, 2, 8, scope.projection()),
+                new AccessibilityLegacyPipeline.InputScope(1, 2, 7,
+                        new CaptureViewport(0, 0, 1000, 2000, 1000, 2100)))) {
+            assertEquals(6, AccessibilityLegacyPipeline.StableFastInput.next(
+                    previous, 6, 3, later, true, changed).first());
+        }
+    }
+
+    @Test public void insetWindowPreservesCropScaleButDoesNotTurnWholePassIntoDetail() {
+        var window = new CaptureViewport(0, 100, 1000, 2000, 1000, 2100);
+        for (boolean firstDetail : new boolean[]{true, false}) {
+            var cache = new ContentSpaceRegionCache();
+            for (int i = 1; i <= 4; i++) {
+                int time = i * 100;
+                BBox crop = i == 1 && firstDetail || i == 3 ? BOTTOM : FULL;
+                var evidence = ContentSpaceRegionCache.Evidence.quality(time, crop, 1)
+                        .inWindow(window).fromCapture(CaptureTimeReference.accessibility(
+                                true, time - 10, time, time));
+                if (i == 1) {
+                    observe(cache, time, evidence, new ContentSpaceRegionCache.Observation(
+                            -1, "FACE_FEMALE", "face", .9f, new BBox(240, 680, 100, 90),
+                            true, false, 0, 0, true));
+                } else {
+                    observe(cache, time, evidence);
+                }
+                assertEquals(i < 3 || i == 3 && firstDetail, !visible(cache, time).isEmpty());
+            }
+        }
     }
 
     @Test public void onlySettledFastCanContradictFastCoverage() {
