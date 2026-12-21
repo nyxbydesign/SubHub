@@ -196,6 +196,7 @@ public final class DetectionEngine implements AutoCloseable {
             String cachedProvider = providerCache.get(cacheKey);
             ProviderCandidate fastest = cachedProvider == null ? null
                     : selectFastestProvider(bytes, model, new String[]{cachedProvider});
+            boolean validatedCache = fastest != null;
             if (fastest == null && cachedProvider != null) {
                 providerCache.remove(cacheKey);
             }
@@ -208,9 +209,9 @@ public final class DetectionEngine implements AutoCloseable {
                 inputName = fastest.session.getInputNames().iterator().next();
                 activeProvider = fastest.provider;
                 activeModel = model;
-                Log.i(TAG, "Loaded " + model + " using fastest provider "
+                Log.i(TAG, "Loaded " + model + (validatedCache ? " using cached provider " : " using fastest provider ")
                         + fastest.provider + " (" + fastest.benchmarkNanos / 1_000_000f
-                        + " ms" + (cachedProvider == null ? "" : ", cached")
+                        + (validatedCache ? " ms validation" : " ms median")
                         + ", profile=" + (latencyPriority ? "realtime" : "quality") + ")");
                 providerCache.put(cacheKey, fastest.provider);
                 return;
@@ -825,7 +826,23 @@ public final class DetectionEngine implements AutoCloseable {
         if (session != null && !powerPolicyMatches(powerSaveEnabled())) initializeForProvider(activeProvider);
     }
 
-    private long benchmark(OrtSession candidate) throws OrtException {
+    @FunctionalInterface
+    interface TimedInference {
+        long run() throws OrtException;
+    }
+
+    static long measureProvider(boolean cached, TimedInference inference) throws OrtException {
+        // A cache hit still has to execute successfully. Only competing providers
+        // need sustained measurements after that initial kernel warmup.
+        long first = inference.run();
+        if (cached) return first;
+        long[] samples = new long[4];
+        for (int i = 0; i < samples.length; i++) samples[i] = inference.run();
+        Arrays.sort(samples);
+        return samples[1] + (samples[2] - samples[1]) / 2L;
+    }
+
+    private long benchmark(OrtSession candidate, boolean cached) throws OrtException {
         int size = config.getInferenceResolution();
         FloatBuffer benchmarkInput = ByteBuffer.allocateDirect(
                 size * size * 3 * Float.BYTES)
@@ -841,17 +858,13 @@ public final class DetectionEngine implements AutoCloseable {
             OnnxTensor tensor = lease.tensor;
             Map<String, OnnxTensor> inputs = new LinkedHashMap<>();
             inputs.put(candidate.getInputNames().iterator().next(), tensor);
-            long[] samples = new long[4];
-            for (int pass = 0; pass < 5; pass++) {
+            return measureProvider(cached, () -> {
                 long started = SystemClock.elapsedRealtimeNanos();
                 try (OutputLease ignored = new OutputLease(candidate.run(inputs), strictResourceCleanup)) {
-                    // The first pass warms kernels; the next four select on sustained median speed.
+                    // Include release in the cost of each completed inference.
                 }
-                long elapsed = SystemClock.elapsedRealtimeNanos() - started;
-                if (pass > 0) samples[pass - 1] = elapsed;
-            }
-            Arrays.sort(samples);
-            return samples[1] + (samples[2] - samples[1]) / 2L;
+                return SystemClock.elapsedRealtimeNanos() - started;
+            });
         }
     }
 
@@ -865,8 +878,9 @@ public final class DetectionEngine implements AutoCloseable {
                 OrtSession candidate = null;
                 try (OptionsLease lease = new OptionsLease(optionsFor(provider), strictResourceCleanup)) {
                     candidate = modelBytes.open(lease.options);
-                    long benchmarkNanos = benchmark(candidate);
-                    Log.i(TAG, provider + " benchmark for " + model + ": "
+                    boolean cached = providers.length == 1;
+                    long benchmarkNanos = benchmark(candidate, cached);
+                    Log.i(TAG, provider + (cached ? " validation for " : " benchmark for ") + model + ": "
                             + benchmarkNanos / 1_000_000f + " ms profile="
                             + (latencyPriority ? "realtime" : "quality"));
                     if (benchmarkNanos < fastestNanos) {

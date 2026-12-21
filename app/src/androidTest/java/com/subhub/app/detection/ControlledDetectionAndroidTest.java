@@ -21,6 +21,36 @@ import java.util.concurrent.atomic.AtomicReference;
 /** Actual CPU/ONNX calls establish token and terminal-result contracts, not screen-detection quality. */
 @RunWith(AndroidJUnit4.class)
 public final class ControlledDetectionAndroidTest {
+    @Test public void cachedLowProviderOpensAUsableSessionWithoutReselection() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        DetectorConfig config = DetectionPreset.LOW.applyTo(DetectorConfig.builder()).build();
+        var cache = new DetectorProviderCache() {
+            String requested;
+            boolean retained;
+            @Override public String get(String key) { requested = key; return "CPU"; }
+            @Override public void put(String key, String provider) {
+                assertEquals(requested, key);
+                assertEquals("CPU", provider);
+                retained = true;
+            }
+            @Override public void remove(String key) { fail("Unexpected provider rejection"); }
+        };
+        Bitmap pixels = blank();
+        try (DetectionEngine detector = new DetectionEngine(context, config, true, cache)) {
+            detector.requireStrictResourceCleanup();
+            detector.initialize();
+            assertTrue(cache.retained);
+            assertEquals("CPU", detector.getActiveProvider());
+            for (int frame = 0; frame < 2; frame++) {
+                pixels.eraseColor(frame == 0 ? Color.BLACK : Color.BLUE);
+                var result = detector.detectControlled(pixels, 1080, 2400, 320, 320,
+                        () -> false, handle -> { });
+                assertTrue(result.complete);
+                assertFalse(result.cancelled);
+            }
+        } finally { pixels.recycle(); }
+    }
+
     @Test public void strictSessionCleanupExposesCheckedNativeCloseFailureExactlyOnce() {
         AtomicInteger closes = new AtomicInteger();
         try {

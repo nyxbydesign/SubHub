@@ -13,6 +13,22 @@ public final class OwnerDetectorProviderCacheTest {
     private static final String ACTIVATION = "00000000-0000-0000-0000-000000000002";
     private static final String PROCESS = "00000000-0000-0000-0000-000000000003";
 
+    @Test public void cacheHitStillRequiresOneSuccessfulInference() throws Exception {
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        assertEquals(1L, DetectionEngine.measureProvider(true, calls::incrementAndGet));
+        assertEquals(1, calls.get());
+        var failure = new IllegalStateException("provider rejected input");
+        assertSame(failure, assertThrows(IllegalStateException.class,
+                () -> DetectionEngine.measureProvider(true, () -> { throw failure; })));
+    }
+
+    @Test public void providerComparisonExcludesWarmupAndUsesFourRunMedian() throws Exception {
+        long[] samples = {900, 30, 80, 20, 10};
+        var index = new java.util.concurrent.atomic.AtomicInteger();
+        assertEquals(25L, DetectionEngine.measureProvider(false, () -> samples[index.getAndIncrement()]));
+        assertEquals(samples.length, index.get());
+    }
+
     @Test public void exactOwnerSharesAcrossModelReplacementsButNotOwnersOrNewBindings() {
         RuntimeLease.Identity owner = owner("one", "generation", SESSION, ACTIVATION, PROCESS, 1);
         try (OwnerDetectorProviderCache first = new OwnerDetectorProviderCache(owner);
