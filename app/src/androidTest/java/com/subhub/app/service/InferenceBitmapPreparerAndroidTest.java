@@ -26,6 +26,54 @@ import java.util.Arrays;
 public final class InferenceBitmapPreparerAndroidTest {
     private static final String TAG = "UltraPreprocessTest";
 
+    @Test @androidx.test.filters.SdkSuppress(minSdkVersion = 34)
+    public void detailRasterKeepsExactPixelsAcrossAlternatingCropsAndClearsOnRelease() {
+        var raster = new InferenceBitmapPreparer.QualityRaster();
+        Bitmap pattern = patternedSoftware();
+        Bitmap largest = null;
+        try {
+            for (int[] shape : new int[][]{{1344, 2992}, {1201, 565}, {761, 1217}}) {
+                Bitmap source = Bitmap.createScaledBitmap(pattern, shape[0], shape[1], true);
+                try {
+                    for (int pass = 0; pass < 9; pass++) {
+                        source.setHasAlpha(pass % 2 == 0);
+                        var tile = QualityTilePlanner.selectContinuous(shape[0], shape[1], pass);
+                        var expected = InferenceBitmapPreparer.prepareRegion(source, tile, 480);
+                        var actual = raster.prepare(source, tile, 480);
+                        assertNotSame(source, actual.bitmap);
+                        try {
+                            assertEquals(expected.bitmap.getWidth(), actual.bitmap.getWidth());
+                            assertEquals(expected.bitmap.getHeight(), actual.bitmap.getHeight());
+                            assertEquals(expected.bitmap.getDensity(), actual.bitmap.getDensity());
+                            assertEquals(expected.bitmap.hasAlpha(), actual.bitmap.hasAlpha());
+                            assertArrayEquals(pixels(expected.bitmap), pixels(actual.bitmap));
+                            assertThrows(IllegalStateException.class, () -> raster.prepare(source, tile, 480));
+                            if (largest != null && !largest.isRecycled()) assertSame(largest, actual.bitmap);
+                            largest = actual.bitmap;
+                            actual.bitmap.eraseColor(Color.MAGENTA);
+                        } finally {
+                            expected.bitmap.recycle();
+                            raster.release(actual.bitmap);
+                        }
+                        assertArrayEquals(new int[actual.bitmap.getWidth() * actual.bitmap.getHeight()],
+                                pixels(actual.bitmap));
+                    }
+                } finally {
+                    source.recycle();
+                }
+            }
+            var small = QualityTilePlanner.selectContinuous(pattern.getWidth(), pattern.getHeight(), 0);
+            var unscaled = raster.prepare(pattern, small, 480);
+            if (unscaled.bitmap != pattern) raster.release(unscaled.bitmap);
+            assertFalse(pattern.isRecycled());
+            raster.clear();
+            assertTrue(largest.isRecycled());
+        } finally {
+            raster.clear();
+            pattern.recycle();
+        }
+    }
+
     @Test public void ultraReadsBackModelSizedHardwareFrame() {
         Bitmap software = Bitmap.createBitmap(1080, 2400, Bitmap.Config.ARGB_8888);
         new Canvas(software).drawColor(Color.rgb(74, 20, 95));

@@ -411,6 +411,8 @@ final class AccessibilityLegacyPipeline {
                     action -> this.main.removeCallbacks(action), this::restoreQualityBasis);
     private final AtomicBoolean immediateQualityScheduled = new AtomicBoolean();
     private final AtomicLong fastSubmissionSequence = new AtomicLong();
+    private final InferenceBitmapPreparer.QualityRaster qualityRaster =
+            new InferenceBitmapPreparer.QualityRaster();
     private final QualityTilePlanner.Cadence qualityTiles = new QualityTilePlanner.Cadence();
     private final SceneTransactionCoordinator sceneCoordinator = new SceneTransactionCoordinator();
     private final Object sceneLifecycleLock = new Object();
@@ -870,7 +872,10 @@ final class AccessibilityLegacyPipeline {
         if (fast) {
             fastDetector = null;
             installedFastConfig = null;
-        } else detector = null;
+        } else {
+            detector = null;
+            qualityRaster.clear();
+        }
         return retired;
     }
 
@@ -2712,7 +2717,7 @@ final class AccessibilityLegacyPipeline {
                 + " generation=" + candidate.motionGeneration
                 + " oldFrame=" + oldFrame
                 + " uptimeNanos=" + prepareStarted);
-        InferenceBitmapPreparer.Prepared prepared = InferenceBitmapPreparer.prepareRegion(
+        InferenceBitmapPreparer.Prepared prepared = qualityRaster.prepare(
                 candidate.sourceFrame, qualityTile, candidate.inferenceResolution);
         long prepareEnded = SystemClock.elapsedRealtimeNanos();
         bitmapPrepareMs = Math.max(0L, Math.round(
@@ -2760,7 +2765,7 @@ final class AccessibilityLegacyPipeline {
                     detected, qualityTile, candidate.sourceWidth, candidate.sourceHeight);
             detected = candidate.projection.map(detected);
         } finally {
-            if (independent && !prepared.bitmap.isRecycled()) prepared.bitmap.recycle();
+            if (independent) qualityRaster.release(prepared.bitmap);
         }
         if (quality.wasLastRunCancelled()) {
             logQualityCancellation(oldFrame ? "backfill-preempted" : "stream-fast-preempted", quality);

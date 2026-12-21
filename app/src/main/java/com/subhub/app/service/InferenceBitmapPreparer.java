@@ -291,6 +291,77 @@ public final class InferenceBitmapPreparer {
         }
     }
 
+    /** A single software crop owned by the serial detail worker, never by the display. */
+    static final class QualityRaster {
+        private Bitmap idle;
+        private Bitmap leased;
+
+        Prepared prepare(Bitmap source, QualityTilePlanner.Tile tile, int resolution) {
+            if (leased != null) throw new IllegalStateException("Quality crop still in use");
+            if (android.os.Build.VERSION.SDK_INT < 34 || source == null || source.isRecycled()
+                    || source.getConfig() != Bitmap.Config.ARGB_8888 || source.hasGainmap()
+                    || !ColorSpace.get(ColorSpace.Named.SRGB).equals(source.getColorSpace())
+                    || (source.hasAlpha() && !source.isPremultiplied()) || tile == null
+                    || tile.right() > source.getWidth() || tile.bottom() > source.getHeight()
+                    || resolution < 32 || resolution > 640
+                    || Math.max(tile.width(), tile.height()) <= resolution) {
+                return prepareRegion(source, tile, resolution);
+            }
+            int[] size = targetDimensions(tile.width(), tile.height(), resolution);
+            Bitmap target = idle;
+            idle = null;
+            if (target != null && target.getAllocationByteCount() < size[0] * size[1] * 4) {
+                target.recycle();
+                target = null;
+            }
+            long start = System.nanoTime();
+            try {
+                if (target == null) target = Bitmap.createBitmap(size[0], size[1], Bitmap.Config.ARGB_8888);
+                else target.reconfigure(size[0], size[1], Bitmap.Config.ARGB_8888);
+                target.setDensity(source.getDensity());
+                target.setHasAlpha(source.hasAlpha());
+                // Match the filtered source-rectangle transform used by Bitmap.createBitmap.
+                android.graphics.Canvas canvas = new android.graphics.Canvas(target);
+                try {
+                    canvas.scale(size[0] / (float) tile.width(), size[1] / (float) tile.height());
+                    canvas.drawBitmap(source, new android.graphics.Rect(tile.left(), tile.top(),
+                                    tile.right(), tile.bottom()),
+                            new android.graphics.RectF(0, 0, tile.width(), tile.height()),
+                            new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG));
+                } finally {
+                    canvas.setBitmap(null);
+                }
+                Prepared result = new Prepared(target, tile.width(), tile.height(), false,
+                        System.nanoTime() - start, 0L, false);
+                leased = target;
+                return result;
+            } finally {
+                if (target != null && target != leased) target.recycle();
+            }
+        }
+
+        /** Only independent outputs reach this method. A no-op resize stays with the source. */
+        void release(Bitmap output) {
+            if (output != leased) {
+                if (!output.isRecycled()) output.recycle();
+                return;
+            }
+            leased = null;
+            try {
+                output.setHasAlpha(true);
+                output.eraseColor(0);
+                idle = output;
+            } finally {
+                if (idle != output) output.recycle();
+            }
+        }
+
+        void clear() {
+            if (idle != null) idle.recycle();
+            idle = null;
+        }
+    }
+
     static Prepared prepareRegion(
             Bitmap source,
             QualityTilePlanner.Tile tile,
