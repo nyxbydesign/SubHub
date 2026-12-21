@@ -287,6 +287,10 @@ public final class OverlayController implements AutoCloseable {
         });
     }
 
+    public void removeRetiredRegions() {
+        dependencies.command(view::removeRetiredRegions);
+    }
+
     /** Withdraw only supplemental geometry when its document is retired. */
     public void clearWorldCache() {
         dependencies.command(view::clearWorldCache);

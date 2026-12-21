@@ -328,6 +328,8 @@ public final class QualityCacheEvidenceTest {
         observe(cache, 400, ContentSpaceRegionCache.Evidence.quality(400, FULL), avatar(true), lower);
         assertEquals(2, visible(cache, 400).size());
         assertEquals(1, ContentSpaceRegionCache.forDisplay(queued).size());
+        cache.clear();
+        assertTrue(ContentSpaceRegionCache.forDisplay(shown).isEmpty());
     }
 
     @Test public void withdrawnSlotNeverRendersAndIsReleasedOnNextSourceOrClear() {

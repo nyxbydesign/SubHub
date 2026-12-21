@@ -32,6 +32,7 @@ import com.subhub.app.penance.CensorTapTracker;
 import com.subhub.app.settings.CensorAppearance;
 import com.subhub.app.settings.LockpadArtwork;
 
+import java.util.function.BooleanSupplier;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -120,6 +121,7 @@ final class CensorOverlayView extends View {
     private List<RenderTrackSnapshot> liveTracks = new ArrayList<>();
     private record OriginShift(long x, long y) {}
     private final Map<RenderSourceReference, OriginShift> originShifts = new java.util.IdentityHashMap<>();
+    private List<BooleanSupplier> retirements = Collections.emptyList();
     private List<RenderTrackSnapshot> cachedTracks = new ArrayList<>();
     private List<RenderTrackSnapshot> tracks = new ArrayList<>();
     private List<RenderTrackSnapshot> textTracks = new ArrayList<>();
@@ -318,6 +320,7 @@ final class CensorOverlayView extends View {
         visualSteering.retain(visualIds);
         visualReferences.keySet().retainAll(visualIds);
         liveTracks = snapshots;
+        retirements = Collections.emptyList();
         cachedTracks = Collections.emptyList();
         tracks = snapshots;
         contentOffsetX = motionX;
@@ -417,19 +420,8 @@ final class CensorOverlayView extends View {
         // Keep original head/body membership for cache refreshes. Feeding previously merged
         // rectangles back into grouping loses head anchors and can bridge neighboring people.
         liveTracks = Collections.unmodifiableList(snapshots);
-        List<RenderTrackSnapshot> cachedSnapshots = new ArrayList<>(
-                cachedRegions == null ? 0 : cachedRegions.size());
-        if (cachedRegions != null) {
-            for (Detection cached : cachedRegions) {
-                if (cached == null) continue;
-                RenderTrackSnapshot candidate = RenderTrackSnapshot.fromWorldCacheDetection(
-                        cached, trackCameraX, trackCameraY,
-                        sourceWidth, sourceHeight, viewportWidth, viewportHeight);
-                // Keep coverage until the render-only grouping pass. Group unions do not feed
-                // back into tracker identity, detector policy, or cache confirmation.
-                cachedSnapshots.add(candidate);
-            }
-        }
+        List<RenderTrackSnapshot> cachedSnapshots = snapshotCache(cachedRegions,
+                trackCameraX, trackCameraY, sourceWidth, sourceHeight, viewportWidth, viewportHeight);
         cachedTracks = cachedSnapshots;
         tracks = visualLayout.update(mergedVisualTracks(liveTracks, cachedTracks),
                 appearance.getSizePadding(), tracksPublishedAtMillis);
@@ -470,22 +462,46 @@ final class CensorOverlayView extends View {
         if (!worldSpaceTracks) return;
         // Replacing render memory cannot make a retained Lab scene become normal content.
         visualTapSourceLabOwned |= tapSourceLabOwned || dependencies.labActive();
-        List<RenderTrackSnapshot> cachedSnapshots = new ArrayList<>(
-                cachedRegions == null ? 0 : cachedRegions.size());
-        if (cachedRegions != null) {
-            for (Detection cached : cachedRegions) {
-                if (cached == null) continue;
-                RenderTrackSnapshot candidate = RenderTrackSnapshot.fromWorldCacheDetection(
-                        cached, cacheCameraX, cacheCameraY,
-                        sourceWidth, sourceHeight, viewportWidth, viewportHeight);
-                cachedSnapshots.add(candidate);
-            }
-        }
+        List<RenderTrackSnapshot> cachedSnapshots = snapshotCache(cachedRegions,
+                cacheCameraX, cacheCameraY, sourceWidth, sourceHeight, viewportWidth, viewportHeight);
         replaceCachedTracks(cachedSnapshots, cachedRegions == null ? 0 : cachedRegions.size());
     }
 
+    private List<RenderTrackSnapshot> snapshotCache(List<Detection> regions,
+            long cameraX, long cameraY, int sourceWidth, int sourceHeight,
+            int viewportWidth, int viewportHeight) {
+        int count = regions == null ? 0 : regions.size();
+        List<RenderTrackSnapshot> snapshots = new ArrayList<>(count);
+        RevocableRegions guarded = regions instanceof RevocableRegions r ? r : null;
+        List<BooleanSupplier> signals = guarded == null ? Collections.emptyList() : new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            Detection cached = regions.get(i);
+            if (cached == null) continue;
+            snapshots.add(RenderTrackSnapshot.fromWorldCacheDetection(cached, cameraX, cameraY,
+                    sourceWidth, sourceHeight, viewportWidth, viewportHeight));
+            if (guarded != null) signals.add(guarded.retirement(i));
+        }
+        retirements = signals;
+        return snapshots;
+    }
+
     void clearWorldCache() {
+        retirements = Collections.emptyList();
         if (worldSpaceTracks && !cachedTracks.isEmpty()) replaceCachedTracks(Collections.emptyList(), 0);
+    }
+
+    void removeRetiredRegions() {
+        // Only inspect the current world geometry. A delayed wake cannot replay an older camera.
+        if (!worldSpaceTracks) return;
+        int previous = cachedTracks.size();
+        for (int i = retirements.size() - 1; i >= 0; i--) {
+            BooleanSupplier retired = retirements.get(i);
+            if (retired != null && retired.getAsBoolean()) {
+                retirements.remove(i);
+                cachedTracks.remove(i);
+            }
+        }
+        if (cachedTracks.size() != previous) replaceCachedTracks(cachedTracks, cachedTracks.size());
     }
 
     private void replaceCachedTracks(List<RenderTrackSnapshot> cachedSnapshots, int requested) {
@@ -799,6 +815,7 @@ final class CensorOverlayView extends View {
         long nowMillis = SystemClock.uptimeMillis();
         // Renderer snapshots may be immutable or shared by a consolidation result.
         liveTracks = Collections.emptyList();
+        retirements = Collections.emptyList();
         cachedTracks = Collections.emptyList();
         tracks = Collections.emptyList();
         textTracks = Collections.emptyList();

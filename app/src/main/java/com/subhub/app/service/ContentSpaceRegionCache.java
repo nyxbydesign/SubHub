@@ -4,6 +4,8 @@ import com.subhub.app.detection.BBox;
 import com.subhub.app.detection.Detection;
 import com.subhub.app.detection.RenderSourceReference;
 
+import com.subhub.app.overlay.RevocableRegions;
+
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -622,7 +624,10 @@ final class ContentSpaceRegionCache {
 
     // A worker can retire a cache entry while an earlier query waits for the UI.
     // The handoff reads only these flags, never the mutable cache or its lock.
-    private static final class Visibility { volatile boolean revoked; }
+    private static final class Visibility implements java.util.function.BooleanSupplier {
+        volatile boolean revoked;
+        @Override public boolean getAsBoolean() { return revoked; }
+    }
 
     private void revoke(int slot) {
         Visibility current = visibility[slot];
@@ -630,7 +635,9 @@ final class ContentSpaceRegionCache {
         visibility[slot] = null;
     }
 
-    private static final class Snapshot extends AbstractList<Detection> {
+    private static final class Snapshot extends AbstractList<Detection> implements RevocableRegions {
+        @Override public Visibility retirement(int index) { return guards[index]; }
+
         final Detection[] regions;
         final Visibility[] guards;
         int count;
@@ -669,16 +676,19 @@ final class ContentSpaceRegionCache {
 
     static List<Detection> forDisplay(List<Detection> prepared) {
         if (!(prepared instanceof Snapshot snapshot)) return prepared;
-        ArrayList<Detection> kept = null;
+        Snapshot kept = null;
         for (int i = 0; i < snapshot.count; i++) {
             Visibility guard = snapshot.guards[i];
             if (guard != null && guard.revoked) {
-                if (kept == null) kept = new ArrayList<>(snapshot.subList(0, i));
+                if (kept == null) {
+                    kept = new Snapshot(snapshot.count - 1);
+                    for (int j = 0; j < i; j++) kept.append(snapshot.regions[j], snapshot.guards[j]);
+                }
             } else if (kept != null) {
-                kept.add(snapshot.regions[i]);
+                kept.append(snapshot.regions[i], guard);
             }
         }
-        return kept == null ? prepared : Collections.unmodifiableList(kept);
+        return kept == null ? prepared : kept;
     }
 
     private boolean ensureGeometry(int requestedSourceWidth, int requestedSourceHeight,

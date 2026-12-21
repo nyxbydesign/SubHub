@@ -3005,6 +3005,12 @@ final class AccessibilityLegacyPipeline {
                 + " cacheGenerationAccepted=" + cacheGenerationAccepted
                 + " sourceGeneration=" + candidate.motionGeneration
                 + " currentGeneration=" + cameraState.pose().generation());
+        if (update.evicted > 0) {
+            OverlayController owner = overlay;
+            if (owner != null) main.post(() -> {
+                if (running && recognitionActive && overlay == owner) owner.removeRetiredRegions();
+            });
+        }
         if (commitVisibleLateQuality && !presentationRegions.isEmpty()) {
             stageLateQualityPresentation(candidate, presentationRegions, readyAtUptime, false);
         }
@@ -3145,8 +3151,8 @@ final class AccessibilityLegacyPipeline {
                                 || pendingLateQualityPresentation.basis() != displayed
                                 || !source.immediatelyPresented.compareAndSet(false, true)) return;
                         // Keep the normal FAST handoff until another observation confirms this one.
-                        List<Detection> combined = new ArrayList<>(ContentSpaceRegionCache.forDisplay(displayed.baseRegions));
-                        combined.addAll(additions);
+                        List<Detection> combined = ContentSpaceRegionCache.forDisplay(
+                                ContentSpaceRegionCache.withAdditions(displayed.baseRegions, additions));
                         overlay.updateWorldCache(combined, source.sourceWidth, source.sourceHeight,
                                 source.scrollX, source.scrollY, source.viewportWidth, source.viewportHeight);
                         pendingLateQualityPresentation.markDisplayed(source, displayed);

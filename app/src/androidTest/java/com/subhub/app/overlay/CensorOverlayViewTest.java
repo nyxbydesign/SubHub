@@ -687,6 +687,54 @@ public final class CensorOverlayViewTest {
         view.release();
     }
 
+    @Test public void retirementRemovesOnlyTheDisplayedCacheEntryWithoutAnotherCapture()
+            throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        CensorOverlayView view = new CensorOverlayView(context);
+        view.setAppearance(new CensorAppearance(
+                CensorAppearance.Type.BOX, 1, 0f, false, false,
+                CensorAppearance.BorderEffect.CLASSIC, false, Color.MAGENTA,
+                List.of(), false, 100, "rectangle", "SubHub", "Blocked"));
+        view.measure(exactly(100), exactly(100));
+        view.layout(0, 0, 100, 100);
+        ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder().build());
+        List<TrackedObject> live = tracker.update(List.of(new Detection(
+                "FACE_FEMALE", "face_female", 1f, new BBox(5, 5, 16, 16), true, true)));
+        class Regions extends java.util.ArrayList<Detection> implements RevocableRegions {
+            boolean retired;
+            @Override public java.util.function.BooleanSupplier retirement(int index) {
+                return index == 0 ? () -> retired : null;
+            }
+        }
+        Regions regions = new Regions();
+        for (int x : new int[]{40, 78}) {
+            regions.add(new Detection("FACE_FEMALE", "face_female", 1f,
+                    new BBox(x, 70, 16, 16), true, true, Detection.ObservationSource.EXACT_GEOMETRY,
+                    Detection.GeometryQuality.EXACT, "world-cache:" + x));
+        }
+        view.setWorldTracksAndCache(live, regions, 100, 100, null, 0L, 0L, 0L, 0L, 100, 100, null);
+        Bitmap before = draw(view, 100, 100);
+        assertEquals(Color.BLACK, before.getPixel(48, 78));
+        before.recycle();
+
+        regions.retired = true;
+        view.removeRetiredRegions();
+        Bitmap after = draw(view, 100, 100);
+        assertEquals(0, Color.alpha(after.getPixel(48, 78)));
+        assertEquals(Color.BLACK, after.getPixel(86, 78));
+        assertEquals(Color.BLACK, after.getPixel(13, 13));
+        after.recycle();
+
+        Regions replacement = new Regions();
+        replacement.add(regions.get(0));
+        view.setWorldCacheRegions(replacement, 100, 100, 0L, 0L, 100, 100);
+        view.removeRetiredRegions();
+        Bitmap refreshed = draw(view, 100, 100);
+        assertEquals(Color.BLACK, refreshed.getPixel(48, 78));
+        refreshed.recycle();
+        view.release();
+    }
+
     @Test public void cachedWorldRegionPreservesGeometryWhenCaptureAndViewportDiffer()
             throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
