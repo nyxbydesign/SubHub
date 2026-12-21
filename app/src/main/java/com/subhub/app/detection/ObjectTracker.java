@@ -152,7 +152,7 @@ public final class ObjectTracker {
             BBox predicted = config.isMotionPrediction() && track.getFramesMissing() < 4
                     ? track.predict(nowNanos, config.getMaxExtrapolationMs(), time)
                     : null;
-            track.miss(predicted);
+            track.miss(predicted, time);
             float ageSeconds = (nowNanos - track.getLastSeenNanos()) / 1_000_000_000f;
             if (track.isQualityOnly()) {
                 // Fast inference is supplemental and may miss regions already confirmed by the

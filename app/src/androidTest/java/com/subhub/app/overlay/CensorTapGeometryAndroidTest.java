@@ -310,6 +310,25 @@ public final class CensorTapGeometryAndroidTest {
         }, new Rect(90, 155, 110, 180));
     }
 
+    @Test public void projectionMissKeepsThePredictedMaskAndTapWithinOneHorizon() {
+        InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        withView(0f, view -> {
+            var clock = new com.subhub.app.capture.ImageTime.Clock();
+            var tracker = new ObjectTracker(DetectorConfig.builder().trackingSmoothing(1f)
+                    .velocitySmoothing(1f).motionPrediction(true).maxExtrapolationMs(100f).build());
+            long start = System.nanoTime();
+            tracker.update(List.of(region(new BBox(100, 100, 120, 100), "face", null)),
+                    start, clock.observe(10_000_000L));
+            tracker.update(List.of(region(new BBox(100, 120, 120, 100), "face", null)),
+                    start + 40_000_000L, clock.observe(50_000_000L));
+            var held = tracker.update(List.of(), start + 100_000_000L, clock.observe(110_000_000L));
+            assertEquals(150, held.get(0).getBox().getY());
+            view.setMaxExtrapolationMs(100f);
+            view.setTracks(held, WIDTH, HEIGHT, null);
+            view.setRenderTimeForTest(SystemClock.uptimeMillis() + 150);
+        }, new Rect(150, 178, 170, 192));
+    }
+
     @Test public void predictedStillDisplayedMaskRemainsTappable() {
         withView(0f, view -> {
             ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder().build());

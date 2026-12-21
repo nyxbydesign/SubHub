@@ -18,6 +18,7 @@ final class RenderTrackSnapshot {
     private final BBox associationBox;
     private final boolean paddingApplied;
     private final int sourceId;
+    private final float projectedMillis;
 
     static RenderTrackSnapshot from(TrackedObject track) {
         return new RenderTrackSnapshot(
@@ -25,7 +26,8 @@ final class RenderTrackSnapshot {
                 track.getCategory(),
                 track.getBox(),
                 track.getVelocityX(),
-                track.getVelocityY(), false, track.getRenderSourceReference());
+                track.getVelocityY(), false, track.getRenderSourceReference(),
+                false, track.getBox(), false, track.getId(), track.getProjectedMillis());
     }
 
     static RenderTrackSnapshot fromWorld(
@@ -142,12 +144,14 @@ final class RenderTrackSnapshot {
     RenderTrackSnapshot(int id, String category, BBox box, float velocityXPerMs,
             float velocityYPerMs, boolean cached, RenderSourceReference reference, boolean consolidated) {
         this(id, category, box, velocityXPerMs, velocityYPerMs, cached, reference,
-                consolidated, box, false, id);
+                consolidated, box, false, id, 0f);
     }
 
     private RenderTrackSnapshot(int id, String category, BBox box, float velocityXPerMs,
             float velocityYPerMs, boolean cached, RenderSourceReference reference,
-            boolean consolidated, BBox associationBox, boolean paddingApplied, int sourceId) {
+            boolean consolidated, BBox associationBox, boolean paddingApplied, int sourceId,
+            float projectedMillis) {
+        this.projectedMillis = projectedMillis;
         this.id = id;
         this.category = category;
         this.box = box;
@@ -181,17 +185,17 @@ final class RenderTrackSnapshot {
         BBox footprint = new BBox(box.getX() - dx, box.getY() - dy,
                 box.getWidth() + 2 * dx, box.getHeight() + 2 * dy);
         return new RenderTrackSnapshot(id, category, footprint, velocityXPerMs,
-                velocityYPerMs, cached, reference, consolidated, associationBox, true, sourceId);
+                velocityYPerMs, cached, reference, consolidated, associationBox, true, sourceId, projectedMillis);
     }
 
     RenderTrackSnapshot withRenderBox(BBox rendered, int renderId) {
         return new RenderTrackSnapshot(renderId, category, rendered, velocityXPerMs,
-                velocityYPerMs, cached, reference, consolidated, associationBox, paddingApplied, sourceId);
+                velocityYPerMs, cached, reference, consolidated, associationBox, paddingApplied, sourceId, projectedMillis);
     }
 
     RenderTrackSnapshot withGroupBox(BBox rendered) {
         return new RenderTrackSnapshot(id, category, rendered, velocityXPerMs,
-                velocityYPerMs, cached, reference, true, associationBox, paddingApplied, sourceId);
+                velocityYPerMs, cached, reference, true, associationBox, paddingApplied, sourceId, projectedMillis);
     }
 
     /** A group uses its current footprint, never a corridor to historical smoothed geometry. */
@@ -203,12 +207,21 @@ final class RenderTrackSnapshot {
         // Accessibility/OCR rectangles already follow content through the viewport transform.
         // Extrapolating classifier geometry turns tiny line-bound changes into visible drift.
         if (consolidated || "text_smut".equals(category)) return box;
-        float predictionMs = Math.max(0f, Math.min(ageMs, maxExtrapolationMs));
+        if (projectedMillis > 0f && (projectedMillis >= maxExtrapolationMs || ageMs <= 0f)) return box;
+        float total = Math.max(0f, Math.min(maxExtrapolationMs, projectedMillis + ageMs));
+        // Recover the measured origin before rounding the total movement once.
+        // Rounding just the remaining interval can add a pixel at the limit.
+        int x = box.getX() - Math.round(velocityXPerMs * projectedMillis);
+        int y = box.getY() - Math.round(velocityYPerMs * projectedMillis);
         return new BBox(
-                Math.max(0, Math.round(box.getX() + velocityXPerMs * predictionMs)),
-                Math.max(0, Math.round(box.getY() + velocityYPerMs * predictionMs)),
+                Math.max(0, Math.round(x + velocityXPerMs * total)),
+                Math.max(0, Math.round(y + velocityYPerMs * total)),
                 box.getWidth(),
                 box.getHeight());
+    }
+
+    boolean canPredict(float ageMs, float limitMs) {
+        return projectedMillis + Math.max(0f, ageMs) < limitMs && isMoving();
     }
 
     boolean isMoving() {

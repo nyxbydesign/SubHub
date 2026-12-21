@@ -11,6 +11,63 @@ import com.subhub.app.detection.RenderSourceReference;
 import org.junit.Test;
 
 public final class RenderTrackSnapshotTest {
+    private static Detection visual(int x, int y) {
+        return new Detection("FEMALE_BREAST_EXPOSED", "breasts", .95f,
+                new BBox(x, y, 100, 100), true, true);
+    }
+
+    @Test public void projectionMissAndDisplayShareOnePredictionLimitPerTrack() {
+        var clock = new com.subhub.app.capture.ImageTime.Clock();
+        var tracker = new ObjectTracker(DetectorConfig.builder().velocitySmoothing(1f)
+                .trackingSmoothing(1f).motionPrediction(true).maxExtrapolationMs(100f)
+                .trackMaxAgeSeconds(.5f).build());
+        long start = 80_000_000_000L;
+        tracker.update(java.util.List.of(visual(10, 100), visual(300, 300)), start, clock.observe(10_000_000L));
+        tracker.update(java.util.List.of(visual(10, 120), visual(300, 280)),
+                start + 40_000_000L, clock.observe(50_000_000L));
+        var mixed = tracker.update(java.util.List.of(visual(300, 250)),
+                start + 100_000_000L, clock.observe(110_000_000L));
+        assertEquals(2, mixed.size());
+        for (var track : mixed) {
+            var drawn = RenderTrackSnapshot.from(track.snapshot());
+            if (track.getFramesMissing() == 1) {
+                assertEquals(150, drawn.box().getY());
+                assertEquals(160, drawn.predict(20, 100).getY());
+                assertEquals(170, drawn.predict(100, 100).getY());
+                assertEquals(true, drawn.canPredict(39, 100));
+                assertEquals(false, drawn.canPredict(40, 100));
+            } else {
+                assertEquals(250, drawn.box().getY());
+                assertEquals(200, drawn.predict(100, 100).getY());
+            }
+        }
+        var missed = tracker.update(java.util.List.of(), start + 180_000_000L, clock.observe(190_000_000L));
+        assertEquals(2, missed.size());
+        for (var track : missed) {
+            var drawn = RenderTrackSnapshot.from(track);
+            assertEquals(track.getBox().getX() == 10 ? 170 : 200, drawn.predict(100, 100).getY());
+        }
+    }
+
+    @Test public void projectionRoundingAndReacquisitionUseTheLastObservation() {
+        var clock = new com.subhub.app.capture.ImageTime.Clock();
+        var tracker = new ObjectTracker(DetectorConfig.builder().velocitySmoothing(1f)
+                .trackingSmoothing(1f).motionPrediction(true).maxExtrapolationMs(10f)
+                .trackMaxAgeSeconds(.5f).build());
+        long start = 80_000_000_000L;
+        tracker.update(java.util.List.of(visual(10, 100)), start, clock.observe(10_000_000L));
+        tracker.update(java.util.List.of(visual(10, 105)), start + 10_000_000L, clock.observe(20_000_000L));
+        var track = tracker.update(java.util.List.of(), start + 20_000_000L, clock.observe(25_000_000L)).get(0);
+        var held = RenderTrackSnapshot.from(track.snapshot());
+        assertEquals(108, held.box().getY());
+        assertEquals(110, held.predict(5, 10).getY());
+        var fresh = tracker.update(java.util.List.of(visual(10, 100)),
+                start + 40_000_000L, clock.observe(30_000_000L)).get(0);
+        assertEquals(track.getId(), fresh.getId());
+        assertEquals(95, RenderTrackSnapshot.from(fresh).predict(10, 10).getY());
+        assertEquals(110, held.predict(10, 10).getY());
+    }
+
     @Test public void collidingRowsHaveIndependentLayersRegardlessOfScanOrder() {
         var a = RenderTrackSnapshot.fromTextDetection(new Detection("TEXT_SMUT_OCR_EXPLICIT",
                 "text_smut", 1f, new BBox(60, 144, 200, 8), true, false));

@@ -1765,9 +1765,10 @@ final class CensorOverlayView extends View {
     }
 
     private boolean hasActivePrediction(long nowMillis) {
-        if (nowMillis - tracksPublishedAtMillis >= maxExtrapolationMs) return false;
+        float ageMs = nowMillis - tracksPublishedAtMillis;
+        if (ageMs >= maxExtrapolationMs) return false;
         for (RenderTrackSnapshot track : tracks) {
-            if (track.isMoving()) return true;
+            if (track.canPredict(ageMs, maxExtrapolationMs)) return true;
         }
         return false;
     }

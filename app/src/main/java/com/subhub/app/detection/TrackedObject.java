@@ -17,6 +17,7 @@ public final class TrackedObject {
     private float confidence;
     private long lastSeenNanos;
     private ImageTime imageTime;
+    private float projectedMillis;
     private int framesTracked;
     private int framesMissing;
     /** Screen-space velocity in pixels per millisecond. */
@@ -65,6 +66,7 @@ public final class TrackedObject {
         confidence = source.confidence;
         lastSeenNanos = source.lastSeenNanos;
         imageTime = source.imageTime;
+        projectedMillis = source.projectedMillis;
         framesTracked = source.framesTracked;
         framesMissing = source.framesMissing;
         velocityX = source.velocityX;
@@ -107,6 +109,9 @@ public final class TrackedObject {
     public int getFramesMissing() { return framesMissing; }
     public float getVelocityX() { return velocityX; }
     public float getVelocityY() { return velocityY; }
+
+    /** Source time already predicted into this box, or infinity if the tracker stopped predicting. */
+    public float getProjectedMillis() { return projectedMillis; }
     public boolean isActive() { return active; }
     public boolean isVisible() { return visible; }
     public boolean isConfirmed() { return confirmed; }
@@ -139,6 +144,7 @@ public final class TrackedObject {
         rendered.confidence = Math.max(confidence, geometrySource.confidence);
         rendered.lastSeenNanos = geometrySource.lastSeenNanos;
         rendered.imageTime = geometrySource.imageTime;
+        rendered.projectedMillis = geometrySource.projectedMillis;
         rendered.framesMissing = 0;
         rendered.velocityX = geometrySource.velocityX;
         rendered.velocityY = geometrySource.velocityY;
@@ -161,6 +167,7 @@ public final class TrackedObject {
         confidence = detection.getConfidence();
         lastSeenNanos = nowNanos;
         imageTime = null;
+        projectedMillis = 0f;
         framesTracked++;
         framesMissing = 0;
         active = true;
@@ -173,7 +180,12 @@ public final class TrackedObject {
         if (framesTracked >= 5) confirmed = true;
     }
 
-    void miss(BBox predicted) {
+    void miss(BBox predicted) { miss(predicted, null); }
+
+    void miss(BBox predicted, ImageTime time) {
+        // Consecutive misses are each projected from the last observation, never from one another.
+        projectedMillis = time == null ? 0f : predicted == null ? Float.POSITIVE_INFINITY
+                : time.elapsedSince(imageTime) / 1_000_000f;
         framesMissing++;
         if (predicted != null && !predicted.equals(box)) {
             partial = null;
