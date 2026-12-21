@@ -185,16 +185,31 @@ public final class CensorOverlayViewTest {
             Field field = CensorOverlayView.class.getDeclaredField("viewportMotion");
             field.setAccessible(true);
             ViewportMotion motion = (ViewportMotion) field.get(view);
-            long start = SystemClock.uptimeMillis();
+            long start = SystemClock.uptimeMillis() + 10_000L;
             motion.reset(0, 0, start);
             motion.addDelta(0, -20, start, 100, 100, true, start);
             view.setRenderTimeForTest(start + 64);
             Bitmap held = draw(view, 100, 100);
             try {
                 assertTrue(view.canHoldMotionFrame(start + 80));
+                var tick = CensorOverlayView.class.getDeclaredMethod("onAnimationFrame", long.class);
+                tick.setAccessible(true);
+                tick.invoke(view, start + 80);
                 view.setRenderTimeForTest(start + 80);
                 Bitmap duplicate = draw(view, 100, 100);
                 try { assertTrue(held.sameAs(duplicate)); } finally { duplicate.recycle(); }
+                var dump = new java.io.StringWriter();
+                view.dumpRenderLayout(new java.io.PrintWriter(dump));
+                var history = new org.json.JSONObject(dump.toString().substring("SUBHUB_RENDER_LAYOUT ".length()))
+                        .getJSONObject("motion");
+                assertEquals(2, history.getInt("schemaVersion"));
+                var frames = history.getJSONArray("frames");
+                assertEquals(2, frames.length());
+                assertEquals(0, frames.getJSONArray(0).getLong(8));
+                assertEquals(1, frames.getJSONArray(1).getLong(8));
+                assertEquals(1, frames.getJSONArray(1).getLong(7));
+                assertEquals(start + 80, frames.getJSONArray(1).getLong(0));
+                assertTrue(frames.getJSONArray(1).getLong(6) <= SystemClock.uptimeMillis());
                 assertFalse(view.canHoldMotionFrame(start + 190));
                 assertFalse(view.canHoldMotionFrame(start + 300));
                 Field text = CensorOverlayView.class.getDeclaredField("textSteering");

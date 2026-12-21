@@ -686,6 +686,7 @@ final class CensorOverlayView extends View {
     }
 
     private void publishLayers(long nowMillis) {
+        scrollMotionDiagnostics.layersPublished();
         if (tracks.isEmpty() && textTracks.isEmpty()) {
             hideLayers();
             return;
@@ -913,8 +914,9 @@ final class CensorOverlayView extends View {
         displayedTapRegions.clear();
         // A busy gate can defer a traversal past its intended vsync. Sample once so every
         // mask, decoration and label uses the same pose even when drawing spans several ticks.
+        long drawStart = SystemClock.uptimeMillis();
         activeRenderTimeMillis = renderTimeOverride >= 0L ? renderTimeOverride
-                : Math.max(SystemClock.uptimeMillis(), presentationFrameTimeMillis);
+                : Math.max(drawStart, presentationFrameTimeMillis);
         presentationFrameTimeMillis = -1L;
         ViewportMotion.Position viewport = viewportMotion.position(activeRenderTimeMillis);
         if (viewportMotion.isMeasuredPresentationMode()
@@ -927,7 +929,7 @@ final class CensorOverlayView extends View {
         renderContentOffsetY = viewport.y;
         renderViewportLeadX = viewport.x - contentOffsetX;
         renderViewportLeadY = viewport.y - contentOffsetY;
-        scrollMotionDiagnostics.record(activeRenderTimeMillis, viewport.x, viewport.y,
+        scrollMotionDiagnostics.record(drawStart, activeRenderTimeMillis, viewport.x, viewport.y,
                 contentOffsetX, contentOffsetY, motionSequence);
         currentRenderReference = measuredOrigin != null
                 && viewportMotion.hasMeasuredPresentation(activeRenderTimeMillis)
@@ -1807,7 +1809,11 @@ final class CensorOverlayView extends View {
         notePresentationFrame(frameTimeMillis);
         // Keep sampling through a capped forecast. Only the animation's own invalidation
         // is optional; publication, tap refresh and expiry still dirty the view directly.
-        if (!canHoldMotionFrame(Math.max(frameTimeMillis, SystemClock.uptimeMillis()))) invalidate();
+        if (canHoldMotionFrame(Math.max(frameTimeMillis, SystemClock.uptimeMillis()))) {
+            scrollMotionDiagnostics.heldAnimationTick();
+        } else {
+            invalidate();
+        }
         scheduleNextFrame(frameTimeMillis);
     }
 
