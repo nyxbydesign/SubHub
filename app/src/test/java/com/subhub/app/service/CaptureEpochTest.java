@@ -9,6 +9,7 @@ import android.view.accessibility.AccessibilityEvent;
 import com.subhub.app.censor.android.NativeImageSizeOcrReadiness;
 import com.subhub.app.detection.DetectionPreset;
 import com.subhub.app.detection.DetectorConfig;
+import com.subhub.app.detection.text.TextSmutConfig;
 
 import org.junit.Test;
 
@@ -256,6 +257,21 @@ public final class CaptureEpochTest {
         assertFalse(AccessibilityLegacyPipeline.usesScreenshotOcr(medium));
         assertFalse(AccessibilityLegacyPipeline.usesScreenshotOcr(high));
         assertTrue(AccessibilityLegacyPipeline.usesScreenshotOcr(ultra));
+    }
+
+    @Test public void warmOnlyModelsThatCanClassifyTheSelectedText() {
+        var disabled = new TextSmutConfig(false, 1, null);
+        var all = new TextSmutConfig(true, 1, null);
+        var rules = new TextSmutConfig(true, 1, java.util.Set.of(TextSmutConfig.CATEGORY_FETISH));
+        for (int threads = 1; threads <= 4; threads++) {
+            var preset = DetectorConfig.builder().inferenceThreads(threads).build();
+            assertFalse(AccessibilityLegacyPipeline.warmSemanticText(preset, disabled));
+            assertFalse(AccessibilityLegacyPipeline.warmScreenshotOcr(preset, disabled));
+            assertFalse(AccessibilityLegacyPipeline.warmSemanticText(preset, rules));
+            assertEquals(threads >= 4, AccessibilityLegacyPipeline.warmScreenshotOcr(preset, rules));
+            assertEquals(threads >= 3, AccessibilityLegacyPipeline.warmSemanticText(preset, all));
+            assertEquals(threads >= 4, AccessibilityLegacyPipeline.warmScreenshotOcr(preset, all));
+        }
     }
 
     @Test public void ocrWaitsForMotionAndUsesShortConfirmationBursts() {

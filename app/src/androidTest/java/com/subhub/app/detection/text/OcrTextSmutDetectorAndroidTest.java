@@ -26,6 +26,39 @@ import java.util.concurrent.atomic.AtomicReference;
 
 @RunWith(AndroidJUnit4.class)
 public final class OcrTextSmutDetectorAndroidTest {
+    @Test public void unusedAndRetiredDetectorsNeverOpenTheClient() {
+        AtomicBoolean requested = new AtomicBoolean();
+        var detector = new OcrTextSmutDetector(new SmutTextClassifier(), () -> {
+            requested.set(true);
+            throw new AssertionError("Unexpected client");
+        });
+        detector.close();
+        detector.warmUp(Runnable::run);
+        assertFalse(requested.get());
+        assertTrue(detector.managedResourcesDrained());
+    }
+
+    @Test public void clientFailureBeforeSubmissionReleasesOperationAndReportsFailure() {
+        var unavailable = new IllegalStateException("Unavailable client");
+        var detector = new OcrTextSmutDetector(new SmutTextClassifier(), () -> { throw unavailable; });
+        var error = new AtomicReference<Exception>();
+        Bitmap pixels = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888);
+        try {
+            detector.detect(pixels, new TextSmutConfig(true, 1, null), 32, 32, Runnable::run,
+                    new OcrTextSmutDetector.Callback() {
+                        @Override public void onComplete(List<Detection> detections) {
+                            throw new AssertionError("Unexpected result");
+                        }
+                        @Override public void onFailure(Exception failure) { error.set(failure); }
+                    });
+            assertTrue(error.get() == unavailable);
+        } finally {
+            detector.close();
+            pixels.recycle();
+        }
+        assertTrue(detector.managedResourcesDrained());
+    }
+
     @Test public void bundledOcrFeedsSemanticClassifier() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
         TextSmutConfig config = new TextSmutConfig(

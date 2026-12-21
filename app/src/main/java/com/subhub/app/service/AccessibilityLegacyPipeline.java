@@ -5612,23 +5612,39 @@ final class AccessibilityLegacyPipeline {
         });
     }
 
+    static boolean warmSemanticText(DetectorConfig config, TextSmutConfig text) {
+        return usesSemanticTextModel(config) && text != null && text.isEnabled()
+                && text.getEnabledCategories().contains(TextSmutConfig.CATEGORY_EXPLICIT);
+    }
+
+    static boolean warmScreenshotOcr(DetectorConfig config, TextSmutConfig text) {
+        return usesScreenshotOcr(config) && text != null && text.isEnabled();
+    }
+
     private void warmTextModels(DetectorConfig config) {
+        TextSmutConfig text = textSmutConfig;
         if (censorScreen == null || !censorScreen.eligible()) return;
         long generation = censorScreen.generation();
-        if (usesSemanticTextModel(config) && smutTextClassifier != null) {
+        if (warmSemanticText(config, text) && smutTextClassifier != null) {
             try {
                 submitTextWork(() -> {
-                    if (running && !textCleanupFailed && censorScreen.isCurrent(generation)) {
+                    if (running && !textCleanupFailed && text == textSmutConfig
+                            && config == detectorConfig && censorScreen.isCurrent(generation)) {
                         smutTextClassifier.warmSemanticModel();
                     }
                 }, 0L);
             } catch (RuntimeException | Error uncertain) { failTextCleanup(uncertain); }
         }
         ScheduledExecutorService currentOcrWorker = ocrWorker;
+        OcrTextSmutDetector selected = screenshotText;
         if (currentOcrWorker != null && !currentOcrWorker.isShutdown()
-                && usesScreenshotOcr(config) && screenshotText != null) {
-            OcrTextSmutDetector selected = screenshotText;
-            currentOcrWorker.execute(() -> { if (censorScreen.isCurrent(generation)) selected.warmUp(currentOcrWorker); });
+                && warmScreenshotOcr(config, text) && selected != null) {
+            currentOcrWorker.execute(() -> {
+                if (running && selected == screenshotText && text == textSmutConfig
+                        && config == detectorConfig && censorScreen.isCurrent(generation)) {
+                    selected.warmUp(currentOcrWorker);
+                }
+            });
         }
     }
 

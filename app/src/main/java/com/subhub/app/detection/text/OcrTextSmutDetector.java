@@ -21,6 +21,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 
 /** Ultra-only bundled Latin OCR feeding the same local text-risk classifier as Accessibility. */
 public final class OcrTextSmutDetector implements AutoCloseable {
@@ -31,16 +32,29 @@ public final class OcrTextSmutDetector implements AutoCloseable {
         default void onRecognitionFinished() { }
     }
 
-    private final TextRecognizer recognizer;
+    private final Supplier<TextRecognizer> createRecognizer;
+    private TextRecognizer recognizer;
     private final TextSmutDetectionFactory factory;
     private final AtomicBoolean warmupRequested = new AtomicBoolean();
     private final OcrRecognizerLease lifetime;
     private final Map<OnCompleteListener<Text>, Bitmap> submittedPixels = new ConcurrentHashMap<>();
 
     public OcrTextSmutDetector(SmutTextClassifier classifier) {
-        recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
-        lifetime = new OcrRecognizerLease(recognizer::close);
+        this(classifier, () -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS));
+    }
+
+    OcrTextSmutDetector(SmutTextClassifier classifier, Supplier<TextRecognizer> createRecognizer) {
+        this.createRecognizer = createRecognizer;
+        lifetime = new OcrRecognizerLease(() -> {
+            if (recognizer != null) recognizer.close();
+        });
         factory = new TextSmutDetectionFactory(classifier);
+    }
+
+    // Only admitted operations may create the client. The lease keeps it alive through delivery.
+    private synchronized TextRecognizer getOrCreateRecognizer() {
+        if (recognizer == null) recognizer = Objects.requireNonNull(createRecognizer.get());
+        return recognizer;
     }
 
     /** Starts bundled model initialization without delaying the first real screenshot. */
@@ -50,7 +64,9 @@ public final class OcrTextSmutDetector implements AutoCloseable {
         if (operation == null) return;
         Bitmap warmup = null;
         InputImage input;
+        TextRecognizer client;
         try {
+            client = getOrCreateRecognizer();
             warmup = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888);
             warmup.eraseColor(android.graphics.Color.WHITE);
             input = InputImage.fromBitmap(warmup, 0);
@@ -61,7 +77,7 @@ public final class OcrTextSmutDetector implements AutoCloseable {
         }
         Bitmap pixels = warmup;
         // Warm-up has no caller delivery. It releases pixels on the SDK terminal thread.
-        recognize(pixels, input, ignored -> {
+        recognize(client, pixels, input, ignored -> {
             pixels.recycle();
             operation.close();
         });
@@ -86,7 +102,9 @@ public final class OcrTextSmutDetector implements AutoCloseable {
             return;
         }
         InputImage input;
+        TextRecognizer client;
         try {
+            client = getOrCreateRecognizer();
             input = InputImage.fromBitmap(bitmap, 0);
         } catch (RuntimeException preparationFailure) {
             deliver(operation, () -> callback.onFailure(preparationFailure));
@@ -97,7 +115,7 @@ public final class OcrTextSmutDetector implements AutoCloseable {
                     new IllegalStateException("OCR input preparation failed", preparationFailure)));
             throw preparationFailure;
         }
-        recognize(bitmap, input, task -> {
+        recognize(client, bitmap, input, task -> {
             callback.onRecognitionFinished();
             OcrCallbackDispatcher.dispatch(callbackExecutor,
                     () -> deliver(operation, () -> {
@@ -122,11 +140,12 @@ public final class OcrTextSmutDetector implements AutoCloseable {
         });
     }
 
-    private void recognize(Bitmap pixels, InputImage input, OnCompleteListener<Text> complete) {
+    private void recognize(TextRecognizer client, Bitmap pixels, InputImage input,
+            OnCompleteListener<Text> complete) {
         submittedPixels.put(complete, pixels);
         // A synchronous SDK throw is not a terminal result. Until there is an exact receipt,
         // the recognizer and its pixels remain owned.
-        Task<Text> task = Objects.requireNonNull(recognizer.process(input));
+        Task<Text> task = Objects.requireNonNull(client.process(input));
         AtomicBoolean terminal = new AtomicBoolean();
         OnCompleteListener<Text> once = result -> {
             if (!terminal.compareAndSet(false, true)) return;
