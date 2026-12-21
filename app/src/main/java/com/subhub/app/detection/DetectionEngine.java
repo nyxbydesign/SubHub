@@ -25,6 +25,7 @@ import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalLong;
 import java.util.IdentityHashMap;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
@@ -831,18 +832,26 @@ public final class DetectionEngine implements AutoCloseable {
         long run() throws OrtException;
     }
 
-    static long measureProvider(boolean cached, TimedInference inference) throws OrtException {
+    static OptionalLong measureProvider(boolean cached, long bestNanos, TimedInference inference)
+            throws OrtException {
         // A cache hit still has to execute successfully. Only competing providers
         // need sustained measurements after that initial kernel warmup.
         long first = inference.run();
-        if (cached) return first;
+        if (cached) return OptionalLong.of(first);
         long[] samples = new long[4];
-        for (int i = 0; i < samples.length; i++) samples[i] = inference.run();
-        Arrays.sort(samples);
-        return samples[1] + (samples[2] - samples[1]) / 2L;
+        long median = 0L;
+        for (int remaining = samples.length - 1; remaining >= 0; remaining--) {
+            // Unmeasured runs have a zero lower bound. Sorting leaves those zeroes
+            // at the front, so the next run replaces one of them. A tie cannot win.
+            samples[remaining] = inference.run();
+            Arrays.sort(samples);
+            median = samples[1] + (samples[2] - samples[1]) / 2L;
+            if (remaining > 0 && median >= bestNanos) return OptionalLong.empty();
+        }
+        return OptionalLong.of(median);
     }
 
-    private long benchmark(OrtSession candidate, boolean cached) throws OrtException {
+    private OptionalLong benchmark(OrtSession candidate, boolean cached, long bestNanos) throws OrtException {
         int size = config.getInferenceResolution();
         FloatBuffer benchmarkInput = ByteBuffer.allocateDirect(
                 size * size * 3 * Float.BYTES)
@@ -858,7 +867,7 @@ public final class DetectionEngine implements AutoCloseable {
             OnnxTensor tensor = lease.tensor;
             Map<String, OnnxTensor> inputs = new LinkedHashMap<>();
             inputs.put(candidate.getInputNames().iterator().next(), tensor);
-            return measureProvider(cached, () -> {
+            return measureProvider(cached, bestNanos, () -> {
                 long started = SystemClock.elapsedRealtimeNanos();
                 try (OutputLease ignored = new OutputLease(candidate.run(inputs), strictResourceCleanup)) {
                     // Include release in the cost of each completed inference.
@@ -879,7 +888,12 @@ public final class DetectionEngine implements AutoCloseable {
                 try (OptionsLease lease = new OptionsLease(optionsFor(provider), strictResourceCleanup)) {
                     candidate = modelBytes.open(lease.options);
                     boolean cached = providers.length == 1;
-                    long benchmarkNanos = benchmark(candidate, cached);
+                    OptionalLong measured = benchmark(candidate, cached, fastestNanos);
+                    if (!measured.isPresent()) {
+                        Log.i(TAG, provider + " cannot improve the current median for " + model);
+                        continue;
+                    }
+                    long benchmarkNanos = measured.getAsLong();
                     Log.i(TAG, provider + (cached ? " validation for " : " benchmark for ") + model + ": "
                             + benchmarkNanos / 1_000_000f + " ms profile="
                             + (latencyPriority ? "realtime" : "quality"));

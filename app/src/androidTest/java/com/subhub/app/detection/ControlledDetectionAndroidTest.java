@@ -21,6 +21,28 @@ import java.util.concurrent.atomic.AtomicReference;
 /** Actual CPU/ONNX calls establish token and terminal-result contracts, not screen-detection quality. */
 @RunWith(AndroidJUnit4.class)
 public final class ControlledDetectionAndroidTest {
+    @Test public void coldLowSelectionKeepsTheWinningNativeSessionUsable() throws Exception {
+        Context context = ApplicationProvider.getApplicationContext();
+        DetectorConfig config = DetectionPreset.LOW.applyTo(DetectorConfig.builder()).build();
+        var cache = new DetectorProviderCache() {
+            String selected;
+            @Override public String get(String key) { return null; }
+            @Override public void put(String key, String provider) { selected = provider; }
+            @Override public void remove(String key) { fail("Unexpected cache hit"); }
+        };
+        Bitmap pixels = blank();
+        try (DetectionEngine detector = new DetectionEngine(context, config, true, cache)) {
+            detector.requireStrictResourceCleanup();
+            detector.initialize();
+            assertNotNull(cache.selected);
+            assertEquals(cache.selected, detector.getActiveProvider());
+            var result = detector.detectControlled(pixels, 1080, 2400, 320, 320,
+                    () -> false, handle -> { });
+            assertTrue(result.complete);
+            assertFalse(result.cancelled);
+        } finally { pixels.recycle(); }
+    }
+
     @Test public void cachedLowProviderOpensAUsableSessionWithoutReselection() throws Exception {
         Context context = ApplicationProvider.getApplicationContext();
         DetectorConfig config = DetectionPreset.LOW.applyTo(DetectorConfig.builder()).build();

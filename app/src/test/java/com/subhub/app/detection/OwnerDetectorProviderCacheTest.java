@@ -15,18 +15,43 @@ public final class OwnerDetectorProviderCacheTest {
 
     @Test public void cacheHitStillRequiresOneSuccessfulInference() throws Exception {
         var calls = new java.util.concurrent.atomic.AtomicInteger();
-        assertEquals(1L, DetectionEngine.measureProvider(true, calls::incrementAndGet));
+        assertEquals(1L, DetectionEngine.measureProvider(true, Long.MAX_VALUE, calls::incrementAndGet).getAsLong());
         assertEquals(1, calls.get());
         var failure = new IllegalStateException("provider rejected input");
         assertSame(failure, assertThrows(IllegalStateException.class,
-                () -> DetectionEngine.measureProvider(true, () -> { throw failure; })));
+                () -> DetectionEngine.measureProvider(true, Long.MAX_VALUE, () -> { throw failure; })));
     }
 
     @Test public void providerComparisonExcludesWarmupAndUsesFourRunMedian() throws Exception {
         long[] samples = {900, 30, 80, 20, 10};
         var index = new java.util.concurrent.atomic.AtomicInteger();
-        assertEquals(25L, DetectionEngine.measureProvider(false, () -> samples[index.getAndIncrement()]));
+        assertEquals(25L, DetectionEngine.measureProvider(false, Long.MAX_VALUE,
+                () -> samples[index.getAndIncrement()]).getAsLong());
         assertEquals(samples.length, index.get());
+    }
+
+    @Test public void partialMedianNeverEliminatesAWinnerOrChangesTieOrder() throws Exception {
+        long[] values = {0, 1, 2, 7, 10, Long.MAX_VALUE - 1};
+        boolean stoppedAfterTwo = false, stoppedAfterThree = false;
+        for (long a : values) for (long b : values) for (long c : values) for (long d : values) {
+            long[] sorted = {a, b, c, d};
+            java.util.Arrays.sort(sorted);
+            long median = sorted[1] + (sorted[2] - sorted[1]) / 2;
+            for (long incumbent : values) {
+                long[] runs = {999, a, b, c, d};
+                var next = new java.util.concurrent.atomic.AtomicInteger();
+                var result = DetectionEngine.measureProvider(false, incumbent, () -> runs[next.getAndIncrement()]);
+                if (result.isPresent()) {
+                    assertEquals(5, next.get());
+                    assertEquals(median, result.getAsLong());
+                } else {
+                    assertTrue(median >= incumbent);
+                    stoppedAfterTwo |= next.get() == 3;
+                    stoppedAfterThree |= next.get() == 4;
+                }
+            }
+        }
+        assertTrue(stoppedAfterTwo && stoppedAfterThree);
     }
 
     @Test public void exactOwnerSharesAcrossModelReplacementsButNotOwnersOrNewBindings() {
