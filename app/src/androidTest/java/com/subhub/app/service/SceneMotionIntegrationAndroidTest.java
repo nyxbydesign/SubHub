@@ -231,6 +231,9 @@ public final class SceneMotionIntegrationAndroidTest {
                 for (int dy : new int[]{-2200, 1300}) {
                     long now = SystemClock.uptimeMillis();
                     service.commitScrollMotion(0, dy, null, now, now);
+                    overlay.updateWorldText(List.of(new Detection("TEXT", "text_smut", 1f,
+                            new BBox(10, 500, 200, 30), true, false)), 500, 1000, 0, 0, 500, 1000);
+                    assertEquals(1, ((List<?>) field(view, "textTracks")).size());
                     overlay.offsetContent(0, dy, false, now);
                     tracker.update(List.of(face(40)));
                     var before = service.bindCapture(1, 7, now);
@@ -246,7 +249,7 @@ public final class SceneMotionIntegrationAndroidTest {
                     assertEquals(next.baseline(), field(service, "trackerPose"));
                     assertTrue(tracker.activeTracks().isEmpty());
                     assertEquals(0f, (float) field(view, "contentOffsetY"), 0f);
-                    assertEquals(0f, (float) field(view, "textContentOffsetY"), 0f);
+                    assertTrue(((List<?>) field(view, "textTracks")).isEmpty());
                 }
             } finally {
                 AccessibilityPipelineFixture.set(service, "overlay", null);

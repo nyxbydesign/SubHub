@@ -36,8 +36,8 @@ public final class RepeatedCaptionAndroidTest {
         assertEquals(1, refreshed.getPendingCandidates());
         assertEquals(lower.getAnchorKey(), refreshed.getStableDetections().get(0).getAnchorKey());
 
-        int first = RenderTrackSnapshot.fromTextDetection(upper).id();
-        int second = RenderTrackSnapshot.fromTextDetection(lower).id();
+        int first = worldId(upper, 0);
+        int second = worldId(lower, 0);
         assertNotEquals(first, second);
         for (int scroll : new int[]{200, 0}) {
             List<Detection> stable = lines.update(Arrays.asList(

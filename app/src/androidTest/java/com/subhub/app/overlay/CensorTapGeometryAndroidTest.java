@@ -302,8 +302,8 @@ public final class CensorTapGeometryAndroidTest {
 
     @Test public void visibleTextOnlyCensorIsATapTarget() {
         withView(0f, view -> {
-            view.setTextDetections(List.of(region(new BBox(100, 160, 120, 100), "text_smut", null)),
-                    WIDTH, HEIGHT, 0, 0);
+            view.setWorldTextDetections(List.of(region(new BBox(100, 160, 120, 100), "text_smut", null)),
+                    WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT);
         }, new Rect(130, 190, 170, 230));
     }
 

@@ -63,7 +63,7 @@ public final class RenderCoordinatesTest {
         RenderSourceReference source = ref(1, 100);
         Detection detection = new Detection("TEXT", "text_smut", 1, new BBox(10, 20, 40, 50), true, true)
                 .withRenderSourceReference(source);
-        assertSame(source, RenderTrackSnapshot.fromTextDetection(detection).reference());
+        assertSame(source, RenderTrackSnapshot.fromWorldTextDetection(detection, 0, 0, 500, 1000, 500, 1000).reference());
         assertSame(source, RenderTrackSnapshot.fromWorldTextDetection(detection, 0, 100, 500, 1000, 1000, 2000).reference());
         assertSame(source, RenderTrackSnapshot.fromWorldCacheDetection(detection, 0, 100, 500, 1000, 1000, 2000).reference());
     }

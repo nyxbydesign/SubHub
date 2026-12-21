@@ -47,13 +47,6 @@ final class RenderTrackSnapshot {
                 track.getVelocityY(), false, track.getRenderSourceReference());
     }
 
-    static RenderTrackSnapshot fromTextDetection(Detection detection) {
-        BBox box = detection.getBox();
-        return new RenderTrackSnapshot(
-                stableTextId(detection, box), detection.getCategory(), box, 0f, 0f, false,
-                detection.getRenderSourceReference());
-    }
-
     static RenderTrackSnapshot fromWorldTextDetection(
             Detection detection,
             long cameraX,

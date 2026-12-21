@@ -196,63 +196,7 @@ public final class OverlayController implements AutoCloseable {
             int captureWidth,
             int captureHeight,
             Bitmap frame) {
-        dependencies.command(() -> {
-            update(tracks, captureWidth, captureHeight, frame, 0, 0);
-        });
-    }
-
-    /**
-     * Publishes a detector frame while compensating for scroll motion that happened after the
-     * screenshot was requested. Motion is expressed in screen pixels, not detector coordinates.
-     */
-    public void update(
-            List<TrackedObject> tracks,
-            int captureWidth,
-            int captureHeight,
-            Bitmap frame,
-            int motionX,
-            int motionY) {
-        dependencies.command(() -> {
-            view.setTracks(tracks, captureWidth, captureHeight, frame, motionX, motionY);
-        });
-    }
-
-    /**
-     * Publishes live-coordinate tracks with independent motion for events received after the
-     * inference snapshot and for the older source frame used by image-based effects.
-     */
-    public void update(
-            List<TrackedObject> tracks,
-            int captureWidth,
-            int captureHeight,
-            Bitmap frame,
-            int motionX,
-            int motionY,
-            int sourceMotionX,
-            int sourceMotionY) {
-        dependencies.command(() -> {
-            view.setTracks(tracks, captureWidth, captureHeight, frame,
-                    motionX, motionY, sourceMotionX, sourceMotionY);
-        });
-    }
-
-    /** Publishes Accessibility geometry in stable content coordinates. */
-    public void updateWorld(
-            List<TrackedObject> tracks,
-            int captureWidth,
-            int captureHeight,
-            Bitmap frame,
-            long trackCameraX,
-            long trackCameraY,
-            long sourceCameraX,
-            long sourceCameraY,
-            int viewportWidth,
-            int viewportHeight) {
-        dependencies.command(() -> {
-            view.setWorldTracks(tracks, captureWidth, captureHeight, frame,
-                    trackCameraX, trackCameraY, sourceCameraX, sourceCameraY,
-                    viewportWidth, viewportHeight, null);
-        });
+        dependencies.command(() -> view.setTracks(tracks, captureWidth, captureHeight, frame));
     }
 
     /** Publishes live tracks plus render-only cached regions as one immutable display scene. */
@@ -268,11 +212,9 @@ public final class OverlayController implements AutoCloseable {
             long sourceCameraY,
             int viewportWidth,
             int viewportHeight) {
-        dependencies.command(() -> {
-            updateWorldWithCache(tracks, cachedRegions, captureWidth, captureHeight, frame,
-                    trackCameraX, trackCameraY, sourceCameraX, sourceCameraY,
-                    viewportWidth, viewportHeight, RenderSourceReference.UNKNOWN);
-        });
+        updateWorldWithCache(tracks, cachedRegions, captureWidth, captureHeight, frame,
+                trackCameraX, trackCameraY, sourceCameraX, sourceCameraY,
+                viewportWidth, viewportHeight, RenderSourceReference.UNKNOWN);
     }
 
     public void updateWorldWithCache(List<TrackedObject> tracks, List<Detection> cachedRegions,
@@ -346,34 +288,6 @@ public final class OverlayController implements AutoCloseable {
         });
     }
 
-    /** Publishes confirmed settled coverage while preserving any retained effect bitmap. */
-    public void updateTracksOnly(
-            List<TrackedObject> tracks,
-            int captureWidth,
-            int captureHeight,
-            int motionX,
-            int motionY) {
-        dependencies.command(() -> {
-            view.setTracksPreservingFrame(
-                    tracks, captureWidth, captureHeight, motionX, motionY);
-        });
-    }
-
-    /** Publishes settled Accessibility coverage without changing the canonical camera. */
-    public void updateWorldTracksOnly(
-            List<TrackedObject> tracks,
-            int captureWidth,
-            int captureHeight,
-            long trackCameraX,
-            long trackCameraY,
-            int viewportWidth,
-            int viewportHeight) {
-        dependencies.command(() -> {
-            view.setWorldTracksPreservingFrame(tracks, captureWidth, captureHeight,
-                    trackCameraX, trackCameraY, viewportWidth, viewportHeight);
-        });
-    }
-
     /** Moves the current lightweight overlay immediately while the next inference is pending. */
     public void setNativeScrollSpline(boolean enabled) {
         dependencies.command(() -> {
@@ -436,18 +350,6 @@ public final class OverlayController implements AutoCloseable {
     public void clearMeasuredViewport() {
         dependencies.command(() -> {
             view.clearMeasuredViewport();
-        });
-    }
-
-    /** Publishes stabilized Accessibility/OCR geometry without waiting behind visual inference. */
-    public void updateText(
-            List<Detection> detections,
-            int captureWidth,
-            int captureHeight,
-            int motionX,
-            int motionY) {
-        dependencies.command(() -> {
-            view.setTextDetections(detections, captureWidth, captureHeight, motionX, motionY);
         });
     }
 

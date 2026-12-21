@@ -133,7 +133,7 @@ public final class CensorTapScopeOwnershipAndroidTest {
             List<Detection> detections = new ArrayList<>(); for (BBox box : boxes) detections.add(region(box, "face"));
             view.setTracks(new ObjectTracker(DetectorConfig.builder().build()).update(detections), WIDTH, HEIGHT, null);
         }
-        void text() { view.setTextDetections(List.of(region(TEXT, "text_smut")), WIDTH, HEIGHT, 0, 0); }
+        void text() { view.setWorldTextDetections(List.of(region(TEXT, "text_smut")), WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT); }
         boolean hit(BBox box) {
             return taps.matchesClick(origin[0] + box.getX() + 45, origin[1] + box.getY() + 35,
                     origin[0] + box.getX() + 75, origin[1] + box.getY() + 65, WIDTH, HEIGHT, SystemClock.uptimeMillis());

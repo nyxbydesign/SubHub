@@ -147,17 +147,17 @@ public final class LegacyRenderDependenciesAndroidTest {
             String hash = RemoteAssets.digest(source.toFile());
             Map<String, Map<String, Object>> settings = new LinkedHashMap<>();
             InternalConfigurationStore.defaults().forEach((name, values) -> settings.put(name, new LinkedHashMap<>(values)));
-            Map<String, Object> main = settings.get(SettingsRepository.PREFERENCES_NAME);
-            main.put(SettingsRepository.KEY_CENSOR_TYPE, reverse ? "error_popup" : "custom");
-            main.put(SettingsRepository.KEY_DETECTION_PRESET, "high");
-            main.put(SettingsRepository.KEY_CENSOR_SIZE_PADDING, 0f);
-            main.put(SettingsRepository.KEY_SHOW_BORDER, reverse); main.put(SettingsRepository.KEY_SHOW_TEXT, reverse);
-            main.put(SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES,
+            Map<String, Object> censor = settings.get("censor");
+            censor.put(SettingsRepository.KEY_CENSOR_TYPE, reverse ? "error_popup" : "custom");
+            censor.put(SettingsRepository.KEY_DETECTION_PRESET, "high");
+            censor.put(SettingsRepository.KEY_CENSOR_SIZE_PADDING, 0f);
+            censor.put(SettingsRepository.KEY_SHOW_BORDER, reverse); censor.put(SettingsRepository.KEY_SHOW_TEXT, reverse);
+            censor.put(SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES,
                     reverse ? CensorPhrases.DEFAULT_ENABLED : Collections.emptySet());
-            main.put(SettingsRepository.KEY_BORDER_EFFECT, "rainbow");
-            main.put(SettingsRepository.KEY_REVERSE_MODE, reverse); main.put(SettingsRepository.KEY_REVERSE_STRENGTH, 0.37f);
-            main.put(SettingsRepository.KEY_REVERSE_CUTOUT_SHAPE, "ellipse");
-            main.put(SettingsRepository.KEY_ERROR_TITLE, "Owned title"); main.put(SettingsRepository.KEY_ERROR_TEXT, "Owned body");
+            censor.put(SettingsRepository.KEY_BORDER_EFFECT, "rainbow");
+            censor.put(SettingsRepository.KEY_REVERSE_MODE, reverse); censor.put(SettingsRepository.KEY_REVERSE_STRENGTH, 0.37f);
+            censor.put(SettingsRepository.KEY_REVERSE_CUTOUT_SHAPE, "ellipse");
+            censor.put(SettingsRepository.KEY_ERROR_TITLE, "Owned title"); censor.put(SettingsRepository.KEY_ERROR_TEXT, "Owned body");
             settings.get(InternalConfigurationStore.ARTWORK).put("censor_assets", Collections.singleton(hash));
             FileInternalSubBackend backend = FileInternalSubBackend.createNew(root.toFile(),
                     new InternalProfile("Renderer fixture", "Synthetic data only", "", "", 0), settings);

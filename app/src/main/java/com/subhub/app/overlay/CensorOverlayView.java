@@ -172,10 +172,7 @@ final class CensorOverlayView extends View {
     private float activeEffectOffsetX, activeEffectOffsetY;
     private final Map<Integer, RenderSourceReference> visualReferences = new HashMap<>();
     private final Map<Integer, RenderSourceReference> textReferences = new HashMap<>();
-    private float textContentOffsetX;
-    private float textContentOffsetY;
     private boolean worldSpaceTracks;
-    private boolean worldSpaceText;
     private long motionSequence;
     private long motionInputUptime;
     private long lastMotionTraceInputUptime;
@@ -266,18 +263,6 @@ final class CensorOverlayView extends View {
             int sourceMotionY) {
         setTracks(value, sourceWidth, sourceHeight, latestFrame, motionX, motionY,
                 sourceMotionX, sourceMotionY, null);
-    }
-
-    /** Updates settled coverage geometry without discarding the retained effect source frame. */
-    void setTracksPreservingFrame(
-            List<TrackedObject> value,
-            int sourceWidth,
-            int sourceHeight,
-            int motionX,
-            int motionY) {
-        setTracks(value, sourceWidth, sourceHeight, frame,
-                motionX, motionY, Math.round(sourceFrameOffsetX),
-                Math.round(sourceFrameOffsetY), frameRelease);
     }
 
     void setTracks(
@@ -609,20 +594,6 @@ final class CensorOverlayView extends View {
         customImages.retainAssignments(activeIds);
     }
 
-    void setWorldTracksPreservingFrame(
-            List<TrackedObject> value,
-            int sourceWidth,
-            int sourceHeight,
-            long trackCameraX,
-            long trackCameraY,
-            int viewportWidth,
-            int viewportHeight) {
-        setWorldTracksAndCache(value, Collections.emptyList(), sourceWidth, sourceHeight, frame,
-                trackCameraX, trackCameraY,
-                Math.round(sourceFrameOffsetX), Math.round(sourceFrameOffsetY),
-                viewportWidth, viewportHeight, frameRelease, bitmapReference);
-    }
-
     private void installTextLayers(List<RenderTrackSnapshot> snapshots,
             int sourceWidth, int sourceHeight, long nowMillis) {
         textCaptureWidth = Math.max(1, sourceWidth);
@@ -637,42 +608,6 @@ final class CensorOverlayView extends View {
         textTracks = snapshots;
     }
 
-    void setTextDetections(
-            List<Detection> detections,
-            int sourceWidth,
-            int sourceHeight,
-            int motionX,
-            int motionY) {
-        noteTextTapSource();
-        if (worldSpaceText) textSteering.clear();
-        worldSpaceText = false;
-        List<RenderTrackSnapshot> snapshots = new ArrayList<>(detections.size());
-        for (Detection detection : detections) {
-            if (detection != null) snapshots.add(RenderTrackSnapshot.fromTextDetection(detection));
-        }
-        long nowMillis = SystemClock.uptimeMillis();
-        ViewportMotion.Position displayedViewport = viewportMotion.position(nowMillis);
-        float oldDisplayedTextX = textContentOffsetX
-                + displayedViewport.x - contentOffsetX;
-        float oldDisplayedTextY = textContentOffsetY
-                + displayedViewport.y - contentOffsetY;
-        int displayWidth = Math.max(1, getWidth() > 0 ? getWidth() : sourceWidth);
-        int displayHeight = Math.max(1, getHeight() > 0 ? getHeight() : sourceHeight);
-        textSteering.offsetAll(
-                (oldDisplayedTextX - motionX) / displayWidth,
-                (oldDisplayedTextY - motionY) / displayHeight,
-                nowMillis);
-        installTextLayers(snapshots, sourceWidth, sourceHeight, nowMillis);
-        textContentOffsetX = motionX;
-        textContentOffsetY = motionY;
-        Set<Integer> activeIds = new HashSet<>();
-        for (RenderTrackSnapshot track : tracks) activeIds.add(track.id());
-        for (RenderTrackSnapshot track : textTracks) activeIds.add(track.id());
-        solidRenderLayers.keySet().retainAll(activeIds);
-        customImages.retainAssignments(activeIds);
-        publishLayers(SystemClock.uptimeMillis());
-    }
-
     void setWorldTextDetections(
             List<Detection> detections,
             int sourceWidth,
@@ -682,7 +617,6 @@ final class CensorOverlayView extends View {
             int viewportWidth,
             int viewportHeight) {
         noteTextTapSource();
-        if (!worldSpaceText) textSteering.clear();
         List<RenderTrackSnapshot> snapshots = new ArrayList<>(detections.size());
         for (Detection detection : detections) {
             if (detection != null) {
@@ -693,12 +627,7 @@ final class CensorOverlayView extends View {
         }
         long nowMillis = SystemClock.uptimeMillis();
         installTextLayers(snapshots, sourceWidth, sourceHeight, nowMillis);
-        worldSpaceText = true;
-        Set<Integer> activeIds = new HashSet<>();
-        for (RenderTrackSnapshot track : tracks) activeIds.add(track.id());
-        for (RenderTrackSnapshot track : textTracks) activeIds.add(track.id());
-        solidRenderLayers.keySet().retainAll(activeIds);
-        customImages.retainAssignments(activeIds);
+        retainRenderAssignments();
         publishLayers(nowMillis);
     }
 
@@ -752,8 +681,6 @@ final class CensorOverlayView extends View {
         long nowMillis = SystemClock.uptimeMillis();
         contentOffsetX += deltaX;
         contentOffsetY += deltaY;
-        textContentOffsetX += deltaX;
-        textContentOffsetY += deltaY;
         // Event-source time belongs to the capture-phase timeline. Presentation cannot begin
         // before this callback reaches the overlay, so anchoring animation in historical time
         // compresses or entirely skips its first visible segment when delivery is delayed.
@@ -825,11 +752,8 @@ final class CensorOverlayView extends View {
         solidRenderLayers.clear();
         contentOffsetX = 0;
         contentOffsetY = 0;
-        textContentOffsetX = 0;
-        textContentOffsetY = 0;
         worldSpaceTracks = false;
         originShifts.clear();
-        worldSpaceText = false;
         viewportMotion.reset(0f, 0f, nowMillis);
         scrollMotionDiagnostics.clear();
         measuredOrigin = null;
@@ -1070,19 +994,12 @@ final class CensorOverlayView extends View {
         activePredictionX = 0f;
         activePredictionY = 0f;
         if (!textTracks.isEmpty()) {
-            float savedX = renderContentOffsetX, savedY = renderContentOffsetY;
-            if (!worldSpaceText) {
-                renderContentOffsetX = textContentOffsetX + renderViewportLeadX;
-                renderContentOffsetY = textContentOffsetY + renderViewportLeadY;
-            }
             float textScaleX = (float) getWidth() / textCaptureWidth;
             float textScaleY = (float) getHeight() / textCaptureHeight;
             for (RenderTrackSnapshot track : textTracks) {
                 drawMask(canvas, track, textBox(track), textScaleX, textScaleY,
                         true, layers);
             }
-            renderContentOffsetX = savedX;
-            renderContentOffsetY = savedY;
         }
         if (solid) canvas.restoreToCount(save);
         drawOverlayLabels(canvas);
@@ -1090,7 +1007,7 @@ final class CensorOverlayView extends View {
 
     private void drawMask(Canvas canvas, RenderTrackSnapshot track, BBox box,
             float scaleX, float scaleY, boolean text, boolean layers) {
-        boolean world = text ? worldSpaceText : worldSpaceTracks;
+        boolean world = text || worldSpaceTracks;
         boolean textPadding = text || "text_smut".equals(track.category());
         // A solid mask keeps its original corners across the viewport edge. Effects
         // that sample a source bitmap still need its clipped destination rectangle.
@@ -1187,23 +1104,15 @@ final class CensorOverlayView extends View {
             drawShape(canvas, hole, clear);
         }
         if (!textTracks.isEmpty()) {
-            float savedOffsetX = renderContentOffsetX;
-            float savedOffsetY = renderContentOffsetY;
-            renderContentOffsetX = worldSpaceText ? savedOffsetX
-                    : textContentOffsetX + renderViewportLeadX;
-            renderContentOffsetY = worldSpaceText ? savedOffsetY
-                    : textContentOffsetY + renderViewportLeadY;
             float textScaleX = (float) getWidth() / textCaptureWidth;
             float textScaleY = (float) getHeight() / textCaptureHeight;
             for (RenderTrackSnapshot track : textTracks) {
                 setTrackRect(track, textBox(track), textScaleX, textScaleY, true,
-                        renderContentOffsetX, renderContentOffsetY, worldSpaceText);
+                        renderContentOffsetX, renderContentOffsetY, true);
                 RectF hole = new RectF(drawRect);
                 holes.add(hole);
                 drawShape(canvas, hole, clear);
             }
-            renderContentOffsetX = savedOffsetX;
-            renderContentOffsetY = savedOffsetY;
         }
         canvas.restoreToCount(layer);
         if (appearance.isShowBorder()) {
@@ -1571,13 +1480,9 @@ final class CensorOverlayView extends View {
 
         float textScaleX = (float) getWidth() / textCaptureWidth;
         float textScaleY = (float) getHeight() / textCaptureHeight;
-        float textOffsetX = worldSpaceText ? renderContentOffsetX
-                : textContentOffsetX + renderViewportLeadX;
-        float textOffsetY = worldSpaceText ? renderContentOffsetY
-                : textContentOffsetY + renderViewportLeadY;
         for (RenderTrackSnapshot track : textTracks) {
             setTrackRect(track, textBox(track), textScaleX, textScaleY, true,
-                    textOffsetX, textOffsetY, worldSpaceText);
+                    renderContentOffsetX, renderContentOffsetY, true);
             addLabelPlacement(drawRect, track.id());
         }
 
@@ -1899,8 +1804,7 @@ final class CensorOverlayView extends View {
                     + " drawClock=uptime inputToPresentationMs="
                     + Math.max(0L, presentationTime - motionInputUptime) + " visual="
                     + Math.round(renderContentOffsetX) + ',' + Math.round(renderContentOffsetY)
-                    + " text=" + Math.round(textContentOffsetX + renderViewportLeadX) + ','
-                    + Math.round(textContentOffsetY + renderViewportLeadY)
+                    + " text=" + Math.round(renderContentOffsetX) + ',' + Math.round(renderContentOffsetY)
                     + " viewportLead=" + Math.round(renderViewportLeadX) + ','
                     + Math.round(renderViewportLeadY)
                     + " renderTickMs=" + renderTickMillis);

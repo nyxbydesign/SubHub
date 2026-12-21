@@ -69,10 +69,10 @@ public final class RenderTrackSnapshotTest {
     }
 
     @Test public void collidingRowsHaveIndependentLayersRegardlessOfScanOrder() {
-        var a = RenderTrackSnapshot.fromTextDetection(new Detection("TEXT_SMUT_OCR_EXPLICIT",
-                "text_smut", 1f, new BBox(60, 144, 200, 8), true, false));
-        var b = RenderTrackSnapshot.fromTextDetection(new Detection("TEXT_SMUT_OCR_EXPLICIT",
-                "text_smut", 1f, new BBox(60, 160, 200, 8), true, false));
+        var a = RenderTrackSnapshot.fromWorldTextDetection(new Detection("TEXT_SMUT_OCR_EXPLICIT",
+                "text_smut", 1f, new BBox(60, 144, 200, 8), true, false), 0, 0, 320, 480, 320, 480);
+        var b = RenderTrackSnapshot.fromWorldTextDetection(new Detection("TEXT_SMUT_OCR_EXPLICIT",
+                "text_smut", 1f, new BBox(60, 160, 200, 8), true, false), 0, 0, 320, 480, 320, 480);
         assertEquals(a.id(), b.id());
         var first = new java.util.ArrayList<>(java.util.List.of(a, b));
         var second = new java.util.ArrayList<>(java.util.List.of(b, a));
@@ -96,7 +96,6 @@ public final class RenderTrackSnapshotTest {
                         240, 400, 480, 800);
                 assertEquals(baseline.box(), snapshot.box());
                 assertEquals(baseline.id(), snapshot.id());
-                assertEquals(edge.getBox(), RenderTrackSnapshot.fromTextDetection(edge).box());
                 assertEquals(edge.getBox(), RenderTrackSnapshot.fromWorldTextDetection(
                         edge, 0, 0, 480, 800, 480, 800).box());
             }
