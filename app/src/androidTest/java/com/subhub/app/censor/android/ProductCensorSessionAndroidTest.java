@@ -2562,6 +2562,15 @@ public final class ProductCensorSessionAndroidTest {
         await("Ordinary Accessibility service active", ScreenshotAccessibilityService::isRecognitionActive);
         Object pipeline = boundCensorService();
         await("Ordinary screenshots are being acquired", () -> legacyHasCapture(pipeline));
+        // First dispatch can precede model initialization. Cross the same serial
+        // queues as startup before timing a second initialization behind a held scan.
+        var capture = (java.util.concurrent.ExecutorService) censorField(pipeline, "worker");
+        var inference = (java.util.concurrent.ExecutorService) censorField(pipeline, "inferenceWorker");
+        var ready = new java.util.concurrent.CountDownLatch(1);
+        capture.execute(() -> inference.execute(ready::countDown));
+        assertTrue("Activation initialization returned", ready.await(12, TimeUnit.SECONDS));
+        assertFalse(((AtomicBoolean) censorField(pipeline, "initializing")).get());
+        assertNotNull(censorField(pipeline, "fastDetector"));
         var text = (java.util.concurrent.ExecutorService) censorField(pipeline, "textWorker");
         var busy = (AtomicBoolean) censorField(pipeline, "textRefreshRunning");
         Hold held = hold();

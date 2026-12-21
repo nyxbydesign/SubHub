@@ -349,6 +349,56 @@ public final class SceneMotionIntegrationAndroidTest {
         check.get();
     }
 
+    @Test public void queuedNativeTextSharesDemandOnlyUntilTheWorkerStarts() throws Exception {
+        var service = freshPipeline();
+        var demand = (NativeTextDemand) field(service, "textDemand");
+        var busy = (AtomicBoolean) field(service, "textRefreshRunning");
+        var worker = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var started = new java.util.concurrent.CountDownLatch(1);
+        var claimed = new AtomicBoolean();
+        var armed = new AtomicBoolean();
+        try {
+            AccessibilityPipelineFixture.set(service, "running", true);
+            AccessibilityPipelineFixture.set(service, "textWorker", worker);
+            AccessibilityPipelineFixture.set(service, "textSmutConfig",
+                    new com.subhub.app.detection.text.TextSmutConfig(true, 1, null));
+            var constructor = CensorScreenState.class.getDeclaredConstructor(java.util.function.BooleanSupplier.class);
+            constructor.setAccessible(true);
+            var screen = constructor.newInstance((java.util.function.BooleanSupplier) () -> {
+                if (!armed.compareAndSet(true, false)) return true;
+                claimed.set(!demand.pending());
+                demand.request();
+                try { AccessibilityPipelineFixture.set(service, "running", false); }
+                catch (Exception failure) { throw new AssertionError(failure); }
+                return false;
+            });
+            AccessibilityPipelineFixture.set(service, "censorScreen", screen);
+            worker.submit(() -> {
+                started.countDown();
+                return release.await(5, java.util.concurrent.TimeUnit.SECONDS);
+            });
+            assertTrue(started.await(2, java.util.concurrent.TimeUnit.SECONDS));
+            Method request = AccessibilityLegacyPipeline.class.getDeclaredMethod("requestTextRefresh");
+            request.setAccessible(true);
+            request.invoke(service);
+            assertTrue(busy.get());
+            assertTrue(demand.pending());
+            demand.request();
+            armed.set(true);
+            release.countDown();
+            worker.submit(() -> {}).get(3, java.util.concurrent.TimeUnit.SECONDS);
+            assertTrue(claimed.get());
+            assertFalse(busy.get());
+            assertEquals(NativeTextDemand.Scan.FRESH, demand.take(SystemClock.uptimeMillis()));
+            assertFalse(demand.pending());
+        } finally {
+            release.countDown();
+            worker.shutdownNow();
+            assertTrue(worker.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS));
+        }
+    }
+
     @Test public void scrollInvalidatesNativeTextWhileScreenReadIsBlocked() throws Exception {
         var service = freshPipeline();
         AccessibilityPipelineFixture.set(service, "running", true);

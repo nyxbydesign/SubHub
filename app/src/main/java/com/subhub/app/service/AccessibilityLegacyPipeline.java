@@ -4753,26 +4753,33 @@ final class AccessibilityLegacyPipeline {
             return;
         }
         if (!textRefreshRunning.compareAndSet(false, true)) return;
-        NativeTextDemand.Scan demand = textDemand.take(nowUptime);
-        if (demand == null) {
-            finishTextRefresh();
-            return;
-        }
         cancelPendingTextConfirmation();
         long epoch = captureEpoch.token();
-        if (config != textSmutConfig) {
-            textDemand.request();
-            finishTextRefresh();
-            return;
-        }
-        int captureWidthAtRequest = latestCaptureWidth;
-        int captureHeightAtRequest = latestCaptureHeight;
         Runnable work = () -> {
+            // Reserve the lane at submission, but claim demand only when the worker
+            // can read. Requests during the queue wait share this scan. Requests
+            // after the claim remain pending even if the screen check blocks.
+            long admitted = SystemClock.uptimeMillis();
+            NativeTextDemand.Scan demand = textDemand.take(admitted);
+            if (demand == null) {
+                finishTextRefresh();
+                return;
+            }
             if (!isCurrentTextRequest(epoch, config)) {
+                if (epoch != captureEpoch.token() || config != textSmutConfig) textDemand.request();
                 finishTextRefresh();
                 return;
             }
             long scanStartedUptime = SystemClock.uptimeMillis();
+            if (textRefreshDelayAfterMotion(scanStartedUptime, lastMotionUptime) > 0L
+                    || contentTextRefreshDelayMs(scanStartedUptime, lastTextContentChangeUptime,
+                            textContentBurstStartedUptime) > 0L) {
+                textDemand.request();
+                finishTextRefresh();
+                return;
+            }
+            int captureWidthAtRequest = latestCaptureWidth;
+            int captureHeightAtRequest = latestCaptureHeight;
             long scanLookup = scrollLookupSequence.get();
             long scanMotionGeneration = cameraState.pose().generation();
             long scanSceneGeneration = textSceneGeneration.get();
