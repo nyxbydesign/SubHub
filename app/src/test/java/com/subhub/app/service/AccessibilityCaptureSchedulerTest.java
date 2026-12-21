@@ -9,6 +9,47 @@ import java.util.concurrent.RejectedExecutionException;
 import static org.junit.Assert.*;
 
 public final class AccessibilityCaptureSchedulerTest {
+    @Test public void lateMotionCannotBeConsumedByAnOlderSettledFrame() {
+        Harness h = new Harness();
+        h.scheduler.start();
+        h.runAt(0);
+        h.scheduler.requestSettledFrame();
+        long first = h.dispatch();
+        h.scheduler.requestSettledFrame();
+        h.scheduler.settledFrameSubmitted(first);
+        assertTrue(h.scheduler.needsSettledFrame());
+        assertTrue(h.scheduler.finish(first, 0));
+        h.runAt(334);
+        long next = h.dispatch();
+        h.scheduler.settledFrameSubmitted(first);
+        assertTrue(h.scheduler.needsSettledFrame());
+        h.scheduler.settledFrameSubmitted(next);
+        assertFalse(h.scheduler.needsSettledFrame());
+    }
+
+    @Test public void refusedFrameAndStoppedSessionLeaveFreshDemandIntact() {
+        Harness h = new Harness();
+        h.scheduler.start();
+        h.runAt(0);
+        h.scheduler.requestSettledFrame();
+        long rejected = h.dispatch();
+        assertTrue(h.scheduler.finish(rejected, 0));
+        assertTrue(h.scheduler.needsSettledFrame());
+        h.runAt(334);
+        long old = h.dispatch();
+        h.scheduler.stop();
+        h.scheduler.start();
+        h.scheduler.settledFrameSubmitted(old);
+        assertTrue(h.scheduler.needsSettledFrame());
+        assertTrue(h.scheduler.finish(old, 334));
+        h.runAt(668);
+        long current = h.dispatch();
+        h.scheduler.clearSettledFrame();
+        h.scheduler.requestSettledFrame();
+        h.scheduler.settledFrameSubmitted(current);
+        assertTrue(h.scheduler.needsSettledFrame());
+    }
+
     @Test public void callbackJustAfterOldPollWakesImmediatelyInsteadOfWaitingAnotherInterval() {
         Harness h = new Harness();
         h.scheduler.start();

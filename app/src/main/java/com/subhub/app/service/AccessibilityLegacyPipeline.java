@@ -398,7 +398,6 @@ final class AccessibilityLegacyPipeline {
     private final LatestFrameBroker<InferenceFrame> fastFrames = new LatestFrameBroker<>(
             this::dispatchFastTurn, this::processInferenceFrame, this::releaseInferenceFrame,
             1, this::scheduleQualityInference);
-    private final AtomicBoolean settledInferenceNeeded = new AtomicBoolean();
     private final AtomicBoolean qualityInferenceDraining = new AtomicBoolean();
     private final AtomicBoolean qualityInferenceExecuting = new AtomicBoolean();
     private final AtomicLong droppedInferenceFrames = new AtomicLong();
@@ -1940,7 +1939,7 @@ final class AccessibilityLegacyPipeline {
             boolean readForMotion = estimateFrameMotion && motionEstimator != null
                     && continuousMotionInference && captureWindow && !requestedLabCensor
                     && sharedReadback == null && wrapped == null && qualityReadback.get() == null
-                    && (settledInferenceNeeded.get()
+                    && (screenshotScheduler.needsSettledFrame()
                     || motionSampledAt - lastInferenceUptime >= captureDelayMs(currentConfig));
             if (readForMotion && Build.VERSION.SDK_INT >= 34) {
                 sharedReadback = windowReadback.forWindow(buffer, result.getColorSpace());
@@ -1982,7 +1981,7 @@ final class AccessibilityLegacyPipeline {
             long nowUptime = SystemClock.uptimeMillis();
             if (!continuousMotionInference
                     && nowUptime - lastMotionUptime < MOTION_SETTLE_MS) return;
-            boolean priorityFrame = settledInferenceNeeded.get();
+            boolean priorityFrame = screenshotScheduler.needsSettledFrame();
             if (!priorityFrame
                     && nowUptime - lastInferenceUptime < captureDelayMs(detectorConfig)) return;
             lastInferenceUptime = nowUptime;
@@ -2123,11 +2122,6 @@ final class AccessibilityLegacyPipeline {
                 }
             }
             if (!request.matches(captureEpoch.token(), visualDocumentEpoch.get(), activeApplicationWindowId.get())) return;
-            // Priority means "publish the first settled fast frame", not "immediately saturate
-            // the CPU with quality and text refinement at the same time".
-            if (priorityFrame && motionSettled) {
-                settledInferenceNeeded.compareAndSet(true, false);
-            }
             long submissionSequence;
             synchronized (cameraState) {
                 submissionSequence = fastSubmissionSequence.incrementAndGet();
@@ -2147,6 +2141,9 @@ final class AccessibilityLegacyPipeline {
                     captureTime, inferenceSurfaceKey, submissionSequence, scene, projection, settledInput);
             frame = null; // enqueueInference takes ownership, including on refusal.
             long submittedFastSequence = enqueueInference(inferenceFrame);
+            if (priorityFrame && motionSettled && submittedFastSequence != Long.MIN_VALUE) {
+                screenshotScheduler.settledFrameSubmitted(screenshotRequestId);
+            }
             maybeRequestOcr(fastSource, sharedReadback, requestedAtUptimeMillis,
                     requestedEpoch, requestedTextScene, sourceScrollX, sourceScrollY,
                     inferenceMotionGeneration, currentConfig, projection, false);
@@ -3344,7 +3341,7 @@ final class AccessibilityLegacyPipeline {
             preemptQualityInference("fast-gate-timeout");
             qualityContention = new QualityContention(SystemClock.uptimeMillis() + QUALITY_CIRCUIT_BREAKER_MS,
                     candidate.epoch, candidate.visualDocumentEpoch, cameraState.pose().generation());
-            settledInferenceNeeded.set(true);
+            screenshotScheduler.requestSettledFrame();
             queueSettledCapture();
             Log.w(TAG, "FAST_DROP reason=quality-gate-timeout waitBudgetMs="
                     + FAST_GATE_MAX_WAIT_MS + " sequence=" + candidate.fastSubmissionSequence);
@@ -4424,7 +4421,7 @@ final class AccessibilityLegacyPipeline {
         long receivedAt = Math.max(0L, receivedUptimeMillis);
         long effectiveAt = Math.max(0L, Math.min(effectiveUptimeMillis, receivedAt));
         lastMotionUptime = receivedAt;
-        settledInferenceNeeded.set(true);
+        screenshotScheduler.requestSettledFrame();
         offsetVisualGeometryHistory(dx, dy);
         if (!usesContinuousMotionInference(detectorConfig)) discardPendingInference();
         dwellTracker.onScroll();
@@ -5738,7 +5735,7 @@ final class AccessibilityLegacyPipeline {
                             && pending.documentEpoch != visualDocumentEpoch.get()) {
                         traceScrollGap("unresolved-document");
                     }
-                    settledInferenceNeeded.set(true);
+                    screenshotScheduler.requestSettledFrame();
                     queueSettledCapture();
                     return;
                 }
@@ -5783,7 +5780,7 @@ final class AccessibilityLegacyPipeline {
             }
         }
         if (overlay != null) overlay.clear();
-        settledInferenceNeeded.set(true);
+        screenshotScheduler.requestSettledFrame();
         queueSettledCapture();
     }
 
@@ -5953,7 +5950,7 @@ final class AccessibilityLegacyPipeline {
             dwellTracker.onScroll();
             // Keep screenshot motion as a fallback for custom views which omit deltas.
             lastMotionUptime = SystemClock.uptimeMillis();
-            settledInferenceNeeded.set(true);
+            screenshotScheduler.requestSettledFrame();
             textDemand.request();
             main.removeCallbacks(settledTextRefresh);
             main.postDelayed(settledTextRefresh, SETTLED_SCROLL_REFRESH_MS);
@@ -6720,7 +6717,7 @@ final class AccessibilityLegacyPipeline {
         skippedUnchangedTextPublishes = 0L;
         clearVisualGeometryHistory();
         accessibilityTextCandidatesPresent = false;
-        settledInferenceNeeded.set(false);
+        screenshotScheduler.clearSettledFrame();
         discardPendingInference();
         clearQualityBackfill();
         lastMotionUptime = 0L;

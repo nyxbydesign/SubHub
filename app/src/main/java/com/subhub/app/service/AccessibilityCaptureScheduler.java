@@ -33,6 +33,8 @@ final class AccessibilityCaptureScheduler {
     private long requestSequence;
     private long inFlight;
     private long requestSession;
+    private boolean settledPending;
+    private long settledOwner;
     private long lastDispatchMillis = -1L;
     private long retryNotBeforeMillis;
     private long deadline = Long.MAX_VALUE;
@@ -67,6 +69,24 @@ final class AccessibilityCaptureScheduler {
     }
 
     synchronized boolean inFlight() { return inFlight != 0L; }
+
+    /** Coalesce motion, but never let an earlier screenshot acknowledge a later change. */
+    synchronized void requestSettledFrame() {
+        settledPending = true;
+        settledOwner = 0L;
+    }
+
+    synchronized boolean needsSettledFrame() { return settledPending; }
+
+    synchronized void clearSettledFrame() {
+        settledPending = false;
+        settledOwner = 0L;
+    }
+
+    synchronized void settledFrameSubmitted(long requestId) {
+        if (active && requestSession == session && requestId != 0L
+                && requestId == inFlight && requestId == settledOwner) clearSettledFrame();
+    }
 
     synchronized long lastDispatchMillis() { return lastDispatchMillis; }
 
@@ -115,6 +135,7 @@ final class AccessibilityCaptureScheduler {
     synchronized boolean dispatched(long requestId, long now) {
         if (requestId == 0L || requestId != inFlight || !active
                 || requestSession != session || now < nextEligibleMillis()) return false;
+        settledOwner = settledPending ? requestId : 0L;
         lastDispatchMillis = now;
         return true;
     }
