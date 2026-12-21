@@ -17,6 +17,50 @@ public final class AccessibilityScenePresenterTest {
                 () -> actions.add("present " + id), () -> actions.add("release " + id));
     }
 
+    @Test public void processingAndDiscardedScenesCannotOpenPublicationGates() {
+        try (var presenter = new AccessibilityScenePresenter(callbacks, ticks::add, null)) {
+            assertFalse(presenter.hasProcessed());
+            assertTrue(presenter.markProcessed());
+            assertTrue(presenter.hasProcessed());
+            assertFalse(presenter.markProcessed());
+            presenter.submit(new AccessibilityScenePresenter.Frame(
+                    () -> presenter.overlayAccepted(true), () -> actions.add("released")));
+            // The replacement reaches main but its document is no longer current.
+            presenter.submit(frame("stale"));
+            assertFalse(presenter.hasPublished());
+            ticks.remove().run();
+            assertEquals(List.of("released", "present stale"), actions);
+            assertFalse(presenter.hasPublished());
+            assertFalse(presenter.hasPublishedVisual());
+            presenter.submit(new AccessibilityScenePresenter.Frame(
+                    () -> assertTrue(presenter.overlayAccepted(false)), () -> fail("disposed")));
+            ticks.remove().run();
+            assertTrue(presenter.hasPublished());
+            assertFalse(presenter.hasPublishedVisual());
+            presenter.submit(new AccessibilityScenePresenter.Frame(
+                    () -> assertFalse(presenter.overlayAccepted(true)), () -> fail("disposed")));
+            ticks.remove().run();
+            assertFalse(presenter.overlayAccepted(false));
+            assertTrue(presenter.hasPublishedVisual());
+        }
+    }
+
+    @Test public void oldWorkerCannotAdvanceTheNextActivationsReadiness() {
+        var old = new AccessibilityScenePresenter(callbacks, ticks::add, null);
+        old.close();
+        try (var next = new AccessibilityScenePresenter(callbacks, ticks::add, null)) {
+            old.markProcessed();
+            old.submit(new AccessibilityScenePresenter.Frame(
+                    () -> old.overlayAccepted(true), () -> actions.add("late")));
+            assertEquals(List.of("late"), actions);
+            assertFalse(next.hasProcessed());
+            assertFalse(next.hasPublished());
+            assertTrue(next.markProcessed());
+            assertTrue(next.overlayAccepted(true));
+            assertTrue(next.hasPublishedVisual());
+        }
+    }
+
     @Test public void displayRefusalReleasesImmediatelyAndAllowsAnotherTurn() {
         AtomicBoolean refuse = new AtomicBoolean(true);
         try (var presenter = new AccessibilityScenePresenter(callbacks,

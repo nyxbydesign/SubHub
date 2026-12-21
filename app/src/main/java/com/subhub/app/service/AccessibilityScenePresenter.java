@@ -28,6 +28,32 @@ final class AccessibilityScenePresenter implements AutoCloseable {
         }
     }
 
+    // A worker can finish a frame that the next display tick never adopts. Only the
+    // main-thread overlay command can establish readiness for this activation.
+    private enum Publication { NONE, TEXT_ONLY, VISUAL }
+    private volatile Publication publication = Publication.NONE;
+    private volatile boolean processed;
+
+    /** Single serial inference writer. Tensor selection follows processing, not display timing. */
+    boolean markProcessed() {
+        if (processed) return false;
+        processed = true;
+        return true;
+    }
+
+    boolean hasProcessed() { return processed; }
+
+    /** Called on main after the overlay accepts the scene, including a valid empty result. */
+    boolean overlayAccepted(boolean visual) {
+        Publication before = publication;
+        if (visual) publication = Publication.VISUAL;
+        else if (before == Publication.NONE) publication = Publication.TEXT_ONLY;
+        return before == Publication.NONE;
+    }
+
+    boolean hasPublished() { return publication != Publication.NONE; }
+    boolean hasPublishedVisual() { return publication == Publication.VISUAL; }
+
     private final AccessibilityTaskQueues callbacks;
     private final OwnedCaptureLifetime.Dispatcher display;
     private final Admission admission;

@@ -2304,8 +2304,8 @@ public final class ProductCensorSessionAndroidTest {
             await("Default owner activated", ScreenshotAccessibilityService::isRecognitionActive);
             Object pipeline = boundCensorService();
             AtomicLong calls = (AtomicLong) censorField(pipeline, "legacyFastNativeRuns");
-            AtomicBoolean published = (AtomicBoolean) censorField(pipeline, "firstVisualFrameReported");
-            await("First inset FAST publication", 25000, () -> calls.get() > 0 && published.get());
+            await("First inset FAST publication", 25000, () -> calls.get() > 0
+                    && com.subhub.app.service.AccessibilityPipelineFixture.visualPublished(pipeline));
             ScreenshotAccessibilityService host = (ScreenshotAccessibilityService) censorField(pipeline, "host");
             var before = com.subhub.app.service.AccessibilityPipelineFixture.application(host, TARGET);
             assertNotNull(before);
@@ -2356,8 +2356,8 @@ public final class ProductCensorSessionAndroidTest {
             AtomicLong calls = (AtomicLong) censorField(pipeline, "legacyFastNativeRuns");
             java.util.function.LongSupplier scroll = () ->
                     com.subhub.app.service.AccessibilityPipelineFixture.camera(pipeline)[0];
-            AtomicBoolean published = (AtomicBoolean) censorField(pipeline, "firstVisualFrameReported");
-            await("Actual FAST inference and publication", 25000, () -> calls.get() > 0 && published.get());
+            await("Actual FAST inference and publication", 25000, () -> calls.get() > 0
+                    && com.subhub.app.service.AccessibilityPipelineFixture.visualPublished(pipeline));
             context.startActivity(targetIntent().putExtra("scrollToY", 60));
             context.startActivity(targetIntent().putExtra("scrollToY", 420));
             await("Forward content displacement", () -> scroll.getAsLong() > 0);

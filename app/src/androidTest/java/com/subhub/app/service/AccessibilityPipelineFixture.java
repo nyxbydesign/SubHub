@@ -13,6 +13,9 @@ public final class AccessibilityPipelineFixture {
     public static boolean samePlacement(ScreenshotAccessibilityService host, ForegroundWindowResolver.Candidate before) {
         return AccessibilityDeviceWindows.samePlacement(host, before);
     }
+    public static boolean visualPublished(Object owner) {
+        return ((AccessibilityLegacyPipeline) owner).hasPublishedVisual();
+    }
     public static long[] camera(Object owner) {
         var pose = ((AccessibilityLegacyPipeline) owner).scrollSnapshot();
         return new long[]{pose.y(), pose.generation()};

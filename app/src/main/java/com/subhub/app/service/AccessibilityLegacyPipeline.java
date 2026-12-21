@@ -153,7 +153,7 @@ final class AccessibilityLegacyPipeline {
         values.put("imageCount", decision == null ? -1 : decision.imageCount);
         values.put("minimumSourceSide", decision == null ? -1 : decision.minimumSourceSide);
         values.put("textOnly", candidate && selected.nativeImageTextOnly);
-        values.put("firstVisualFramePublished", selected.firstVisualFrameReported.get());
+        values.put("firstVisualFramePublished", selected.hasPublishedVisual());
         values.put("textOnlySourceReady", candidate && selected.nativeImageTextOnly
                 && selected.nativeImageOcrReadiness.ready(selected, selected.detectorConfig,
                         selected.captureEpoch.token(), selected.visualDocumentEpoch.get(),
@@ -420,9 +420,6 @@ final class AccessibilityLegacyPipeline {
     private volatile CaptureCamera.Pose trackerPose = cameraState.pose();
     private final AtomicLong textSceneGeneration = new AtomicLong();
     private final AtomicLong textContentGeneration = new AtomicLong();
-    private final AtomicBoolean firstFrameReported = new AtomicBoolean();
-    private final AtomicBoolean firstVisualFrameReported = new AtomicBoolean();
-    private final AtomicBoolean firstOverlayReported = new AtomicBoolean();
     private final AtomicBoolean initializing = new AtomicBoolean();
     private final AtomicBoolean qualityInitializing = new AtomicBoolean();
     private final FastPriorityInferenceGate inferenceGate = new FastPriorityInferenceGate();
@@ -1998,6 +1995,8 @@ final class AccessibilityLegacyPipeline {
             boolean streamingQualityReady = streamingFast && readyFast != null
                     && readyQuality != null
                     && usesSplitHardwareQuality(readyFast.getActiveProvider(), readyQuality.getActiveProvider());
+            AccessibilityScenePresenter presenter = scenePresenter;
+            boolean reported = presenter != null && presenter.hasProcessed();
             boolean concurrentQuality = streamingQualityReady
                     && concurrentQualityAllowed(nowUptime);
             // Once motion settles both engines may observe this exact screenshot, but only the
@@ -2011,14 +2010,13 @@ final class AccessibilityLegacyPipeline {
                     && qualityCircuitAllows(
                     nowUptime, qualityContention.until())
                     && (concurrentQuality || motionSettled && qualitySchedule.refinementDue(
-                    nowUptime, lastMotionUptime, firstFrameReported.get(), fastFrames.hasPending()));
+                    nowUptime, lastMotionUptime, reported, fastFrames.hasPending()));
             int fastFrameResolution = fastInferenceFrameResolution(
                     currentConfig, streamingFast, overlayNeedsSourceFrame);
             // Bind the tensor shape to these pixels before enqueue. A later scroll can
             // change publication geometry, but must never resample this frame a second time.
             // Capture can beat CPU initialization. Prepare the first settled Medium
             // input without waiting. detectFastFrame still checks the actual provider.
-            boolean reported = firstFrameReported.get();
             int[] settledInput = captureWindow && captureTime.valid && !requestedLabCensor
                     && !overlayNeedsSourceFrame && streamingFast
                     && (warming && !reported || readyFast != null && "CPU".equals(readyFast.getActiveProvider()))
@@ -3645,9 +3643,8 @@ final class AccessibilityLegacyPipeline {
         long preprocessMs = engine == null ? 0 : engine.getLastPreprocessMs();
         long runtimeMs = engine == null ? 0 : engine.getLastRuntimeMs();
         long postprocessMs = engine == null ? 0 : engine.getLastPostprocessMs();
-        boolean firstFastFrame = firstFrameReported.compareAndSet(false, true);
-        if (engine != null) firstVisualFrameReported.set(true);
-        if (firstFastFrame && engine != null) {
+        boolean visualFrame = engine != null;
+        if (destination != null && destination.markProcessed() && visualFrame) {
             Log.i(TAG, "First accessibility fast frame processed in "
                     + inferenceMs + " ms at " + width + "x" + height);
         }
@@ -3673,7 +3670,7 @@ final class AccessibilityLegacyPipeline {
         Runnable publication = () -> {
             traceCaptureStage(candidate.capturedAtUptimeMillis, "publication-main");
             traceCaptureStage(candidate.capturedAtUptimeMillis, "publication-tick");
-            if (isCurrentCapture(requestedEpoch) && overlay != null
+            if (isCurrentCapture(requestedEpoch) && destination == scenePresenter && overlay != null
                     && isCurrentVisualDocument(candidate.visualDocumentEpoch,
                             candidate.scrollSurfaceKey)
                     && (candidate.continuousMotionInference
@@ -3701,6 +3698,7 @@ final class AccessibilityLegacyPipeline {
                 }
                 List<Detection> regionsForView;
                 boolean lateQualityPublished;
+                long firstOverlayAt;
                 Rect liveViewport = lateQualityForScene == null ? null : screenBounds();
                 // A resolved event can reach main after tracking but predate this screenshot.
                 // Replay only that source's suffix. Never advance the display camera a second time.
@@ -3730,6 +3728,7 @@ final class AccessibilityLegacyPipeline {
                             origin == null ? requestedScrollX : origin.x(),
                             origin == null ? requestedScrollY : origin.y(),
                             publicationViewport.width(), publicationViewport.height(), frameRenderReference);
+                    firstOverlayAt = destination.overlayAccepted(visualFrame) ? SystemClock.uptimeMillis() : -1L;
                     contentSpaceRegionCache.markDisplayed(regionsForView);
                     boolean added = lateQualityPublished && !lateQualityRegions.isEmpty();
                     if (BuildConfig.IMMEDIATE_QUALITY_EXPERIMENT || added) {
@@ -3780,9 +3779,9 @@ final class AccessibilityLegacyPipeline {
                             + " renderTracks=" + renderTracks.size()
                             + " visibleDeadlineMiss=" + (publishedAt > scene.visibleDeadlineUptimeMillis));
                 }
-                if (firstOverlayReported.compareAndSet(false, true)) {
+                if (firstOverlayAt >= 0L) {
                     Log.i(TAG, "STARTUP session=" + captureEpoch.activation()
-                            + " phase=first-fast-overlay uptimeMs=" + publishedAt);
+                            + " phase=first-fast-overlay uptimeMs=" + firstOverlayAt);
                     // The presenter runs inside the display tick. Let this traversal
                     // finish before optional provider startup competes with the first draw.
                     main.post(() -> {
@@ -5347,7 +5346,7 @@ final class AccessibilityLegacyPipeline {
         if (requestedTextScene != textSceneGeneration.get()
                 || !NativeImageSizeOcrReadiness.allowOcr(usesScreenshotOcr(config),
                     currentTextConfig != null && currentTextConfig.isEnabled(),
-                    firstFrameReported.get(), textOnlySourcePublished, accessibilityTextCandidatesPresent)
+                    hasPublishedScene(), textOnlySourcePublished, accessibilityTextCandidatesPresent)
                 || selected == null
                 || callbackExecutor == null || callbackExecutor.isShutdown()
                 || ocrDelayMs(now, lastOcrCompletionUptime, lastMotionUptime,
@@ -5619,7 +5618,7 @@ final class AccessibilityLegacyPipeline {
         refreshDetectorPowerPolicy(inferenceWorker, true, true);
         refreshDetectorPowerPolicy(qualityInferenceWorker, false, true);
         if (usesAtomicScenePipeline(config) && detector == null
-                && firstOverlayReported.get()) {
+                && hasPublishedScene()) {
             scheduleQualityDetectorInitialization(config);
         }
         if (tracker != null) tracker.setConfig(accessibilityTrackerConfig(config));
@@ -6550,9 +6549,6 @@ final class AccessibilityLegacyPipeline {
                 + " phase=activation uptimeMs=" + SystemClock.uptimeMillis());
         try {
             droppedInferenceFrames.set(0L);
-            firstFrameReported.set(false);
-            firstVisualFrameReported.set(false);
-            firstOverlayReported.set(false);
             lastFastOverlayGeneration = Long.MIN_VALUE;
             resetScrollCompensation();
             if (managedAttachment == null) {
@@ -6829,6 +6825,16 @@ final class AccessibilityLegacyPipeline {
             release.run();
             CensorLabLog.i(TAG, "SCENE_QUEUE_DROP id=" + sceneId + " reason=superseded");
         });
+    }
+
+    boolean hasPublishedVisual() {
+        AccessibilityScenePresenter owner = scenePresenter;
+        return owner != null && owner.hasPublishedVisual();
+    }
+
+    private boolean hasPublishedScene() {
+        AccessibilityScenePresenter owner = scenePresenter;
+        return owner != null && owner.hasPublished();
     }
 
     AccessibilityScenePresenter createScenePresenter() {

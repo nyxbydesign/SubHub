@@ -33,8 +33,8 @@ public final class NativeImageSizeOcrReadiness {
     public void clear() { if (published.get() != null) published.set(null); }
 
     public static boolean allowOcr(boolean screenshotOcrEnabled, boolean textEnabled,
-            boolean firstVisualFramePublished, boolean textOnlySourcePublished, boolean nativeTextCandidates) {
-        return screenshotOcrEnabled && textEnabled && (firstVisualFramePublished || textOnlySourcePublished)
+            boolean firstScenePublished, boolean textOnlySourcePublished, boolean nativeTextCandidates) {
+        return screenshotOcrEnabled && textEnabled && (firstScenePublished || textOnlySourcePublished)
                 && !nativeTextCandidates;
     }
 
