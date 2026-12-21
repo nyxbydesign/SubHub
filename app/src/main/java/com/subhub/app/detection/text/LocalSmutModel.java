@@ -3,7 +3,8 @@ package com.subhub.app.detection.text;
 import android.content.Context;
 import android.util.Log;
 
-import java.io.ByteArrayOutputStream;
+import java.io.BufferedInputStream;
+import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.ByteBuffer;
@@ -107,36 +108,40 @@ final class LocalSmutModel {
         }
 
         static ModelData read(InputStream input) throws IOException {
-            byte[] bytes = readFully(input);
-            ByteBuffer buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+            DataInputStream data = new DataInputStream(new BufferedInputStream(input));
             for (byte expected : MAGIC) {
-                if (!buffer.hasRemaining() || buffer.get() != expected) {
-                    throw new IOException("Invalid semantic model header");
-                }
+                if (data.readByte() != expected) throw new IOException("Invalid semantic model header");
             }
-            int version = buffer.getInt();
-            int vocabularySize = buffer.getInt();
-            int dimensions = buffer.getInt();
-            int hiddenSize = buffer.getInt();
+            int version = Integer.reverseBytes(data.readInt());
+            int vocabularySize = Integer.reverseBytes(data.readInt());
+            int dimensions = Integer.reverseBytes(data.readInt());
+            int hiddenSize = Integer.reverseBytes(data.readInt());
             if (version != FORMAT_VERSION || vocabularySize < 1 || dimensions < 1
                     || hiddenSize < 1 || vocabularySize > 100_000
                     || dimensions > 1_024 || hiddenSize > 4_096) {
                 throw new IOException("Unsupported semantic model dimensions");
             }
             Map<String, Integer> vocabulary = new LinkedHashMap<>(vocabularySize * 4 / 3);
+            byte[] scratch = new byte[32 * 1024];
             for (int id = 0; id < vocabularySize; id++) {
-                int length = Short.toUnsignedInt(buffer.getShort());
-                if (length > buffer.remaining()) throw new IOException("Truncated vocabulary");
-                byte[] token = new byte[length];
-                buffer.get(token);
-                vocabulary.put(new String(token, StandardCharsets.UTF_8), id);
+                int length = Short.toUnsignedInt(Short.reverseBytes(data.readShort()));
+                if (length > scratch.length) scratch = new byte[length];
+                data.readFully(scratch, 0, length);
+                vocabulary.put(new String(scratch, 0, length, StandardCharsets.UTF_8), id);
             }
-            short[] embeddings = readHalves(buffer, vocabularySize * dimensions);
-            float[] firstWeights = readFloatsFromHalves(buffer, dimensions * hiddenSize);
-            float[] firstBias = readFloatsFromHalves(buffer, hiddenSize);
-            float[] outputWeights = readFloatsFromHalves(buffer, hiddenSize * 2);
-            float[] outputBias = readFloatsFromHalves(buffer, 2);
-            if (buffer.hasRemaining()) throw new IOException("Unexpected semantic model payload");
+            // Only the packaged asset has a known remaining length. Reject truncated tensors
+            // before allocating their arrays, including any bytes buffered with the vocabulary.
+            long halves = (long) vocabularySize * dimensions + (long) dimensions * hiddenSize
+                    + hiddenSize + 2L * hiddenSize + 2;
+            if (input instanceof android.content.res.AssetManager.AssetInputStream
+                    && data.available() < halves * 2) throw new IOException("Truncated semantic model tensor");
+            ByteBuffer block = ByteBuffer.wrap(scratch).order(ByteOrder.LITTLE_ENDIAN);
+            short[] embeddings = readHalves(data, block, vocabularySize * dimensions);
+            float[] firstWeights = readFloatsFromHalves(data, block, dimensions * hiddenSize);
+            float[] firstBias = readFloatsFromHalves(data, block, hiddenSize);
+            float[] outputWeights = readFloatsFromHalves(data, block, hiddenSize * 2);
+            float[] outputBias = readFloatsFromHalves(data, block, 2);
+            if (data.read() != -1) throw new IOException("Unexpected semantic model payload");
             return new ModelData(Collections.unmodifiableMap(vocabulary), embeddings,
                     firstWeights, firstBias, outputWeights, outputBias,
                     dimensions, hiddenSize);
@@ -228,26 +233,23 @@ final class LocalSmutModel {
             return compact;
         }
 
-        private static byte[] readFully(InputStream input) throws IOException {
-            ByteArrayOutputStream output = new ByteArrayOutputStream(4_200_000);
-            byte[] chunk = new byte[32 * 1024];
-            int read;
-            while ((read = input.read(chunk)) >= 0) output.write(chunk, 0, read);
-            return output.toByteArray();
-        }
-
-        private static short[] readHalves(ByteBuffer buffer, int count) throws IOException {
-            if (count < 0 || count > buffer.remaining() / 2) {
-                throw new IOException("Truncated semantic model tensor");
-            }
+        private static short[] readHalves(DataInputStream data, ByteBuffer block, int count)
+                throws IOException {
             short[] values = new short[count];
-            for (int index = 0; index < count; index++) values[index] = buffer.getShort();
+            java.nio.ShortBuffer shorts = block.asShortBuffer();
+            for (int offset = 0; offset < count; ) {
+                int n = Math.min(count - offset, shorts.capacity());
+                data.readFully(block.array(), 0, n * 2);
+                shorts.position(0);
+                shorts.get(values, offset, n);
+                offset += n;
+            }
             return values;
         }
 
-        private static float[] readFloatsFromHalves(ByteBuffer buffer, int count)
+        private static float[] readFloatsFromHalves(DataInputStream data, ByteBuffer block, int count)
                 throws IOException {
-            short[] halves = readHalves(buffer, count);
+            short[] halves = readHalves(data, block, count);
             float[] values = new float[count];
             for (int index = 0; index < count; index++) values[index] = halfToFloat(halves[index]);
             return values;
