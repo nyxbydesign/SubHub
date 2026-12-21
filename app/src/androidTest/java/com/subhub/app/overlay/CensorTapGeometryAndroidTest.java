@@ -145,6 +145,23 @@ public final class CensorTapGeometryAndroidTest {
         }
     }
 
+    @Test public void repeatedPartialMaskRestoresPixelsAndHitsOnReversal() {
+        InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        withView(0f, view -> {
+            var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+            var first = tracker.update(List.of(region(new BBox(100, 160, 120, 100), "face", null))).get(0);
+            tracker.offsetActiveTracks(0, -220, WIDTH, HEIGHT);
+            BBox observed = new BBox(101, 161, 120, 100);
+            Detection edge = region(observed, "face", null).project(observed, 0, -220, WIDTH, HEIGHT);
+            var tracks = tracker.update(List.of(edge));
+            assertEquals(1, tracks.size());
+            assertEquals(first.getId(), tracks.get(0).getId());
+            view.offsetContent(0, -220, false);
+            view.setWorldTracksAndCache(tracks, List.of(), WIDTH, HEIGHT, null,
+                    0, 220, 0, 0, WIDTH, HEIGHT, null);
+        }, new Rect(135, 175, 175, 195), true, view -> view.offsetContent(0, 220, false), true);
+    }
+
     @Test public void delayedPartialWorldMaskRestoresPixelsAndHitsBeforeAnotherInference() {
         InstrumentationRegistry.getInstrumentation().getUiAutomation();
         withView(0f, view -> {

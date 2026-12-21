@@ -100,7 +100,7 @@ public final class ObjectTracker {
                     : config.isMotionPrediction()
                             ? smooth(track.getBox(), detection.getBox(),
                                     config.getTrackingSmoothing())
-                            : smoothEventOwnedGeometry(track.getBox(), detection.getBox(),
+                            : smoothEventOwnedGeometry(track.getBox(), detection,
                                     config.getTrackingSmoothing());
             track.update(detection, rendered, dx, dy, nowNanos);
             track.stampImage(time);
@@ -329,7 +329,11 @@ public final class ObjectTracker {
      * Accessibility already supplies real viewport motion. Ignore sub-box detector wobble while
      * still following a genuinely moving/resizing subject once it exits a proportional dead zone.
      */
-    private static BBox smoothEventOwnedGeometry(BBox current, BBox target, float alpha) {
+    private static BBox smoothEventOwnedGeometry(BBox current, Detection observation, float alpha) {
+        BBox target = observation.getBox();
+        // Two similar visible strips can hide very different observed extents.
+        // Keep the new intersection paired with its source for a scroll reversal.
+        if (observation.edge() != null) return target;
         int minimumDimension = Math.max(1,
                 Math.min(current.getWidth(), current.getHeight()));
         int centerTolerance = Math.max(3, Math.round(minimumDimension * 0.035f));

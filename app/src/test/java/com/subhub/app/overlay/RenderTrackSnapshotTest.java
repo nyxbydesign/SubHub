@@ -103,6 +103,31 @@ public final class RenderTrackSnapshotTest {
         }
     }
 
+    @Test public void repeatedEdgeObservationRestoresOnlyTheLatestExtentOnReversal() {
+        for (int dx : new int[]{-180, 0, 180}) for (int dy : new int[]{-180, 0, 180}) {
+            if (dx == 0 && dy == 0) continue;
+            var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+            var first = tracker.update(java.util.List.of(visual(100, 100))).get(0);
+            tracker.offsetActiveTracks(dx, dy, 300, 300);
+            // Change the visible edge by one pixel and shorten the hidden side.
+            BBox observed = new BBox(dx < 0 ? 111 : 101, dy < 0 ? 111 : 101,
+                    dx == 0 ? 100 : 90, dy == 0 ? 100 : 90);
+            Detection edge = new Detection("FEMALE_BREAST_EXPOSED", "breasts", .95f, observed, true, true)
+                    .project(observed, dx, dy, 300, 300);
+            var batch = tracker.update(java.util.List.of(edge));
+            assertEquals(1, batch.size());
+            var live = batch.get(0);
+            assertEquals(first.getId(), live.getId());
+            assertEquals(edge.getBox(), live.getBox());
+            assertEquals(edge.getBox(), live.worldLayerExtent(600, 600));
+            assertEquals(observed, RenderTrackSnapshot.fromWorld(
+                    live, -dx, -dy, 300, 300, 300, 300).box());
+            tracker.offsetActiveTracks(-dx, -dy, 300, 300);
+            assertEquals(observed, live.getBox());
+            assertEquals(observed, live.getRawBox());
+        }
+    }
+
     @Test public void delayedPartialMaskReversesBetweenDetectorCommits() {
         for (boolean known : new boolean[]{true, false}) {
             RenderSourceReference reference = known ? RenderSourceReference.known(
