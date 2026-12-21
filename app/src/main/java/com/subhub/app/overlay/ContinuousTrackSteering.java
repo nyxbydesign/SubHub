@@ -22,20 +22,23 @@ final class ContinuousTrackSteering {
 
     private final Map<Integer, State> states = new HashMap<>();
 
-    /** Reflow replaces a line. An edit at a fixed edge or center changes coverage without moving the row. */
+    /** Reflow replaces a line. An anchored edit changes width independently of vertical motion. */
     void updateTextTarget(int id, BBox box, int width, int height, long nowMillis) {
         BBox drawn = position(id, width, height, nowMillis);
         if (drawn != null && (drawn.getRight() <= box.getX() || box.getRight() <= drawn.getX()
-                || drawn.getBottom() <= box.getY() || box.getBottom() <= drawn.getY()
-                || isLineEdit(drawn, box))) {
+                || drawn.getBottom() <= box.getY() || box.getBottom() <= drawn.getY())) {
             forget(id);
         }
         updateTarget(id, box, width, height, nowMillis, false);
+        if (drawn != null && isLineEdit(drawn, box)) {
+            State state = states.get(id);
+            state.currentCenterX = state.targetCenterX;
+            state.currentWidth = state.targetWidth;
+        }
     }
 
     private static boolean isLineEdit(BBox drawn, BBox box) {
-        return drawn.getY() == box.getY() && drawn.getHeight() == box.getHeight()
-                && drawn.getWidth() != box.getWidth()
+        return drawn.getHeight() == box.getHeight() && drawn.getWidth() != box.getWidth()
                 && (drawn.getX() == box.getX() || drawn.getRight() == box.getRight()
                         || Math.abs(doubledCenter(drawn) - doubledCenter(box)) <= 1L);
     }

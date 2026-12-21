@@ -39,6 +39,22 @@ public final class ContinuousTrackSteeringTest {
         assertTrue(steering.isAnimating(t));
     }
 
+    @Test public void lineEditCoversWidthWhileVerticalCorrectionContinues() {
+        for (int x : new int[]{100, 40, -20}) {
+            var steering = new ContinuousTrackSteering();
+            steering.updateTextTarget(7, new BBox(100, 80, 60, 36), 320, 480, 10);
+            steering.updateTextTarget(7, new BBox(x, 92, 180, 36), 320, 480, 26);
+            assertEquals(new BBox(x, 80, 180, 36), steering.position(7, 320, 480, 26));
+            BBox moving = steering.position(7, 320, 480, 42);
+            assertTrue(moving.getY() > 80 && moving.getY() < 92);
+            assertEquals(x, moving.getX());
+            assertEquals(180, moving.getWidth());
+            steering.updateTextTarget(7, new BBox(100, 92, 60, 36), 320, 480, 42);
+            assertEquals(new BBox(100, moving.getY(), 60, 36), steering.position(7, 320, 480, 42));
+            assertEquals(new BBox(100, 92, 60, 36), steering.position(7, 320, 480, 300));
+        }
+    }
+
     @Test public void textReflowSnapsButOverlappingCorrectionsStillSteer() {
         var steering = new ContinuousTrackSteering();
         steering.updateTextTarget(7, box(10), 1000, 1000, 10);
