@@ -53,7 +53,7 @@ public final class NativeImageSizeSnapshotReader implements AutoCloseable {
         NativeTextReader.Tree tree = null;
         try {
             if (Build.VERSION.SDK_INT < 34 || Looper.myLooper() == Looper.getMainLooper()) throw new Unknown(status);
-            if (source == null || !source.valid() || current == null || !current.getAsBoolean()) {
+            if (source == null || !source.valid() || current == null) {
                 throw new Unknown(NativeImageSizeSnapshot.Status.UNKNOWN_SOURCE);
             }
             long deadline = Math.min(deadlineMs, started + MAXIMUM_READ_MS);
@@ -69,6 +69,8 @@ public final class NativeImageSizeSnapshotReader implements AutoCloseable {
             if (service.getMagnificationController().getScale() != 1f) {
                 throw new Unknown(NativeImageSizeSnapshot.Status.UNKNOWN_MAGNIFICATION);
             }
+            // The service and magnification calls can block while a scroll retires the source.
+            check(current, deadline);
             AccessibilityWindowReader.OpenedWindow opened = windows.observeAndOpen(packageName, windowId, source.contentGeneration);
             tree = opened == null ? null : opened.tree;
             AccessibilityWindowReader.Window window = opened == null ? null : opened.window;
