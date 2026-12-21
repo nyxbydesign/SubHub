@@ -40,6 +40,60 @@ public final class ScrollFrameMotionEstimatorTest {
         assertFalse(motion.moved);
     }
 
+    @Test public void changingEdgeBannerCannotMoveStationaryRepeatedRows() {
+        for (int period : new int[]{8, 16, 24, 30}) {
+            int[] still = repeatedRows(period, 0, false);
+            for (int edge : new int[]{-18, 18}) {
+                int[] banner = still.clone();
+                var noise = new java.util.Random(37);
+                for (int i = 0; i < banner.length; i++) {
+                    if (edge > 0 ? i / 54 < edge : i / 54 >= 96 + edge) banner[i] = 255 - banner[i];
+                    banner[i] = Math.max(0, Math.min(255, banner[i] + noise.nextInt(7) - 3));
+                }
+                assertFalse(ScrollFrameMotionEstimator.estimate(still, banner, 54, 96).moved);
+                assertFalse(ScrollFrameMotionEstimator.estimate(banner, still, 54, 96).moved);
+            }
+        }
+    }
+
+    @Test public void movingDistinctRowDisambiguatesRepeatedFeedAcrossReversal() {
+        int[] first = repeatedRows(24, 0, true);
+        for (int dy : new int[]{-30, -7, 7, 30}) {
+            int[] second = repeatedRows(24, dy, true);
+            assertEquals(dy, ScrollFrameMotionEstimator.estimate(first, second, 54, 96).dy);
+            assertEquals(-dy, ScrollFrameMotionEstimator.estimate(second, first, 54, 96).dy);
+        }
+    }
+
+    private static int[] repeatedRows(int period, int displacement, boolean marker) {
+        int[] values = new int[54 * 96];
+        for (int i = 0; i < values.length; i++) {
+            int x = i % 54, row = i / 54 - displacement, y = Math.floorMod(row, period);
+            int value = (x * 37 + y * 17 + x * y * 3 + (x ^ y) * 11) & 255;
+            values[i] = marker && row >= 40 && row < 48 ? 255 - value : value;
+        }
+        return values;
+    }
+
+    @Test public void thinRowsResolveOddDisplacementsOnTheFullGrid() {
+        int[] first = new int[54 * 96];
+        var random = new java.util.Random(0);
+        for (int y = 4; y < 94; y += 8) {
+            for (int word = 0; word < 4; word++) {
+                int x = random.nextInt(45) + 4;
+                for (int k = 0; k < 4; k++) {
+                    int start = (y + k) * 54 + x;
+                    java.util.Arrays.fill(first, start, start + 5, 180);
+                }
+            }
+        }
+        for (int step = 3; step <= 17; step += 2) {
+            int[] second = new int[first.length];
+            System.arraycopy(first, step * 54, second, 0, first.length - step * 54);
+            assertEquals(-step, ScrollFrameMotionEstimator.estimate(first, second, 54, 96).dy);
+        }
+    }
+
     @Test public void resetDuringReadbackRequiresTwoFreshSamples() {
         ScrollFrameMotionEstimator estimator = new ScrollFrameMotionEstimator();
         long stale = estimator.sampleEpoch();
