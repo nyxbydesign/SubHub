@@ -121,17 +121,19 @@ final class AccessibilityScrollMotionResolver {
         firstVisibleIndex = -1;
     }
 
-    // The full resolver rejects an oversized record before using any owner history.
-    // Only use this shortcut with known capture dimensions and no earlier queued event.
-    static boolean immediateDiscontinuity(AccessibilityEvent event, int width, int height,
-            boolean pendingLookup) {
-        if (pendingLookup || width <= 1 || height <= 1 || Build.VERSION.SDK_INT < Build.VERSION_CODES.P
-                || event.getEventType() != AccessibilityEvent.TYPE_VIEW_SCROLLED) return false;
-        if (oversized(event, width, height)) return true;
+    enum Admission { LOOKUP, RESET, QUEUED_RESET }
+
+    // Use the dimensions at receipt. An out-of-range record cannot yield a
+    // displacement for any producer, but must not overtake an earlier delivery.
+    static Admission admission(AccessibilityEvent event, int width, int height, boolean pendingLookup) {
+        if (width <= 1 || height <= 1 || Build.VERSION.SDK_INT < Build.VERSION_CODES.P
+                || event.getEventType() != AccessibilityEvent.TYPE_VIEW_SCROLLED) return Admission.LOOKUP;
+        Admission reset = pendingLookup ? Admission.QUEUED_RESET : Admission.RESET;
+        if (oversized(event, width, height)) return reset;
         for (int i = 0; i < event.getRecordCount(); i++) {
-            if (oversized(event.getRecord(i), width, height)) return true;
+            if (oversized(event.getRecord(i), width, height)) return reset;
         }
-        return false;
+        return Admission.LOOKUP;
     }
 
     @RequiresApi(Build.VERSION_CODES.P)

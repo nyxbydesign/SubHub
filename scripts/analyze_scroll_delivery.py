@@ -24,7 +24,7 @@ FIELDS = {
 }
 LINE = re.compile(r"^\s*(\d+)\.(\d{3})\s+\d+\s+\d+\s+\w\s+"
                   r"(ScreenshotA11y|SubHubReplay|CensorMotion):\s+(\w+)\s+(.*)$")
-STATUS = {"queued", "released", "rejected", "expired", "failed", "applied", "stale"}
+STATUS = {"queued", "released", "rejected", "expired", "failed", "applied", "reset", "stale"}
 
 
 def require(ok, message):
@@ -103,12 +103,12 @@ def analyze(lines):
                 and 0 < source <= receipt and clocks.setdefault(key, (source, receipt)) == (source, receipt),
                 "Inconsistent lookup")
         lookup[key].add(status)
-        if status == "applied":
+        if status in ("applied", "reset"):
             at = int(item["appliedUptimeMs"])
             require(receipt <= int(item["startedUptimeMs"]) <= int(item["resolvedUptimeMs"]) <= at
                     and key > last_completed, "Invalid application order")
             last_completed = key
-            if key not in discontinuities:
+            if status == "applied" and key not in discontinuities:
                 applied.append((key, source, receipt, at))
 
     require(lookup and len(applied) == len(rows["SCROLL_EVENT"]), "Incomplete event join")
@@ -117,9 +117,10 @@ def analyze(lines):
         require("released" in states and (("queued" in states) != ("rejected" in states)),
                 "Missing admission or release")
         # A delayed recovery callback can mark an already expired lookup stale.
-        result = next((s for s in ("rejected", "failed", "expired", "stale", "applied")
+        result = next((s for s in ("rejected", "failed", "expired", "stale", "applied", "reset")
                        if s in states), "releasedOnly")
-        require("applied" not in states or result == "applied", "Conflicting outcome")
+        require(("applied" not in states or result == "applied")
+                and ("reset" not in states or result == "reset"), "Conflicting outcome")
         outcomes["discontinuity" if key in discontinuities else result] += 1
 
     steps = []

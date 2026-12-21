@@ -762,7 +762,7 @@ foreach ($requestedPath in $Path) {
         }
         if ($line.Contains('SCROLL_LOOKUP ')) {
             $rawScrollLookups++
-            if ($line -notmatch 'SCROLL_LOOKUP v=1 id=(\d+) status=(queued|released|rejected|stale|expired|applied|failed) sourceUptimeMs=(\d+) receivedUptimeMs=(\d+) startedUptimeMs=(\d+) resolvedUptimeMs=(\d+) appliedUptimeMs=(\d+) callbackUs=(\d+) outstanding=(\d+)$') {
+            if ($line -notmatch 'SCROLL_LOOKUP v=1 id=(\d+) status=(queued|released|rejected|stale|expired|applied|reset|failed) sourceUptimeMs=(\d+) receivedUptimeMs=(\d+) startedUptimeMs=(\d+) resolvedUptimeMs=(\d+) appliedUptimeMs=(\d+) callbackUs=(\d+) outstanding=(\d+)$') {
                 throw 'Unsupported SCROLL_LOOKUP record; parsing is incomplete.'
             }
             $lookup = [pscustomobject]@{
@@ -774,7 +774,7 @@ foreach ($requestedPath in $Path) {
                     ($lookup.started -gt 0 -and $lookup.started -lt $lookup.received) -or
                     ($lookup.resolved -gt 0 -and ($lookup.started -le 0 -or $lookup.resolved -lt $lookup.started)) -or
                     ($lookup.applied -gt 0 -and ($lookup.resolved -le 0 -or $lookup.applied -lt $lookup.resolved)) -or
-                    ($lookup.status -eq 'applied' -and $lookup.applied -le 0)) {
+                    ($lookup.status -in @('applied','reset') -and $lookup.applied -le 0)) {
                 throw 'Inconsistent SCROLL_LOOKUP clocks; parsing is incomplete.'
             }
             $scrollLookups.Add($lookup)

@@ -204,10 +204,12 @@ try {
         'SCROLL_LOOKUP v=1 id=1 status=queued sourceUptimeMs=950 receivedUptimeMs=1000 startedUptimeMs=0 resolvedUptimeMs=0 appliedUptimeMs=0 callbackUs=250 outstanding=1',
         'SCROLL_LOOKUP v=1 id=1 status=applied sourceUptimeMs=950 receivedUptimeMs=1000 startedUptimeMs=1020 resolvedUptimeMs=1120 appliedUptimeMs=1130 callbackUs=0 outstanding=1',
         'SCROLL_LOOKUP v=1 id=1 status=released sourceUptimeMs=950 receivedUptimeMs=1000 startedUptimeMs=1020 resolvedUptimeMs=1120 appliedUptimeMs=1130 callbackUs=0 outstanding=1',
+        'SCROLL_LOOKUP v=1 id=2 status=reset sourceUptimeMs=1120 receivedUptimeMs=1135 startedUptimeMs=1140 resolvedUptimeMs=1140 appliedUptimeMs=1143 callbackUs=0 outstanding=1',
         'SCROLL_LOOKUP_GAP reason=queue-age')
     $lookupResult = & $analyzer $lookupFixture | ConvertFrom-Json
-    Assert-Equal 3 $lookupResult.parsing.scrollLookupRecords 'raw lookup count'
-    Assert-Equal 3 $lookupResult.parsing.parsedScrollLookupRecords 'parsed lookup count'
+    Assert-Equal 4 $lookupResult.parsing.scrollLookupRecords 'raw lookup count'
+    Assert-Equal 4 $lookupResult.parsing.parsedScrollLookupRecords 'parsed lookup count'
+    Assert-Equal 1 $lookupResult.scrollLookup.statuses.reset 'ordered reset count'
     Assert-Equal 250 $lookupResult.scrollLookup.callbackUs.p50 'main callback duration'
     Assert-Equal 20 $lookupResult.scrollLookup.queueWaitMs.p50 'queue wait'
     Assert-Equal 100 $lookupResult.scrollLookup.lookupWallMs.p50 'owner resolution'

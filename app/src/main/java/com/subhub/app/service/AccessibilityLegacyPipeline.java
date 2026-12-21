@@ -5666,15 +5666,14 @@ final class AccessibilityLegacyPipeline {
         long received = SystemClock.uptimeMillis();
         SerialOwnedLookup<PendingScrollEvent> queue = scrollLookup;
         if (queue == null) return;
-        // Only a queued lookup needs a copy beyond the callback.
-        boolean directReset = AccessibilityScrollMotionResolver.immediateDiscontinuity(
+        var admission = AccessibilityScrollMotionResolver.admission(
                 event, latestCaptureWidth, latestCaptureHeight, queue.outstanding() != 0);
+        boolean directReset = admission == AccessibilityScrollMotionResolver.Admission.RESET;
         PendingScrollEvent pending = new PendingScrollEvent(directReset ? event : AccessibilityEvent.obtain(event),
                 scrollLookupSequence.incrementAndGet(), received, captureEpoch.token(),
                 visualDocumentEpoch.get(), activeApplicationWindowId.get(), packageName,
-                scrollInputGeneration.get(), activeScrollSurfaceProvisional);
-        // A jump outside the resolver's domain retires the document, never translates
-        // it. Keep FIFO admission when an older event still owns a lookup or UI delivery.
+                scrollInputGeneration.get(), activeScrollSurfaceProvisional,
+                admission == AccessibilityScrollMotionResolver.Admission.QUEUED_RESET);
         if (directReset) {
             recoverScrollLookupGap(pending, "explicit-discontinuity");
             return;
@@ -5717,12 +5716,19 @@ final class AccessibilityLegacyPipeline {
             main.post(() -> recoverScrollLookupGap(pending, "queue-age"));
             return;
         }
-        AccessibilitySurfaceIdentityResolver.Identity identity =
-                scrollSurfaceIdentityResolver.resolve(pending.event, lease);
+        // The FIFO still owns this delivery and its event copy. A reset needs
+        // exact document authority but no node, parent walk or producer history.
+        AccessibilitySurfaceIdentityResolver.Identity identity = pending.resetOnly ? null
+                : scrollSurfaceIdentityResolver.resolve(pending.event, lease);
         pending.resolvedUptime = SystemClock.uptimeMillis();
         if (!main.post(() -> {
             pending.appliedUptime = SystemClock.uptimeMillis();
             try {
+                if (pending.resetOnly) {
+                    if (lease.isCurrent()) recoverScrollLookupGap(pending, "queued-discontinuity");
+                    else traceScrollLookup(pending, "stale", 0L);
+                    return;
+                }
                 if (identity == null || !lease.isCurrent() || !scrollLookupScopeCurrent(pending, identity)) {
                     traceScrollLookup(pending, "stale", 0L);
                     if (scrollLookupExternalCurrent(pending)
@@ -5768,7 +5774,7 @@ final class AccessibilityLegacyPipeline {
                         }
                         return;
                     }
-                    traceScrollGap(reason);
+                    if (!"queued-discontinuity".equals(reason)) traceScrollGap(reason);
                     resetScrollCompensation();
                 }
             }
@@ -5776,6 +5782,7 @@ final class AccessibilityLegacyPipeline {
         if (overlay != null) overlay.clear();
         screenshotScheduler.requestSettledFrame();
         queueSettledCapture();
+        if ("queued-discontinuity".equals(reason)) traceScrollLookup(origin, "reset", 0L);
     }
 
     private void traceScrollLookup(PendingScrollEvent pending, String status, long callbackUs) {
@@ -6774,10 +6781,12 @@ final class AccessibilityLegacyPipeline {
         final int windowId;
         final String packageName;
         final ScrollLookupScope scope;
+        final boolean resetOnly;
         volatile long startedUptime, resolvedUptime, appliedUptime;
         PendingScrollEvent(AccessibilityEvent event, long sequence, long receivedUptime,
                 long captureEpoch, long documentEpoch, int windowId, String packageName,
-                long inputGeneration, boolean provisional) {
+                long inputGeneration, boolean provisional, boolean resetOnly) {
+            this.resetOnly = resetOnly;
             this.event = event;
             this.sequence = sequence;
             this.receivedUptime = receivedUptime;

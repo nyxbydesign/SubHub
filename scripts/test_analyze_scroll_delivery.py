@@ -31,6 +31,20 @@ def replay():
 
 
 class DeliveryTest(unittest.TestCase):
+    def test_queued_reset_owns_a_delivery_but_no_motion_or_provider_metadata(self):
+        lines = replay()
+        index = next(i for i, line in enumerate(lines) if "id=2 status=expired" in line)
+        lines[index:index + 3] = [lines[index].replace("expired", "reset"), lines[index + 1]]
+        report = analyze(lines)
+        self.assertEqual(report["raw"], report["parsed"])
+        self.assertEqual({"applied": 1, "reset": 1}, report["lookupOutcomes"])
+        self.assertEqual(1, report["sourceToApplyMs"]["count"])
+        with self.assertRaisesRegex(ValueError, "Conflicting outcome"):
+            analyze(lines + [lines[index].replace("reset", "stale")])
+        lines[index] = lines[index].replace("1008", "1006")
+        with self.assertRaisesRegex(ValueError, "Invalid application order"):
+            analyze(lines)
+
     def test_document_reset_completes_lookup_without_motion(self):
         lines = replay()
         index = next(i for i, line in enumerate(lines) if "id=2 status=expired" in line)

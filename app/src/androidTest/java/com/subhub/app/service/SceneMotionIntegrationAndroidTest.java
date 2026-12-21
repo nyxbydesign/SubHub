@@ -825,6 +825,43 @@ public final class SceneMotionIntegrationAndroidTest {
         } finally { event.recycle(); }
     }
 
+    @Test public void queuedJumpRetiresOnlyItsOwnDocumentAndReleasesDelivery() throws Exception {
+        for (boolean changed : new boolean[]{false, true}) {
+            var service = freshPipeline();
+            long now = SystemClock.uptimeMillis();
+            begin(service, 1, now, false, true);
+            AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
+            AccessibilityPipelineFixture.set(service, "foregroundPackage", "fixture");
+            var document = (AtomicLong) field(service, "visualDocumentEpoch");
+            Class<?> type = Class.forName(AccessibilityLegacyPipeline.class.getName() + "$PendingScrollEvent");
+            var constructor = type.getDeclaredConstructors()[0];
+            constructor.setAccessible(true);
+            var resolve = AccessibilityLegacyPipeline.class.getDeclaredMethod(
+                    "resolveScrollLookup", type, SerialOwnedLookup.Lease.class);
+            resolve.setAccessible(true);
+            var event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_VIEW_SCROLLED);
+            try {
+                Object pending = constructor.newInstance(event, 1L, now, 1L, 1L, 1, "fixture", 0L, false, true);
+                Field scope = type.getDeclaredField("scope");
+                scope.setAccessible(true);
+                scope.set(pending, new ScrollLookupScope(1, 0, 1, 1, 1, "fixture", false));
+                var released = new java.util.concurrent.atomic.AtomicInteger();
+                var delivery = new java.util.concurrent.CountDownLatch(1);
+                var lease = new SerialOwnedLookup.Lease() {
+                    public boolean isCurrent() { return true; }
+                    public void release() { released.incrementAndGet(); delivery.countDown(); }
+                };
+                if (changed) document.incrementAndGet();
+                resolve.invoke(service, pending, lease);
+                assertTrue(delivery.await(3, java.util.concurrent.TimeUnit.SECONDS));
+                assertEquals(1, released.get());
+                assertEquals(2L, document.get());
+                assertEquals(changed ? 1L : 2L, service.scrollSnapshot().generation());
+                assertEquals(0L, service.scrollSnapshot().y());
+            } finally { event.recycle(); }
+        }
+    }
+
     @Test public void obsoleteLookupRecoveryCannotResetNewerDocument() throws Exception {
         AccessibilityLegacyPipeline service = freshPipeline();
         long now = SystemClock.uptimeMillis();
@@ -837,7 +874,7 @@ public final class SceneMotionIntegrationAndroidTest {
         constructor.setAccessible(true);
         AccessibilityEvent event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_VIEW_SCROLLED);
         try {
-            Object pending = constructor.newInstance(event, 1L, now, 1L, 1L, 1, "fixture", 0L, false);
+            Object pending = constructor.newInstance(event, 1L, now, 1L, 1L, 1, "fixture", 0L, false, false);
             // Synthetic scope explicitly matches everything except the now-obsolete document.
             Field scope = pendingType.getDeclaredField("scope");
             scope.setAccessible(true);

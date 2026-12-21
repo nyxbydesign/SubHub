@@ -4,6 +4,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import com.subhub.app.service.AccessibilityScrollMotionResolver.Admission;
 import android.view.accessibility.AccessibilityEvent;
 
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -96,14 +97,15 @@ public final class AccessibilityScrollMotionResolverAndroidTest {
         try {
             event.setScrollY(22239);
             event.setScrollDeltaY(-5984);
-            assertFalse(AccessibilityScrollMotionResolver.immediateDiscontinuity(event, 1344, 2992, false));
+            assertEquals(Admission.LOOKUP, AccessibilityScrollMotionResolver.admission(event, 1344, 2992, false));
+            assertEquals(Admission.LOOKUP, AccessibilityScrollMotionResolver.admission(event, 1344, 2992, true));
             assertEquals(5984, resolver.resolve(event, 1344, 2992).dy);
             for (int jump : new int[]{-6302, -7457, -22239, -16271, 5985, Integer.MIN_VALUE}) {
                 event.setScrollDeltaY(jump);
-                assertTrue(AccessibilityScrollMotionResolver.immediateDiscontinuity(event, 1344, 2992, false));
-                assertFalse(AccessibilityScrollMotionResolver.immediateDiscontinuity(event, 1344, 2992, true));
-                assertFalse(AccessibilityScrollMotionResolver.immediateDiscontinuity(event, 1, 2992, false));
-                assertFalse(AccessibilityScrollMotionResolver.immediateDiscontinuity(event, 1344, 1, false));
+                assertEquals(Admission.RESET, AccessibilityScrollMotionResolver.admission(event, 1344, 2992, false));
+                assertEquals(Admission.QUEUED_RESET, AccessibilityScrollMotionResolver.admission(event, 1344, 2992, true));
+                assertEquals(Admission.LOOKUP, AccessibilityScrollMotionResolver.admission(event, 1, 2992, false));
+                assertEquals(Admission.LOOKUP, AccessibilityScrollMotionResolver.admission(event, 1344, 1, false));
                 assertEquals(AccessibilityScrollMotionResolver.Motion.DISCONTINUITY,
                         resolver.resolve(event, 1344, 2992));
             }
@@ -116,7 +118,7 @@ public final class AccessibilityScrollMotionResolverAndroidTest {
             var child = android.view.accessibility.AccessibilityRecord.obtain();
             child.setScrollDeltaX(-2689);
             event.appendRecord(child);
-            assertTrue(AccessibilityScrollMotionResolver.immediateDiscontinuity(event, 1344, 2992, false));
+            assertEquals(Admission.RESET, AccessibilityScrollMotionResolver.admission(event, 1344, 2992, false));
             assertEquals(AccessibilityScrollMotionResolver.Motion.DISCONTINUITY,
                     resolver.resolve(event, 1344, 2992));
         } finally { event.recycle(); }
