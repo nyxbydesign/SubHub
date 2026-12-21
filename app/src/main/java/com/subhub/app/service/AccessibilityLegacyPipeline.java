@@ -5541,9 +5541,15 @@ final class AccessibilityLegacyPipeline {
                 && !bitmap.isRecycled()) bitmap.recycle();
     }
 
+    private boolean captureScopeMatches(long requestedEpoch) {
+        return !screenRetirementFailed && captureEpoch.accepts(requestedEpoch, running, recognitionActive);
+    }
+
     private boolean isCurrentCapture(long requestedEpoch) {
-        return !screenRetirementFailed && censorScreen != null && censorScreen.eligible()
-                && captureEpoch.accepts(requestedEpoch, running, recognitionActive);
+        // Screen sampling can block in another process. A stale request needs no system read,
+        // and a successful sample cannot authorize a session retired while it was blocked.
+        return captureScopeMatches(requestedEpoch) && censorScreen != null && censorScreen.eligible()
+                && captureScopeMatches(requestedEpoch);
     }
 
     private void reloadSettings() {
@@ -5702,26 +5708,29 @@ final class AccessibilityLegacyPipeline {
         }
     }
 
-    private boolean scrollLookupExternalCurrent(PendingScrollEvent pending) {
-        return isCurrentCapture(pending.captureEpoch)
-                && pending.scope.externalMatches(captureEpoch.token(), scrollInputGeneration.get(),
-                        activeApplicationWindowId.get(), foregroundPackage);
+    private boolean scrollScopeMatches(ScrollLookupScope scope) {
+        return scope.externalMatches(captureEpoch.token(), scrollInputGeneration.get(),
+                activeApplicationWindowId.get(), foregroundPackage);
     }
 
-    private boolean scrollLookupScopeCurrent(PendingScrollEvent pending,
+    boolean scrollLookupExternalCurrent(ScrollLookupScope scope) {
+        return scrollScopeMatches(scope) && isCurrentCapture(scope.captureEpoch) && scrollScopeMatches(scope);
+    }
+
+    private boolean scrollDocumentCurrent(ScrollLookupScope scope,
             AccessibilitySurfaceIdentityResolver.Identity identity) {
-        boolean confirmedSameOwner = identity != null && identity.isCacheable()
-                && identity.windowId == activeApplicationWindowId.get()
+        long document = visualDocumentEpoch.get();
+        boolean confirmedSameOwner = scope.provisional && scope.documentEpoch < document
+                && identity.isCacheable() && identity.windowId == activeApplicationWindowId.get()
                 && !activeScrollSurfaceProvisional
                 && cacheSurfaceKey(identity).equals(activeScrollSurfaceKey);
-        return isCurrentCapture(pending.captureEpoch) && pending.scope.mayApply(
-                captureEpoch.token(), scrollInputGeneration.get(), activeApplicationWindowId.get(),
-                foregroundPackage, visualDocumentEpoch.get(), confirmedSameOwner);
+        return scope.mayApply(captureEpoch.token(), scrollInputGeneration.get(),
+                activeApplicationWindowId.get(), foregroundPackage, visualDocumentEpoch.get(), confirmedSameOwner);
     }
 
     private void resolveScrollLookup(PendingScrollEvent pending, SerialOwnedLookup.Lease lease) {
         pending.startedUptime = SystemClock.uptimeMillis();
-        if (!lease.isCurrent() || !scrollLookupExternalCurrent(pending)) {
+        if (!lease.isCurrent() || !scrollLookupExternalCurrent(pending.scope)) {
             traceScrollLookup(pending, "stale", 0L);
             lease.release();
             return;
@@ -5745,10 +5754,11 @@ final class AccessibilityLegacyPipeline {
                     else traceScrollLookup(pending, "stale", 0L);
                     return;
                 }
-                if (identity == null || !lease.isCurrent() || !scrollLookupScopeCurrent(pending, identity)) {
+                boolean current = scrollLookupExternalCurrent(pending.scope);
+                if (!current || identity == null || !lease.isCurrent()
+                        || !scrollDocumentCurrent(pending.scope, identity)) {
                     traceScrollLookup(pending, "stale", 0L);
-                    if (scrollLookupExternalCurrent(pending)
-                            && pending.documentEpoch != visualDocumentEpoch.get()) {
+                    if (current && pending.documentEpoch != visualDocumentEpoch.get()) {
                         traceScrollGap("unresolved-document");
                     }
                     screenshotScheduler.requestSettledFrame();
@@ -5772,7 +5782,7 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void recoverScrollLookupGap(PendingScrollEvent origin, String reason) {
-        if (!running || !recognitionActive || !scrollLookupExternalCurrent(origin)) return;
+        if (!running || !recognitionActive || !scrollLookupExternalCurrent(origin.scope)) return;
         // Missing unknown-producer deltas cannot be coalesced or silently treated as zero motion.
         // Reset document/camera evidence and require a fresh capture rather than replaying a hole.
         synchronized (sceneLifecycleLock) {

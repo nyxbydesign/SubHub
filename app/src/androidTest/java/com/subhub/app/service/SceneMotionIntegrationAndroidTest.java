@@ -825,6 +825,41 @@ public final class SceneMotionIntegrationAndroidTest {
         } finally { event.recycle(); }
     }
 
+    @Test public void staleScrollSkipsScreenReadAndLiveScrollRechecksAfterIt() throws Exception {
+        var service = freshPipeline();
+        begin(service, 1, SystemClock.uptimeMillis(), false, true);
+        AccessibilityPipelineFixture.set(service, "foregroundPackage", "fixture");
+        var generation = (AtomicLong) field(service, "scrollInputGeneration");
+        var reads = new AtomicLong();
+        var revoke = new AtomicBoolean();
+        var unlocked = new AtomicBoolean(true);
+        var constructor = CensorScreenState.class.getDeclaredConstructor(java.util.function.BooleanSupplier.class);
+        constructor.setAccessible(true);
+        var screen = constructor.newInstance((java.util.function.BooleanSupplier) () -> {
+            reads.incrementAndGet();
+            if (revoke.getAndSet(false)) generation.incrementAndGet();
+            return unlocked.get();
+        });
+        AccessibilityPipelineFixture.set(service, "censorScreen", screen);
+        reads.set(0);
+        var scope = new ScrollLookupScope(1, 0, 1, 1, 1, "fixture", false);
+        assertFalse(service.scrollLookupExternalCurrent(new ScrollLookupScope(1, 0, 1, 1, 2, "fixture", false)));
+        assertFalse(service.scrollLookupExternalCurrent(new ScrollLookupScope(0, 0, 1, 1, 1, "fixture", false)));
+        AccessibilityPipelineFixture.set(service, "recognitionActive", false);
+        assertFalse(service.scrollLookupExternalCurrent(scope));
+        assertEquals(0L, reads.get());
+        AccessibilityPipelineFixture.set(service, "recognitionActive", true);
+        assertTrue(service.scrollLookupExternalCurrent(scope));
+        assertEquals(1L, reads.get());
+        revoke.set(true);
+        assertFalse(service.scrollLookupExternalCurrent(scope));
+        assertFalse(service.scrollLookupExternalCurrent(scope));
+        assertEquals(2L, reads.get());
+        unlocked.set(false);
+        assertFalse(service.scrollLookupExternalCurrent(new ScrollLookupScope(1, 1, 1, 1, 1, "fixture", false)));
+        assertEquals(3L, reads.get());
+    }
+
     @Test public void queuedJumpRetiresOnlyItsOwnDocumentAndReleasesDelivery() throws Exception {
         for (boolean changed : new boolean[]{false, true}) {
             var service = freshPipeline();
