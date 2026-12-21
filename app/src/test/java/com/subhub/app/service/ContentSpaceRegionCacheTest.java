@@ -21,10 +21,10 @@ public final class ContentSpaceRegionCacheTest {
         var seen = List.of(observation(7, 100, 300, 200, 240, 2, false));
         cache.observeCommittedScene(1, "feed", 100, 0, 0, 1344, 2992, 1344, 2992, false, seen);
         assertTrue(cache.needsViewportQuery(1, "feed", 0, 0, 1344, 2992, 1344, 2992));
-        cache.queryNearAsScreenDetections(1, "feed", 101, 0, 0, 1344, 2992, 1344, 2992);
+        cache.markDisplayed(cache.queryNearAsScreenDetections(1, "feed", 101, 0, 0, 1344, 2992, 1344, 2992));
         assertFalse(cache.needsViewportQuery(1, "feed", 0, 583, 1344, 2992, 1344, 2992));
         assertTrue(cache.needsViewportQuery(1, "feed", 0, 1350, 1344, 2992, 1344, 2992));
-        cache.queryNearAsScreenDetections(1, "feed", 102, 0, 1350, 1344, 2992, 1344, 2992);
+        cache.markDisplayed(cache.queryNearAsScreenDetections(1, "feed", 102, 0, 1350, 1344, 2992, 1344, 2992));
         assertFalse(cache.needsViewportQuery(1, "feed", 447, 354, 1344, 2992, 1344, 2992));
         assertTrue(cache.needsViewportQuery(1, "feed", 448, 354, 1344, 2992, 1344, 2992));
         assertTrue(cache.needsViewportQuery(1, "feed", 0, 353, 1344, 2992, 1344, 2992));
@@ -37,6 +37,28 @@ public final class ContentSpaceRegionCacheTest {
         assertEquals(0, cache.size());
         cache.observeCommittedScene(1, "feed", 104, 0, 1350, 1344, 2992, 2992, 1344, false, seen);
         assertTrue(cache.needsViewportQuery(1, "feed", 0, 1350, 1344, 2992, 2992, 1344));
+    }
+
+    @Test public void rejectedReversalCannotSuppressReentryOrAdvanceTheDisplayedWindow() {
+        var cache = new ContentSpaceRegionCache();
+        var seen = List.of(observation(7, 100, 300, 200, 240, 2, false));
+        cache.observeCommittedScene(1, "feed", 100, 0, 0, 1000, 2000, 1000, 2000, false, seen);
+        var far = cache.queryNearAsScreenDetections(1, "feed", 200, 0, 7000, 1000, 2000, 1000, 2000);
+        assertTrue(far.isEmpty());
+        cache.markDisplayed(far);
+        var rejected = cache.queryNearAsScreenDetections(1, "feed", 300, 0, 0, 1000, 2000, 1000, 2000);
+        assertEquals(1, rejected.size());
+        assertFalse(cache.needsViewportQuery(1, "feed", 0, 6900, 1000, 2000, 1000, 2000));
+        assertTrue(cache.needsViewportQuery(1, "feed", 0, 100, 1000, 2000, 1000, 2000));
+        var back = cache.queryNearAsScreenDetections(1, "feed", 310, 0, 100, 1000, 2000, 1000, 2000);
+        assertEquals(200, back.get(0).getBox().getY());
+        cache.markDisplayed(back);
+        assertFalse(cache.needsViewportQuery(1, "feed", 0, 100, 1000, 2000, 1000, 2000));
+
+        cache.clear();
+        cache.observeCommittedScene(1, "feed", 400, 0, 0, 1000, 2000, 1000, 2000, false, seen);
+        cache.markDisplayed(back);
+        assertTrue(cache.needsViewportQuery(1, "feed", 0, 100, 1000, 2000, 1000, 2000));
     }
 
     @Test public void confirmedRegionLeavesAndReturnsWithoutAnotherObservation() {

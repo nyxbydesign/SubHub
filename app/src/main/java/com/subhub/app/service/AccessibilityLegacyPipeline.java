@@ -3728,6 +3728,7 @@ final class AccessibilityLegacyPipeline {
                             origin == null ? requestedScrollX : origin.x(),
                             origin == null ? requestedScrollY : origin.y(),
                             publicationViewport.width(), publicationViewport.height(), frameRenderReference);
+                    contentSpaceRegionCache.markDisplayed(regionsForView);
                     boolean added = lateQualityPublished && !lateQualityRegions.isEmpty();
                     if (BuildConfig.IMMEDIATE_QUALITY_EXPERIMENT || added) {
                         DisplayedQualityBasis basis = new DisplayedQualityBasis(overlay,
@@ -4490,6 +4491,7 @@ final class AccessibilityLegacyPipeline {
                             cacheSourceWidth, cacheSourceHeight,
                             cacheCamera.scrollX, cacheCamera.scrollY,
                             cacheViewport.width(), cacheViewport.height());
+                    contentSpaceRegionCache.markDisplayed(cachedForFrame);
                     if (CensorLabLog.motionTracing()) CensorLabLog.i(TAG, "WORLD_CACHE_REENTRY candidates=" + cachedForFrame.size()
                             + " generation=" + expectedMotionGeneration
                             + " camera=" + cacheCamera.scrollX + ',' + cacheCamera.scrollY

@@ -1042,6 +1042,70 @@ public final class SceneMotionIntegrationAndroidTest {
         assertEquals(1, released.get());
     }
 
+    @Test public void discardedQueryCannotHideReturningMaskDuringReversal() throws Exception {
+        AccessibilityLegacyPipeline service = freshPipeline();
+        var instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation();
+        var context = instrumentation.getTargetContext();
+        Method attach = android.content.ContextWrapper.class.getDeclaredMethod(
+                "attachBaseContext", android.content.Context.class);
+        attach.setAccessible(true);
+        attach.invoke(field(service, "host"), context);
+        Method bounds = AccessibilityLegacyPipeline.class.getDeclaredMethod("screenBounds");
+        bounds.setAccessible(true);
+        Method shift = AccessibilityLegacyPipeline.class.getDeclaredMethod("applyEventMotion",
+                int.class, int.class, boolean.class, int.class, long.class, long.class);
+        shift.setAccessible(true);
+        var check = new java.util.concurrent.FutureTask<Void>(() -> {
+            var viewport = (android.graphics.Rect) bounds.invoke(service);
+            int w = viewport.width(), h = viewport.height();
+            int x = w / 2, y = h / 2, delta = h / 8;
+            AccessibilityPipelineFixture.set(service, "activeScrollSurfaceKey", "feed");
+            AccessibilityPipelineFixture.set(service, "latestCaptureWidth", w);
+            AccessibilityPipelineFixture.set(service, "latestCaptureHeight", h);
+            AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
+            var cache = (ContentSpaceRegionCache) field(service, "contentSpaceRegionCache");
+            try (var overlay = new com.subhub.app.overlay.OverlayController(context)) {
+                AccessibilityPipelineFixture.set(service, "overlay", overlay);
+                overlay.setAppearance(new com.subhub.app.settings.CensorAppearance(
+                        com.subhub.app.settings.CensorAppearance.Type.BOX, 1, 0f, false, false,
+                        com.subhub.app.settings.CensorAppearance.BorderEffect.CLASSIC, false,
+                        android.graphics.Color.MAGENTA, List.of(), false, 100, "rectangle", "SubHub", "Blocked"));
+                var view = (android.view.View) field(overlay, "view");
+                view.measure(android.view.View.MeasureSpec.makeMeasureSpec(w, android.view.View.MeasureSpec.EXACTLY),
+                        android.view.View.MeasureSpec.makeMeasureSpec(h, android.view.View.MeasureSpec.EXACTLY));
+                view.layout(0, 0, w, h);
+                long now = SystemClock.uptimeMillis();
+                cache.observeCommittedScene(1, "feed", now, 0, 0, w, h, w, h, false,
+                        List.of(new ContentSpaceRegionCache.Observation(7, "FACE_FEMALE", "face_female", 1f,
+                                new BBox(x - 40, y - 40, 80, 80), true, false, 2, 0, false)));
+                overlay.updateWorldWithCache(List.of(), List.of(), w, h, null, 0, 0, 0, 0, w, h);
+                shift.invoke(service, 0, -4 * h, false, Integer.MAX_VALUE, now, now);
+                assertFalse(cache.needsViewportQuery(1, "feed", 0, 4 * h, w, h, w, h));
+                assertTrue(((List<?>) field(view, "cachedTracks")).isEmpty());
+                // A worker prepared this scene, but it never reached the renderer.
+                assertEquals(1, cache.queryNearAsScreenDetections(1, "feed", now, 0, 0, w, h, w, h).size());
+                now = SystemClock.uptimeMillis();
+                shift.invoke(service, 0, 4 * h - delta, false, Integer.MAX_VALUE, now, now);
+                assertEquals(delta, service.scrollSnapshot().y());
+                assertFalse(cache.needsViewportQuery(1, "feed", 0, delta, w, h, w, h));
+                assertEquals(1, ((List<?>) field(view, "cachedTracks")).size());
+                var image = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
+                try {
+                    view.draw(new android.graphics.Canvas(image));
+                    assertEquals(android.graphics.Color.BLACK, image.getPixel(x, y - delta));
+                    assertEquals(0, android.graphics.Color.alpha(image.getPixel(x, y + delta)));
+                } finally {
+                    image.recycle();
+                }
+            } finally {
+                AccessibilityPipelineFixture.set(service, "overlay", null);
+            }
+            return null;
+        });
+        instrumentation.runOnMainSync(check);
+        check.get();
+    }
+
     @Test public void uncertainScrollCannotWriteOrContradictConfirmedReentry() throws Exception {
         AccessibilityLegacyPipeline service = freshPipeline();
         AccessibilityPipelineFixture.set(service, "activeScrollSurfaceKey", "test");

@@ -119,8 +119,9 @@ final class ContentSpaceRegionCache {
     private int sourceHeight;
     private int viewportWidth;
     private int viewportHeight;
-    private long queryX, queryY;
-    private boolean queried;
+    private record Window(Object context, long x, long y) {}
+    private Object context = new Object();
+    private volatile Window displayed;
     private long activeDocumentEpoch;
     private String activeSurfaceKey;
     private boolean contextSet;
@@ -440,14 +441,20 @@ final class ContentSpaceRegionCache {
         }
     }
 
-    /** Only the camera of a completed query in this geometry can cover another scroll step. */
+    /** Main only, after the renderer accepts the geometry. A discarded query covers no pixels. */
+    void markDisplayed(List<Detection> regions) {
+        displayed = regions instanceof Snapshot snapshot ? snapshot.window : null;
+    }
+
     synchronized boolean needsViewportQuery(long document, String surface, long cameraX, long cameraY,
             int width, int height, int displayWidth, int displayHeight) {
         if (size() == 0) return false;
-        return !queried || document != activeDocumentEpoch || !activeSurfaceKey.equals(surface)
+        Window window = displayed;
+        return window == null || window.context != context
+                || document != activeDocumentEpoch || !activeSurfaceKey.equals(surface)
                 || !geometryMatches(width, height, displayWidth, displayHeight)
-                || Math.abs(cameraX - queryX) >= Math.max(96L, viewportWidth / 3L)
-                || Math.abs(cameraY - queryY) >= Math.max(96L, viewportHeight / 3L);
+                || Math.abs(cameraX - window.x) >= Math.max(96L, viewportWidth / 3L)
+                || Math.abs(cameraY - window.y) >= Math.max(96L, viewportHeight / 3L);
     }
 
     synchronized List<Detection> queryNearAsScreenDetections(
@@ -472,9 +479,6 @@ final class ContentSpaceRegionCache {
             return Collections.emptyList();
         }
         activateContext(documentEpoch, safeSurface);
-        queryX = cameraX;
-        queryY = cameraY;
-        queried = true;
         evictExpired(Math.max(0L, nowUptimeMillis), -1L);
         if (size() == 0) return Collections.emptyList();
         armDormantAfterViewportDeparture(cameraX, cameraY);
@@ -533,6 +537,7 @@ final class ContentSpaceRegionCache {
         long viewTop = cameraY;
         long viewRight = safeAdd(cameraX, viewportWidth);
         long viewBottom = safeAdd(cameraY, viewportHeight);
+        Window window = new Window(context, cameraX, cameraY);
         Snapshot result = null;
         for (int visibilityPass = 0; visibilityPass < 2; visibilityPass++) {
             boolean wantVisible = visibilityPass == 0;
@@ -541,14 +546,15 @@ final class ContentSpaceRegionCache {
                 boolean visible = intersects(worldXs[slot], worldYs[slot], worldWidths[slot],
                         worldHeights[slot], viewLeft, viewTop, viewRight, viewBottom);
                 if (visible != wantVisible) continue;
-                if (result == null) result = new Snapshot(MAX_QUERY_RESULTS);
+                if (result == null) result = new Snapshot(MAX_QUERY_RESULTS, window);
                 if (visibility[slot] == null) visibility[slot] = new Visibility();
                 result.append(toScreenDetection(slot, cameraX, cameraY), visibility[slot]);
                 touch(slot);
                 if (result.size() >= MAX_QUERY_RESULTS) return result;
             }
         }
-        return result == null ? Collections.emptyList() : result;
+        // An empty neighborhood still covers the current window when entries exist farther away.
+        return result == null ? new Snapshot(0, window) : result;
     }
 
     synchronized int clear() {
@@ -642,7 +648,10 @@ final class ContentSpaceRegionCache {
         final Visibility[] guards;
         int count;
 
-        Snapshot(int capacity) {
+        final Window window;
+
+        Snapshot(int capacity, Window window) {
+            this.window = window;
             regions = new Detection[capacity];
             guards = new Visibility[capacity];
         }
@@ -661,7 +670,8 @@ final class ContentSpaceRegionCache {
 
     static List<Detection> withAdditions(List<Detection> base, List<Detection> additions) {
         if (additions.isEmpty()) return base;
-        Snapshot result = new Snapshot(base.size() + additions.size());
+        Snapshot result = new Snapshot(base.size() + additions.size(),
+                base instanceof Snapshot source ? source.window : null);
         for (int i = 0; i < base.size(); i++) {
             result.append(base.get(i), base instanceof Snapshot snapshot ? snapshot.guards[i] : null);
         }
@@ -681,7 +691,7 @@ final class ContentSpaceRegionCache {
             Visibility guard = snapshot.guards[i];
             if (guard != null && guard.revoked) {
                 if (kept == null) {
-                    kept = new Snapshot(snapshot.count - 1);
+                    kept = new Snapshot(snapshot.count - 1, snapshot.window);
                     for (int j = 0; j < i; j++) kept.append(snapshot.regions[j], snapshot.guards[j]);
                 }
             } else if (kept != null) {
@@ -1003,7 +1013,9 @@ final class ContentSpaceRegionCache {
     }
 
     private int clearEntries() {
-        queried = false;
+        // Old handoffs can finish after a reset, even with identical surface and dimensions.
+        context = new Object();
+        displayed = null;
         int removed = size();
         for (int slot = 0; slot < MAX_ENTRIES; slot++) {
             revoke(slot);
