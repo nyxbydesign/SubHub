@@ -23,6 +23,22 @@ public final class ContinuousTrackSteeringTest {
         }
     }
 
+    @Test public void centeredEditsSnapAcrossOddWidthsButTranslatedResizesStillSteer() {
+        var steering = new ContinuousTrackSteering();
+        long t = 10;
+        BBox last = null;
+        for (int width : new int[]{60, 200, 61, 201, 60}) {
+            last = new BBox((320 - width) / 2, 80, width, 36);
+            steering.updateTextTarget(7, last, 320, 480, t);
+            assertEquals(last, steering.position(7, 320, 480, t));
+            assertFalse(steering.isAnimating(t));
+            t += 16;
+        }
+        steering.updateTextTarget(7, new BBox(131, 80, 68, 36), 320, 480, t);
+        assertEquals(last, steering.position(7, 320, 480, t));
+        assertTrue(steering.isAnimating(t));
+    }
+
     @Test public void textReflowSnapsButOverlappingCorrectionsStillSteer() {
         var steering = new ContinuousTrackSteering();
         steering.updateTextTarget(7, box(10), 1000, 1000, 10);

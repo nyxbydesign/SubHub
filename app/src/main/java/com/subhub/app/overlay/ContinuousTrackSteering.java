@@ -22,7 +22,7 @@ final class ContinuousTrackSteering {
 
     private final Map<Integer, State> states = new HashMap<>();
 
-    /** Reflow replaces a line. An edit at a fixed edge changes coverage without moving the row. */
+    /** Reflow replaces a line. An edit at a fixed edge or center changes coverage without moving the row. */
     void updateTextTarget(int id, BBox box, int width, int height, long nowMillis) {
         BBox drawn = position(id, width, height, nowMillis);
         if (drawn != null && (drawn.getRight() <= box.getX() || box.getRight() <= drawn.getX()
@@ -36,7 +36,13 @@ final class ContinuousTrackSteering {
     private static boolean isLineEdit(BBox drawn, BBox box) {
         return drawn.getY() == box.getY() && drawn.getHeight() == box.getHeight()
                 && drawn.getWidth() != box.getWidth()
-                && (drawn.getX() == box.getX() || drawn.getRight() == box.getRight());
+                && (drawn.getX() == box.getX() || drawn.getRight() == box.getRight()
+                        || Math.abs(doubledCenter(drawn) - doubledCenter(box)) <= 1L);
+    }
+
+    // Centered edits can alternate between odd and even widths on the pixel grid.
+    private static long doubledCenter(BBox box) {
+        return 2L * box.getX() + box.getWidth();
     }
 
     void updateTarget(

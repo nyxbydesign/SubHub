@@ -69,6 +69,18 @@ public final class CensorTapGeometryAndroidTest {
                             pixels.getPixel(225, 98));
                     assertEquals(Color.WHITE, pixels.getPixel(280, 98));
                 }
+                for (int width : new int[]{60, 200, 61}) {
+                    view.setRenderTimeForTest(SystemClock.uptimeMillis());
+                    BBox line = new BBox((WIDTH - width) / 2, 80, width, 36);
+                    view.setWorldTextDetections(List.of(region(line, "text_smut", "line")),
+                            WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT);
+                    pixels.eraseColor(Color.WHITE);
+                    view.draw(canvas);
+                    assertEquals(Color.BLACK, pixels.getPixel(160, 98));
+                    int ends = width == 200 ? Color.BLACK : Color.WHITE;
+                    assertEquals("centered left " + width, ends, pixels.getPixel(90, 98));
+                    assertEquals("centered right " + width, ends, pixels.getPixel(225, 98));
+                }
             } finally { view.release(); pixels.recycle(); }
             return null;
         });
