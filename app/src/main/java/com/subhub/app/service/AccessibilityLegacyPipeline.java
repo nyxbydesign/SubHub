@@ -758,11 +758,7 @@ final class AccessibilityLegacyPipeline {
                 refreshCensorScreen(null);
                 if (!timerScreenEligible) return;
             }
-            long now = System.currentTimeMillis();
-            if (!productQualificationRoute) syncForegroundFromActiveRoot(now);
-            accountForegroundUsage(now);
-            boolean limited = enforceForegroundLimit(now);
-            if (!productQualificationRoute || !limited) reevaluateRecognition();
+            updateForegroundOnTick(System.currentTimeMillis());
             reevaluateSubliminals();
             refreshHardcoreSettingsGuard();
         } catch (RuntimeException error) {
@@ -6213,8 +6209,32 @@ final class AccessibilityLegacyPipeline {
         return (changeTypes & relevant) != 0;
     }
 
+    private void updateForegroundOnTick(long now) {
+        if (!productQualificationRoute) {
+            // With timers off, an unchanged app needs only one window read. The call
+            // can block, so recheck screen and timer state before consuming it.
+            boolean idle = !managedModulesOnly && settings != null && !limits.usageActive(now);
+            if (idle) refreshCensorScreen(null);
+            long screen = censorScreen.generation();
+            ForegroundWindowResolver.Candidate live = resolveLiveApplicationWindow();
+            if (idle && live != null && live.packageName.equals(foregroundPackage)
+                    && !limits.usageActive(now) && censorScreen.isCurrent(screen)) {
+                limits.resetInactive();
+                applyRecognitionDecision(live);
+                return;
+            }
+            syncForeground(live, now);
+        }
+        accountForegroundUsage(now);
+        boolean limited = enforceForegroundLimit(now);
+        if (!productQualificationRoute || !limited) reevaluateRecognition();
+    }
+
     private boolean syncForegroundFromActiveRoot(long nowMillis) {
-        ForegroundWindowResolver.Candidate liveWindow = resolveLiveApplicationWindow();
+        return syncForeground(resolveLiveApplicationWindow(), nowMillis);
+    }
+
+    private boolean syncForeground(ForegroundWindowResolver.Candidate liveWindow, long nowMillis) {
         String livePackage = liveWindow == null ? "" : liveWindow.packageName;
         if (livePackage.isEmpty() || livePackage.equals(foregroundPackage)) return false;
         acceptForegroundPackage(livePackage, nowMillis);
@@ -6320,12 +6340,15 @@ final class AccessibilityLegacyPipeline {
             syncProductParticipation();
             return;
         }
+        applyRecognitionDecision(resolveLiveApplicationWindow());
+    }
+
+    private void applyRecognitionDecision(ForegroundWindowResolver.Candidate live) {
         // Android Settings is handled by the lightweight Hardcore guard. Running the detector
         // there competes for the same accessibility overlay channel and wastes capture/ML work.
         boolean settingsPackage = HardcoreSettingsGuard.isSettingsPackage(foregroundPackage);
         AppModeManager appMode = new AppModeManager(host);
         FeatureModuleManager modules = new FeatureModuleManager(host);
-        ForegroundWindowResolver.Candidate live = resolveLiveApplicationWindow();
         boolean shouldRun = live != null && live.packageName.equals(foregroundPackage)
                 && limits.effectsAllowed() && !settingsPackage && appMode.shouldRecognize(foregroundPackage);
         Log.i(TAG, "RECOGNITION_DECISION package=" + foregroundPackage

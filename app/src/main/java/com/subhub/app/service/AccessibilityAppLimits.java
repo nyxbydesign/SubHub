@@ -56,10 +56,25 @@ final class AccessibilityAppLimits {
         return foregroundLimitHandoff.effectsAllowed();
     }
 
+    boolean usageActive(long nowMillis) {
+        return appTimerRuntimeActive(nowMillis) && timers.loadSettings().anyEnabled();
+    }
+
+    void resetInactive() {
+        resetUsage();
+        clearLimitState();
+    }
+
+    private void clearLimitState() {
+        usageLimitHandoff.budgetReached(false);
+        foregroundLimitHandoff.budgetReached(false);
+        lastBlockedPackage = "";
+        lastBlockedAtMillis = 0L;
+    }
+
     void account(long nowMillis) {
         usageForegroundPackage = "";
-        if (!appTimerRuntimeActive(nowMillis)
-                || !timers.loadSettings().anyEnabled()) {
+        if (!usageActive(nowMillis)) {
             usageSession.reset();
             return;
         }
@@ -96,12 +111,8 @@ final class AccessibilityAppLimits {
 
     /** Returns true while a confirmed app's spent budget suspends participation. */
     boolean enforce(String foregroundPackage, long nowMillis) {
-        if (!appTimerRuntimeActive(nowMillis)
-                || !timers.loadSettings().anyEnabled()) {
-            usageLimitHandoff.budgetReached(false);
-            foregroundLimitHandoff.budgetReached(false);
-            lastBlockedPackage = "";
-            lastBlockedAtMillis = 0L;
+        if (!usageActive(nowMillis)) {
+            clearLimitState();
             return false;
         }
         if (usageForegroundPackage.isEmpty()) {
