@@ -118,6 +118,36 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual(1, report["byCaptureInterval"]["insideFailure"]["withDraw"])
         self.assertEqual(27, report["sourceToFirstDrawLogMs"]["p50"])
 
+    def test_listener_loss_uses_process_and_log_clock_not_callback_uptime(self):
+        lines = replay()
+        lines[0] = lines[0].replace("1.000", "1.002")
+        lines.insert(-1, "  1.399 101 103 I ScreenshotA11y: CAPTURE_SPAN id=1000 "
+                         "stage=callback-submitted uptimeMs=1390 requestAgeMs=390")
+        lost = "  1.072 101 209 E ScreenCapture: ScreenCaptureListenerWrapper consumer not alive."
+        lines += [lost, lost.replace("101", "202"), lost.replace("1.072", "1.420")]
+        result = analyze(lines)
+        self.assertEqual(result["raw"], result["parsed"])
+        self.assertEqual(3, result["raw"]["LOST_CONSUMER"])
+        self.assertEqual([{"code": 1, "dispatchToSubmissionMs": 390, "submissionToCallbackMs": 10,
+                           "consumerLossLogOffsetsMs": [70]}], result["captureFailures"])
+        with self.assertRaisesRegex(ValueError, "listener record"):
+            analyze(lines + [lost + " extra"])
+        with self.assertRaisesRegex(ValueError, "failure interval"):
+            analyze([line.replace("101 103", "202 103") if "callback-failure" in line else line
+                     for line in lines])
+
+    def test_overlapping_requests_cannot_both_claim_one_listener_error(self):
+        lines = replay()
+        lines.insert(1, lines[0].replace("1.000", "1.001").replace("1000", "1001"))
+        lines.insert(2, "  1.072 101 209 E ScreenCapture: ScreenCaptureListenerWrapper consumer not alive.")
+        with self.assertRaisesRegex(ValueError, "Overlapping capture"):
+            analyze(lines)
+
+    def test_missing_platform_and_submission_evidence_remains_unknown(self):
+        result = analyze(replay())
+        self.assertEqual([{"code": 1, "dispatchToSubmissionMs": None, "submissionToCallbackMs": None,
+                           "consumerLossLogOffsetsMs": None}], result["captureFailures"])
+
     def test_executor_submission_requires_a_matching_active_request(self):
         lines = replay()
         lines.insert(-1, "  1.398 101 103 I ScreenshotA11y: CAPTURE_SPAN id=1000 "

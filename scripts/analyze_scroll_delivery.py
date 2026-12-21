@@ -25,6 +25,9 @@ FIELDS = {
 }
 LINE = re.compile(r"^\s*(\d+)\.(\d{3})\s+\d+\s+\d+\s+\w\s+"
                   r"(ScreenshotA11y|SubHubReplay|CensorMotion):\s+(\w+)\s+(.*)$")
+LOST_CONSUMER = re.compile(
+    r"^\s*(\d+)\.(\d{3})\s+(\d+)\s+\d+\s+E\s+ScreenCapture:\s+"
+    r"ScreenCaptureListenerWrapper consumer not alive\.\s*$")
 STATUS = {"queued", "released", "rejected", "expired", "failed", "applied", "reset", "stale"}
 
 
@@ -39,6 +42,12 @@ def parse(lines):
     counted_inputs = None
     metadata = gap = None
     for line in lines:
+        if re.search(r"\bScreenCapture:\s+ScreenCaptureListenerWrapper consumer not alive\b", line):
+            raw["LOST_CONSUMER"] += 1
+            lost = LOST_CONSUMER.fullmatch(line)
+            require(lost, "Unsupported ScreenCapture listener record")
+            rows["LOST_CONSUMER"].append((int(lost[1]) * 1000 + int(lost[2]), int(lost[3])))
+            continue
         match = re.search(r"\b(ScreenshotA11y|SubHubReplay|CensorMotion):\s+(\w+)", line)
         if not match or match[2] not in FIELDS:
             continue
@@ -49,6 +58,8 @@ def parse(lines):
         tokens = record[5].split()
         fields = dict(token.split("=", 1) for token in tokens)
         expected = set(FIELDS[tag].split())
+        if tag == "CAPTURE_SPAN":
+            rows["capturePids"].append(int(line.split()[1]))
         if tag == "INPUT":
             counted = "visualCount" in fields or "textCount" in fields
             require(counted_inputs is None or counted_inputs == counted, "Mixed INPUT schemas")
@@ -173,22 +184,40 @@ def analyze(lines):
     dispatch = {}
     submissions = {}
     interruptions = []
-    for _, span in rows["CAPTURE_SPAN"]:
+    failures = []
+    for (stamp, span), pid in zip(rows["CAPTURE_SPAN"], rows["capturePids"]):
         key, stage, now = int(span["id"]), span["stage"], int(span["uptimeMs"])
         require(now - key == int(span["requestAgeMs"]) >= 0, "Invalid capture clock")
         if key in submissions and stage.startswith("callback-"):
             require(submissions[key] <= now, "Callback precedes submission")
         if stage == "dispatch":
             require(key not in dispatch, "Repeated dispatch")
-            dispatch[key] = now
+            require(all(owner != pid for _, _, owner in dispatch.values()), "Overlapping capture intervals")
+            dispatch[key] = now, stamp, pid
         elif stage == "callback-submitted":
-            require(key in dispatch and key not in submissions and dispatch[key] <= now, "Invalid submission")
+            require(key in dispatch and key not in submissions and dispatch[key][0] <= now
+                    and dispatch[key][2] == pid, "Invalid submission")
             submissions[key] = now
         elif re.fullmatch(r"callback-failure-\d+", stage):
-            require(key in dispatch and dispatch[key] <= now, "Missing dispatch")
-            interruptions.append((dispatch.pop(key), now))
+            require(key in dispatch, "Missing dispatch")
+            start, logged, owner = dispatch.pop(key)
+            require(owner == pid and start <= now and logged <= stamp, "Invalid failure interval")
+            interruptions.append((start, now))
+            submitted = submissions.get(key)
+            # Framework errors have no request ID. Report temporal overlap only, using
+            # logcat clocks on both ends. Missing logs cannot establish a healthy listener.
+            losses = [at - logged for at, process in rows.get("LOST_CONSUMER", ())
+                      if process == owner and logged <= at <= stamp]
+            failures.append({
+                "code": int(stage.rsplit("-", 1)[1]),
+                "dispatchToSubmissionMs": None if submitted is None else submitted - start,
+                "submissionToCallbackMs": None if submitted is None else now - submitted,
+                "consumerLossLogOffsetsMs": losses or None,
+            })
         elif stage == "callback-success":
-            require(key in dispatch and dispatch.pop(key) <= now, "Missing dispatch")
+            require(key in dispatch, "Missing dispatch")
+            start, _, owner = dispatch.pop(key)
+            require(owner == pid and start <= now, "Invalid success interval")
         else:
             require(stage in {"accepted", "prepare-start", "prepare-end", "scene-staged",
                               "scene-begun", "ocr-reused", "ocr-independent",
@@ -215,6 +244,7 @@ def analyze(lines):
         "swipesWithDraw": sum(sum(v) for v in groups.values()),
         "byCaptureInterval": {k: {"total": len(v), "withDraw": sum(v)} for k, v in groups.items()},
         "failedCaptureMs": [b - a for a, b in interruptions],
+        "captureFailures": failures,
         "sourceToApplyMs": distribution(at - source for _, source, _, at in applied),
         "sourceToFirstDrawLogMs": distribution(t - inputs[i][0] for i, t in drawn.items()),
         "frameInputs": len(frame_inputs),
