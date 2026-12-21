@@ -193,9 +193,7 @@ final class CensorOverlayView extends View {
     private float activePredictionY;
     private final Choreographer.FrameCallback frameCallback = frameTimeNanos -> {
         frameCallbackPosted = false;
-        notePresentationFrame(frameTimeNanos / 1_000_000L);
-        invalidate();
-        scheduleNextFrame(presentationFrameTimeMillis);
+        onAnimationFrame(frameTimeNanos / 1_000_000L);
     };
 
     CensorOverlayView(Context context) { this(context, LegacyRenderDependencies.device(context)); }
@@ -1796,15 +1794,31 @@ final class CensorOverlayView extends View {
         java.util.function.Consumer<Choreographer.FrameData> action = vsyncData -> {
             if (!frameCallbackPosted || generation != frameCallbackGeneration) return;
             frameCallbackPosted = false;
-            notePresentationFrame(vsyncData.getPreferredFrameTimeline()
+            onAnimationFrame(vsyncData.getPreferredFrameTimeline()
                     .getExpectedPresentationTimeNanos() / 1_000_000L);
-            invalidate();
-            scheduleNextFrame(presentationFrameTimeMillis);
         };
         if (!dependencies.tracksNativeRetirement()) Choreographer.getInstance().postVsyncCallback(action::accept);
         else dependencies.callbacks.<Choreographer.FrameData>dispatch(frameCallback, value -> deliverFrameCallback(() -> action.accept(value)), callback -> {
             Choreographer.getInstance().postVsyncCallback(callback::accept); return true;
         });
+    }
+
+    private void onAnimationFrame(long frameTimeMillis) {
+        notePresentationFrame(frameTimeMillis);
+        // Keep sampling through a capped forecast. Only the animation's own invalidation
+        // is optional; publication, tap refresh and expiry still dirty the view directly.
+        if (!canHoldMotionFrame(Math.max(frameTimeMillis, SystemClock.uptimeMillis()))) invalidate();
+        scheduleNextFrame(frameTimeMillis);
+    }
+
+    boolean canHoldMotionFrame(long time) {
+        if (motionDrawPending || !motionAnimationWasActive || !usesContinuousSteering()
+                || appearance.getType() != CensorAppearance.Type.BOX || isAnimated()
+                || viewportMotion.isMeasuredPresentationMode() || !viewportMotion.isAnimating(time)
+                || personCoverage.hasActiveCoverage(activeRenderTimeMillis)) return false;
+        ViewportMotion.Position pose = viewportMotion.position(time);
+        return pose.x == renderContentOffsetX && pose.y == renderContentOffsetY
+                && visualSteering.atTargets() && textSteering.atTargets();
     }
 
     private void notePresentationFrame(long frameTimeMillis) {

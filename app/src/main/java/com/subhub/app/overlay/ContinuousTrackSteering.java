@@ -113,6 +113,17 @@ final class ContinuousTrackSteering {
         return false;
     }
 
+    /** A display callback may check for remaining work without advancing the next draw. */
+    boolean atTargets() {
+        for (State state : states.values()) {
+            if (state.currentCenterX != state.targetCenterX || state.currentCenterY != state.targetCenterY
+                    || state.currentWidth != state.targetWidth || state.currentHeight != state.targetHeight) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     int size() {
         return states.size();
     }

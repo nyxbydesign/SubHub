@@ -1,6 +1,7 @@
 package com.subhub.app.overlay;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
@@ -166,6 +167,52 @@ public final class CensorOverlayViewTest {
         assertEquals(Color.TRANSPARENT, moved.getPixel(50, 70));
         moved.recycle();
         view.release();
+    }
+
+    @Test public void heldBoxSkipsOnlyDuplicateAnimationDrawsAndReturnsToAuthority() throws Exception {
+        CensorOverlayView view = new CensorOverlayView(ApplicationProvider.getApplicationContext());
+        try {
+            view.setAppearance(new CensorAppearance(
+                    CensorAppearance.Type.BOX, 1, 0f, false, false,
+                    CensorAppearance.BorderEffect.CLASSIC, false, Color.MAGENTA,
+                    List.of(), false, 100, "rectangle", "SubHub", "Blocked"));
+            view.setMaxExtrapolationMs(0f);
+            var tracker = new ObjectTracker(DetectorConfig.builder().build());
+            view.setTracks(tracker.update(List.of(new Detection(
+                    "TEST", "TEST", 1f, new BBox(20, 40, 60, 40), true, true))), 100, 100, null);
+            view.measure(exactly(100), exactly(100));
+            view.layout(0, 0, 100, 100);
+            Field field = CensorOverlayView.class.getDeclaredField("viewportMotion");
+            field.setAccessible(true);
+            ViewportMotion motion = (ViewportMotion) field.get(view);
+            long start = SystemClock.uptimeMillis();
+            motion.reset(0, 0, start);
+            motion.addDelta(0, -20, start, 100, 100, true, start);
+            view.setRenderTimeForTest(start + 64);
+            Bitmap held = draw(view, 100, 100);
+            try {
+                assertTrue(view.canHoldMotionFrame(start + 80));
+                view.setRenderTimeForTest(start + 80);
+                Bitmap duplicate = draw(view, 100, 100);
+                try { assertTrue(held.sameAs(duplicate)); } finally { duplicate.recycle(); }
+                assertFalse(view.canHoldMotionFrame(start + 190));
+                assertFalse(view.canHoldMotionFrame(start + 300));
+                Field text = CensorOverlayView.class.getDeclaredField("textSteering");
+                text.setAccessible(true);
+                var steering = (ContinuousTrackSteering) text.get(view);
+                steering.updateTextTarget(7, new BBox(10, 10, 40, 20), 100, 100, start + 80);
+                steering.updateTextTarget(7, new BBox(20, 10, 40, 20), 100, 100, start + 80);
+                assertFalse(view.canHoldMotionFrame(start + 96));
+                steering.clear();
+                view.setRenderTimeForTest(start + 300);
+                Bitmap settled = draw(view, 100, 100);
+                try {
+                    assertEquals(Color.BLACK, held.getPixel(50, 17));
+                    assertEquals(Color.TRANSPARENT, settled.getPixel(50, 17));
+                    assertEquals(Color.BLACK, settled.getPixel(50, 22));
+                } finally { settled.recycle(); }
+            } finally { held.recycle(); }
+        } finally { view.release(); }
     }
 
     @Test public void expiredScrollMovesCensorWithoutStartingAnotherFling() {
