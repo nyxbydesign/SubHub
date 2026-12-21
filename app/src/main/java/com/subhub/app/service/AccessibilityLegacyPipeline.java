@@ -665,7 +665,9 @@ final class AccessibilityLegacyPipeline {
     private volatile long lastTextRefreshMillis;
     private volatile long lastTextContentChangeUptime;
     private volatile long textContentBurstStartedUptime;
-    private volatile long accessibilityTextInvalidatedAtUptime;
+    private final Object nativeTextCacheLock = new Object();
+    private long nativeTextCacheRevision;
+    private long accessibilityTextInvalidatedAtUptime;
     private volatile long lastOcrCompletionUptime;
     private volatile long lastMotionUptime;
     private volatile long lastInferenceUptime;
@@ -4549,27 +4551,36 @@ final class AccessibilityLegacyPipeline {
         return !textCleanupFailed && isCurrentCapture(epoch) && config == textSmutConfig;
     }
 
-    private synchronized void invalidateAccessibilityTextSnapshot() {
-        TextDetectionSnapshot snapshot = cachedAccessibilityText;
-        if (snapshot == TextDetectionSnapshot.EMPTY || snapshot.detections.isEmpty()) return;
-        // A newly installed snapshot clears the invalidation stamp. Repeated events
-        // must neither postpone expiry nor enqueue another redraw once it has fired.
-        if (accessibilityTextInvalidatedAtUptime != 0L) return;
-        accessibilityTextInvalidatedAtUptime = SystemClock.uptimeMillis();
-        main.removeCallbacks(staleAccessibilityTextExpiry);
-        main.postDelayed(staleAccessibilityTextExpiry, ACCESSIBILITY_TEXT_STALE_TTL_MS + 1L);
+    private void invalidateAccessibilityTextSnapshot() {
+        synchronized (nativeTextCacheLock) {
+            // Even an empty cache can have a writer waiting for the screen check.
+            nativeTextCacheRevision++;
+            if (cachedAccessibilityText.detections.isEmpty() || accessibilityTextInvalidatedAtUptime != 0L) return;
+            accessibilityTextInvalidatedAtUptime = SystemClock.uptimeMillis();
+            main.removeCallbacks(staleAccessibilityTextExpiry);
+            main.postDelayed(staleAccessibilityTextExpiry, ACCESSIBILITY_TEXT_STALE_TTL_MS + 1L);
+        }
     }
 
-    private synchronized void cacheAccessibilityText(TextDetectionSnapshot snapshot) {
-        if (snapshot != TextDetectionSnapshot.EMPTY && !currentNativeTextSnapshot(snapshot)) return;
-        cachedAccessibilityText = snapshot;
-        accessibilityTextInvalidatedAtUptime = 0L;
-        main.removeCallbacks(staleAccessibilityTextExpiry);
+    private void cacheAccessibilityText(TextDetectionSnapshot snapshot) {
+        long revision;
+        synchronized (nativeTextCacheLock) { revision = nativeTextCacheRevision; }
+        // Keyguard and power checks can block. Neither scroll delivery nor a cache
+        // reset may wait for them, and a late writer must not cancel a newer expiry.
+        if (snapshot != TextDetectionSnapshot.EMPTY && !isCurrentTextRequest(snapshot.epoch, snapshot.config)) return;
+        synchronized (nativeTextCacheLock) {
+            if (snapshot != TextDetectionSnapshot.EMPTY
+                    && (revision != nativeTextCacheRevision || !matchesNativeTextScope(snapshot))) return;
+            nativeTextCacheRevision++;
+            cachedAccessibilityText = snapshot;
+            accessibilityTextInvalidatedAtUptime = 0L;
+            main.removeCallbacks(staleAccessibilityTextExpiry);
+        }
     }
 
-    private boolean currentNativeTextSnapshot(TextDetectionSnapshot snapshot) {
-        return snapshot.config != null && isCurrentTextRequest(snapshot.epoch, snapshot.config)
-                && snapshot.sceneGeneration == textSceneGeneration.get();
+    private boolean matchesNativeTextScope(TextDetectionSnapshot snapshot) {
+        return snapshot.config != null && snapshot.config == textSmutConfig
+                && snapshot.epoch == captureEpoch.token() && snapshot.sceneGeneration == textSceneGeneration.get();
     }
 
     /** Capture geometry and its consumed camera together; pending motion is not applied here. */
@@ -5142,13 +5153,22 @@ final class AccessibilityLegacyPipeline {
     }
 
     private InferenceScrollReprojector.TextSources currentTextSources() {
+        TextDetectionSnapshot observed = cachedAccessibilityText;
+        boolean eligible = observed.config != null && isCurrentTextRequest(observed.epoch, observed.config);
         long nowUptime = SystemClock.uptimeMillis();
-        TextDetectionSnapshot nativeText = cachedAccessibilityText;
+        TextDetectionSnapshot nativeText;
+        synchronized (nativeTextCacheLock) {
+            nativeText = cachedAccessibilityText;
+            if (!eligible || observed.epoch != nativeText.epoch || observed.config != nativeText.config
+                    || observed.sceneGeneration != nativeText.sceneGeneration
+                    || !matchesNativeTextScope(nativeText) || !isAccessibilityTextSnapshotFresh(
+                            nowUptime, nativeText.capturedAtUptimeMillis, accessibilityTextInvalidatedAtUptime)) {
+                nativeText = TextDetectionSnapshot.EMPTY;
+            }
+        }
         TextDetectionSnapshot ocr = cachedOcrText;
         return new InferenceScrollReprojector.TextSources(
-                currentNativeTextSnapshot(nativeText) && isAccessibilityTextSnapshotFresh(
-                        nowUptime, nativeText.capturedAtUptimeMillis, accessibilityTextInvalidatedAtUptime)
-                        ? nativeText.source() : null,
+                nativeText.source(),
                 ocr.sceneGeneration == textSceneGeneration.get() && ocr.epoch == captureEpoch.token()
                         && ocr.config == textSmutConfig && isOcrSnapshotFresh(nowUptime, ocr.capturedAtUptimeMillis)
                         ? ocr.source() : null);
@@ -6242,7 +6262,6 @@ final class AccessibilityLegacyPipeline {
         textContentStaleRetries.set(0);
         lastTextContentChangeUptime = 0L;
         textContentBurstStartedUptime = 0L;
-        accessibilityTextInvalidatedAtUptime = 0L;
         main.removeCallbacks(contentTextRefresh);
         main.removeCallbacks(staleAccessibilityTextExpiry);
         contentTextRefreshScheduled.set(false);

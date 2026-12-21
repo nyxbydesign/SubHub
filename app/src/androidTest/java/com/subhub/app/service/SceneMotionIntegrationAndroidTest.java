@@ -349,6 +349,57 @@ public final class SceneMotionIntegrationAndroidTest {
         check.get();
     }
 
+    @Test public void scrollInvalidatesNativeTextWhileScreenReadIsBlocked() throws Exception {
+        var service = freshPipeline();
+        AccessibilityPipelineFixture.set(service, "running", true);
+        var config = new com.subhub.app.detection.text.TextSmutConfig(true, 1, null);
+        AccessibilityPipelineFixture.set(service, "textSmutConfig", config);
+        long epoch = ((CaptureEpoch) field(service, "captureEpoch")).token();
+        long scene = ((AtomicLong) field(service, "textSceneGeneration")).get();
+        var type = Class.forName(AccessibilityLegacyPipeline.class.getName() + "$TextDetectionSnapshot");
+        var snapshot = type.getDeclaredConstructor(List.class, int.class, int.class, long.class, long.class,
+                long.class, long.class, long.class, config.getClass());
+        snapshot.setAccessible(true);
+        var lines = List.of(new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", .95f,
+                new BBox(30, 500, 180, 20), true, false));
+        Object candidate = snapshot.newInstance(lines, 500, 1000, 0L, 0L, SystemClock.uptimeMillis(), epoch, scene, config);
+        Method cache = AccessibilityLegacyPipeline.class.getDeclaredMethod("cacheAccessibilityText", type);
+        Method invalidate = AccessibilityLegacyPipeline.class.getDeclaredMethod("invalidateAccessibilityTextSnapshot");
+        cache.setAccessible(true);
+        invalidate.setAccessible(true);
+        var constructor = CensorScreenState.class.getDeclaredConstructor(java.util.function.BooleanSupplier.class);
+        constructor.setAccessible(true);
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var resume = new java.util.concurrent.CountDownLatch(1);
+        var block = new AtomicBoolean();
+        var screen = constructor.newInstance((java.util.function.BooleanSupplier) () -> {
+            if (block.compareAndSet(true, false)) {
+                entered.countDown();
+                try { assertTrue(resume.await(5, java.util.concurrent.TimeUnit.SECONDS)); }
+                catch (InterruptedException interrupted) { throw new AssertionError(interrupted); }
+            }
+            return true;
+        });
+        AccessibilityPipelineFixture.set(service, "censorScreen", screen);
+        Object empty = field(service, "cachedAccessibilityText");
+        var workers = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            block.set(true);
+            var writer = workers.submit(() -> cache.invoke(service, candidate));
+            assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS));
+            workers.submit(() -> invalidate.invoke(service)).get(2, java.util.concurrent.TimeUnit.SECONDS);
+            resume.countDown();
+            writer.get(2, java.util.concurrent.TimeUnit.SECONDS);
+            assertSame(empty, field(service, "cachedAccessibilityText"));
+            cache.invoke(service, candidate);
+            assertSame(candidate, field(service, "cachedAccessibilityText"));
+        } finally {
+            resume.countDown();
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS));
+        }
+    }
+
     @Test public void idleTextOverlayExpiresNativeAndOcrIndependently() throws Exception {
         var service = freshPipeline();
         var instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation();
