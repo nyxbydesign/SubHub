@@ -16,10 +16,6 @@ import java.util.Set;
 public final class ObjectTracker {
     private static final float IOU_THRESHOLD = 0.20f;
     private static final float MAX_VELOCITY_PER_MS = 3f;
-    // Settled-model-only coverage must bridge the next settled pass. Aging it with every fast
-    // frame made boxes disappear immediately after scroll and reappear when quality caught up.
-    private static final float QUALITY_ONLY_GRACE_SECONDS = 2.5f;
-
     private final Map<Integer, TrackedObject> tracks = new LinkedHashMap<>();
     private DetectorConfig config;
     private int nextId = 1;
@@ -42,6 +38,11 @@ public final class ObjectTracker {
         List<MatchCandidate> candidates = new ArrayList<>();
         for (int detectionIndex = 0; detectionIndex < detections.size(); detectionIndex++) {
             Detection detection = detections.get(detectionIndex);
+            // Asynchronous detail has its own source, lifetime and display handoff. Reject
+            // a mixed batch before applying any matches or advancing the live miss clock.
+            if (detection.getSource() == Detection.ObservationSource.QUALITY_VISUAL) {
+                throw new IllegalArgumentException("Supplemental coverage cannot update live tracks");
+            }
             for (TrackedObject track : tracks.values()) {
                 // Classification may flicker between adjacent NudeNet labels for the same region.
                 // Spatial continuity owns the identity so one stable image cannot create a new
@@ -82,21 +83,10 @@ public final class ObjectTracker {
             float dy = track.getVelocityY() * (1f - velocitySmoothing)
                     + measuredY * velocitySmoothing;
             if (time != null && interval == 0f) dx = dy = 0f;
-            boolean qualityCoverage = detection.getSource()
-                    == Detection.ObservationSource.QUALITY_VISUAL;
-            if (qualityCoverage) {
-                // The larger settled model decides that a region deserves coverage, but its
-                // periodically refreshed rectangle must not tug an already visible track. Fast
-                // inference and Accessibility viewport motion remain the geometry authorities.
-                dx = 0f;
-                dy = 0f;
-            }
             // Text geometry is already screen-aligned. Smoothing makes a corrected OCR bar trail
             // behind its text and remain visibly displaced for several frames.
             BBox rendered = "text_smut".equals(detection.getCategory())
                     ? detection.getBox()
-                    : qualityCoverage
-                            ? track.getBox()
                     : config.isMotionPrediction()
                             ? smooth(track.getBox(), detection.getBox(),
                                     config.getTrackingSmoothing())
@@ -154,15 +144,6 @@ public final class ObjectTracker {
                     : null;
             track.miss(predicted, time);
             float ageSeconds = (nowNanos - track.getLastSeenNanos()) / 1_000_000_000f;
-            if (track.isQualityOnly()) {
-                // Fast inference is supplemental and may miss regions already confirmed by the
-                // quality model. Detector omission is not proof that the region disappeared;
-                // this asynchronous wall clock is the hard leak-prevention cap.
-                if (ageSeconds > QUALITY_ONLY_GRACE_SECONDS) {
-                    iterator.remove();
-                }
-                continue;
-            }
             if ((!track.isVisible() && track.getFramesMissing() >= 1)
                     || (track.getFramesMissing() >= config.getMinRemoveFrames()
                     && ageSeconds > config.getTrackMaxAgeSeconds())) {
@@ -178,52 +159,6 @@ public final class ObjectTracker {
             if (track.isActive() && track.isVisible()) active.add(track);
         }
         return Collections.unmodifiableList(active);
-    }
-
-    /**
-     * Adds newly confirmed settled-model coverage without aging or reshaping live tracks.
-     *
-     * <p>The ordinary {@link #update(List, long)} path treats an omitted observation as a miss.
-     * A quality pass is supplemental rather than a complete realtime scene, so using that path
-     * would make fast-only tracks flicker. Linked quality detections are evidence only; unlinked
-     * confirmed detections become immediately visible coverage.</p>
-     */
-    public synchronized int supplementConfirmedQualityCoverage(
-            List<Detection> detections,
-            long nowNanos) {
-        if (detections == null || detections.isEmpty()) return 0;
-        int added = 0;
-        for (Detection detection : detections) {
-            if (detection == null || detection.getSource()
-                    != Detection.ObservationSource.QUALITY_VISUAL) continue;
-            TrackedObject hinted = tracks.get(detection.getTrackId());
-            if (canShareIdentity(detection, hinted)) {
-                detection.setTrackId(hinted.getId());
-                refreshQualityOnlyTrack(hinted, detection, nowNanos);
-                continue;
-            }
-            TrackedObject covering = coveringTrack(detection);
-            if (covering != null) {
-                detection.setTrackId(covering.getId());
-                refreshQualityOnlyTrack(covering, detection, nowNanos);
-                continue;
-            }
-            if (detection.getConfidence() < config.getConfidenceThreshold()) continue;
-            int id = nextId++;
-            TrackedObject track = new TrackedObject(id, detection, nowNanos, true);
-            tracks.put(id, track);
-            detection.setTrackId(id);
-            added++;
-        }
-        return added;
-    }
-
-    private static void refreshQualityOnlyTrack(
-            TrackedObject track,
-            Detection detection,
-            long nowNanos) {
-        if (!track.isQualityOnly()) return;
-        track.update(detection, track.getBox(), 0f, 0f, nowNanos);
     }
 
     public synchronized void clear() {

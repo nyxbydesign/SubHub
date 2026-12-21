@@ -24,8 +24,7 @@ public final class VisualTrackArbitrator {
             }
         }
         candidates.sort(Comparator
-                .comparing(TrackedObject::isQualityOnly)
-                .thenComparing(TrackedObject::isConfirmed, Comparator.reverseOrder())
+                .comparing(TrackedObject::isConfirmed, Comparator.reverseOrder())
                 .thenComparingInt(TrackedObject::getFramesMissing)
                 .thenComparing(TrackedObject::getFramesTracked, Comparator.reverseOrder())
                 .thenComparing(TrackedObject::getConfidence, Comparator.reverseOrder())
@@ -38,9 +37,7 @@ public final class VisualTrackArbitrator {
             boolean duplicate = false;
             for (int index = 0; index < selected.size(); index++) {
                 TrackedObject existing = selected.get(index);
-                boolean crossSourceDuplicate = candidate.isQualityOnly() != existing.isQualityOnly()
-                        && VisualIdentityReconciler.likelySameIdentity(candidate, existing);
-                if (crossSourceDuplicate || nearDuplicate(candidate.getBox(), existing.getBox())) {
+                if (nearDuplicate(candidate.getBox(), existing.getBox())) {
                     duplicate = true;
                     break;
                 }

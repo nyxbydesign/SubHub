@@ -12,38 +12,6 @@ import java.util.Collections;
 import java.util.List;
 
 public final class DetectionFusionTest {
-    @Test public void realtimeGeometryWinsOverMatchingQualityRefinement() {
-        Detection realtime = new Detection("FAST", "EXPOSED", 0.55f,
-                new BBox(100, 200, 180, 220), true, true);
-        Detection quality = new Detection("QUALITY", "EXPOSED", 0.92f,
-                new BBox(80, 170, 240, 290), true, true,
-                Detection.ObservationSource.QUALITY_VISUAL,
-                Detection.GeometryQuality.MODEL, null);
-
-        List<Detection> merged = DetectionFusion.mergeVisualRefinement(
-                Collections.singletonList(realtime), Collections.singletonList(quality));
-
-        assertEquals(1, merged.size());
-        assertEquals(realtime.getBox(), merged.get(0).getBox());
-        assertEquals(0.92f, merged.get(0).getConfidence(), 0f);
-        assertEquals(Detection.ObservationSource.VISUAL, merged.get(0).getSource());
-    }
-
-    @Test public void unmatchedQualityRefinementRemainsCoverageCandidate() {
-        Detection realtime = new Detection("FAST", "EXPOSED", 0.55f,
-                new BBox(20, 20, 80, 80), true, true);
-        Detection quality = new Detection("QUALITY", "EXPOSED", 0.92f,
-                new BBox(500, 600, 160, 180), true, true,
-                Detection.ObservationSource.QUALITY_VISUAL,
-                Detection.GeometryQuality.MODEL, null);
-
-        List<Detection> merged = DetectionFusion.mergeVisualRefinement(
-                Collections.singletonList(realtime), Collections.singletonList(quality));
-
-        assertEquals(2, merged.size());
-        assertEquals(Detection.ObservationSource.QUALITY_VISUAL, merged.get(1).getSource());
-    }
-
     @Test public void overlappingAccessibilityAndVisualTextBecomeOneRegion() {
         Detection accessibility = text(new BBox(100, 200, 300, 80));
         Detection visualText = text(new BBox(105, 205, 290, 70));

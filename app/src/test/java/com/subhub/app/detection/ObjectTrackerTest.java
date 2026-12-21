@@ -203,31 +203,6 @@ public final class ObjectTrackerTest {
     }
 
     @Test
-    public void qualityCoverageCanCreateAVisualTrackOverPriorText() {
-        ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder().build());
-        BBox box = new BBox(90, 175, 100, 45);
-        tracker.update(List.of(textDetection(box)), 1_000_000_000L);
-        int textId = tracker.update(List.of(textDetection(box)), 1_100_000_000L)
-                .get(0).getId();
-
-        Detection face = qualityDetection(box);
-        assertEquals(1, tracker.supplementConfirmedQualityCoverage(
-                List.of(face), 1_200_000_000L));
-        assertTrue(face.getTrackId() != textId);
-
-        Detection sameFace = qualityDetection(box);
-        sameFace.setTrackId(face.getTrackId());
-        assertEquals(0, tracker.supplementConfirmedQualityCoverage(
-                List.of(sameFace), 1_300_000_000L));
-
-        Detection hintedToText = qualityDetection(box);
-        hintedToText.setTrackId(textId);
-        assertEquals(0, tracker.supplementConfirmedQualityCoverage(
-                List.of(hintedToText), 1_400_000_000L));
-        assertEquals(face.getTrackId(), hintedToText.getTrackId());
-    }
-
-    @Test
     public void nestedOverlayDetectionDoesNotCreateRecursiveTrack() {
         ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder().build());
         Detection original = detection(new BBox(20, 20, 100, 100));
@@ -390,140 +365,25 @@ public final class ObjectTrackerTest {
         assertEquals(moved, result.get(0).getBox());
     }
 
-    @Test
-    public void qualityCoverageRefreshCannotTugExistingGeometry() {
-        ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder()
-                .trackingSmoothing(1f)
-                .motionPrediction(false)
-                .velocitySmoothing(0f)
-                .maxExtrapolationMs(0f)
-                .build());
-        BBox original = new BBox(100, 100, 200, 200);
-        tracker.update(Collections.singletonList(detection(original)), 1_000_000_000L);
-        Detection quality = new Detection("QUALITY", "EXPOSED", 0.95f,
-                new BBox(130, 115, 240, 230), true, true,
-                Detection.ObservationSource.QUALITY_VISUAL,
-                Detection.GeometryQuality.MODEL, null);
-
-        List<TrackedObject> tracks = tracker.update(
-                Collections.singletonList(quality), 1_100_000_000L);
-
-        assertEquals(1, tracks.size());
-        assertEquals(original, tracks.get(0).getBox());
-        assertEquals(0, tracks.get(0).getFramesMissing());
-    }
-
-    @Test
-    public void qualityIdentityHintCannotSpawnOffsetDuplicate() {
-        ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder()
-                .trackingSmoothing(1f)
-                .motionPrediction(false)
-                .velocitySmoothing(0f)
-                .maxExtrapolationMs(0f)
-                .build());
-        BBox original = new BBox(100, 100, 180, 180);
-        int id = tracker.update(Collections.singletonList(
-                new Detection("FACE_FEMALE", "face", 0.9f,
-                        original, false, true)), 1_000_000_000L).get(0).getId();
-        Detection quality = new Detection("FACE_FEMALE", "face", 0.95f,
-                new BBox(60, 70, 270, 250), false, true,
-                Detection.ObservationSource.QUALITY_VISUAL,
-                Detection.GeometryQuality.MODEL, null);
-        quality.setTrackId(id);
-
-        List<TrackedObject> tracks = tracker.update(
-                Collections.singletonList(quality), 1_100_000_000L);
-
-        assertEquals(1, tracks.size());
-        assertEquals(id, tracks.get(0).getId());
-        assertEquals(original, tracks.get(0).getBox());
-        assertFalse(tracks.get(0).isQualityOnly());
-    }
-
-    @Test
-    public void confirmedQualityCoverageSupplementsWithoutAgingOrReshapingLiveTracks() {
-        ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder()
-                .confidenceThreshold(0.30f)
-                .build());
-        BBox liveBox = new BBox(100, 100, 180, 180);
-        int liveId = tracker.update(Collections.singletonList(
-                detection(liveBox)), 1_000_000_000L).get(0).getId();
-        Detection linked = new Detection("FACE_FEMALE", "face", 0.95f,
-                new BBox(80, 85, 230, 220), false, true,
-                Detection.ObservationSource.QUALITY_VISUAL,
-                Detection.GeometryQuality.MODEL, null);
-        linked.setTrackId(liveId);
-        Detection newCoverage = new Detection("FACE_FEMALE", "face", 0.95f,
-                new BBox(500, 300, 160, 180), false, true,
-                Detection.ObservationSource.QUALITY_VISUAL,
-                Detection.GeometryQuality.MODEL, null);
-
-        int added = tracker.supplementConfirmedQualityCoverage(
-                java.util.Arrays.asList(linked, newCoverage), 1_100_000_000L);
-        List<TrackedObject> tracks = tracker.activeTracks();
-
-        assertEquals(1, added);
-        assertEquals(2, tracks.size());
-        assertEquals(liveBox, tracks.get(0).getBox());
-        assertEquals(0, tracks.get(0).getFramesMissing());
-        assertTrue(tracks.get(1).isQualityOnly());
-        assertEquals(newCoverage.getTrackId(), tracks.get(1).getId());
-    }
-
-    @Test
-    public void fastMissesCannotEndQualityCoverageBeforeHardGraceCap() {
-        ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder()
-                .trackMaxAgeSeconds(0.20f)
-                .minRemoveFrames(1)
-                .build());
-        Detection quality = new Detection("FACE_FEMALE", "face", 0.95f,
-                new BBox(500, 300, 160, 180), false, true,
-                Detection.ObservationSource.QUALITY_VISUAL,
-                Detection.GeometryQuality.MODEL, null);
-        tracker.supplementConfirmedQualityCoverage(
-                Collections.singletonList(quality), 1_000_000_000L);
-
-        assertEquals(1, tracker.update(Collections.emptyList(), 1_400_000_000L).size());
-        assertEquals(1, tracker.update(Collections.emptyList(), 1_800_000_000L).size());
-        assertTrue(tracker.update(Collections.emptyList(), 3_600_000_000L).isEmpty());
-    }
-
-    @Test
-    public void settledObservationRefreshesQualityOnlyCoverageGracePeriod() {
+    @Test public void delayedDetailCannotCreateAnIdentityOrMutateAnyLiveTrack() {
         ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder().build());
-        Detection first = new Detection("FACE_FEMALE", "face", 0.95f,
-                new BBox(500, 300, 160, 180), false, true,
-                Detection.ObservationSource.QUALITY_VISUAL,
-                Detection.GeometryQuality.MODEL, null);
-        tracker.supplementConfirmedQualityCoverage(
-                Collections.singletonList(first), 1_000_000_000L);
-        Detection refreshed = new Detection("FACE_FEMALE", "face", 0.96f,
-                new BBox(492, 295, 170, 190), false, true,
-                Detection.ObservationSource.QUALITY_VISUAL,
-                Detection.GeometryQuality.MODEL, null);
-        refreshed.setTrackId(first.getTrackId());
-
-        assertEquals(0, tracker.supplementConfirmedQualityCoverage(
-                Collections.singletonList(refreshed), 3_000_000_000L));
-        assertEquals(1, tracker.update(Collections.emptyList(), 5_400_000_000L).size());
-        assertTrue(tracker.update(Collections.emptyList(), 5_600_000_000L).isEmpty());
-    }
-
-    @Test
-    public void fastEvidenceAdoptsQualityOnlyTrackBeforeGraceExpires() {
-        ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder()
-                .trackingSmoothing(1f)
-                .build());
-        Detection quality = qualityDetection(new BBox(100, 100, 160, 180));
-        tracker.supplementConfirmedQualityCoverage(
-                Collections.singletonList(quality), 1_000_000_000L);
-
-        List<TrackedObject> tracks = tracker.update(Collections.singletonList(
-                new Detection("FACE_FEMALE", "face", 0.90f,
-                        new BBox(102, 101, 160, 180), false, true)), 1_100_000_000L);
-
-        assertEquals(1, tracks.size());
-        assertFalse(tracks.get(0).isQualityOnly());
+        BBox original = new BBox(100, 100, 180, 180);
+        Detection detail = qualityDetection(original);
+        org.junit.Assert.assertThrows(IllegalArgumentException.class,
+                () -> tracker.update(List.of(detail), 1_000_000_000L));
+        assertEquals(0, tracker.retainedTrackCount());
+        Detection live = detection(original);
+        TrackedObject first = tracker.update(List.of(live), 1_100_000_000L).get(0);
+        Detection replacement = detection(new BBox(120, 110, 180, 180));
+        detail.setTrackId(first.getId());
+        org.junit.Assert.assertThrows(IllegalArgumentException.class,
+                () -> tracker.update(List.of(replacement, detail), 4_000_000_000L));
+        assertEquals(-1, replacement.getTrackId());
+        assertEquals(1, tracker.activeTracks().size());
+        assertEquals(original, first.getBox());
+        assertEquals(1, first.getFramesTracked());
+        assertEquals(0, first.getFramesMissing());
+        assertEquals(1_100_000_000L, first.getLastSeenNanos());
     }
 
     @Test
@@ -537,9 +397,7 @@ public final class ObjectTrackerTest {
                 new BBox(104, 102, 180, 180), false, true);
         realtime.setTrackId(id);
         Detection support = new Detection("FACE_FEMALE", "face", 0.95f,
-                new BBox(72, 78, 245, 235), false, true,
-                Detection.ObservationSource.QUALITY_VISUAL,
-                Detection.GeometryQuality.MODEL, null);
+                new BBox(72, 78, 245, 235), false, true);
         support.setTrackId(id);
 
         List<TrackedObject> tracks = tracker.update(

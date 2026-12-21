@@ -57,12 +57,12 @@ public final class VisualIdentityReconcilerTest {
         assertEquals(1, offset.getTrackId());
     }
 
-    @Test public void crossSourceArbitrationKeepsHalfHeightOverlapButRejectsStackedFaces() {
+    @Test public void sourceAssociationKeepsHalfHeightOverlapButRejectsStackedFaces() {
         var realtime = tracked(1, face(new BBox(100, 100, 180, 180)));
-        var offset = tracked(2, qualityFace(new BBox(100, 190, 180, 180)));
-        var stacked = tracked(3, qualityFace(new BBox(100, 300, 180, 180)));
-        assertTrue(VisualIdentityReconciler.likelySameIdentity(realtime, offset));
-        assertFalse(VisualIdentityReconciler.likelySameIdentity(realtime, stacked));
+        var offset = qualityFace(new BBox(100, 190, 180, 180));
+        var stacked = qualityFace(new BBox(100, 300, 180, 180));
+        assertEquals(1, VisualIdentityReconciler.associate(List.of(offset), List.of(realtime)));
+        assertEquals(0, VisualIdentityReconciler.associate(List.of(stacked), List.of(realtime)));
     }
 
     private static TrackedObject tracked(int id, Detection detection) {

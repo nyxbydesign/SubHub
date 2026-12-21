@@ -70,21 +70,10 @@ public final class VisualIdentityReconciler {
         return iou * 4f + containment * 2f + areaRatio - centerX - centerY;
     }
 
-    static boolean likelySameIdentity(TrackedObject first, TrackedObject second) {
-        return first != null && second != null
-                && compatibleFamily(first, second)
-                && geometryScore(first.getBox(), second.getBox()) > 0f;
-    }
-
     private static boolean compatibleFamily(Detection detection, TrackedObject track) {
         return detection != null && track != null
                 && (detection.getCategory().equals(track.getCategory())
                 || bothFaces(detection.getClassName(), track.getClassName()));
-    }
-
-    private static boolean compatibleFamily(TrackedObject first, TrackedObject second) {
-        return first.getCategory().equals(second.getCategory())
-                || bothFaces(first.getClassName(), second.getClassName());
     }
 
     private static boolean bothFaces(String first, String second) {

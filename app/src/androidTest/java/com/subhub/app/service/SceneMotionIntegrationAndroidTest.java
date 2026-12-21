@@ -1092,6 +1092,10 @@ public final class SceneMotionIntegrationAndroidTest {
                 assertEquals(delta, service.scrollSnapshot().y());
                 assertFalse(cache.needsViewportQuery(1, "feed", 0, delta, w, h, w, h));
                 assertEquals(1, ((List<?>) field(view, "cachedTracks")).size());
+                // Admission is immediate. The non-predictive shift interpolates for up to 16 ms.
+                Method sample = view.getClass().getDeclaredMethod("setRenderTimeForTest", long.class);
+                sample.setAccessible(true);
+                sample.invoke(view, SystemClock.uptimeMillis() + 16L);
                 var image = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
                 try {
                     view.draw(new android.graphics.Canvas(image));

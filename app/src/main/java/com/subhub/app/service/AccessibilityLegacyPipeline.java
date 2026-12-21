@@ -3636,7 +3636,9 @@ final class AccessibilityLegacyPipeline {
         int qualityOnlyTrackCount = 0;
         traceCaptureStage(candidate.capturedAtUptimeMillis, "geometry-ready");
         for (TrackedObject track : tracks) {
-            if (track != null && track.isQualityOnly()) qualityOnlyTrackCount++;
+            if (track != null && track.getObservationSource() == Detection.ObservationSource.QUALITY_VISUAL) {
+                qualityOnlyTrackCount++;
+            }
         }
         recordSupplementedTrackState(tracks, width, height, candidate.labCensorFrame);
         long inferenceMs = engine == null ? 0 : engine.getLastInferenceMs();

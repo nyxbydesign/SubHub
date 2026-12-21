@@ -29,7 +29,6 @@ public final class TrackedObject {
     private BBox predictionOriginBox;
     private String anchorKey;
     private Detection.ObservationSource observationSource;
-    private boolean qualityOnly;
     /** Provenance of rawBox, carried opaquely without affecting tracker decisions. */
     private RenderSourceReference renderSourceReference;
 
@@ -52,7 +51,6 @@ public final class TrackedObject {
         visible = visibleImmediately;
         anchorKey = detection.getAnchorKey();
         observationSource = detection.getSource();
-        qualityOnly = observationSource == Detection.ObservationSource.QUALITY_VISUAL;
     }
 
     private TrackedObject(TrackedObject source) {
@@ -77,7 +75,6 @@ public final class TrackedObject {
         predictionOriginBox = source.predictionOriginBox;
         anchorKey = source.anchorKey;
         observationSource = source.observationSource;
-        qualityOnly = source.qualityOnly;
     }
 
     public int getId() { return id; }
@@ -117,7 +114,6 @@ public final class TrackedObject {
     public boolean isConfirmed() { return confirmed; }
     public String getAnchorKey() { return anchorKey; }
     public Detection.ObservationSource getObservationSource() { return observationSource; }
-    public boolean isQualityOnly() { return qualityOnly; }
 
     /** Immutable-by-convention renderer handoff detached from subsequent tracker mutation. */
     public TrackedObject snapshot() { return new TrackedObject(this); }
@@ -154,7 +150,6 @@ public final class TrackedObject {
         if (geometrySource.observationSource != null) {
             rendered.observationSource = geometrySource.observationSource;
         }
-        rendered.qualityOnly = qualityOnly && geometrySource.qualityOnly;
         return rendered;
     }
 
@@ -176,7 +171,6 @@ public final class TrackedObject {
         velocityY = dy;
         if (detection.getAnchorKey() != null) anchorKey = detection.getAnchorKey();
         observationSource = detection.getSource();
-        if (observationSource != Detection.ObservationSource.QUALITY_VISUAL) qualityOnly = false;
         if (framesTracked >= 5) confirmed = true;
     }
 
