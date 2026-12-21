@@ -355,6 +355,7 @@ public final class AccessibilityScrollMotionResolverAndroidTest {
         var resolver = new AccessibilityScrollMotionResolver();
         nativeMove(resolver, 100, 800, 100, 7, 0);
         // An intervening image has already contributed 40 pixels of the next 90.
+        resolver.frameShift(0, -40);
         assertEquals(-50, nativeMove(resolver, 200, 890, 90, 7, 140).dy);
         assertFalse(nativeMove(resolver, 150, 830, 30, 7, 190).moved());
         assertFalse(nativeMove(resolver, 300, 890, 20, 7, 190).moved());

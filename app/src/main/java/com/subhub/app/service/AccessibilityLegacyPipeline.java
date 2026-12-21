@@ -4291,7 +4291,10 @@ final class AccessibilityLegacyPipeline {
                 if (!request.matches(captureEpoch.token(), visualDocumentEpoch.get(),
                         activeApplicationWindowId.get())) return null;
                 if (hasPendingScrollLookup()) return null;
-                return cameraState.moveFrame(dx, dy, expectedGeneration, effectiveAt, receivedAt);
+                CaptureCamera.Pose moved = cameraState.moveFrame(
+                        dx, dy, expectedGeneration, effectiveAt, receivedAt);
+                if (moved != null) scrollHistory.resolver.frameShift(dx, dy);
+                return moved;
             }
         }
     }

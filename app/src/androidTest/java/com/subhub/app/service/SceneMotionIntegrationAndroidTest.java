@@ -657,6 +657,46 @@ public final class SceneMotionIntegrationAndroidTest {
         }
     }
 
+    @Test public void committedImageShiftCannotBeReplayedByListPositionOrIndex() throws Exception {
+        var service = freshPipeline();
+        ((java.util.concurrent.atomic.AtomicInteger) field(service, "activeApplicationWindowId")).set(7);
+        long epoch = ((CaptureEpoch) field(service, "captureEpoch")).token();
+        var history = (AccessibilityLegacyPipeline.ScrollHistory) field(service, "scrollHistory");
+        for (boolean indexed : new boolean[]{false, true}) {
+            for (int sign : new int[]{1, -1}) {
+                history.resolver.reset();
+                var event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_VIEW_SCROLLED);
+                try {
+                    event.setScrollX(100);
+                    event.setScrollY(indexed ? -1 : 600);
+                    event.setFromIndex(indexed ? 10 : -1);
+                    event.setToIndex(indexed ? 14 : -1);
+                    assertFalse(history.resolver.resolve(event, 1080, 2400, "list").moved());
+                    var request = service.bindCapture(epoch, 7, 100);
+                    long generation = request.baseline().generation();
+                    assertNull(service.commitFrameMotion(request, 50, 0, generation + 1, 110, 125));
+                    event.setScrollX(140);
+                    assertEquals(-40, history.resolver.resolve(event, 1080, 2400, "list").dx);
+                    var image = service.commitFrameMotion(request, 0, -480 * sign, generation, 110, 125);
+                    assertNotNull(image);
+                    event.setScrollY(indexed ? -1 : 600 + 480 * sign);
+                    event.setFromIndex(indexed ? 10 + sign : -1);
+                    event.setToIndex(indexed ? 14 + sign : -1);
+                    assertFalse(history.resolver.resolve(event, 1080, 2400, "list").moved());
+                    assertTrue(service.claimFrameShift(request, image.generation(), true));
+                    event.setScrollY(indexed ? -1 : 600);
+                    event.setFromIndex(indexed ? 10 : -1);
+                    event.setToIndex(indexed ? 14 : -1);
+                    assertEquals(480 * sign, history.resolver.resolve(event, 1080, 2400, "list").dy);
+                    event.setScrollX(180);
+                    assertEquals(-40, history.resolver.resolve(event, 1080, 2400, "list").dx);
+                } finally {
+                    event.recycle();
+                }
+            }
+        }
+    }
+
     @Test public void reloadRetiresOnlyUndeliveredFrameMotion() throws Exception {
         var service = freshPipeline();
         AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());

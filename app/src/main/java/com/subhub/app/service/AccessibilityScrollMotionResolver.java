@@ -112,6 +112,17 @@ final class AccessibilityScrollMotionResolver {
         return indexed;
     }
 
+    // A generic position or item index cannot say how much of its next step
+    // the image already covered. Reacquire only the affected axes. The verified
+    // ScrollView origin can instead resolve the residual against the live camera.
+    synchronized void frameShift(int dx, int dy) {
+        if (dx != 0) absoluteX = -1;
+        if (dy != 0) {
+            absoluteY = -1;
+            firstVisibleIndex = -1;
+        }
+    }
+
     synchronized void reset() {
         origin = null;
         absoluteKey = "";
