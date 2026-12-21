@@ -256,6 +256,45 @@ public final class SceneMotionIntegrationAndroidTest {
         check.get();
     }
 
+    @Test public void scrollResetRejectsLateNativeTextFromThePreviousCamera() throws Exception {
+        var service = freshPipeline();
+        AccessibilityPipelineFixture.set(service, "running", true);
+        AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
+        var config = new com.subhub.app.detection.text.TextSmutConfig(true, 1, null);
+        AccessibilityPipelineFixture.set(service, "textSmutConfig", config);
+        var epoch = (CaptureEpoch) field(service, "captureEpoch");
+        long token = epoch.token();
+        var scene = (AtomicLong) field(service, "textSceneGeneration");
+        long previous = scene.get();
+        var type = Class.forName(AccessibilityLegacyPipeline.class.getName() + "$TextDetectionSnapshot");
+        var snapshot = type.getDeclaredConstructor(List.class, int.class, int.class, long.class, long.class,
+                long.class, long.class, long.class, config.getClass());
+        snapshot.setAccessible(true);
+        var cache = AccessibilityLegacyPipeline.class.getDeclaredMethod("cacheAccessibilityText", type);
+        cache.setAccessible(true);
+        var lines = List.of(new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", .95f,
+                new BBox(30, 500, 180, 20), true, false));
+        Object empty = field(service, "cachedAccessibilityText");
+        service.commitScrollMotion(0, -2200, null, 1, 2);
+        Object old = snapshot.newInstance(lines, 500, 1000, 0L, 2200L, SystemClock.uptimeMillis(),
+                token, previous, config);
+        cache.invoke(service, old);
+        assertSame(old, field(service, "cachedAccessibilityText"));
+
+        var reset = AccessibilityLegacyPipeline.class.getDeclaredMethod("resetScrollCompensation");
+        reset.setAccessible(true);
+        reset.invoke(service);
+        assertEquals(token, epoch.token());
+        assertSame(empty, field(service, "cachedAccessibilityText"));
+        cache.invoke(service, old);
+        assertSame(empty, field(service, "cachedAccessibilityText"));
+        assertEquals(previous + 1, scene.get());
+        Object fresh = snapshot.newInstance(lines, 500, 1000, 0L, 0L, SystemClock.uptimeMillis(),
+                token, scene.get(), config);
+        cache.invoke(service, fresh);
+        assertSame(fresh, field(service, "cachedAccessibilityText"));
+    }
+
     @Test public void resetDuringWindowDiscoveryCannotBindOldMotionToNewDocument() throws Exception {
         AccessibilityLegacyPipeline service = freshPipeline();
         AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());

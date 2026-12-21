@@ -6208,14 +6208,13 @@ final class AccessibilityLegacyPipeline {
         }
         com.subhub.app.appmode.ForegroundAppState.update(packageName);
         durationChanged();
-        if (!productQualificationRoute) resetTextEvidence();
+        if (!productQualificationRoute) resetScrollCompensation();
         if (!productQualificationRoute && !CensorLabCensorSession.isActive()) {
             boolean eligible = new AppModeManager(host).isActivityApp(packageName);
             com.subhub.app.remote.RemoteActivityRecorder.foreground(activityPreviousPackage, packageName, eligible, now);
         }
         dwellTracker.clear();
         tapTracker.clear();
-        if (!productQualificationRoute) resetScrollCompensation();
         if (overlay != null) overlay.clear();
         reevaluateSubliminals();
         clearPopupDetections();
@@ -6225,7 +6224,7 @@ final class AccessibilityLegacyPipeline {
 
     // The owner clears or retires its own window synchronously. Posting another
     // empty text layer here can hide the next window or overwrite its first result.
-    private void invalidateTextRequests() {
+    private void resetTextEvidence() {
         textSceneGeneration.incrementAndGet();
         textContentGeneration.incrementAndGet();
         textContentEvents.set(0);
@@ -6235,10 +6234,6 @@ final class AccessibilityLegacyPipeline {
         main.removeCallbacks(contentTextRefresh);
         main.removeCallbacks(staleAccessibilityTextExpiry);
         contentTextRefreshScheduled.set(false);
-    }
-
-    private void resetTextEvidence() {
-        invalidateTextRequests();
         cancelPendingTextConfirmation();
         cacheAccessibilityText(TextDetectionSnapshot.EMPTY);
         clearCachedOcr();
@@ -6595,7 +6590,6 @@ final class AccessibilityLegacyPipeline {
         clearPopupDetections();
         dwellTracker.clear();
         tapTracker.clear();
-        resetTextEvidence();
         resetScrollCompensation();
         scheduleIdleRetirement();
     }
@@ -6665,7 +6659,6 @@ final class AccessibilityLegacyPipeline {
         // Recognition can stay active across a Lab transition. Clear the camera and
         // tracker with the overlay so the next scene starts from one shared origin.
         captureEpoch.invalidate();
-        invalidateTextRequests();
         resetScrollCompensation("lab-boundary");
         if (overlay != null) overlay.clear();
     }
@@ -6693,15 +6686,9 @@ final class AccessibilityLegacyPipeline {
             }
             invalidateWorldCache(reason);
         }
-        cancelPendingTextConfirmation();
-        cacheAccessibilityText(TextDetectionSnapshot.EMPTY);
-        clearCachedOcr();
-        accessibilityTextStabilizer.clear();
-        accessibilityCandidateScans.set(0);
-        lastPublishedTextFingerprint = "";
-        skippedUnchangedTextPublishes = 0L;
-        clearVisualGeometryHistory();
-        accessibilityTextCandidatesPresent = false;
+        // A scroll discontinuity can reset the camera within the same capture
+        // epoch. Revoke completed scans that have not yet written their old pose.
+        resetTextEvidence();
         screenshotScheduler.clearSettledFrame();
         discardPendingInference();
         clearQualityBackfill();
@@ -6715,7 +6702,6 @@ final class AccessibilityLegacyPipeline {
         lastScrollTraceEventUptime = 0L;
         touchInteractionActive = false;
         touchTraceStartedUptime = 0L;
-        textDemand.request();
         main.removeCallbacks(settledTextRefresh);
     }
 
