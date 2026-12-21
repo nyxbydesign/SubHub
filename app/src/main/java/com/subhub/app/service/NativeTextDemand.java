@@ -4,11 +4,30 @@ package com.subhub.app.service;
 final class NativeTextDemand {
     enum Scan { FRESH, ROOT_RETRY }
 
+    static final long CONTENT_QUIET_MS = 80L;
+    private static final long MAX_CONTENT_WAIT_MS = 500L;
+
+    private long burstStart = -1L;
+    private long lastChange;
     private Scan pending = Scan.FRESH;
     private long retryAt;
 
     synchronized void request() {
         pending = Scan.FRESH;
+    }
+
+    synchronized long contentChanged(long now) {
+        if (burstStart < 0L) burstStart = now;
+        lastChange = now;
+        pending = Scan.FRESH;
+        return delay(now);
+    }
+
+    synchronized long lastContentChange() { return lastChange; }
+
+    synchronized void resetContent() {
+        burstStart = -1L;
+        lastChange = 0L;
     }
 
     // A scroll can arrive and finish lookup before a node refresh returns. Even when
@@ -24,12 +43,19 @@ final class NativeTextDemand {
     }
 
     synchronized long delay(long now) {
-        return pending == Scan.ROOT_RETRY ? Math.max(0L, retryAt - now) : 0L;
+        if (pending == Scan.ROOT_RETRY) return Math.max(0L, retryAt - now);
+        if (burstStart < 0L) return 0L;
+        long quiet = CONTENT_QUIET_MS - (now - lastChange);
+        long limit = MAX_CONTENT_WAIT_MS - (now - burstStart);
+        return Math.max(0L, Math.min(quiet, limit));
     }
 
     synchronized Scan take(long now) {
         if (delay(now) > 0) return null;
         Scan scan = pending;
+        // A timer wake is advisory. Only the worker claiming this scan ends
+        // the burst, so a busy lane cannot keep restarting the quiet period.
+        burstStart = -1L;
         pending = null;
         return scan;
     }

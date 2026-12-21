@@ -363,8 +363,6 @@ final class AccessibilityLegacyPipeline {
     private volatile boolean recognitionActive;
     private static final long MIN_TEXT_REFRESH_MS = 120L;
     private static final long TEXT_CANDIDATE_CONFIRM_MS = 48L;
-    private static final long CONTENT_TEXT_REFRESH_MS = 80L;
-    private static final long CONTENT_TEXT_MAX_DEBOUNCE_MS = 500L;
     private static final long ACCESSIBILITY_TEXT_STALE_TTL_MS = 1_000L;
     // Short pauses inside a fling regularly exceed the visual 130 ms settle gate. Text traversal
     // is much more expensive than moving the existing overlay, so wait through those micro-pauses
@@ -663,8 +661,6 @@ final class AccessibilityLegacyPipeline {
     private volatile int latestCaptureHeight = 1;
     private volatile CaptureViewport latestProjection = CaptureViewport.FULL;
     private volatile long lastTextRefreshMillis;
-    private volatile long lastTextContentChangeUptime;
-    private volatile long textContentBurstStartedUptime;
     private final Object nativeTextCacheLock = new Object();
     private long nativeTextCacheRevision;
     private long accessibilityTextInvalidatedAtUptime;
@@ -706,7 +702,6 @@ final class AccessibilityLegacyPipeline {
     private final Runnable settledTextRefresh = this::requestTextRefresh;
     private final Runnable contentTextRefresh = () -> {
         contentTextRefreshScheduled.set(false);
-        textContentBurstStartedUptime = 0L;
         requestTextRefresh();
     };
     private final Runnable staleAccessibilityTextExpiry = () ->
@@ -4737,13 +4732,6 @@ final class AccessibilityLegacyPipeline {
         // are waiting for provider identity. Keep demand until their final release.
         if (scrollLookup != null && scrollLookup.deferUntilIdle(this::resumeTextAfterLookup)) return;
         long nowUptime = SystemClock.uptimeMillis();
-        long contentWait = contentTextRefreshDelayMs(
-                nowUptime, lastTextContentChangeUptime, textContentBurstStartedUptime);
-        if (contentWait > 0L) {
-            main.removeCallbacks(settledTextRefresh);
-            main.postDelayed(settledTextRefresh, contentWait);
-            return;
-        }
         long wait = Math.max(textDemand.delay(nowUptime), textScanStartDelayMs(
                 nowUptime, lastMotionUptime,
                 System.currentTimeMillis(), lastTextRefreshMillis));
@@ -4771,9 +4759,7 @@ final class AccessibilityLegacyPipeline {
                 return;
             }
             long scanStartedUptime = SystemClock.uptimeMillis();
-            if (textRefreshDelayAfterMotion(scanStartedUptime, lastMotionUptime) > 0L
-                    || contentTextRefreshDelayMs(scanStartedUptime, lastTextContentChangeUptime,
-                            textContentBurstStartedUptime) > 0L) {
+            if (textRefreshDelayAfterMotion(scanStartedUptime, lastMotionUptime) > 0L) {
                 textDemand.request();
                 finishTextRefresh();
                 return;
@@ -4786,7 +4772,7 @@ final class AccessibilityLegacyPipeline {
             long scanContentGeneration = textContentGeneration.get();
             int contentEventsAtStart = textContentEvents.getAndSet(0);
             int contentTypesAtStart = textContentChangeTypes.getAndSet(0);
-            long contentChangedAtStart = lastTextContentChangeUptime;
+            long contentChangedAtStart = textDemand.lastContentChange();
             ScrollPosition scanScroll = currentScrollPosition();
             AccessibilityNodeInfo root = null;
             AccessibilityTextSmutDetector.ScanResult scan = null;
@@ -4852,11 +4838,11 @@ final class AccessibilityLegacyPipeline {
                     return;
                 }
                 long contentQuietMs = Math.max(0L,
-                        mappedUptime - lastTextContentChangeUptime);
+                        mappedUptime - textDemand.lastContentChange());
                 boolean contentChangedDuringScan =
                         currentContentGeneration != scanContentGeneration;
                 if (contentChangedDuringScan
-                        && contentQuietMs < CONTENT_TEXT_REFRESH_MS
+                        && contentQuietMs < NativeTextDemand.CONTENT_QUIET_MS
                         && textContentStaleRetries.getAndIncrement() < 1) {
                     textDemand.request();
                     CensorLabLog.i(TAG, "TEXT_SCAN discarded=content-active candidates=" + mapped.size()
@@ -4870,7 +4856,7 @@ final class AccessibilityLegacyPipeline {
                 boolean bestEffortContentSnapshot = contentChangedDuringScan;
                 boolean bridgeConfirmedMiss = shouldBridgeTextMisses(
                         scanStartedUptime, lastMotionUptime,
-                        Math.max(contentChangedAtStart, lastTextContentChangeUptime))
+                        Math.max(contentChangedAtStart, textDemand.lastContentChange()))
                         && !bestEffortContentSnapshot;
                 TextDetectionStabilizer.UpdateResult scene;
                 int candidateScan;
@@ -5124,21 +5110,6 @@ final class AccessibilityLegacyPipeline {
         long cadenceDelay = Math.max(0L,
                 MIN_TEXT_REFRESH_MS - (nowMillis - lastRefreshMillis));
         return Math.max(motionDelay, cadenceDelay);
-    }
-
-    static long contentTextRefreshDelayMs(
-            long nowUptime,
-            long lastContentChangeUptime,
-            long contentBurstStartedUptime) {
-        if (lastContentChangeUptime <= 0L || nowUptime < lastContentChangeUptime) return 0L;
-        long quietDelay = Math.max(0L,
-                CONTENT_TEXT_REFRESH_MS - (nowUptime - lastContentChangeUptime));
-        if (contentBurstStartedUptime <= 0L || nowUptime < contentBurstStartedUptime) {
-            return quietDelay;
-        }
-        long maximumDelay = Math.max(0L,
-                CONTENT_TEXT_MAX_DEBOUNCE_MS - (nowUptime - contentBurstStartedUptime));
-        return Math.min(quietDelay, maximumDelay);
     }
 
     static boolean isAccessibilityTextSnapshotFresh(
@@ -6036,18 +6007,11 @@ final class AccessibilityLegacyPipeline {
             }
             if (!isTextRelevantContentChange(contentTypes)) return;
             long contentChangedAt = SystemClock.uptimeMillis();
-            lastTextContentChangeUptime = contentChangedAt;
             textContentGeneration.incrementAndGet();
             textContentEvents.incrementAndGet();
             textContentChangeTypes.updateAndGet(previous -> previous | contentTypes);
-            textDemand.request();
+            long refreshDelay = textDemand.contentChanged(contentChangedAt);
             invalidateAccessibilityTextSnapshot();
-            if (textContentBurstStartedUptime <= 0L) {
-                textContentBurstStartedUptime = contentChangedAt;
-            }
-            long refreshDelay = contentTextRefreshDelayMs(
-                    contentChangedAt, lastTextContentChangeUptime,
-                    textContentBurstStartedUptime);
             if (refreshDelay > 0L) {
                 main.removeCallbacks(contentTextRefresh);
                 contentTextRefreshScheduled.set(true);
@@ -6267,8 +6231,7 @@ final class AccessibilityLegacyPipeline {
         textContentEvents.set(0);
         textContentChangeTypes.set(0);
         textContentStaleRetries.set(0);
-        lastTextContentChangeUptime = 0L;
-        textContentBurstStartedUptime = 0L;
+        textDemand.resetContent();
         main.removeCallbacks(contentTextRefresh);
         main.removeCallbacks(staleAccessibilityTextExpiry);
         contentTextRefreshScheduled.set(false);

@@ -379,12 +379,15 @@ public final class SceneMotionIntegrationAndroidTest {
                 return release.await(5, java.util.concurrent.TimeUnit.SECONDS);
             });
             assertTrue(started.await(2, java.util.concurrent.TimeUnit.SECONDS));
-            Method request = AccessibilityLegacyPipeline.class.getDeclaredMethod("requestTextRefresh");
-            request.setAccessible(true);
-            request.invoke(service);
+            // The timer is due even though the page is still changing. A later
+            // event before worker admission must not restart the same burst.
+            long now = SystemClock.uptimeMillis();
+            demand.contentChanged(now - 500L);
+            assertEquals(0L, demand.contentChanged(now));
+            ((Runnable) field(service, "contentTextRefresh")).run();
             assertTrue(busy.get());
             assertTrue(demand.pending());
-            demand.request();
+            assertEquals(0L, demand.contentChanged(SystemClock.uptimeMillis()));
             armed.set(true);
             release.countDown();
             worker.submit(() -> {}).get(3, java.util.concurrent.TimeUnit.SECONDS);

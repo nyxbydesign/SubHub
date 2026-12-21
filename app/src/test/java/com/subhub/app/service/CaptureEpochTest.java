@@ -222,17 +222,6 @@ public final class CaptureEpochTest {
                 AccessibilityEvent.CONTENT_CHANGE_TYPE_ENABLED));
     }
 
-    @Test public void contentRefreshDebouncesUntilQuietButCannotStarveForever() {
-        assertEquals(80L, AccessibilityLegacyPipeline.contentTextRefreshDelayMs(
-                10_000L, 10_000L, 10_000L));
-        assertEquals(10L, AccessibilityLegacyPipeline.contentTextRefreshDelayMs(
-                10_490L, 10_490L, 10_000L));
-        assertEquals(0L, AccessibilityLegacyPipeline.contentTextRefreshDelayMs(
-                10_500L, 10_500L, 10_000L));
-        assertEquals(0L, AccessibilityLegacyPipeline.contentTextRefreshDelayMs(
-                10_200L, 10_100L, 10_000L));
-    }
-
     @Test public void accessibilityTextExpiresOnlyAfterANewerViewportInvalidatesIt() {
         assertTrue(AccessibilityLegacyPipeline.isAccessibilityTextSnapshotFresh(
                 5_000L, 1_000L, 0L));

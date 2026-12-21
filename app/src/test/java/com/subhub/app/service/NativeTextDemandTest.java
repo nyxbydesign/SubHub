@@ -6,6 +6,38 @@ import static com.subhub.app.service.NativeTextDemand.Scan.*;
 import static org.junit.Assert.*;
 
 public final class NativeTextDemandTest {
+    @Test public void contentDeadlineSurvivesTimerDeliveryAndAQueuedWorker() {
+        NativeTextDemand demand = new NativeTextDemand();
+        assertEquals(80L, demand.contentChanged(10_000L));
+        for (long now = 10_010L; now < 10_500L; now += 10L) {
+            assertEquals(Math.min(80L, 10_500L - now), demand.contentChanged(now));
+            assertNull(demand.take(now));
+        }
+        assertEquals(0L, demand.delay(10_500L));
+        assertEquals(0L, demand.contentChanged(10_520L));
+        assertEquals(FRESH, demand.take(10_521L));
+        assertEquals(10_520L, demand.lastContentChange());
+        assertNull(demand.take(10_522L));
+
+        assertEquals(80L, demand.contentChanged(10_530L));
+        assertNull(demand.take(10_609L));
+        assertEquals(FRESH, demand.take(10_610L));
+    }
+
+    @Test public void contentSupersedesRootRetryAndResetDropsTheOldDeadline() {
+        NativeTextDemand demand = new NativeTextDemand();
+        demand.missingRoot(demand.take(1), 200);
+        assertEquals(80L, demand.contentChanged(10));
+        assertEquals(FRESH, demand.take(90));
+        demand.contentChanged(100);
+        demand.resetContent();
+        assertEquals(0L, demand.lastContentChange());
+        assertEquals(0L, demand.delay(110));
+        assertEquals(80L, demand.contentChanged(590));
+        assertNull(demand.take(600));
+        assertEquals(FRESH, demand.take(690));
+    }
+
     @Test public void oneMissingRootKeepsDemandWithoutAnotherEvent() {
         NativeTextDemand demand = new NativeTextDemand();
         demand.missingRoot(demand.take(10), 130);
