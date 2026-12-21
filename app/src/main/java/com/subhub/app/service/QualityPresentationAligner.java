@@ -21,6 +21,15 @@ final class QualityPresentationAligner {
             List<QualityBackfillCoordinator.BackfillRegion> regions,
             RenderSourceReference reference, long cameraX, long cameraY,
             int width, int height, int viewportWidth, int viewportHeight, List<TrackedObject> live) {
+        return additional(regions, reference, cameraX, cameraY, width, height,
+                viewportWidth, viewportHeight, live, Collections.emptyList());
+    }
+
+    static List<Detection> additional(
+            List<QualityBackfillCoordinator.BackfillRegion> regions,
+            RenderSourceReference reference, long cameraX, long cameraY,
+            int width, int height, int viewportWidth, int viewportHeight,
+            List<TrackedObject> live, List<Detection> cached) {
         if (regions.isEmpty()) return Collections.emptyList();
         List<Detection> additions = new ArrayList<>();
         for (QualityBackfillCoordinator.BackfillRegion region : regions) {
@@ -29,7 +38,8 @@ final class QualityPresentationAligner {
             // camera moves world geometry. The renderer applies each original reference once.
             BBox box = ContentSpaceRegionCache.worldToScreen(region.worldBox(), cameraX, cameraY,
                     width, height, viewportWidth, viewportHeight);
-            if (box == null || covered(box, reference, live)) continue;
+            if (box == null || covered(box, reference, live)
+                    || coveredByCache(box, region, reference, cached)) continue;
             BBox padded = safetyBox(box, width, height);
             if (padded == null) continue;
             additions.add(new Detection(region.className(), region.category(), region.confidence(),
@@ -54,6 +64,25 @@ final class QualityPresentationAligner {
         return new BBox(left, top, Math.max(1, right - left), Math.max(1, bottom - top));
     }
 
+    // Both cache planes are projected into this same receiving camera. Do not
+    // add temporary safety padding a second time around a confirmed observation.
+    private static boolean coveredByCache(BBox inner, QualityBackfillCoordinator.BackfillRegion region,
+            RenderSourceReference reference, List<Detection> cached) {
+        for (Detection item : cached) {
+            if (item.getSource() != Detection.ObservationSource.EXACT_GEOMETRY
+                    || !region.category().equals(item.getCategory())
+                    || !region.className().equals(item.getClassName())
+                    || !reference.sameBasis(item.getRenderSourceReference())) continue;
+            if (contains(item.getBox(), inner)) return true;
+        }
+        return false;
+    }
+
+    private static boolean contains(BBox outer, BBox inner) {
+        return outer.getX() <= inner.getX() && outer.getY() <= inner.getY()
+                && outer.getRight() >= inner.getRight() && outer.getBottom() >= inner.getBottom();
+    }
+
     private static boolean covered(BBox inner, RenderSourceReference reference, List<TrackedObject> live) {
         if (live == null) return false;
         for (TrackedObject track : live) {
@@ -61,11 +90,7 @@ final class QualityPresentationAligner {
                     || !reference.sameBasis(track.getRenderSourceReference())) continue;
             String category = track.getCategory();
             if (category != null && category.startsWith("text_")) continue;
-            BBox outer = track.getWorldRenderInput();
-            if (outer.getX() <= inner.getX() && outer.getY() <= inner.getY()
-                    && outer.getRight() >= inner.getRight() && outer.getBottom() >= inner.getBottom()) {
-                return true;
-            }
+            if (contains(track.getWorldRenderInput(), inner)) return true;
         }
         return false;
     }

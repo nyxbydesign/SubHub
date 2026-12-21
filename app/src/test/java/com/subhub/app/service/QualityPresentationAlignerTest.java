@@ -146,6 +146,23 @@ public final class QualityPresentationAlignerTest {
                 List.of(track(1, 100, 100, 80, 80))).size());
     }
 
+    @Test public void onlyExactCachedCoverageOnTheSameBasisCanReplaceTemporaryPadding() {
+        var basis = RenderSourceReference.known(ORIGIN, 100, 0, 0);
+        var other = RenderSourceReference.known(ORIGIN, 101, 0, 15);
+        var cached = new Detection("FACE_FEMALE", "face", .9f, new BBox(100, 50, 80, 80),
+                true, true, Detection.ObservationSource.EXACT_GEOMETRY,
+                Detection.GeometryQuality.EXACT, "source").withRenderSourceReference(basis);
+        var exact = List.of(region(100, 100, 80, 80));
+        assertEquals(0, QualityPresentationAligner.additional(exact, basis, 0, 50,
+                1000, 2000, 1000, 2000, List.of(), List.of(cached)).size());
+        assertEquals(1, QualityPresentationAligner.additional(exact, other, 0, 50,
+                1000, 2000, 1000, 2000, List.of(), List.of(cached)).size());
+        assertEquals(1, QualityPresentationAligner.additional(exact, basis, 0, 49,
+                1000, 2000, 1000, 2000, List.of(), List.of(cached)).size());
+        assertEquals(1, QualityPresentationAligner.additional(exact, basis, 0, 50,
+                1000, 2000, 1000, 2000, List.of(), List.of(fast(50, basis))).size());
+    }
+
     @Test public void unrelatedRenderBasisCannotClaimQualityIsCovered() throws Exception {
         var old = RenderSourceReference.known(ORIGIN, 10, 0, 10);
         assertEquals(1, project(List.of(region(100, 100, 80, 80)), old,

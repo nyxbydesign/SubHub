@@ -18,6 +18,36 @@ public final class QualityCacheEvidenceTest {
                 : new ContentSpaceRegionCache.Observation[0]);
     }
 
+    @Test public void exactSiblingCanResolveEarlyQualityWithoutExtendingMixedScaleGrace() {
+        for (int order = 0; order < 8; order++) {
+            for (int mode = 0; mode < 4; mode++) {
+                var cache = new ContentSpaceRegionCache();
+                for (int i = 0; i < 3; i++) {
+                    int time = 100 + i * 350;
+                    boolean qualityFirst = (order & (1 << i)) != 0;
+                    var source = CaptureTimeReference.accessibility(true, time - 5, time, time);
+                    long run = i == 2 && mode == 1 ? 8 : 4;
+                    var fast = ContentSpaceRegionCache.Evidence.full(
+                            ContentSpaceRegionCache.Evidence.FAST, time).withFastInput(run).fromCapture(
+                            mode == 3 && i == 2 ? CaptureTimeReference.accessibility(true, time - 5, time, time) : source);
+                    var quality = ContentSpaceRegionCache.Evidence.quality(time,
+                            i == 0 ? BOTTOM : i == 1 || mode == 2 ? FULL : TOP,
+                            qualityFirst || mode == 3 && i == 2 ? 0 : run).fromCapture(source);
+                    if (!qualityFirst) observe(cache, time, fast);
+                    if (i == 0) observe(cache, time, quality, new ContentSpaceRegionCache.Observation(
+                            -1, "FACE_FEMALE", "face", .9f, new BBox(240, 680, 100, 90),
+                            true, false, 0, 0, true));
+                    else observe(cache, time, quality);
+                    if (qualityFirst && i == 2) assertTrue(visible(cache, time).isEmpty());
+                    if (qualityFirst) observe(cache, time, fast);
+                }
+                assertEquals("order=" + order + " mode=" + mode, mode == 0, !visible(cache, 800).isEmpty());
+                tile(cache, 1150, BOTTOM, 4, false);
+                assertTrue(visible(cache, 1150).isEmpty());
+            }
+        }
+    }
+
     @Test public void stableDetailSurvivesOnlyOneMixedScalePairPerHit() {
         for (boolean wholeFirst : new boolean[]{true, false}) {
             var cache = new ContentSpaceRegionCache();

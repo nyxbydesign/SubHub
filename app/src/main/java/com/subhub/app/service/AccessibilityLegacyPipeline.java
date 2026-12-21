@@ -2175,7 +2175,8 @@ final class AccessibilityLegacyPipeline {
                         inferenceResolution, captureTime,
                         submittedFastSequence, inferenceDocumentEpoch, inferenceSurfaceKey,
                         inferenceSurfaceTelemetryToken, !capturePhase.phaseUncertain,
-                        captureViewport.width(), captureViewport.height(), requestedWindowId, scene, projection);
+                        captureViewport.width(), captureViewport.height(), requestedWindowId, scene, projection,
+                        inferenceFrame.inputWitness);
                 enqueueQualityInference(qualityFrame);
             }
         } catch (Exception error) {
@@ -2962,7 +2963,7 @@ final class AccessibilityLegacyPipeline {
                                 region.anchorKey(), !commitVisibleLateQuality, candidate.renderReference));
                     }
                 }
-                StableFastInput input = stableFastInput;
+                StableFastInput input = candidate.inputWitness.get();
                 long sameInput = input != null && input.capture() == candidate.captureTime
                         && input.sequence() == candidate.fastSubmissionSequence
                         && input.generation() == candidate.motionGeneration
@@ -3138,7 +3139,7 @@ final class AccessibilityLegacyPipeline {
                             current, source.phaseCertain && displayed.phaseCertain,
                             source.capturedAtUptime, now, QualityBackfillCoordinator.DEFAULT_MAX_AGE_MS)) return;
                     List<Detection> additions = source.additionalCoverage(
-                            source.scrollX, source.scrollY, displayed.tracks);
+                            source.scrollX, source.scrollY, displayed.tracks, Collections.emptyList());
                     synchronized (pendingLateQualityPresentation) {
                         if (pendingLateQualityPresentation.get() != source
                                 || pendingLateQualityPresentation.basis() != displayed
@@ -3467,7 +3468,7 @@ final class AccessibilityLegacyPipeline {
         int qualityOnlyCount = 0;
         visualDetections = FastVisualGate.filter(visualDetections, config);
         int acceptedFastCount = visualDetections.size();
-        stableFastInput = candidate.settledInput != null && candidate.captureWindowId >= 0
+        StableFastInput input = candidate.settledInput != null && candidate.captureWindowId >= 0
                 && !phase.phaseUncertain && acceptedFastCount > 0 && engine != null
                 && engine == fastDetector && !candidate.labCensorFrame
                 && "CPU".equals(engine.getActiveProvider()) && !rectangularFastInputDisabled.get()
@@ -3477,6 +3478,8 @@ final class AccessibilityLegacyPipeline {
                         new InputScope(candidate.epoch, candidate.visualDocumentEpoch,
                                 candidate.captureWindowId, candidate.projection))
                 : null;
+        stableFastInput = input;
+        candidate.inputWitness.set(input);
         SceneTransactionCoordinator.Scene scene = candidate.scene;
         if (scene != null) {
             long fastReadyAt = SystemClock.uptimeMillis();
@@ -3609,18 +3612,19 @@ final class AccessibilityLegacyPipeline {
                 cacheViewport.width(),
                 cacheViewport.height(),
                 candidate.captureWindowId, candidate.projection);
-        List<Detection> lateQualityRegions = lateQualityForScene == null
-                ? Collections.emptyList()
-                : lateQualityForScene.additionalCoverage(alignment.scrollX, alignment.scrollY, renderTracks);
         List<Detection> cachedRenderRegions = updateWorldCache(
                 renderTracks, alignment.scrollX, alignment.scrollY,
                 width, height, cacheViewport.width(), cacheViewport.height(),
                 worldCacheEvidence(scene == null ? null : scene.mode,
                         inferenceMotionGeneration == cameraState.pose().generation(), candidate.screenshotUptimeMillis)
+                        .withFastInput(input == null ? 0 : input.first())
                         .inWindow(candidate.projection).fromCapture(candidate.captureTime),
                 scene == null ? "legacy-fast" : scene.mode.name(),
                 candidate.visualDocumentEpoch, candidate.scrollSurfaceKey,
                 inferenceMotionGeneration, !capturePhaseUncertain);
+        List<Detection> lateQualityRegions = lateQualityForScene == null
+                ? Collections.emptyList()
+                : lateQualityForScene.additionalCoverage(alignment.scrollX, alignment.scrollY, renderTracks, cachedRenderRegions);
         List<Detection> presentationRenderRegions;
         if (lateQualityRegions.isEmpty()) {
             presentationRenderRegions = cachedRenderRegions;
@@ -6886,6 +6890,7 @@ final class AccessibilityLegacyPipeline {
         private final int viewportHeight;
         private final int captureWindowId;
         private final SceneTransactionCoordinator.Scene scene;
+        private final AtomicReference<StableFastInput> inputWitness;
 
         private QualityInferenceFrame(
                 Bitmap sourceFrame,
@@ -6906,7 +6911,9 @@ final class AccessibilityLegacyPipeline {
                 int viewportWidth,
                 int viewportHeight,
                 int captureWindowId,
-                SceneTransactionCoordinator.Scene scene, CaptureViewport projection) {
+                SceneTransactionCoordinator.Scene scene, CaptureViewport projection,
+                AtomicReference<StableFastInput> inputWitness) {
+            this.inputWitness = inputWitness;
             this.projection = projection;
             this.sourceFrame = sourceFrame;
             this.releaseSource = releaseSource;
@@ -6939,6 +6946,9 @@ final class AccessibilityLegacyPipeline {
     }
 
     private static final class InferenceFrame {
+        // A slower quality pass needs this screenshot's verification even after
+        // the next FAST completion. Share no bitmap or track state across workers.
+        private final AtomicReference<StableFastInput> inputWitness = new AtomicReference<>();
         private final int[] settledInput;
         private final CaptureViewport projection;
         private Bitmap frame;
@@ -7095,10 +7105,11 @@ final class AccessibilityLegacyPipeline {
                     captureWindowId, surfaceKey.isEmpty(), projection);
         }
 
-        private List<Detection> additionalCoverage(long cameraX, long cameraY, List<TrackedObject> live) {
+        private List<Detection> additionalCoverage(long cameraX, long cameraY, List<TrackedObject> live,
+                List<Detection> cached) {
             // The admission gate already matched the receiver's source and viewport dimensions.
             return QualityPresentationAligner.additional(worldRegions, renderReference, cameraX, cameraY,
-                    sourceWidth, sourceHeight, viewportWidth, viewportHeight, live);
+                    sourceWidth, sourceHeight, viewportWidth, viewportHeight, live, cached);
         }
 
         private Match matchFast(

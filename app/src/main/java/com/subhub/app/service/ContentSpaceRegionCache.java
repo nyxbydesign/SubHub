@@ -73,6 +73,10 @@ final class ContentSpaceRegionCache {
     // Positive for a confirmed detail hit, negative after a full-frame first miss.
     // Zero disables cross-scale reconciliation until the next confirmed detail hit.
     private final long[] detailInput = new long[MAX_ENTRIES];
+    // QUALITY can finish before FAST verifies the pixels of the same capture.
+    private enum PendingScale { DETAIL_HIT, DETAIL_MISS, WHOLE_MISS }
+    private final PendingScale[] pendingScale = new PendingScale[MAX_ENTRIES];
+    private final long[] pendingOrigin = new long[MAX_ENTRIES];
     private final int[] entryMetadataBytes = new int[MAX_ENTRIES];
 
     /* Access order is maintained without LinkedHashMap nodes or boxed Long keys. */
@@ -163,6 +167,9 @@ final class ContentSpaceRegionCache {
         long now = Math.max(0L, nowUptimeMillis);
         int evicted = activateContext(documentEpoch, safeSurface);
         evicted += evictExpired(now, evidence.sourceUptime);
+        if (evidence.lane == Evidence.FAST && evidence.capture != null && evidence.inputRun > 0) {
+            reconcileScale(evidence);
+        }
         int stamp = nextSceneStamp();
         int inserted = 0;
         int updated = 0;
@@ -289,19 +296,51 @@ final class ContentSpaceRegionCache {
         return new Update(inserted, updated, evicted, false);
     }
 
-    private long detailOrigin(Evidence evidence) {
+    private boolean detailCrop(Evidence evidence) {
         return evidence.lane == Evidence.QUALITY && evidence.inspected != null
                 && (evidence.sourceInspection.getWidth() < sourceWidth
-                || evidence.sourceInspection.getHeight() < sourceHeight) ? evidence.inputRun : 0;
+                || evidence.sourceInspection.getHeight() < sourceHeight);
+    }
+
+    private long detailOrigin(Evidence evidence) {
+        return detailCrop(evidence) ? evidence.inputRun : 0;
+    }
+
+    // Until the sibling arrives an unverified miss counts normally, including
+    // withdrawal. Never refresh a hit or infer a match from equal timestamps.
+    private void reconcileScale(Evidence fast) {
+        for (int slot = 0; slot < MAX_ENTRIES; slot++) {
+            PendingScale pending = pendingScale[slot];
+            if (pending == null || lastCapture[slot] != fast.capture || lastLane[slot] != Evidence.QUALITY) continue;
+            pendingScale[slot] = null;
+            if (pending == PendingScale.DETAIL_HIT) {
+                detailInput[slot] = fast.inputRun;
+            } else if (Math.abs(pendingOrigin[slot]) == fast.inputRun) {
+                if (mixedPair(slot, pendingOrigin[slot], pending == PendingScale.DETAIL_MISS,
+                        inViewContradictions[slot] - 1)) {
+                    if (withdrawn(slot)) withdrawnCount--;
+                    inViewContradictions[slot]--;
+                }
+            }
+        }
     }
 
     private boolean mixedScaleMiss(int slot, Evidence evidence) {
         long origin = detailInput[slot];
         if (origin == 0) return false;
         detailInput[slot] = 0;
-        if (evidence.lane != Evidence.QUALITY || evidence.inputRun != Math.abs(origin)) return false;
-        boolean detail = detailOrigin(evidence) != 0;
-        if (inViewContradictions[slot] == 0) {
+        if (evidence.lane != Evidence.QUALITY) return false;
+        boolean detail = detailCrop(evidence);
+        if (evidence.inputRun == 0 && evidence.capture != null) {
+            pendingScale[slot] = detail ? PendingScale.DETAIL_MISS : PendingScale.WHOLE_MISS;
+            pendingOrigin[slot] = origin;
+        }
+        return evidence.inputRun == Math.abs(origin)
+                && mixedPair(slot, origin, detail, inViewContradictions[slot]);
+    }
+
+    private boolean mixedPair(int slot, long origin, boolean detail, int priorMisses) {
+        if (priorMisses == 0) {
             detailInput[slot] = detail ? origin : -origin;
             return false;
         }
@@ -312,6 +351,8 @@ final class ContentSpaceRegionCache {
     }
 
     private void recordEvidence(int slot, Evidence evidence, boolean durable) {
+        pendingScale[slot] = durable && evidence.capture != null && evidence.inputRun == 0
+                && qualityConfirmedEntries[slot] && detailCrop(evidence) ? PendingScale.DETAIL_HIT : null;
         lastEvidenceSourceUptime[slot] = evidence.sourceUptime;
         lastCapture[slot] = evidence.capture;
         lastLane[slot] = (byte) evidence.lane;
@@ -366,6 +407,11 @@ final class ContentSpaceRegionCache {
                 throw new IllegalArgumentException("Full evidence must name a valid lane");
             }
             return new Evidence(lane, sourceUptime, null);
+        }
+
+        Evidence withFastInput(long run) {
+            return lane == FAST && run > 0 ? new Evidence(lane, sourceUptime, inspected, capture,
+                    run, sourceInspection) : this;
         }
 
         Evidence inWindow(CaptureViewport viewport) {
@@ -861,6 +907,7 @@ final class ContentSpaceRegionCache {
         removeFromIndex(slot);
         if (withdrawn(slot)) withdrawnCount--;
         lastCapture[slot] = null;
+        pendingScale[slot] = null;
         detailInput[slot] = 0;
         int previous = lruPrevious[slot];
         int next = lruNext[slot];
@@ -900,6 +947,7 @@ final class ContentSpaceRegionCache {
             entryMetadataBytes[slot] = 0;
         }
         Arrays.fill(lastCapture, null);
+        Arrays.fill(pendingScale, null);
         Arrays.fill(detailInput, 0);
         withdrawnCount = 0;
         entryCount = 0;

@@ -76,7 +76,8 @@ public final class SceneMotionIntegrationAndroidTest {
         long now = SystemClock.uptimeMillis();
         Object frame = construct("QualityInferenceFrame", null, null, 0L, 0L, 0L, 0L,
                 500, 1000, 320, CaptureTimeReference.accessibility(true, now, now, now),
-                1L, 1L, "feed", 0L, true, 500, 1000, 7, null, CaptureViewport.FULL);
+                1L, 1L, "feed", 0L, true, 500, 1000, 7, null, CaptureViewport.FULL,
+                new java.util.concurrent.atomic.AtomicReference<>());
         Object source = construct("LateQualityPresentation", frame, List.of(), now);
         Object newer = construct("LateQualityPresentation", frame, List.of(), now);
         Object basis = construct("DisplayedQualityBasis", overlay, stamp, true, List.of(), List.of(durable),
