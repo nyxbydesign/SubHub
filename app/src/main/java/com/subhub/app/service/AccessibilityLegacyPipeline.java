@@ -4472,6 +4472,8 @@ final class AccessibilityLegacyPipeline {
             boolean active = recognitionActive && target != null && target == overlay;
             if (frameRequest != null && !claimFrameShift(frameRequest, expectedMotionGeneration, active)) return;
             if (active) {
+                OverlayController.MotionSource source = frameRequest == null
+                        ? OverlayController.MotionSource.EVENT : OverlayController.MotionSource.FRAME;
                 if (publishCacheWindow
                         && cameraState.pose().generation() == expectedMotionGeneration
                         && isCurrentVisualDocument(cacheDocument, cacheSurface)) {
@@ -4479,7 +4481,7 @@ final class AccessibilityLegacyPipeline {
                     // This cache query supersedes the last temporary addition and its expiry.
                     pendingLateQualityPresentation.clearDisplay();
                     target.offsetContentWithWorldCache(
-                            dx, dy, allowPrediction, effectiveAt, remainingY, cachedForFrame,
+                            dx, dy, allowPrediction, effectiveAt, remainingY, source, cachedForFrame,
                             cacheSourceWidth, cacheSourceHeight,
                             cacheCamera.scrollX, cacheCamera.scrollY,
                             cacheViewport.width(), cacheViewport.height());
@@ -4488,7 +4490,7 @@ final class AccessibilityLegacyPipeline {
                             + " camera=" + cacheCamera.scrollX + ',' + cacheCamera.scrollY
                             + " documentEpoch=" + cacheDocument);
                 } else {
-                    target.offsetContent(dx, dy, allowPrediction, effectiveAt, remainingY);
+                    target.offsetContent(dx, dy, allowPrediction, effectiveAt, remainingY, source);
                 }
             }
         };

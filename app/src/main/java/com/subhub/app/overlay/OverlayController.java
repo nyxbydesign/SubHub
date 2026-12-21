@@ -17,6 +17,13 @@ import java.util.List;
 
 /** Owns the non-interactive system overlay used to render censor regions. */
 public final class OverlayController implements AutoCloseable {
+    public enum MotionSource {
+        EVENT("event"), FRAME("frame");
+
+        final String traceName;
+        MotionSource(String traceName) { this.traceName = traceName; }
+    }
+
     private final WindowManager windowManager;
     private final CensorOverlayView view;
     private final int windowType;
@@ -307,6 +314,7 @@ public final class OverlayController implements AutoCloseable {
             boolean authoritative,
             long effectiveUptimeMillis,
             int remainingY,
+            MotionSource source,
             List<Detection> cachedRegions,
             int captureWidth,
             int captureHeight,
@@ -315,7 +323,7 @@ public final class OverlayController implements AutoCloseable {
             int viewportWidth,
             int viewportHeight) {
         dependencies.command(() -> {
-            view.offsetContent(deltaX, deltaY, authoritative, effectiveUptimeMillis, remainingY);
+            view.offsetContent(deltaX, deltaY, authoritative, effectiveUptimeMillis, remainingY, source);
             view.setWorldCacheRegions(cachedRegions, captureWidth, captureHeight,
                     cacheCameraX, cacheCameraY, viewportWidth, viewportHeight);
         });
@@ -398,13 +406,13 @@ public final class OverlayController implements AutoCloseable {
             int deltaY,
             boolean authoritative,
             long effectiveUptimeMillis) {
-        offsetContent(deltaX, deltaY, authoritative, effectiveUptimeMillis, Integer.MAX_VALUE);
+        offsetContent(deltaX, deltaY, authoritative, effectiveUptimeMillis, Integer.MAX_VALUE, MotionSource.EVENT);
     }
 
     public void offsetContent(int deltaX, int deltaY, boolean authoritative,
-            long effectiveUptimeMillis, int remainingY) {
+            long effectiveUptimeMillis, int remainingY, MotionSource source) {
         dependencies.command(() -> {
-            view.offsetContent(deltaX, deltaY, authoritative, effectiveUptimeMillis, remainingY);
+            view.offsetContent(deltaX, deltaY, authoritative, effectiveUptimeMillis, remainingY, source);
         });
     }
 

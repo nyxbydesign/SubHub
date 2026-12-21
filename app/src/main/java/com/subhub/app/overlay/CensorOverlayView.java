@@ -724,11 +724,11 @@ final class CensorOverlayView extends View {
             int deltaY,
             boolean authoritative,
             long effectiveUptimeMillis) {
-        offsetContent(deltaX, deltaY, authoritative, effectiveUptimeMillis, Integer.MAX_VALUE);
+        offsetContent(deltaX, deltaY, authoritative, effectiveUptimeMillis, Integer.MAX_VALUE, OverlayController.MotionSource.EVENT);
     }
 
     void offsetContent(int deltaX, int deltaY, boolean authoritative,
-            long effectiveUptimeMillis, int remainingY) {
+            long effectiveUptimeMillis, int remainingY, OverlayController.MotionSource source) {
         long nowMillis = SystemClock.uptimeMillis();
         contentOffsetX += deltaX;
         contentOffsetY += deltaY;
@@ -740,7 +740,7 @@ final class CensorOverlayView extends View {
         viewportMotion.addDelta(deltaX, deltaY, nowMillis,
                 Math.max(1, getWidth()), Math.max(1, getHeight()), authoritative,
                 effectiveUptimeMillis, remainingY);
-        noteMotionInput("event", deltaX, deltaY, true);
+        noteMotionInput(source.traceName, deltaX, deltaY, true);
         if (tracks.isEmpty() && textTracks.isEmpty()) return;
         // This mutation already runs on the UI thread. postInvalidateOnAnimation() waits for a
         // Choreographer callback before invalidating and can miss the immediately upcoming

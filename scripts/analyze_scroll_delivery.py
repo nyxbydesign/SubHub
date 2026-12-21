@@ -18,6 +18,7 @@ FIELDS = {
                      "sourceUptimeMs receivedUptimeMs surfaceToken surfaceConfidence surfaceCacheable "
                      "observedSurfaceConfidence surfaceDecision surfaceReuseAgeMs surfaceReuseCount "
                      "motionToken touchId touchActive sinceTouchStartMs documentEpoch"),
+    "FRAME_MOTION": "dx dy applied afterAccessibilityMs",
     "INPUT": "seq source dx dy prediction predictionPeakMs",
     "DRAW": "seq inputToDrawMs drawClock inputToPresentationMs visual text viewportLead renderTickMs",
     "CAPTURE_SPAN": "id stage uptimeMs requestAgeMs",
@@ -129,24 +130,45 @@ def analyze(lines):
                 "Scroll clocks do not match")
         if int(event["dx"]) or int(event["dy"]):
             steps.append((source, at, event["dx"], event["dy"]))
-    require(len(steps) == len(rows["INPUT"]), "Missing or mixed motion inputs")
-    inputs = {}
-    layers = {}
-    for (source, at, dx, dy), (stamp, motion) in zip(steps, rows["INPUT"]):
+    # Worker-side frame admission and UI logging can race. Only compare order
+    # within each stream. A reset can retire an admitted frame before its UI shift.
+    frames = []
+    for _, frame in rows["FRAME_MOTION"]:
+        delta = int(frame["dx"]), int(frame["dy"])
+        require(frame["applied"] in ("true", "false") and delta != (0, 0)
+                and int(frame["afterAccessibilityMs"]) >= 0, "Invalid frame motion")
+        if frame["applied"] == "true":
+            frames.append(delta)
+    available = iter(frames)
+    event_steps = iter(steps)
+    inputs, frame_inputs, layers = {}, {}, {}
+    for stamp, motion in rows["INPUT"]:
         seq = int(motion["seq"])
-        require(seq not in inputs and stamp >= at and motion["source"] == "event"
-                and (dx, dy) == (motion["dx"], motion["dy"]), "Ambiguous motion input")
-        inputs[seq] = (source, stamp)
+        require(seq not in inputs and seq not in frame_inputs, "Duplicate motion sequence")
+        if motion["source"] == "frame":
+            delta = int(motion["dx"]), int(motion["dy"])
+            require(delta in available, "Unmatched frame motion")
+            frame_inputs[seq] = stamp
+        else:
+            require(motion["source"] == "event", "Unknown motion source")
+            step = next(event_steps, None)
+            require(step is not None, "Missing or mixed motion inputs")
+            source, at, dx, dy = step
+            require(stamp >= at and (dx, dy) == (motion["dx"], motion["dy"]), "Ambiguous motion input")
+            inputs[seq] = (source, stamp)
         if "visualCount" in motion:
             visual, text = int(motion["visualCount"]), int(motion["textCount"])
             layers[seq] = ("both" if text else "visual") if visual else ("text" if text else "empty")
-    drawn = {}
+    require(len(inputs) == len(steps), "Missing or mixed motion inputs")
+    drawn, frame_drawn = {}, {}
     for stamp, draw in rows["DRAW"]:
         seq = int(draw["seq"])
-        require(seq in inputs and draw["drawClock"] == "uptime" and stamp >= inputs[seq][1],
+        origin = frame_inputs.get(seq) if seq in frame_inputs else inputs.get(seq, (None, None))[1]
+        require(origin is not None and draw["drawClock"] == "uptime" and stamp >= origin,
                 "Unknown draw origin")
         require(layers.get(seq) != "empty", "Draw attributed to empty input")
-        drawn.setdefault(seq, stamp)
+        target = frame_drawn if seq in frame_inputs else drawn
+        target.setdefault(seq, stamp)
 
     dispatch = {}
     submissions = {}
@@ -195,11 +217,14 @@ def analyze(lines):
         "failedCaptureMs": [b - a for a, b in interruptions],
         "sourceToApplyMs": distribution(at - source for _, source, _, at in applied),
         "sourceToFirstDrawLogMs": distribution(t - inputs[i][0] for i, t in drawn.items()),
+        "frameInputs": len(frame_inputs),
+        "appliedFramesWithoutInput": len(frames) - len(frame_inputs),
+        "frameInputsWithDraw": len(frame_drawn),
+        "frameInputToOwnDrawLogMs": distribution(t - frame_inputs[i] for i, t in frame_drawn.items()),
         "inputsWithoutOwnDraw": len(inputs) - len(drawn),
         # Counts describe retained render lists. They do not prove on-screen intersection.
-        "inputLayers": dict(Counter(layers.values())) if layers else None,
-        "populatedInputsWithoutOwnDraw": (sum(layer != "empty" and seq not in drawn
-                                             for seq, layer in layers.items()) if layers else None),
+        "inputLayers": dict(Counter(layers[i] for i in inputs)) if layers else None,
+        "populatedInputsWithoutOwnDraw": (sum(layers[i] != "empty" and i not in drawn for i in inputs) if layers else None),
         "inputToOwnDrawLogMs": distribution(t - inputs[i][1] for i, t in drawn.items()),
         "acceptanceEligible": False,
     }

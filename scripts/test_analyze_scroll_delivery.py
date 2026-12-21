@@ -31,6 +31,41 @@ def replay():
 
 
 class DeliveryTest(unittest.TestCase):
+    def test_screenshot_draw_cannot_supply_an_event_draw(self):
+        lines = [line.replace("predictionPeakMs=32", "predictionPeakMs=32 visualCount=0 textCount=1")
+                 for line in replay() if "DRAW seq=" not in line]
+        # The worker may log admission after the UI consumes its posted shift.
+        lines[-2:-2] = [
+            "  1.020 101 103 I CensorMotion: INPUT seq=2 source=frame dx=0 dy=31 "
+            "prediction=0,0 predictionPeakMs=16 visualCount=1 textCount=0",
+            "  1.021 101 104 I ScreenshotA11y: FRAME_MOTION dx=0 dy=31 applied=true afterAccessibilityMs=0",
+            "  1.034 101 103 I CensorMotion: DRAW seq=2 inputToDrawMs=14 drawClock=uptime "
+            "inputToPresentationMs=18 visual=0,1 text=0,1 viewportLead=0,0 renderTickMs=0",
+        ]
+        result = analyze(lines)
+        self.assertEqual(result["raw"], result["parsed"])
+        self.assertEqual(2, result["parsed"]["INPUT"])
+        self.assertEqual(1, result["parsed"]["FRAME_MOTION"])
+        self.assertEqual(1, result["frameInputsWithDraw"])
+        self.assertEqual(14, result["frameInputToOwnDrawLogMs"]["p50"])
+        self.assertEqual(0, result["swipesWithDraw"])
+        self.assertEqual(1, result["populatedInputsWithoutOwnDraw"])
+        self.assertEqual({"text": 1}, result["inputLayers"])
+        for old, new in [("source=frame", "source=event"), ("source=frame", "source=unknown"),
+                         ("applied=true", "applied=false"), ("seq=2", "seq=1"),
+                         ("dy=31 applied", "dy=32 applied"), ("visualCount=1", "visualCount=0"),
+                         ("afterAccessibilityMs=0", "afterAccessibilityMs=0 extra=1")]:
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                analyze([line.replace(old, new) for line in lines])
+
+    def test_retired_frame_has_no_input_or_swipe_credit(self):
+        lines = replay() + [
+            "  1.420 101 104 I ScreenshotA11y: FRAME_MOTION dx=0 dy=31 applied=true afterAccessibilityMs=8"]
+        result = analyze(lines)
+        self.assertEqual(1, result["appliedFramesWithoutInput"])
+        self.assertEqual(0, result["frameInputs"])
+        self.assertEqual(1, result["swipesWithDraw"])
+
     def test_queued_reset_owns_a_delivery_but_no_motion_or_provider_metadata(self):
         lines = replay()
         index = next(i for i, line in enumerate(lines) if "id=2 status=expired" in line)
