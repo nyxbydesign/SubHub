@@ -23,8 +23,21 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
     }
     private static final String TAG = "ScreenshotA11y";
     private volatile AccessibilityLegacyPipeline pipeline;
-    private static volatile ReplacementAccessibilityDevice replacementOwner;
-    private ReplacementAccessibilityDevice replacementDevice;
+    /** Only the debug source set supplies a device for emulator qualification. */
+    @androidx.annotation.RequiresApi(34)
+    public interface QualificationDevice {
+        void start();
+        void onAccessibilityEvent(AccessibilityEvent event);
+        boolean running();
+        boolean recognitionActive();
+        boolean runtimeActive();
+        int boundPid();
+        String observedForeground();
+        void retire();
+    }
+
+    private static volatile QualificationDevice replacementOwner;
+    private QualificationDevice replacementDevice;
     private static LegacyOwner legacyOwner;
     private boolean waitingForOrdinaryDrain;
     private AccessibilityLegacyPipeline parkedLegacy;
@@ -183,7 +196,7 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
 
     @androidx.annotation.RequiresApi(34)
     private void attachReplacementDevice(com.subhub.app.runtime.AppRuntimeGateway.LegacyWork admission) {
-        ReplacementAccessibilityDevice selected = new ReplacementAccessibilityDevice(this, admission, this::replacementRetired);
+        QualificationDevice selected = ProductCensorQualification.device(this, admission, this::replacementRetired);
         replacementOwner = selected;
         replacementDevice = selected;
         try { selected.start(); }
@@ -351,17 +364,17 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
     }
 
     public static boolean isRunning() {
-        ReplacementAccessibilityDevice selected = replacementOwner;
+        QualificationDevice selected = replacementOwner;
         return Build.VERSION.SDK_INT >= 34 && selected != null ? selected.running() : AccessibilityLegacyPipeline.isRunning();
     }
 
     public static boolean isRecognitionActive() {
-        ReplacementAccessibilityDevice selected = replacementOwner;
+        QualificationDevice selected = replacementOwner;
         return Build.VERSION.SDK_INT >= 34 && selected != null ? selected.recognitionActive() : AccessibilityLegacyPipeline.isRecognitionActive();
     }
 
     public static boolean isCensorRuntimeActive() {
-        ReplacementAccessibilityDevice selected = replacementOwner;
+        QualificationDevice selected = replacementOwner;
         return Build.VERSION.SDK_INT >= 34 && selected != null ? selected.runtimeActive() : AccessibilityLegacyPipeline.isCensorRuntimeActive();
     }
 
@@ -378,7 +391,7 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
     }
 
     static String observedCensorForeground() {
-        ReplacementAccessibilityDevice selected = replacementOwner;
+        QualificationDevice selected = replacementOwner;
         return Build.VERSION.SDK_INT >= 34 && selected != null ? selected.observedForeground() : AccessibilityLegacyPipeline.observedCensorForeground();
     }
 

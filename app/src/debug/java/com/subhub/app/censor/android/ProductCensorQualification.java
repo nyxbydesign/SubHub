@@ -1,5 +1,7 @@
 package com.subhub.app.censor.android;
 
+import com.subhub.app.runtime.AppRuntimeGateway;
+import com.subhub.app.service.ScreenshotAccessibilityService;
 import android.content.Context;
 import android.os.Build;
 import androidx.annotation.RequiresApi;
@@ -39,6 +41,12 @@ public final class ProductCensorQualification {
         return supported() && Boolean.TRUE.equals(
                 context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE).getAll().get("enabled"));
     }
+    @RequiresApi(34)
+    public static ScreenshotAccessibilityService.QualificationDevice device(
+            ScreenshotAccessibilityService host, AppRuntimeGateway.LegacyWork admission, Runnable retired) {
+        return new com.subhub.app.service.ReplacementAccessibilityDevice(host, admission, retired);
+    }
+
     /** Only instrumentation in the same owned guest can replace the model boundary. */
     public static void fixtureModels(AccessibilityCensorHost.WorkerFactory models) {
         requireInactive();

@@ -40,9 +40,9 @@ import com.subhub.app.stats.DailyDurationRecorder;
 import com.subhub.app.stats.StatsRepository;
 import com.subhub.app.subliminal.SubliminalOverlayController;
 
-/** The ordinary Device Accessibility owner when replacement capture is selected at bind. */
+/** Owned-emulator Accessibility fixture for testing a session without the ordinary pipeline. */
 @RequiresApi(34)
-final class ReplacementAccessibilityDevice {
+public final class ReplacementAccessibilityDevice implements ScreenshotAccessibilityService.QualificationDevice {
     private static final String TAG = "ScreenshotA11y";
     private static final String DIAGNOSTICS_MODE = "Accessibility screenshot";
 
@@ -103,14 +103,14 @@ final class ReplacementAccessibilityDevice {
         }
     };
 
-    ReplacementAccessibilityDevice(ScreenshotAccessibilityService host,
+    public ReplacementAccessibilityDevice(ScreenshotAccessibilityService host,
             AppRuntimeGateway.LegacyWork admission, Runnable retired) {
         this.host = host;
         this.admission = admission;
         this.retired = retired;
     }
 
-    void start() {
+    @Override public void start() {
         MainThreadSampler.startIfArmed(host);
         settings = new SettingsRepository(host);
         screen = new CensorScreenState(host);
@@ -200,7 +200,7 @@ final class ReplacementAccessibilityDevice {
         }, () -> connectingSession = true);
     }
 
-    void onAccessibilityEvent(AccessibilityEvent event) {
+    @Override public void onAccessibilityEvent(AccessibilityEvent event) {
         if (!running || event == null) return;
         try {
             refreshScreen(null);
@@ -354,12 +354,12 @@ final class ReplacementAccessibilityDevice {
         if (running) AccessibilityDeviceWindows.refreshHardcoreGuard(host, hardcore, guardForegroundPackage);
     }
 
-    boolean running() { return running; }
-    boolean recognitionActive() { return running && recognitionActive; }
-    boolean runtimeActive() { return recognitionActive() && screen.eligible(); }
-    int boundPid() { return running ? Process.myPid() : -1; }
+    @Override public boolean running() { return running; }
+    @Override public boolean recognitionActive() { return running && recognitionActive; }
+    @Override public boolean runtimeActive() { return recognitionActive() && screen.eligible(); }
+    @Override public int boundPid() { return running ? Process.myPid() : -1; }
 
-    String observedForeground() {
+    @Override public String observedForeground() {
         if (!running || !screen.eligible()) return "";
         try {
             ForegroundWindowResolver.Candidate observed =
@@ -368,7 +368,7 @@ final class ReplacementAccessibilityDevice {
         } catch (RuntimeException unavailable) { return ""; }
     }
 
-    void retire() {
+    @Override public void retire() {
         if (closing) return;
         closing = true;
         running = false;

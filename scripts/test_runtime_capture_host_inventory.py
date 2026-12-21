@@ -108,6 +108,21 @@ class RuntimeCaptureHostInventoryTest(unittest.TestCase):
         legacy = body(self.pipeline, 'void onLegacyAccessibilityEvent(')
         self.assertLess(legacy.index('if (!deviceInitialized || legacyParked) return'), legacy.index('refreshCensorScreen'))
 
+    def test_alternate_device_and_model_factories_are_debug_only(self):
+        sources = ROOT / 'app/src'
+        owner = 'java/com/subhub/app/service/ReplacementAccessibilityDevice.java'
+        gate = 'java/com/subhub/app/censor/android/ProductCensorQualification.java'
+        self.assertEqual(['debug'], sorted(p.name for p in sources.iterdir() if (p / owner).exists()))
+        self.assertFalse((sources / 'main' / gate).exists())
+        debug = (sources / 'debug' / gate).read_text(encoding='utf-8')
+        release = (sources / 'release' / gate).read_text(encoding='utf-8')
+        self.assertIn('ReplacementAccessibilityDevice(', body(debug, 'QualificationDevice device('))
+        self.assertEqual('return false;', body(release, 'boolean enabled(').strip())
+        for entry in ('QualificationDevice device(', 'CensorProductSession connect('):
+            self.assertTrue(body(release, entry).strip().startswith('throw new UnsupportedOperationException'))
+        for forbidden in ('getSharedPreferences', 'fixtureModels', 'new CensorProductSession', 'ReplacementAccessibilityDevice'):
+            self.assertNotIn(forbidden, release)
+
     def test_selected_ordinary_replacement_skips_legacy_construction(self):
         connect = body(self.accessibility, 'private void connectOrdinaryDevice()')
         selected = 'else if (Build.VERSION.SDK_INT >= 34 && ProductCensorQualification.enabled(this))'
