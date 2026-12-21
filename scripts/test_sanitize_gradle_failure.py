@@ -251,7 +251,8 @@ class JavacDiagnosticTest(unittest.TestCase):
         self.assertTrue(all(isinstance(node, ast.Constant) for node in declaration.keys + declaration.values))
         self.assertEqual(len(declaration.keys), len(safe.JAVAC_SOURCES))
         self.assertEqual(safe.JAVAC_SOURCES, ast.literal_eval(declaration))
-        tracked = subprocess.check_output(["git", "ls-files", "-z", "app/src/test/**/*.java", "app/src/testDebug/**/*.java"], cwd=ROOT)
+        tracked = subprocess.check_output(["git", "ls-files", "-z", "app/src/test/**/*.java", "app/src/testDebug/**/*.java",
+                                           "app/src/sharedTest/**/*.java"], cwd=ROOT)
         self.assertEqual(set(tracked.rstrip(b"\0").split(b"\0")), set(safe.JAVAC_SOURCES))
         self.assertGreater(len(safe.JAVAC_SOURCES), 300)
         self.assertEqual(len(safe.JAVAC_SOURCES), len(set(safe.JAVAC_SOURCES.values())))
