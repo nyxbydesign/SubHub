@@ -1410,12 +1410,15 @@ public final class NativeImageSizeAndroidTest {
         NativeImageSizeSnapshot.Source afterSource = arrivalMode == null ? source
                 : new NativeImageSizeSnapshot.Source(sourceOwner, sourceConfig, 1, afterCommand, afterCommand, 0);
         long dispatched = SystemClock.uptimeMillis(); lastCapture = dispatched;
+        CountDownLatch arrived = new CountDownLatch(1);
+        boolean verifyReadback = "windowReadbackMatchesSoftwareAndRetiresScratch".equals(testName.getMethodName());
         CountDownLatch captured = new CountDownLatch(1); AtomicReference<Bitmap> image = new AtomicReference<>();
         AtomicReference<Throwable> failure = new AtomicReference<>(); long[] callback = {-1};
         JSONObject descriptor = new JSONObject();
         lease.service.takeScreenshotOfWindow(window, Runnable::run, new AccessibilityService.TakeScreenshotCallback() {
             @Override public void onSuccess(AccessibilityService.ScreenshotResult value) {
                 callback[0] = SystemClock.uptimeMillis();
+                arrived.countDown();
                 try (HardwareBuffer buffer = value.getHardwareBuffer()) {
                     descriptor.put("bufferWidth", buffer.getWidth()).put("bufferHeight", buffer.getHeight())
                             .put("bufferLayers", buffer.getLayers()).put("bufferFormat", buffer.getFormat())
@@ -1425,7 +1428,7 @@ public final class NativeImageSizeAndroidTest {
                     Bitmap hardware = Bitmap.wrapHardwareBuffer(buffer, value.getColorSpace());
                     if (hardware == null) throw new IllegalStateException("Missing hardware screenshot");
                     try {
-                        if ("windowReadbackMatchesSoftwareAndRetiresScratch".equals(testName.getMethodName())) {
+                        if (verifyReadback) {
                             com.subhub.app.service.InferenceBitmapPreparerAndroidTest.verifyWindowCopy(hardware, buffer);
                             descriptor.put("directVerified", true);
                         }
@@ -1433,9 +1436,20 @@ public final class NativeImageSizeAndroidTest {
                     } finally { hardware.recycle(); }
                 } catch (Exception | Error error) { failure.set(error); } finally { captured.countDown(); }
             }
-            @Override public void onFailure(int code) { failure.set(new IllegalStateException("Native window screenshot failure " + code)); captured.countDown(); }
+            @Override public void onFailure(int code) {
+                failure.set(new IllegalStateException("Native window screenshot failure " + code));
+                arrived.countDown();
+                captured.countDown();
+            }
         });
-        assertTrue("Actual SDK34+ window screenshot callback", captured.await(8, TimeUnit.SECONDS));
+        // The exhaustive readback checks run inside the hardware buffer lease. Measure
+        // delivery independently so pixel comparisons cannot masquerade as an SDK stall.
+        if (verifyReadback) {
+            assertTrue("Window screenshot callback did not arrive", arrived.await(8, TimeUnit.SECONDS));
+            assertTrue("Window readback verification did not finish", captured.await(30, TimeUnit.SECONDS));
+        } else {
+            assertTrue("Actual SDK34+ window screenshot callback", captured.await(8, TimeUnit.SECONDS));
+        }
         if (failure.get() != null) throw new AssertionError("Native screenshot failed", failure.get());
         Bitmap bitmap = image.get(); assertNotNull(bitmap);
         NativeImageSizeSnapshot after = reader.read(afterSource, targetPackage, window, () -> command == afterCommand, SystemClock.uptimeMillis() + 250);

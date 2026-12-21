@@ -28,7 +28,7 @@ public final class InferenceBitmapPreparerAndroidTest {
 
     @Test @androidx.test.filters.SdkSuppress(minSdkVersion = 34)
     public void detailRasterKeepsExactPixelsAcrossAlternatingCropsAndClearsOnRelease() {
-        var raster = new InferenceBitmapPreparer.QualityRaster();
+        var raster = new InferenceBitmapPreparer.ModelRaster();
         Bitmap pattern = patternedSoftware();
         Bitmap largest = null;
         try {
@@ -407,10 +407,68 @@ public final class InferenceBitmapPreparerAndroidTest {
                 }
                 assertTrue(backing.isRecycled());
                 verifyDeferredCrop(pool, hardware, buffer);
+                verifyFastOwnership(pool, hardware, buffer);
                 assertFalse(hardware.isRecycled());
                 assertFalse(buffer.isClosed());
             } finally { ocr.recycle(); }
         } finally { pool.clear(); }
+    }
+
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 34)
+    private static void verifyFastOwnership(InferenceBitmapPreparer.WindowReadback pool,
+            Bitmap hardware, android.hardware.HardwareBuffer buffer) throws Exception {
+        var raster = new InferenceBitmapPreparer.ModelRaster();
+        var slot = new java.util.concurrent.atomic.AtomicReference<Bitmap>();
+        try (var callback = pool.forWindow(buffer, hardware.getColorSpace())) {
+            Bitmap source = callback.source();
+            Bitmap expected = InferenceBitmapPreparer.prepare(source, 416, false).bitmap;
+            Bitmap first = InferenceBitmapPreparer.prepare(source, 416, false, callback, raster).bitmap;
+            try {
+                assertNotSame(first, source);
+                assertTrue(expected.sameAs(first));
+                Bitmap busy = InferenceBitmapPreparer.prepare(source, 320, false, callback, raster).bitmap;
+                assertNotSame(first, busy);
+                raster.release(busy);
+                assertTrue(busy.isRecycled());
+                assertTrue(expected.sameAs(first));
+                java.util.concurrent.FutureTask<Void> done = new java.util.concurrent.FutureTask<>(() -> {
+                    raster.release(first);
+                    return null;
+                });
+                new Thread(done).start();
+                done.get(2, java.util.concurrent.TimeUnit.SECONDS);
+                assertEquals(0, first.getPixel(0, 0));
+                var effect = InferenceBitmapPreparer.prepare(source, 416, true, callback, raster);
+                assertTrue(effect.retainedSourceFrame);
+                assertNotSame(first, effect.bitmap);
+                try {
+                    Bitmap next = InferenceBitmapPreparer.prepare(source, 320, false, callback, raster).bitmap;
+                    assertSame(first, next);
+                    Bitmap control = InferenceBitmapPreparer.prepare(source, 320, false).bitmap;
+                    try {
+                        assertTrue(control.sameAs(next));
+                        raster.clear();
+                        assertFalse(next.isRecycled());
+                        Bitmap current = InferenceBitmapPreparer.prepare(source, 416, false, callback, raster).bitmap;
+                        try (var detail = callback.transferToQuality(slot)) {
+                            assertSame(source, detail.pixels);
+                            raster.release(next);
+                            assertTrue(next.isRecycled());
+                            assertTrue(expected.sameAs(current));
+                            assertTrue(expected.sameAs(effect.bitmap));
+                            Bitmap detailCopy = InferenceBitmapPreparer.prepare(detail.pixels, 320, false).bitmap;
+                            try { assertTrue(control.sameAs(detailCopy)); }
+                            finally { detailCopy.recycle(); }
+                            raster.release(current);
+                            assertFalse(current.isRecycled());
+                            raster.clear();
+                            assertTrue(current.isRecycled());
+                        }
+                    } finally { control.recycle(); }
+                } finally { effect.bitmap.recycle(); }
+            } finally { expected.recycle(); }
+        } finally { raster.clear(); }
+        assertSame(null, slot.get());
     }
 
     @androidx.test.filters.SdkSuppress(minSdkVersion = 34)

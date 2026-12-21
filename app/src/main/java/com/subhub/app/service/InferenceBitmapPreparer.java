@@ -26,8 +26,13 @@ public final class InferenceBitmapPreparer {
 
     static Prepared prepare(Bitmap source, int inferenceResolution, boolean retainSourceFrame,
             SharedSrgbReadback shared) {
+        return prepare(source, inferenceResolution, retainSourceFrame, shared, null);
+    }
+
+    static Prepared prepare(Bitmap source, int inferenceResolution, boolean retainSourceFrame,
+            SharedSrgbReadback shared, ModelRaster fastRaster) {
         if (shared != null && shared.source == source && !source.isRecycled()) {
-            return shared.prepare(inferenceResolution, retainSourceFrame);
+            return shared.prepare(inferenceResolution, retainSourceFrame, fastRaster);
         }
         return prepare(source, inferenceResolution, retainSourceFrame);
     }
@@ -185,7 +190,7 @@ public final class InferenceBitmapPreparer {
         int reuses() { return reuses; }
         int aliasCopies() { return aliasCopies; }
 
-        private Prepared prepare(int inferenceResolution, boolean retainSourceFrame) {
+        private Prepared prepare(int inferenceResolution, boolean retainSourceFrame, ModelRaster fastRaster) {
             if (closed) throw new IllegalStateException("Frame readback is closed");
             boolean reusing = attempted;
             attempted = true;
@@ -199,7 +204,13 @@ public final class InferenceBitmapPreparer {
                 hardwareCopies++;
             }
 
-            Prepared prepared = InferenceBitmapPreparer.prepare(backing, inferenceResolution, retainSourceFrame);
+            // The display owns effect frames past inference. Only model-only pixels may
+            // return to the capture worker, and only after their consumer releases them.
+            Prepared prepared = direct() && !retainSourceFrame && fastRaster != null
+                    ? fastRaster.tryFullFrame(backing, inferenceResolution) : null;
+            if (prepared == null) {
+                prepared = InferenceBitmapPreparer.prepare(backing, inferenceResolution, retainSourceFrame);
+            }
             if (prepared == null) return null;
             Bitmap owned = prepared.bitmap;
             if (owned == backing) {
@@ -291,13 +302,20 @@ public final class InferenceBitmapPreparer {
         }
     }
 
-    /** A single software crop owned by the serial detail worker, never by the display. */
-    static final class QualityRaster {
+    /** One serial producer per lane. Its consumer may release from a different thread. */
+    static final class ModelRaster {
         private Bitmap idle;
-        private Bitmap leased;
+        private volatile Bitmap leased;
+        private long generation;
+
+        Prepared tryFullFrame(Bitmap source, int resolution) {
+            if (leased != null) return null;
+            return prepare(source, QualityTilePlanner.selectContinuous(
+                    source.getWidth(), source.getHeight(), 0), resolution);
+        }
 
         Prepared prepare(Bitmap source, QualityTilePlanner.Tile tile, int resolution) {
-            if (leased != null) throw new IllegalStateException("Quality crop still in use");
+            if (leased != null) throw new IllegalStateException("Model raster still in use");
             if (android.os.Build.VERSION.SDK_INT < 34 || source == null || source.isRecycled()
                     || source.getConfig() != Bitmap.Config.ARGB_8888 || source.hasGainmap()
                     || !ColorSpace.get(ColorSpace.Named.SRGB).equals(source.getColorSpace())
@@ -308,13 +326,19 @@ public final class InferenceBitmapPreparer {
                 return prepareRegion(source, tile, resolution);
             }
             int[] size = targetDimensions(tile.width(), tile.height(), resolution);
-            Bitmap target = idle;
-            idle = null;
+            Bitmap target;
+            long owner;
+            synchronized (this) {
+                owner = generation;
+                target = idle;
+                idle = null;
+            }
             if (target != null && target.getAllocationByteCount() < size[0] * size[1] * 4) {
                 target.recycle();
                 target = null;
             }
             long start = System.nanoTime();
+            boolean prepared = false;
             try {
                 if (target == null) target = Bitmap.createBitmap(size[0], size[1], Bitmap.Config.ARGB_8888);
                 else target.reconfigure(size[0], size[1], Bitmap.Config.ARGB_8888);
@@ -333,10 +357,13 @@ public final class InferenceBitmapPreparer {
                 }
                 Prepared result = new Prepared(target, tile.width(), tile.height(), false,
                         System.nanoTime() - start, 0L, false);
-                leased = target;
+                synchronized (this) {
+                    if (generation == owner) leased = target;
+                }
+                prepared = true;
                 return result;
             } finally {
-                if (target != null && target != leased) target.recycle();
+                if (target != null && !prepared) target.recycle();
             }
         }
 
@@ -346,17 +373,31 @@ public final class InferenceBitmapPreparer {
                 if (!output.isRecycled()) output.recycle();
                 return;
             }
-            leased = null;
+            boolean cleared = false;
+            boolean retained = false;
             try {
                 output.setHasAlpha(true);
                 output.eraseColor(0);
-                idle = output;
+                cleared = true;
             } finally {
-                if (idle != output) output.recycle();
+                synchronized (this) {
+                    if (output == leased) {
+                        if (cleared) {
+                            idle = output;
+                            retained = true;
+                        }
+                        leased = null;
+                    }
+                }
+                if (!retained) output.recycle();
             }
         }
 
-        void clear() {
+        synchronized void clear() {
+            // Outstanding frames still belong to their consumers. Their eventual return
+            // must recycle only their own pixels, never repopulate a later activation.
+            generation++;
+            leased = null;
             if (idle != null) idle.recycle();
             idle = null;
         }

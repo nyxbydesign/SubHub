@@ -411,8 +411,8 @@ final class AccessibilityLegacyPipeline {
                     action -> this.main.removeCallbacks(action), this::restoreQualityBasis);
     private final AtomicBoolean immediateQualityScheduled = new AtomicBoolean();
     private final AtomicLong fastSubmissionSequence = new AtomicLong();
-    private final InferenceBitmapPreparer.QualityRaster qualityRaster =
-            new InferenceBitmapPreparer.QualityRaster();
+    private final InferenceBitmapPreparer.ModelRaster fastRaster = new InferenceBitmapPreparer.ModelRaster();
+    private final InferenceBitmapPreparer.ModelRaster qualityRaster = new InferenceBitmapPreparer.ModelRaster();
     private final QualityTilePlanner.Cadence qualityTiles = new QualityTilePlanner.Cadence();
     private final SceneTransactionCoordinator sceneCoordinator = new SceneTransactionCoordinator();
     private final Object sceneLifecycleLock = new Object();
@@ -872,6 +872,7 @@ final class AccessibilityLegacyPipeline {
         if (fast) {
             fastDetector = null;
             installedFastConfig = null;
+            fastRaster.clear();
         } else {
             detector = null;
             qualityRaster.clear();
@@ -1122,6 +1123,7 @@ final class AccessibilityLegacyPipeline {
               try { exact.cleanup(() -> {
                 if (motionEstimator != null) { motionEstimator.close(); motionEstimator = null; }
                 windowReadback.clear();
+                fastRaster.clear();
                 if (preparedFrameRecorder != null) { preparedFrameRecorder.close(); preparedFrameRecorder = null; }
                 if (chromeGeometryProbe != null) { chromeGeometryProbe.close(); chromeGeometryProbe = null; }
                 managedBackReturned = true;
@@ -2067,8 +2069,10 @@ final class AccessibilityLegacyPipeline {
             }
             Bitmap fastSource = sharedReadback == null ? wrapped : sharedReadback.source();
             InferenceBitmapPreparer.Prepared prepared = InferenceBitmapPreparer.prepare(
-                    fastSource, fastFrameResolution, overlayNeedsSourceFrame, shareFast ? sharedReadback : null);
+                    fastSource, fastFrameResolution, overlayNeedsSourceFrame, shareFast ? sharedReadback : null,
+                    fastRaster);
             if (prepared == null) return;
+            frame = prepared.bitmap;
             if (BuildConfig.DEBUG) {
                 CensorLabLog.i(TAG, "CAPTURE_PREPARE id=" + requestedAtUptimeMillis
                         + " scaleUs=" + prepared.scaleNanos / 1_000L
@@ -2082,7 +2086,6 @@ final class AccessibilityLegacyPipeline {
                         + prepared.bitmap.getHeight());
             }
             traceCaptureStage(requestedAtUptimeMillis, "prepare-end");
-            frame = prepared.bitmap;
             if (rowMotionShadow) {
                 long rowStarted = SystemClock.uptimeMillis();
                 long rowCpuStarted = android.os.Debug.threadCpuTimeNanos();
@@ -2204,10 +2207,13 @@ final class AccessibilityLegacyPipeline {
                 }
             } finally {
                 if (textOnlyFrame != null && !textOnlyFrame.isRecycled()) textOnlyFrame.recycle();
-                if (frame != null && !frame.isRecycled()) frame.recycle();
-                if (wrapped != null && !wrapped.isRecycled()) wrapped.recycle();
-                if (releaseLocally && buffer != null) releaseBuffer.accept(buffer);
-                finishScreenshotRequest(screenshotRequestId);
+                try {
+                    if (frame != null) fastRaster.release(frame);
+                } finally {
+                    if (wrapped != null && !wrapped.isRecycled()) wrapped.recycle();
+                    if (releaseLocally && buffer != null) releaseBuffer.accept(buffer);
+                    finishScreenshotRequest(screenshotRequestId);
+                }
             }
         }
     }
@@ -2256,7 +2262,7 @@ final class AccessibilityLegacyPipeline {
                     break;
             }
         } finally {
-            try { candidate.recycle(); }
+            try { candidate.recycle(fastRaster); }
             catch (RuntimeException | Error failure) { failVisualRetirement(failure); }
         }
     }
@@ -6658,6 +6664,7 @@ final class AccessibilityLegacyPipeline {
         if (!recognitionActive && overlay == null) return;
         recognitionActive = false;
         windowReadback.clear();
+        fastRaster.clear();
         stopExperimentalAnchorSampler();
         durationChanged();
         captureEpoch.endActivation();
@@ -7038,11 +7045,15 @@ final class AccessibilityLegacyPipeline {
             return projection.alignEffect(detached);
         }
 
-        private void recycle() {
-            if (fastDemand != null) fastDemand.close();
-            fastDemand = null;
-            if (frame != null && !frame.isRecycled()) frame.recycle();
-            frame = null;
+        private void recycle(InferenceBitmapPreparer.ModelRaster raster) {
+            try {
+                if (fastDemand != null) fastDemand.close();
+            } finally {
+                fastDemand = null;
+                Bitmap owned = frame;
+                frame = null;
+                if (owned != null) raster.release(owned);
+            }
         }
     }
 
@@ -7400,6 +7411,7 @@ final class AccessibilityLegacyPipeline {
                     motionEstimator = null;
                 });
                 disposeLegacy(windowReadback::clear);
+                disposeLegacy(fastRaster::clear);
                 if (preparedFrameRecorder != null) disposeLegacy(preparedFrameRecorder::close);
                 if (chromeGeometryProbe != null) disposeLegacy(chromeGeometryProbe::close);
                 legacyCaptureCleanupReturned = true;
