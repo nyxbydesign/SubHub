@@ -11,6 +11,14 @@ final class NativeTextDemand {
         pending = Scan.FRESH;
     }
 
+    // A scroll can arrive and finish lookup before a node refresh returns. Even when
+    // the camera has not moved yet, that refresh cannot confirm the earlier scan.
+    boolean scrollInterrupted(long scanLookup, long currentLookup) {
+        if (scanLookup == currentLookup) return false;
+        request();
+        return true;
+    }
+
     synchronized boolean pending() {
         return pending != null;
     }

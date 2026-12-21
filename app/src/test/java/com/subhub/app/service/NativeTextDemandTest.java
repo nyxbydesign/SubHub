@@ -38,4 +38,18 @@ public final class NativeTextDemandTest {
             assertNull(demand.take(120));
         }
     }
+
+    @Test public void scrollDuringConfirmationReplacesOldScanOnceEvenAfterLookupDrains() {
+        NativeTextDemand demand = new NativeTextDemand();
+        assertEquals(FRESH, demand.take(10));
+        assertFalse(demand.scrollInterrupted(7, 7));
+        assertFalse(demand.pending());
+
+        // The outstanding count may already be zero when the refreshed node returns.
+        assertTrue(demand.scrollInterrupted(7, 8));
+        assertTrue(demand.scrollInterrupted(7, 9));
+        assertEquals(FRESH, demand.take(11));
+        assertFalse(demand.scrollInterrupted(9, 9));
+        assertNull(demand.take(12));
+    }
 }

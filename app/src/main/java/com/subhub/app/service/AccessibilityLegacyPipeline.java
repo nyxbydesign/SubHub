@@ -4860,6 +4860,7 @@ final class AccessibilityLegacyPipeline {
                     if (!isCurrentTextRequest(epoch, config)
                             || cameraState.pose().generation() != scanMotionGeneration
                             || textSceneGeneration.get() != scanSceneGeneration) return;
+                    if (textDemand.scrollInterrupted(scanLookup, scrollLookupSequence.get())) return;
                     scene = accessibilityTextStabilizer.updateWithMetrics(mapped, bridgeConfirmedMiss,
                             new TextDetectionStabilizer.ScanScope(epoch, scanSceneGeneration,
                                     scanContentGeneration, scanMotionGeneration));
@@ -4895,7 +4896,7 @@ final class AccessibilityLegacyPipeline {
                         && scan.getConfirmationProbeCount() > 0
                         && !bestEffortContentSnapshot;
                 if (targetedConfirmation) {
-                    scheduleTextCandidateConfirmation(scan, config, epoch,
+                    scheduleTextCandidateConfirmation(scan, config, epoch, scanLookup,
                             screen.width(), screen.height(), captureWidth, captureHeight,
                             scanMotionGeneration, scanSceneGeneration,
                             scanContentGeneration, scanScroll);
@@ -4948,6 +4949,7 @@ final class AccessibilityLegacyPipeline {
             AccessibilityTextSmutDetector.ScanResult scan,
             TextSmutConfig config,
             long epoch,
+            long scanLookup,
             int screenWidth,
             int screenHeight,
             int captureWidth,
@@ -4980,7 +4982,7 @@ final class AccessibilityLegacyPipeline {
                 }
                 long startedUptime = SystemClock.uptimeMillis();
                 try {
-                    if (hasPendingScrollLookup()) {
+                    if (hasPendingScrollLookup() || scrollLookupSequence.get() != scanLookup) {
                         textDemand.request();
                         return;
                     }
@@ -4994,36 +4996,30 @@ final class AccessibilityLegacyPipeline {
                             currentScroll.scrollX, currentScroll.scrollY)) {
                         return;
                     }
+                    java.util.function.BooleanSupplier cancelled = () ->
+                            !isCurrentTextRequest(epoch, config)
+                                    || textDemand.scrollInterrupted(scanLookup, scrollLookupSequence.get())
+                                    || cameraState.pose().generation() != scanMotionGeneration
+                                    || textContentGeneration.get() != scanContentGeneration
+                                    || textSceneGeneration.get() != scanSceneGeneration;
+                    if (textDemand.scrollInterrupted(scanLookup, scrollLookupSequence.get())) return;
                     AccessibilityTextSmutDetector.ConfirmResult confirmation =
                             accessibilityText.confirmCandidates(
                                     scan, config, screenWidth, screenHeight,
                                     usesSemanticTextModel(detectorConfig),
-                                    usesScreenshotOcr(detectorConfig),
-                                    () -> !isCurrentTextRequest(epoch, config)
-                                            || cameraState.pose().generation() != scanMotionGeneration
-                                            || textContentGeneration.get()
-                                                    != scanContentGeneration
-                                            || textSceneGeneration.get()
-                                                    != scanSceneGeneration);
-                    if (confirmation.isCancelled() || !isCurrentTextRequest(epoch, config)) return;
+                                    usesScreenshotOcr(detectorConfig), cancelled);
+                    if (confirmation.isCancelled() || cancelled.getAsBoolean()) return;
                     List<Detection> mapped = TextDetectionCoordinateMapper.screenToCapture(
                             confirmation.getDetections(), screenWidth, screenHeight,
                             captureWidth, captureHeight);
                     currentScroll = currentScrollPosition();
-                    if (!isCurrentTextRequest(epoch, config) || !shouldPublishTextScan(
+                    if (cancelled.getAsBoolean() || !shouldPublishTextScan(
                             scanMotionGeneration, cameraState.pose().generation(),
                             scanScroll.scrollX, scanScroll.scrollY,
-                            currentScroll.scrollX, currentScroll.scrollY)
-                            || textContentGeneration.get() != scanContentGeneration
-                            || textSceneGeneration.get() != scanSceneGeneration) {
-                        return;
-                    }
+                            currentScroll.scrollX, currentScroll.scrollY)) return;
                     TextDetectionStabilizer.UpdateResult scene;
                     synchronized (accessibilityTextStabilizer) {
-                        if (!isCurrentTextRequest(epoch, config)
-                                || cameraState.pose().generation() != scanMotionGeneration
-                                || textContentGeneration.get() != scanContentGeneration
-                                || textSceneGeneration.get() != scanSceneGeneration) return;
+                        if (cancelled.getAsBoolean()) return;
                         scene = accessibilityTextStabilizer.confirmSubset(mapped);
                     }
                     cacheAccessibilityText(new TextDetectionSnapshot(
