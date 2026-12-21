@@ -4,6 +4,7 @@ import com.subhub.app.detection.BBox;
 import com.subhub.app.detection.Detection;
 import com.subhub.app.detection.RenderSourceReference;
 
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -40,7 +41,7 @@ final class ContentSpaceRegionCache {
 
     /* Conservative Java-heap estimate for dynamic metadata, not a pixel buffer size. */
     // Budget for the timing reference even when many entries share the same source.
-    private static final int ENTRY_FIXED_METADATA_BYTES = 80 + 64 + Long.BYTES;
+    private static final int ENTRY_FIXED_METADATA_BYTES = 80 + 64 + Long.BYTES + 24;
     private static final int RENDER_SOURCE_REFERENCE_METADATA_BYTES = 128;
     private static final int STRING_OBJECT_BYTES = 24;
     private static final int STRING_CHAR_BYTES = 2;
@@ -53,6 +54,7 @@ final class ContentSpaceRegionCache {
     private final String[] categories = new String[MAX_ENTRIES];
     private final String[] sourceAnchors = new String[MAX_ENTRIES];
     private final String[] renderAnchors = new String[MAX_ENTRIES];
+    private final Visibility[] visibility = new Visibility[MAX_ENTRIES];
     private final float[] confidences = new float[MAX_ENTRIES];
     private final int[] worldXs = new int[MAX_ENTRIES];
     private final int[] worldYs = new int[MAX_ENTRIES];
@@ -287,6 +289,7 @@ final class ContentSpaceRegionCache {
                 inViewContradictions[slot]++;
                 if (withdrawn(slot)) {
                     // Hide immediately. Keep the bounded slot only for a racing sibling hit.
+                    revoke(slot);
                     withdrawnCount++;
                     if (evidence.capture == null) removeEntry(slot);
                     evicted++;
@@ -528,7 +531,7 @@ final class ContentSpaceRegionCache {
         long viewTop = cameraY;
         long viewRight = safeAdd(cameraX, viewportWidth);
         long viewBottom = safeAdd(cameraY, viewportHeight);
-        ArrayList<Detection> result = null;
+        Snapshot result = null;
         for (int visibilityPass = 0; visibilityPass < 2; visibilityPass++) {
             boolean wantVisible = visibilityPass == 0;
             for (int index = 0; index < candidateCount; index++) {
@@ -536,13 +539,14 @@ final class ContentSpaceRegionCache {
                 boolean visible = intersects(worldXs[slot], worldYs[slot], worldWidths[slot],
                         worldHeights[slot], viewLeft, viewTop, viewRight, viewBottom);
                 if (visible != wantVisible) continue;
-                if (result == null) result = new ArrayList<>(MAX_QUERY_RESULTS);
-                result.add(toScreenDetection(slot, cameraX, cameraY));
+                if (result == null) result = new Snapshot(MAX_QUERY_RESULTS);
+                if (visibility[slot] == null) visibility[slot] = new Visibility();
+                result.append(toScreenDetection(slot, cameraX, cameraY), visibility[slot]);
                 touch(slot);
-                if (result.size() >= MAX_QUERY_RESULTS) return immutableResult(result);
+                if (result.size() >= MAX_QUERY_RESULTS) return result;
             }
         }
-        return result == null ? Collections.emptyList() : immutableResult(result);
+        return result == null ? Collections.emptyList() : result;
     }
 
     synchronized int clear() {
@@ -616,8 +620,65 @@ final class ContentSpaceRegionCache {
                 .withRenderSourceReference(renderSourceReferences[slot]);
     }
 
-    private List<Detection> immutableResult(ArrayList<Detection> result) {
-        return Collections.unmodifiableList(result);
+    // A worker can retire a cache entry while an earlier query waits for the UI.
+    // The handoff reads only these flags, never the mutable cache or its lock.
+    private static final class Visibility { volatile boolean revoked; }
+
+    private void revoke(int slot) {
+        Visibility current = visibility[slot];
+        if (current != null) current.revoked = true;
+        visibility[slot] = null;
+    }
+
+    private static final class Snapshot extends AbstractList<Detection> {
+        final Detection[] regions;
+        final Visibility[] guards;
+        int count;
+
+        Snapshot(int capacity) {
+            regions = new Detection[capacity];
+            guards = new Visibility[capacity];
+        }
+
+        private void append(Detection region, Visibility guard) {
+            guards[count] = guard;
+            regions[count++] = region;
+        }
+
+        @Override public int size() { return count; }
+        @Override public Detection get(int index) {
+            if (index < 0 || index >= count) throw new IndexOutOfBoundsException();
+            return regions[index];
+        }
+    }
+
+    static List<Detection> withAdditions(List<Detection> base, List<Detection> additions) {
+        if (additions.isEmpty()) return base;
+        Snapshot result = new Snapshot(base.size() + additions.size());
+        for (int i = 0; i < base.size(); i++) {
+            result.append(base.get(i), base instanceof Snapshot snapshot ? snapshot.guards[i] : null);
+        }
+        // Temporary additions retain their independent display and expiry checks.
+        for (Detection addition : additions) result.append(addition, null);
+        return result;
+    }
+
+    static List<Detection> retainSnapshot(List<Detection> base) {
+        return base instanceof Snapshot ? base : Collections.unmodifiableList(new ArrayList<>(base));
+    }
+
+    static List<Detection> forDisplay(List<Detection> prepared) {
+        if (!(prepared instanceof Snapshot snapshot)) return prepared;
+        ArrayList<Detection> kept = null;
+        for (int i = 0; i < snapshot.count; i++) {
+            Visibility guard = snapshot.guards[i];
+            if (guard != null && guard.revoked) {
+                if (kept == null) kept = new ArrayList<>(snapshot.subList(0, i));
+            } else if (kept != null) {
+                kept.add(snapshot.regions[i]);
+            }
+        }
+        return kept == null ? prepared : Collections.unmodifiableList(kept);
     }
 
     private boolean ensureGeometry(int requestedSourceWidth, int requestedSourceHeight,
@@ -906,6 +967,7 @@ final class ContentSpaceRegionCache {
         if (!used[slot]) return;
         removeFromIndex(slot);
         if (withdrawn(slot)) withdrawnCount--;
+        revoke(slot);
         lastCapture[slot] = null;
         pendingScale[slot] = null;
         detailInput[slot] = 0;
@@ -934,6 +996,7 @@ final class ContentSpaceRegionCache {
         queried = false;
         int removed = size();
         for (int slot = 0; slot < MAX_ENTRIES; slot++) {
+            revoke(slot);
             classNames[slot] = null;
             categories[slot] = null;
             sourceAnchors[slot] = null;

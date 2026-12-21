@@ -3106,7 +3106,7 @@ final class AccessibilityLegacyPipeline {
         // Restore the base of this exact display. Its geometry belongs to the original
         // camera even when a new motion event is about to offset the overlay.
         LateQualityPresentationGate.Stamp basis = displayed.stamp;
-        overlay.updateWorldCache(sameDocument ? displayed.baseRegions : Collections.emptyList(),
+        overlay.updateWorldCache(sameDocument ? ContentSpaceRegionCache.forDisplay(displayed.baseRegions) : Collections.emptyList(),
                 basis.sourceWidth, basis.sourceHeight,
                 basis.cameraX, basis.cameraY, basis.viewportWidth, basis.viewportHeight);
     }
@@ -3145,7 +3145,7 @@ final class AccessibilityLegacyPipeline {
                                 || pendingLateQualityPresentation.basis() != displayed
                                 || !source.immediatelyPresented.compareAndSet(false, true)) return;
                         // Keep the normal FAST handoff until another observation confirms this one.
-                        List<Detection> combined = new ArrayList<>(displayed.baseRegions);
+                        List<Detection> combined = new ArrayList<>(ContentSpaceRegionCache.forDisplay(displayed.baseRegions));
                         combined.addAll(additions);
                         overlay.updateWorldCache(combined, source.sourceWidth, source.sourceHeight,
                                 source.scrollX, source.scrollY, source.viewportWidth, source.viewportHeight);
@@ -3625,17 +3625,8 @@ final class AccessibilityLegacyPipeline {
         List<Detection> lateQualityRegions = lateQualityForScene == null
                 ? Collections.emptyList()
                 : lateQualityForScene.additionalCoverage(alignment.scrollX, alignment.scrollY, renderTracks, cachedRenderRegions);
-        List<Detection> presentationRenderRegions;
-        if (lateQualityRegions.isEmpty()) {
-            presentationRenderRegions = cachedRenderRegions;
-        } else {
-            List<Detection> combinedPresentationRegions = new ArrayList<>(
-                    cachedRenderRegions.size() + lateQualityRegions.size());
-            combinedPresentationRegions.addAll(cachedRenderRegions);
-            combinedPresentationRegions.addAll(lateQualityRegions);
-            presentationRenderRegions = Collections.unmodifiableList(
-                    combinedPresentationRegions);
-        }
+        List<Detection> presentationRenderRegions = ContentSpaceRegionCache.withAdditions(
+                cachedRenderRegions, lateQualityRegions);
         int qualityOnlyTrackCount = 0;
         traceCaptureStage(candidate.capturedAtUptimeMillis, "geometry-ready");
         for (TrackedObject track : tracks) {
@@ -3722,7 +3713,8 @@ final class AccessibilityLegacyPipeline {
                             && pendingLateQualityPresentation.acquireForFast(
                                     lateQualityForScene, lateQualityForScene.surfaceKey.isEmpty(),
                                     candidate.fastSubmissionSequence);
-                    regionsForView = lateQualityPublished ? presentationRenderRegions : cachedRenderRegions;
+                    regionsForView = ContentSpaceRegionCache.forDisplay(
+                            lateQualityPublished ? presentationRenderRegions : cachedRenderRegions);
                     overlay.setTapSourceLabOwned(candidate.labCensorFrame);
                     overlay.updateWorldWithCache(
                             renderTracks, regionsForView, width, height, overlayFrame,
@@ -4488,7 +4480,7 @@ final class AccessibilityLegacyPipeline {
                     // This cache query supersedes the last temporary addition and its expiry.
                     pendingLateQualityPresentation.clearDisplay();
                     target.offsetContentWithWorldCache(
-                            dx, dy, allowPrediction, effectiveAt, remainingY, source, cachedForFrame,
+                            dx, dy, allowPrediction, effectiveAt, remainingY, source, ContentSpaceRegionCache.forDisplay(cachedForFrame),
                             cacheSourceWidth, cacheSourceHeight,
                             cacheCamera.scrollX, cacheCamera.scrollY,
                             cacheViewport.width(), cacheViewport.height());
@@ -7043,7 +7035,7 @@ final class AccessibilityLegacyPipeline {
             List<TrackedObject> copies = new ArrayList<>();
             for (TrackedObject track : tracks) copies.add(track.snapshot());
             this.tracks = Collections.unmodifiableList(copies);
-            this.baseRegions = Collections.unmodifiableList(new ArrayList<>(baseRegions));
+            this.baseRegions = ContentSpaceRegionCache.retainSnapshot(baseRegions);
         }
     }
 

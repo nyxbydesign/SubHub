@@ -291,6 +291,45 @@ public final class QualityCacheEvidenceTest {
         }
     }
 
+    @Test public void queuedCacheCannotRestoreWithdrawnMasksOnDisplayOrExpiry() {
+        var cache = confirmed();
+        var prepared = visible(cache, 100);
+        var base = ContentSpaceRegionCache.retainSnapshot(prepared);
+        var temporary = new com.subhub.app.detection.Detection("FACE_FEMALE", "face", .9f,
+                new BBox(300, 500, 60, 60), true, false);
+        var combined = ContentSpaceRegionCache.withAdditions(prepared, List.of(temporary));
+        observe(cache, 200, ContentSpaceRegionCache.Evidence.quality(200, FULL));
+        assertSame(combined, ContentSpaceRegionCache.forDisplay(combined));
+        var shot = CaptureTimeReference.accessibility(true, 240, 250, 260);
+        observe(cache, 270, quality(shot));
+        assertTrue(ContentSpaceRegionCache.forDisplay(base).isEmpty());
+        assertEquals(List.of(temporary), ContentSpaceRegionCache.forDisplay(combined));
+        assertEquals(2, combined.size());
+        observe(cache, 280, fast(shot), fastHit());
+        assertEquals(1, visible(cache, 280).size());
+        assertTrue(ContentSpaceRegionCache.forDisplay(prepared).isEmpty());
+        var refreshed = visible(cache, 280);
+        cache.clear();
+        assertTrue(ContentSpaceRegionCache.forDisplay(refreshed).isEmpty());
+    }
+
+    @Test public void onlyWithdrawnRegionsLeaveTheQueuedSnapshot() {
+        var cache = new ContentSpaceRegionCache();
+        var lower = new ContentSpaceRegionCache.Observation(-1, "FACE_FEMALE", "face", .9f,
+                new BBox(200, 1800, 100, 100), true, false, 0, 0, true);
+        observe(cache, 100, ContentSpaceRegionCache.Evidence.quality(100, FULL), avatar(true), lower);
+        var queued = visible(cache, 100);
+        assertEquals(2, queued.size());
+        observe(cache, 200, ContentSpaceRegionCache.Evidence.quality(200, TOP));
+        observe(cache, 300, ContentSpaceRegionCache.Evidence.quality(300, TOP));
+        var shown = ContentSpaceRegionCache.forDisplay(queued);
+        assertEquals(1, shown.size());
+        assertEquals(1800, shown.get(0).getBox().getY());
+        observe(cache, 400, ContentSpaceRegionCache.Evidence.quality(400, FULL), avatar(true), lower);
+        assertEquals(2, visible(cache, 400).size());
+        assertEquals(1, ContentSpaceRegionCache.forDisplay(queued).size());
+    }
+
     @Test public void withdrawnSlotNeverRendersAndIsReleasedOnNextSourceOrClear() {
         for (boolean reset : new boolean[]{true, false}) {
             var cache = confirmed();
