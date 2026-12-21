@@ -653,6 +653,7 @@ final class AccessibilityLegacyPipeline {
     private final TextDetectionStabilizer accessibilityTextStabilizer =
             new TextDetectionStabilizer();
     private final TextDetectionStabilizer ocrTextStabilizer = new TextDetectionStabilizer();
+    private OcrSource ocrEvidenceSource; // Guarded by ocrTextStabilizer.
     private volatile OverlayController overlay;
     private volatile DetectorConfig detectorConfig;
     private volatile TextSmutConfig textSmutConfig;
@@ -5473,7 +5474,14 @@ final class AccessibilityLegacyPipeline {
         synchronized (ocrTextStabilizer) {
             // A late completion owns only its own resources, never a newer scene's cache.
             if (!matchesOcrSource(origin)) return null;
+            // Display expiry alone leaves pending and confirmed lines in the stabilizer.
+            // Neither can corroborate a new observation after a gap or coordinate change.
+            if (!origin.equals(ocrEvidenceSource)
+                    || !isOcrSnapshotFresh(completedAt, cachedOcrText.capturedAtUptimeMillis)) {
+                ocrTextStabilizer.clear();
+            }
             var scene = ocrTextStabilizer.updateWithMetrics(origin.projection.map(detections), true);
+            ocrEvidenceSource = origin;
             cachedOcrText = new TextDetectionSnapshot(scene.getStableDetections(), origin.width, origin.height,
                     origin.scrollX, origin.scrollY, completedAt, origin.epoch, origin.scene, origin.config);
             // An unchanged result extends the displayed bar even when publication
@@ -5525,6 +5533,7 @@ final class AccessibilityLegacyPipeline {
     private void clearCachedOcr() {
         synchronized (ocrTextStabilizer) {
             cachedOcrText = TextDetectionSnapshot.EMPTY;
+            ocrEvidenceSource = null;
             ocrTextStabilizer.clear();
             ocrConfirmationRequested.set(false);
         }

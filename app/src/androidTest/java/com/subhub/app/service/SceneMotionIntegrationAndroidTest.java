@@ -149,6 +149,38 @@ public final class SceneMotionIntegrationAndroidTest {
         return constructor.newInstance(args);
     }
 
+    @Test public void expiredOcrCannotConfirmOrBridgeIntoAnotherViewport() throws Exception {
+        var service = freshPipeline();
+        AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
+        AccessibilityPipelineFixture.set(service, "running", true);
+        AccessibilityPipelineFixture.set(service, "detectorConfig", DetectorConfig.builder().inferenceThreads(4).build());
+        var text = new com.subhub.app.detection.text.TextSmutConfig(true, 1, null);
+        AccessibilityPipelineFixture.set(service, "textSmutConfig", text);
+        long epoch = ((CaptureEpoch) field(service, "captureEpoch")).token();
+        long scene = ((AtomicLong) field(service, "textSceneGeneration")).get();
+        long motion = service.scrollSnapshot().generation();
+        var original = new AccessibilityLegacyPipeline.OcrSource(epoch, scene, motion, text,
+                0, 0, 500, 1000, CaptureViewport.FULL);
+        var resized = new AccessibilityLegacyPipeline.OcrSource(epoch, scene, motion, text,
+                0, 0, 600, 1000, CaptureViewport.FULL);
+        var lines = List.of(new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut", .95f,
+                new BBox(30, 120, 180, 20), true, false, Detection.ObservationSource.OCR,
+                Detection.GeometryQuality.EXACT, "line"));
+        long start = 1L;
+        assertTrue(service.acceptOcr(original, lines, start).needsConfirmation());
+        var expired = service.acceptOcr(original, lines, start + 5_001);
+        assertTrue(expired.needsConfirmation());
+        assertTrue(expired.getStableDetections().isEmpty());
+        assertEquals(1, service.acceptOcr(original, lines, start + 10_001).getConfirmedPresent());
+        var miss = service.acceptOcr(original, List.of(), start + 15_002);
+        assertEquals(0, miss.getBridgedConfirmed());
+        assertTrue(miss.getStableDetections().isEmpty());
+        assertTrue(service.acceptOcr(original, lines, start + 15_500).needsConfirmation());
+        assertTrue(service.acceptOcr(resized, lines, start + 16_200).needsConfirmation());
+        assertEquals(1, service.acceptOcr(resized, lines, start + 16_900).getConfirmedPresent());
+        assertEquals(1, service.acceptOcr(resized, List.of(), start + 17_600).getBridgedConfirmed());
+    }
+
     @Test public void sameWindowReloadRejectsOldOcrAndRequiresFreshConfirmation() throws Exception {
         var service = freshPipeline();
         AccessibilityPipelineFixture.set(service, "running", true);
