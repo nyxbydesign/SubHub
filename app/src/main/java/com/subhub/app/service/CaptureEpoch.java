@@ -1,6 +1,9 @@
 package com.subhub.app.service;
 
+import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /** Invalidates asynchronous screenshot results whenever the foreground capture cycle changes. */
 final class CaptureEpoch {
@@ -29,6 +32,21 @@ final class CaptureEpoch {
 
     boolean ownsStartup(Startup startup) {
         return startup.session == activation && (startup.session != 0 || startup.frame == token());
+    }
+
+    /** Preserve retirement order across both queues without rebinding delayed work to a new activation. */
+    void enqueueStartup(Executor capture, Executor inference, BooleanSupplier screenCurrent,
+            Consumer<Startup> initialize) {
+        Startup owner = startup();
+        capture.execute(() -> {
+            if (!ownsStartup(owner)) return;
+            inference.execute(() -> {
+                // Screen eligibility can block while recognition is stopped and restarted.
+                if (ownsStartup(owner) && screenCurrent.getAsBoolean() && ownsStartup(owner)) {
+                    initialize.accept(owner);
+                }
+            });
+        });
     }
 
     long token() {

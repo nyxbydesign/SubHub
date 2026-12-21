@@ -840,11 +840,11 @@ final class AccessibilityLegacyPipeline {
     }
 
     private void schedulePipelineInitialization(boolean keepTextTracks) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return;
         long generation = censorScreen.generation();
-        worker.execute(() -> inferenceWorker.execute(() -> {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && censorScreen.isCurrent(generation))
-                initializePipeline(keepTextTracks);
-        }));
+        captureEpoch.enqueueStartup(worker, inferenceWorker,
+                () -> running && !screenRetirementFailed && censorScreen.isCurrent(generation),
+                startup -> initializePipeline(startup, generation, keepTextTracks));
     }
 
     private void retireScreenWorkers() {
@@ -1357,23 +1357,23 @@ final class AccessibilityLegacyPipeline {
     public int qualificationBoundPid() { return productQualificationRoute ? qualificationBoundPid : -1; }
 
     @RequiresApi(Build.VERSION_CODES.R)
-    private void initializePipeline(boolean keepTextTracks) {
-        if (!running || screenRetirementFailed || !censorScreen.eligible() || !initializing.compareAndSet(false, true)) return;
-        long screenGeneration = censorScreen.generation();
-        CaptureEpoch.Startup startup = captureEpoch.startup();
+    private void initializePipeline(CaptureEpoch.Startup startup, long screenGeneration,
+            boolean keepTextTracks) {
+        if (!startupCurrent(startup, screenGeneration)
+                || !initializing.compareAndSet(false, true)) return;
         try {
             DetectorConfig config = settings.loadDetectorConfig();
             boolean mediaEnabled = !config.getEnabledCategories().isEmpty();
             if (!recognitionActive && (!mediaEnabled || config.getInferenceThreads() < 4 || powerSaveEnabled())) return;
             DetectorConfig fastConfig = fastDetectorConfig(config);
-            long startupSession = startup.session();
+            TextSmutConfig text = settings.loadTextSmutConfig();
+            if (!startupCurrent(startup, screenGeneration)) return;
             detectorConfig = config;
-            textSmutConfig = settings.loadTextSmutConfig();
+            textSmutConfig = text;
             // The new object revokes scans already queued during passive warmup.
             textDemand.request();
             warmTextModels(config);
-            if (!running || screenRetirementFailed || !captureEpoch.ownsStartup(startup)
-                    || !censorScreen.isCurrent(screenGeneration)) return;
+            if (!startupEligible(startup, screenGeneration)) return;
             qualityConcurrencyGovernor.reset();
             DetectorConfig trackerConfig = accessibilityTrackerConfig(config);
             if (tracker == null) tracker = new ObjectTracker(trackerConfig);
@@ -1403,9 +1403,9 @@ final class AccessibilityLegacyPipeline {
                     }
                 }
             }
-            if (mediaEnabled) initializeFastModel(config, fastConfig, startupSession);
-            if (!running || screenRetirementFailed || !captureEpoch.ownsStartup(startup)
-                    || !censorScreen.isCurrent(screenGeneration)) return;
+            if (!startupCurrent(startup, screenGeneration)) return;
+            if (mediaEnabled) initializeFastModel(config, fastConfig, startup.session());
+            if (!startupEligible(startup, screenGeneration)) return;
             if (!recognitionActive) {
                 Log.i(TAG, "Fast detector prewarmed; capture remains asleep");
                 return;
@@ -1436,9 +1436,18 @@ final class AccessibilityLegacyPipeline {
         }
     }
 
+    private boolean startupCurrent(CaptureEpoch.Startup startup, long screenGeneration) {
+        return running && !screenRetirementFailed && captureEpoch.ownsStartup(startup)
+                && censorScreen.generation() == screenGeneration;
+    }
+
+    private boolean startupEligible(CaptureEpoch.Startup startup, long screenGeneration) {
+        return startupCurrent(startup, screenGeneration) && censorScreen.isCurrent(screenGeneration)
+                && startupCurrent(startup, screenGeneration);
+    }
+
     private boolean startupReady(CaptureEpoch.Startup startup, long screenGeneration) {
-        return running && recognitionActive && !screenRetirementFailed
-                && censorScreen.isCurrent(screenGeneration) && captureEpoch.ownsStartup(startup);
+        return recognitionActive && startupEligible(startup, screenGeneration);
     }
 
     // Activation and model readiness can race. Only one can start the scheduler,

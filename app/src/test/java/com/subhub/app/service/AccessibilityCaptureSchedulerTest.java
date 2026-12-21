@@ -9,6 +9,62 @@ import java.util.concurrent.RejectedExecutionException;
 import static org.junit.Assert.*;
 
 public final class AccessibilityCaptureSchedulerTest {
+    @Test public void passiveAndRetiredRequestsCannotAdoptTheNextActivation() {
+        for (boolean crossedCapture : new boolean[]{false, true}) {
+            var capture = new java.util.ArrayDeque<Runnable>();
+            var inference = new java.util.ArrayDeque<Runnable>();
+            var owners = new ArrayList<CaptureEpoch.Startup>();
+            CaptureEpoch epoch = new CaptureEpoch();
+            epoch.enqueueStartup(capture::add, inference::add, () -> {
+                fail("Stale passive work reached the screen service");
+                return true;
+            }, owners::add);
+            if (crossedCapture) capture.remove().run();
+            epoch.beginActivation();
+            epoch.enqueueStartup(capture::add, inference::add, () -> {
+                fail("Retired activation reached the screen service");
+                return true;
+            }, owners::add);
+            while (!capture.isEmpty()) capture.remove().run();
+            epoch.endActivation();
+            epoch.beginActivation();
+            var active = epoch.startup();
+            epoch.enqueueStartup(capture::add, inference::add, () -> true, owners::add);
+            epoch.invalidate(); // Switching between selected apps only retires the pixels.
+            capture.remove().run();
+            while (!inference.isEmpty()) inference.remove().run();
+            assertEquals(List.of(active), owners);
+        }
+    }
+
+    @Test public void screenRevocationAndRestartDuringLookupCannotConsumeTheNewWake() {
+        var capture = new java.util.ArrayDeque<Runnable>();
+        var inference = new java.util.ArrayDeque<Runnable>();
+        CaptureEpoch epoch = new CaptureEpoch();
+        Harness h = new Harness();
+        epoch.beginActivation();
+        epoch.enqueueStartup(capture::add, inference::add, () -> false,
+                ignored -> fail("Retired screen generation initialized"));
+        epoch.enqueueStartup(capture::add, inference::add, () -> {
+            epoch.endActivation();
+            epoch.beginActivation();
+            epoch.enqueueStartup(capture::add, inference::add, () -> true, owner -> {
+                assertTrue(epoch.ownsStartup(owner));
+                assertTrue(h.scheduler.startIfInactive());
+            });
+            return true;
+        }, ignored -> fail("A late unlocked sample admitted stale work"));
+        capture.remove().run();
+        capture.remove().run();
+        inference.remove().run();
+        inference.remove().run();
+        assertEquals(0, h.admissions);
+        capture.remove().run();
+        inference.remove().run();
+        h.runAt(0);
+        assertEquals(1, h.admissions);
+    }
+
     @Test public void lateMotionCannotBeConsumedByAnOlderSettledFrame() {
         Harness h = new Harness();
         h.scheduler.start();
