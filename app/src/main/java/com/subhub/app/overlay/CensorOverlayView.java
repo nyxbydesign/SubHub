@@ -186,6 +186,7 @@ final class CensorOverlayView extends View {
     private long renderTickMillis;
     private long tracksPublishedAtMillis;
     private long activeRenderTimeMillis;
+    private long lastSceneSampleMillis = -1L;
     private float maxExtrapolationMs = 180f;
     private boolean frameCallbackPosted;
     private long frameCallbackGeneration;
@@ -686,6 +687,7 @@ final class CensorOverlayView extends View {
     }
 
     private void publishLayers(long nowMillis) {
+        lastSceneSampleMillis = -1L;
         scrollMotionDiagnostics.layersPublished();
         if (tracks.isEmpty() && textTracks.isEmpty()) {
             hideLayers();
@@ -699,6 +701,7 @@ final class CensorOverlayView extends View {
     }
 
     private void hideLayers() {
+        lastSceneSampleMillis = -1L;
         motionDrawPending = false;
         motionAnimationWasActive = false;
         presentationFrameTimeMillis = -1L;
@@ -707,6 +710,7 @@ final class CensorOverlayView extends View {
     }
 
     void setNativeScrollSpline(boolean enabled) {
+        lastSceneSampleMillis = -1L;
         viewportMotion.setNativeSpline(enabled, getResources().getDisplayMetrics().density,
                 android.view.ViewConfiguration.getScrollFriction(), SystemClock.uptimeMillis());
     }
@@ -763,6 +767,7 @@ final class CensorOverlayView extends View {
         boolean accepted = viewportMotion.measurePresentation(x, y, readStart, sourceMillis, now,
                 Math.max(1, getWidth()), Math.max(1, getHeight()), interval);
         if (accepted) {
+            lastSceneSampleMillis = -1L;
             if (!java.util.Objects.equals(measuredOrigin, origin)) clearPersonCoverage();
             measuredOrigin = origin;
             if (Math.abs(x - previous.x) > .5f || Math.abs(y - previous.y) > .5f
@@ -780,6 +785,7 @@ final class CensorOverlayView extends View {
         measuredOrigin = null;
         currentRenderReference = RenderSourceReference.UNKNOWN;
         long now = SystemClock.uptimeMillis();
+        lastSceneSampleMillis = -1L;
         viewportMotion.clearMeasuredPresentation(now);
         invalidate();
         scheduleNextFrame(now);
@@ -915,8 +921,15 @@ final class CensorOverlayView extends View {
         // A busy gate can defer a traversal past its intended vsync. Sample once so every
         // mask, decoration and label uses the same pose even when drawing spans several ticks.
         long drawStart = SystemClock.uptimeMillis();
-        activeRenderTimeMillis = renderTimeOverride >= 0L ? renderTimeOverride
-                : Math.max(drawStart, presentationFrameTimeMillis);
+        // A later traversal can target an earlier vsync. Do not rewind the same
+        // motion and layers, or carry a future pose across fresh observations.
+        if (renderTimeOverride >= 0L) {
+            activeRenderTimeMillis = renderTimeOverride;
+        } else {
+            activeRenderTimeMillis = Math.max(lastSceneSampleMillis,
+                    Math.max(drawStart, presentationFrameTimeMillis));
+            lastSceneSampleMillis = activeRenderTimeMillis;
+        }
         presentationFrameTimeMillis = -1L;
         ViewportMotion.Position viewport = viewportMotion.position(activeRenderTimeMillis);
         if (viewportMotion.isMeasuredPresentationMode()
@@ -1837,6 +1850,7 @@ final class CensorOverlayView extends View {
 
     private void noteMotionInput(String source, float dx, float dy, boolean forceTrace) {
         long now = SystemClock.uptimeMillis();
+        lastSceneSampleMillis = -1L;
         motionSequence++;
         motionInputUptime = now;
         // An empty scene still advances both cameras, but owns no future draw.

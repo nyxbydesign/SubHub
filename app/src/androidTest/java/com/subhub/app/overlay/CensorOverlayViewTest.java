@@ -443,6 +443,49 @@ public final class CensorOverlayViewTest {
         view.release();
     }
 
+    @Test public void earlierVsyncDoesNotRewindMasksOrAdvanceFreshInput() throws Exception {
+        var view = new CensorOverlayView(ApplicationProvider.getApplicationContext());
+        try {
+            view.setAppearance(new CensorAppearance(
+                    CensorAppearance.Type.BOX, 1, 0f, false, false,
+                    CensorAppearance.BorderEffect.CLASSIC, false, Color.MAGENTA,
+                    List.of(), false, 100, "rectangle", "SubHub", "Blocked"));
+            view.setMaxExtrapolationMs(0f);
+            var tracker = new ObjectTracker(DetectorConfig.builder().build());
+            view.setTracks(tracker.update(List.of(new Detection(
+                    "TEST", "TEST", 1f, new BBox(100, 220, 100, 80), true, true))), 400, 400, null);
+            view.measure(exactly(400), exactly(400));
+            view.layout(0, 0, 400, 400);
+            Field field = CensorOverlayView.class.getDeclaredField("viewportMotion");
+            Field target = CensorOverlayView.class.getDeclaredField("presentationFrameTimeMillis");
+            Field active = CensorOverlayView.class.getDeclaredField("activeRenderTimeMillis");
+            field.setAccessible(true);
+            target.setAccessible(true);
+            active.setAccessible(true);
+            var motion = (ViewportMotion) field.get(view);
+            long start = SystemClock.uptimeMillis() + 10_000L;
+            motion.reset(0, 0, start);
+            motion.addDelta(0, -80, start, 400, 400, true, start);
+            assertTrue(motion.position(start + 16).y > motion.position(start + 32).y + 2);
+            target.setLong(view, start + 32);
+            Bitmap first = draw(view, 400, 400);
+            try {
+                assertEquals(Color.BLACK, first.getPixel(150, 155));
+                target.setLong(view, start + 16);
+                Bitmap second = draw(view, 400, 400);
+                try { assertTrue(first.sameAs(second)); } finally { second.recycle(); }
+                assertEquals(start + 32, active.getLong(view));
+                target.setLong(view, start + 300);
+                Bitmap settled = draw(view, 400, 400);
+                try { assertFalse(first.sameAs(settled)); } finally { settled.recycle(); }
+            } finally { first.recycle(); }
+
+            view.offsetContent(0, 20, true);
+            draw(view, 400, 400).recycle();
+            assertTrue(active.getLong(view) < start);
+        } finally { view.release(); }
+    }
+
     @Test public void delayedDrawConsumesOneCurrentPresentationTarget() throws Exception {
         CensorOverlayView view = new CensorOverlayView(ApplicationProvider.getApplicationContext());
         Field target = CensorOverlayView.class.getDeclaredField("presentationFrameTimeMillis");
