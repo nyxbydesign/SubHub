@@ -3594,6 +3594,7 @@ final class AccessibilityLegacyPipeline {
                 ? RenderSourceReference.unmeasuredFrame() : measuredReference;
         ScrollPosition alignment;
         List<TrackedObject> tracks;
+        List<Detection> referenced;
         synchronized (sceneLifecycleLock) {
             // A capture can pass its entry guard immediately before a calibration fence.
             // Recheck under the same lock as that fence, including non-transactional scenes.
@@ -3611,7 +3612,7 @@ final class AccessibilityLegacyPipeline {
                     visualDetections, textSources, width, height, viewport.width(), viewport.height(),
                     requestedScrollX, requestedScrollY, alignment.scrollX, alignment.scrollY);
             // Opaque provenance follows raw observations; tracking never consumes its values.
-            List<Detection> referenced = new ArrayList<>(detections.size());
+            referenced = new ArrayList<>(detections.size());
             for (Detection detection : detections) {
                 referenced.add(detection.getSource() == Detection.ObservationSource.VISUAL
                         && !"text_smut".equals(detection.getCategory())
@@ -3620,7 +3621,7 @@ final class AccessibilityLegacyPipeline {
             }
             tracks = tracker.update(referenced);
         }
-        VisualTrackArbitrator.Result renderArbitration = visualRenderTracks(tracks);
+        VisualTrackArbitrator.Result renderArbitration = VisualTrackArbitrator.arbitrate(tracks, referenced);
         List<TrackedObject> renderTracks = renderArbitration.tracks();
         Rect cacheViewport = viewport;
         LateQualityPresentation lateQualityForScene = peekLateQualityForFast(
@@ -5300,11 +5301,6 @@ final class AccessibilityLegacyPipeline {
         }
         Collections.sort(parts);
         return String.join(";", parts);
-    }
-
-    private static VisualTrackArbitrator.Result visualRenderTracks(
-            List<TrackedObject> tracks) {
-        return VisualTrackArbitrator.arbitrate(tracks);
     }
 
     private synchronized VisualGeometryDelta recordVisualGeometry(

@@ -224,6 +224,44 @@ public final class TrackedObject {
                 predictionOriginBox.getHeight());
     }
 
+    // Two masks can expose the same strip at an edge. Only an observed,
+    // fully containing extent can replace it. Never synthesize a union.
+    private boolean canExtendStrip(BBox strip, BBox extent, int width, int height) {
+        if (partial == null || partial.width != width || partial.height != height
+                || !box.equals(strip) || !rawBox.equals(strip)) return false;
+        BBox current = worldLayerExtent(width, height);
+        return extent.getArea() > current.getArea()
+                && extent.getX() <= current.getX() && extent.getY() <= current.getY()
+                && extent.getRight() >= current.getRight() && extent.getBottom() >= current.getBottom();
+    }
+
+    /** A nested detection attributed to this same live track can support its display. */
+    TrackedObject withCoveredEdge(Detection extra) {
+        Detection.Edge edge = extra.edge();
+        if (edge != null && framesMissing == 0 && id == extra.getTrackId()
+                && observationSource == Detection.ObservationSource.VISUAL
+                && extra.getSource() == observationSource && category.equals(extra.getCategory())
+                && renderSourceReference == extra.getRenderSourceReference()
+                && canExtendStrip(extra.getBox(), edge.extent(), edge.width(), edge.height())) {
+            TrackedObject rendered = snapshot();
+            rendered.partial = observedPartial(extra, box);
+            return rendered;
+        }
+        return this;
+    }
+
+    /** Render-only duplicate selection must preserve the winning track's age and identity. */
+    TrackedObject withCoveredEdge(TrackedObject extra) {
+        Partial edge = extra.partial;
+        if (edge == null || lastSeenNanos != extra.lastSeenNanos || framesMissing != extra.framesMissing
+                || renderSourceReference != extra.renderSourceReference || !category.equals(extra.category)
+                || !canExtendStrip(extra.getWorldRenderInput(), extra.worldLayerExtent(edge.width, edge.height),
+                        edge.width, edge.height)) return this;
+        TrackedObject rendered = snapshot();
+        rendered.partial = edge;
+        return rendered;
+    }
+
     private static Partial observedPartial(Detection detection, BBox rendered) {
         Detection.Edge edge = detection.edge();
         if (edge == null) return null;

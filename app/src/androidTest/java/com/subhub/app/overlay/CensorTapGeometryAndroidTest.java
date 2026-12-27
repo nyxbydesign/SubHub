@@ -18,6 +18,7 @@ import com.subhub.app.detection.Detection;
 import com.subhub.app.detection.DetectorConfig;
 import com.subhub.app.detection.ObjectTracker;
 import com.subhub.app.detection.TrackedObject;
+import com.subhub.app.detection.VisualTrackArbitrator;
 import com.subhub.app.detection.PersonBox;
 import com.subhub.app.detection.RenderSourceReference;
 import com.subhub.app.detection.text.DetectionFusion;
@@ -207,6 +208,23 @@ public final class CensorTapGeometryAndroidTest {
                     0, 220, 0, 0, WIDTH, HEIGHT, null);
             view.setWorldTextDetections(List.of(caption), WIDTH, HEIGHT, 0, 220, WIDTH, HEIGHT);
         }, new Rect(135, 175, 175, 195), true, view -> view.offsetContent(0, 220, false), true);
+    }
+
+    @Test public void identicalEdgeStripsRevealTheLargerObservationOnReversal() {
+        InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        withView(0f, view -> {
+            BBox shorter = new BBox(100, 200, 120, 60);
+            BBox taller = new BBox(100, 100, 120, 160);
+            var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+            var tracks = tracker.update(List.of(
+                    region(shorter, "face", null).project(shorter, 0, -220, WIDTH, HEIGHT),
+                    region(taller, "face", null).project(taller, 0, -220, WIDTH, HEIGHT)));
+            var masks = VisualTrackArbitrator.arbitrate(tracks).tracks();
+            assertEquals(1, masks.size());
+            view.offsetContent(0, -220, false);
+            view.setWorldTracksAndCache(masks, List.of(), WIDTH, HEIGHT, null,
+                    0, 220, 0, 0, WIDTH, HEIGHT, null);
+        }, new Rect(135, 125, 175, 145), true, view -> view.offsetContent(0, 220, false), true);
     }
 
     @Test public void delayedPartialWorldMaskRestoresPixelsAndHitsBeforeAnotherInference() {

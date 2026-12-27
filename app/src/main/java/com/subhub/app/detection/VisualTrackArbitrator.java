@@ -16,11 +16,26 @@ public final class VisualTrackArbitrator {
     private VisualTrackArbitrator() {}
 
     public static Result arbitrate(List<TrackedObject> tracks) {
+        return arbitrate(tracks, List.of());
+    }
+
+    public static Result arbitrate(List<TrackedObject> tracks, List<Detection> observations) {
         if (tracks == null || tracks.isEmpty()) return new Result(List.of(), 0);
         List<TrackedObject> candidates = new ArrayList<>(tracks.size());
         for (TrackedObject track : tracks) {
             if (track != null && !"text_smut".equals(track.getCategory())) {
                 candidates.add(track);
+            }
+        }
+        // The tracker can attribute multiple observations to one identity. Keep
+        // extra edge geometry on the render copy only, before duplicate selection.
+        for (Detection observation : observations) {
+            if (observation.edge() == null || observation.getTrackId() < 0) continue;
+            for (int i = 0; i < candidates.size(); i++) {
+                TrackedObject track = candidates.get(i);
+                if (track.getId() != observation.getTrackId()) continue;
+                candidates.set(i, track.withCoveredEdge(observation));
+                break;
             }
         }
         candidates.sort(Comparator
@@ -38,6 +53,7 @@ public final class VisualTrackArbitrator {
             for (int index = 0; index < selected.size(); index++) {
                 TrackedObject existing = selected.get(index);
                 if (nearDuplicate(candidate.getBox(), existing.getBox())) {
+                    selected.set(index, existing.withCoveredEdge(candidate));
                     duplicate = true;
                     break;
                 }

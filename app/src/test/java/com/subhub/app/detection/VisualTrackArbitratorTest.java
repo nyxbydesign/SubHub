@@ -7,6 +7,62 @@ import org.junit.Test;
 import java.util.List;
 
 public final class VisualTrackArbitratorTest {
+    @Test public void identicalEdgeStripsKeepTheContainingExtentWithoutRefreshingAMiss() {
+        var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+        var first = tracker.update(List.of(strip(60), strip(160)), 1_000_000_000L);
+        assertEquals(2, first.size());
+        for (int miss = 0; miss <= 1; miss++) {
+            var tracks = miss == 0 ? first : tracker.update(List.of(), 1_100_000_000L);
+            var result = VisualTrackArbitrator.arbitrate(tracks);
+            assertEquals(1, result.tracks().size());
+            var selected = result.tracks().get(0);
+            assertEquals(first.get(0).getId(), selected.getId());
+            assertEquals(miss, selected.getFramesMissing());
+            assertEquals(new BBox(140, -120, 100, 160), selected.worldLayerExtent(480, 480));
+            assertEquals(new BBox(140, -20, 100, 60), first.get(0).worldLayerExtent(480, 480));
+        }
+    }
+
+    @Test public void nestedObservationCanRestoreCoverageWithoutCreatingANewTrack() {
+        var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+        var original = tracker.update(List.of(strip(60)), 1_000_000_000L).get(0);
+        var small = strip(60);
+        small.setTrackId(original.getId());
+        var large = strip(160);
+        var tracks = tracker.update(List.of(small, large), 1_100_000_000L);
+        assertEquals(1, tracks.size());
+        assertEquals(original.getId(), large.getTrackId());
+        assertEquals(2, original.getFramesTracked());
+        assertEquals(new BBox(140, 0, 100, 40), original.getBox());
+        var render = VisualTrackArbitrator.arbitrate(tracks, List.of(small, large)).tracks();
+        assertEquals(1, render.size());
+        assertEquals(original.getId(), render.get(0).getId());
+        assertEquals(new BBox(140, -120, 100, 160), render.get(0).worldLayerExtent(480, 480));
+        tracker.offsetActiveTracks(0, 220, 480, 480);
+        assertEquals(new BBox(140, 200, 100, 60), original.getRawBox());
+        assertEquals(original.getRawBox(), original.getBox());
+    }
+
+    @Test public void anotherFrameOrRenderOriginCannotExtendTheWinningStrip() {
+        var large = strip(160);
+        var shortTrack = new TrackedObject(1, strip(60), 100L);
+        for (var other : List.of(
+                new TrackedObject(2, large, 99L),
+                new TrackedObject(2, large.withRenderSourceReference(RenderSourceReference.unmeasuredFrame()), 100L),
+                new TrackedObject(2, large.withRenderSourceReference(RenderSourceReference.known(
+                        new RenderSourceReference.Origin(3, 5, 1, 480, 480, 1), 90, 0, 0)), 100L))) {
+            var result = VisualTrackArbitrator.arbitrate(List.of(other, shortTrack));
+            assertEquals(1, result.tracks().size());
+            assertEquals(new BBox(140, -20, 100, 60), result.tracks().get(0).worldLayerExtent(480, 480));
+        }
+    }
+
+    private static Detection strip(int height) {
+        BBox observed = new BBox(140, 260 - height, 100, height);
+        return new Detection("FACE_FEMALE", "face", .95f, observed, true, false)
+                .project(observed, 0, -220, 480, 480);
+    }
+
     @Test
     public void nearIdenticalNewIdentityCannotRenderBesideEstablishedTrack() {
         TrackedObject established = tracked(1, new BBox(100, 200, 180, 180), 6);
