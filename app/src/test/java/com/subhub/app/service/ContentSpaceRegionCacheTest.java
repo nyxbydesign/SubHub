@@ -170,6 +170,48 @@ public final class ContentSpaceRegionCacheTest {
         assertEquals(1, cache.size());
     }
 
+    @Test public void shortReversalRefreshesOnlyAfterACompleteDeparture() {
+        var cache = new ContentSpaceRegionCache();
+        var entry = new ContentSpaceRegionCache.Observation(-1, "FACE_FEMALE", "face_female", .9f,
+                new BBox(100, 300, 200, 240), true, false, 0, 0, true, null, true);
+        cache.observeCommittedScene(1, "feed", 100, 0, 0, 1000, 2000, 1000, 2000, false, List.of(entry));
+        var hidden = cache.queryNearAsScreenDetections(1, "feed", 120, 0, 0, 1000, 2000, 1000, 2000);
+        assertTrue(hidden.isEmpty());
+        cache.markDisplayed(hidden);
+
+        assertFalse(cache.needsViewportQuery(1, "feed", 299, 539, 1000, 2000, 1000, 2000));
+        assertTrue(cache.needsViewportQuery(1, "feed", 300, 0, 1000, 2000, 1000, 2000));
+        assertTrue(cache.needsViewportQuery(1, "feed", 0, 540, 1000, 2000, 1000, 2000));
+        assertFalse(cache.needsViewportQuery(1, "feed", 0, 0, 1000, 2000, 1000, 2000));
+
+        var left = cache.queryNearAsScreenDetections(1, "feed", 140, 0, 540, 1000, 2000, 1000, 2000);
+        assertEquals(1, left.size());
+        cache.markReentered(left, new CaptureCamera.Pose(0, 540, 2));
+        assertFalse(cache.needsViewportQuery(1, "feed", 0, 0, 1000, 2000, 1000, 2000));
+        assertEquals(new BBox(100, -240, 200, 240), left.get(0).getBox());
+        cache.clear();
+        assertTrue(ContentSpaceRegionCache.forDisplay(left).isEmpty());
+    }
+
+    @Test public void discardedExitCannotLeaveTheDisplayedWindowPermanentlyDormant() {
+        var cache = new ContentSpaceRegionCache();
+        var entry = new ContentSpaceRegionCache.Observation(-1, "FACE_FEMALE", "face_female", .9f,
+                new BBox(100, 300, 200, 240), true, false, 0, 0, true, null, true);
+        cache.observeCommittedScene(1, "feed", 100, 0, 0, 1000, 2000, 1000, 2000, false, List.of(entry));
+        var hidden = cache.queryNearAsScreenDetections(1, "feed", 120, 0, 0, 1000, 2000, 1000, 2000);
+        cache.markDisplayed(hidden);
+        // The worker observes departure but its result never reaches the renderer.
+        assertEquals(1, cache.queryNearAsScreenDetections(1, "feed", 140, 300, 0,
+                1000, 2000, 1000, 2000).size());
+        assertTrue(cache.needsViewportQuery(1, "feed", 0, 0, 1000, 2000, 1000, 2000));
+        var back = cache.queryNearAsScreenDetections(1, "feed", 160, 0, 0, 1000, 2000, 1000, 2000);
+        assertEquals(new BBox(100, 300, 200, 240), back.get(0).getBox());
+        cache.markDisplayed(back);
+        assertFalse(cache.needsViewportQuery(1, "feed", 0, 0, 1000, 2000, 1000, 2000));
+        cache.markDisplayed(hidden);
+        assertTrue(cache.needsViewportQuery(1, "feed", 0, 0, 1000, 2000, 1000, 2000));
+    }
+
     @Test public void backfillStaysHiddenUntilItsSourceViewportHasDeparted() {
         ContentSpaceRegionCache cache = new ContentSpaceRegionCache();
         ContentSpaceRegionCache.Observation backfill =

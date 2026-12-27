@@ -1499,9 +1499,61 @@ public final class SceneMotionIntegrationAndroidTest {
         assertEquals(1, released.get());
     }
 
-    @Test public void discardedQueryCannotHideReturningMaskDuringReversal() throws Exception {
+    @Test public void shortReversalRestoresConfirmedDetailWithoutAnotherDetection() throws Exception {
+        withReentryViewport((service, shift, cache, overlay, view) -> {
+            int w = view.getWidth(), h = view.getHeight(), x = w / 2, y = h / 8;
+            int departure = y + 40;
+            assertTrue(departure < h / 3);
+            long now = SystemClock.uptimeMillis();
+            var detail = new ContentSpaceRegionCache.Observation(-1, "FACE_FEMALE", "face_female", 1f,
+                    new BBox(x - 40, y - 40, 80, 80), true, false, 0, 0, true, null, true);
+            cache.observeCommittedScene(1, "feed", now, 0, 0, w, h, w, h, false, List.of(detail));
+            var base = cache.queryNearAsScreenDetections(1, "feed", now, 0, 0, w, h, w, h);
+            assertTrue(base.isEmpty());
+            overlay.updateWorldWithCache(List.of(), base, w, h, null, 0, 0, 0, 0, w, h);
+            cache.markDisplayed(base);
+
+            Method sample = view.getClass().getDeclaredMethod("setRenderTimeForTest", long.class);
+            sample.setAccessible(true);
+            var image = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
+            try {
+                for (int distance : new int[]{departure - 1, departure}) {
+                    now = SystemClock.uptimeMillis();
+                    shift.invoke(service, 0, -distance, false, Integer.MAX_VALUE, now, now);
+                    assertEquals(distance, service.scrollSnapshot().y());
+                    now = SystemClock.uptimeMillis();
+                    shift.invoke(service, 0, distance, false, Integer.MAX_VALUE, now, now);
+                    assertEquals(0, service.scrollSnapshot().y());
+                    sample.invoke(view, SystemClock.uptimeMillis() + 16L);
+                    image.eraseColor(android.graphics.Color.TRANSPARENT);
+                    view.draw(new android.graphics.Canvas(image));
+                    if ("true".equals(androidx.test.platform.app.InstrumentationRegistry.getArguments()
+                            .getString("capture_reentry"))) {
+                        saveReentryPixels(view.getContext(), image,
+                                distance == departure ? "full-return" : "partial-return");
+                    }
+                    assertReentryPixel(view, image, x, y, distance == departure);
+                    assertReentryPixel(view, image, x, y + departure, false);
+                }
+            } catch (AssertionError failure) {
+                try { saveReentryPixels(view.getContext(), image, "short-return-failure"); }
+                catch (Exception problem) { failure.addSuppressed(problem); }
+                throw failure;
+            } finally {
+                image.recycle();
+            }
+        });
+    }
+
+    private interface ReentryCheck {
+        void run(AccessibilityLegacyPipeline service, Method shift, ContentSpaceRegionCache cache,
+                com.subhub.app.overlay.OverlayController overlay, android.view.View view) throws Exception;
+    }
+
+    private void withReentryViewport(ReentryCheck scenario) throws Exception {
         AccessibilityLegacyPipeline service = freshPipeline();
         var instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation();
+        instrumentation.getUiAutomation();
         var context = instrumentation.getTargetContext();
         Method attach = android.content.ContextWrapper.class.getDeclaredMethod(
                 "attachBaseContext", android.content.Context.class);
@@ -1515,7 +1567,6 @@ public final class SceneMotionIntegrationAndroidTest {
         var check = new java.util.concurrent.FutureTask<Void>(() -> {
             var viewport = (android.graphics.Rect) bounds.invoke(service);
             int w = viewport.width(), h = viewport.height();
-            int x = w / 2, y = h / 2, delta = h / 8;
             AccessibilityPipelineFixture.set(service, "activeScrollSurfaceKey", "feed");
             AccessibilityPipelineFixture.set(service, "latestCaptureWidth", w);
             AccessibilityPipelineFixture.set(service, "latestCaptureHeight", h);
@@ -1531,99 +1582,7 @@ public final class SceneMotionIntegrationAndroidTest {
                 view.measure(android.view.View.MeasureSpec.makeMeasureSpec(w, android.view.View.MeasureSpec.EXACTLY),
                         android.view.View.MeasureSpec.makeMeasureSpec(h, android.view.View.MeasureSpec.EXACTLY));
                 view.layout(0, 0, w, h);
-                long now = SystemClock.uptimeMillis();
-                cache.observeCommittedScene(1, "feed", now, 0, 0, w, h, w, h, false,
-                        List.of(new ContentSpaceRegionCache.Observation(7, "FACE_FEMALE", "face_female", 1f,
-                                new BBox(x - 40, y - 40, 80, 80), true, false, 2, 0, false)));
-                overlay.updateWorldWithCache(List.of(), List.of(), w, h, null, 0, 0, 0, 0, w, h);
-                shift.invoke(service, 0, -4 * h, false, Integer.MAX_VALUE, now, now);
-                assertFalse(cache.needsViewportQuery(1, "feed", 0, 4 * h, w, h, w, h));
-                assertTrue(((List<?>) field(view, "cachedTracks")).isEmpty());
-                var far = service.scrollSnapshot();
-                var delayed = cache.queryNearAsScreenDetections(1, "feed", now, 0, 4 * h, w, h, w, h);
-                assertTrue(delayed.isEmpty());
-                // A worker prepared this scene, but it never reached the renderer.
-                assertEquals(1, cache.queryNearAsScreenDetections(1, "feed", now, 0, 0, w, h, w, h).size());
-                now = SystemClock.uptimeMillis();
-                shift.invoke(service, 0, 4 * h - delta, false, Integer.MAX_VALUE, now, now);
-                assertEquals(delta, service.scrollSnapshot().y());
-                assertFalse(cache.needsViewportQuery(1, "feed", 0, delta, w, h, w, h));
-                assertEquals(1, ((List<?>) field(view, "cachedTracks")).size());
-                var aligned = service.scrollSnapshot();
-                var returned = ContentSpaceRegionCache.forDisplay(cache.selectForFast(delayed, far, aligned));
-                assertEquals(1, returned.size());
-                overlay.updateWorldWithCache(List.of(), returned, w, h, null, 0, 4 * h, 0, 4 * h, w, h);
-                cache.markDisplayed(returned);
-                assertFalse(cache.needsViewportQuery(1, "feed", 0, delta, w, h, w, h));
-                // Admission is immediate. The non-predictive shift interpolates for up to 16 ms.
-                Method sample = view.getClass().getDeclaredMethod("setRenderTimeForTest", long.class);
-                sample.setAccessible(true);
-                sample.invoke(view, SystemClock.uptimeMillis() + 16L);
-                var image = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
-                try {
-                    view.draw(new android.graphics.Canvas(image));
-                    assertEquals(android.graphics.Color.BLACK, image.getPixel(x, y - delta));
-                    assertEquals(0, android.graphics.Color.alpha(image.getPixel(x, y + delta)));
-
-                    // Both queries contain one region. The live track must still use the
-                    // worker camera while the returned mask uses its own two-axis origin.
-                    int dx = w / 3, liveX = w / 4, liveY = 3 * h / 4;
-                    var held = cache.queryNearAsScreenDetections(1, "feed", now, 0, delta, w, h, w, h);
-                    assertEquals(1, held.size());
-                    var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
-                    var person = new Detection("FACE_FEMALE", "face", .99f,
-                            new BBox(liveX - 40, liveY - 40, 80, 80), true, false);
-                    tracker.update(List.of(person));
-                    var live = tracker.update(List.of(person));
-                    now = SystemClock.uptimeMillis();
-                    shift.invoke(service, dx, delta, false, Integer.MAX_VALUE, now, now);
-                    var current = service.scrollSnapshot();
-                    assertEquals(-dx, current.x());
-                    assertEquals(0, current.y());
-                    var selected = ContentSpaceRegionCache.forDisplay(cache.selectForFast(held, aligned, current));
-                    assertNotSame(held, selected);
-                    assertEquals(1, selected.size());
-                    overlay.updateWorldWithCache(live, selected, w, h, null, 0, delta, 0, delta, w, h);
-                    cache.markDisplayed(selected);
-                    sample.invoke(view, SystemClock.uptimeMillis() + 16L);
-                    image.eraseColor(android.graphics.Color.TRANSPARENT);
-                    view.draw(new android.graphics.Canvas(image));
-                    assertReentryPixel(view, image, x + dx, y, true);
-                    assertReentryPixel(view, image, liveX + dx, liveY + delta, true);
-                    assertReentryPixel(view, image, x + dx, y + delta, false);
-                    assertReentryPixel(view, image, liveX, liveY, false);
-                    if ("true".equals(androidx.test.platform.app.InstrumentationRegistry.getArguments()
-                            .getString("capture_reentry"))) saveReentryPixels(context, image, "reentry");
-                    // A small increment does not query again. Another delayed publication
-                    // must still use the returned snapshot, at its original query camera.
-                    now = SystemClock.uptimeMillis();
-                    int stepX = -w / 10, stepY = -h / 10;
-                    shift.invoke(service, stepX, stepY, false, Integer.MAX_VALUE, now, now);
-                    var moved = service.scrollSnapshot();
-                    assertSame(selected, cache.selectForFast(held, aligned, moved));
-                    overlay.updateWorldWithCache(live, selected, w, h, null, 0, delta, 0, delta, w, h);
-                    cache.markDisplayed(selected);
-                    sample.invoke(view, SystemClock.uptimeMillis() + 16L);
-                    image.eraseColor(android.graphics.Color.TRANSPARENT);
-                    view.draw(new android.graphics.Canvas(image));
-                    assertReentryPixel(view, image, x + dx + stepX, y + stepY, true);
-                    assertReentryPixel(view, image, x + dx, y, false);
-                    assertReentryPixel(view, image, liveX + dx + stepX, liveY + delta + stepY, true);
-                    if ("true".equals(androidx.test.platform.app.InstrumentationRegistry.getArguments()
-                            .getString("capture_reentry"))) saveReentryPixels(context, image, "reentry-shifted");
-                    cache.clear();
-                    overlay.removeRetiredRegions();
-                    image.eraseColor(android.graphics.Color.TRANSPARENT);
-                    view.draw(new android.graphics.Canvas(image));
-                    assertReentryPixel(view, image, x + dx + stepX, y + stepY, false);
-                    assertReentryPixel(view, image, liveX + dx + stepX, liveY + delta + stepY, true);
-                } catch (AssertionError failure) {
-                    try { saveReentryPixels(context, image, "reentry-failure"); }
-                    catch (Exception problem) { failure.addSuppressed(problem); }
-                    throw failure;
-                } finally {
-                    image.recycle();
-                }
+                scenario.run(service, shift, cache, overlay, view);
             } finally {
                 AccessibilityPipelineFixture.set(service, "overlay", null);
             }
@@ -1631,6 +1590,107 @@ public final class SceneMotionIntegrationAndroidTest {
         });
         instrumentation.runOnMainSync(check);
         check.get();
+    }
+
+    @Test public void discardedQueryCannotHideReturningMaskDuringReversal() throws Exception {
+        withReentryViewport((service, shift, cache, overlay, view) -> {
+            var context = view.getContext();
+            int w = view.getWidth(), h = view.getHeight();
+            int x = w / 2, y = h / 2, delta = h / 8;
+            long now = SystemClock.uptimeMillis();
+            cache.observeCommittedScene(1, "feed", now, 0, 0, w, h, w, h, false,
+                    List.of(new ContentSpaceRegionCache.Observation(7, "FACE_FEMALE", "face_female", 1f,
+                            new BBox(x - 40, y - 40, 80, 80), true, false, 2, 0, false)));
+            overlay.updateWorldWithCache(List.of(), List.of(), w, h, null, 0, 0, 0, 0, w, h);
+            shift.invoke(service, 0, -4 * h, false, Integer.MAX_VALUE, now, now);
+            assertFalse(cache.needsViewportQuery(1, "feed", 0, 4 * h, w, h, w, h));
+            assertTrue(((List<?>) field(view, "cachedTracks")).isEmpty());
+            var far = service.scrollSnapshot();
+            var delayed = cache.queryNearAsScreenDetections(1, "feed", now, 0, 4 * h, w, h, w, h);
+            assertTrue(delayed.isEmpty());
+            // A worker prepared this scene, but it never reached the renderer.
+            assertEquals(1, cache.queryNearAsScreenDetections(1, "feed", now, 0, 0, w, h, w, h).size());
+            now = SystemClock.uptimeMillis();
+            shift.invoke(service, 0, 4 * h - delta, false, Integer.MAX_VALUE, now, now);
+            assertEquals(delta, service.scrollSnapshot().y());
+            assertFalse(cache.needsViewportQuery(1, "feed", 0, delta, w, h, w, h));
+            assertEquals(1, ((List<?>) field(view, "cachedTracks")).size());
+            var aligned = service.scrollSnapshot();
+            var returned = ContentSpaceRegionCache.forDisplay(cache.selectForFast(delayed, far, aligned));
+            assertEquals(1, returned.size());
+            overlay.updateWorldWithCache(List.of(), returned, w, h, null, 0, 4 * h, 0, 4 * h, w, h);
+            cache.markDisplayed(returned);
+            assertFalse(cache.needsViewportQuery(1, "feed", 0, delta, w, h, w, h));
+            // Admission is immediate. The non-predictive shift interpolates for up to 16 ms.
+            Method sample = view.getClass().getDeclaredMethod("setRenderTimeForTest", long.class);
+            sample.setAccessible(true);
+            sample.invoke(view, SystemClock.uptimeMillis() + 16L);
+            var image = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
+            try {
+                view.draw(new android.graphics.Canvas(image));
+                assertEquals(android.graphics.Color.BLACK, image.getPixel(x, y - delta));
+                assertEquals(0, android.graphics.Color.alpha(image.getPixel(x, y + delta)));
+
+                // Both queries contain one region. The live track must still use the
+                // worker camera while the returned mask uses its own two-axis origin.
+                int dx = w / 3, liveX = w / 4, liveY = 3 * h / 4;
+                var held = cache.queryNearAsScreenDetections(1, "feed", now, 0, delta, w, h, w, h);
+                assertEquals(1, held.size());
+                var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+                var person = new Detection("FACE_FEMALE", "face", .99f,
+                        new BBox(liveX - 40, liveY - 40, 80, 80), true, false);
+                tracker.update(List.of(person));
+                var live = tracker.update(List.of(person));
+                now = SystemClock.uptimeMillis();
+                shift.invoke(service, dx, delta, false, Integer.MAX_VALUE, now, now);
+                var current = service.scrollSnapshot();
+                assertEquals(-dx, current.x());
+                assertEquals(0, current.y());
+                var selected = ContentSpaceRegionCache.forDisplay(cache.selectForFast(held, aligned, current));
+                assertNotSame(held, selected);
+                assertEquals(1, selected.size());
+                overlay.updateWorldWithCache(live, selected, w, h, null, 0, delta, 0, delta, w, h);
+                cache.markDisplayed(selected);
+                sample.invoke(view, SystemClock.uptimeMillis() + 16L);
+                image.eraseColor(android.graphics.Color.TRANSPARENT);
+                view.draw(new android.graphics.Canvas(image));
+                assertReentryPixel(view, image, x + dx, y, true);
+                assertReentryPixel(view, image, liveX + dx, liveY + delta, true);
+                assertReentryPixel(view, image, x + dx, y + delta, false);
+                assertReentryPixel(view, image, liveX, liveY, false);
+                if ("true".equals(androidx.test.platform.app.InstrumentationRegistry.getArguments()
+                        .getString("capture_reentry"))) saveReentryPixels(context, image, "reentry");
+                // A small increment does not query again. Another delayed publication
+                // must still use the returned snapshot, at its original query camera.
+                now = SystemClock.uptimeMillis();
+                int stepX = -w / 10, stepY = -h / 10;
+                shift.invoke(service, stepX, stepY, false, Integer.MAX_VALUE, now, now);
+                var moved = service.scrollSnapshot();
+                assertSame(selected, cache.selectForFast(held, aligned, moved));
+                overlay.updateWorldWithCache(live, selected, w, h, null, 0, delta, 0, delta, w, h);
+                cache.markDisplayed(selected);
+                sample.invoke(view, SystemClock.uptimeMillis() + 16L);
+                image.eraseColor(android.graphics.Color.TRANSPARENT);
+                view.draw(new android.graphics.Canvas(image));
+                assertReentryPixel(view, image, x + dx + stepX, y + stepY, true);
+                assertReentryPixel(view, image, x + dx, y, false);
+                assertReentryPixel(view, image, liveX + dx + stepX, liveY + delta + stepY, true);
+                if ("true".equals(androidx.test.platform.app.InstrumentationRegistry.getArguments()
+                        .getString("capture_reentry"))) saveReentryPixels(context, image, "reentry-shifted");
+                cache.clear();
+                overlay.removeRetiredRegions();
+                image.eraseColor(android.graphics.Color.TRANSPARENT);
+                view.draw(new android.graphics.Canvas(image));
+                assertReentryPixel(view, image, x + dx + stepX, y + stepY, false);
+                assertReentryPixel(view, image, liveX + dx + stepX, liveY + delta + stepY, true);
+            } catch (AssertionError failure) {
+                try { saveReentryPixels(context, image, "reentry-failure"); }
+                catch (Exception problem) { failure.addSuppressed(problem); }
+                throw failure;
+            } finally {
+                image.recycle();
+            }
+        });
     }
 
     private static void assertReentryPixel(android.view.View view, android.graphics.Bitmap image,

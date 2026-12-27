@@ -9,6 +9,7 @@ import com.subhub.app.overlay.RevocableRegions;
 import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.List;
 
@@ -64,7 +65,7 @@ final class ContentSpaceRegionCache {
     private final int[] worldHeights = new int[MAX_ENTRIES];
     private final boolean[] nsfw = new boolean[MAX_ENTRIES];
     private final boolean[] exposed = new boolean[MAX_ENTRIES];
-    private final boolean[] dormantUntilDeparture = new boolean[MAX_ENTRIES];
+    private final BitSet dormantUntilDeparture = new BitSet(MAX_ENTRIES);
     private final boolean[] qualityConfirmedEntries = new boolean[MAX_ENTRIES];
     private final long[] lastEvidenceSourceUptime = new long[MAX_ENTRIES];
     private final CaptureTimeReference[] lastCapture = new CaptureTimeReference[MAX_ENTRIES];
@@ -122,6 +123,7 @@ final class ContentSpaceRegionCache {
     private record Window(Object context, long x, long y, long query) implements RevocableRegions.Origin {}
     private record Display(Window window, Snapshot reentry, CaptureCamera.Pose pose) {}
     private long querySequence;
+    private long lastDepartureQuery;
     private volatile Object context = new Object();
     private volatile Display displayed;
     private long activeDocumentEpoch;
@@ -217,7 +219,7 @@ final class ContentSpaceRegionCache {
                                 // Detail finished first. Keep its geometry and lifetime, but let
                                 // the confirmed live track carry this region across a camera jump.
                                 liveTrackIds[match] = observation.liveTrackId;
-                                dormantUntilDeparture[match] &= observation.deferUntilDeparture;
+                                if (!observation.deferUntilDeparture) dormantUntilDeparture.clear(match);
                                 lastLane[match] = Evidence.COMPLETE;
                             }
                             continue;
@@ -280,7 +282,7 @@ final class ContentSpaceRegionCache {
             boolean knownCoverage = convertScreenToWorld(inspected, cameraX, cameraY,
                     this.sourceWidth, this.sourceHeight, viewportWidth, viewportHeight, inspectedWorld);
             for (int slot = 0; slot < MAX_ENTRIES; slot++) {
-                if (!used[slot] || dormantUntilDeparture[slot]
+                if (!used[slot] || dormantUntilDeparture.get(slot)
                         || observedSceneStamp[slot] == stamp
                         || evidence.sourceUptime <= lastEvidenceSourceUptime[slot]
                         || evidence.lane == Evidence.FAST && qualityConfirmedEntries[slot]
@@ -488,11 +490,12 @@ final class ContentSpaceRegionCache {
         if (size() == 0) return false;
         Display last = displayed;
         Window window = last == null ? null : last.window;
-        return window == null || window.context != context
+        return window == null || window.context != context || window.query < lastDepartureQuery
                 || document != activeDocumentEpoch || !activeSurfaceKey.equals(surface)
                 || !geometryMatches(width, height, displayWidth, displayHeight)
                 || Math.abs(cameraX - window.x) >= Math.max(96L, viewportWidth / 3L)
-                || Math.abs(cameraY - window.y) >= Math.max(96L, viewportHeight / 3L);
+                || Math.abs(cameraY - window.y) >= Math.max(96L, viewportHeight / 3L)
+                || nextDeparted(0, cameraX, cameraY) >= 0;
     }
 
     synchronized List<Detection> queryNearAsScreenDetections(
@@ -519,7 +522,13 @@ final class ContentSpaceRegionCache {
         activateContext(documentEpoch, safeSurface);
         evictExpired(Math.max(0L, nowUptimeMillis), -1L);
         if (size() == 0) return Collections.emptyList();
-        armDormantAfterViewportDeparture(cameraX, cameraY);
+        Window window = new Window(context, cameraX, cameraY, ++querySequence);
+        for (int slot = nextDeparted(0, cameraX, cameraY); slot >= 0;
+                slot = nextDeparted(slot + 1, cameraX, cameraY)) {
+            dormantUntilDeparture.clear(slot);
+            // An unpresented query must not consume the only refresh for a resumed mask.
+            lastDepartureQuery = window.query;
+        }
 
         long horizontalMargin = Math.max(viewportWidth / 2L, 1L);
         long verticalMargin = Math.max(viewportHeight * 2L, 1L);
@@ -540,7 +549,7 @@ final class ContentSpaceRegionCache {
                     int slot = nodeEntrySlots[node];
                     if (candidateStamp[slot] == stamp) continue;
                     candidateStamp[slot] = stamp;
-                    if (!used[slot] || suppressUntilViewportDeparture(slot, cameraX, cameraY)
+                    if (!used[slot] || suppressed(slot)
                             || !intersects(worldXs[slot], worldYs[slot], worldWidths[slot],
                             worldHeights[slot], nearLeft, nearTop, nearRight, nearBottom)) continue;
                     queryCandidateSlots[candidateCount++] = slot;
@@ -551,7 +560,7 @@ final class ContentSpaceRegionCache {
             for (int slot = 0; slot < MAX_ENTRIES; slot++) {
                 if (candidateStamp[slot] == stamp) continue;
                 candidateStamp[slot] = stamp;
-                if (!used[slot] || suppressUntilViewportDeparture(slot, cameraX, cameraY)
+                if (!used[slot] || suppressed(slot)
                         || !intersects(worldXs[slot], worldYs[slot], worldWidths[slot],
                         worldHeights[slot], nearLeft, nearTop, nearRight, nearBottom)) continue;
                 queryCandidateSlots[candidateCount++] = slot;
@@ -561,7 +570,7 @@ final class ContentSpaceRegionCache {
         /* Entries too tall for the bucket index are a bounded broad-phase fallback. */
         for (int slot = 0; slot < MAX_ENTRIES; slot++) {
             if (!used[slot] || candidateStamp[slot] == stamp || !isBroadPhase(slot)
-                    || suppressUntilViewportDeparture(slot, cameraX, cameraY)
+                    || suppressed(slot)
                     || !intersects(worldXs[slot], worldYs[slot], worldWidths[slot],
                     worldHeights[slot], nearLeft, nearTop, nearRight, nearBottom)) continue;
             candidateStamp[slot] = stamp;
@@ -575,7 +584,6 @@ final class ContentSpaceRegionCache {
         long viewTop = cameraY;
         long viewRight = safeAdd(cameraX, viewportWidth);
         long viewBottom = safeAdd(cameraY, viewportHeight);
-        Window window = new Window(context, cameraX, cameraY, ++querySequence);
         Snapshot result = null;
         for (int visibilityPass = 0; visibilityPass < 2; visibilityPass++) {
             boolean wantVisible = visibilityPass == 0;
@@ -931,7 +939,7 @@ final class ContentSpaceRegionCache {
             int worldX, int worldY, int worldWidth, int worldHeight,
             long nowUptimeMillis, int bytes) {
         used[slot] = true;
-        dormantUntilDeparture[slot] = observation.deferUntilDeparture;
+        dormantUntilDeparture.set(slot, observation.deferUntilDeparture);
         inViewContradictions[slot] = 0;
         entryCount++;
         liveTrackIds[slot] = observation.liveTrackId;
@@ -965,8 +973,7 @@ final class ContentSpaceRegionCache {
         if (observation.liveTrackId >= 0 || liveTrackIds[slot] < 0) {
             liveTrackIds[slot] = observation.liveTrackId;
         }
-        dormantUntilDeparture[slot] = dormantUntilDeparture[slot]
-                && observation.deferUntilDeparture;
+        if (!observation.deferUntilDeparture) dormantUntilDeparture.clear(slot);
         qualityConfirmedEntries[slot] |= observation.qualityConfirmed;
         updateEntryValues(slot, observation, worldX, worldY, worldWidth, worldHeight,
                 nowUptimeMillis);
@@ -1045,7 +1052,7 @@ final class ContentSpaceRegionCache {
         renderSourceReferences[slot] = RenderSourceReference.UNKNOWN;
         liveTrackIds[slot] = -1;
         confidences[slot] = 0f;
-        dormantUntilDeparture[slot] = false;
+        dormantUntilDeparture.clear(slot);
         inViewContradictions[slot] = 0;
         used[slot] = false;
         entryCount--;
@@ -1065,11 +1072,11 @@ final class ContentSpaceRegionCache {
             renderSourceReferences[slot] = RenderSourceReference.UNKNOWN;
             liveTrackIds[slot] = -1;
             confidences[slot] = 0f;
-            dormantUntilDeparture[slot] = false;
             inViewContradictions[slot] = 0;
             used[slot] = false;
             entryMetadataBytes[slot] = 0;
         }
+        dormantUntilDeparture.clear();
         Arrays.fill(lastCapture, null);
         Arrays.fill(pendingScale, null);
         Arrays.fill(detailInput, 0);
@@ -1251,30 +1258,21 @@ final class ContentSpaceRegionCache {
                 || first.startsWith("face_") && second.startsWith("face_");
     }
 
-    /** Backfill evidence stays invisible in its source viewport, then arms after departure. */
-    private void armDormantAfterViewportDeparture(long cameraX, long cameraY) {
+    // A short reversal may cross a mask edge without leaving the prefetched window.
+    // Checking for departure is read-only. Only the cache query admits the returned masks.
+    private int nextDeparted(int from, long cameraX, long cameraY) {
         long right = safeAdd(cameraX, viewportWidth);
         long bottom = safeAdd(cameraY, viewportHeight);
-        for (int slot = 0; slot < MAX_ENTRIES; slot++) {
-            if (!used[slot] || !dormantUntilDeparture[slot]) continue;
+        for (int slot = dormantUntilDeparture.nextSetBit(from); slot >= 0;
+                slot = dormantUntilDeparture.nextSetBit(slot + 1)) {
             if (!intersects(worldXs[slot], worldYs[slot], worldWidths[slot], worldHeights[slot],
-                    cameraX, cameraY, right, bottom)) {
-                dormantUntilDeparture[slot] = false;
-            }
+                    cameraX, cameraY, right, bottom)) return slot;
         }
+        return -1;
     }
 
-    /** Backfill evidence stays invisible in its source viewport, then arms after departure. */
-    private boolean suppressUntilViewportDeparture(int slot, long cameraX, long cameraY) {
-        if (withdrawn(slot)) return true;
-        if (!dormantUntilDeparture[slot]) return false;
-        boolean stillInSourceViewport = intersects(
-                worldXs[slot], worldYs[slot], worldWidths[slot], worldHeights[slot],
-                cameraX, cameraY,
-                safeAdd(cameraX, viewportWidth), safeAdd(cameraY, viewportHeight));
-        if (stillInSourceViewport) return true;
-        dormantUntilDeparture[slot] = false;
-        return false;
+    private boolean suppressed(int slot) {
+        return withdrawn(slot) || dormantUntilDeparture.get(slot);
     }
 
     private static boolean intersects(int x, int y, int width, int height,
