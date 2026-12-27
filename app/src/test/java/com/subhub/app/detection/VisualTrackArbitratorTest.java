@@ -32,14 +32,16 @@ public final class VisualTrackArbitratorTest {
         var tracks = tracker.update(List.of(small, large), 1_100_000_000L);
         assertEquals(1, tracks.size());
         assertEquals(original.getId(), large.getTrackId());
-        assertEquals(2, original.getFramesTracked());
+        assertEquals(1, original.getFramesTracked());
+        assertEquals(2, tracks.get(0).getFramesTracked());
         assertEquals(new BBox(140, 0, 100, 40), original.getBox());
-        var render = VisualTrackArbitrator.arbitrate(tracks, List.of(small, large)).tracks();
+        var render = VisualTrackArbitrator.arbitrate(tracks).tracks();
         assertEquals(1, render.size());
         assertEquals(original.getId(), render.get(0).getId());
         assertEquals(new BBox(140, -120, 100, 160), render.get(0).worldLayerExtent(480, 480));
         tracker.offsetActiveTracks(0, 220, 480, 480);
-        assertEquals(new BBox(140, 200, 100, 60), original.getRawBox());
+        assertEquals(new BBox(140, 200, 100, 60), tracker.activeTracks().get(0).getRawBox());
+        assertEquals(new BBox(140, 0, 100, 40), original.getRawBox());
         assertEquals(original.getRawBox(), original.getBox());
     }
 
@@ -55,6 +57,26 @@ public final class VisualTrackArbitratorTest {
             assertEquals(1, result.tracks().size());
             assertEquals(new BBox(140, -20, 100, 60), result.tracks().get(0).worldLayerExtent(480, 480));
         }
+    }
+
+    @Test public void hideOnlyMissesFullyCoveredInTheSameCoordinates() {
+        var small = new TrackedObject(1, strip(160), 1L);
+        small.miss(null);
+        BBox visible = new BBox(100, 0, 200, 140);
+        var current = new Detection("FACE_FEMALE", "face", .96f, visible, true, true);
+        // The visible strip fits, but on reversal the old observation extends above it.
+        assertEquals(2, VisualTrackArbitrator.arbitrate(
+                List.of(small, new TrackedObject(2, current, 2L))).tracks().size());
+        var inner = tracked(1, new BBox(140, 0, 100, 40), 5);
+        inner.miss(null);
+        var outer = new TrackedObject(2, current, 2L);
+        var result = VisualTrackArbitrator.arbitrate(List.of(inner, outer));
+        assertEquals(1, result.tracks().size());
+        assertEquals(2, result.tracks().get(0).getId());
+        assertEquals(1, result.suppressed());
+        var other = current.withRenderSourceReference(RenderSourceReference.unmeasuredFrame());
+        assertEquals(2, VisualTrackArbitrator.arbitrate(
+                List.of(inner, new TrackedObject(2, other, 2L))).tracks().size());
     }
 
     private static Detection strip(int height) {

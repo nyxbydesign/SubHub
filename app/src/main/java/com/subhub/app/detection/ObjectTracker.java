@@ -4,15 +4,16 @@ import com.subhub.app.capture.ImageTime;
 
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
 import java.util.HashSet;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
-/** Greedy IoU/distance tracker that keeps censor boxes stable between inference frames. */
+/**
+ * Owns live identities. Each update publishes a detached observation of that frame.
+ * Confirmations, motion and expiry advance at most once per identity per update.
+ */
 public final class ObjectTracker {
     private static final float IOU_THRESHOLD = 0.20f;
     private static final float MAX_VELOCITY_PER_MS = 3f;
@@ -35,128 +36,123 @@ public final class ObjectTracker {
 
     /** Local time expires tracks. Only comparable producer times measure projection motion. */
     public synchronized List<TrackedObject> update(List<Detection> detections, long nowNanos, ImageTime time) {
-        List<MatchCandidate> candidates = new ArrayList<>();
-        for (int detectionIndex = 0; detectionIndex < detections.size(); detectionIndex++) {
-            Detection detection = detections.get(detectionIndex);
-            // Asynchronous detail has its own source, lifetime and display handoff. Reject
-            // a mixed batch before applying any matches or advancing the live miss clock.
+        for (Detection detection : detections) {
             if (detection.getSource() == Detection.ObservationSource.QUALITY_VISUAL) {
                 throw new IllegalArgumentException("Supplemental coverage cannot update live tracks");
             }
-            for (TrackedObject track : tracks.values()) {
-                // Classification may flicker between adjacent NudeNet labels for the same region.
-                // Spatial continuity owns the identity so one stable image cannot create a new
-                // censor (and a new ledger event) merely because its label changed for one frame.
-                if (!canShareIdentity(detection, track)) continue;
-                boolean identityHint = detection.getTrackId() == track.getId();
-                float score = identityHint ? 3f : matchScore(detection, track, nowNanos, time,
-                        config.getMaxExtrapolationMs());
-                if (score >= IOU_THRESHOLD) {
-                    candidates.add(new MatchCandidate(detectionIndex, track.getId(), score));
-                }
-            }
         }
-        candidates.sort(Comparator.comparing(MatchCandidate::getScore).reversed());
 
-        boolean[] matchedDetections = new boolean[detections.size()];
-        Set<Integer> matchedTracks = new HashSet<>();
-        for (MatchCandidate candidate : candidates) {
-            if (matchedDetections[candidate.detectionIndex]
-                    || matchedTracks.contains(candidate.trackId)) continue;
-            Detection detection = detections.get(candidate.detectionIndex);
-            TrackedObject track = tracks.get(candidate.trackId);
-            if (track == null) continue;
+        // Source-pose matches take precedence. Clipping at the current viewport can
+        // make two different regions look identical, so never compete for them again.
+        TrackedObject[] owners = new TrackedObject[detections.size()];
+        Set<TrackedObject> claimed = new HashSet<>();
+        for (int i = 0; i < owners.length; i++) {
+            Detection hit = detections.get(i);
+            TrackedObject prior = tracks.get(hit.getTrackId());
+            if (canShareIdentity(hit, prior) && claimed.add(prior)) owners[i] = prior;
+        }
+        matchRemaining(detections, owners, claimed, nowNanos, time);
+        for (int i = 0; i < owners.length; i++) {
+            if (owners[i] == null) continue;
+            Detection hit = detections.get(i);
+            observe(owners[i], hit, nowNanos, time);
+            hit.setTrackId(owners[i].getId());
+        }
 
-            float interval = track.motionInterval(nowNanos, time);
-            float elapsedMs = Math.max(1f, interval);
-            float measuredX = clamp(
-                    (detection.getBox().getCenterX() - track.getRawBox().getCenterX()) / elapsedMs,
-                    -MAX_VELOCITY_PER_MS,
-                    MAX_VELOCITY_PER_MS);
-            float measuredY = clamp(
-                    (detection.getBox().getCenterY() - track.getRawBox().getCenterY()) / elapsedMs,
-                    -MAX_VELOCITY_PER_MS,
-                    MAX_VELOCITY_PER_MS);
-            float velocitySmoothing = config.getVelocitySmoothing();
-            float dx = track.getVelocityX() * (1f - velocitySmoothing)
-                    + measuredX * velocitySmoothing;
-            float dy = track.getVelocityY() * (1f - velocitySmoothing)
-                    + measuredY * velocitySmoothing;
-            if (time != null && interval == 0f) dx = dy = 0f;
-            // Text geometry is already screen-aligned. Smoothing makes a corrected OCR bar trail
-            // behind its text and remain visibly displaced for several frames.
-            BBox rendered = "text_smut".equals(detection.getCategory())
-                    ? detection.getBox()
-                    : config.isMotionPrediction()
-                            ? smooth(track.getBox(), detection.getBox(),
-                                    config.getTrackingSmoothing())
-                            : smoothEventOwnedGeometry(track.getBox(), detection,
-                                    config.getTrackingSmoothing());
-            track.update(detection, rendered, dx, dy, nowNanos);
+        // A region expiring on this very frame cannot consume a new observation.
+        // Equal clock readings are possible across updates and do not imply a match.
+        tracks.values().removeIf(t -> !claimed.contains(t) && expiredAfterMiss(t, nowNanos, time));
+        List<TrackedObject> frame = new ArrayList<>(tracks.size());
+        for (TrackedObject track : tracks.values()) {
+            if (track.isActive() && track.isVisible()) frame.add(track.snapshot());
+        }
+        for (int i = 0; i < owners.length; i++) {
+            Detection hit = detections.get(i);
+            if (owners[i] != null || !(hit.getConfidence() >= config.getConfidenceThreshold())) continue;
+            TrackedObject owner = supportOwner(hit, frame);
+            if (owner != null) {
+                hit.setTrackId(owner.getId());
+                owner.includeCoverage(hit);
+                continue;
+            }
+            // Native anchored text has already survived two independent scans.
+            boolean visible = !"text_smut".equals(hit.getCategory()) || hit.getAnchorKey() != null;
+            int id = nextId++;
+            TrackedObject track = new TrackedObject(id, hit, nowNanos, visible);
             track.stampImage(time);
-            detection.setTrackId(track.getId());
-            matchedDetections[candidate.detectionIndex] = true;
-            matchedTracks.add(track.getId());
+            tracks.put(id, track);
+            hit.setTrackId(id);
+            if (visible) frame.add(track.snapshot());
         }
-
-        for (int index = 0; index < detections.size(); index++) {
-            Detection detection = detections.get(index);
-            if (!matchedDetections[index]
-                    && detection.getConfidence() >= config.getConfidenceThreshold()) {
-                TrackedObject hinted = tracks.get(detection.getTrackId());
-                if (canShareIdentity(detection, hinted)) {
-                    // A second observation linked to an identity already consumed this update is
-                    // supporting evidence, never permission to create a parallel censor.
-                    detection.setTrackId(hinted.getId());
-                    continue;
-                }
-                TrackedObject covering = coveringTrack(detection);
-                if (covering != null) {
-                    // Effects such as blur, mosaic, labels, and static can produce several nested
-                    // model boxes when a display capture includes the overlay. Keep the existing
-                    // stable region instead of recursively spawning censor-on-censor tracks.
-                    detection.setTrackId(covering.getId());
-                    continue;
-                }
-                int id = nextId++;
-                // Visual model results have already passed class-specific confidence and
-                // ambiguity filters, so hiding them until the next expensive screenshot adds a
-                // complete capture interval of latency. Anchored accessibility text has also
-                // already survived TextDetectionStabilizer's two independent classifier scans.
-                // Only unanchored text keeps the tracker's own second-observation gate.
-                boolean visibleImmediately = !"text_smut".equals(detection.getCategory())
-                        || detection.getAnchorKey() != null;
-                TrackedObject track = new TrackedObject(
-                        id, detection, nowNanos, visibleImmediately);
-                track.stampImage(time);
-                tracks.put(id, track);
-                detection.setTrackId(id);
-            }
-        }
-
-        Iterator<Map.Entry<Integer, TrackedObject>> iterator = tracks.entrySet().iterator();
-        while (iterator.hasNext()) {
-            TrackedObject track = iterator.next().getValue();
-            if (matchedTracks.contains(track.getId()) || track.getLastSeenNanos() == nowNanos) continue;
-            if (time != null && track.motionInterval(nowNanos, time) == 0f) track.resetVelocity();
-            BBox predicted = config.isMotionPrediction() && track.getFramesMissing() < 4
-                    ? track.predict(nowNanos, config.getMaxExtrapolationMs(), time)
-                    : null;
-            track.miss(predicted, time);
-            float ageSeconds = (nowNanos - track.getLastSeenNanos()) / 1_000_000_000f;
-            if ((!track.isVisible() && track.getFramesMissing() >= 1)
-                    || (track.getFramesMissing() >= config.getMinRemoveFrames()
-                    && ageSeconds > config.getTrackMaxAgeSeconds())) {
-                iterator.remove();
-            }
-        }
-        return activeTracks();
+        return Collections.unmodifiableList(frame);
     }
 
+    private record Match(int index, TrackedObject track, float score) {}
+
+    private void matchRemaining(List<Detection> detections, TrackedObject[] owners,
+            Set<TrackedObject> claimed, long nowNanos, ImageTime time) {
+        if (claimed.size() == tracks.size() || claimed.size() == owners.length) return;
+        List<Match> matches = new ArrayList<>();
+        for (int i = 0; i < owners.length; i++) {
+            if (owners[i] != null) continue;
+            Detection hit = detections.get(i);
+            for (TrackedObject track : tracks.values()) {
+                if (claimed.contains(track) || !canShareIdentity(hit, track)) continue;
+                float score = matchScore(hit, track, nowNanos, time, config.getMaxExtrapolationMs());
+                if (score >= IOU_THRESHOLD) matches.add(new Match(i, track, score));
+            }
+        }
+        matches.sort((a, b) -> Float.compare(b.score, a.score));
+        for (Match match : matches) {
+            if (owners[match.index] == null && claimed.add(match.track)) owners[match.index] = match.track;
+        }
+    }
+
+    private void observe(TrackedObject track, Detection detection, long nowNanos, ImageTime time) {
+        float interval = track.motionInterval(nowNanos, time);
+        float elapsedMs = Math.max(1f, interval);
+        float measuredX = clamp(
+                (detection.getBox().getCenterX() - track.getRawBox().getCenterX()) / elapsedMs,
+                -MAX_VELOCITY_PER_MS,
+                MAX_VELOCITY_PER_MS);
+        float measuredY = clamp(
+                (detection.getBox().getCenterY() - track.getRawBox().getCenterY()) / elapsedMs,
+                -MAX_VELOCITY_PER_MS,
+                MAX_VELOCITY_PER_MS);
+        float velocitySmoothing = config.getVelocitySmoothing();
+        float dx = track.getVelocityX() * (1f - velocitySmoothing)
+                + measuredX * velocitySmoothing;
+        float dy = track.getVelocityY() * (1f - velocitySmoothing)
+                + measuredY * velocitySmoothing;
+        if (time != null && interval == 0f) dx = dy = 0f;
+        // Text geometry is already screen-aligned. Smoothing makes a corrected OCR bar trail
+        // behind its text and remain visibly displaced for several frames.
+        BBox rendered = "text_smut".equals(detection.getCategory())
+                ? detection.getBox()
+                : config.isMotionPrediction()
+                        ? smooth(track.getBox(), detection.getBox(),
+                                config.getTrackingSmoothing())
+                        : smoothEventOwnedGeometry(track.getBox(), detection,
+                                config.getTrackingSmoothing());
+        track.update(detection, rendered, dx, dy, nowNanos);
+        track.stampImage(time);
+    }
+
+    private boolean expiredAfterMiss(TrackedObject track, long nowNanos, ImageTime time) {
+        if (time != null && track.motionInterval(nowNanos, time) == 0f) track.resetVelocity();
+        BBox predicted = config.isMotionPrediction() && track.getFramesMissing() < 4
+                ? track.predict(nowNanos, config.getMaxExtrapolationMs(), time) : null;
+        track.miss(predicted, time);
+        float ageSeconds = (nowNanos - track.getLastSeenNanos()) / 1_000_000_000f;
+        return !track.isVisible() || (track.getFramesMissing() >= config.getMinRemoveFrames()
+                && ageSeconds > config.getTrackMaxAgeSeconds());
+    }
+
+    /** Detached primary evidence for the next source comparison, excluding display-only regions. */
     public synchronized List<TrackedObject> activeTracks() {
         List<TrackedObject> active = new ArrayList<>();
         for (TrackedObject track : tracks.values()) {
-            if (track.isActive() && track.isVisible()) active.add(track);
+            if (track.isActive() && track.isVisible()) active.add(track.snapshot());
         }
         return Collections.unmodifiableList(active);
     }
@@ -232,9 +228,14 @@ public final class ObjectTracker {
         return iou;
     }
 
-    private TrackedObject coveringTrack(Detection detection) {
+    private static TrackedObject supportOwner(Detection detection, Iterable<TrackedObject> frame) {
+        if (detection.getTrackId() >= 0) {
+            for (TrackedObject track : frame) {
+                if (track.getId() == detection.getTrackId() && canShareIdentity(detection, track)) return track;
+            }
+        }
         BBox candidate = detection.getBox();
-        for (TrackedObject track : tracks.values()) {
+        for (TrackedObject track : frame) {
             if (!canShareIdentity(detection, track) || track.getFramesTracked() < 2) continue;
             BBox existing = track.getBox();
             int left = Math.max(candidate.getX(), existing.getX());
@@ -243,6 +244,10 @@ public final class ObjectTracker {
             int bottom = Math.min(candidate.getBottom(), existing.getBottom());
             if (right <= left || bottom <= top) continue;
             long intersection = (long) (right - left) * (bottom - top);
+            // A missed image has no pixels from this frame. It can guard against
+            // recursive hits inside its mask, but cannot stand in for a larger one.
+            if (track.getFramesMissing() > 0 && !"text_smut".equals(track.getCategory())
+                    && intersection < candidate.getArea()) continue;
             long smaller = Math.min(candidate.getArea(), existing.getArea());
             float containment = smaller > 0 ? (float) intersection / smaller : 0f;
             if (containment >= 0.70f || candidate.intersectionOverUnion(existing) >= 0.45f) {
@@ -285,19 +290,5 @@ public final class ObjectTracker {
 
     private static float clamp(float value, float minimum, float maximum) {
         return Math.max(minimum, Math.min(maximum, value));
-    }
-
-    private static final class MatchCandidate {
-        private final int detectionIndex;
-        private final int trackId;
-        private final float score;
-
-        private MatchCandidate(int detectionIndex, int trackId, float score) {
-            this.detectionIndex = detectionIndex;
-            this.trackId = trackId;
-            this.score = score;
-        }
-
-        private float getScore() { return score; }
     }
 }

@@ -15,6 +15,9 @@ public final class TrackedObject {
     private record Partial(BBox rendered, BBox raw, BBox prediction, long dx, long dy,
             int width, int height) {}
     private Partial partial;
+    // Only the detached frame may carry additional coverage from that same image.
+    private BBox displayBox;
+    private Detection.Edge displayEdge;
     private float confidence;
     private long lastSeenNanos;
     private ImageTime imageTime;
@@ -61,6 +64,8 @@ public final class TrackedObject {
         box = source.box;
         rawBox = source.rawBox;
         partial = source.partial;
+        displayBox = source.displayBox;
+        displayEdge = source.displayEdge;
         renderSourceReference = source.renderSourceReference;
         confidence = source.confidence;
         lastSeenNanos = source.lastSeenNanos;
@@ -84,14 +89,23 @@ public final class TrackedObject {
     public BBox getBox() { return box; }
     public BBox getRawBox() { return rawBox; }
 
+    /** Additional coverage has no independent velocity or confirmation evidence. */
+    public boolean hasAdditionalCoverage() { return displayBox != null; }
+    public BBox getDisplayBox() { return displayBox == null ? box : displayBox; }
+
     /** Source pixels used by both world projection and coverage checks before projection. */
     public BBox getWorldRenderInput() {
+        if (displayBox != null) return displayBox;
         return renderSourceReference.isKnown() ? rawBox : box;
     }
 
     /** World layers move between detector commits. Clip at draw time so a reversal
      * can reveal the rest of the same observation without changing tracker bounds. */
     public BBox worldLayerExtent(int width, int height) {
+        if (displayBox != null) {
+            return displayEdge != null && displayEdge.width() == width && displayEdge.height() == height
+                    ? displayEdge.extent() : displayBox;
+        }
         BBox visibleBox = getWorldRenderInput();
         if (!active || partial == null || partial.width != width || partial.height != height
                 || visibleBox.getArea() == 0) return visibleBox;
@@ -136,6 +150,8 @@ public final class TrackedObject {
         rendered.box = geometrySource.box;
         rendered.rawBox = geometrySource.rawBox;
         rendered.partial = geometrySource.partial;
+        rendered.displayBox = geometrySource.displayBox;
+        rendered.displayEdge = geometrySource.displayEdge;
         rendered.renderSourceReference = geometrySource.renderSourceReference;
         rendered.predictionOriginBox = geometrySource.predictionOriginBox;
         rendered.confidence = Math.max(confidence, geometrySource.confidence);
@@ -230,24 +246,52 @@ public final class TrackedObject {
         if (partial == null || partial.width != width || partial.height != height
                 || !box.equals(strip) || !rawBox.equals(strip)) return false;
         BBox current = worldLayerExtent(width, height);
-        return extent.getArea() > current.getArea()
-                && extent.getX() <= current.getX() && extent.getY() <= current.getY()
-                && extent.getRight() >= current.getRight() && extent.getBottom() >= current.getBottom();
+        return extent.getArea() > current.getArea() && contains(extent, current);
     }
 
-    /** A nested detection attributed to this same live track can support its display. */
-    TrackedObject withCoveredEdge(Detection extra) {
+    /**
+     * A second, independently qualified hit may enclose the primary observation.
+     * Preserve the actual observed extent for this frame alone. Never infer a
+     * bounding union or transfer the primary identity's history to this region.
+     */
+    void includeCoverage(Detection extra) {
+        if (framesMissing != 0 || observationSource != Detection.ObservationSource.VISUAL
+                || extra.getSource() != observationSource || category.startsWith("text_")
+                || extra.getCategory().startsWith("text_")
+                || renderSourceReference != extra.getRenderSourceReference()) return;
+        BBox visible = extra.getBox();
         Detection.Edge edge = extra.edge();
-        if (edge != null && framesMissing == 0 && id == extra.getTrackId()
-                && observationSource == Detection.ObservationSource.VISUAL
-                && extra.getSource() == observationSource && category.equals(extra.getCategory())
-                && renderSourceReference == extra.getRenderSourceReference()
-                && canExtendStrip(extra.getBox(), edge.extent(), edge.width(), edge.height())) {
-            TrackedObject rendered = snapshot();
-            rendered.partial = observedPartial(extra, box);
-            return rendered;
-        }
-        return this;
+        BBox current = getWorldRenderInput();
+        if (!contains(visible, current) || !contains(visible, box) || !contains(visible, rawBox)) return;
+        // Do not infer cross-category correspondence from matching clipped strips.
+        if (current.equals(visible) && !category.equals(extra.getCategory())) return;
+        if (displayEdge != null && edge != null
+                && (edge.width() != displayEdge.width() || edge.height() != displayEdge.height())) return;
+        if (edge != null && partial != null
+                && (edge.width() != partial.width || edge.height() != partial.height)) return;
+        BBox prior = observedExtent();
+        BBox extent = edge == null ? visible : edge.extent();
+        if (extent.getArea() <= prior.getArea() || !contains(extent, prior)) return;
+        displayBox = visible;
+        displayEdge = edge;
+    }
+
+    /** Visible strips alone do not prove containment if the user scrolls back. */
+    boolean coversMiss(TrackedObject missed) {
+        return framesMissing == 0 && missed.framesMissing > 0
+                && renderSourceReference == missed.renderSourceReference
+                && contains(getWorldRenderInput(), missed.getWorldRenderInput())
+                && contains(observedExtent(), missed.observedExtent());
+    }
+
+    private BBox observedExtent() {
+        if (displayBox != null) return displayEdge == null ? displayBox : displayEdge.extent();
+        return partial == null ? getWorldRenderInput() : worldLayerExtent(partial.width, partial.height);
+    }
+
+    private static boolean contains(BBox outer, BBox inner) {
+        return outer.getX() <= inner.getX() && outer.getY() <= inner.getY()
+                && outer.getRight() >= inner.getRight() && outer.getBottom() >= inner.getBottom();
     }
 
     /** Render-only duplicate selection must preserve the winning track's age and identity. */
@@ -259,6 +303,8 @@ public final class TrackedObject {
                         edge.width, edge.height)) return this;
         TrackedObject rendered = snapshot();
         rendered.partial = edge;
+        rendered.displayBox = null;
+        rendered.displayEdge = null;
         return rendered;
     }
 
@@ -271,6 +317,8 @@ public final class TrackedObject {
     }
 
     void offset(int dx, int dy, int frameWidth, int frameHeight) {
+        displayBox = null;
+        displayEdge = null;
         Partial prior = partial;
         if (prior != null && (prior.width != frameWidth || prior.height != frameHeight)) prior = null;
         BBox rendered = prior == null ? box : prior.rendered;

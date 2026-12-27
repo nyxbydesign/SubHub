@@ -503,14 +503,6 @@ public final class ScreenCaptureService extends Service {
         }
     }
 
-    // The tracker mutates active objects in place on the next inference. Queued
-    // geometry must continue to describe the bitmap that owns this presentation.
-    static List<TrackedObject> presentationTracks(List<TrackedObject> tracks) {
-        List<TrackedObject> snapshots = new java.util.ArrayList<>(tracks.size());
-        for (TrackedObject track : tracks) snapshots.add(track.snapshot());
-        return snapshots;
-    }
-
     /** Managed callbacks never choose the process-wide legacy popup singleton. */
     private PopupStormManager popupManager() {
         if (managedAttachment == null) return PopupStormManager.get();
@@ -944,7 +936,6 @@ public final class ScreenCaptureService extends Service {
                     height);
             }
             String diagnosticText = diagnosticsOverlayText(diagnostics);
-            List<TrackedObject> displayTracks = presentationTracks(tracks);
             Bitmap overlayFrame = overlayNeedsSourceFrame ? candidate.detachBitmap() : null;
             Runnable overlayFrameRelease = overlayFrame == null ? null
                     : () -> candidate.releaseDetachedBitmap(overlayFrame);
@@ -964,10 +955,10 @@ public final class ScreenCaptureService extends Service {
                     publishDiagnostics(diagnosticText);
                     overlay.setTapSource(false, admitted.tapScope);
                     if (overlayFrameRelease == null) {
-                        overlay.update(displayTracks, width, height, overlayFrame);
+                        overlay.update(tracks, width, height, overlayFrame);
                     } else {
                         overlay.updatePooledFrame(
-                                displayTracks, width, height, overlayFrame, overlayFrameRelease);
+                                tracks, width, height, overlayFrame, overlayFrameRelease);
                     }
                     updateDiagnostics(() -> DiagnosticsRepository.recordPublishDelay(DIAGNOSTICS_MODE,
                             SystemClock.uptimeMillis() - candidate.acquiredAtUptimeMillis));

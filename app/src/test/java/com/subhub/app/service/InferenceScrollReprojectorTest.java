@@ -44,6 +44,10 @@ public final class InferenceScrollReprojectorTest {
             var track = tracker.update(List.of(edge.withRenderSourceReference(
                     RenderSourceReference.UNKNOWN)), 1_000_000_000L).get(0);
             tracker.offsetActiveTracks(0, 25, 250, 500);
+            assertEquals(edge.getBox(), track.getBox());
+            var returned = tracker.activeTracks().get(0);
+            assertEquals(track.getId(), returned.getId());
+            track = returned;
             assertEquals(new BBox(50, 10, 150, 30), track.getBox());
             assertEquals(track.getBox(), track.getRawBox());
             assertEquals(origin, track.getObservationSource());
@@ -75,6 +79,10 @@ public final class InferenceScrollReprojectorTest {
             var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
             var track = tracker.update(result, 1_000_000_000L).get(0);
             tracker.offsetActiveTracks(0, 50, 500, 1000);
+            assertEquals(fused.getBox(), track.getBox());
+            var returned = tracker.activeTracks().get(0);
+            assertEquals(track.getId(), returned.getId());
+            track = returned;
             assertEquals(image.getBox(), track.getRawBox());
             assertEquals(image.getBox(), track.getBox());
         }
@@ -92,6 +100,10 @@ public final class InferenceScrollReprojectorTest {
         var track = tracker.update(projected, 1_000_000_000L).get(0);
         assertEquals(new BBox(100, 0, 300, 20), track.getBox());
         tracker.offsetActiveTracks(0, 50, 500, 1000);
+        assertEquals(projected.get(0).getBox(), track.getBox());
+        var returned = tracker.activeTracks().get(0);
+        assertEquals(track.getId(), returned.getId());
+        track = returned;
         assertEquals(new BBox(100, 10, 300, 60), track.getBox());
         assertEquals(Detection.ObservationSource.OCR, track.getObservationSource());
     }

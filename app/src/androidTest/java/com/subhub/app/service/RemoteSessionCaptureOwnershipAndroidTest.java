@@ -299,7 +299,7 @@ public class RemoteSessionCaptureOwnershipAndroidTest {
         try {
             for (int i = 1; i <= 3; i++) {
                 int frame = i;
-                var snapshot = ScreenCaptureService.presentationTracks(tracks);
+                var snapshot = tracker.activeTracks();
                 service.postFramePublication(scope, () -> shown.add(snapshot.get(0).getBox().getY()),
                         () -> discarded.add(frame));
                 tracker.offsetActiveTracks(0, -20, 500, 1000);
@@ -310,7 +310,8 @@ public class RemoteSessionCaptureOwnershipAndroidTest {
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
         assertEquals(List.of(160), shown);
         assertEquals(List.of(1, 2), discarded);
-        assertEquals(140, tracks.get(0).getBox().getY());
+        assertEquals(200, tracks.get(0).getBox().getY());
+        assertEquals(140, tracker.activeTracks().get(0).getBox().getY());
     }
 
     @FrameOnly @Test public void queuedFrameRejectsAChangedPactWithoutRenderingOrClearingTheNewTapMap() throws Exception {

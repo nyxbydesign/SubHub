@@ -3606,7 +3606,6 @@ final class AccessibilityLegacyPipeline {
                 ? RenderSourceReference.unmeasuredFrame() : measuredReference;
         ScrollPosition alignment;
         List<TrackedObject> tracks;
-        List<Detection> referenced;
         synchronized (sceneLifecycleLock) {
             // A capture can pass its entry guard immediately before a calibration fence.
             // Recheck under the same lock as that fence, including non-transactional scenes.
@@ -3624,7 +3623,7 @@ final class AccessibilityLegacyPipeline {
                     visualDetections, textSources, width, height, viewport.width(), viewport.height(),
                     requestedScrollX, requestedScrollY, alignment.scrollX, alignment.scrollY);
             // Opaque provenance follows raw observations; tracking never consumes its values.
-            referenced = new ArrayList<>(detections.size());
+            List<Detection> referenced = new ArrayList<>(detections.size());
             for (Detection detection : detections) {
                 referenced.add(detection.getSource() == Detection.ObservationSource.VISUAL
                         && !"text_smut".equals(detection.getCategory())
@@ -3633,7 +3632,7 @@ final class AccessibilityLegacyPipeline {
             }
             tracks = tracker.update(referenced);
         }
-        VisualTrackArbitrator.Result renderArbitration = VisualTrackArbitrator.arbitrate(tracks, referenced);
+        VisualTrackArbitrator.Result renderArbitration = VisualTrackArbitrator.arbitrate(tracks);
         List<TrackedObject> renderTracks = renderArbitration.tracks();
         Rect cacheViewport = viewport;
         LateQualityPresentation lateQualityForScene = peekLateQualityForFast(

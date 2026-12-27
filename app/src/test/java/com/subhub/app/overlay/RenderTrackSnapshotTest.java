@@ -122,8 +122,11 @@ public final class RenderTrackSnapshotTest {
             assertEquals(observed, RenderTrackSnapshot.fromWorld(
                     live, -dx, -dy, 300, 300, 300, 300).box());
             tracker.offsetActiveTracks(-dx, -dy, 300, 300);
-            assertEquals(observed, live.getBox());
-            assertEquals(observed, live.getRawBox());
+            assertEquals(edge.getBox(), live.getBox());
+            var returned = tracker.activeTracks().get(0);
+            assertEquals(first.getId(), returned.getId());
+            assertEquals(observed, returned.getBox());
+            assertEquals(observed, returned.getRawBox());
         }
     }
 

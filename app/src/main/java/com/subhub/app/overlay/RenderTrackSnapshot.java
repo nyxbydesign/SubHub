@@ -21,13 +21,13 @@ final class RenderTrackSnapshot {
     private final float projectedMillis;
 
     static RenderTrackSnapshot from(TrackedObject track) {
+        BBox display = track.getDisplayBox();
+        boolean ownMotion = !track.hasAdditionalCoverage();
         return new RenderTrackSnapshot(
-                track.getId(),
-                track.getCategory(),
-                track.getBox(),
-                track.getVelocityX(),
-                track.getVelocityY(), false, track.getRenderSourceReference(),
-                false, track.getBox(), false, track.getId(), track.getProjectedMillis());
+                track.getId(), track.getCategory(), display,
+                ownMotion ? track.getVelocityX() : 0f,
+                ownMotion ? track.getVelocityY() : 0f, false, track.getRenderSourceReference(),
+                false, display, false, track.getId(), track.getProjectedMillis());
     }
 
     static RenderTrackSnapshot fromWorld(

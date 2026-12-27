@@ -210,6 +210,41 @@ public final class CensorTapGeometryAndroidTest {
         }, new Rect(135, 175, 175, 195), true, view -> view.offsetContent(0, 220, false), true);
     }
 
+    @Test public void nestedImageRevealsItsFullMaskAndTapAreaOnReversal() {
+        InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        withView(0f, view -> {
+            BBox small = new BBox(130, 200, 60, 60);
+            BBox large = new BBox(60, 80, 200, 240);
+            var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+            var first = tracker.update(List.of(region(small, "face", null))).get(0);
+            tracker.offsetActiveTracks(0, -180, WIDTH, HEIGHT);
+            var masks = tracker.update(List.of(
+                    region(small, "face", null).project(small, 0, -180, WIDTH, HEIGHT),
+                    region(large, "face", null).project(large, 0, -180, WIDTH, HEIGHT)));
+            assertEquals(1, masks.size());
+            assertEquals(first.getId(), masks.get(0).getId());
+            assertEquals(new BBox(130, 20, 60, 60), masks.get(0).getRawBox());
+            view.offsetContent(0, -180, false);
+            view.setWorldTracksAndCache(VisualTrackArbitrator.arbitrate(masks).tracks(), List.of(),
+                    WIDTH, HEIGHT, null, 0, 180, 0, 0, WIDTH, HEIGHT, null);
+        }, new Rect(135, 105, 175, 125), true, view -> view.offsetContent(0, 180, false), true);
+    }
+
+    @Test public void projectionUsesOnlyTheEnclosingHitFromItsOwnQueuedFrame() {
+        InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        withView(0f, view -> {
+            BBox small = new BBox(130, 200, 60, 60);
+            BBox large = new BBox(60, 80, 200, 240);
+            var tracker = new ObjectTracker(DetectorConfig.builder().build());
+            tracker.update(List.of(region(small, "face", null)));
+            var queued = tracker.update(List.of(region(small, "face", null), region(large, "face", null)));
+            var next = tracker.update(List.of(region(small, "face", null)));
+            assertEquals(1, queued.size());
+            assertEquals(small, next.get(0).getDisplayBox());
+            view.setTracks(queued, WIDTH, HEIGHT, null);
+        }, new Rect(135, 105, 175, 125));
+    }
+
     @Test public void identicalEdgeStripsRevealTheLargerObservationOnReversal() {
         InstrumentationRegistry.getInstrumentation().getUiAutomation();
         withView(0f, view -> {

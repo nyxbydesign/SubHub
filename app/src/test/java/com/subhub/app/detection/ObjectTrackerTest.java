@@ -21,6 +21,9 @@ public final class ObjectTrackerTest {
             TrackedObject track = tracker.update(List.of(text ? textDetection(source) : detection(source)),
                     1_000_000_000L).get(0);
             tracker.offsetActiveTracks(-100, -160, 200, 300);
+            assertEquals(source, track.getBox());
+            int id = track.getId();
+            track = tracker.activeTracks().get(0);
             BBox strip = new BBox(0, 0, 30, 20);
             assertEquals(strip, track.getBox());
             TrackedObject evidence = track.snapshotOffsetToViewport(100, 160, 200, 300);
@@ -28,14 +31,16 @@ public final class ObjectTrackerTest {
             assertEquals(strip, track.getBox());
             tracker.update(List.of(), 1_020_000_000L);
             tracker.offsetActiveTracks(50, 80, 200, 300);
+            track = tracker.activeTracks().get(0);
             assertEquals(new BBox(0, 0, 80, 100), track.getBox());
             tracker.offsetActiveTracks(50, 80, 200, 300);
+            track = tracker.activeTracks().get(0);
             assertEquals(source, track.getBox());
             assertEquals(source, track.getRawBox());
             assertEquals(source, track.predict(1_030_000_000L, 50f));
             assertEquals(1, track.getFramesMissing());
             assertEquals(1_000_000_000L, track.getLastSeenNanos());
-            assertEquals(track.getId(), tracker.activeTracks().get(0).getId());
+            assertEquals(id, track.getId());
         }
     }
 
@@ -85,12 +90,16 @@ public final class ObjectTrackerTest {
         var clock = new com.subhub.app.capture.ImageTime.Clock();
         var tracker = new ObjectTracker(DetectorConfig.builder().velocitySmoothing(1f).build());
         var first = tracker.update(List.of(detection(new BBox(0, 30, 80, 80))), 1L, clock.observe(10_000_000L)).get(0);
-        tracker.update(List.of(detection(new BBox(0, 40, 80, 80))), 2L, clock.observe(20_000_000L));
-        assertEquals(1f, first.getVelocityY(), 0f);
+        var moved = tracker.update(List.of(detection(new BBox(0, 40, 80, 80))), 2L, clock.observe(20_000_000L)).get(0);
+        assertEquals(first.getId(), moved.getId());
+        assertEquals(1f, moved.getVelocityY(), 0f);
         clock.observe(2L);
-        tracker.update(List.of(), 3L, clock.observe(30_000_000L));
-        assertEquals(0f, first.getVelocityY(), 0f);
-        assertEquals(40, first.getBox().getY());
+        var missed = tracker.update(List.of(), 3L, clock.observe(30_000_000L)).get(0);
+        assertEquals(first.getId(), missed.getId());
+        assertEquals(0f, missed.getVelocityY(), 0f);
+        assertEquals(40, missed.getBox().getY());
+        assertEquals(1f, moved.getVelocityY(), 0f);
+        assertEquals(30, first.getBox().getY());
         long local = 4;
         for (var time : List.of(clock.observe(35_000_000L), clock.observe(35_000_000L),
                 clock.observe(0), clock.observe(80_000_000L),
@@ -116,7 +125,7 @@ public final class ObjectTrackerTest {
         int id = originalText.getId();
         assertEquals(1, tracker.clearVisualTracks());
         assertEquals(1, tracker.activeTracks().size());
-        assertTrue(originalText == tracker.activeTracks().get(0));
+        assertTrue(originalText != tracker.activeTracks().get(0));
         assertEquals(id, tracker.activeTracks().get(0).getId());
         assertEquals(1_000_000_000L, tracker.activeTracks().get(0).getLastSeenNanos());
         assertEquals(0, tracker.clearVisualTracks());
@@ -200,6 +209,75 @@ public final class ObjectTrackerTest {
         assertEquals("face", visual.get(0).getCategory());
         assertEquals(face.getTrackId(), visual.get(0).getId());
         assertTrue(face.getTrackId() != textId);
+    }
+
+    @Test public void anEnclosingHitSupportsOnlyThisDisplayWithoutConfirmingAnotherIdentity() {
+        var small = new BBox(160, 200, 60, 60);
+        var large = new BBox(70, 90, 280, 320);
+        for (boolean reverse : new boolean[]{true, false}) {
+            var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+            for (int i = 0; i < 3; i++) tracker.update(List.of(detection(small)), i);
+            var anchor = detection(small);
+            var enclosing = new Detection("FACE_FEMALE", "face", .97f, large, false, true);
+            var batch = reverse ? List.of(enclosing, anchor) : List.of(anchor, enclosing);
+            assertEquals(1, VisualIdentityReconciler.associate(batch, tracker.activeTracks()));
+            var tracks = tracker.update(batch, 4L);
+            assertEquals(1, tracks.size());
+            var frame = tracks.get(0);
+            assertEquals(enclosing.getTrackId(), frame.getId());
+            assertEquals(anchor.getTrackId(), frame.getId());
+            assertEquals(4, frame.getFramesTracked());
+            assertFalse(frame.isConfirmed());
+            assertEquals("breasts", frame.getCategory());
+            assertEquals(small, frame.getRawBox());
+            assertEquals(small, frame.getBox());
+            assertEquals(large, frame.getDisplayBox());
+            assertEquals(large, frame.worldLayerExtent(500, 600));
+            assertEquals(small, tracker.activeTracks().get(0).getDisplayBox());
+
+            var next = tracker.update(List.of(detection(small)), 5L).get(0);
+            assertEquals(frame.getId(), next.getId());
+            assertTrue(next.isConfirmed());
+            assertEquals(small, next.getDisplayBox());
+            assertEquals(small, next.worldLayerExtent(500, 600));
+            assertFalse(frame.isConfirmed());
+            assertEquals(large, frame.getDisplayBox());
+        }
+    }
+
+    @Test public void anotherOriginOrAnIncompleteOverlapCannotStretchAFrame() {
+        var small = new BBox(160, 200, 60, 60);
+        var large = new BBox(70, 90, 280, 320);
+        for (Detection extra : List.of(
+                detection(large).withRenderSourceReference(RenderSourceReference.unmeasuredFrame()),
+                detection(new BBox(170, 90, 280, 320)), detection(.01f, large))) {
+            var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+            tracker.update(List.of(detection(small)), 1L);
+            var tracks = tracker.update(List.of(detection(small), extra), 2L);
+            assertEquals(1, tracks.size());
+            assertEquals(small, tracks.get(0).getDisplayBox());
+            assertEquals(small, tracks.get(0).worldLayerExtent(500, 600));
+        }
+    }
+
+    @Test public void equalClockReadingsStillCountMissesAndAnExpiringMaskCannotSwallowANewHit() {
+        var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false)
+                .trackMaxAgeSeconds(.5f).minRemoveFrames(2).build());
+        var small = new BBox(160, 200, 60, 60);
+        for (int i = 0; i < 5; i++) tracker.update(List.of(detection(small)), 1L);
+        var previous = tracker.update(List.of(), 1L).get(0);
+        assertEquals(1, previous.getFramesMissing());
+        assertTrue(previous.isConfirmed());
+        var large = new BBox(150, 190, 420, 420);
+        var hit = detection(large);
+        var result = tracker.update(List.of(hit), 600_000_001L);
+        assertEquals(1, result.size());
+        var current = result.get(0);
+        assertEquals(large, current.getBox());
+        assertEquals(current.getId(), hit.getTrackId());
+        assertTrue(previous.getId() != current.getId());
+        assertFalse(current.isConfirmed());
+        assertEquals(1, current.getFramesTracked());
     }
 
     @Test

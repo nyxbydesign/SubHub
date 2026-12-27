@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
-/** Removes only near-identical visual identities before renderer publication. */
+/** Selects render geometry from one detached tracker frame without changing live identities. */
 public final class VisualTrackArbitrator {
     private static final float MIN_IOU = 0.72f;
     private static final float MIN_SIZE_RATIO = 0.80f;
@@ -16,26 +16,11 @@ public final class VisualTrackArbitrator {
     private VisualTrackArbitrator() {}
 
     public static Result arbitrate(List<TrackedObject> tracks) {
-        return arbitrate(tracks, List.of());
-    }
-
-    public static Result arbitrate(List<TrackedObject> tracks, List<Detection> observations) {
         if (tracks == null || tracks.isEmpty()) return new Result(List.of(), 0);
         List<TrackedObject> candidates = new ArrayList<>(tracks.size());
         for (TrackedObject track : tracks) {
             if (track != null && !"text_smut".equals(track.getCategory())) {
                 candidates.add(track);
-            }
-        }
-        // The tracker can attribute multiple observations to one identity. Keep
-        // extra edge geometry on the render copy only, before duplicate selection.
-        for (Detection observation : observations) {
-            if (observation.edge() == null || observation.getTrackId() < 0) continue;
-            for (int i = 0; i < candidates.size(); i++) {
-                TrackedObject track = candidates.get(i);
-                if (track.getId() != observation.getTrackId()) continue;
-                candidates.set(i, track.withCoveredEdge(observation));
-                break;
             }
         }
         candidates.sort(Comparator
@@ -74,7 +59,20 @@ public final class VisualTrackArbitrator {
             if (duplicate) {
                 suppressed++;
             } else {
-                selected.add(candidate.snapshot());
+                selected.add(candidate);
+            }
+        }
+        // Preserve independent IDs, but never paint a missed mask twice when
+        // a surviving observation covers all its pixels on the same camera.
+        for (int i = selected.size() - 1; i >= 0; i--) {
+            TrackedObject missed = selected.get(i);
+            if (missed.getFramesMissing() == 0) continue;
+            for (int j = 0; j < selected.size(); j++) {
+                if (selected.get(j).coversMiss(missed)) {
+                    selected.remove(i);
+                    suppressed++;
+                    break;
+                }
             }
         }
         return new Result(selected, suppressed, handedOff);
