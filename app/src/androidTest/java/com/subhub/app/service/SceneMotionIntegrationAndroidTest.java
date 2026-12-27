@@ -1067,14 +1067,23 @@ public final class SceneMotionIntegrationAndroidTest {
             assertFalse(scene.cancelled());
             assertEquals(SceneTransactionCoordinator.Status.COMMITTED, complete(service, scene));
             motion(service);
-            assertTrue(coordinator.isPresentationCurrent(scene));
+            assertFalse(coordinator.canPresent(scene, false, false));
+            assertTrue(coordinator.markReady(scene));
+            assertTrue(coordinator.canPresent(scene, false, false));
             var replacement = begin(service, 2, now + 2, settled, true);
             // Staging/capture does not supersede available presentation or an executing scene.
             assertFalse(scene.cancelled());
-            assertTrue(coordinator.isPresentationCurrent(scene));
+            assertTrue(coordinator.canPresent(scene, false, false));
             assertEquals(SceneTransactionCoordinator.Status.COMMITTED, complete(service, replacement));
+            motion(service);
+            assertTrue(coordinator.canPresent(scene, false, true));
+            assertTrue(coordinator.canPresent(scene, true, false));
+            assertFalse(coordinator.canPresent(scene, true, true));
+            assertFalse(coordinator.canPresent(replacement, false, false));
+            assertTrue(coordinator.markReady(replacement));
             assertTrue(scene.cancelled());
-            assertFalse(coordinator.isPresentationCurrent(scene));
+            assertFalse(coordinator.canPresent(scene, false, false));
+            assertTrue(coordinator.canPresent(replacement, false, false));
             motion(service);
             assertFalse(replacement.cancelled());
             Method invalidate = AccessibilityLegacyPipeline.class.getDeclaredMethod("invalidateCurrentScene", String.class);

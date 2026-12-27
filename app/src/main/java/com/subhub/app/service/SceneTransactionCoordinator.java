@@ -3,8 +3,8 @@ package com.subhub.app.service;
 import java.util.Objects;
 
 /**
- * Owns presentation authority for the latest completed FAST scene. No image, observation list
- * or detector is retained here. Detail inference has its own source-bound presentation path.
+ * Orders FAST results separately from display handoff. A completed inference can still fail
+ * camera alignment. Only the presenter holds queued pixels, never this coordinator.
  */
 final class SceneTransactionCoordinator {
     enum Mode { ACTIVE_FAST, SETTLED_FAST_ONLY }
@@ -20,7 +20,7 @@ final class SceneTransactionCoordinator {
         }
     }
 
-    /** Created at staging. Only completion can grant this exact instance presentation rights. */
+    /** Created at staging. Completion and display rights both require this exact instance. */
     static final class Scene {
         final SceneKey key;
         final Mode mode;
@@ -43,6 +43,7 @@ final class SceneTransactionCoordinator {
 
     // Retain a cancelled head as the ordering watermark until a newer completion arrives.
     private Scene current;
+    private Scene ready;
 
     synchronized Status submitCompletedFast(Scene scene) {
         if (scene.cancelled) return Status.DROPPED_CLOSED;
@@ -57,28 +58,59 @@ final class SceneTransactionCoordinator {
                     && key.fastSequence() <= previous.fastSequence()) {
                 return Status.DROPPED_STALE;
             }
-            current.cancelled = true;
+            if (current != ready) current.cancelled = true;
+            if (key.captureEpoch() != previous.captureEpoch()) retireReady();
         }
         current = scene;
         return Status.COMMITTED;
     }
 
+    synchronized boolean isCurrentCompletion(Scene scene) {
+        return scene != null && scene == current && !scene.cancelled;
+    }
+
+    /** Called by the serial FAST worker only once the full presentation is ready to queue. */
+    synchronized boolean markReady(Scene scene) {
+        if (!isCurrentCompletion(scene) || ready == scene) return false;
+        retireReady();
+        ready = scene;
+        return true;
+    }
+
+    private void retireReady() {
+        if (ready != null) {
+            ready.cancelled = true;
+            ready = null;
+        }
+    }
+
     synchronized void invalidate(Scene scene) {
         scene.cancelled = true;
+        if (ready == scene) ready = null;
     }
 
-    synchronized SceneKey invalidateCurrent() {
-        if (current == null || current.cancelled) return null;
-        current.cancelled = true;
-        return current.key;
+    synchronized SceneKey invalidateCurrent() { return invalidateScenes(false); }
+
+    synchronized SceneKey invalidateForMotion() { return invalidateScenes(true); }
+
+    private SceneKey invalidateScenes(boolean motionOnly) {
+        SceneKey invalidated = null;
+        if (current != null && !current.cancelled && (!motionOnly || !current.continuousMotionInference)) {
+            current.cancelled = true;
+            invalidated = current.key;
+        }
+        if (ready != null && (!motionOnly || !ready.continuousMotionInference)) {
+            if (invalidated == null) invalidated = ready.key;
+            retireReady();
+        }
+        return invalidated;
     }
 
-    synchronized SceneKey invalidateForMotion() {
-        return current != null && current.continuousMotionInference ? null : invalidateCurrent();
-    }
-
-    synchronized boolean isPresentationCurrent(Scene scene) {
-        return scene != null && current == scene && !scene.cancelled;
+    synchronized boolean canPresent(Scene scene, boolean alreadyPublished, boolean movedSinceTracking) {
+        if (scene == null || ready != scene) return false;
+        // An overtaken frame was clipped at its tracking viewport. On reversal
+        // it could erase returning regions still covered by the previous display.
+        return current == scene || !alreadyPublished || !movedSinceTracking;
     }
 
     synchronized SceneKey currentKey() { return current == null ? null : current.key; }

@@ -20,43 +20,54 @@ public final class SceneTransactionCoordinatorTest {
         return scene(4, sequence, Mode.ACTIVE_FAST, true);
     }
 
-    @Test public void onlyCompletedResultsReplaceAvailablePresentation() {
+    @Test public void onlyDisplayReadyResultsReplaceAvailablePresentation() {
         var first = active(100);
         var next = scene(4, 101, Mode.SETTLED_FAST_ONLY, true);
         assertNull(owner.currentKey());
-        assertFalse(owner.isPresentationCurrent(first));
+        assertFalse(owner.canPresent(first, false, false));
         assertEquals(COMMITTED, owner.submitCompletedFast(first));
         assertEquals(first.key, owner.currentKey());
-        assertTrue(owner.isPresentationCurrent(first));
-        assertFalse(owner.isPresentationCurrent(next));
+        assertTrue(owner.isCurrentCompletion(first));
+        assertFalse(owner.canPresent(first, false, false));
+        assertTrue(owner.markReady(first));
+        assertTrue(owner.canPresent(first, false, false));
+        assertFalse(owner.canPresent(next, false, false));
         assertEquals(COMMITTED, owner.submitCompletedFast(next));
+        assertFalse(owner.isCurrentCompletion(first));
+        assertTrue(owner.canPresent(first, false, false));
+        assertFalse(owner.canPresent(next, false, false));
+        assertTrue(owner.markReady(next));
+        assertFalse(owner.markReady(next));
         assertTrue(first.cancelled());
-        assertFalse(owner.isPresentationCurrent(first));
-        assertTrue(owner.isPresentationCurrent(next));
+        assertFalse(owner.canPresent(first, false, false));
+        assertTrue(owner.canPresent(next, false, false));
     }
 
     @Test public void replacementOfQueuedFrameCannotRevokeCurrentOrPublishLater() {
         var live = active(1);
         var discarded = active(2);
         owner.submitCompletedFast(live);
+        assertTrue(owner.markReady(live));
         owner.invalidate(discarded);
         assertEquals(DROPPED_CLOSED, owner.submitCompletedFast(discarded));
-        assertTrue(owner.isPresentationCurrent(live));
+        assertTrue(owner.canPresent(live, false, false));
     }
 
     @Test public void sameKeyDoesNotGrantPresentationOrRevocationRights() {
         var live = active(110);
         var duplicate = active(110);
         assertEquals(COMMITTED, owner.submitCompletedFast(live));
+        assertFalse(owner.markReady(duplicate));
+        assertTrue(owner.markReady(live));
         assertEquals(DROPPED_DUPLICATE, owner.submitCompletedFast(duplicate));
         assertEquals(DROPPED_DUPLICATE, owner.submitCompletedFast(live));
-        assertFalse(owner.isPresentationCurrent(duplicate));
+        assertFalse(owner.canPresent(duplicate, false, false));
         owner.invalidate(duplicate);
-        assertTrue(owner.isPresentationCurrent(live));
+        assertTrue(owner.canPresent(live, false, false));
         assertEquals(DROPPED_STALE, owner.submitCompletedFast(active(109)));
         var changed = new Scene(new SceneKey(4, 110, 8, 1001), Mode.ACTIVE_FAST, false, 1281, true);
         assertEquals(DROPPED_STALE, owner.submitCompletedFast(changed));
-        assertTrue(owner.isPresentationCurrent(live));
+        assertTrue(owner.canPresent(live, false, false));
     }
 
     @Test public void invalidationKeepsOrderingAcrossRestart() {
@@ -69,7 +80,8 @@ public final class SceneTransactionCoordinatorTest {
         var restart = scene(5, 1, Mode.SETTLED_FAST_ONLY, false);
         assertEquals(COMMITTED, owner.submitCompletedFast(restart));
         assertEquals(DROPPED_STALE, owner.submitCompletedFast(active(1000)));
-        assertTrue(owner.isPresentationCurrent(restart));
+        assertTrue(owner.markReady(restart));
+        assertTrue(owner.canPresent(restart, false, false));
         assertEquals("5:1:7:1000", restart.key.toString());
     }
 
@@ -78,15 +90,78 @@ public final class SceneTransactionCoordinatorTest {
         for (Mode mode : Mode.values()) {
             var live = scene(1, ++sequence, mode, true);
             assertEquals(COMMITTED, owner.submitCompletedFast(live));
+            assertTrue(owner.markReady(live));
             for (int i = 0; i < 8; i++) assertNull(owner.invalidateForMotion());
-            assertTrue(owner.isPresentationCurrent(live));
+            assertTrue(owner.canPresent(live, false, false));
             var fixed = scene(1, ++sequence, mode, false);
             owner.submitCompletedFast(fixed);
             assertSame(fixed.key, owner.invalidateForMotion());
-            assertFalse(owner.isPresentationCurrent(fixed));
-            assertFalse(owner.isPresentationCurrent(live));
+            assertFalse(owner.canPresent(fixed, false, false));
+            assertFalse(owner.markReady(fixed));
+            assertTrue(owner.canPresent(live, false, false));
             assertNull(owner.invalidateForMotion());
         }
+    }
+
+    @Test public void overtakenFrameCannotEraseEarlierCoverageAfterTheCameraMoves() {
+        var queued = active(1);
+        var aligning = active(2);
+        owner.submitCompletedFast(queued);
+        assertTrue(owner.markReady(queued));
+        assertTrue(owner.canPresent(queued, true, true));
+        owner.submitCompletedFast(aligning);
+        assertTrue(owner.canPresent(queued, false, true));
+        assertTrue(owner.canPresent(queued, true, false));
+        assertFalse(owner.canPresent(queued, true, true));
+        assertTrue(owner.markReady(aligning));
+        assertFalse(owner.canPresent(queued, false, false));
+        assertTrue(owner.canPresent(aligning, true, true));
+    }
+
+    @Test public void failedAlignmentKeepsReadyFrameButCannotResurrectAnOlderCompletion() {
+        var ready = active(1);
+        var failed = active(2);
+        owner.submitCompletedFast(ready);
+        assertTrue(owner.markReady(ready));
+        owner.submitCompletedFast(failed);
+        owner.invalidate(failed);
+        assertFalse(owner.markReady(failed));
+        assertEquals(DROPPED_STALE, owner.submitCompletedFast(active(1)));
+        assertTrue(owner.canPresent(ready, false, false));
+        assertSame(ready.key, owner.invalidateCurrent());
+        assertFalse(owner.canPresent(ready, false, false));
+        assertNull(owner.invalidateCurrent());
+    }
+
+    @Test public void motionRetiresOnlyFixedScenesAndNavigationRetiresBothStages() {
+        var fixed = scene(4, 1, Mode.SETTLED_FAST_ONLY, false);
+        var moving = active(2);
+        owner.submitCompletedFast(fixed);
+        assertTrue(owner.markReady(fixed));
+        owner.submitCompletedFast(moving);
+        assertSame(fixed.key, owner.invalidateForMotion());
+        assertFalse(owner.canPresent(fixed, false, false));
+        assertTrue(owner.markReady(moving));
+        var pending = active(3);
+        owner.submitCompletedFast(pending);
+        assertSame(pending.key, owner.invalidateCurrent());
+        assertFalse(owner.markReady(pending));
+        assertFalse(owner.canPresent(moving, false, false));
+        assertTrue(moving.cancelled());
+    }
+
+    @Test public void epochChangeRetiresReadyEvenWithAnInterveningCompletion() {
+        var ready = active(1);
+        owner.submitCompletedFast(ready);
+        assertTrue(owner.markReady(ready));
+        var second = active(2);
+        owner.submitCompletedFast(second);
+        var restart = scene(5, 1, Mode.ACTIVE_FAST, true);
+        assertEquals(COMMITTED, owner.submitCompletedFast(restart));
+        assertTrue(second.cancelled());
+        assertTrue(ready.cancelled());
+        assertFalse(owner.canPresent(ready, false, false));
+        assertTrue(owner.markReady(restart));
     }
 
     @Test public void concurrentCompletionsLeaveOnlyNewestScenePresentable() throws Exception {
@@ -101,8 +176,10 @@ public final class SceneTransactionCoordinatorTest {
             var result = a.get(5, TimeUnit.SECONDS);
             assertTrue(result == COMMITTED || result == DROPPED_STALE);
             assertEquals(COMMITTED, b.get(5, TimeUnit.SECONDS));
-            assertFalse(owner.isPresentationCurrent(older));
-            assertTrue(owner.isPresentationCurrent(newer));
+            assertFalse(owner.markReady(older));
+            assertTrue(owner.markReady(newer));
+            assertFalse(owner.canPresent(older, false, false));
+            assertTrue(owner.canPresent(newer, false, false));
         } finally {
             workers.shutdownNow();
         }

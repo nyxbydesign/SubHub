@@ -3597,7 +3597,7 @@ final class AccessibilityLegacyPipeline {
             // Recheck under the same lock as that fence, including non-transactional scenes.
             if (!captureScopeMatches(requestedEpoch)
                     || !isCurrentVisualDocument(candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)) return;
-            if (scene != null && !sceneCoordinator.isPresentationCurrent(scene)) {
+            if (scene != null && !sceneCoordinator.isCurrentCompletion(scene)) {
                 CensorLabLog.i(TAG, "SCENE_LATE_DROP id=" + scene.key
                         + " lane=commit reason=not-current-before-tracker");
                 return;
@@ -3695,7 +3695,8 @@ final class AccessibilityLegacyPipeline {
                     && (candidate.continuousMotionInference
                     || inferenceMotionGeneration == cameraState.pose().generation())
                     && (scene == null
-                    || sceneCoordinator.isPresentationCurrent(scene))) {
+                    || sceneCoordinator.canPresent(scene, destination.hasPublished(),
+                            cameraState.pose().generation() != cameras.destination().generation()))) {
                 ScrollPosition current = currentScrollPosition();
                 InferenceScrollReprojector.ScreenMotion liveMotion =
                         InferenceScrollReprojector.screenMotion(
@@ -3866,8 +3867,11 @@ final class AccessibilityLegacyPipeline {
                 overlayFrame.recycle();
             }
         });
-        if (destination == null) presentation.dispose();
-        else destination.submit(presentation);
+        if (destination == null || (scene != null && !sceneCoordinator.markReady(scene))) {
+            presentation.dispose();
+            return;
+        }
+        destination.submit(presentation);
     }
 
     /** Numeric-only teacher record used to mask/score censors against the recorded pixels. */
