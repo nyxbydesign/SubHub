@@ -2221,10 +2221,18 @@ public final class ProductCensorSessionAndroidTest {
     }
 
     @Test public void defaultPhotoScrollPreservesComposedEvidenceAcrossReversals() throws Exception {
+        exerciseDefaultPhoto("medium");
+    }
+
+    @Test public void lowPhotoPublishesAFirstMaskWithoutDetailInference() throws Exception {
+        exerciseDefaultPhoto("low");
+    }
+
+    private void exerciseDefaultPhoto(String preset) throws Exception {
         String run = InstrumentationRegistry.getArguments().getString("product_first_visible_run");
         org.junit.Assume.assumeTrue("Explicit photo fixture", run != null);
         assertTrue(qualification.edit().putBoolean("enabled", false).commit());
-        assertTrue(preferences.edit().putString(SettingsRepository.KEY_DETECTION_PRESET, "medium")
+        assertTrue(preferences.edit().putString(SettingsRepository.KEY_DETECTION_PRESET, preset)
                 .putBoolean(AppModeManager.KEY_CENSOR_ALL_APPS, false)
                 .putStringSet(AppModeManager.KEY_CENSOR_PACKAGES, Collections.singleton(TARGET))
                 .putInt(SettingsRepository.KEY_CONFIDENCE, 25)
@@ -2233,7 +2241,8 @@ public final class ProductCensorSessionAndroidTest {
         info.flags |= android.accessibilityservice.AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
         ui.setServiceInfo(info);
         ProductFirstObservedCensor photo = new ProductFirstObservedCensor(context, ui, run, true);
-        PositivePhotoScrollObservation motion = new PositivePhotoScrollObservation(context, ui, photo, null);
+        PositivePhotoScrollObservation motion = "low".equals(preset) ? null
+                : new PositivePhotoScrollObservation(context, ui, photo, null);
         boolean bound = false;
         try {
             photo.prepareInput();
@@ -2257,6 +2266,11 @@ public final class ProductCensorSessionAndroidTest {
                 });
             }
             photo.awaitStationaryMask();
+            if (motion == null) {
+                assertSinglePassFrame(pipeline);
+                assertNull(censorField(pipeline, "detector"));
+                return;
+            }
             motion.sample(() -> {
                 assertSame(pipeline, boundCensorService());
                 long[] camera = com.subhub.app.service.AccessibilityPipelineFixture.camera(pipeline);
@@ -2274,8 +2288,50 @@ public final class ProductCensorSessionAndroidTest {
                 }
             } finally {
                 try { photo.retireTargetAndInput(); }
-                finally { motion.exportAndRecycle(); }
+                finally { if (motion != null) motion.exportAndRecycle(); }
             }
+        }
+    }
+
+    @Test public void textOnlyCapturePublishesWithoutAVisualDetector() throws Exception {
+        assertTrue(qualification.edit().putBoolean("enabled", false).commit());
+        nativeOnly("porn");
+        new StatsRepository(context).startSession();
+        String component = new ComponentName(context, ScreenshotAccessibilityService.class).flattenToString();
+        try {
+            secure(previousServices == null || previousServices.isEmpty() ? component : previousServices + ":" + component, 1);
+            await("Ordinary text capture active", ScreenshotAccessibilityService::isRecognitionActive);
+            Object pipeline = boundCensorService();
+            StatsRepository stats = new StatsRepository(context);
+            await("Text-only frame reaches display and accounting", 30000, () ->
+                    stats.load().getTotalBlocks() > 0 && textFramePublished(pipeline));
+            assertNull(ProductCensorQualification.current());
+            assertSinglePassFrame(pipeline);
+            assertNull(censorField(pipeline, "fastDetector"));
+            assertNull(censorField(pipeline, "detector"));
+        } finally {
+            secure(previousServices, previousEnabled);
+            await("Default owner released", () -> !ScreenshotAccessibilityService.isRunning());
+        }
+    }
+
+    private static boolean textFramePublished(Object pipeline) {
+        try {
+            Object presenter = censorField(pipeline, "scenePresenter");
+            return presenter != null && "TEXT_ONLY".equals(censorField(presenter, "publication").toString());
+        } catch (Exception failure) {
+            throw new AssertionError(failure);
+        }
+    }
+
+    private static void assertSinglePassFrame(Object pipeline) throws Exception {
+        Object coordinator = censorField(pipeline, "sceneCoordinator");
+        synchronized (coordinator) {
+            Object ready = censorField(coordinator, "ready");
+            assertNotNull(ready);
+            assertEquals("SINGLE_PASS", censorField(ready, "mode").toString());
+            assertEquals(false, censorField(ready, "continuousMotionInference"));
+            assertEquals(false, censorField(ready, "qualityExpected"));
         }
     }
 

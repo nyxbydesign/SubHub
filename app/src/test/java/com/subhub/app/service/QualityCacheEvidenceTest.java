@@ -119,8 +119,8 @@ public final class QualityCacheEvidenceTest {
     @Test public void onlySettledFastCanContradictFastCoverage() {
         for (SceneTransactionCoordinator.Mode kind : SceneTransactionCoordinator.Mode.values()) {
             ContentSpaceRegionCache.Evidence evidence = AccessibilityLegacyPipeline.worldCacheEvidence(kind, true, 123);
-            int expected = kind == SceneTransactionCoordinator.Mode.ACTIVE_FAST
-                    ? ContentSpaceRegionCache.Evidence.NONE : ContentSpaceRegionCache.Evidence.FAST;
+            int expected = kind == SceneTransactionCoordinator.Mode.SETTLED_FAST_ONLY
+                    ? ContentSpaceRegionCache.Evidence.FAST : ContentSpaceRegionCache.Evidence.NONE;
             assertEquals(expected, evidence.lane);
             assertEquals(123, evidence.sourceUptime);
             assertEquals(ContentSpaceRegionCache.Evidence.NONE,

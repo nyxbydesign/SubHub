@@ -7,7 +7,8 @@ import java.util.Objects;
  * camera alignment. Only the presenter holds queued pixels, never this coordinator.
  */
 final class SceneTransactionCoordinator {
-    enum Mode { ACTIVE_FAST, SETTLED_FAST_ONLY }
+    // Single-pass frames share display ordering without qualifying as settled detail evidence.
+    enum Mode { SINGLE_PASS, ACTIVE_FAST, SETTLED_FAST_ONLY }
     enum Status { COMMITTED, DROPPED_STALE, DROPPED_CLOSED, DROPPED_DUPLICATE }
 
     record SceneKey(long captureEpoch, long fastSequence, long motionGeneration, long screenshotUptimeMillis) {
@@ -33,12 +34,18 @@ final class SceneTransactionCoordinator {
                 boolean continuousMotionInference) {
             this.key = Objects.requireNonNull(key);
             this.mode = Objects.requireNonNull(mode);
-            this.qualityExpected = qualityExpected;
+            this.qualityExpected = mode != Mode.SINGLE_PASS && qualityExpected;
             this.visibleDeadlineUptimeMillis = visibleDeadlineUptimeMillis;
             this.continuousMotionInference = continuousMotionInference;
         }
 
         boolean cancelled() { return cancelled; }
+
+        // Replaying a late event can advance the estimated source pose. It cannot change
+        // the motion generation at which a fixed frame entered the detector.
+        boolean acceptsMotion(long generation) {
+            return continuousMotionInference || key.motionGeneration() == generation;
+        }
 
         /** Only work parked behind optional inference needs fresh admission on release. */
         boolean canResumeAfterQuality(long now) {

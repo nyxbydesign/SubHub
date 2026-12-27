@@ -11,6 +11,12 @@ class CacheWriteTest(unittest.TestCase):
         self.assertEqual(1, result["skippedWrites"])
         self.assertEqual(0, result["admittedWrites"])
 
+    def test_single_pass_records_the_same_source_generation(self):
+        row = BASE.replace("source=ACTIVE_FAST", "source=SINGLE_PASS")
+        result = analyze(row + " cacheWriteAccepted=true sourceGeneration=9")
+        self.assertTrue(result["complete"])
+        self.assertEqual(1, result["admittedWrites"])
+
     def test_legacy_status_is_unknown_not_a_zero_write_count(self):
         result = analyze(BASE)
         self.assertTrue(result["complete"])

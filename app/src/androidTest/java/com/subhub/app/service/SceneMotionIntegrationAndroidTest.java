@@ -1095,6 +1095,28 @@ public final class SceneMotionIntegrationAndroidTest {
         }
     }
 
+    @Test public void singlePassRejectsMotionDuringInferenceAndAcceptsAFreshReplacement() throws Exception {
+        var service = freshPipeline();
+        long now = SystemClock.uptimeMillis();
+        activateSceneFixture(service);
+        var mode = AccessibilityLegacyPipeline.scenePresentationMode(false, true);
+        var old = AccessibilityLegacyPipeline.stageScene(1, 1, service.scrollSnapshot().generation(),
+                now, now, mode, false, false);
+        var moved = service.commitScrollMotion(0, -230, null, now, now + 1);
+        assertNull(complete(service, old));
+        assertTrue(old.cancelled());
+        var owner = coordinator(service);
+        assertNull(owner.currentKey());
+        assertFalse(owner.markReady(old));
+        var fresh = AccessibilityLegacyPipeline.stageScene(1, 2, moved.generation(),
+                now + 2, now + 2, mode, false, false);
+        assertEquals(SceneTransactionCoordinator.Status.COMMITTED, complete(service, fresh));
+        assertTrue(owner.markReady(fresh));
+        assertTrue(owner.canPresent(fresh, false, false));
+        motion(service);
+        assertFalse(owner.canPresent(fresh, false, false));
+    }
+
     @Test public void nonContinuousServiceSceneStillClosesForMotion() throws Exception {
         AccessibilityLegacyPipeline service = freshPipeline();
         long now = SystemClock.uptimeMillis();
@@ -1840,8 +1862,7 @@ public final class SceneMotionIntegrationAndroidTest {
                 "test", generation, phaseCertain);
     }
 
-    private static SceneTransactionCoordinator.Scene begin(AccessibilityLegacyPipeline service, long sequence, long now,
-            boolean settled, boolean continuous) throws Exception {
+    private static void activateSceneFixture(AccessibilityLegacyPipeline service) throws Exception {
         Field running = AccessibilityLegacyPipeline.class.getDeclaredField("running");
         running.setAccessible(true);
         running.setBoolean(service, true);
@@ -1851,11 +1872,13 @@ public final class SceneMotionIntegrationAndroidTest {
             ((CaptureCamera) field(service, "cameraState")).reset();
         }
         ((java.util.concurrent.atomic.AtomicInteger) field(service, "activeApplicationWindowId")).set(1);
-        Method method = AccessibilityLegacyPipeline.class.getDeclaredMethod("stageScene", long.class,
-                long.class, long.class, long.class, long.class, boolean.class, boolean.class,
-                boolean.class);
-        method.setAccessible(true);
-        return (SceneTransactionCoordinator.Scene) method.invoke(service, 1L, sequence, 1L, now, now, settled, false, continuous);
+    }
+
+    private static SceneTransactionCoordinator.Scene begin(AccessibilityLegacyPipeline service, long sequence, long now,
+            boolean settled, boolean continuous) throws Exception {
+        activateSceneFixture(service);
+        return AccessibilityLegacyPipeline.stageScene(1, sequence, service.scrollSnapshot().generation(),
+                now, now, AccessibilityLegacyPipeline.scenePresentationMode(true, settled), false, continuous);
     }
 
     private static SceneTransactionCoordinator.Status complete(
@@ -1868,14 +1891,12 @@ public final class SceneMotionIntegrationAndroidTest {
         CaptureCamera.Request request = new CaptureCamera.Request(stamp.captureEpoch(), 1, 1, now,
                 new CaptureCamera.Pose(0, 0, stamp.motionGeneration()));
         Object frame = constructor.newInstance(null, request, 0L, 0L,
-                stamp.motionGeneration(), 100, 200, false, scene.continuousMotionInference,
-                CaptureTimeReference.accessibility(false, now, now, now), "",
-                stamp.fastSequence(), scene, CaptureViewport.FULL, null);
+                100, 200, false, CaptureTimeReference.accessibility(false, now, now, now), "",
+                scene, CaptureViewport.FULL, null);
         Method method = AccessibilityLegacyPipeline.class.getDeclaredMethod(
-                "completeFastScene", frameType, long.class);
+                "completeFastScene", frameType);
         method.setAccessible(true);
-        return (SceneTransactionCoordinator.Status) method.invoke(
-                service, frame, stamp.motionGeneration());
+        return (SceneTransactionCoordinator.Status) method.invoke(service, frame);
     }
     private static void motion(AccessibilityLegacyPipeline service) throws Exception {
         Method method = AccessibilityLegacyPipeline.class.getDeclaredMethod("invalidateNonReprojectableSceneForMotion");

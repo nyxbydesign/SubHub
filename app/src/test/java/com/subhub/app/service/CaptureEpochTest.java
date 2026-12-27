@@ -131,11 +131,27 @@ public final class CaptureEpochTest {
                 1_000L, 1_700L));
     }
 
+    @Test public void singlePassStillHasADeadlineAndCannotRequestDetail() {
+        for (boolean settled : new boolean[]{true, false}) {
+            var mode = AccessibilityLegacyPipeline.scenePresentationMode(false, settled);
+            assertEquals(SceneTransactionCoordinator.Mode.SINGLE_PASS, mode);
+            var fixed = AccessibilityLegacyPipeline.stageScene(1, 42, 3, 140, 100, mode, true, false);
+            assertFalse(fixed.qualityExpected);
+            assertTrue(fixed.canResumeAfterQuality(150));
+            assertFalse(fixed.canResumeAfterQuality(fixed.visibleDeadlineUptimeMillis + 1));
+            assertTrue(fixed.acceptsMotion(3));
+            assertFalse(fixed.acceptsMotion(4));
+            var text = AccessibilityLegacyPipeline.stageScene(1, 43, 3, 140, 100, mode, false, true);
+            assertTrue(text.acceptsMotion(4));
+            assertFalse(text.qualityExpected);
+        }
+    }
+
     @Test public void visibleSceneNeverWaitsForOptionalQuality() {
         assertEquals(SceneTransactionCoordinator.Mode.ACTIVE_FAST,
-                AccessibilityLegacyPipeline.scenePresentationMode(false));
+                AccessibilityLegacyPipeline.scenePresentationMode(true, false));
         assertEquals(SceneTransactionCoordinator.Mode.SETTLED_FAST_ONLY,
-                AccessibilityLegacyPipeline.scenePresentationMode(true));
+                AccessibilityLegacyPipeline.scenePresentationMode(true, true));
     }
 
     @Test public void stuckQualityOpensABoundedCircuitBreaker() {
@@ -363,14 +379,17 @@ public final class CaptureEpochTest {
                 tracker.getTrackingSmoothing(), 0f);
     }
 
-    @Test public void atomicSceneQualityIsReservedForDistinctHighResolutionPresets() {
+    @Test public void detailInferenceIsReservedForDistinctHighResolutionPresets() {
         DetectorConfig low = DetectionPreset.LOW.applyTo(DetectorConfig.builder()).build();
         DetectorConfig medium = DetectionPreset.MEDIUM.applyTo(DetectorConfig.builder()).build();
         DetectorConfig high = DetectionPreset.HIGH.applyTo(DetectorConfig.builder()).build();
 
-        assertFalse(AccessibilityLegacyPipeline.usesAtomicScenePipeline(low));
-        assertTrue(AccessibilityLegacyPipeline.usesAtomicScenePipeline(medium));
-        assertTrue(AccessibilityLegacyPipeline.usesAtomicScenePipeline(high));
+        assertFalse(AccessibilityLegacyPipeline.supportsDetailInference(low));
+        assertFalse(AccessibilityLegacyPipeline.usesContinuousMotionInference(low));
+        assertTrue(AccessibilityLegacyPipeline.usesContinuousMotionInference(medium));
+        assertTrue(AccessibilityLegacyPipeline.usesContinuousMotionInference(high));
+        assertTrue(AccessibilityLegacyPipeline.supportsDetailInference(medium));
+        assertTrue(AccessibilityLegacyPipeline.supportsDetailInference(high));
         assertEquals(320, AccessibilityLegacyPipeline.fastInferenceFrameResolution(
                 high, true, false));
     }

@@ -20,6 +20,37 @@ public final class SceneTransactionCoordinatorTest {
         return scene(4, sequence, Mode.ACTIVE_FAST, true);
     }
 
+    @Test public void lateMotionCannotRewriteTheGenerationThatAdmittedAFixedFrame() {
+        for (long effective : new long[]{104, 110, 111}) {
+            var camera = new CaptureCamera();
+            var request = new CaptureCamera.Request(1, 2, 4, 100, camera.pose());
+            var time = CaptureTimeReference.accessibility(true, 100, 110, 113);
+            var admitted = camera.resolve(request, time);
+            var key = new SceneKey(1, 2, admitted.motionGeneration, time.reportedUptimeMillis);
+            var fixed = new Scene(key, Mode.SINGLE_PASS, false, 380, false);
+            var moving = new Scene(key, Mode.ACTIVE_FAST, false, 380, true);
+            assertTrue(fixed.acceptsMotion(camera.pose().generation()));
+            var current = camera.move(0, -230, null, effective, 120);
+            var replay = camera.align(request, time, false);
+            assertEquals(effective <= 110 ? 230 : 0, replay.source().scrollY);
+            assertFalse(fixed.acceptsMotion(current.generation()));
+            assertTrue(moving.acceptsMotion(current.generation()));
+        }
+    }
+
+    @Test public void singlePassAndSplitFramesShareOnePresentationOrder() {
+        var first = scene(4, 1, Mode.SINGLE_PASS, false);
+        var next = active(2);
+        assertEquals(COMMITTED, owner.submitCompletedFast(first));
+        assertTrue(owner.markReady(first));
+        assertEquals(COMMITTED, owner.submitCompletedFast(next));
+        assertTrue(owner.canPresent(first, false, false));
+        assertTrue(owner.markReady(next));
+        assertFalse(owner.canPresent(first, false, false));
+        assertEquals(DROPPED_STALE, owner.submitCompletedFast(scene(4, 1, Mode.SINGLE_PASS, false)));
+        assertTrue(owner.canPresent(next, true, false));
+    }
+
     @Test public void onlyDisplayReadyResultsReplaceAvailablePresentation() {
         var first = active(100);
         var next = scene(4, 101, Mode.SETTLED_FAST_ONLY, true);
