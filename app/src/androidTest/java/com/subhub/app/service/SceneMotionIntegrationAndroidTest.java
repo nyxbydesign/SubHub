@@ -535,6 +535,84 @@ public final class SceneMotionIntegrationAndroidTest {
         }
     }
 
+    @Test public void textDisplayUsesOneViewportAndRejectsLateSceneCommands() throws Exception {
+        var instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation();
+        var context = instrumentation.getTargetContext();
+        Method attach = android.content.ContextWrapper.class.getDeclaredMethod(
+                "attachBaseContext", android.content.Context.class);
+        attach.setAccessible(true);
+        var publish = AccessibilityLegacyPipeline.class.getDeclaredMethod("publishTextLane",
+                long.class, String.class, long.class, long.class, long.class);
+        publish.setAccessible(true);
+        var ctor = CensorScreenState.class.getDeclaredConstructor(java.util.function.BooleanSupplier.class);
+        ctor.setAccessible(true);
+        for (String change : List.of("current", "scroll", "content", "reset", "off", "retire", "expiry")) {
+            var service = freshPipeline();
+            var screen = ctor.newInstance((java.util.function.BooleanSupplier) () -> true);
+            AccessibilityPipelineFixture.set(service, "censorScreen", screen);
+            AccessibilityPipelineFixture.set(service, "running", true);
+            AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
+            var config = new com.subhub.app.detection.text.TextSmutConfig(true, 1, null);
+            AccessibilityPipelineFixture.set(service, "textSmutConfig", config);
+            AccessibilityPipelineFixture.set(service, "latestCaptureWidth", 500);
+            AccessibilityPipelineFixture.set(service, "latestCaptureHeight", 1000);
+            var epoch = (CaptureEpoch) field(service, "captureEpoch");
+            var scene = (AtomicLong) field(service, "textSceneGeneration");
+            var content = (AtomicLong) field(service, "textContentGeneration");
+            var reads = new AtomicLong();
+            int delta = context.getResources().getDisplayMetrics().heightPixels / 3;
+            attach.invoke(field(service, "host"), new android.content.ContextWrapper(context) {
+                @Override public Object getSystemService(String key) {
+                    if (WINDOW_SERVICE.equals(key) && reads.incrementAndGet() == 1) {
+                        switch (change) {
+                            case "scroll", "expiry" -> service.commitScrollMotion(0, -delta, null, 2, 2);
+                            case "content" -> content.incrementAndGet();
+                            case "reset" -> scene.incrementAndGet();
+                            case "retire" -> epoch.invalidate();
+                            case "off" -> screen.refresh(android.content.Intent.ACTION_SCREEN_OFF);
+                        }
+                    }
+                    return super.getSystemService(key);
+                }
+            });
+            var create = new java.util.concurrent.FutureTask<>(() ->
+                    new com.subhub.app.overlay.OverlayController(context));
+            instrumentation.runOnMainSync(create);
+            var overlay = create.get();
+            try {
+                AccessibilityPipelineFixture.set(service, "overlay", overlay);
+                long now = SystemClock.uptimeMillis();
+                var a = new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", .95f,
+                        new BBox(30, 20, 180, 20), true, false, Detection.ObservationSource.ACCESSIBILITY,
+                        Detection.GeometryQuality.EXACT, "native");
+                var o = new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut", .95f,
+                        new BBox(30, 670, 180, 20), true, false, Detection.ObservationSource.OCR,
+                        Detection.GeometryQuality.ESTIMATED, null);
+                seedNativeSnapshot(service, new TextDetectionSnapshot(List.of(a), 500, 1000,
+                        0, 0, now, epoch.token(), scene.get(), config));
+                AccessibilityPipelineFixture.set(service, "cachedOcrText", new TextDetectionSnapshot(
+                        List.of(o), 500, 1000, 0, 0, now, epoch.token(), scene.get(), config));
+                boolean expiry = change.equals("expiry");
+                publish.invoke(service, epoch.token(), change, expiry ? -1L : service.scrollSnapshot().generation(),
+                        expiry ? -1L : scene.get(), expiry ? -1L : content.get());
+                // Read on main behind the posted command, including the no-publication cases.
+                var read = new java.util.concurrent.FutureTask<>(() ->
+                        ((List<?>) field(field(overlay, "view"), "textTracks")).size());
+                instrumentation.runOnMainSync(read);
+                assertEquals(change, change.equals("current") ? 2 : expiry ? 1 : 0, read.get().intValue());
+                assertEquals(change, 1L, reads.get());
+                if (expiry) assertEquals(delta, service.scrollSnapshot().y());
+                if (!expiry && !change.equals("current")) {
+                    assertEquals(change, "", field(service, "lastPublishedTextFingerprint"));
+                }
+            } finally {
+                AccessibilityPipelineFixture.set(service, "running", false);
+                AccessibilityPipelineFixture.set(service, "overlay", null);
+                instrumentation.runOnMainSync(overlay::close);
+            }
+        }
+    }
+
     @Test public void idleTextOverlayExpiresNativeAndOcrIndependently() throws Exception {
         var service = freshPipeline();
         var instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation();

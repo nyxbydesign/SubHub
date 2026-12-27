@@ -5124,14 +5124,6 @@ final class AccessibilityLegacyPipeline {
         return Math.max(motionDelay, cadenceDelay);
     }
 
-    private List<Detection> cachedTextForFrame(
-            int width, int height, long requestedScrollX, long requestedScrollY) {
-        var sources = currentTextSources();
-        if (sources.isEmpty()) return Collections.emptyList();
-        Rect viewport = screenBounds();
-        return sources.at(width, height, viewport.width(), viewport.height(), requestedScrollX, requestedScrollY);
-    }
-
     private InferenceScrollReprojector.TextSources currentTextSources() {
         TextDetectionSnapshot observed = nativeText.snapshot();
         boolean eligible = observed.config != null && isCurrentTextRequest(observed.epoch, observed.config);
@@ -5208,40 +5200,41 @@ final class AccessibilityLegacyPipeline {
             long expectedContentGeneration) {
         long sourceTapScope = tapTracker.scope();
         main.post(() -> {
-            if (!isCurrentCapture(epoch) || overlay == null) return;
-            if ((expectedMotionGeneration >= 0L
-                    && cameraState.pose().generation() != expectedMotionGeneration)
-                    || (expectedSceneGeneration >= 0L
-                    && textSceneGeneration.get() != expectedSceneGeneration)
-                    || (expectedContentGeneration >= 0L
-                    && textContentGeneration.get() != expectedContentGeneration)) {
+            if (!captureScopeMatches(epoch) || overlay == null) return;
+            // Resolve blocking display state before taking the camera used for both
+            // projection and display. An expiry intentionally reads the latest pose.
+            Rect viewport = screenBounds();
+            long screen = sampleCaptureScreen(epoch);
+            if (screen < 0) return;
+            var target = overlay;
+            var current = cameraState.pose();
+            long scene = textSceneGeneration.get();
+            if (target == null || (expectedMotionGeneration >= 0L && current.generation() != expectedMotionGeneration)
+                    || (expectedSceneGeneration >= 0L && scene != expectedSceneGeneration)
+                    || (expectedContentGeneration >= 0L && textContentGeneration.get() != expectedContentGeneration)) {
                 CensorLabLog.i(TAG, "TEXT_PUBLISH skipped=stale source=" + source);
                 return;
             }
-            int width = latestCaptureWidth;
-            int height = latestCaptureHeight;
-            Rect viewport = null;
-            if (!TextDetectionCoordinateMapper.hasCaptureBasis(width, height)) {
-                viewport = screenBounds();
-                width = viewport.width();
-                height = viewport.height();
-            }
-            ScrollPosition current = currentScrollPosition();
-            List<Detection> detections = cachedTextForFrame(
-                    width, height, current.scrollX, current.scrollY);
-            String fingerprint = width + "x" + height + '@'
-                    + current.scrollX + ',' + current.scrollY + '|'
+            var basis = TextDetectionCoordinateMapper.captureOrScreen(
+                    latestCaptureWidth, latestCaptureHeight, viewport.width(), viewport.height());
+            int width = basis.width(), height = basis.height();
+            var sources = cachedTextSources(nativeText.snapshot(), !textCleanupFailed);
+            List<Detection> detections = sources.at(width, height,
+                    viewport.width(), viewport.height(), current.x(), current.y());
+            String fingerprint = width + "x" + height + '/' + viewport.width() + 'x' + viewport.height()
+                    + '@' + current.x() + ',' + current.y() + '|'
                     + textLayerFingerprint(detections, width, height);
+            if (!captureSampleMatches(epoch, screen) || target != overlay || scene != textSceneGeneration.get()
+                    || (expectedMotionGeneration >= 0L && current.generation() != cameraState.pose().generation())
+                    || (expectedContentGeneration >= 0L && expectedContentGeneration != textContentGeneration.get())) return;
             if (fingerprint.equals(lastPublishedTextFingerprint)) {
                 skippedUnchangedTextPublishes++;
                 return;
             }
+            target.setTapSource(CensorLabCensorSession.isActive(), sourceTapScope);
+            target.updateWorldText(detections, width, height,
+                    current.x(), current.y(), viewport.width(), viewport.height());
             lastPublishedTextFingerprint = fingerprint;
-            if (viewport == null) viewport = screenBounds();
-            overlay.setTapSource(CensorLabCensorSession.isActive(), sourceTapScope);
-            overlay.updateWorldText(detections, width, height,
-                    current.scrollX, current.scrollY,
-                    viewport.width(), viewport.height());
             long now = SystemClock.uptimeMillis();
             CensorLabLog.i(TAG, "TEXT_PUBLISH source=" + source + " regions=" + detections.size()
                     + " unchangedSkipped=" + skippedUnchangedTextPublishes
