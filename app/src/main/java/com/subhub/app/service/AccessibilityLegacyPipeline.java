@@ -280,9 +280,10 @@ final class AccessibilityLegacyPipeline {
 
     /** Text observations keep their normal tracker/ledger lifecycle while visual models are omitted. */
     private boolean updateBelowMinimumTextTracks(NativeImageSizeSnapshot.Source source, int windowId,
-            long document, int sourceWidth, int sourceHeight,
+            long document, int width, int height,
             boolean labOwnedSource) {
-        int width, height;
+        // FAST decodes into the original capture grid. Keep that grid when no
+        // image tensor is prepared, so a caption retains its position and ID.
         List<TrackedObject> tracks;
         if (!nativeImageTextOnly || !nativeImageScopeMatches(source, windowId, document)) return false;
         // Read platform state before taking the scene lock. A nested screen check
@@ -291,9 +292,6 @@ final class AccessibilityLegacyPipeline {
         long screenGeneration = sampleCaptureScreen(source.captureEpoch);
         synchronized (sceneLifecycleLock) {
             if (tracker == null || !belowMinimumTextCurrent(source, windowId, document, screenGeneration)) return false;
-            int resolution = fastInferenceFrameResolution(detectorConfig, fastDetector != null, overlayNeedsSourceFrame);
-            int[] size = InferenceBitmapPreparer.targetDimensions(sourceWidth, sourceHeight, resolution);
-            width = size[0]; height = size[1];
             TextSmutConfig text = textSmutConfig;
             TextDetectionSnapshot observed = nativeText.snapshot();
             var sources = text != null && text.isEnabled()

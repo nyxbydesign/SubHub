@@ -852,6 +852,40 @@ public final class SceneMotionIntegrationAndroidTest {
                 for (var track : tracker.activeTracks()) assertEquals(2, track.getFramesTracked());
                 assertTrue(tracker.activeTracks().stream().anyMatch(track ->
                         track.getObservationSource() == Detection.ObservationSource.OCR));
+
+                // Introducing and removing a separate image cannot move or recount a caption.
+                var initial = tracker.activeTracks();
+                assertEquals(nativeLine.getBox(), initial.get(0).getRawBox());
+                assertEquals(ocrLine.getBox(), initial.get(1).getRawBox());
+                AccessibilityPipelineFixture.set(service, "nativeImageTextOnly", false);
+                var sources = new InferenceScrollReprojector.TextSources(
+                        new InferenceScrollReprojector.TextSource(List.of(nativeLine), 500, 1000, 0, 0),
+                        new InferenceScrollReprojector.TextSource(List.of(ocrLine), 500, 1000, 0, 0));
+                for (int frame = 3; frame <= 5; frame++) {
+                    var image = new Detection("FACE_FEMALE", "face", .97f,
+                            new BBox(200, 680, 180, 180), false, true);
+                    var mixed = tracker.update(InferenceScrollReprojector.fuseAtViewport(
+                            List.of(image), sources, 500, 1000, 500, 1000, 0, 0, 0, 0));
+                    assertEquals(3, mixed.size());
+                    for (int i = 0; i < 2; i++) {
+                        assertEquals(initial.get(i).getId(), mixed.get(i).getId());
+                        assertEquals(initial.get(i).getRawBox(), mixed.get(i).getRawBox());
+                        assertEquals(frame, mixed.get(i).getFramesTracked());
+                        assertEquals(frame == 5, mixed.get(i).isConfirmed());
+                    }
+                }
+                long textDocument = (long) retire.invoke(service, source, 7);
+                assertTrue(textDocument > document);
+                assertEquals(true, update.invoke(service, source, 7, textDocument, 500, 1000, true));
+                var returned = tracker.activeTracks();
+                assertEquals(2, returned.size());
+                for (int i = 0; i < 2; i++) {
+                    assertEquals(initial.get(i).getId(), returned.get(i).getId());
+                    assertEquals(initial.get(i).getRawBox(), returned.get(i).getRawBox());
+                    assertEquals(6, returned.get(i).getFramesTracked());
+                    assertEquals(0, returned.get(i).getFramesMissing());
+                    assertTrue(returned.get(i).isConfirmed());
+                }
             }
         }
     }
