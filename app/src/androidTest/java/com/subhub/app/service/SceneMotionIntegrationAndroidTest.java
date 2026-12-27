@@ -775,13 +775,19 @@ public final class SceneMotionIntegrationAndroidTest {
     }
 
     @Test public void textOnlyCommitRechecksBothTextSourcesAfterScreenRead() throws Exception {
+        try (var recording = com.subhub.app.diagnostics.CensorLabCensorSession.acquire()) {
+            exerciseTextOnlyCommit();
+        }
+    }
+
+    private void exerciseTextOnlyCommit() throws Exception {
         var ctor = CensorScreenState.class.getDeclaredConstructor(java.util.function.BooleanSupplier.class);
         ctor.setAccessible(true);
         var attach = android.content.ContextWrapper.class.getDeclaredMethod(
                 "attachBaseContext", android.content.Context.class);
         attach.setAccessible(true);
         var update = AccessibilityLegacyPipeline.class.getDeclaredMethod("updateBelowMinimumTextTracks",
-                NativeImageSizeSnapshot.Source.class, int.class, long.class, int.class, int.class, boolean.class);
+                NativeImageSizeSnapshot.Source.class, int.class, long.class, int.class, int.class);
         update.setAccessible(true);
         var retire = AccessibilityLegacyPipeline.class.getDeclaredMethod("retireBelowMinimumVisuals",
                 NativeImageSizeSnapshot.Source.class, int.class);
@@ -837,7 +843,7 @@ public final class SceneMotionIntegrationAndroidTest {
                     List.of(ocrLine), 500, 1000, 0L, 0L, now, epoch.token(), scene, text));
             armed.set(true);
             // Lab-owned input exercises the actual tracker without persisting user effects.
-            assertEquals(change, change.equals("current"), update.invoke(service, source, 7, document, 500, 1000, true));
+            assertEquals(change, change.equals("current"), update.invoke(service, source, 7, document, 500, 1000));
             assertEquals(change, 1L, reads.get());
             var stored = (java.util.Map<?, ?>) field(tracker, "tracks");
             assertEquals(change, change.equals("current") ? 2 : 0, stored.size());
@@ -846,7 +852,7 @@ public final class SceneMotionIntegrationAndroidTest {
                 assertEquals(1, tracker.activeTracks().size());
                 assertEquals(Detection.ObservationSource.ACCESSIBILITY,
                         tracker.activeTracks().get(0).getObservationSource());
-                assertEquals(true, update.invoke(service, source, 7, document, 500, 1000, true));
+                assertEquals(true, update.invoke(service, source, 7, document, 500, 1000));
                 assertEquals(2L, reads.get());
                 assertEquals(2, tracker.activeTracks().size());
                 for (var track : tracker.activeTracks()) assertEquals(2, track.getFramesTracked());
@@ -876,7 +882,7 @@ public final class SceneMotionIntegrationAndroidTest {
                 }
                 long textDocument = (long) retire.invoke(service, source, 7);
                 assertTrue(textDocument > document);
-                assertEquals(true, update.invoke(service, source, 7, textDocument, 500, 1000, true));
+                assertEquals(true, update.invoke(service, source, 7, textDocument, 500, 1000));
                 var returned = tracker.activeTracks();
                 assertEquals(2, returned.size());
                 for (int i = 0; i < 2; i++) {

@@ -130,14 +130,31 @@ public final class CensorLabCensorSessionAndroidTest {
     }
 
     @Test public void lateLabFrameDoesNotReachNormalLedgerAfterRecordingStops() throws Exception {
-        Object detachedService = com.subhub.app.service.AccessibilityPipelineFixture.detached(new ScreenshotAccessibilityService());
-        Method record = com.subhub.app.service.AccessibilityPipelineFixture.type().getDeclaredMethod(
-                "recordSupplementedTrackState", java.util.List.class, int.class, int.class, boolean.class);
+        var fixture = com.subhub.app.service.AccessibilityPipelineFixture.type();
+        Method record = fixture.getDeclaredMethod(
+                "recordSupplementedTrackState", java.util.List.class, int.class, int.class, long.class);
         record.setAccessible(true);
-        try (CensorLabCensorSession.Lease ignored = CensorLabCensorSession.acquire()) {
-            // A detached service has no stats/wallet dependencies. Reaching them would fail.
-            record.invoke(detachedService, Collections.emptyList(), 1080, 1200, false);
+        var field = fixture.getDeclaredField("captureEpoch");
+        field.setAccessible(true);
+        Method token = field.getType().getDeclaredMethod("token");
+        token.setAccessible(true);
+        Method allowed = field.getType().getDeclaredMethod("allowsNormalEffects", long.class);
+        allowed.setAccessible(true);
+
+        Object normal = com.subhub.app.service.AccessibilityPipelineFixture.detached(new ScreenshotAccessibilityService());
+        long old = (long) token.invoke(field.get(normal));
+        assertEquals(true, allowed.invoke(field.get(normal), old));
+        Object recording;
+        long source;
+        try (var lease = CensorLabCensorSession.acquire()) {
+            recording = com.subhub.app.service.AccessibilityPipelineFixture.detached(new ScreenshotAccessibilityService());
+            source = (long) token.invoke(field.get(recording));
+            // Detached services have no stats/wallet dependencies. Reaching them would fail.
+            record.invoke(normal, Collections.emptyList(), 1080, 1200, old);
+            record.invoke(recording, Collections.emptyList(), 1080, 1200, source);
         }
-        record.invoke(detachedService, Collections.emptyList(), 1080, 1200, true);
+        // Neither service has observed the transition on main.
+        record.invoke(normal, Collections.emptyList(), 1080, 1200, old);
+        record.invoke(recording, Collections.emptyList(), 1080, 1200, source);
     }
 }

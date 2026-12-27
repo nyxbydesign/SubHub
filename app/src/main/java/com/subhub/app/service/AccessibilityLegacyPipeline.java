@@ -280,8 +280,7 @@ final class AccessibilityLegacyPipeline {
 
     /** Text observations keep their normal tracker/ledger lifecycle while visual models are omitted. */
     private boolean updateBelowMinimumTextTracks(NativeImageSizeSnapshot.Source source, int windowId,
-            long document, int width, int height,
-            boolean labOwnedSource) {
+            long document, int width, int height) {
         // FAST decodes into the original capture grid. Keep that grid when no
         // image tensor is prepared, so a caption retains its position and ID.
         List<TrackedObject> tracks;
@@ -305,7 +304,7 @@ final class AccessibilityLegacyPipeline {
                     || !belowMinimumTextCurrent(source, windowId, document, screenGeneration)) return false;
             tracks = tracker.update(detections);
         }
-        recordSupplementedTrackState(tracks, width, height, labOwnedSource);
+        recordSupplementedTrackState(tracks, width, height, source.captureEpoch);
         return true;
     }
 
@@ -318,7 +317,7 @@ final class AccessibilityLegacyPipeline {
     /** Effects still receive current captured pixels even when both visual models are omitted. */
     private void publishBelowMinimumFrame(NativeImageSizeSnapshot.Source source, int windowId, long document,
             Bitmap pixels, int width, int height, long sourceScrollX, long sourceScrollY,
-            long capturedAt, boolean phaseCertain, boolean labOwned) {
+            long capturedAt, boolean phaseCertain) {
         Runnable recycle = () -> { if (pixels != null && !pixels.isRecycled()) pixels.recycle(); };
         boolean handoffAttempted = false;
         try {
@@ -337,7 +336,7 @@ final class AccessibilityLegacyPipeline {
                     return;
                 }
                 overlay.clearPersonCoverage();
-                overlay.setTapSourceLabOwned(labOwned);
+                overlay.setTapSourceLabOwned(!captureEpoch.allowsNormalEffects(source.captureEpoch));
                 // Native/OCR text is already owned by the independent text lane.
                 overlay.updateWorldWithCache(Collections.emptyList(), Collections.emptyList(), width, height, pixels,
                         current.x(), current.y(), sourceScrollX, sourceScrollY,
@@ -762,6 +761,7 @@ final class AccessibilityLegacyPipeline {
                 refreshCensorScreen(null);
                 if (!timerScreenEligible) return;
             }
+            if (!managedModulesOnly && !productQualificationRoute) reconcileRecording();
             updateForegroundOnTick(System.currentTimeMillis());
             reevaluateSubliminals();
             refreshHardcoreSettingsGuard();
@@ -1257,16 +1257,7 @@ final class AccessibilityLegacyPipeline {
         main.post(this::reevaluateRecognition);
         main.post(this::scheduleIdleRetirement);
         main.post(this::reevaluateSubliminals);
-        labCensorSubscription = observeLab(() -> {
-            if (!running || labCensorSubscription == null) return;
-            // Detach usage at the session boundary; Lab must not count as normal Limits time.
-            limits.resetUsage();
-            resetLabScene();
-            reevaluateRecognition();
-            reevaluateSubliminals();
-            dwellTracker.clear();
-            tapTracker.clear();
-        });
+        labCensorSubscription = observeLab(this::reconcileRecording);
         scheduleTimerTick(0L);
         chromeGeometryProbe = ChromeGeometryProbe.startIfArmed(host);
     }
@@ -1578,7 +1569,7 @@ final class AccessibilityLegacyPipeline {
 
     @RequiresApi(Build.VERSION_CODES.R)
     private void requestScreenshot() {
-        if (!running || !recognitionActive || !censorScreen.eligible()) return;
+        if (!running || !recognitionActive || !captureEpoch.recordingCurrent() || !censorScreen.eligible()) return;
         long requestUptime = SystemClock.uptimeMillis();
         if (captureGapProbe != null) {
             boolean armed = captureGapProbe.awaitingArm() && !screenshotScheduler.inFlight()
@@ -1634,7 +1625,6 @@ final class AccessibilityLegacyPipeline {
         boolean sdkInvocationAttempted = false;
         try {
             long requestedEpoch = captureEpoch.token();
-            boolean requestedLabCensor = CensorLabCensorSession.isActive();
             ForegroundWindowResolver.Candidate liveWindow = resolveLiveApplicationWindow();
             int activeWindowId = liveWindow == null ? -1 : liveWindow.windowId;
             String livePackage = liveWindow == null ? "" : liveWindow.packageName;
@@ -1700,7 +1690,7 @@ final class AccessibilityLegacyPipeline {
                             }
                             return;
                         }
-                        process(result, captureWindow, releaseBuffer, request, requestId, requestedLabCensor,
+                        process(result, captureWindow, releaseBuffer, request, requestId,
                                 liveWindow, textScope, imageSource, imageBefore, imageDispatchMs,
                                 imageSource == null ? 0L : SystemClock.uptimeMillis());
                     } finally {
@@ -1790,7 +1780,6 @@ final class AccessibilityLegacyPipeline {
             java.util.function.Consumer<HardwareBuffer> releaseBuffer,
             CaptureCamera.Request request,
             long screenshotRequestId,
-            boolean requestedLabCensor,
             ForegroundWindowResolver.Candidate captureOwner,
             ScreenshotOcr.Scope textScope,
             NativeImageSizeSnapshot.Source imageSource,
@@ -1801,6 +1790,7 @@ final class AccessibilityLegacyPipeline {
         Bitmap frame = null;
         long requestedEpoch = request.epoch();
         long requestedDocumentEpoch = request.document();
+        boolean normalSource = captureEpoch.allowsNormalEffects(requestedEpoch);
         // Visual retirement alone does not invalidate this screenshot's text.
         long requestedTextScene = textScope.scene();
         int requestedWindowId = request.window();
@@ -1870,7 +1860,7 @@ final class AccessibilityLegacyPipeline {
                     if (wrapped == null) return;
                 }
                 if (imageAdmission.reason == NativeImageSizePolicy.Reason.RASTER_UNKNOWN) {
-                    if (captureWindow && captureTime.valid && !requestedLabCensor
+                    if (captureWindow && captureTime.valid && normalSource
                             && mayShareCpuReadback(imageSource, requestedWindowId)) {
                         sharedReadback = InferenceBitmapPreparer.shareSrgbReadback(wrapped);
                     }
@@ -1904,13 +1894,13 @@ final class AccessibilityLegacyPipeline {
                             ? retireBelowMinimumVisuals(imageSource, requestedWindowId) : -1L;
                     if (textDocument >= 0L) {
                         if (!updateBelowMinimumTextTracks(imageSource, requestedWindowId, textDocument,
-                                pixelWidth, pixelHeight, requestedLabCensor)) return;
+                                pixelWidth, pixelHeight)) return;
                         Bitmap textPixels = textOnlyFrame;
                         textOnlyFrame = null; // Publisher owns pixels before attempting a queued handoff.
                         publishBelowMinimumFrame(imageSource, requestedWindowId, textDocument,
                                 projection.alignEffect(textPixels),
                                 pixelWidth, pixelHeight, sourceScrollX, sourceScrollY,
-                                capturePhase.screenshotUptimeMillis, !capturePhase.phaseUncertain, requestedLabCensor);
+                                capturePhase.screenshotUptimeMillis, !capturePhase.phaseUncertain);
                         maybeRequestOcr(wrapped, sharedReadback, requestedAtUptimeMillis,
                                 textScope, sourceScrollX, sourceScrollY,
                                 imageSource.motionGeneration, currentConfig, projection,
@@ -1951,7 +1941,7 @@ final class AccessibilityLegacyPipeline {
             // Continuous inference can use the same full-resolution window copy for the
             // motion thumbnail and FAST. A motion-only callback must not reserve a copy.
             boolean readForMotion = estimateFrameMotion && motionEstimator != null
-                    && continuousMotionInference && captureWindow && !requestedLabCensor
+                    && continuousMotionInference && captureWindow && normalSource
                     && sharedReadback == null && wrapped == null && qualityReadback.get() == null
                     && screenshotScheduler.inferenceDue(screenshotRequestId, motionSampledAt,
                             captureDelayMs(currentConfig));
@@ -2035,7 +2025,7 @@ final class AccessibilityLegacyPipeline {
             // change publication geometry, but must never resample this frame a second time.
             // Capture can beat CPU initialization. Prepare the first settled Medium
             // input without waiting. detectFastFrame still checks the actual provider.
-            int[] settledInput = captureWindow && captureTime.valid && !requestedLabCensor
+            int[] settledInput = captureWindow && captureTime.valid && normalSource
                     && !overlayNeedsSourceFrame && streamingFast
                     && (warming && !reported || readyFast != null && "CPU".equals(readyFast.getActiveProvider()))
                     && !rectangularFastInputDisabled.get()
@@ -2135,7 +2125,8 @@ final class AccessibilityLegacyPipeline {
                     }
                 }
             }
-            if (!request.matches(captureEpoch.token(), visualDocumentEpoch.get(), activeApplicationWindowId.get())) return;
+            if (!captureScopeMatches(requestedEpoch)
+                    || !request.matches(captureEpoch.token(), visualDocumentEpoch.get(), activeApplicationWindowId.get())) return;
             long submissionSequence;
             synchronized (cameraState) {
                 submissionSequence = fastSubmissionSequence.incrementAndGet();
@@ -2758,7 +2749,7 @@ final class AccessibilityLegacyPipeline {
             if (!oldFrame && candidate.phaseCertain && candidate.captureTime.valid
                     && candidate.captureTime.kind == CaptureTimeReference.Kind.WINDOW_CLIENT_RECEIPT
                     && scene.mode == SceneTransactionCoordinator.Mode.SETTLED_FAST_ONLY
-                    && !CensorLabCensorSession.isActive()) {
+                    && captureEpoch.allowsNormalEffects(candidate.epoch)) {
                 var scope = new DetectionEngine.QualityScope(candidate.epoch, candidate.visualDocumentEpoch,
                         candidate.captureWindowId, candidate.motionGeneration, candidate.sourceWidth,
                         candidate.sourceHeight, qualityTile.left(), qualityTile.top());
@@ -2767,7 +2758,7 @@ final class AccessibilityLegacyPipeline {
                                 && !isOldQualityFrame(candidate) && !hasPendingScrollLookup()
                                 && candidate.captureWindowId == activeApplicationWindowId.get()
                                 && isCurrentVisualDocument(candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)
-                                && !CensorLabCensorSession.isActive() && !cancel.getAsBoolean());
+                                && captureEpoch.allowsNormalEffects(candidate.epoch) && !cancel.getAsBoolean());
             } else {
                 quality.invalidateModelInputs();
                 detected = quality.detect(prepared.bitmap, qualityTile.width(), qualityTile.height(), cancel);
@@ -3400,7 +3391,7 @@ final class AccessibilityLegacyPipeline {
     private List<Detection> detectFastFrame(DetectionEngine engine, InferenceFrame candidate) throws Exception {
         Bitmap frame = candidate.frame;
         int sourceWidth = candidate.sourceWidth, sourceHeight = candidate.sourceHeight;
-        boolean legacyFast = engine == fastDetector && !candidate.labCensorFrame;
+        boolean legacyFast = engine == fastDetector && captureEpoch.allowsNormalEffects(candidate.epoch);
         int[] inputShape = legacyFast && candidate.settledInput != null
                 ? candidate.settledInput
                 : rectangularFastInputShape(sourceWidth, sourceHeight, engine.getInferenceResolution());
@@ -3413,7 +3404,7 @@ final class AccessibilityLegacyPipeline {
                 && isCurrentCapture(candidate.epoch)
                 && candidate.captureWindowId == activeApplicationWindowId.get()
                 && isCurrentVisualDocument(candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)
-                && !CensorLabCensorSession.isActive();
+                && captureEpoch.allowsNormalEffects(candidate.epoch);
         long nativeBefore = legacyFast ? engine.legacyFastNativeRuns() : 0L;
         long reusedBefore = legacyFast ? engine.legacyFastReuses() : 0L;
         if (!legacyFast) engine.invalidateModelInputs();
@@ -3457,7 +3448,7 @@ final class AccessibilityLegacyPipeline {
         // A restart while inference is running must not let an old completion
         // displace a pending scene in the next activation's queue.
         AccessibilityScenePresenter destination = scenePresenter;
-        if (!isCurrentVisualDocument(candidate.visualDocumentEpoch,
+        if (!captureScopeMatches(candidate.epoch) || !isCurrentVisualDocument(candidate.visualDocumentEpoch,
                 candidate.scrollSurfaceKey)) {
             invalidateScene(candidate.scene, "visual-document-changed-before-inference");
             return;
@@ -3501,7 +3492,7 @@ final class AccessibilityLegacyPipeline {
         int acceptedFastCount = visualDetections.size();
         StableFastInput input = candidate.settledInput != null && candidate.captureWindowId >= 0
                 && !phase.phaseUncertain && acceptedFastCount > 0 && engine != null
-                && engine == fastDetector && !candidate.labCensorFrame
+                && engine == fastDetector && captureEpoch.allowsNormalEffects(candidate.epoch)
                 && "CPU".equals(engine.getActiveProvider()) && !rectangularFastInputDisabled.get()
                 && candidate.motionGeneration == phase.motionGeneration
                 ? StableFastInput.next(stableFastInput, candidate.fastSubmissionSequence,
@@ -3604,7 +3595,8 @@ final class AccessibilityLegacyPipeline {
         synchronized (sceneLifecycleLock) {
             // A capture can pass its entry guard immediately before a calibration fence.
             // Recheck under the same lock as that fence, including non-transactional scenes.
-            if (!isCurrentVisualDocument(candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)) return;
+            if (!captureScopeMatches(requestedEpoch)
+                    || !isCurrentVisualDocument(candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)) return;
             if (scene != null && !sceneCoordinator.isPresentationCurrent(scene)) {
                 CensorLabLog.i(TAG, "SCENE_LATE_DROP id=" + scene.key
                         + " lane=commit reason=not-current-before-tracker");
@@ -3665,7 +3657,7 @@ final class AccessibilityLegacyPipeline {
                 qualityOnlyTrackCount++;
             }
         }
-        recordSupplementedTrackState(tracks, width, height, candidate.labCensorFrame);
+        recordSupplementedTrackState(tracks, width, height, candidate.epoch);
         long inferenceMs = engine == null ? 0 : engine.getLastInferenceMs();
         long preprocessMs = engine == null ? 0 : engine.getLastPreprocessMs();
         long runtimeMs = engine == null ? 0 : engine.getLastRuntimeMs();
@@ -3748,7 +3740,7 @@ final class AccessibilityLegacyPipeline {
                                     candidate.fastSubmissionSequence);
                     regionsForView = ContentSpaceRegionCache.forDisplay(
                             lateQualityPublished ? presentationRenderRegions : cachedRenderRegions);
-                    overlay.setTapSourceLabOwned(candidate.labCensorFrame);
+                    overlay.setTapSourceLabOwned(!captureEpoch.allowsNormalEffects(candidate.epoch));
                     overlay.updateWorldWithCache(
                             renderTracks, regionsForView, width, height, overlayFrame,
                             alignment.scrollX, alignment.scrollY,
@@ -3955,8 +3947,8 @@ final class AccessibilityLegacyPipeline {
             List<TrackedObject> tracks,
             int width,
             int height,
-            boolean labOwnedSource) {
-        if (!CensorLabCensorSession.allowsNormalCensorEffects(labOwnedSource)) return;
+            long epoch) {
+        if (!captureEpoch.allowsNormalEffects(epoch)) return;
         DetectorConfig currentConfig = detectorConfig;
         int recordedBlocks = stats.recordTracks(tracks, currentConfig == null
                 ? null : currentConfig.getEnabledCategories());
@@ -4812,8 +4804,7 @@ final class AccessibilityLegacyPipeline {
                         scrollLookupSequence.get() != scanLookup
                                 || cameraState.pose().generation() != scanMotionGeneration
                                 || textSceneGeneration.get() != scanSceneGeneration
-                                || captureEpoch.token() != epoch || config != textSmutConfig
-                                || !running || !recognitionActive || textCleanupFailed;
+                                || !captureScopeMatches(epoch) || config != textSmutConfig || textCleanupFailed;
                 if (hasPendingScrollLookup() || interrupted.getAsBoolean()) {
                     textDemand.request();
                     return;
@@ -5217,7 +5208,7 @@ final class AccessibilityLegacyPipeline {
                 skippedUnchangedTextPublishes++;
                 return;
             }
-            target.setTapSource(CensorLabCensorSession.isActive(), sourceTapScope);
+            target.setTapSource(!captureEpoch.allowsNormalEffects(epoch), sourceTapScope);
             target.updateWorldText(detections, width, height,
                     current.x(), current.y(), viewport.width(), viewport.height());
             lastPublishedTextFingerprint = fingerprint;
@@ -6631,6 +6622,22 @@ final class AccessibilityLegacyPipeline {
         main.postDelayed(idleRetirement, delay);
     }
 
+    /** Main-thread notifications and the heartbeat share the same ownership boundary. */
+    private void reconcileRecording() {
+        if (!running || labCensorSubscription == null || captureEpoch.recordingCurrent()) return;
+        var recording = CensorLabCensorSession.stamp();
+        limits.resetUsage();
+        resetLabScene();
+        dwellTracker.clear();
+        tapTracker.clear();
+        reevaluateRecognition();
+        reevaluateSubliminals();
+        // A second transition during reconciliation leaves this stamp stale.
+        // Never attach the newer owner to the state we just prepared.
+        captureEpoch.afterRecordingReset(recording);
+        if (captureEpoch.recordingCurrent()) wakeCaptureAt(SystemClock.uptimeMillis());
+    }
+
     void resetLabScene() {
         // Recognition can stay active across a Lab transition. Clear the camera and
         // tracker with the overlay so the next scene starts from one shared origin.
@@ -6871,8 +6878,6 @@ final class AccessibilityLegacyPipeline {
         private final int sourceHeight;
         private final boolean retainedSourceFrame;
         private final boolean continuousMotionInference;
-        /** Request-time ownership, assigned before admission to the inference worker. */
-        private boolean labCensorFrame;
         /** Request start retained for legacy metrics; not the pixel-capture or receipt time. */
         private final long capturedAtUptimeMillis;
         private final CaptureCamera.Request request;

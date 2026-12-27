@@ -1,13 +1,17 @@
 package com.subhub.app.service;
 
+import com.subhub.app.diagnostics.CensorLabCensorSession;
+
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** Invalidates asynchronous screenshot results whenever the foreground capture cycle changes. */
 final class CaptureEpoch {
-    private final AtomicLong value = new AtomicLong();
+    // Foreground changes may advance the token, but only a completed scene reset
+    // can adopt another recording owner. Publish both in one volatile write.
+    private record Cycle(long token, CensorLabCensorSession.Stamp recording) {}
+    private volatile Cycle cycle = new Cycle(0L, CensorLabCensorSession.stamp());
 
     // Only the main thread begins or ends recognition. A selected-to-selected
     // foreground change fences pixels but must not strand the model's ready callback.
@@ -49,15 +53,27 @@ final class CaptureEpoch {
         });
     }
 
-    long token() {
-        return value.get();
+    long token() { return cycle.token; }
+
+    synchronized void invalidate() {
+        cycle = new Cycle(cycle.token + 1L, cycle.recording);
     }
 
-    void invalidate() {
-        value.incrementAndGet();
+    boolean recordingCurrent() { return cycle.recording.isCurrent(); }
+
+    synchronized void afterRecordingReset(CensorLabCensorSession.Stamp recording) {
+        cycle = new Cycle(cycle.token + 1L, recording);
     }
 
     boolean accepts(long token, boolean serviceRunning, boolean recognitionActive) {
-        return serviceRunning && recognitionActive && token == value.get();
+        Cycle current = cycle;
+        return serviceRunning && recognitionActive && token == current.token
+                && current.recording.isCurrent();
+    }
+
+    boolean allowsNormalEffects(long token) {
+        Cycle current = cycle;
+        return token == current.token && current.recording.isCurrent()
+                && CensorLabCensorSession.allowsNormalCensorEffects(current.recording.active);
     }
 }

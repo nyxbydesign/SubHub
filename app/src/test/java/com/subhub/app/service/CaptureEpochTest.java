@@ -7,6 +7,7 @@ import static org.junit.Assert.assertTrue;
 import android.view.accessibility.AccessibilityEvent;
 
 import com.subhub.app.censor.android.NativeImageSizeOcrReadiness;
+import com.subhub.app.diagnostics.CensorLabCensorSession;
 import com.subhub.app.detection.DetectionPreset;
 import com.subhub.app.detection.DetectorConfig;
 import com.subhub.app.detection.text.TextSmutConfig;
@@ -29,6 +30,50 @@ public final class CaptureEpochTest {
         CaptureEpoch epoch = new CaptureEpoch();
         assertFalse(epoch.accepts(epoch.token(), false, true));
         assertFalse(epoch.accepts(epoch.token(), true, false));
+    }
+
+    @Test public void recordingChangesFenceQueuedCapturesBeforeMainReconciles() {
+        var epoch = new CaptureEpoch();
+        epoch.beginActivation();
+        long normal = epoch.token();
+        assertTrue(epoch.allowsNormalEffects(normal));
+        long recorded;
+        try (var lease = CensorLabCensorSession.acquire()) {
+            assertFalse(epoch.accepts(normal, true, true));
+            assertFalse(epoch.allowsNormalEffects(normal));
+            epoch.invalidate(); // Foreground switches cannot adopt a pending Lab session.
+            assertFalse(epoch.recordingCurrent());
+            assertFalse(epoch.accepts(epoch.token(), true, true));
+            epoch.afterRecordingReset(CensorLabCensorSession.stamp());
+            recorded = epoch.token();
+            assertTrue(epoch.accepts(recorded, true, true));
+            assertFalse(epoch.allowsNormalEffects(recorded));
+        }
+        assertFalse(epoch.accepts(recorded, true, true));
+        assertFalse(epoch.allowsNormalEffects(recorded));
+        epoch.afterRecordingReset(CensorLabCensorSession.stamp());
+        assertTrue(epoch.accepts(epoch.token(), true, true));
+        assertTrue(epoch.allowsNormalEffects(epoch.token()));
+        assertFalse(epoch.allowsNormalEffects(normal));
+        assertFalse(epoch.allowsNormalEffects(recorded));
+    }
+
+    @Test public void recordingThatStartsAndEndsDuringOneReadCannotRestoreOldAuthority() {
+        var epoch = new CaptureEpoch();
+        long old = epoch.token();
+        var before = CensorLabCensorSession.stamp();
+        try (var lease = CensorLabCensorSession.acquire()) {
+            var connected = new CaptureEpoch();
+            assertTrue(connected.accepts(connected.token(), true, true));
+            assertFalse(connected.allowsNormalEffects(connected.token()));
+        }
+        assertFalse(epoch.accepts(old, true, true));
+        assertFalse(epoch.allowsNormalEffects(old));
+        epoch.afterRecordingReset(before);
+        assertFalse(epoch.recordingCurrent());
+        assertFalse(epoch.allowsNormalEffects(epoch.token()));
+        epoch.afterRecordingReset(CensorLabCensorSession.stamp());
+        assertTrue(epoch.allowsNormalEffects(epoch.token()));
     }
 
     @Test public void captureCadencePreservesForegroundResponsivenessAcrossPresets() {
