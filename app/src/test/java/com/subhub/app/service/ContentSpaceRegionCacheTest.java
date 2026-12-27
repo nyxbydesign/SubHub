@@ -61,6 +61,79 @@ public final class ContentSpaceRegionCacheTest {
         assertTrue(cache.needsViewportQuery(1, "feed", 0, 100, 1000, 2000, 1000, 2000));
     }
 
+    @Test public void onlyAnAcceptedNewerWindowCanSupersedeThePreparedCache() {
+        var cache = seeded();
+        var far = new CaptureCamera.Pose(100, 7000, 3);
+        var here = new CaptureCamera.Pose(-80, 120, 4);
+        var pending = cache.queryNearAsScreenDetections(1, "surface", 110, 100, 7000, 1000, 2000, 1000, 2000);
+        var back = cache.queryNearAsScreenDetections(1, "surface", 120, -80, 120, 1000, 2000, 1000, 2000);
+        assertTrue(pending.isEmpty());
+        assertEquals(1, back.size());
+        assertSame(pending, cache.selectForFast(pending, far, here));
+        cache.markReentered(back, here);
+        assertSame(back, cache.selectForFast(pending, far, here));
+        cache.markDisplayed(back);
+        assertSame(back, cache.selectForFast(pending, far, here));
+        var origin = ((com.subhub.app.overlay.RevocableRegions) back).origin();
+        assertEquals(new BBox(180, 180, 200, 240), back.get(0).getBox());
+        assertEquals(new BBox(0, -6700, 200, 240), origin.atCamera(
+                back.get(0).getBox(), far.x(), far.y(), 1000, 2000, 1000, 2000));
+        assertEquals(new BBox(90, -3260, 200, 240), origin.atCamera(
+                back.get(0).getBox(), far.x(), far.y(), 500, 1000, 1000, 2000));
+        assertSame(pending, cache.selectForFast(pending, far, new CaptureCamera.Pose(-80, 120, 6)));
+        assertSame(pending, cache.selectForFast(pending, far, new CaptureCamera.Pose(-81, 120, 4)));
+        assertSame(pending, cache.selectForFast(pending, here, here));
+        var newer = cache.queryNearAsScreenDetections(1, "surface", 130, 100, 7000, 1000, 2000, 1000, 2000);
+        assertSame(newer, cache.selectForFast(newer, far, here));
+        cache.markDisplayed(newer);
+        assertSame(pending, cache.selectForFast(pending, far, here));
+        cache.markReentered(back, here);
+        cache.clear();
+        assertSame(pending, cache.selectForFast(pending, far, here));
+        assertTrue(ContentSpaceRegionCache.forDisplay(back).isEmpty());
+    }
+
+    @Test public void onlyConsecutiveDisplayedOffsetsKeepTheReturnWindowCurrent() {
+        var cache = seeded();
+        var far = new CaptureCamera.Pose(100, 7000, 3);
+        var here = new CaptureCamera.Pose(-80, 120, 4);
+        var moved = new CaptureCamera.Pose(-50, 80, 5);
+        var pending = cache.queryNearAsScreenDetections(1, "surface", 110, 100, 7000, 1000, 2000, 1000, 2000);
+        var back = cache.queryNearAsScreenDetections(1, "surface", 120, -80, 120, 1000, 2000, 1000, 2000);
+        cache.markReentered(back, here);
+        cache.markShifted(-30, 40, new CaptureCamera.Pose(-50, 80, 6));
+        assertSame(pending, cache.selectForFast(pending, far, new CaptureCamera.Pose(-50, 80, 6)));
+        cache.markShifted(30, 40, moved);
+        assertSame(pending, cache.selectForFast(pending, far, moved));
+        cache.markShifted(-30, 40, moved);
+        assertSame(back, cache.selectForFast(pending, far, moved));
+        assertSame(pending, cache.selectForFast(pending, far, here));
+        var origin = ((com.subhub.app.overlay.RevocableRegions) back).origin();
+        assertEquals(-80, origin.x());
+        assertEquals(120, origin.y());
+        assertEquals(new BBox(150, 220, 200, 240), origin.atCamera(
+                back.get(0).getBox(), moved.x(), moved.y(), 1000, 2000, 1000, 2000));
+    }
+
+    @Test public void reentryRetainsRevocationAndNeverCarriesAnExpiredQualityAddition() {
+        var cache = seeded();
+        var far = new CaptureCamera.Pose(0, 7000, 3);
+        var here = new CaptureCamera.Pose(0, 0, 4);
+        var pending = cache.queryNearAsScreenDetections(1, "surface", 110, 0, 7000, 1000, 2000, 1000, 2000);
+        var back = cache.queryNearAsScreenDetections(1, "surface", 120, 0, 0, 1000, 2000, 1000, 2000);
+        var transientDisplay = ContentSpaceRegionCache.withAdditions(back, List.of(back.get(0)));
+        cache.markDisplayed(transientDisplay);
+        assertSame(pending, cache.selectForFast(pending, far, here));
+        cache.markReentered(back, here);
+        var retained = cache.selectForFast(pending, far, here);
+        assertEquals(1, retained.size());
+        for (long time : new long[]{150, 200}) {
+            cache.observeCommittedScene(1, "surface", time, 0, 0, 1000, 2000, 1000, 2000, true, List.of());
+        }
+        assertTrue(ContentSpaceRegionCache.forDisplay(retained).isEmpty());
+        assertTrue(ContentSpaceRegionCache.forDisplay(cache.selectForFast(pending, far, here)).isEmpty());
+    }
+
     @Test public void confirmedRegionLeavesAndReturnsWithoutAnotherObservation() {
         ContentSpaceRegionCache cache = new ContentSpaceRegionCache();
         cache.observeCommittedScene(1L, "chrome|7|webview", 1_000L,

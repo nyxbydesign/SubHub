@@ -56,6 +56,7 @@ import com.subhub.app.diagnostics.CensorLabCensorSession;
 import com.subhub.app.diagnostics.CensorLabRecorder;
 import com.subhub.app.diagnostics.DiagnosticsRepository;
 import com.subhub.app.overlay.OverlayController;
+import com.subhub.app.overlay.RevocableRegions;
 import com.subhub.app.penance.CensorTapTracker;
 import com.subhub.app.penance.DwellInfractionTracker;
 import com.subhub.app.penance.PenanceChargeNotifier;
@@ -3729,7 +3730,10 @@ final class AccessibilityLegacyPipeline {
                                 requestedScrollX, requestedScrollY, inferenceMotionGeneration) : null;
                 synchronized (pendingLateQualityPresentation) {
                     CaptureCamera.Pose pose = cameraState.pose();
-                    lateQualityPublished = lateQualityForScene != null && !capturePhaseUncertain
+                    List<Detection> base = contentSpaceRegionCache.selectForFast(
+                            cachedRenderRegions, cameras.destination(), pose);
+                    lateQualityPublished = base == cachedRenderRegions
+                            && lateQualityForScene != null && !capturePhaseUncertain
                             && lateQualityForScene.matchFast(candidate.fastSubmissionSequence,
                                     captureEpoch.token(), visualDocumentEpoch.get(), activeScrollSurfaceKey,
                                     activeScrollTelemetryToken, pose.generation(), pose.x(), pose.y(),
@@ -3740,7 +3744,7 @@ final class AccessibilityLegacyPipeline {
                                     lateQualityForScene, lateQualityForScene.surfaceKey.isEmpty(),
                                     candidate.fastSubmissionSequence);
                     regionsForView = ContentSpaceRegionCache.forDisplay(
-                            lateQualityPublished ? presentationRenderRegions : cachedRenderRegions);
+                            lateQualityPublished ? presentationRenderRegions : base);
                     overlay.setTapSourceLabOwned(!captureEpoch.allowsNormalEffects(candidate.epoch));
                     overlay.updateWorldWithCache(
                             renderTracks, regionsForView, width, height, overlayFrame,
@@ -3760,7 +3764,7 @@ final class AccessibilityLegacyPipeline {
                                         publicationViewport.width(), publicationViewport.height(),
                                         candidate.captureWindowId, candidate.scrollSurfaceKey.isEmpty(), candidate.projection),
                                 !capturePhaseUncertain, BuildConfig.IMMEDIATE_QUALITY_EXPERIMENT
-                                        ? renderTracks : Collections.emptyList(), cachedRenderRegions, frameRenderReference);
+                                        ? renderTracks : Collections.emptyList(), base, frameRenderReference);
                         pendingLateQualityPresentation.markDisplayed(added ? lateQualityForScene : null, basis);
                         scheduleImmediateQualityRefresh();
                     } else {
@@ -3771,7 +3775,7 @@ final class AccessibilityLegacyPipeline {
                         scene == null ? "legacy"
                                 : scene.key.toString(),
                         renderTracks, regionsForView,
-                        width, height, alignment.scrollX, alignment.scrollY,
+                        width, height, publicationViewport, alignment.scrollX, alignment.scrollY,
                         current.scrollX, current.scrollY);
                 if (lateQualityPublished && lateQualityForScene.fastPresented.compareAndSet(false, true)) {
                     CensorLabLog.i(TAG, "QUALITY_LATE_PRESENT sourceFastSequence="
@@ -3881,6 +3885,7 @@ final class AccessibilityLegacyPipeline {
             List<Detection> cached,
             int width,
             int height,
+            Rect viewport,
             long trackCameraX,
             long trackCameraY,
             long currentCameraX,
@@ -3891,6 +3896,7 @@ final class AccessibilityLegacyPipeline {
         int liveCount = appendCalibrationTrackBoxes(
                 liveBoxes, live, CALIBRATION_MAX_LIVE_BOXES);
         int cachedCount = appendCalibrationDetectionBoxes(cachedBoxes, cached,
+                trackCameraX, trackCameraY, width, height, viewport,
                 Math.max(0, CALIBRATION_MAX_TOTAL_BOXES - liveCount));
         CensorLabLog.i(TAG, "CALIBRATION_SCENE id=" + sceneId
                 + " size=" + width + 'x' + height
@@ -3919,13 +3925,16 @@ final class AccessibilityLegacyPipeline {
     }
 
     private static int appendCalibrationDetectionBoxes(
-            StringBuilder output, List<Detection> detections, int limit) {
+            StringBuilder output, List<Detection> detections, long cameraX, long cameraY,
+            int width, int height, Rect viewport, int limit) {
         int written = 0;
         if (detections == null || limit <= 0) return written;
+        RevocableRegions.Origin origin = detections instanceof RevocableRegions r ? r.origin() : null;
         for (Detection detection : detections) {
             if (detection == null || written >= limit) break;
             if (written > 0) output.append(';');
-            appendCalibrationBox(output, detection.getBox());
+            appendCalibrationBox(output, origin == null ? detection.getBox() : origin.atCamera(
+                    detection.getBox(), cameraX, cameraY, width, height, viewport.width(), viewport.height()));
             written++;
         }
         return written;
@@ -4503,24 +4512,29 @@ final class AccessibilityLegacyPipeline {
             if (active) {
                 OverlayController.MotionSource source = frameRequest == null
                         ? OverlayController.MotionSource.EVENT : OverlayController.MotionSource.FRAME;
+                CaptureCamera.Pose applied = cameraState.pose();
                 if (publishCacheWindow
-                        && cameraState.pose().generation() == expectedMotionGeneration
+                        && applied.generation() == expectedMotionGeneration
                         && isCurrentVisualDocument(cacheDocument, cacheSurface)) {
                     // Shift and replace the cache together before the next draw.
                     // This cache query supersedes the last temporary addition and its expiry.
                     pendingLateQualityPresentation.clearDisplay();
+                    List<Detection> returned = ContentSpaceRegionCache.forDisplay(cachedForFrame);
                     target.offsetContentWithWorldCache(
-                            dx, dy, allowPrediction, effectiveAt, remainingY, source, ContentSpaceRegionCache.forDisplay(cachedForFrame),
+                            dx, dy, allowPrediction, effectiveAt, remainingY, source, returned,
                             cacheSourceWidth, cacheSourceHeight,
                             cacheCamera.scrollX, cacheCamera.scrollY,
                             cacheViewport.width(), cacheViewport.height());
-                    contentSpaceRegionCache.markDisplayed(cachedForFrame);
+                    contentSpaceRegionCache.markReentered(returned, applied);
                     if (CensorLabLog.motionTracing()) CensorLabLog.i(TAG, "WORLD_CACHE_REENTRY candidates=" + cachedForFrame.size()
                             + " generation=" + expectedMotionGeneration
                             + " camera=" + cacheCamera.scrollX + ',' + cacheCamera.scrollY
                             + " documentEpoch=" + cacheDocument);
                 } else {
                     target.offsetContent(dx, dy, allowPrediction, effectiveAt, remainingY, source);
+                    if (applied.generation() == expectedMotionGeneration) {
+                        contentSpaceRegionCache.markShifted(dx, dy, applied);
+                    }
                 }
             }
         };

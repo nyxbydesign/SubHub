@@ -119,9 +119,11 @@ final class ContentSpaceRegionCache {
     private int sourceHeight;
     private int viewportWidth;
     private int viewportHeight;
-    private record Window(Object context, long x, long y) {}
-    private Object context = new Object();
-    private volatile Window displayed;
+    private record Window(Object context, long x, long y, long query) implements RevocableRegions.Origin {}
+    private record Display(Window window, Snapshot reentry, CaptureCamera.Pose pose) {}
+    private long querySequence;
+    private volatile Object context = new Object();
+    private volatile Display displayed;
     private long activeDocumentEpoch;
     private String activeSurfaceKey;
     private boolean contextSet;
@@ -443,13 +445,49 @@ final class ContentSpaceRegionCache {
 
     /** Main only, after the renderer accepts the geometry. A discarded query covers no pixels. */
     void markDisplayed(List<Detection> regions) {
-        displayed = regions instanceof Snapshot snapshot ? snapshot.window : null;
+        Window window = regions instanceof Snapshot snapshot ? snapshot.window : null;
+        Display last = displayed;
+        if (last != null && last.window == window) return;
+        displayed = window == null ? null : new Display(window, null, null);
+    }
+
+    /** Only the scroll renderer can adopt a return window, without transient quality additions. */
+    void markReentered(List<Detection> regions, CaptureCamera.Pose pose) {
+        if (regions instanceof Snapshot snapshot && snapshot.window != null
+                && snapshot.window.x == pose.x() && snapshot.window.y == pose.y()) {
+            displayed = new Display(snapshot.window, snapshot, pose);
+        } else {
+            displayed = null;
+        }
+    }
+
+    /** Advance only the accepted display pose. The snapshot keeps its original coordinate basis. */
+    void markShifted(int dx, int dy, CaptureCamera.Pose applied) {
+        Display last = displayed;
+        if (last == null || last.reentry == null || last.pose.generation() + 1 != applied.generation()
+                || last.pose.x() - dx != applied.x() || last.pose.y() - dy != applied.y()) return;
+        displayed = new Display(last.window, last.reentry, applied);
+    }
+
+    /** A FAST worker may have finished its cache lookup before main scrolled back into view. */
+    List<Detection> selectForFast(List<Detection> prepared, CaptureCamera.Pose aligned,
+            CaptureCamera.Pose live) {
+        Display last = displayed;
+        if (last == null || last.reentry == null || aligned.generation() >= live.generation()
+                || !last.pose.equals(live) || !(prepared instanceof Snapshot queued)
+                || queued.window == null) return prepared;
+        Window active = last.window;
+        if (active.context != context || active.context != queued.window.context
+                || active.query <= queued.window.query
+                || queued.window.x != aligned.x() || queued.window.y != aligned.y()) return prepared;
+        return last.reentry;
     }
 
     synchronized boolean needsViewportQuery(long document, String surface, long cameraX, long cameraY,
             int width, int height, int displayWidth, int displayHeight) {
         if (size() == 0) return false;
-        Window window = displayed;
+        Display last = displayed;
+        Window window = last == null ? null : last.window;
         return window == null || window.context != context
                 || document != activeDocumentEpoch || !activeSurfaceKey.equals(surface)
                 || !geometryMatches(width, height, displayWidth, displayHeight)
@@ -537,7 +575,7 @@ final class ContentSpaceRegionCache {
         long viewTop = cameraY;
         long viewRight = safeAdd(cameraX, viewportWidth);
         long viewBottom = safeAdd(cameraY, viewportHeight);
-        Window window = new Window(context, cameraX, cameraY);
+        Window window = new Window(context, cameraX, cameraY, ++querySequence);
         Snapshot result = null;
         for (int visibilityPass = 0; visibilityPass < 2; visibilityPass++) {
             boolean wantVisible = visibilityPass == 0;
@@ -642,6 +680,7 @@ final class ContentSpaceRegionCache {
     }
 
     private static final class Snapshot extends AbstractList<Detection> implements RevocableRegions {
+        @Override public Window origin() { return window; }
         @Override public Visibility retirement(int index) { return guards[index]; }
 
         final Detection[] regions;

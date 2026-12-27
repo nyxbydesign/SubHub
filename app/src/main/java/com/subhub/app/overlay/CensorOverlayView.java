@@ -458,6 +458,11 @@ final class CensorOverlayView extends View {
         int count = regions == null ? 0 : regions.size();
         List<RenderTrackSnapshot> snapshots = new ArrayList<>(count);
         RevocableRegions guarded = regions instanceof RevocableRegions r ? r : null;
+        RevocableRegions.Origin origin = guarded == null ? null : guarded.origin();
+        if (origin != null) {
+            cameraX = origin.x();
+            cameraY = origin.y();
+        }
         List<BooleanSupplier> signals = guarded == null ? Collections.emptyList() : new ArrayList<>(count);
         for (int i = 0; i < count; i++) {
             Detection cached = regions.get(i);
