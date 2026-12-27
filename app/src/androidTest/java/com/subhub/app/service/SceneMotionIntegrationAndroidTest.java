@@ -616,6 +616,92 @@ public final class SceneMotionIntegrationAndroidTest {
         assertFalse(late.pixelTimeKnown);
     }
 
+    @Test public void textOnlyCommitRechecksBothTextSourcesAfterScreenRead() throws Exception {
+        var ctor = CensorScreenState.class.getDeclaredConstructor(java.util.function.BooleanSupplier.class);
+        ctor.setAccessible(true);
+        var attach = android.content.ContextWrapper.class.getDeclaredMethod(
+                "attachBaseContext", android.content.Context.class);
+        attach.setAccessible(true);
+        var update = AccessibilityLegacyPipeline.class.getDeclaredMethod("updateBelowMinimumTextTracks",
+                NativeImageSizeSnapshot.Source.class, int.class, long.class, int.class, int.class, boolean.class);
+        update.setAccessible(true);
+        var retire = AccessibilityLegacyPipeline.class.getDeclaredMethod("retireBelowMinimumVisuals",
+                NativeImageSizeSnapshot.Source.class, int.class);
+        retire.setAccessible(true);
+        var text = new com.subhub.app.detection.text.TextSmutConfig(true, 1, null);
+        var snapshot = Class.forName(AccessibilityLegacyPipeline.class.getName() + "$TextDetectionSnapshot")
+                .getDeclaredConstructor(List.class, int.class, int.class, long.class, long.class, long.class,
+                        long.class, long.class, text.getClass());
+        snapshot.setAccessible(true);
+        for (String change : List.of("current", "content", "window", "locked", "motion", "activation")) {
+            var service = freshPipeline();
+            attach.invoke(field(service, "host"),
+                    androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().getTargetContext());
+            var config = DetectorConfig.builder().motionPrediction(false).build();
+            var tracker = new ObjectTracker(config);
+            AccessibilityPipelineFixture.set(service, "running", true);
+            AccessibilityPipelineFixture.set(service, "nativeImageTextOnly", true);
+            AccessibilityPipelineFixture.set(service, "detectorConfig", config);
+            AccessibilityPipelineFixture.set(service, "textSmutConfig", text);
+            AccessibilityPipelineFixture.set(service, "tracker", tracker);
+            var window = (java.util.concurrent.atomic.AtomicInteger) field(service, "activeApplicationWindowId");
+            window.set(7);
+            var content = (AtomicLong) field(service, "nativeImageContentGeneration");
+            var epoch = (CaptureEpoch) field(service, "captureEpoch");
+            long scene = ((AtomicLong) field(service, "textSceneGeneration")).get();
+            long document = ((AtomicLong) field(service, "visualDocumentEpoch")).get();
+            var source = new NativeImageSizeSnapshot.Source(service, config, epoch.token(), document,
+                    content.get(), service.scrollSnapshot().generation());
+            Object lock = field(service, "sceneLifecycleLock");
+            var armed = new AtomicBoolean();
+            var reads = new AtomicLong();
+            var screen = ctor.newInstance((java.util.function.BooleanSupplier) () -> {
+                assertFalse(Thread.holdsLock(lock));
+                if (!armed.get()) return true;
+                reads.incrementAndGet();
+                switch (change) {
+                    case "content" -> content.incrementAndGet();
+                    case "window" -> window.incrementAndGet();
+                    case "locked" -> { return false; }
+                    case "activation" -> epoch.invalidate();
+                    case "motion" -> service.commitScrollMotion(0, -50, null, 1, 1);
+                }
+                return true;
+            });
+            AccessibilityPipelineFixture.set(service, "censorScreen", screen);
+            assertEquals(document, retire.invoke(service, source, 7));
+            long now = SystemClock.uptimeMillis();
+            var nativeLine = new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", .95f,
+                    new BBox(30, 120, 160, 20), true, false,
+                    Detection.ObservationSource.ACCESSIBILITY, Detection.GeometryQuality.EXACT, "synthetic:line");
+            var ocrLine = new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut", .96f,
+                    new BBox(30, 500, 160, 20), true, false,
+                    Detection.ObservationSource.OCR, Detection.GeometryQuality.ESTIMATED, null);
+            AccessibilityPipelineFixture.set(service, "cachedAccessibilityText", snapshot.newInstance(
+                    List.of(nativeLine), 500, 1000, 0L, 0L, now, epoch.token(), scene, text));
+            AccessibilityPipelineFixture.set(service, "cachedOcrText", snapshot.newInstance(
+                    List.of(ocrLine), 500, 1000, 0L, 0L, now, epoch.token(), scene, text));
+            armed.set(true);
+            // Lab-owned input exercises the actual tracker without persisting user effects.
+            assertEquals(change, change.equals("current"), update.invoke(service, source, 7, document, 500, 1000, true));
+            assertEquals(change, 1L, reads.get());
+            var stored = (java.util.Map<?, ?>) field(tracker, "tracks");
+            assertEquals(change, change.equals("current") ? 2 : 0, stored.size());
+            if (change.equals("current")) {
+                // Only anchored native text is visible on the first observation.
+                assertEquals(1, tracker.activeTracks().size());
+                assertEquals(Detection.ObservationSource.ACCESSIBILITY,
+                        tracker.activeTracks().get(0).getObservationSource());
+                assertEquals(true, update.invoke(service, source, 7, document, 500, 1000, true));
+                assertEquals(2L, reads.get());
+                assertEquals(2, tracker.activeTracks().size());
+                for (var track : tracker.activeTracks()) assertEquals(2, track.getFramesTracked());
+                assertTrue(tracker.activeTracks().stream().anyMatch(track ->
+                        track.getObservationSource() == Detection.ObservationSource.OCR));
+            }
+        }
+    }
+
     @Test public void imageSizeRequiresSettledScrollAndFreshOwnershipAcrossScreenRead() throws Exception {
         var service = freshPipeline();
         var config = DetectorConfig.builder().build();

@@ -250,8 +250,11 @@ final class AccessibilityLegacyPipeline {
         final long document, sequence;
         final int retired;
         final List<TrackedObject> kept;
+        if (source == null || !nativeImageScopeMatches(source, windowId, source.documentEpoch)) return -1L;
+        long screenGeneration = sampleCaptureScreen(source.captureEpoch);
         synchronized (sceneLifecycleLock) {
-            if (!nativeImageSourceCurrent(source, windowId)) return -1L;
+            if (!captureSampleMatches(source.captureEpoch, screenGeneration)
+                    || !nativeImageScopeMatches(source, windowId, source.documentEpoch)) return -1L;
             if (nativeImageTextOnly) return visualDocumentEpoch.get();
             nativeImageTextOnly = true;
             nativeImageOcrReadiness.clear();
@@ -281,25 +284,37 @@ final class AccessibilityLegacyPipeline {
             boolean labOwnedSource) {
         int width, height;
         List<TrackedObject> tracks;
+        if (!nativeImageTextOnly || !nativeImageScopeMatches(source, windowId, document)) return false;
+        // Read platform state before taking the scene lock. A nested screen check
+        // while loading text could otherwise revoke the capture after its last guard.
+        Rect viewport = screenBounds();
+        long screenGeneration = sampleCaptureScreen(source.captureEpoch);
         synchronized (sceneLifecycleLock) {
-            if (tracker == null || !belowMinimumTextCurrent(source, windowId, document)) return false;
+            if (tracker == null || !belowMinimumTextCurrent(source, windowId, document, screenGeneration)) return false;
             int resolution = fastInferenceFrameResolution(detectorConfig, fastDetector != null, overlayNeedsSourceFrame);
             int[] size = InferenceBitmapPreparer.targetDimensions(sourceWidth, sourceHeight, resolution);
             width = size[0]; height = size[1];
-            ScrollPosition alignment = consumeTrackerMotion(width, height, screenBounds());
-            if (!belowMinimumTextCurrent(source, windowId, document)) return false;
             TextSmutConfig text = textSmutConfig;
-            List<Detection> detections = text != null && text.isEnabled()
-                    ? cachedTextForFrame(width, height, alignment.scrollX, alignment.scrollY)
-                    : Collections.emptyList();
+            TextDetectionSnapshot observed = cachedAccessibilityText;
+            var sources = text != null && text.isEnabled()
+                    ? cachedTextSources(observed, !textCleanupFailed && observed.epoch == source.captureEpoch
+                            && observed.config == text)
+                    : InferenceScrollReprojector.TextSources.EMPTY;
+            ScrollPosition alignment = consumeTrackerMotion(width, height, viewport);
+            List<Detection> detections = sources.isEmpty() ? Collections.emptyList()
+                    : sources.at(width, height, viewport.width(), viewport.height(), alignment.scrollX, alignment.scrollY);
+            if (text != textSmutConfig
+                    || !belowMinimumTextCurrent(source, windowId, document, screenGeneration)) return false;
             tracks = tracker.update(detections);
         }
         recordSupplementedTrackState(tracks, width, height, labOwnedSource);
         return true;
     }
 
-    private boolean belowMinimumTextCurrent(NativeImageSizeSnapshot.Source source, int windowId, long document) {
-        return nativeImageTextOnly && nativeImageScopeCurrent(source, windowId, document) && nativeImageTextOnly;
+    private boolean belowMinimumTextCurrent(NativeImageSizeSnapshot.Source source, int windowId,
+            long document, long screenGeneration) {
+        return nativeImageTextOnly && captureSampleMatches(source.captureEpoch, screenGeneration)
+                && nativeImageScopeMatches(source, windowId, document);
     }
 
     /** Effects still receive current captured pixels even when both visual models are omitted. */
@@ -5173,6 +5188,10 @@ final class AccessibilityLegacyPipeline {
     private InferenceScrollReprojector.TextSources currentTextSources() {
         TextDetectionSnapshot observed = cachedAccessibilityText;
         boolean eligible = observed.config != null && isCurrentTextRequest(observed.epoch, observed.config);
+        return cachedTextSources(observed, eligible);
+    }
+
+    private InferenceScrollReprojector.TextSources cachedTextSources(TextDetectionSnapshot observed, boolean eligible) {
         long nowUptime = SystemClock.uptimeMillis();
         TextDetectionSnapshot nativeText;
         synchronized (nativeTextCacheLock) {
