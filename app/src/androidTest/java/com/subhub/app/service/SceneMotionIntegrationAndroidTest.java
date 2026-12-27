@@ -817,6 +817,58 @@ public final class SceneMotionIntegrationAndroidTest {
                 coordinator(service).submitCompletedFast(scene));
     }
 
+    @Test public void blockedFastScreenCheckAllowsScrollAndRejectsRetiredResults() throws Exception {
+        var constructor = CensorScreenState.class.getDeclaredConstructor(java.util.function.BooleanSupplier.class);
+        constructor.setAccessible(true);
+        var workers = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            for (String change : List.of("scroll", "screen", "activation")) {
+                var service = freshPipeline();
+                var scene = begin(service, 1, SystemClock.uptimeMillis(), false, false);
+                var entered = new java.util.concurrent.CountDownLatch(1);
+                var resume = new java.util.concurrent.CountDownLatch(1);
+                var block = new AtomicBoolean();
+                var screen = constructor.newInstance((java.util.function.BooleanSupplier) () -> {
+                    if (block.compareAndSet(true, false)) {
+                        entered.countDown();
+                        try { assertTrue(resume.await(5, java.util.concurrent.TimeUnit.SECONDS)); }
+                        catch (InterruptedException interrupted) { throw new AssertionError(interrupted); }
+                    }
+                    return true;
+                });
+                AccessibilityPipelineFixture.set(service, "censorScreen", screen);
+                block.set(true);
+                var completion = workers.submit(() -> complete(service, scene));
+                try {
+                    assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS));
+                    workers.submit(() -> {
+                        switch (change) {
+                            case "scroll" -> {
+                                service.commitScrollMotion(0, -50, null, 1, 1);
+                                motion(service);
+                            }
+                            case "screen" -> {
+                                screen.refresh(android.content.Intent.ACTION_SCREEN_OFF);
+                                screen.refresh(android.content.Intent.ACTION_SCREEN_ON);
+                            }
+                            case "activation" -> ((CaptureEpoch) field(service, "captureEpoch")).invalidate();
+                        }
+                        return null;
+                    }).get(2, java.util.concurrent.TimeUnit.SECONDS);
+                    assertFalse(completion.isDone());
+                } finally {
+                    resume.countDown();
+                }
+                assertNull(change, completion.get(2, java.util.concurrent.TimeUnit.SECONDS));
+                assertTrue(change, scene.cancelled());
+                assertNull(change, coordinator(service).currentKey());
+            }
+        } finally {
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS));
+        }
+    }
+
     @Test public void completedResultStillRejectsStructuralAndMotionScopeChanges() throws Exception {
         for (String scope : new String[] {"epoch", "document", "window", "motion", "stopped"}) {
             AccessibilityLegacyPipeline service = freshPipeline();

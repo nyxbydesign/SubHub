@@ -2292,8 +2292,12 @@ final class AccessibilityLegacyPipeline {
     private SceneTransactionCoordinator.Status completeFastScene(
             InferenceFrame candidate, long inferenceGeneration) {
         SceneTransactionCoordinator.Scene scene = candidate.scene;
+        // A platform read must not stall scroll invalidation or a newer capture.
+        // Recheck local ownership under the scene lock before accepting the result.
+        long screenGeneration = scene.cancelled() ? -1L : sampleCaptureScreen(candidate.epoch);
         synchronized (sceneLifecycleLock) {
-            if (scene.cancelled() || !isCurrentCapture(candidate.epoch)
+            if (scene.cancelled() || screenGeneration < 0 || screenGeneration != censorScreen.generation()
+                    || !captureScopeMatches(candidate.epoch)
                     || !isCurrentVisualDocument(candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)
                     || candidate.captureWindowId >= 0
                     && candidate.captureWindowId != activeApplicationWindowId.get()
@@ -5578,8 +5582,13 @@ final class AccessibilityLegacyPipeline {
     private boolean isCurrentCapture(long requestedEpoch) {
         // Screen sampling can block in another process. A stale request needs no system read,
         // and a successful sample cannot authorize a session retired while it was blocked.
-        return captureScopeMatches(requestedEpoch) && censorScreen != null && censorScreen.eligible()
-                && captureScopeMatches(requestedEpoch);
+        return sampleCaptureScreen(requestedEpoch) >= 0L;
+    }
+
+    private long sampleCaptureScreen(long requestedEpoch) {
+        if (!captureScopeMatches(requestedEpoch) || censorScreen == null) return -1L;
+        long generation = censorScreen.generation();
+        return censorScreen.isCurrent(generation) && captureScopeMatches(requestedEpoch) ? generation : -1L;
     }
 
     private void reloadSettings() {
