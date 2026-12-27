@@ -65,21 +65,85 @@ public final class AccessibilityCaptureSchedulerTest {
         assertEquals(1, h.admissions);
     }
 
+    @Test public void onlySuccessfulHandoffCanDelayAnotherEligibleScreenshot() {
+        for (long interval : new long[]{180, 240, 300}) {
+            for (boolean accepted : new boolean[]{true, false}) {
+                Harness h = new Harness();
+                h.scheduler.start();
+                h.runAt(0);
+                long first = h.dispatch();
+                h.scheduler.dispatchReturned(first, 4);
+                h.advance(200);
+                assertTrue(h.scheduler.inferenceDue(first, h.now, interval));
+                assertTrue(h.scheduler.beginInference(first, h.now, interval));
+                assertFalse(h.scheduler.beginInference(first, h.now, interval));
+                h.advance(280);
+                if (accepted) h.scheduler.inferenceSubmitted(first, false);
+                assertTrue(h.scheduler.finish(first, h.now));
+                assertEquals(338, h.pendingAt());
+                h.runAt(338);
+                long next = h.dispatch();
+                h.scheduler.inferenceSubmitted(first, true);
+                h.advance(360);
+                assertEquals(!accepted, h.scheduler.inferenceDue(next, h.now, interval));
+                assertEquals(!accepted, h.scheduler.beginInference(next, h.now, interval));
+                if (accepted) {
+                    // Preserve spacing from sampling, even after slow preparation.
+                    h.advance(200 + interval);
+                    assertTrue(h.scheduler.beginInference(next, h.now, interval));
+                }
+            }
+        }
+    }
+
+    @Test public void resetCannotLetAnOldCompletionThrottleTheFirstNewImage() {
+        Harness h = new Harness();
+        h.scheduler.start();
+        h.runAt(0);
+        long old = h.dispatch();
+        h.advance(330);
+        assertTrue(h.scheduler.beginInference(old, h.now, 240));
+        h.scheduler.resetScene();
+        h.scheduler.inferenceSubmitted(old, true);
+        assertEquals(0, h.scheduler.acquire(334));
+        h.advance(400);
+        assertTrue(h.scheduler.finish(old, h.now));
+        h.runAt(400);
+        long fresh = h.dispatch();
+        assertTrue(h.scheduler.beginInference(fresh, h.now, 240));
+    }
+
+    @Test public void aLookupCannotStartInferenceOrClaimASecondDispatch() {
+        Harness h = new Harness();
+        h.scheduler.start();
+        h.runAt(0);
+        long id = h.scheduler.acquire(0);
+        assertFalse(h.scheduler.beginInference(id, 0, 240));
+        assertTrue(h.scheduler.dispatched(id, 0));
+        h.advance(400);
+        assertFalse(h.scheduler.dispatched(id, h.now));
+        assertTrue(h.scheduler.beginInference(id, h.now, 240));
+        h.scheduler.inferenceSubmitted(id, false);
+        assertFalse(h.scheduler.beginInference(id, 800, 240));
+    }
+
     @Test public void lateMotionCannotBeConsumedByAnOlderSettledFrame() {
         Harness h = new Harness();
         h.scheduler.start();
         h.runAt(0);
         h.scheduler.requestSettledFrame();
         long first = h.dispatch();
+        assertTrue(h.scheduler.beginInference(first, h.now, 240));
         h.scheduler.requestSettledFrame();
-        h.scheduler.settledFrameSubmitted(first);
+        h.scheduler.inferenceSubmitted(first, true);
         assertTrue(h.scheduler.needsSettledFrame());
         assertTrue(h.scheduler.finish(first, 0));
         h.runAt(334);
         long next = h.dispatch();
-        h.scheduler.settledFrameSubmitted(first);
+        assertTrue(h.scheduler.beginInference(next, h.now, 240));
+        h.scheduler.inferenceSubmitted(first, true);
         assertTrue(h.scheduler.needsSettledFrame());
-        h.scheduler.settledFrameSubmitted(next);
+        h.scheduler.inferenceSubmitted(next, true);
         assertFalse(h.scheduler.needsSettledFrame());
     }
 
@@ -89,20 +153,23 @@ public final class AccessibilityCaptureSchedulerTest {
         h.runAt(0);
         h.scheduler.requestSettledFrame();
         long rejected = h.dispatch();
+        assertTrue(h.scheduler.beginInference(rejected, h.now, 240));
         assertTrue(h.scheduler.finish(rejected, 0));
         assertTrue(h.scheduler.needsSettledFrame());
         h.runAt(334);
         long old = h.dispatch();
+        assertTrue(h.scheduler.beginInference(old, h.now, 240));
         h.scheduler.stop();
         h.scheduler.start();
-        h.scheduler.settledFrameSubmitted(old);
+        h.scheduler.inferenceSubmitted(old, true);
         assertTrue(h.scheduler.needsSettledFrame());
         assertTrue(h.scheduler.finish(old, 334));
         h.runAt(668);
         long current = h.dispatch();
-        h.scheduler.clearSettledFrame();
+        assertTrue(h.scheduler.beginInference(current, h.now, 240));
+        h.scheduler.resetScene();
         h.scheduler.requestSettledFrame();
-        h.scheduler.settledFrameSubmitted(current);
+        h.scheduler.inferenceSubmitted(current, true);
         assertTrue(h.scheduler.needsSettledFrame());
     }
 

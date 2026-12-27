@@ -4,7 +4,7 @@ import java.util.Objects;
 import java.util.function.LongSupplier;
 
 /**
- * One deadline and one in-flight owner for Accessibility screenshots.
+ * Owns Accessibility screenshot dispatch, image admission and the handoff to inference.
  *
  * <p>Completion, settled-content demand and quality release may wake the same deadline. They do
  * not create independent polling phases. The platform spacing belongs to actual API dispatches
@@ -31,10 +31,23 @@ final class AccessibilityCaptureScheduler {
     private long session;
     private long timerVersion;
     private long requestSequence;
-    private long inFlight;
-    private long requestSession;
+    private enum Stage { LOOKUP, DISPATCHED, PREPARING, SUBMITTED, RETIRED }
+
+    private static final class Attempt {
+        final long id, session;
+        Stage stage = Stage.LOOKUP;
+        boolean ownsSettled;
+        long sampledAt;
+
+        Attempt(long id, long session) {
+            this.id = id;
+            this.session = session;
+        }
+    }
+
+    private Attempt request;
     private boolean settledPending;
-    private long settledOwner;
+    private long lastSubmittedSample = -1L;
     private long lastDispatchMillis = -1L;
     private long retryNotBeforeMillis;
     private long deadline = Long.MAX_VALUE;
@@ -59,6 +72,7 @@ final class AccessibilityCaptureScheduler {
         cancelTimer();
         session++;
         active = true;
+        lastSubmittedSample = -1L;
         wakeAt(clock.getAsLong());
     }
 
@@ -68,24 +82,47 @@ final class AccessibilityCaptureScheduler {
         cancelTimer();
     }
 
-    synchronized boolean inFlight() { return inFlight != 0L; }
+    synchronized boolean inFlight() { return request != null; }
 
     /** Coalesce motion, but never let an earlier screenshot acknowledge a later change. */
     synchronized void requestSettledFrame() {
         settledPending = true;
-        settledOwner = 0L;
+        if (request != null) request.ownsSettled = false;
     }
 
     synchronized boolean needsSettledFrame() { return settledPending; }
 
-    synchronized void clearSettledFrame() {
+    /** Retire the scene without releasing an SDK callback or changing platform spacing. */
+    synchronized void resetScene() {
         settledPending = false;
-        settledOwner = 0L;
+        lastSubmittedSample = -1L;
+        if (request != null && request.stage != Stage.LOOKUP) request.stage = Stage.RETIRED;
     }
 
-    synchronized void settledFrameSubmitted(long requestId) {
-        if (active && requestSession == session && requestId != 0L
-                && requestId == inFlight && requestId == settledOwner) clearSettledFrame();
+    private boolean owns(long id, Stage stage) {
+        return active && request != null && request.id == id
+                && request.session == session && request.stage == stage;
+    }
+
+    /** Motion can share readback only if this screenshot could enter inference. */
+    synchronized boolean inferenceDue(long id, long sampledAt, long interval) {
+        return owns(id, Stage.DISPATCHED) && (settledPending || lastSubmittedSample < 0L
+                || sampledAt - lastSubmittedSample >= interval);
+    }
+
+    synchronized boolean beginInference(long id, long sampledAt, long interval) {
+        if (!inferenceDue(id, sampledAt, interval)) return false;
+        request.stage = Stage.PREPARING;
+        request.sampledAt = sampledAt;
+        return true;
+    }
+
+    /** Failed preparation or refused submissions consume neither time nor settled demand. */
+    synchronized void inferenceSubmitted(long id, boolean settled) {
+        if (!owns(id, Stage.PREPARING)) return;
+        request.stage = Stage.SUBMITTED;
+        lastSubmittedSample = request.sampledAt;
+        if (settled && request.ownsSettled) settledPending = false;
     }
 
     synchronized long lastDispatchMillis() { return lastDispatchMillis; }
@@ -100,7 +137,7 @@ final class AccessibilityCaptureScheduler {
 
     /** Coalesce requests, preserving an already earlier wake-up. Admission rechecks all gates. */
     synchronized void wakeAt(long requestedDeadline) {
-        if (!active || inFlight != 0L) return;
+        if (!active || request != null) return;
         long now = Math.max(0L, clock.getAsLong());
         long target = Math.max(now, Math.max(requestedDeadline, nextEligibleMillis()));
         if (pending != null && deadline <= target) return;
@@ -120,37 +157,36 @@ final class AccessibilityCaptureScheduler {
 
     /** Returns zero when stopped, too early, or still awaiting the previous callback. */
     synchronized long acquire(long now) {
-        if (!active || inFlight != 0L) return 0L;
+        if (!active || request != null) return 0L;
         if (now < nextEligibleMillis()) {
             wakeAt(nextEligibleMillis());
             return 0L;
         }
         cancelTimer();
-        inFlight = ++requestSequence;
-        requestSession = session;
-        return inFlight;
+        request = new Attempt(++requestSequence, session);
+        return request.id;
     }
 
     /** Call immediately before the platform API, not before foreground-window resolution. */
     synchronized boolean dispatched(long requestId, long now) {
-        if (requestId == 0L || requestId != inFlight || !active
-                || requestSession != session || now < nextEligibleMillis()) return false;
-        settledOwner = settledPending ? requestId : 0L;
+        if (!owns(requestId, Stage.LOOKUP) || now < nextEligibleMillis()) return false;
+        request.stage = Stage.DISPATCHED;
+        request.ownsSettled = settledPending;
         lastDispatchMillis = now;
         return true;
     }
 
     /** The API may spend time in Binder. Its return is a conservative end of dispatch, not pixels. */
     synchronized void dispatchReturned(long requestId, long now) {
-        if (requestId != 0L && requestId == inFlight && lastDispatchMillis >= 0L) {
+        if (request != null && requestId == request.id && request.stage != Stage.LOOKUP) {
             lastDispatchMillis = Math.max(lastDispatchMillis, now);
         }
     }
 
     /** An old/duplicate callback cannot release or reschedule a different request. */
     synchronized boolean finish(long requestId, long notBeforeMillis) {
-        if (requestId == 0L || requestId != inFlight) return false;
-        inFlight = 0L;
+        if (request == null || request.id != requestId) return false;
+        request = null;
         // Unlike a quality reservation's soft timer, recovery backoff cannot be shortened by
         // scroll/quality wake-ups when a pre-dispatch failure produced no platform timestamp.
         retryNotBeforeMillis = Math.max(retryNotBeforeMillis, notBeforeMillis);

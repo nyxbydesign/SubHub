@@ -661,7 +661,6 @@ final class AccessibilityLegacyPipeline {
     private volatile CaptureViewport latestProjection = CaptureViewport.FULL;
     private volatile long lastTextRefreshMillis;
     private volatile long lastMotionUptime;
-    private volatile long lastInferenceUptime;
     private record PassiveWarmup(long screenGeneration, DetectorConfig config) {}
     private volatile PassiveWarmup passiveWarmup;
     private volatile long lastFastOverlayGeneration = Long.MIN_VALUE;
@@ -1954,8 +1953,8 @@ final class AccessibilityLegacyPipeline {
             boolean readForMotion = estimateFrameMotion && motionEstimator != null
                     && continuousMotionInference && captureWindow && !requestedLabCensor
                     && sharedReadback == null && wrapped == null && qualityReadback.get() == null
-                    && (screenshotScheduler.needsSettledFrame()
-                    || motionSampledAt - lastInferenceUptime >= captureDelayMs(currentConfig));
+                    && screenshotScheduler.inferenceDue(screenshotRequestId, motionSampledAt,
+                            captureDelayMs(currentConfig));
             if (readForMotion && Build.VERSION.SDK_INT >= 34) {
                 sharedReadback = windowReadback.forWindow(buffer, result.getColorSpace());
             }
@@ -1996,10 +1995,8 @@ final class AccessibilityLegacyPipeline {
             long nowUptime = SystemClock.uptimeMillis();
             if (!continuousMotionInference
                     && nowUptime - lastMotionUptime < MOTION_SETTLE_MS) return;
-            boolean priorityFrame = screenshotScheduler.needsSettledFrame();
-            if (!priorityFrame
-                    && nowUptime - lastInferenceUptime < captureDelayMs(detectorConfig)) return;
-            lastInferenceUptime = nowUptime;
+            if (!screenshotScheduler.beginInference(screenshotRequestId, nowUptime,
+                    captureDelayMs(detectorConfig))) return;
             boolean motionSettled = !hasPendingScrollLookup() && (lastMotionUptime <= 0L
                     || nowUptime - lastMotionUptime >= MOTION_SETTLE_MS);
             long inferenceMotionGeneration = sampledGeneration;
@@ -2158,8 +2155,8 @@ final class AccessibilityLegacyPipeline {
                     captureTime, inferenceSurfaceKey, submissionSequence, scene, projection, settledInput);
             frame = null; // enqueueInference takes ownership, including on refusal.
             long submittedFastSequence = enqueueInference(inferenceFrame);
-            if (priorityFrame && motionSettled && submittedFastSequence != Long.MIN_VALUE) {
-                screenshotScheduler.settledFrameSubmitted(screenshotRequestId);
+            if (submittedFastSequence != Long.MIN_VALUE) {
+                screenshotScheduler.inferenceSubmitted(screenshotRequestId, motionSettled);
             }
             maybeRequestOcr(fastSource, sharedReadback, requestedAtUptimeMillis,
                     textScope, sourceScrollX, sourceScrollY,
@@ -6668,11 +6665,10 @@ final class AccessibilityLegacyPipeline {
         // A scroll discontinuity can reset the camera within the same capture
         // epoch. Revoke completed scans that have not yet written their old pose.
         resetTextEvidence();
-        screenshotScheduler.clearSettledFrame();
+        screenshotScheduler.resetScene();
         discardPendingInference();
         clearQualityBackfill();
         lastMotionUptime = 0L;
-        lastInferenceUptime = 0L;
         qualitySchedule.reset();
         // screenshotScheduler retains actual dispatch spacing across logical scene changes.
         if (motionEstimator != null) motionEstimator.reset();
