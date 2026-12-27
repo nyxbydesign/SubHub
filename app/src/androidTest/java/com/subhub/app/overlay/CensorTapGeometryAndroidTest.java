@@ -6,6 +6,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Rect;
+import android.graphics.RenderNode;
 import android.os.SystemClock;
 import android.view.View;
 import android.widget.FrameLayout;
@@ -514,6 +515,30 @@ public final class CensorTapGeometryAndroidTest {
         withView(0f, view -> view.setTracks(tracks(new BBox(100, 160, 120, 100)),
                 WIDTH, HEIGHT, null), new Rect(130, 190, 170, 230), true,
                 view -> SystemClock.sleep(CensorTapTracker.MAX_DISPLAY_AGE_MILLIS + 250L), false);
+    }
+
+    @Test public void discardedSolidLayerRestoresPixelsAndHitsAtTheNewPosition() {
+        InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        withView(0f, view -> view.setTracks(tracks(new BBox(100, 160, 120, 100)),
+                WIDTH, HEIGHT, null), new Rect(130, 110, 170, 150), true, view -> {
+            // Simulate the renderer reclaiming an offscreen display list without evicting the track.
+            try {
+                var cache = CensorOverlayView.class.getDeclaredField("solidRenderLayers");
+                cache.setAccessible(true);
+                var layers = (java.util.Map<?, ?>) cache.get(view);
+                assertEquals(1, layers.size());
+                Object layer = layers.values().iterator().next();
+                var field = layer.getClass().getDeclaredField("node");
+                field.setAccessible(true);
+                RenderNode node = (RenderNode) field.get(layer);
+                assertTrue(node.hasDisplayList());
+                node.discardDisplayList();
+                assertFalse(node.hasDisplayList());
+            } catch (ReflectiveOperationException e) {
+                throw new AssertionError(e);
+            }
+            view.offsetContent(0, -80, true);
+        }, true);
     }
 
     @Test public void displayedMotionMatchesNewPixelsAndRejectsOldLocation() {

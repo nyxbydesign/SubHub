@@ -1052,8 +1052,9 @@ final class CensorOverlayView extends View {
         int width = Math.max(1, Math.round(drawRect.width()));
         int height = Math.max(1, Math.round(drawRect.height()));
         SolidRenderLayer layer = solidRenderLayers.get(id);
+        // Android can discard an offscreen node's drawing commands while its track stays cached.
         if (layer == null || layer.width != width || layer.height != height
-                || layer.decorations != decorate) {
+                || layer.decorations != decorate || !layer.node.hasDisplayList()) {
             layer = recordSolidLayer(id, width, height, decorate);
             solidRenderLayers.put(id, layer);
         }
