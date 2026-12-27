@@ -386,12 +386,8 @@ final class AccessibilityLegacyPipeline {
     private static final long MOTION_SETTLE_MS = QualitySchedule.MOTION_SETTLE_MS;
     private static final int CALIBRATION_MAX_LIVE_BOXES = 16;
     private static final int CALIBRATION_MAX_TOTAL_BOXES = 24;
-    private static final long OCR_INTERVAL_MS = 3_000L;
-    private static final long OCR_CONFIRM_INTERVAL_MS = 650L;
-    private static final long OCR_MOTION_SETTLE_MS = 600L;
     private static final long OCR_VISUAL_IDLE_RETRY_MS = 24L;
     private static final long OCR_VISUAL_IDLE_TIMEOUT_MS = 600L;
-    private static final long OCR_RESULT_TTL_MS = 5_000L;
     private static final int OCR_MAX_DIMENSION = 1_024;
     private static final int FAST_INFERENCE_RESOLUTION = VisualInferencePolicy.FAST_RESOLUTION;
     private static final long QUALITY_RETRY_MS = 48L;
@@ -459,9 +455,6 @@ final class AccessibilityLegacyPipeline {
     private final AtomicInteger textContentStaleRetries = new AtomicInteger();
     private final AtomicReference<AccessibilityTextSmutDetector.ScanResult>
             pendingTextConfirmation = new AtomicReference<>();
-    private final AtomicBoolean ocrRunning = new AtomicBoolean();
-    private final AtomicBoolean ocrConfirmationRequested = new AtomicBoolean();
-    private final AtomicReference<Bitmap> activeOcrBitmap = new AtomicReference<>();
     private final CaptureEpoch captureEpoch = new CaptureEpoch();
     static final class ScrollHistory {
         final AccessibilityScrollMotionResolver resolver = new AccessibilityScrollMotionResolver();
@@ -496,7 +489,6 @@ final class AccessibilityLegacyPipeline {
     
     private AccessibilityTaskQueues pipelineCallbacks = new AccessibilityTaskQueues();
     private final OwnedCaptureLifetime nativeScreenshotRequests = new OwnedCaptureLifetime();
-    private final OwnedCaptureLifetime screenshotOcrRequests = new OwnedCaptureLifetime();
     private boolean legacyCloseStarted;
     private boolean legacyCallbacksSealed;
     private volatile boolean legacyCloseFailed, legacyCaptureCleanupReturned;
@@ -663,17 +655,13 @@ final class AccessibilityLegacyPipeline {
     private SmutTextClassifier smutTextClassifier;
     private AccessibilityTextSmutDetector accessibilityText;
     private volatile OcrTextSmutDetector screenshotText;
-    private final TextDetectionStabilizer ocrTextStabilizer = new TextDetectionStabilizer();
-    private OcrSource ocrEvidenceSource; // Guarded by ocrTextStabilizer.
     private volatile OverlayController overlay;
     private volatile DetectorConfig detectorConfig;
     private volatile TextSmutConfig textSmutConfig;
-    private volatile TextDetectionSnapshot cachedOcrText = TextDetectionSnapshot.EMPTY;
     private volatile int latestCaptureWidth = 1;
     private volatile int latestCaptureHeight = 1;
     private volatile CaptureViewport latestProjection = CaptureViewport.FULL;
     private volatile long lastTextRefreshMillis;
-    private volatile long lastOcrCompletionUptime;
     private volatile long lastMotionUptime;
     private volatile long lastInferenceUptime;
     private record PassiveWarmup(long screenGeneration, DetectorConfig config) {}
@@ -715,13 +703,18 @@ final class AccessibilityLegacyPipeline {
     };
     private final Runnable staleAccessibilityTextExpiry = () ->
             publishTextLane(captureEpoch.token(), "accessibility-expiry");
+    private final Runnable staleOcrTextExpiry = () ->
+            publishTextLane(captureEpoch.token(), "ocr-expiry");
+    private final ScreenshotOcr screenshotOcr = new ScreenshotOcr(completedAt -> {
+        main.removeCallbacks(staleOcrTextExpiry);
+        long elapsed = Math.max(0L, SystemClock.uptimeMillis() - completedAt);
+        main.postDelayed(staleOcrTextExpiry, Math.max(0L, ScreenshotOcr.RESULT_TTL_MS + 1L - elapsed));
+    });
     private final NativeTextEvidence nativeText = new NativeTextEvidence(SystemClock::uptimeMillis,
             () -> {
                 main.removeCallbacks(staleAccessibilityTextExpiry);
                 main.postDelayed(staleAccessibilityTextExpiry, NativeTextEvidence.STALE_TTL_MS + 1L);
-            }, () -> main.removeCallbacks(staleAccessibilityTextExpiry), this::clearCachedOcr);
-    private final Runnable staleOcrTextExpiry = () ->
-            publishTextLane(captureEpoch.token(), "ocr-expiry");
+            }, () -> main.removeCallbacks(staleAccessibilityTextExpiry), screenshotOcr::invalidate);
     private final Runnable settledScrollTrace = () -> {
         long now = SystemClock.uptimeMillis();
         long idleMs = now - lastScrollTraceEventUptime;
@@ -1075,7 +1068,7 @@ final class AccessibilityLegacyPipeline {
         if (censorInstance == this) censorInstance = null;
         screenshotScheduler.stop();
         nativeScreenshotRequests.seal(() -> { });
-        screenshotOcrRequests.seal(() -> { });
+        screenshotOcr.lifetime.seal(() -> { });
         cancelTimerTick(); main.removeCallbacks(anchorTelemetry);
         main.removeCallbacks(settledHardcoreGuardRefresh); main.removeCallbacks(settledTextRefresh);
         main.removeCallbacks(contentTextRefresh); main.removeCallbacks(staleAccessibilityTextExpiry);
@@ -1116,7 +1109,7 @@ final class AccessibilityLegacyPipeline {
                 || screenRetirementFailed || !failedVisualModels.isEmpty()) return false;
         if (!retiredOverlaysDrained()) return false;
         for (OcrTextSmutDetector retired : retiredOcr) if (!retired.managedResourcesDrained()) return false;
-        if (!nativeScreenshotRequests.drained() || !screenshotOcrRequests.drained()
+        if (!nativeScreenshotRequests.drained() || !screenshotOcr.lifetime.drained()
                 || pipelineCallbacks.outstanding() != 0) return false;
         if (scrollLookup != null && !scrollLookup.drained()) return false;
         if (Build.VERSION.SDK_INT >= 34 && nativeImageSizeReader != null
@@ -1691,6 +1684,9 @@ final class AccessibilityLegacyPipeline {
                 value.close();
                 lease.bufferReleased();
             };
+            // Bind text before the OS can capture any pixels. A later native takeover
+            // retires this screenshot even if native candidates disappear again.
+            var textScope = screenshotOcr.bind(requestedEpoch, textSceneGeneration.get(), textSmutConfig);
             AccessibilityService.TakeScreenshotCallback callback = new AccessibilityService.TakeScreenshotCallback() {
                 @Override
                 public void onSuccess(AccessibilityService.ScreenshotResult result) {
@@ -1708,7 +1704,7 @@ final class AccessibilityLegacyPipeline {
                             return;
                         }
                         process(result, captureWindow, releaseBuffer, request, requestId, requestedLabCensor,
-                                liveWindow, imageSource, imageBefore, imageDispatchMs,
+                                liveWindow, textScope, imageSource, imageBefore, imageDispatchMs,
                                 imageSource == null ? 0L : SystemClock.uptimeMillis());
                     } finally {
                         traceCaptureStage(requestUptime, "callback-exit");
@@ -1799,6 +1795,7 @@ final class AccessibilityLegacyPipeline {
             long screenshotRequestId,
             boolean requestedLabCensor,
             ForegroundWindowResolver.Candidate captureOwner,
+            ScreenshotOcr.Scope textScope,
             NativeImageSizeSnapshot.Source imageSource,
             NativeImageSizeSnapshot imageBefore,
             long imageDispatchMs,
@@ -1807,9 +1804,8 @@ final class AccessibilityLegacyPipeline {
         Bitmap frame = null;
         long requestedEpoch = request.epoch();
         long requestedDocumentEpoch = request.document();
-        // Bind before checking the document. Visual-only retirement may change the visual
-        // epoch without invalidating the text in this screenshot.
-        long requestedTextScene = textSceneGeneration.get();
+        // Visual retirement alone does not invalidate this screenshot's text.
+        long requestedTextScene = textScope.scene();
         int requestedWindowId = request.window();
         long requestedAtUptimeMillis = request.admittedAt();
         Bitmap textOnlyFrame = null;
@@ -1919,7 +1915,7 @@ final class AccessibilityLegacyPipeline {
                                 pixelWidth, pixelHeight, sourceScrollX, sourceScrollY,
                                 capturePhase.screenshotUptimeMillis, !capturePhase.phaseUncertain, requestedLabCensor);
                         maybeRequestOcr(wrapped, sharedReadback, requestedAtUptimeMillis,
-                                requestedEpoch, requestedTextScene, sourceScrollX, sourceScrollY,
+                                textScope, sourceScrollX, sourceScrollY,
                                 imageSource.motionGeneration, currentConfig, projection,
                                 nativeImageOcrReadiness.ready(imageSource, fastSubmissionSequence.get(), requestedWindowId));
                         requestTextRefresh();
@@ -2168,7 +2164,7 @@ final class AccessibilityLegacyPipeline {
                 screenshotScheduler.settledFrameSubmitted(screenshotRequestId);
             }
             maybeRequestOcr(fastSource, sharedReadback, requestedAtUptimeMillis,
-                    requestedEpoch, requestedTextScene, sourceScrollX, sourceScrollY,
+                    textScope, sourceScrollX, sourceScrollY,
                     inferenceMotionGeneration, currentConfig, projection, false);
             // Transfer just one source. With software pixels, callback cleanup
             // still owns the hardware wrapper and the native screenshot lease.
@@ -5134,12 +5130,8 @@ final class AccessibilityLegacyPipeline {
         long nowUptime = SystemClock.uptimeMillis();
         var accessibility = eligible ? nativeText.source(observed, captureEpoch.token(),
                 textSceneGeneration.get(), textSmutConfig, nowUptime) : null;
-        TextDetectionSnapshot ocr = cachedOcrText;
-        return new InferenceScrollReprojector.TextSources(
-                accessibility,
-                ocr.sceneGeneration == textSceneGeneration.get() && ocr.epoch == captureEpoch.token()
-                        && ocr.config == textSmutConfig && isOcrSnapshotFresh(nowUptime, ocr.capturedAtUptimeMillis)
-                        ? ocr.source() : null);
+        return new InferenceScrollReprojector.TextSources(accessibility,
+                screenshotOcr.source(captureEpoch.token(), textSceneGeneration.get(), textSmutConfig, nowUptime));
     }
 
     static boolean isQualityCacheGenerationCurrent(
@@ -5309,26 +5301,20 @@ final class AccessibilityLegacyPipeline {
 
     private void maybeRequestOcr(
             Bitmap source, InferenceBitmapPreparer.SharedSrgbReadback shared, long requestUptime,
-            long epoch, long requestedTextScene, long scrollX, long scrollY, long requestedMotionGeneration,
+            ScreenshotOcr.Scope scope, long scrollX, long scrollY, long requestedMotionGeneration,
             DetectorConfig config, CaptureViewport projection, boolean textOnlySourcePublished) {
         TextSmutConfig currentTextConfig = textSmutConfig;
         OcrTextSmutDetector selected = screenshotText;
         ScheduledExecutorService callbackExecutor = ocrWorker;
         long now = SystemClock.uptimeMillis();
-        if (requestedTextScene != textSceneGeneration.get()
+        if (scope.scene() != textSceneGeneration.get() || scope.config() != currentTextConfig
                 || !NativeImageSizeOcrReadiness.allowOcr(usesScreenshotOcr(config),
                     currentTextConfig != null && currentTextConfig.isEnabled(),
                     hasPublishedScene(), textOnlySourcePublished, nativeText.hasCandidates())
                 || selected == null
-                || callbackExecutor == null || callbackExecutor.isShutdown()
-                || ocrDelayMs(now, lastOcrCompletionUptime, lastMotionUptime,
-                        ocrConfirmationRequested.get()) > 0L
-                || !ocrRunning.compareAndSet(false, true)) return;
-        OwnedCaptureLifetime.Ticket request = screenshotOcrRequests.begin();
-        if (request == null) {
-            ocrRunning.set(false);
-            return;
-        }
+                || callbackExecutor == null || callbackExecutor.isShutdown()) return;
+        var request = screenshotOcr.begin(scope, now, lastMotionUptime);
+        if (request == null) return;
         InferenceBitmapPreparer.Prepared prepared;
         Bitmap ocrBitmap;
         try {
@@ -5342,62 +5328,59 @@ final class AccessibilityLegacyPipeline {
             ocrBitmap = prepared == null ? null : prepared.bitmap == source
                     ? source.copy(Bitmap.Config.ARGB_8888, false) : prepared.bitmap;
         } catch (RuntimeException | Error preparationFailure) {
-            ocrRunning.set(false);
-            request.close();
+            request.finish(0L);
             throw preparationFailure;
         }
         if (ocrBitmap == null) {
-            ocrRunning.set(false);
-            request.close();
+            request.finish(0L);
             return;
         }
-        activeOcrBitmap.set(ocrBitmap);
-        OcrSource origin = new OcrSource(epoch, requestedTextScene, requestedMotionGeneration,
-                currentTextConfig, scrollX, scrollY, prepared.sourceWidth, prepared.sourceHeight, projection);
+        request.ownPixels(() -> {
+            if (!ocrBitmap.isRecycled()) ocrBitmap.recycle();
+        });
+        var origin = new ScreenshotOcr.Source(scope, requestedMotionGeneration,
+                scrollX, scrollY, prepared.sourceWidth, prepared.sourceHeight, projection);
         try {
             callbackExecutor.execute(() -> startOcrWhenVisualIdle(
                     ocrBitmap, origin, callbackExecutor, selected, request, now));
         } catch (RejectedExecutionException stopped) {
-            finishOcr(ocrBitmap, request, SystemClock.uptimeMillis());
+            request.finish(SystemClock.uptimeMillis());
         }
     }
 
-    record OcrSource(long epoch, long scene, long motion, TextSmutConfig config,
-            long scrollX, long scrollY, int width, int height, CaptureViewport projection) {}
-
     private void startOcrWhenVisualIdle(
-            Bitmap ocrBitmap, OcrSource origin,
+            Bitmap ocrBitmap, ScreenshotOcr.Source origin,
             ScheduledExecutorService callbackExecutor,
             OcrTextSmutDetector selected,
-            OwnedCaptureLifetime.Ticket request,
+            ScreenshotOcr.Work request,
             long queuedAtUptime) {
         long now = SystemClock.uptimeMillis();
         if (!request.current() || selected != screenshotText
                 || !isOcrRequestCurrent(origin)) {
-            finishOcr(ocrBitmap, request, now);
+            request.finish(now);
             return;
         }
         if (fastFrames.busy()) {
             if (now - queuedAtUptime >= OCR_VISUAL_IDLE_TIMEOUT_MS) {
-                finishOcr(ocrBitmap, request, now);
+                request.finish(now);
             } else {
                 try {
                     callbackExecutor.schedule(() -> startOcrWhenVisualIdle(
                                     ocrBitmap, origin, callbackExecutor, selected, request, queuedAtUptime),
                             OCR_VISUAL_IDLE_RETRY_MS, TimeUnit.MILLISECONDS);
                 } catch (RejectedExecutionException stopped) {
-                    finishOcr(ocrBitmap, request, SystemClock.uptimeMillis());
+                    request.finish(SystemClock.uptimeMillis());
                 }
             }
             return;
         }
         long startedAtUptime = now;
         try {
-            selected.detect(ocrBitmap, origin.config,
-                    origin.width, origin.height, callbackExecutor,
+            selected.detect(ocrBitmap, origin.scope().config(),
+                    origin.width(), origin.height(), callbackExecutor,
                     new OcrTextSmutDetector.Callback() {
                         @Override public void onRecognitionFinished() {
-                            releaseOcrBitmap(ocrBitmap);
+                            request.releasePixels();
                         }
 
                         @Override public void onComplete(List<Detection> detections) {
@@ -5410,13 +5393,13 @@ final class AccessibilityLegacyPipeline {
                                 if (scene == null) return;
                                 stale = false;
                                 stableCount = scene.getStableDetections().size();
-                                publishTextLane(origin.epoch, "ocr", origin.motion, origin.scene);
+                                publishTextLane(origin.scope().epoch(), "ocr", origin.motion(), origin.scope().scene());
                             } finally {
                                 try {
                                     DiagnosticsRepository.recordOcr(DIAGNOSTICS_MODE,
                                             completedAt - startedAtUptime, stale, stableCount);
                                 } finally {
-                                    finishOcr(ocrBitmap, request, completedAt);
+                                    request.finish(completedAt);
                                 }
                             }
                         }
@@ -5424,7 +5407,7 @@ final class AccessibilityLegacyPipeline {
                         @Override public void onFailure(Exception error) {
                             long completedAt = SystemClock.uptimeMillis();
                             try { Log.w(TAG, "Ultra screenshot OCR failed", error); }
-                            finally { finishOcr(ocrBitmap, request, completedAt); }
+                            finally { request.finish(completedAt); }
                         }
                     });
         } catch (RuntimeException error) {
@@ -5433,65 +5416,26 @@ final class AccessibilityLegacyPipeline {
         }
     }
 
-    private boolean matchesOcrSource(OcrSource origin) {
-        return captureEpoch.accepts(origin.epoch, running, recognitionActive)
-                && origin.scene == textSceneGeneration.get()
-                && sameOcrViewport(origin.motion, cameraState.pose().generation(),
-                        nativeText.hasCandidates())
+    private boolean matchesOcrSource(ScreenshotOcr.Source origin) {
+        var scope = origin.scope();
+        return screenshotOcr.owns(scope) && captureScopeMatches(scope.epoch())
+                && scope.scene() == textSceneGeneration.get()
+                && sameOcrViewport(origin.motion(), cameraState.pose().generation(), nativeText.hasCandidates())
                 && usesScreenshotOcr(detectorConfig)
-                && origin.config == textSmutConfig;
+                && scope.config() == textSmutConfig;
     }
 
-    private boolean isOcrRequestCurrent(OcrSource origin) {
-        return matchesOcrSource(origin) && isCurrentCapture(origin.epoch) && matchesOcrSource(origin);
+    private boolean isOcrRequestCurrent(ScreenshotOcr.Source origin) {
+        return matchesOcrSource(origin) && isCurrentCapture(origin.scope().epoch()) && matchesOcrSource(origin);
     }
 
-    TextDetectionStabilizer.UpdateResult acceptOcr(OcrSource origin, List<Detection> detections, long completedAt) {
-        if (!isOcrRequestCurrent(origin)) return null;
-        synchronized (ocrTextStabilizer) {
-            // A late completion owns only its own resources, never a newer scene's cache.
-            if (!matchesOcrSource(origin)) return null;
-            // Display expiry alone leaves pending and confirmed lines in the stabilizer.
-            // Neither can corroborate a new observation after a gap or coordinate change.
-            if (!origin.equals(ocrEvidenceSource)
-                    || !isOcrSnapshotFresh(completedAt, cachedOcrText.capturedAtUptimeMillis)) {
-                ocrTextStabilizer.clear();
-            }
-            var scene = ocrTextStabilizer.updateWithMetrics(origin.projection.map(detections), true);
-            ocrEvidenceSource = origin;
-            cachedOcrText = new TextDetectionSnapshot(scene.getStableDetections(), origin.width, origin.height,
-                    origin.scrollX, origin.scrollY, completedAt, origin.epoch, origin.scene, origin.config);
-            // An unchanged result extends the displayed bar even when publication
-            // skips a duplicate. Expiry re-reads both sources if OCR stops responding.
-            if (!cachedOcrText.detections.isEmpty()) {
-                main.removeCallbacks(staleOcrTextExpiry);
-                long elapsed = Math.max(0L, SystemClock.uptimeMillis() - completedAt);
-                main.postDelayed(staleOcrTextExpiry, Math.max(0L, OCR_RESULT_TTL_MS + 1L - elapsed));
-            }
-            ocrConfirmationRequested.set(scene.needsConfirmation());
-            return scene;
-        }
-    }
-
-    private void finishOcr(Bitmap bitmap, OwnedCaptureLifetime.Ticket request, long completedAtUptime) {
-        lastOcrCompletionUptime = completedAtUptime;
-        releaseOcrBitmap(bitmap);
-        ocrRunning.set(false);
-        request.close();
-    }
-
-    static long ocrDelayMs(
-            long nowUptime,
-            long lastCompletionUptime,
-            long lastMotionUptime,
-            boolean confirmationRequested) {
-        long interval = confirmationRequested
-                ? OCR_CONFIRM_INTERVAL_MS : OCR_INTERVAL_MS;
-        long cadenceWait = lastCompletionUptime <= 0L ? 0L
-                : interval - (nowUptime - lastCompletionUptime);
-        long motionWait = lastMotionUptime <= 0L ? 0L
-                : OCR_MOTION_SETTLE_MS - (nowUptime - lastMotionUptime);
-        return Math.max(0L, Math.max(cadenceWait, motionWait));
+    TextDetectionStabilizer.UpdateResult acceptOcr(
+            ScreenshotOcr.Source origin, List<Detection> detections, long completedAt) {
+        if (!matchesOcrSource(origin)) return null;
+        long epoch = origin.scope().epoch();
+        long screen = sampleCaptureScreen(epoch);
+        return screenshotOcr.accept(origin, detections, completedAt,
+                () -> captureSampleMatches(epoch, screen) && matchesOcrSource(origin));
     }
 
     static boolean sameOcrViewport(
@@ -5502,28 +5446,9 @@ final class AccessibilityLegacyPipeline {
                 && !accessibilityTextCandidatesPresent;
     }
 
-    static boolean isOcrSnapshotFresh(long nowUptime, long capturedAtUptime) {
-        return capturedAtUptime > 0L && nowUptime >= capturedAtUptime
-                && nowUptime - capturedAtUptime <= OCR_RESULT_TTL_MS;
-    }
-
-    private void clearCachedOcr() {
-        synchronized (ocrTextStabilizer) {
-            cachedOcrText = TextDetectionSnapshot.EMPTY;
-            ocrEvidenceSource = null;
-            ocrTextStabilizer.clear();
-            ocrConfirmationRequested.set(false);
-        }
-    }
-
     private void invalidateOcrForMotion() {
-        clearCachedOcr();
+        screenshotOcr.invalidate();
         DiagnosticsRepository.recordAccessibilityText(DIAGNOSTICS_MODE, 0, 0);
-    }
-
-    private void releaseOcrBitmap(Bitmap bitmap) {
-        if (bitmap != null && activeOcrBitmap.compareAndSet(bitmap, null)
-                && !bitmap.isRecycled()) bitmap.recycle();
     }
 
     private boolean captureScopeMatches(long requestedEpoch) {
@@ -5591,7 +5516,7 @@ final class AccessibilityLegacyPipeline {
         nativeText.reset();
         cancelPendingTextConfirmation();
         warmTextModels(config);
-        clearCachedOcr();
+        screenshotOcr.reset();
         textDemand.request();
         if (recognitionActive && fastDetector == null && previousConfig != null
                 && previousConfig.getEnabledCategories().isEmpty() && !config.getEnabledCategories().isEmpty())
@@ -6036,6 +5961,9 @@ final class AccessibilityLegacyPipeline {
             if (!isTextRelevantContentChange(contentTypes)) return;
             long contentChangedAt = SystemClock.uptimeMillis();
             textContentGeneration.incrementAndGet();
+            // Subtree notifications alone are common during layout. An explicit text
+            // replacement can reuse the same box and must not inherit OCR evidence.
+            if (replacesOcrText(contentTypes) && screenshotOcr.textChanged()) staleOcrTextExpiry.run();
             textContentEvents.incrementAndGet();
             textContentChangeTypes.updateAndGet(previous -> previous | contentTypes);
             long refreshDelay = textDemand.contentChanged(contentChangedAt);
@@ -6197,6 +6125,11 @@ final class AccessibilityLegacyPipeline {
                         provisional.telemetryToken(), 16));
     }
 
+    static boolean replacesOcrText(int changeTypes) {
+        return (changeTypes & (AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT
+                | AccessibilityEvent.CONTENT_CHANGE_TYPE_CONTENT_INVALID)) != 0;
+    }
+
     static boolean isTextRelevantContentChange(int changeTypes) {
         if (changeTypes == AccessibilityEvent.CONTENT_CHANGE_TYPE_UNDEFINED) return true;
         int relevant = AccessibilityEvent.CONTENT_CHANGE_TYPE_TEXT
@@ -6287,7 +6220,7 @@ final class AccessibilityLegacyPipeline {
         contentTextRefreshScheduled.set(false);
         nativeText.reset();
         cancelPendingTextConfirmation();
-        clearCachedOcr();
+        screenshotOcr.reset();
         lastPublishedTextFingerprint = "";
         skippedUnchangedTextPublishes = 0L;
         clearVisualGeometryHistory();
@@ -6745,7 +6678,6 @@ final class AccessibilityLegacyPipeline {
         lastInferenceUptime = 0L;
         qualitySchedule.reset();
         // screenshotScheduler retains actual dispatch spacing across logical scene changes.
-        lastOcrCompletionUptime = 0L;
         if (motionEstimator != null) motionEstimator.reset();
         main.removeCallbacks(settledScrollTrace);
         lastScrollTraceEventUptime = 0L;
@@ -7177,7 +7109,7 @@ final class AccessibilityLegacyPipeline {
             return ScreenshotAccessibilityService.LegacyParking.BLOCKED;
         cancelTimerTick();
         if (idleRetirement != null) main.removeCallbacks(idleRetirement);
-        if (nativeScreenshotRequests.outstanding() != 0 || screenshotOcrRequests.outstanding() != 0
+        if (nativeScreenshotRequests.outstanding() != 0 || screenshotOcr.lifetime.outstanding() != 0
                 || pipelineCallbacks.outstanding() != 0 || hasPendingScrollLookup()) {
             scheduleTimerTick(1_000L);
             return ScreenshotAccessibilityService.LegacyParking.BUSY;
@@ -7253,7 +7185,7 @@ final class AccessibilityLegacyPipeline {
         // callback/bitmap releases keep their lane until Android and QUALITY have returned.
         disposeLegacy(this::retireVisualWorkers);
         disposeLegacy(() -> nativeScreenshotRequests.seal(this::retireLegacyCaptureWorker));
-        disposeLegacy(() -> screenshotOcrRequests.seal(() -> {
+        disposeLegacy(() -> screenshotOcr.lifetime.seal(() -> {
             if (ocrWorker != null) ocrWorker.shutdown();
         }));
         OcrTextSmutDetector ocr = screenshotText;
@@ -7286,7 +7218,7 @@ final class AccessibilityLegacyPipeline {
         if (legacyCloseFailed || screenRetirementFailed || pipelineCallbacks.failed()
                 || !legacyCaptureCleanupReturned || !visualRetirement.drained() || !textWorkerRetired()
                 || (Build.VERSION.SDK_INT >= 34 && nativeImageSizeReader != null && !nativeImageSizeReader.managedResourcesDrained())
-                || !nativeScreenshotRequests.drained() || !screenshotOcrRequests.drained()
+                || !nativeScreenshotRequests.drained() || !screenshotOcr.lifetime.drained()
                 || (scrollLookup != null && !scrollLookup.drained())) return false;
         if (!diagnosticCaptureRetired()) return false;
         if (!retiredOverlaysDrained()) return false;

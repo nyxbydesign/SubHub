@@ -36,6 +36,10 @@ public final class SceneMotionIntegrationAndroidTest {
         for (AccessibilityLegacyPipeline pipeline : fixtures) {
             AccessibilityPipelineFixture.set(pipeline, "recognitionActive", false);
             AccessibilityPipelineFixture.set(pipeline, "running", false);
+            // These detached fixtures never enter the service teardown that retires expiry callbacks.
+            var queue = (AccessibilityTaskQueues) field(pipeline, "pipelineCallbacks");
+            queue.removeCallbacks((Runnable) field(pipeline, "staleOcrTextExpiry"));
+            queue.removeCallbacks((Runnable) field(pipeline, "staleAccessibilityTextExpiry"));
         }
         fixtures.clear();
     }
@@ -150,6 +154,48 @@ public final class SceneMotionIntegrationAndroidTest {
         return constructor.newInstance(args);
     }
 
+    private static ScreenshotOcr ocr(AccessibilityLegacyPipeline service) throws Exception {
+        return (ScreenshotOcr) field(service, "screenshotOcr");
+    }
+
+    private static void seedOcrSnapshot(AccessibilityLegacyPipeline service, TextDetectionSnapshot snapshot)
+            throws Exception {
+        Field value = ScreenshotOcr.class.getDeclaredField("snapshot");
+        value.setAccessible(true);
+        value.set(ocr(service), snapshot);
+    }
+
+    @Test public void delayedOcrCannotReturnAfterNativeTextAppearsAndDisappears() throws Exception {
+        var service = freshPipeline();
+        AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
+        AccessibilityPipelineFixture.set(service, "running", true);
+        AccessibilityPipelineFixture.set(service, "detectorConfig", DetectorConfig.builder().inferenceThreads(4).build());
+        var text = new com.subhub.app.detection.text.TextSmutConfig(true, 1, null);
+        AccessibilityPipelineFixture.set(service, "textSmutConfig", text);
+        var frame = nativeFrame(service);
+        var old = new ScreenshotOcr.Source(ocr(service).bind(frame.epoch(), frame.scene(), text),
+                frame.motion(), 0, 0, 500, 1000, CaptureViewport.FULL);
+        var line = new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut", .95f,
+                new BBox(30, 120, 180, 20), true, false, Detection.ObservationSource.OCR,
+                Detection.GeometryQuality.ESTIMATED, null);
+        var nativeLine = new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", .95f,
+                line.getBox(), true, false, Detection.ObservationSource.ACCESSIBILITY,
+                Detection.GeometryQuality.EXACT, "synthetic");
+        long now = SystemClock.uptimeMillis();
+        assertTrue(service.acceptOcr(old, List.of(line), now).needsConfirmation());
+        var scan = service.acceptNativeScan(frame, frame.content(), List.of(nativeLine), false);
+        assertEquals(1, service.confirmNativeScan(scan, List.of(nativeLine)).getConfirmedPresent());
+        assertNull(service.acceptOcr(old, List.of(line), now + 1));
+        assertNotNull(service.acceptNativeScan(frame, frame.content(), List.of(), false));
+        assertFalse(nativeEvidence(service).hasCandidates());
+        assertEquals(frame, nativeFrame(service));
+        assertNull(service.acceptOcr(old, List.of(line), now + 2));
+        var fresh = new ScreenshotOcr.Source(ocr(service).bind(frame.epoch(), frame.scene(), text),
+                frame.motion(), 0, 0, 500, 1000, CaptureViewport.FULL);
+        assertTrue(service.acceptOcr(fresh, List.of(line), now + 3).needsConfirmation());
+        assertEquals(1, service.acceptOcr(fresh, List.of(line), now + 653).getConfirmedPresent());
+    }
+
     @Test public void expiredOcrCannotConfirmOrBridgeIntoAnotherViewport() throws Exception {
         var service = freshPipeline();
         AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
@@ -160,9 +206,9 @@ public final class SceneMotionIntegrationAndroidTest {
         long epoch = ((CaptureEpoch) field(service, "captureEpoch")).token();
         long scene = ((AtomicLong) field(service, "textSceneGeneration")).get();
         long motion = service.scrollSnapshot().generation();
-        var original = new AccessibilityLegacyPipeline.OcrSource(epoch, scene, motion, text,
+        var original = new ScreenshotOcr.Source(ocr(service).bind(epoch, scene, text), motion,
                 0, 0, 500, 1000, CaptureViewport.FULL);
-        var resized = new AccessibilityLegacyPipeline.OcrSource(epoch, scene, motion, text,
+        var resized = new ScreenshotOcr.Source(ocr(service).bind(epoch, scene, text), motion,
                 0, 0, 600, 1000, CaptureViewport.FULL);
         var lines = List.of(new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut", .95f,
                 new BBox(30, 120, 180, 20), true, false, Detection.ObservationSource.OCR,
@@ -192,7 +238,7 @@ public final class SceneMotionIntegrationAndroidTest {
         var generation = (AtomicLong) field(service, "textSceneGeneration");
         long epoch = ((CaptureEpoch) field(service, "captureEpoch")).token();
         long motion = service.scrollSnapshot().generation();
-        var old = new AccessibilityLegacyPipeline.OcrSource(epoch, generation.get(), motion, text,
+        var old = new ScreenshotOcr.Source(ocr(service).bind(epoch, generation.get(), text), motion,
                 0, 0, 500, 1000, CaptureViewport.FULL);
         var lines = List.of(new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut", .95f,
                 new BBox(30, 120, 180, 20), true, false));
@@ -204,16 +250,16 @@ public final class SceneMotionIntegrationAndroidTest {
         androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync(check);
         check.get();
         assertEquals(motion, service.scrollSnapshot().generation());
-        assertEquals(old.scene() + 1, generation.get());
+        assertEquals(old.scope().scene() + 1, generation.get());
         assertNull(service.acceptOcr(old, lines, SystemClock.uptimeMillis()));
-        var current = new AccessibilityLegacyPipeline.OcrSource(epoch, generation.get(), motion, text,
+        var current = new ScreenshotOcr.Source(ocr(service).bind(epoch, generation.get(), text), motion,
                 0, 0, 500, 1000, CaptureViewport.FULL);
         assertTrue(service.acceptOcr(current, lines, SystemClock.uptimeMillis()).getStableDetections().isEmpty());
         assertNull(service.acceptOcr(old, List.of(), SystemClock.uptimeMillis()));
         assertEquals(1, service.acceptOcr(current, lines, SystemClock.uptimeMillis()).getStableDetections().size());
-        Object fresh = field(service, "cachedOcrText");
+        Object fresh = field(ocr(service), "snapshot");
         assertNull(service.acceptOcr(old, List.of(), SystemClock.uptimeMillis()));
-        assertSame(fresh, field(service, "cachedOcrText"));
+        assertSame(fresh, field(ocr(service), "snapshot"));
         assertEquals(generation.get(), field(fresh, "sceneGeneration"));
         assertEquals(1, ((List<?>) field(fresh, "detections")).size());
     }
@@ -374,7 +420,7 @@ public final class SceneMotionIntegrationAndroidTest {
                     assertEquals(y, service.scrollSnapshot().y());
                     seedNativeSnapshot(service, new TextDetectionSnapshot(
                             List.of(nativeLine), 1000, 2000, 0L, 0L, now, epoch, scene.get(), config));
-                    AccessibilityPipelineFixture.set(service, "cachedOcrText", new TextDetectionSnapshot(
+                    seedOcrSnapshot(service, new TextDetectionSnapshot(
                             List.of(ocrLine), 500, 1000, 0L, 200L, now, epoch, scene.get(), config));
                     var sources = (InferenceScrollReprojector.TextSources) select.invoke(service);
                     assertNotNull(sources.accessibility());
@@ -590,7 +636,7 @@ public final class SceneMotionIntegrationAndroidTest {
                         Detection.GeometryQuality.ESTIMATED, null);
                 seedNativeSnapshot(service, new TextDetectionSnapshot(List.of(a), 500, 1000,
                         0, 0, now, epoch.token(), scene.get(), config));
-                AccessibilityPipelineFixture.set(service, "cachedOcrText", new TextDetectionSnapshot(
+                seedOcrSnapshot(service, new TextDetectionSnapshot(
                         List.of(o), 500, 1000, 0, 0, now, epoch.token(), scene.get(), config));
                 boolean expiry = change.equals("expiry");
                 publish.invoke(service, epoch.token(), change, expiry ? -1L : service.scrollSnapshot().generation(),
@@ -628,8 +674,8 @@ public final class SceneMotionIntegrationAndroidTest {
         AccessibilityPipelineFixture.set(service, "textSmutConfig", config);
         long scene = ((AtomicLong) field(service, "textSceneGeneration")).get();
         long epoch = ((CaptureEpoch) field(service, "captureEpoch")).token();
-        var origin = new AccessibilityLegacyPipeline.OcrSource(epoch, scene,
-                service.scrollSnapshot().generation(), config, 0, 0, 500, 1000, CaptureViewport.FULL);
+        var origin = new ScreenshotOcr.Source(ocr(service).bind(epoch, scene, config),
+                service.scrollSnapshot().generation(), 0, 0, 500, 1000, CaptureViewport.FULL);
         var lines = List.of(new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut", .95f,
                 new BBox(30, 120, 180, 20), true, false).withObservation(
                         Detection.ObservationSource.OCR, Detection.GeometryQuality.EXACT, "ocr"));
@@ -787,7 +833,7 @@ public final class SceneMotionIntegrationAndroidTest {
                     Detection.ObservationSource.OCR, Detection.GeometryQuality.ESTIMATED, null);
             seedNativeSnapshot(service, new TextDetectionSnapshot(
                     List.of(nativeLine), 500, 1000, 0L, 0L, now, epoch.token(), scene, text));
-            AccessibilityPipelineFixture.set(service, "cachedOcrText", new TextDetectionSnapshot(
+            seedOcrSnapshot(service, new TextDetectionSnapshot(
                     List.of(ocrLine), 500, 1000, 0L, 0L, now, epoch.token(), scene, text));
             armed.set(true);
             // Lab-owned input exercises the actual tracker without persisting user effects.

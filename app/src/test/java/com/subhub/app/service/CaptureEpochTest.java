@@ -242,8 +242,8 @@ public final class CaptureEpochTest {
         assertTrue(NativeTextEvidence.isFresh(2_000, 1_000, 1_000));
         assertFalse(NativeTextEvidence.isFresh(2_001, 1_000, 1_000));
         assertTrue(NativeTextEvidence.isFresh(5_000, 1_000, 999));
-        assertTrue(AccessibilityLegacyPipeline.isOcrSnapshotFresh(6_000, 1_000));
-        assertFalse(AccessibilityLegacyPipeline.isOcrSnapshotFresh(6_001, 1_000));
+        assertTrue(ScreenshotOcr.fresh(6_000, 1_000));
+        assertFalse(ScreenshotOcr.fresh(6_001, 1_000));
     }
 
     @Test public void semanticTextAndOcrAreGatedByPresetCost() {
@@ -275,13 +275,13 @@ public final class CaptureEpochTest {
     }
 
     @Test public void ocrWaitsForMotionAndUsesShortConfirmationBursts() {
-        assertEquals(0L, AccessibilityLegacyPipeline.ocrDelayMs(
+        assertEquals(0L, ScreenshotOcr.delayMs(
                 10_000L, 0L, 0L, false));
-        assertEquals(3_000L, AccessibilityLegacyPipeline.ocrDelayMs(
+        assertEquals(3_000L, ScreenshotOcr.delayMs(
                 10_000L, 10_000L, 0L, false));
-        assertEquals(650L, AccessibilityLegacyPipeline.ocrDelayMs(
+        assertEquals(650L, ScreenshotOcr.delayMs(
                 10_000L, 10_000L, 0L, true));
-        assertEquals(600L, AccessibilityLegacyPipeline.ocrDelayMs(
+        assertEquals(600L, ScreenshotOcr.delayMs(
                 10_000L, 0L, 10_000L, false));
     }
 
@@ -300,9 +300,9 @@ public final class CaptureEpochTest {
     }
 
     @Test public void ocrSnapshotsExpireInsteadOfFlashingLongAfterTheirViewport() {
-        assertTrue(AccessibilityLegacyPipeline.isOcrSnapshotFresh(5_000L, 1_000L));
-        assertFalse(AccessibilityLegacyPipeline.isOcrSnapshotFresh(6_001L, 1_000L));
-        assertFalse(AccessibilityLegacyPipeline.isOcrSnapshotFresh(500L, 1_000L));
+        assertTrue(ScreenshotOcr.fresh(5_000L, 1_000L));
+        assertFalse(ScreenshotOcr.fresh(6_001L, 1_000L));
+        assertFalse(ScreenshotOcr.fresh(500L, 1_000L));
     }
 
     @Test public void realtimeDetectorKeepsQualitySettingsAtA320PixelInput() {
