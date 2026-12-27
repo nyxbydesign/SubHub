@@ -260,43 +260,61 @@ public final class SceneMotionIntegrationAndroidTest {
         check.get();
     }
 
+    private static NativeTextEvidence nativeEvidence(AccessibilityLegacyPipeline service) throws Exception {
+        return (NativeTextEvidence) field(service, "nativeText");
+    }
+
+    private static NativeTextEvidence.Frame nativeFrame(AccessibilityLegacyPipeline service) throws Exception {
+        var pose = service.scrollSnapshot();
+        return new NativeTextEvidence.Frame(((CaptureEpoch) field(service, "captureEpoch")).token(),
+                (com.subhub.app.detection.text.TextSmutConfig) field(service, "textSmutConfig"),
+                ((AtomicLong) field(service, "textSceneGeneration")).get(),
+                ((AtomicLong) field(service, "textContentGeneration")).get(), pose.generation(),
+                ((AtomicLong) field(service, "scrollLookupSequence")).get(), 500, 1000, pose.x(), pose.y());
+    }
+
+    // Mixed-source display fixtures inject the two independently timed cache entries directly.
+    private static void seedNativeSnapshot(AccessibilityLegacyPipeline service, TextDetectionSnapshot snapshot)
+            throws Exception {
+        Field value = NativeTextEvidence.class.getDeclaredField("snapshot");
+        value.setAccessible(true);
+        value.set(nativeEvidence(service), snapshot);
+    }
+
     @Test public void scrollResetRejectsLateNativeTextFromThePreviousCamera() throws Exception {
         var service = freshPipeline();
         AccessibilityPipelineFixture.set(service, "running", true);
         AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
-        var config = new com.subhub.app.detection.text.TextSmutConfig(true, 1, null);
-        AccessibilityPipelineFixture.set(service, "textSmutConfig", config);
-        var epoch = (CaptureEpoch) field(service, "captureEpoch");
-        long token = epoch.token();
-        var scene = (AtomicLong) field(service, "textSceneGeneration");
-        long previous = scene.get();
-        var type = Class.forName(AccessibilityLegacyPipeline.class.getName() + "$TextDetectionSnapshot");
-        var snapshot = type.getDeclaredConstructor(List.class, int.class, int.class, long.class, long.class,
-                long.class, long.class, long.class, config.getClass());
-        snapshot.setAccessible(true);
-        var cache = AccessibilityLegacyPipeline.class.getDeclaredMethod("cacheAccessibilityText", type);
-        cache.setAccessible(true);
+        AccessibilityPipelineFixture.set(service, "textSmutConfig",
+                new com.subhub.app.detection.text.TextSmutConfig(true, 1, null));
         var lines = List.of(new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", .95f,
                 new BBox(30, 500, 180, 20), true, false));
-        Object empty = field(service, "cachedAccessibilityText");
+        var evidence = nativeEvidence(service);
         service.commitScrollMotion(0, -2200, null, 1, 2);
-        Object old = snapshot.newInstance(lines, 500, 1000, 0L, 2200L, SystemClock.uptimeMillis(),
-                token, previous, config);
-        cache.invoke(service, old);
-        assertSame(old, field(service, "cachedAccessibilityText"));
+        var old = nativeFrame(service);
+        var scan = service.acceptNativeScan(old, old.content(), lines, false);
+        assertEquals(1, service.confirmNativeScan(scan, lines).getNewlyConfirmedCandidates());
+        assertEquals(2200L, evidence.snapshot().scrollY);
+        var other = new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", .95f,
+                new BBox(30, 200, 180, 20), true, false);
+        var pending = service.acceptNativeScan(old, old.content(), List.of(lines.get(0), other), false);
+        assertTrue(evidence.awaits(pending));
 
         var reset = AccessibilityLegacyPipeline.class.getDeclaredMethod("resetScrollCompensation");
         reset.setAccessible(true);
         reset.invoke(service);
-        assertEquals(token, epoch.token());
-        assertSame(empty, field(service, "cachedAccessibilityText"));
-        cache.invoke(service, old);
-        assertSame(empty, field(service, "cachedAccessibilityText"));
-        assertEquals(previous + 1, scene.get());
-        Object fresh = snapshot.newInstance(lines, 500, 1000, 0L, 0L, SystemClock.uptimeMillis(),
-                token, scene.get(), config);
-        cache.invoke(service, fresh);
-        assertSame(fresh, field(service, "cachedAccessibilityText"));
+        var fresh = nativeFrame(service);
+        assertEquals(old.epoch(), fresh.epoch());
+        assertEquals(old.scene() + 1, fresh.scene());
+        assertSame(TextDetectionSnapshot.EMPTY, evidence.snapshot());
+        assertNull(service.confirmNativeScan(pending, List.of(other)));
+        assertNull(service.acceptNativeScan(old, old.content(), lines, false));
+        assertSame(TextDetectionSnapshot.EMPTY, evidence.snapshot());
+        var next = service.acceptNativeScan(fresh, fresh.content(), lines, false);
+        assertEquals(1, next.result().getPendingCandidates());
+        assertEquals(1, service.confirmNativeScan(next, lines).getNewlyConfirmedCandidates());
+        assertEquals(0L, evidence.snapshot().scrollY);
+        assertEquals(fresh.scene(), evidence.snapshot().sceneGeneration);
     }
 
     @Test public void resetDuringWindowDiscoveryCannotBindOldMotionToNewDocument() throws Exception {
@@ -332,10 +350,6 @@ public final class SceneMotionIntegrationAndroidTest {
         AccessibilityPipelineFixture.set(service, "textSmutConfig", config);
         var scene = (AtomicLong) field(service, "textSceneGeneration");
         long epoch = ((CaptureEpoch) field(service, "captureEpoch")).token();
-        var snapshot = Class.forName(AccessibilityLegacyPipeline.class.getName() + "$TextDetectionSnapshot")
-                .getDeclaredConstructor(List.class, int.class, int.class, long.class, long.class,
-                        long.class, long.class, long.class, config.getClass());
-        snapshot.setAccessible(true);
         var nativeLine = new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", .95f,
                 new BBox(100, 900, 400, 60), true, false, Detection.ObservationSource.ACCESSIBILITY,
                 Detection.GeometryQuality.EXACT, "line");
@@ -358,9 +372,9 @@ public final class SceneMotionIntegrationAndroidTest {
                     if (dy != 0) service.commitScrollMotion(0, dy, null, now, now);
                     consume.invoke(service, 500, 1000, viewport);
                     assertEquals(y, service.scrollSnapshot().y());
-                    AccessibilityPipelineFixture.set(service, "cachedAccessibilityText", snapshot.newInstance(
+                    seedNativeSnapshot(service, new TextDetectionSnapshot(
                             List.of(nativeLine), 1000, 2000, 0L, 0L, now, epoch, scene.get(), config));
-                    AccessibilityPipelineFixture.set(service, "cachedOcrText", snapshot.newInstance(
+                    AccessibilityPipelineFixture.set(service, "cachedOcrText", new TextDetectionSnapshot(
                             List.of(ocrLine), 500, 1000, 0L, 200L, now, epoch, scene.get(), config));
                     var sources = (InferenceScrollReprojector.TextSources) select.invoke(service);
                     assertNotNull(sources.accessibility());
@@ -446,29 +460,31 @@ public final class SceneMotionIntegrationAndroidTest {
     }
 
     @Test public void scrollInvalidatesNativeTextWhileScreenReadIsBlocked() throws Exception {
+        blockedNativeRead(false, "invalidate");
+        blockedNativeRead(true, "current");
+        blockedNativeRead(true, "invalidate");
+        blockedNativeRead(true, "content");
+        blockedNativeRead(true, "motion");
+        blockedNativeRead(true, "lookup");
+        blockedNativeRead(true, "reset");
+    }
+
+    private void blockedNativeRead(boolean confirm, String change) throws Exception {
         var service = freshPipeline();
         AccessibilityPipelineFixture.set(service, "running", true);
-        var config = new com.subhub.app.detection.text.TextSmutConfig(true, 1, null);
-        AccessibilityPipelineFixture.set(service, "textSmutConfig", config);
-        long epoch = ((CaptureEpoch) field(service, "captureEpoch")).token();
-        long scene = ((AtomicLong) field(service, "textSceneGeneration")).get();
-        var type = Class.forName(AccessibilityLegacyPipeline.class.getName() + "$TextDetectionSnapshot");
-        var snapshot = type.getDeclaredConstructor(List.class, int.class, int.class, long.class, long.class,
-                long.class, long.class, long.class, config.getClass());
-        snapshot.setAccessible(true);
+        AccessibilityPipelineFixture.set(service, "textSmutConfig",
+                new com.subhub.app.detection.text.TextSmutConfig(true, 1, null));
+        var evidence = nativeEvidence(service);
+        var frame = nativeFrame(service);
         var lines = List.of(new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", .95f,
                 new BBox(30, 500, 180, 20), true, false));
-        Object candidate = snapshot.newInstance(lines, 500, 1000, 0L, 0L, SystemClock.uptimeMillis(), epoch, scene, config);
-        Method cache = AccessibilityLegacyPipeline.class.getDeclaredMethod("cacheAccessibilityText", type);
-        Method invalidate = AccessibilityLegacyPipeline.class.getDeclaredMethod("invalidateAccessibilityTextSnapshot");
-        cache.setAccessible(true);
-        invalidate.setAccessible(true);
         var constructor = CensorScreenState.class.getDeclaredConstructor(java.util.function.BooleanSupplier.class);
         constructor.setAccessible(true);
         var entered = new java.util.concurrent.CountDownLatch(1);
         var resume = new java.util.concurrent.CountDownLatch(1);
         var block = new AtomicBoolean();
         var screen = constructor.newInstance((java.util.function.BooleanSupplier) () -> {
+            assertFalse(Thread.holdsLock(evidence));
             if (block.compareAndSet(true, false)) {
                 entered.countDown();
                 try { assertTrue(resume.await(5, java.util.concurrent.TimeUnit.SECONDS)); }
@@ -477,18 +493,41 @@ public final class SceneMotionIntegrationAndroidTest {
             return true;
         });
         AccessibilityPipelineFixture.set(service, "censorScreen", screen);
-        Object empty = field(service, "cachedAccessibilityText");
+        var scan = confirm ? service.acceptNativeScan(frame, frame.content(), lines, false) : null;
+        if (confirm) assertTrue(evidence.awaits(scan));
         var workers = java.util.concurrent.Executors.newFixedThreadPool(2);
         try {
             block.set(true);
-            var writer = workers.submit(() -> cache.invoke(service, candidate));
+            var writer = workers.submit(() -> confirm
+                    ? service.confirmNativeScan(scan, lines)
+                    : service.acceptNativeScan(frame, frame.content(), lines, false));
             assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS));
-            workers.submit(() -> invalidate.invoke(service)).get(2, java.util.concurrent.TimeUnit.SECONDS);
+            workers.submit(() -> {
+                switch (change) {
+                    case "invalidate" -> evidence.invalidate(true);
+                    case "content" -> ((AtomicLong) field(service, "textContentGeneration")).incrementAndGet();
+                    case "lookup" -> ((AtomicLong) field(service, "scrollLookupSequence")).incrementAndGet();
+                    case "motion" -> service.commitScrollMotion(0, -60, null, 1, 1);
+                    case "reset" -> evidence.reset();
+                }
+                return null;
+            }).get(2, java.util.concurrent.TimeUnit.SECONDS);
+            assertFalse(writer.isDone());
             resume.countDown();
-            writer.get(2, java.util.concurrent.TimeUnit.SECONDS);
-            assertSame(empty, field(service, "cachedAccessibilityText"));
-            cache.invoke(service, candidate);
-            assertSame(candidate, field(service, "cachedAccessibilityText"));
+            Object result = writer.get(2, java.util.concurrent.TimeUnit.SECONDS);
+            if (change.equals("current")) {
+                assertNotNull(result);
+                assertEquals(lines, evidence.snapshot().detections);
+                assertNull(service.confirmNativeScan(scan, lines));
+            } else {
+                assertNull(change, result);
+                assertSame(change, TextDetectionSnapshot.EMPTY, evidence.snapshot());
+                if (!confirm || change.equals("reset")) {
+                    var next = service.acceptNativeScan(frame, frame.content(), lines, false);
+                    assertEquals(1, next.result().getPendingCandidates());
+                    assertEquals(1, service.confirmNativeScan(next, lines).getNewlyConfirmedCandidates());
+                }
+            }
         } finally {
             resume.countDown();
             workers.shutdownNow();
@@ -523,15 +562,11 @@ public final class SceneMotionIntegrationAndroidTest {
         try {
             AccessibilityPipelineFixture.set(service, "overlay", overlay);
             Object view = field(overlay, "view");
-            var snapshot = Class.forName(AccessibilityLegacyPipeline.class.getName() + "$TextDetectionSnapshot")
-                    .getDeclaredConstructor(List.class, int.class, int.class, long.class, long.class,
-                            long.class, long.class, long.class, config.getClass());
-            snapshot.setAccessible(true);
             var nativeLine = new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", .95f,
                     new BBox(30, 500, 180, 20), true, false).withObservation(
                             Detection.ObservationSource.ACCESSIBILITY, Detection.GeometryQuality.EXACT, "native");
             long now = SystemClock.uptimeMillis();
-            AccessibilityPipelineFixture.set(service, "cachedAccessibilityText", snapshot.newInstance(
+            seedNativeSnapshot(service, new TextDetectionSnapshot(
                     List.of(nativeLine), 500, 1000, 0L, 0L, now, epoch, scene, config));
             assertNotNull(service.acceptOcr(origin, lines, now));
             assertEquals(1, service.acceptOcr(origin, lines, now).getStableDetections().size());
@@ -540,12 +575,11 @@ public final class SceneMotionIntegrationAndroidTest {
             publish.setAccessible(true);
             publish.invoke(service, epoch, "fixture");
             awaitTextCount(view, 2, 1500);
-            Method invalidate = AccessibilityLegacyPipeline.class.getDeclaredMethod("invalidateAccessibilityTextSnapshot");
-            invalidate.setAccessible(true);
-            invalidate.invoke(service);
-            Object first = field(service, "accessibilityTextInvalidatedAtUptime");
-            invalidate.invoke(service);
-            assertEquals(first, field(service, "accessibilityTextInvalidatedAtUptime"));
+            var evidence = nativeEvidence(service);
+            evidence.invalidate(false);
+            Object first = field(evidence, "invalidatedAt");
+            evidence.invalidate(false);
+            assertEquals(first, field(evidence, "invalidatedAt"));
             awaitTextCount(view, 1, 2000);
             assertTrue(SystemClock.uptimeMillis() > (long) first + 1000);
             awaitTextCount(view, 0, 5200);
@@ -629,10 +663,6 @@ public final class SceneMotionIntegrationAndroidTest {
                 NativeImageSizeSnapshot.Source.class, int.class);
         retire.setAccessible(true);
         var text = new com.subhub.app.detection.text.TextSmutConfig(true, 1, null);
-        var snapshot = Class.forName(AccessibilityLegacyPipeline.class.getName() + "$TextDetectionSnapshot")
-                .getDeclaredConstructor(List.class, int.class, int.class, long.class, long.class, long.class,
-                        long.class, long.class, text.getClass());
-        snapshot.setAccessible(true);
         for (String change : List.of("current", "content", "window", "locked", "motion", "activation")) {
             var service = freshPipeline();
             attach.invoke(field(service, "host"),
@@ -677,9 +707,9 @@ public final class SceneMotionIntegrationAndroidTest {
             var ocrLine = new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut", .96f,
                     new BBox(30, 500, 160, 20), true, false,
                     Detection.ObservationSource.OCR, Detection.GeometryQuality.ESTIMATED, null);
-            AccessibilityPipelineFixture.set(service, "cachedAccessibilityText", snapshot.newInstance(
+            seedNativeSnapshot(service, new TextDetectionSnapshot(
                     List.of(nativeLine), 500, 1000, 0L, 0L, now, epoch.token(), scene, text));
-            AccessibilityPipelineFixture.set(service, "cachedOcrText", snapshot.newInstance(
+            AccessibilityPipelineFixture.set(service, "cachedOcrText", new TextDetectionSnapshot(
                     List.of(ocrLine), 500, 1000, 0L, 0L, now, epoch.token(), scene, text));
             armed.set(true);
             // Lab-owned input exercises the actual tracker without persisting user effects.

@@ -2597,7 +2597,7 @@ public final class ProductCensorSessionAndroidTest {
             // No second target, settings write, or test-driven refresh.
             await("Only current settings confirm the unchanged caption", () -> {
                 try {
-                    Object snapshot = censorField(pipeline, "cachedAccessibilityText");
+                    Object snapshot = censorField(censorField(pipeline, "nativeText"), "snapshot");
                     return censorField(snapshot, "config") == current
                             && !((List<?>) censorField(snapshot, "detections")).isEmpty();
                 } catch (Exception failure) { throw new AssertionError(failure); }

@@ -224,24 +224,24 @@ public final class CaptureEpochTest {
     }
 
     @Test public void accessibilityTextExpiresOnlyAfterANewerViewportInvalidatesIt() {
-        assertTrue(AccessibilityLegacyPipeline.isAccessibilityTextSnapshotFresh(
+        assertTrue(NativeTextEvidence.isFresh(
                 5_000L, 1_000L, 0L));
-        assertTrue(AccessibilityLegacyPipeline.isAccessibilityTextSnapshotFresh(
+        assertTrue(NativeTextEvidence.isFresh(
                 5_000L, 4_500L, 4_800L));
-        assertTrue(AccessibilityLegacyPipeline.isAccessibilityTextSnapshotFresh(
+        assertTrue(NativeTextEvidence.isFresh(
                 5_800L, 4_500L, 4_800L));
-        assertFalse(AccessibilityLegacyPipeline.isAccessibilityTextSnapshotFresh(
+        assertFalse(NativeTextEvidence.isFresh(
                 5_801L, 4_500L, 4_800L));
-        assertFalse(AccessibilityLegacyPipeline.isAccessibilityTextSnapshotFresh(
+        assertFalse(NativeTextEvidence.isFresh(
                 5_000L, 1_000L, 3_999L));
-        assertFalse(AccessibilityLegacyPipeline.isAccessibilityTextSnapshotFresh(
+        assertFalse(NativeTextEvidence.isFresh(
                 500L, 1_000L, 0L));
     }
 
     @Test public void sameTickInvalidationAndOcrExpireAfterTheirLastFreshMillisecond() {
-        assertTrue(AccessibilityLegacyPipeline.isAccessibilityTextSnapshotFresh(2_000, 1_000, 1_000));
-        assertFalse(AccessibilityLegacyPipeline.isAccessibilityTextSnapshotFresh(2_001, 1_000, 1_000));
-        assertTrue(AccessibilityLegacyPipeline.isAccessibilityTextSnapshotFresh(5_000, 1_000, 999));
+        assertTrue(NativeTextEvidence.isFresh(2_000, 1_000, 1_000));
+        assertFalse(NativeTextEvidence.isFresh(2_001, 1_000, 1_000));
+        assertTrue(NativeTextEvidence.isFresh(5_000, 1_000, 999));
         assertTrue(AccessibilityLegacyPipeline.isOcrSnapshotFresh(6_000, 1_000));
         assertFalse(AccessibilityLegacyPipeline.isOcrSnapshotFresh(6_001, 1_000));
     }
