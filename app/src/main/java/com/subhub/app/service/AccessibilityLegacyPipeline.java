@@ -1593,22 +1593,22 @@ final class AccessibilityLegacyPipeline {
             return;
         }
         boolean concurrentQuality = concurrentQualityAllowed(requestUptime);
-        long reservedUntil = qualitySchedule.reservation().until();
-        if (!concurrentQuality && qualityBackfillRunner.circuitAllows(requestUptime)
-                && QualitySchedule.shouldReserveQualityTick(
-                requestUptime, lastMotionUptime, reservedUntil,
-                qualityBackfillRunner.pendingCount() > 0 || qualityInferenceDraining.get(),
-                textRefreshRunning.get(), qualityInferenceExecuting.get())) {
-            CensorLabLog.i(TAG, "QUALITY_WINDOW action=reserve-quality activeMs=0"
-                    + " remainingMs=" + Math.max(0L,
-                            reservedUntil - requestUptime)
-                    + " pending=" + qualityBackfillRunner.pendingCount());
-            scheduleQualityInference();
-            traceCaptureAdmission("defer", 0L, "quality-reservation");
-            wakeCaptureAt(qualitySchedule.reservation().until());
-            return;
-        }
         long borrowed = fastFrames.borrowedNanos();
+        if (!concurrentQuality && qualityBackfillRunner.circuitAllows(requestUptime)) {
+            long until = qualitySchedule.captureHoldUntil(requestUptime, lastMotionUptime,
+                    qualityBackfillRunner.dutyDelayMillis(requestUptime),
+                    qualityBackfillRunner.pendingCount() > 0 || qualityInferenceDraining.get(),
+                    textRefreshRunning.get(), borrowed >= 0L || qualityInferenceExecuting.get());
+            if (until > requestUptime) {
+                CensorLabLog.i(TAG, "QUALITY_WINDOW action=reserve-quality activeMs=0"
+                        + " remainingMs=" + (until - requestUptime)
+                        + " pending=" + qualityBackfillRunner.pendingCount());
+                scheduleQualityInference();
+                traceCaptureAdmission("defer", 0L, "quality-reservation");
+                wakeCaptureAt(until);
+                return;
+            }
+        }
         if (!concurrentQuality && borrowed >= 0L) {
             Log.i(TAG, "QUALITY_WINDOW action=yield-quality activeMs="
                     + TimeUnit.NANOSECONDS.toMillis(borrowed));
@@ -2464,7 +2464,9 @@ final class AccessibilityLegacyPipeline {
         long now = SystemClock.uptimeMillis();
         long lifetime = qualityBackfillCoordinator.pendingLifetimeMillis(now);
         try {
-            if (qualityWake.defer(now, delayMillis, lifetime)) return;
+            if (lifetime == Long.MAX_VALUE) return;
+            long delay = Math.max(delayMillis, qualityBackfillRunner.dutyDelayMillis(now));
+            if (qualityWake.defer(now, delay, lifetime)) return;
         } catch (RejectedExecutionException stopped) {
             return;
         }
@@ -2488,7 +2490,7 @@ final class AccessibilityLegacyPipeline {
             while (running) {
                 reservation = qualitySchedule.reservation();
                 QualityBackfillRunner.RunResult result = qualityBackfillRunner.runOne(
-                        currentBackfillContext(), SystemClock::uptimeMillis, this::tryAcquireQualityBackfillPermit,
+                        this::currentBackfillContext, SystemClock::uptimeMillis, this::tryAcquireQualityBackfillPermit,
                         this::runQualityBackfillSource);
                 lastResult = result;
                 CensorLabLog.i(TAG, "QUALITY_BACKFILL_DISPATCH status="

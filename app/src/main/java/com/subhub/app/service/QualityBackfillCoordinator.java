@@ -95,14 +95,15 @@ final class QualityBackfillCoordinator<T> implements AutoCloseable {
         return OfferResult.rejected(OfferStatus.REJECTED_OLDER);
     }
 
-    /**
-     * Claims the pending frame only when all non-motion fences still match. Motion generation is
-     * deliberately absent from {@link BackfillContext}: a scroll can continue while a backfill is
-     * running, but document/surface/transform/capture-epoch changes cannot.
-     */
-    synchronized PollResult<T> poll(BackfillContext current, long nowUptimeMillis) {
+    /** Identifies an offer without granting access to the pixels it may already have released. */
+    synchronized BackfillStamp pendingStamp() {
+        return pendingFrame == null ? null : pendingFrame.stamp;
+    }
+
+    /** A context sampled for one offer can neither claim nor discard its successor. */
+    synchronized PollResult<T> poll(BackfillStamp expected, BackfillContext current, long nowUptimeMillis) {
         if (closed) return PollResult.closed();
-        if (pendingFrame == null) return PollResult.empty();
+        if (pendingFrame == null || pendingFrame.stamp != expected) return PollResult.empty();
 
         BackfillFrame<T> frame = pendingFrame;
         pendingFrame = null;

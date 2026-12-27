@@ -228,13 +228,12 @@ public final class AccessibilityCaptureSchedulerTest {
         assertTrue(h.scheduler.finish(first, h.now));
         h.runAt(303_896);
         h.advance(303_938);
-        long until = 304_544;
-        assertTrue(QualitySchedule.shouldReserveQualityTick(
-                h.now, 0, until, true, false, false));
-        assertTrue(QualitySchedule.shouldReserveQualityTick(
-                h.now, 0, until, false, true, true));
-        assertFalse(QualitySchedule.shouldReserveQualityTick(
-                h.now, 0, until, true, true, false));
+        var schedule = new QualitySchedule(() -> 1);
+        schedule.completed(1, 303_800, 595);
+        schedule.reserve(1, 303_896);
+        assertEquals(304_544, schedule.captureHoldUntil(h.now, 0, 0, true, false, false));
+        assertEquals(304_544, schedule.captureHoldUntil(h.now, 0, 0, false, true, true));
+        assertEquals(0, schedule.captureHoldUntil(h.now, 0, 0, true, true, false));
         long next = h.dispatch();
         assertTrue(next > first);
         assertEquals(304_272, h.scheduler.nextEligibleMillis());

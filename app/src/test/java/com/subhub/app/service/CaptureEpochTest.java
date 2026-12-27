@@ -391,16 +391,13 @@ public final class CaptureEpochTest {
     }
 
     @Test public void qualityReservationYieldsOnlyAnIdleOrdinaryTick() {
-        assertTrue(QualitySchedule.shouldReserveQualityTick(
-                1_000L, 0L, 1_200L, true, false, false));
-        assertTrue(QualitySchedule.shouldReserveQualityTick(
-                1_000L, 800L, 1_200L, false, false, true));
-        assertFalse(QualitySchedule.shouldReserveQualityTick(
-                1_000L, 950L, 1_200L, true, false, false));
-        assertFalse(QualitySchedule.shouldReserveQualityTick(
-                1_200L, 0L, 1_200L, true, false, false));
-        assertFalse(QualitySchedule.shouldReserveQualityTick(
-                1_000L, 0L, 1_200L, false, false, false));
+        var schedule = new QualitySchedule(() -> 7);
+        schedule.reserve(7, 900);
+        assertEquals(1200, schedule.captureHoldUntil(1000, 0, 0, true, false, false));
+        assertEquals(1200, schedule.captureHoldUntil(1000, 800, 0, false, false, true));
+        assertEquals(0, schedule.captureHoldUntil(1000, 950, 0, true, false, false));
+        assertEquals(0, schedule.captureHoldUntil(1200, 0, 0, true, false, false));
+        assertEquals(0, schedule.captureHoldUntil(1000, 0, 0, false, false, false));
     }
 
     @Test public void currentQualityMayRideNextFastAfterOneAcceptedObservation() {

@@ -5,6 +5,31 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public final class QualityScheduleTest {
+    @Test public void aDueScreenshotDoesNotWaitForWorkThatCannotStart() {
+        var schedule = new QualitySchedule(() -> 1);
+        schedule.completed(1, 424_000, 595);
+        schedule.reserve(1, 424_502);
+        long now = 424_769;
+        assertEquals(425_150, schedule.reservation().until());
+        assertFalse(schedule.budget(424_433, now + 100).fits());
+        assertEquals(0, schedule.captureHoldUntil(now, 0, 100, true, false, false));
+        assertEquals(0, schedule.captureHoldUntil(now, 0, 0, true, false, false));
+        assertEquals(425_150, schedule.captureHoldUntil(now, 0, 100, false, false, true));
+        assertEquals(0, schedule.captureHoldUntil(now, now - 1, 100, false, false, true));
+    }
+
+    @Test public void dutyDelayConsumesTheSameSlackAsWorkerAdmission() {
+        var schedule = new QualitySchedule(() -> 9);
+        schedule.reserve(9, 1000);
+        for (long delay : new long[]{0, 39, 40, 41, 200}) {
+            long until = schedule.captureHoldUntil(1100, 0, delay, true, false, false);
+            assertEquals(schedule.budget(700, 1100 + delay).fits(), until > 1100);
+        }
+        assertEquals(1300, schedule.captureHoldUntil(1100, 0, 40, true, false, false));
+        assertEquals(0, schedule.captureHoldUntil(1100, 0, 41, true, false, false));
+        assertEquals(1300, schedule.reservation().until());
+    }
+
     @Test public void identicalTileKeepsItsNativeTimeBudget() {
         var schedule = new QualitySchedule(() -> 7L);
         schedule.completed(7, 1000, 250);

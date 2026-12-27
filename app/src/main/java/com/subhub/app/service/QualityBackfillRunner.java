@@ -3,6 +3,7 @@ package com.subhub.app.service;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 /**
  * Small execution seam around {@link QualityBackfillCoordinator}'s one-slot source mailbox.
@@ -15,8 +16,8 @@ import java.util.function.LongSupplier;
  *
  * <p>The callback receives the source's immutable stamp, rather than the current camera. Callers
  * must use camera/geometry carried by their source object when converting results. The context
- * passed to {@link #runOne(QualityBackfillCoordinator.BackfillContext, long, PermitSupplier,
- * Work)} supplies only non-motion fences, so ordinary scroll motion does not invalidate a source.
+ * sampled by {@link #runOne} checks the original surface and transform for world backfill.
+ * Current-only sources additionally require the original camera pose and window.
  * </p>
  */
 final class QualityBackfillRunner<T> implements AutoCloseable {
@@ -125,17 +126,20 @@ final class QualityBackfillRunner<T> implements AutoCloseable {
      * schedule another attempt when the result is deferred or the mailbox remains populated.
      */
     <P extends AutoCloseable> RunResult runOne(
-            QualityBackfillCoordinator.BackfillContext current,
+            Supplier<QualityBackfillCoordinator.BackfillContext> sampleContext,
             LongSupplier uptimeMillis,
             PermitSupplier<P> permitSupplier,
             Work<T> work) {
+        Objects.requireNonNull(sampleContext, "sampleContext");
         Objects.requireNonNull(permitSupplier, "permitSupplier");
         Objects.requireNonNull(work, "work");
         long now = safeNow(uptimeMillis.getAsLong());
+        QualityBackfillCoordinator.BackfillStamp expected;
         synchronized (this) {
             if (closed || mailbox.isClosed()) return RunResult.of(RunStatus.CLOSED);
             if (runReserved) return RunResult.of(RunStatus.BUSY);
-            if (mailbox.pendingCount() == 0) return RunResult.of(RunStatus.EMPTY);
+            expected = mailbox.pendingStamp();
+            if (expected == null) return RunResult.of(RunStatus.EMPTY);
             // A denied permit or a long duty pause must not keep an expired screenshot.
             if (mailbox.expirePending(now)) return RunResult.of(RunStatus.EXPIRED);
             RunResult policyDeferral = policyDeferral(now);
@@ -145,13 +149,15 @@ final class QualityBackfillRunner<T> implements AutoCloseable {
         }
 
         P permit = null;
-        QualityBackfillCoordinator.PollResult<T> polled = null;
+        QualityBackfillCoordinator.BackfillContext current;
         QualityBackfillCoordinator.BackfillFrame<T> frame = null;
         long measurementStarted = 0L;
         try {
             try {
-                // Permit suppliers are required to be immediate/non-blocking. In particular, a
-                // FastPriorityInferenceGate supplier should use tryAcquireQuality(), never lock().
+                // Read the viewport only for eligible work, outside both monitors and before
+                // borrowing the FAST lane. The captured stamp owns no resource during this read.
+                current = sampleContext.get();
+                if (mailbox.pendingStamp() != expected) return finishDeferred(RunStatus.EMPTY);
                 permit = permitSupplier.tryAcquire();
             } catch (RuntimeException failure) {
                 openCircuit(now);
@@ -168,7 +174,7 @@ final class QualityBackfillRunner<T> implements AutoCloseable {
             // The permit and context may have waited behind Android services. The source
             // deadline remains anchored to capture even when the worker resumed much later.
             now = safeNow(uptimeMillis.getAsLong());
-            polled = mailbox.poll(current, now);
+            var polled = mailbox.poll(expected, current, now);
             if (!polled.ready()) return finishPollResult(polled.status());
             frame = polled.frame();
             T resource = frame.resource();
@@ -198,7 +204,7 @@ final class QualityBackfillRunner<T> implements AutoCloseable {
             } finally {
                 if (permit != null) {
                     try {
-                    permit.close();
+                        permit.close();
                     } catch (Exception ignored) {
                         // A quality lease's close is not expected to fail; source ownership above
                         // is still complete if a custom test/provider lease does fail.
@@ -258,15 +264,17 @@ final class QualityBackfillRunner<T> implements AutoCloseable {
                     RunStatus.DEFERRED_CADENCE,
                     Math.max(1L, policy.minimumIntervalMillis - elapsed));
         }
-        if (policy.dutyBudgetMillis > 0L
-                && (dutyUsedMillis > policy.dutyBudgetMillis
-                || policy.estimatedRunMillis > policy.dutyBudgetMillis - dutyUsedMillis)) {
-            long elapsed = elapsedMillis(dutyWindowStartedUptimeMillis, now);
-            return RunResult.deferred(
-                    RunStatus.DEFERRED_DUTY,
-                    Math.max(1L, policy.dutyWindowMillis - elapsed));
-        }
-        return null;
+        long delay = dutyDelayMillis(now);
+        return delay == 0L ? null : RunResult.deferred(RunStatus.DEFERRED_DUTY, delay);
+    }
+
+    /** New offers and FAST completions cannot replenish the current duty window. Merely
+     * scheduling a wake must not start a new window or claim an inference permit. */
+    synchronized long dutyDelayMillis(long now) {
+        if (dutyWindowStartedUptimeMillis == Long.MIN_VALUE || policy.dutyBudgetMillis == 0L
+                || policy.estimatedRunMillis <= policy.dutyBudgetMillis - dutyUsedMillis) return 0L;
+        long elapsed = elapsedMillis(dutyWindowStartedUptimeMillis, safeNow(now));
+        return Math.max(0L, policy.dutyWindowMillis - elapsed);
     }
 
     private synchronized void recordRun(long finished, long duration) {

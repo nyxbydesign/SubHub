@@ -25,7 +25,7 @@ public final class QualityBackfillRunnerTest {
         AtomicInteger permitsClosed = new AtomicInteger();
         AtomicLong observedMotion = new AtomicLong();
         QualityBackfillRunner.RunResult result = runner.runOne(
-                context(), () -> 250L,
+                QualityBackfillRunnerTest::context, () -> 250L,
                 () -> new Permit(permitsClosed),
                 (value, stamp) -> {
                     assertSame(source, value);
@@ -47,7 +47,7 @@ public final class QualityBackfillRunnerTest {
             AtomicInteger releases = new AtomicInteger(), permits = new AtomicInteger(), runs = new AtomicInteger();
             var runner = newRunner(QualityBackfillRunner.Policy.unbounded());
             runner.offer(frame(new Payload(37), 298839, 26, 37, releases), 299000);
-            var outcome = runner.runOne(context(), uptime::get, () -> {
+            var outcome = runner.runOne(QualityBackfillRunnerTest::context, uptime::get, () -> {
                 uptime.set(claimedAt);
                 return new Permit(permits);
             }, (value, stamp) -> runs.incrementAndGet());
@@ -69,17 +69,19 @@ public final class QualityBackfillRunnerTest {
                 new QualityBackfillRunner.Policy(0, 5000, 100, 100, 0), clock::get);
         AtomicInteger releases = new AtomicInteger(), permits = new AtomicInteger();
         runner.offer(frame(new Payload(1), 1000, 1, 1, releases), 1000);
-        runner.runOne(context(), clock::get, () -> new Permit(permits),
+        runner.runOne(QualityBackfillRunnerTest::context, clock::get, () -> new Permit(permits),
                 (value, stamp) -> clock.set(1100));
         runner.offer(frame(new Payload(2), 1200, 2, 2, releases), 1200);
-        var deferred = runner.runOne(context(), () -> 1500, () -> new Permit(permits),
+        var deferred = runner.runOne(() -> { throw new AssertionError("policy must run first"); },
+                () -> 1500, () -> new Permit(permits),
                 (value, stamp) -> { throw new AssertionError(); });
         assertEquals(QualityBackfillRunner.RunStatus.DEFERRED_DUTY, deferred.status());
         assertEquals(2201, runner.nextWakeDelay(deferred, 1500, 1700, 48));
         assertTrue(deferred.retryAfterMillis() > mailbox.pendingLifetimeMillis(1500));
         assertEquals(1, mailbox.pendingLifetimeMillis(3700));
         assertEquals(1, releases.get());
-        var expired = runner.runOne(context(), () -> 3701, () -> new Permit(permits),
+        var expired = runner.runOne(() -> { throw new AssertionError("expired source"); },
+                () -> 3701, () -> new Permit(permits),
                 (value, stamp) -> { throw new AssertionError(); });
         assertEquals(QualityBackfillRunner.RunStatus.EXPIRED, expired.status());
         assertEquals(Long.MAX_VALUE, runner.nextWakeDelay(expired, 3701, 0, 48));
@@ -88,12 +90,46 @@ public final class QualityBackfillRunnerTest {
         assertEquals(0, runner.pendingCount());
         runner.offer(frame(new Payload(3), 3800, 3, 3, releases), 3800);
         assertEquals(0, runner.nextWakeDelay(expired, 3800, 0, 48));
-        assertEquals(QualityBackfillRunner.RunStatus.DEFERRED_DUTY, runner.runOne(context(),
+        assertEquals(QualityBackfillRunner.RunStatus.DEFERRED_DUTY, runner.runOne(QualityBackfillRunnerTest::context,
                 () -> 3701, () -> new Permit(permits), (value, stamp) -> { throw new AssertionError(); }).status());
         assertEquals(1, runner.pendingCount());
         runner.resetPolicyState();
-        assertTrue(runner.runOne(context(), () -> 3801, () -> new Permit(permits),
+        assertTrue(runner.runOne(QualityBackfillRunnerTest::context, () -> 3801, () -> new Permit(permits),
                 (value, stamp) -> assertEquals(3L, value.capturedCamera)).ran());
+        assertEquals(3, releases.get());
+    }
+
+    @Test public void replacementAndFastCompletionShareOneBudgetWake() {
+        var clock = new AtomicLong(1000);
+        var releases = new AtomicInteger();
+        var mailbox = new QualityBackfillCoordinator<Payload>();
+        var runner = new QualityBackfillRunner<>(mailbox,
+                new QualityBackfillRunner.Policy(0, 1000, 200, 200, 0), clock::get);
+        assertEquals(0, runner.dutyDelayMillis(500));
+        runner.offer(frame(new Payload(1), 1000, 1, 1, releases), 1000);
+        assertTrue(runner.runOne(QualityBackfillRunnerTest::context, clock::get,
+                () -> (AutoCloseable) () -> {}, (value, stamp) -> clock.set(1200)).ran());
+
+        var wakeCount = new AtomicInteger();
+        var scheduled = new AtomicReference<Runnable>();
+        var wake = new QualityWake((action, delay) -> {
+            assertEquals(2000L, clock.get() + delay);
+            assertTrue(scheduled.compareAndSet(null, action));
+            return () -> { throw new AssertionError("budget wake was replaced"); };
+        }, wakeCount::incrementAndGet, new java.util.concurrent.atomic.AtomicBoolean());
+        for (long at : new long[]{1500, 1511, 1896, 1909}) {
+            clock.set(at);
+            if (at == 1500 || at == 1896) runner.offer(frame(new Payload(at), at, 1, at, releases), at);
+            assertTrue(wake.defer(at, runner.dutyDelayMillis(at), mailbox.pendingLifetimeMillis(at)));
+        }
+        assertEquals(0, wakeCount.get());
+        assertEquals(2, releases.get());
+        clock.set(2000);
+        scheduled.getAndSet(null).run();
+        assertEquals(1, wakeCount.get());
+        assertEquals(0, runner.dutyDelayMillis(2000));
+        assertTrue(runner.runOne(QualityBackfillRunnerTest::context, clock::get,
+                () -> (AutoCloseable) () -> {}, (value, stamp) -> assertEquals(1896, value.capturedCamera)).ran());
         assertEquals(3, releases.get());
     }
 
@@ -103,7 +139,7 @@ public final class QualityBackfillRunnerTest {
             AtomicInteger releases = new AtomicInteger();
             AtomicLong now = new AtomicLong(2600);
             runner.offer(frame(new Payload(1), 100, 1, 1, releases), 100);
-            var outcome = runner.runOne(context(), now::get, () -> {
+            var outcome = runner.runOne(QualityBackfillRunnerTest::context, now::get, () -> {
                 now.incrementAndGet();
                 if (replace) runner.offer(frame(new Payload(2), now.get(), 2, 2, releases), now.get());
                 return null;
@@ -126,7 +162,7 @@ public final class QualityBackfillRunnerTest {
         runner.offer(frame, 100L);
 
         QualityBackfillRunner.RunResult denied = runner.runOne(
-                context(), () -> 150L, () -> null,
+                QualityBackfillRunnerTest::context, () -> 150L, () -> null,
                 (value, stamp) -> { throw new AssertionError("denied source ran"); });
         assertEquals(QualityBackfillRunner.RunStatus.DEFERRED_ADMISSION, denied.status());
         assertEquals(48, runner.nextWakeDelay(denied, 150, 500, 48));
@@ -136,7 +172,7 @@ public final class QualityBackfillRunnerTest {
         assertEquals(0, released.get());
 
         QualityBackfillRunner.RunResult admitted = runner.runOne(
-                context(), () -> 200L,
+                QualityBackfillRunnerTest::context, () -> 200L,
                 () -> new Permit(new AtomicInteger()),
                 (value, stamp) -> assertEquals(11L, value.capturedCamera));
         assertEquals(QualityBackfillRunner.RunStatus.RAN, admitted.status());
@@ -154,7 +190,7 @@ public final class QualityBackfillRunnerTest {
 
         runner.offer(frame(new Payload(1L), 1_000L, 1L, 1L, released), 1_000L);
         QualityBackfillRunner.RunResult first = runner.runOne(
-                context(), () -> 1_000L,
+                QualityBackfillRunnerTest::context, () -> 1_000L,
                 () -> new Permit(new AtomicInteger()),
                 (value, stamp) -> {
                     runs.incrementAndGet();
@@ -164,7 +200,7 @@ public final class QualityBackfillRunnerTest {
 
         runner.offer(frame(new Payload(2L), 1_200L, 2L, 2L, released), 1_200L);
         QualityBackfillRunner.RunResult second = runner.runOne(
-                context(), () -> 1_150L,
+                QualityBackfillRunnerTest::context, () -> 1_150L,
                 () -> { throw new AssertionError("cadence must not acquire permit"); },
                 (value, stamp) -> runs.incrementAndGet());
         assertEquals(QualityBackfillRunner.RunStatus.DEFERRED_CADENCE, second.status());
@@ -172,7 +208,7 @@ public final class QualityBackfillRunnerTest {
         assertEquals(1, runner.pendingCount());
 
         QualityBackfillRunner.RunResult third = runner.runOne(
-                context(), () -> 1_200L,
+                QualityBackfillRunnerTest::context, () -> 1_200L,
                 () -> new Permit(new AtomicInteger()),
                 (value, stamp) -> {
                     runs.incrementAndGet();
@@ -182,7 +218,7 @@ public final class QualityBackfillRunnerTest {
 
         runner.offer(frame(new Payload(3L), 1_400L, 3L, 3L, released), 1_400L);
         QualityBackfillRunner.RunResult duty = runner.runOne(
-                context(), () -> 1_500L,
+                QualityBackfillRunnerTest::context, () -> 1_500L,
                 () -> { throw new AssertionError("duty limit must not acquire permit"); },
                 (value, stamp) -> runs.incrementAndGet());
         assertEquals(QualityBackfillRunner.RunStatus.DEFERRED_DUTY, duty.status());
@@ -192,7 +228,7 @@ public final class QualityBackfillRunnerTest {
 
         // The completed duty window is reusable; the pending source remains the only source.
         QualityBackfillRunner.RunResult afterWindow = runner.runOne(
-                context(), () -> 2_000L,
+                QualityBackfillRunnerTest::context, () -> 2_000L,
                 () -> new Permit(new AtomicInteger()),
                 (value, stamp) -> runs.incrementAndGet());
         assertEquals(QualityBackfillRunner.RunStatus.RAN, afterWindow.status());
@@ -211,7 +247,7 @@ public final class QualityBackfillRunnerTest {
         runner.offer(frame(new Payload(1L), 1_000L, 1L, 1L, released), 1_000L);
 
         QualityBackfillRunner.RunResult failed = runner.runOne(
-                context(), () -> 1_000L,
+                QualityBackfillRunnerTest::context, () -> 1_000L,
                 () -> new Permit(new AtomicInteger()),
                 (value, stamp) -> { throw new IllegalStateException("synthetic failure"); });
         assertEquals(QualityBackfillRunner.RunStatus.FAILED, failed.status());
@@ -219,7 +255,7 @@ public final class QualityBackfillRunnerTest {
 
         runner.offer(frame(new Payload(2L), 1_100L, 2L, 2L, released), 1_100L);
         QualityBackfillRunner.RunResult blocked = runner.runOne(
-                context(), () -> 1_200L,
+                QualityBackfillRunnerTest::context, () -> 1_200L,
                 () -> { throw new AssertionError("circuit must not acquire permit"); },
                 (value, stamp) -> { throw new AssertionError("circuit must not run"); });
         assertEquals(QualityBackfillRunner.RunStatus.DEFERRED_CIRCUIT, blocked.status());
@@ -229,7 +265,7 @@ public final class QualityBackfillRunnerTest {
         assertEquals(1, runner.pendingCount());
 
         QualityBackfillRunner.RunResult recovered = runner.runOne(
-                context(), () -> 1_500L,
+                QualityBackfillRunnerTest::context, () -> 1_500L,
                 () -> new Permit(new AtomicInteger()),
                 (value, stamp) -> assertEquals(2L, value.capturedCamera));
         assertEquals(QualityBackfillRunner.RunStatus.RAN, recovered.status());
@@ -245,7 +281,7 @@ public final class QualityBackfillRunnerTest {
         AtomicInteger released = new AtomicInteger();
         runner.offer(frame(new Payload(1L), 1_000L, 1L, 1L, released), 1_000L);
         assertEquals(QualityBackfillRunner.RunStatus.FAILED, runner.runOne(
-                context(), () -> 1_000L,
+                QualityBackfillRunnerTest::context, () -> 1_000L,
                 () -> new Permit(new AtomicInteger()),
                 (value, stamp) -> { throw new IllegalStateException("synthetic"); }).status());
 
@@ -257,7 +293,7 @@ public final class QualityBackfillRunnerTest {
         assertEquals(1, runner.pendingCount());
 
         assertEquals(QualityBackfillRunner.RunStatus.RAN, runner.runOne(
-                context(), () -> 1_200L,
+                QualityBackfillRunnerTest::context, () -> 1_200L,
                 () -> new Permit(new AtomicInteger()),
                 (value, stamp) -> assertEquals(2L, value.capturedCamera)).status());
         assertEquals(2, released.get());
@@ -272,7 +308,7 @@ public final class QualityBackfillRunnerTest {
         QualityBackfillCoordinator.BackfillContext otherSurface = new QualityBackfillCoordinator.BackfillContext(
                 1L, 1L, "other-surface", 1L, 1L, true);
         QualityBackfillRunner.RunResult result = runner.runOne(
-                otherSurface, () -> 150L,
+                () -> otherSurface, () -> 150L,
                 () -> new Permit(new AtomicInteger()),
                 (value, stamp) -> { throw new AssertionError("fence mismatch ran"); });
 
@@ -289,12 +325,12 @@ public final class QualityBackfillRunnerTest {
         runner.offer(frame(new Payload(1L), 100L, 1L, 1L, released), 100L);
 
         QualityBackfillRunner.RunResult first = runner.runOne(
-                context(), () -> 150L,
+                QualityBackfillRunnerTest::context, () -> 150L,
                 () -> new Permit(new AtomicInteger()),
                 (value, stamp) -> {
                     runner.offer(frame(new Payload(2L), 120L, 2L, 2L, released), 150L);
                     nested.set(runner.runOne(
-                            context(), () -> 150L,
+                            QualityBackfillRunnerTest::context, () -> 150L,
                             () -> { throw new AssertionError("busy drain acquired permit"); },
                             (second, secondStamp) -> {
                                 throw new AssertionError("busy drain ran source");
@@ -305,7 +341,7 @@ public final class QualityBackfillRunnerTest {
         assertEquals(1, runner.pendingCount());
 
         QualityBackfillRunner.RunResult second = runner.runOne(
-                context(), () -> 450L,
+                QualityBackfillRunnerTest::context, () -> 450L,
                 () -> new Permit(new AtomicInteger()),
                 (value, stamp) -> assertEquals(2L, value.capturedCamera));
         assertEquals(QualityBackfillRunner.RunStatus.RAN, second.status());
@@ -322,7 +358,7 @@ public final class QualityBackfillRunnerTest {
                 }), 100L);
 
         assertTrue(runner.runOne(
-                context(), () -> 120L, () -> new Permit(permitCloses),
+                QualityBackfillRunnerTest::context, () -> 120L, () -> new Permit(permitCloses),
                 (value, stamp) -> {}).ran());
 
         assertEquals(1, permitCloses.get());
@@ -330,7 +366,7 @@ public final class QualityBackfillRunnerTest {
         AtomicInteger released = new AtomicInteger();
         runner.offer(frame(new Payload(2L), 140L, 2L, 2L, released), 140L);
         assertTrue(runner.runOne(
-                context(), () -> 160L, () -> new Permit(permitCloses),
+                QualityBackfillRunnerTest::context, () -> 160L, () -> new Permit(permitCloses),
                 (value, stamp) -> {}).ran());
         assertEquals(1, released.get());
         assertEquals(2, permitCloses.get());
@@ -352,7 +388,7 @@ public final class QualityBackfillRunnerTest {
             Runnable attempt = () -> {
                 long now = clock.get();
                 if (wake.get().defer(now, 0, mailbox.pendingLifetimeMillis(now))) return;
-                runner.runOne(context(), clock::get, () -> {
+                runner.runOne(QualityBackfillRunnerTest::context, clock::get, () -> {
                     assertTrue(!scanning.get());
                     return new Permit(permits);
                 }, (value, stamp) -> observed.set(value.capturedCamera));

@@ -70,14 +70,14 @@ public final class QualityBackfillCoordinatorTest {
         assertEquals(1, released.get());
 
         QualityBackfillCoordinator.PollResult<String> poll = coordinator.poll(
-                context(), 250L);
+                coordinator.pendingStamp(), context(), 250L);
         assertTrue(poll.ready());
         assertSame("newer", poll.frame().resource());
         poll.frame().close();
         poll.frame().close();
         assertEquals(2, released.get());
         assertEquals(QualityBackfillCoordinator.PollStatus.EMPTY,
-                coordinator.poll(context(), 250L).status());
+                coordinator.poll(coordinator.pendingStamp(), context(), 250L).status());
     }
 
     @Test public void uncertainSourceCannotTakeTheSlotOrEvictUsableWork() {
@@ -99,7 +99,7 @@ public final class QualityBackfillCoordinatorTest {
                 assertEquals(pending + 1, released.get());
                 assertEquals(pending, coordinator.pendingCount());
             }
-            var result = coordinator.poll(context(), 250);
+            var result = coordinator.poll(coordinator.pendingStamp(), context(), 250);
             assertTrue(result.ready());
             assertEquals("usable", result.frame().resource());
             result.frame().close();
@@ -120,7 +120,7 @@ public final class QualityBackfillCoordinatorTest {
                 coordinator.offer(older, 200L).status());
         assertEquals(1, released.get());
         QualityBackfillCoordinator.PollResult<String> poll = coordinator.poll(
-                context(), 250L);
+                coordinator.pendingStamp(), context(), 250L);
         assertSame("newer", poll.frame().resource());
         poll.frame().close();
         assertEquals(2, released.get());
@@ -135,7 +135,7 @@ public final class QualityBackfillCoordinatorTest {
         assertEquals(QualityBackfillCoordinator.OfferStatus.ACCEPTED,
                 coordinator.offer(stale, 100L).status());
         assertEquals(QualityBackfillCoordinator.PollStatus.EXPIRED,
-                coordinator.poll(context(), 201L).status());
+                coordinator.poll(coordinator.pendingStamp(), context(), 201L).status());
         assertEquals(1, released.get());
         assertEquals(0, coordinator.pendingCount());
     }
@@ -154,7 +154,7 @@ public final class QualityBackfillCoordinatorTest {
                     mismatch == 4 ? 2L : 1L,
                     true);
             assertEquals(QualityBackfillCoordinator.PollStatus.FENCE_MISMATCH,
-                    coordinator.poll(mismatchContext, 150L).status());
+                    coordinator.poll(coordinator.pendingStamp(), mismatchContext, 150L).status());
             assertEquals(1, released.get());
         }
     }

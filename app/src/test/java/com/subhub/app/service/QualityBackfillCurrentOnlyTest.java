@@ -1,6 +1,7 @@
 package com.subhub.app.service;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -11,6 +12,46 @@ import java.util.Collections;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public final class QualityBackfillCurrentOnlyTest {
+    @Test public void replacementDuringContextOrPermitGetsItsOwnValidationAndImmediateWake() {
+        for (boolean duringContext : new boolean[]{true, false}) {
+            var mailbox = new QualityBackfillCoordinator<String>();
+            var runner = new QualityBackfillRunner<>(mailbox, QualityBackfillRunner.Policy.unbounded());
+            AtomicInteger releases = new AtomicInteger();
+            AtomicInteger permits = new AtomicInteger();
+            runner.offer(currentFrame("first", 100, 10, releases), 100);
+            Runnable replace = () -> assertTrue(runner.offer(
+                    currentFrame("next", 125, 11, releases), 150).accepted());
+
+            var displaced = runner.runOne(() -> {
+                assertFalse(Thread.holdsLock(runner));
+                assertFalse(Thread.holdsLock(mailbox));
+                if (duringContext) replace.run();
+                return currentContext(1, 2, 7, 3, 4, true, 5, 11, 13, 10);
+            }, () -> 150, () -> {
+                if (duringContext) throw new AssertionError("obsolete permit");
+                replace.run();
+                return (AutoCloseable) permits::incrementAndGet;
+            }, (value, stamp) -> { throw new AssertionError("stale context"); });
+
+            assertEquals(QualityBackfillRunner.RunStatus.EMPTY, displaced.status());
+            assertEquals(1, releases.get());
+            assertEquals(duringContext ? 0 : 1, permits.get());
+            assertEquals(1, runner.pendingCount());
+            assertEquals(0, runner.nextWakeDelay(displaced, 151, 0, 48));
+            AtomicInteger observed = new AtomicInteger();
+            assertTrue(runner.runOne(() -> currentContext(1, 2, 7, 3, 4, true, 5, 11, 13, 11),
+                    () -> 151, () -> (AutoCloseable) permits::incrementAndGet, (value, stamp) -> {
+                        assertEquals("next", value);
+                        assertEquals(11, stamp.captureSequence());
+                        observed.incrementAndGet();
+                    }).ran());
+            assertEquals(1, observed.get());
+            assertEquals(duringContext ? 1 : 2, permits.get());
+            assertEquals(2, releases.get());
+            assertEquals(0, runner.pendingCount());
+        }
+    }
+
     @Test public void emptySurfaceCurrentOnlySourceIsAcceptedAndReleasedOnce() {
         AtomicInteger released = new AtomicInteger();
         QualityBackfillCoordinator<String> coordinator = new QualityBackfillCoordinator<>();
@@ -19,7 +60,7 @@ public final class QualityBackfillCurrentOnlyTest {
 
         assertTrue(coordinator.offer(frame, 100L).accepted());
         QualityBackfillCoordinator.PollResult<String> polled = coordinator.poll(
-                currentContext(1L, 2L, 7, 3L, 4L, true,
+                coordinator.pendingStamp(), currentContext(1L, 2L, 7, 3L, 4L, true,
                         5L, 11L, 13L, 10L),
                 150L);
 
@@ -38,7 +79,7 @@ public final class QualityBackfillCurrentOnlyTest {
         QualityBackfillCoordinator<String> coordinator = new QualityBackfillCoordinator<>();
         coordinator.offer(currentFrame("current", 100L, 10L, released), 100L);
         QualityBackfillCoordinator.PollResult<String> result = coordinator.poll(
-                currentContext(1L, 2L, 7, 3L, 4L, true, 5L, 11L, 13L, 10_000L), 150L);
+                coordinator.pendingStamp(), currentContext(1L, 2L, 7, 3L, 4L, true, 5L, 11L, 13L, 10_000L), 150L);
         assertTrue(result.ready());
         result.frame().close();
         assertEquals(1, released.get());
@@ -49,7 +90,7 @@ public final class QualityBackfillCurrentOnlyTest {
         QualityBackfillCoordinator<String> coordinator = new QualityBackfillCoordinator<>();
         coordinator.offer(currentFrame("current", 100L, 10L, released), 100L);
         QualityBackfillCoordinator.PollResult<String> result = coordinator.poll(
-                currentContext(1L, 2L, 7, 3L, 4L, true, 5L, 11L, 13L, 11L), 2601L);
+                coordinator.pendingStamp(), currentContext(1L, 2L, 7, 3L, 4L, true, 5L, 11L, 13L, 11L), 2601L);
         assertEquals(QualityBackfillCoordinator.PollStatus.EXPIRED, result.status());
         assertEquals(1, released.get());
     }
@@ -90,7 +131,7 @@ public final class QualityBackfillCurrentOnlyTest {
                 "cache", stamp, ignored -> released.incrementAndGet()), 100L);
 
         QualityBackfillCoordinator.PollResult<String> polled = coordinator.poll(
-                new QualityBackfillCoordinator.BackfillContext(
+                coordinator.pendingStamp(), new QualityBackfillCoordinator.BackfillContext(
                         1L, 2L, "surface", 3L, 4L, true),
                 150L);
 
@@ -128,7 +169,7 @@ public final class QualityBackfillCurrentOnlyTest {
         assertEquals(1, coordinator.pendingCount());
 
         QualityBackfillCoordinator.PollResult<String> polled = coordinator.poll(
-                currentContext(1L, 2L, 7, 3L, 4L, true,
+                coordinator.pendingStamp(), currentContext(1L, 2L, 7, 3L, 4L, true,
                         5L, 11L, 13L, 12L),
                 150L);
         assertSame("newer", polled.frame().resource());
@@ -154,7 +195,7 @@ public final class QualityBackfillCurrentOnlyTest {
         coordinator.offer(currentFrame("current", 100L, 10L, released), 100L);
 
         assertEquals(QualityBackfillCoordinator.PollStatus.FENCE_MISMATCH,
-                coordinator.poll(context, 150L).status());
+                coordinator.poll(coordinator.pendingStamp(), context, 150L).status());
         assertEquals(1, released.get());
         assertEquals(0, coordinator.pendingCount());
     }

@@ -72,10 +72,16 @@ final class QualitySchedule {
         return !firstFrameReported || now - completedAt >= interval;
     }
 
-    static boolean shouldReserveQualityTick(long now, long lastMotion, long until,
+    /** Capture is already due, so only the unspent reservation can fund a new detail pass.
+     * An admitted pass owns the rest of its window even if its original cost no longer fits. */
+    synchronized long captureHoldUntil(long now, long lastMotion, long dutyDelay,
             boolean waiting, boolean textActive, boolean executing) {
-        if (now >= until || !executing && (!waiting || textActive)) return false;
-        return lastMotion <= 0L || now - lastMotion >= MOTION_SETTLE_MS;
+        long until = reserved.until();
+        if (now >= until || lastMotion > 0L && now - lastMotion < MOTION_SETTLE_MS) return 0L;
+        if (executing) return until;
+        if (!waiting || textActive) return 0L;
+        long remaining = until - now - dutyDelay;
+        return new Budget(remaining, executionBudgetMs(duration), duration).fits() ? until : 0L;
     }
 
     static long availableSlackMs(long lastDispatch, long now) {
