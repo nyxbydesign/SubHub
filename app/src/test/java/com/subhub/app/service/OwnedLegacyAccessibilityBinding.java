@@ -1,11 +1,5 @@
 package com.subhub.app.service;
 
-import android.accessibilityservice.AccessibilityService;
-import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
-import androidx.annotation.RequiresApi;
-import android.view.Display;
 import com.subhub.app.runtime.ActiveRuntimeCoordinator;
 import com.subhub.app.runtime.RuntimeExecution;
 import com.subhub.app.runtime.RuntimeTarget;
@@ -15,12 +9,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
-/**
- * Unwired owned display-screenshot resource component for API30+. No Product/Controller API guard
- * is lowered, no capture mode is changed, and no legacy renderer/text/QUALITY feature is replaced.
- * The enclosing registered attachment must provide those features before INTERNAL Start is enabled.
- */
-@RequiresApi(Build.VERSION_CODES.R)
+/** JVM fixture for ownership, callback delivery and shutdown with an injected capture endpoint. */
 public final class OwnedLegacyAccessibilityBinding<P> implements AutoCloseable {
     public static final String COMPONENT = "owned_accessibility_source";
     interface Callback<P> { void success(P pixels); void failure(); }
@@ -51,19 +40,6 @@ public final class OwnedLegacyAccessibilityBinding<P> implements AutoCloseable {
         component = runtime.registerComponent(COMPONENT);
         component.usesNoConfiguration(); // No mutable capture settings; every request retains its exact image.
         component.installShutdown(done -> { afterDrained = done; close(); pollDrain(); });
-    }
-
-    /** Real service identity only. No synthetic editor Context or DEVICE dependencies are opened. */
-    public static OwnedLegacyAccessibilityBinding<AccessibilityService.ScreenshotResult> forDisplay(
-            RuntimeCaptureHost.InternalRequest request, AccessibilityService service,
-            ExecutorService ownedCallbacks, Handler main) {
-        Objects.requireNonNull(request); Objects.requireNonNull(service); Objects.requireNonNull(main);
-        if (Build.VERSION.SDK_INT < 30 || request.plan.mode != RuntimeCaptureHost.Mode.ACCESSIBILITY_DISPLAY
-                || request.plan.sdkInt < 30 || !request.connection.isConnected()
-                || request.connection.accessibility().service() != service)
-            throw new IllegalArgumentException("Not this exact display-capture connection");
-        return new OwnedLegacyAccessibilityBinding<>(request.runtime, new AndroidEndpoint(service, request.connection),
-                ownedCallbacks, main::postDelayed);
     }
 
     /** Infrastructure receipt only; no screenshot request, model readiness or first-frame claim. */
@@ -227,30 +203,6 @@ public final class OwnedLegacyAccessibilityBinding<P> implements AutoCloseable {
                     catch (RuntimeException | Error failure) { failCleanup(); }
                 });
             } catch (RuntimeException | Error uncertain) { failCleanup(); }
-        }
-    }
-    private static final class AndroidEndpoint implements Endpoint<AccessibilityService.ScreenshotResult> {
-        private final AccessibilityService service;
-        private final RuntimeCaptureHost.Connection connection;
-        AndroidEndpoint(AccessibilityService service, RuntimeCaptureHost.Connection connection) {
-            this.service = service;
-            this.connection = connection;
-        }
-        @Override public boolean connected() {
-            return connection.isConnected() && connection.accessibility().service() == service;
-        }
-        @Override public void request(Executor executor, Callback<AccessibilityService.ScreenshotResult> callback) {
-            if (Build.VERSION.SDK_INT < 30) throw new UnsupportedOperationException("Display screenshots require API30");
-            if (Looper.myLooper() == Looper.getMainLooper())
-                throw new IllegalStateException("Dispatch owned screenshots off main");
-            service.takeScreenshot(Display.DEFAULT_DISPLAY, executor, new AccessibilityService.TakeScreenshotCallback() {
-                @Override public void onSuccess(AccessibilityService.ScreenshotResult result) { callback.success(result); }
-                @Override public void onFailure(int errorCode) { callback.failure(); }
-            });
-        }
-        @Override public void release(AccessibilityService.ScreenshotResult pixels) {
-            if (Build.VERSION.SDK_INT < 30) throw new UnsupportedOperationException("Screenshot buffers require API30");
-            pixels.getHardwareBuffer().close();
         }
     }
 }
