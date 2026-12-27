@@ -817,6 +817,119 @@ public final class SceneMotionIntegrationAndroidTest {
                 coordinator(service).submitCompletedFast(scene));
     }
 
+    @Test public void qualityScreenChecksReleaseMotionAndRevalidateBeforePresentation() throws Exception {
+        var instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation();
+        var context = instrumentation.getTargetContext();
+        var workers = java.util.concurrent.Executors.newFixedThreadPool(2);
+        var check = new java.util.concurrent.FutureTask<Void>(() -> {
+            try (var overlay = new com.subhub.app.overlay.OverlayController(context)) {
+                for (String surface : List.of("", "feed")) {
+                    for (String change : List.of("current", "scroll", "screen", "activation", "window", "size")) {
+                        var service = freshPipeline();
+                        Method attach = android.content.ContextWrapper.class.getDeclaredMethod(
+                                "attachBaseContext", android.content.Context.class);
+                        attach.setAccessible(true);
+                        attach.invoke(field(service, "host"), context);
+                        AccessibilityPipelineFixture.set(service, "overlay", overlay);
+                        try {
+                            exerciseQualityCommit(service, workers, surface, change);
+                        } finally {
+                            AccessibilityPipelineFixture.set(service, "overlay", null);
+                        }
+                    }
+                }
+            }
+            return null;
+        });
+        try {
+            instrumentation.runOnMainSync(check);
+            check.get();
+        } finally {
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS));
+        }
+    }
+
+    private static void exerciseQualityCommit(AccessibilityLegacyPipeline service,
+            java.util.concurrent.ExecutorService workers, String surface, String change) throws Exception {
+        var camera = field(service, "cameraState");
+        var cache = field(service, "worldCacheLock");
+        var constructor = CensorScreenState.class.getDeclaredConstructor(java.util.function.BooleanSupplier.class);
+        constructor.setAccessible(true);
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var resume = new java.util.concurrent.CountDownLatch(1);
+        var block = new AtomicBoolean();
+        var screen = constructor.newInstance((java.util.function.BooleanSupplier) () -> {
+            assertFalse(Thread.holdsLock(camera));
+            assertFalse(Thread.holdsLock(cache));
+            if (block.compareAndSet(true, false)) {
+                entered.countDown();
+                try { assertTrue(resume.await(5, java.util.concurrent.TimeUnit.SECONDS)); }
+                catch (InterruptedException stopped) { throw new AssertionError(stopped); }
+            }
+            return true;
+        });
+        AccessibilityPipelineFixture.set(service, "censorScreen", screen);
+        Method bounds = AccessibilityLegacyPipeline.class.getDeclaredMethod("screenBounds");
+        bounds.setAccessible(true);
+        var viewport = (android.graphics.Rect) bounds.invoke(service);
+        int w = viewport.width(), h = viewport.height();
+        AccessibilityPipelineFixture.set(service, "activeScrollSurfaceKey", surface);
+        AccessibilityPipelineFixture.set(service, "latestCaptureWidth", w);
+        AccessibilityPipelineFixture.set(service, "latestCaptureHeight", h);
+        ((AtomicLong) field(service, "fastSubmissionSequence")).set(1);
+        long now = SystemClock.uptimeMillis();
+        var scene = begin(service, 1, now, true, false);
+        Object frame = construct("QualityInferenceFrame", null, null, 1L, 0L, 0L, 1L, w, h, 320,
+                CaptureTimeReference.accessibility(true, now, now, now), 1L, 1L, surface, 0L, true,
+                w, h, 1, scene, CaptureViewport.FULL, new java.util.concurrent.atomic.AtomicReference<>());
+        block.set(true);
+        var presentation = workers.submit(() -> {
+            if (surface.isEmpty()) {
+                Method current = AccessibilityLegacyPipeline.class.getDeclaredMethod(
+                        "lateQualitySceneIsCurrent", frame.getClass());
+                current.setAccessible(true);
+                return (Boolean) current.invoke(service, frame);
+            }
+            Method stamp = AccessibilityLegacyPipeline.class.getDeclaredMethod("backfillStamp", frame.getClass());
+            stamp.setAccessible(true);
+            Method observe = AccessibilityLegacyPipeline.class.getDeclaredMethod("observeQualityBackfill",
+                    frame.getClass(), QualityBackfillCoordinator.BackfillStamp.class, List.class,
+                    long.class, boolean.class, QualityTilePlanner.Tile.class);
+            observe.setAccessible(true);
+            var result = (QualityBackfillCoordinator.ObservationResult) observe.invoke(service, frame,
+                    stamp.invoke(service, frame), List.of(face(40)), now, true, QualityTilePlanner.selectContinuous(w, h, 0));
+            assertTrue(AccessibilityLegacyPipeline.qualityObservationAccepted(result.status()));
+            var slot = (QualityPresentationSlot<?, ?>) field(service, "pendingLateQualityPresentation");
+            return slot.invalidate() != null;
+        });
+        try {
+            if (!entered.await(2, java.util.concurrent.TimeUnit.SECONDS)) {
+                if (presentation.isDone()) presentation.get();
+                fail("No screen sample for " + surface + "/" + change);
+            }
+            workers.submit(() -> {
+                switch (change) {
+                    case "scroll" -> assertNotNull(service.commitScrollMotion(0, -50, null, now + 1, now + 1));
+                    case "screen" -> {
+                        screen.refresh(android.content.Intent.ACTION_SCREEN_OFF);
+                        screen.refresh(android.content.Intent.ACTION_SCREEN_ON);
+                    }
+                    case "activation" -> ((CaptureEpoch) field(service, "captureEpoch")).invalidate();
+                    case "window" -> ((java.util.concurrent.atomic.AtomicInteger)
+                            field(service, "activeApplicationWindowId")).incrementAndGet();
+                    case "size" -> AccessibilityPipelineFixture.set(service, "latestCaptureWidth", w + 1);
+                }
+                return null;
+            }).get(2, java.util.concurrent.TimeUnit.SECONDS);
+            assertFalse(presentation.isDone());
+        } finally {
+            resume.countDown();
+        }
+        assertEquals(surface + "/" + change, change.equals("current"),
+                presentation.get(2, java.util.concurrent.TimeUnit.SECONDS).booleanValue());
+    }
+
     @Test public void blockedFastScreenCheckAllowsScrollAndRejectsRetiredResults() throws Exception {
         var constructor = CensorScreenState.class.getDeclaredConstructor(java.util.function.BooleanSupplier.class);
         constructor.setAccessible(true);

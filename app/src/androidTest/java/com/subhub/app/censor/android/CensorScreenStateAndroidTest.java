@@ -60,6 +60,41 @@ public final class CensorScreenStateAndroidTest {
         screen.refresh(null); assertTrue(screen.eligible()); assertFalse(screen.isCurrent(before));
     }
 
+    @Test public void commitDoesNotWaitForRefreshOrReuseRevokedGeneration() throws Exception {
+        CountDownLatch started = new CountDownLatch(1), resume = new CountDownLatch(1);
+        AtomicBoolean hold = new AtomicBoolean();
+        CensorScreenState screen = new CensorScreenState(() -> {
+            if (hold.compareAndSet(true, false)) {
+                started.countDown();
+                try { assertTrue(resume.await(5, TimeUnit.SECONDS)); }
+                catch (InterruptedException stopped) { throw new AssertionError(stopped); }
+            }
+            return true;
+        });
+        long before = screen.generation();
+        assertTrue(screen.isCurrent(before));
+        assertTrue(screen.acceptsSample(before));
+        ExecutorService workers = Executors.newFixedThreadPool(2);
+        try {
+            hold.set(true);
+            Future<Boolean> refresh = workers.submit(() -> screen.refresh(null));
+            assertTrue(started.await(2, TimeUnit.SECONDS));
+            assertFalse(workers.submit(() -> screen.acceptsSample(before)).get(2, TimeUnit.SECONDS));
+            assertFalse(screen.acceptsSample(-1L));
+            resume.countDown();
+            assertFalse(refresh.get(2, TimeUnit.SECONDS));
+            assertTrue(screen.acceptsSample(before));
+            screen.refresh(Intent.ACTION_SCREEN_OFF);
+            assertFalse(screen.acceptsSample(screen.generation()));
+            screen.refresh(Intent.ACTION_SCREEN_ON);
+            assertFalse(screen.acceptsSample(before));
+        } finally {
+            resume.countDown();
+            workers.shutdownNow();
+            assertTrue(workers.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
     @Test public void delayedPositiveCannotOutliveOffAndWake() throws Exception {
         checkPendingRead(true, true);
     }

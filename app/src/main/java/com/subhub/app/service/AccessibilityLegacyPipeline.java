@@ -2296,8 +2296,7 @@ final class AccessibilityLegacyPipeline {
         // Recheck local ownership under the scene lock before accepting the result.
         long screenGeneration = scene.cancelled() ? -1L : sampleCaptureScreen(candidate.epoch);
         synchronized (sceneLifecycleLock) {
-            if (scene.cancelled() || screenGeneration < 0 || screenGeneration != censorScreen.generation()
-                    || !captureScopeMatches(candidate.epoch)
+            if (scene.cancelled() || !captureSampleMatches(candidate.epoch, screenGeneration)
                     || !isCurrentVisualDocument(candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)
                     || candidate.captureWindowId >= 0
                     && candidate.captureWindowId != activeApplicationWindowId.get()
@@ -2930,10 +2929,11 @@ final class AccessibilityLegacyPipeline {
         }
         QualityBackfillCoordinator.ObservationResult result =
                 qualityBackfillCoordinator.observe(stamp, current, readyAtUptime, regions);
-        boolean acceptedCurrentPresentation = visibleLateQuality
-                && !regions.isEmpty()
-                && qualityObservationAccepted(result.status());
         if (!qualityObservationAccepted(result.status())) return result;
+        // Historical observations do not request presentation. For a live hit, finish
+        // the platform read before reserving either the camera or the world cache.
+        boolean checkPresentation = visibleLateQuality && !regions.isEmpty() && candidate.scene != null;
+        long screenGeneration = checkPresentation ? sampleCaptureScreen(candidate.epoch) : -1L;
 
         ContentSpaceRegionCache.Update update;
         List<QualityBackfillCoordinator.BackfillRegion> presentationRegions =
@@ -2943,14 +2943,13 @@ final class AccessibilityLegacyPipeline {
         Rect commitViewport = screenBounds();
         synchronized (cameraState) {
             synchronized (worldCacheLock) {
-                if (!isCurrentVisualDocument(
-                        candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)
+                if (!isCurrentVisualDocument(candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)
                         || candidate.surfaceTelemetryToken != activeScrollTelemetryToken
-                        || !candidate.projection.equals(latestProjection)) {
+                        || !candidate.projection.equals(latestProjection)
+                        || (checkPresentation && !captureSampleMatches(candidate.epoch, screenGeneration))) {
                     return result;
                 }
-                commitVisibleLateQuality = visibleLateQuality
-                        && acceptedCurrentPresentation
+                commitVisibleLateQuality = checkPresentation
                         && lateQualitySceneIsCurrentLocked(candidate, commitViewport);
                 if (commitVisibleLateQuality) {
                     presentationRegions = Collections.unmodifiableList(new ArrayList<>(regions));
@@ -3047,22 +3046,24 @@ final class AccessibilityLegacyPipeline {
     }
 
     private boolean lateQualitySceneIsCurrent(QualityInferenceFrame candidate) {
+        if (candidate == null || candidate.scene == null) return false;
+        long screenGeneration = sampleCaptureScreen(candidate.epoch);
+        if (screenGeneration < 0) return false;
         Rect viewport = screenBounds();
         synchronized (cameraState) {
             synchronized (worldCacheLock) {
-                return lateQualitySceneIsCurrentLocked(candidate, viewport);
+                return captureSampleMatches(candidate.epoch, screenGeneration)
+                        && lateQualitySceneIsCurrentLocked(candidate, viewport);
             }
         }
     }
 
-    /** Caller holds cameraState then worldCacheLock, making the visibility decision atomic. */
+    /** Caller has revalidated the screen sample under cameraState then worldCacheLock. */
     private boolean lateQualitySceneIsCurrentLocked(
             QualityInferenceFrame candidate,
             Rect viewport) {
         long currentFastSequence = fastSubmissionSequence.get();
-        return candidate != null && candidate.scene != null
-                && running && recognitionActive && overlay != null
-                && isCurrentCapture(candidate.epoch)
+        return overlay != null
                 && currentFastSequence >= candidate.fastSubmissionSequence
                 && (candidate.scrollSurfaceKey.isEmpty()
                     || currentFastSequence - candidate.fastSubmissionSequence <= 1L)
@@ -5577,6 +5578,11 @@ final class AccessibilityLegacyPipeline {
 
     private boolean captureScopeMatches(long requestedEpoch) {
         return !screenRetirementFailed && captureEpoch.accepts(requestedEpoch, running, recognitionActive);
+    }
+
+    private boolean captureSampleMatches(long requestedEpoch, long screenGeneration) {
+        return screenGeneration >= 0 && censorScreen.acceptsSample(screenGeneration)
+                && captureScopeMatches(requestedEpoch);
     }
 
     private boolean isCurrentCapture(long requestedEpoch) {
