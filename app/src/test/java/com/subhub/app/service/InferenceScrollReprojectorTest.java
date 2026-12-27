@@ -50,6 +50,36 @@ public final class InferenceScrollReprojectorTest {
         }
     }
 
+    @Test public void overlappingCaptionCannotResizeOrTruncateAnImageOnReversal() {
+        for (var origin : List.of(Detection.ObservationSource.ACCESSIBILITY, Detection.ObservationSource.OCR)) {
+            var reference = RenderSourceReference.known(
+                    new RenderSourceReference.Origin(1, 2, 3, 500, 1000, 4), 100, 0, 40);
+            var image = detection(new BBox(160, 20, 100, 80)).withRenderSourceReference(reference);
+            image.setTrackId(42);
+            var caption = new InferenceScrollReprojector.TextSource(
+                    List.of(line(20, origin)), 500, 1000, 0, 130);
+            var text = origin == Detection.ObservationSource.OCR
+                    ? new InferenceScrollReprojector.TextSources(null, caption)
+                    : new InferenceScrollReprojector.TextSources(caption, null);
+
+            // The caption has its own layer. Only the image crossed the top of the viewport.
+            var result = InferenceScrollReprojector.fuseAtViewport(
+                    List.of(image), text, 500, 1000, 500, 1000, 0, 100, 0, 150);
+            assertEquals(1, result.size());
+            var fused = result.get(0);
+            assertEquals(new BBox(160, 0, 100, 50), fused.getBox());
+            assertEquals(42, fused.getTrackId());
+            assertSame(reference, fused.getRenderSourceReference());
+            assertEquals(new BBox(100, 0, 300, 60), text.at(500, 1000, 500, 1000, 0, 150).get(0).getBox());
+
+            var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+            var track = tracker.update(result, 1_000_000_000L).get(0);
+            tracker.offsetActiveTracks(0, 50, 500, 1000);
+            assertEquals(image.getBox(), track.getRawBox());
+            assertEquals(image.getBox(), track.getBox());
+        }
+    }
+
     @Test public void fusedTextReversalRestoresOnlyThePreferredOcrExtent() {
         var nativeLine = line(20, Detection.ObservationSource.ACCESSIBILITY);
         var ocrLine = line(220, Detection.ObservationSource.OCR);

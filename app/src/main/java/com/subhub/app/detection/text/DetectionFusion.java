@@ -36,19 +36,9 @@ public final class DetectionFusion {
 
     private static Detection mergedDetection(Detection first, Detection second) {
         Detection preferred = preferredObservation(first, second);
-        if (isText(first) && isText(second)) {
-            return preferred.supportedBy(preferred == first ? second : first);
-        }
-        return new Detection(
-                preferred.getClassName(),
-                preferred.getCategory(),
-                Math.max(first.getConfidence(), second.getConfidence()),
-                union(first.getBox(), second.getBox()),
-                first.isNsfw() || second.isNsfw(),
-                first.isExposed() || second.isExposed(),
-                preferred.getSource(),
-                preferred.getGeometryQuality(),
-                preferred.getAnchorKey());
+        // A caption has its own display layer. Combining evidence for one strike must
+        // not expand the image mask or discard its clipped extent on a reversal.
+        return preferred.supportedBy(preferred == first ? second : first);
     }
 
     private static boolean isText(Detection detection) {
@@ -96,13 +86,5 @@ public final class DetectionFusion {
         int right = Math.min(first.getRight(), second.getRight());
         int bottom = Math.min(first.getBottom(), second.getBottom());
         return right <= left || bottom <= top ? 0L : (long) (right - left) * (bottom - top);
-    }
-
-    private static BBox union(BBox first, BBox second) {
-        int left = Math.min(first.getX(), second.getX());
-        int top = Math.min(first.getY(), second.getY());
-        int right = Math.max(first.getRight(), second.getRight());
-        int bottom = Math.max(first.getBottom(), second.getBottom());
-        return new BBox(left, top, right - left, bottom - top);
     }
 }

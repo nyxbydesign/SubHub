@@ -112,9 +112,11 @@ public final class Detection {
 
     /** Merge flags without transferring geometry from the supporting observation. */
     public Detection supportedBy(Detection other) {
-        return new Detection(className, category, Math.max(confidence, other.confidence), box,
+        Detection copy = new Detection(className, category, Math.max(confidence, other.confidence), box,
                 nsfw || other.nsfw, exposed || other.exposed, source, geometryQuality,
                 anchorKey, renderSourceReference, edge);
+        copy.trackId = trackId;
+        return copy;
     }
 
     public Detection withObservation(

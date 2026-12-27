@@ -20,6 +20,7 @@ import com.subhub.app.detection.ObjectTracker;
 import com.subhub.app.detection.TrackedObject;
 import com.subhub.app.detection.PersonBox;
 import com.subhub.app.detection.RenderSourceReference;
+import com.subhub.app.detection.text.DetectionFusion;
 import com.subhub.app.diagnostics.CensorLabCensorSession;
 import com.subhub.app.penance.CensorTapTracker;
 import com.subhub.app.settings.CensorAppearance;
@@ -167,6 +168,23 @@ public final class CensorTapGeometryAndroidTest {
             view.offsetContent(0, -220, false);
             view.setWorldTracksAndCache(tracks, List.of(), WIDTH, HEIGHT, null,
                     0, 220, 0, 0, WIDTH, HEIGHT, null);
+        }, new Rect(135, 175, 175, 195), true, view -> view.offsetContent(0, 220, false), true);
+    }
+
+    @Test public void captionOverlapRestoresOnlyImagePixelsAndHitsOnReversal() {
+        InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        withView(0f, view -> {
+            BBox observed = new BBox(100, 160, 120, 100);
+            Detection edge = region(observed, "face", null).project(observed, 0, -220, WIDTH, HEIGHT);
+            Detection caption = new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut", .95f,
+                    new BBox(40, 0, 240, 40), true, false);
+            var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+            var tracks = tracker.update(DetectionFusion.merge(List.of(edge), List.of(caption)));
+            assertEquals(1, tracks.size());
+            view.offsetContent(0, -220, false);
+            view.setWorldTracksAndCache(tracks, List.of(), WIDTH, HEIGHT, null,
+                    0, 220, 0, 0, WIDTH, HEIGHT, null);
+            view.setWorldTextDetections(List.of(caption), WIDTH, HEIGHT, 0, 220, WIDTH, HEIGHT);
         }, new Rect(135, 175, 175, 195), true, view -> view.offsetContent(0, 220, false), true);
     }
 
