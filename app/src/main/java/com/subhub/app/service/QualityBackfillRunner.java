@@ -9,7 +9,7 @@ import java.util.function.LongSupplier;
  *
  * <p>The runner deliberately does not know about a detector, tracker, overlay, statistics, or
  * policy. A service supplies an immediate quality permit and a cache-only callback. The permit is
- * acquired before polling, so a fast lane can make quality yield without ever waiting for it. A
+ * acquired before polling, so new demand can make quality yield without blocking the fast executor. A
  * denied permit leaves the source in the mailbox for a later capture; once a source is claimed,
  * this class owns it until the callback returns and closes it exactly once.</p>
  *

@@ -39,6 +39,11 @@ final class SceneTransactionCoordinator {
         }
 
         boolean cancelled() { return cancelled; }
+
+        /** Only work parked behind optional inference needs fresh admission on release. */
+        boolean canResumeAfterQuality(long now) {
+            return !cancelled && now <= visibleDeadlineUptimeMillis;
+        }
     }
 
     // Retain a cancelled head as the ordering watermark until a newer completion arrives.

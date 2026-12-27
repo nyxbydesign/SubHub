@@ -117,11 +117,6 @@ public final class CaptureEpochTest {
                 ultra, true, true));
     }
 
-    @Test public void dueFastCaptureAlwaysPreemptsOptionalQuality() {
-        assertTrue(AccessibilityLegacyPipeline.shouldPreemptQualityForCapture(true));
-        assertFalse(AccessibilityLegacyPipeline.shouldPreemptQualityForCapture(false));
-    }
-
     @Test public void qualityBudgetMustFitBeforeTheNextFastCapture() {
         assertEquals(160L, QualitySchedule.executionBudgetMs(0L));
         assertEquals(176L, QualitySchedule.executionBudgetMs(160L));
@@ -141,13 +136,6 @@ public final class CaptureEpochTest {
                 AccessibilityLegacyPipeline.scenePresentationMode(false));
         assertEquals(SceneTransactionCoordinator.Mode.SETTLED_FAST_ONLY,
                 AccessibilityLegacyPipeline.scenePresentationMode(true));
-    }
-
-    @Test public void sameCaptureQualityWaitsBehindFastWork() {
-        assertFalse(AccessibilityLegacyPipeline.shouldScheduleQualityNow(true, true));
-        assertFalse(AccessibilityLegacyPipeline.shouldScheduleQualityNow(true, false));
-        assertFalse(AccessibilityLegacyPipeline.shouldScheduleQualityNow(false, true));
-        assertTrue(AccessibilityLegacyPipeline.shouldScheduleQualityNow(false, false));
     }
 
     @Test public void stuckQualityOpensABoundedCircuitBreaker() {
@@ -198,11 +186,6 @@ public final class CaptureEpochTest {
                 1080, 1800, 1080, 2400, new CaptureViewport(0, 0, 1080, 1800, 1080, 2400));
         assertFalse(top == AccessibilityLegacyPipeline.backfillTransformToken(
                 1080, 1800, 1080, 2400, new CaptureViewport(0, 400, 1080, 1800, 1080, 2400)));
-    }
-
-    @Test public void fastFrameBlockedBehindQualityMustStillBeNewest() {
-        assertTrue(AccessibilityLegacyPipeline.isFastSubmissionCurrent(7L, 7L));
-        assertFalse(AccessibilityLegacyPipeline.isFastSubmissionCurrent(7L, 8L));
     }
 
     @Test public void ultraNeverRunsCompetingScreenshotMotion() {

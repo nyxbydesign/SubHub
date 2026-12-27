@@ -389,10 +389,9 @@ final class AccessibilityLegacyPipeline {
     private static final int OCR_MAX_DIMENSION = 1_024;
     private static final int FAST_INFERENCE_RESOLUTION = VisualInferencePolicy.FAST_RESOLUTION;
     private static final long QUALITY_RETRY_MS = 48L;
-    private static final long FAST_GATE_MAX_WAIT_MS = 0L;
     private static final long QUALITY_CIRCUIT_BREAKER_MS = 30_000L;
     private static final AutoCloseable CONCURRENT_QUALITY_PERMIT = () -> {};
-    /** Admission-to-publication budget for latency diagnostics. */
+    /** Publication target, also bounds the age of a parked FAST frame at readmission. */
     private static final long SCENE_VISIBLE_DEADLINE_MS = 280L;
 
     private final AccessibilityCaptureScheduler screenshotScheduler =
@@ -432,7 +431,6 @@ final class AccessibilityLegacyPipeline {
     private final AtomicLong textContentGeneration = new AtomicLong();
     private final AtomicBoolean initializing = new AtomicBoolean();
     private final AtomicBoolean qualityInitializing = new AtomicBoolean();
-    private final FastPriorityInferenceGate inferenceGate = new FastPriorityInferenceGate();
     // Person work shares the fast executor; this lock additionally excludes NNAPI quality.
     private final java.util.concurrent.locks.ReentrantLock optionalInferenceLock =
             new java.util.concurrent.locks.ReentrantLock();
@@ -1610,10 +1608,10 @@ final class AccessibilityLegacyPipeline {
             wakeCaptureAt(qualitySchedule.reservation().until());
             return;
         }
-        long qualityActiveMs = inferenceGate.qualityActiveMs(System.nanoTime());
-        if (!concurrentQuality
-                && shouldPreemptQualityForCapture(inferenceGate.isQualityActive())) {
-            Log.i(TAG, "QUALITY_WINDOW action=yield-quality activeMs=" + qualityActiveMs);
+        long borrowed = fastFrames.borrowedNanos();
+        if (!concurrentQuality && borrowed >= 0L) {
+            Log.i(TAG, "QUALITY_WINDOW action=yield-quality activeMs="
+                    + TimeUnit.NANOSECONDS.toMillis(borrowed));
             preemptQualityInference("fast-capture-due");
         }
         long requestId = screenshotScheduler.acquire(requestUptime);
@@ -2226,12 +2224,10 @@ final class AccessibilityLegacyPipeline {
         boolean transferred = false;
         try {
             if (!running || inferenceWorker == null || inferenceWorker.isShutdown()) return Long.MIN_VALUE;
-            if (!concurrentQualityAllowed(SystemClock.uptimeMillis())) {
-                candidate.fastDemand = inferenceGate.registerFastDemand();
-                preemptQualityInference("fast-arrived");
-            }
+            boolean concurrent = concurrentQualityAllowed(SystemClock.uptimeMillis());
+            if (!concurrent) preemptQualityInference("fast-arrived");
             transferred = true;
-            return fastFrames.submit(candidate) ? candidate.fastSubmissionSequence : Long.MIN_VALUE;
+            return fastFrames.submit(candidate, concurrent) ? candidate.fastSubmissionSequence : Long.MIN_VALUE;
         } catch (RejectedExecutionException stopped) {
             return Long.MIN_VALUE;
         } finally {
@@ -2318,10 +2314,6 @@ final class AccessibilityLegacyPipeline {
         return motionSettled
                 ? SceneTransactionCoordinator.Mode.SETTLED_FAST_ONLY
                 : SceneTransactionCoordinator.Mode.ACTIVE_FAST;
-    }
-
-    static boolean shouldScheduleQualityNow(boolean fastDemand, boolean fastDraining) {
-        return !fastDemand && !fastDraining;
     }
 
     static boolean qualityCircuitAllows(long nowUptime, long openUntilUptime) {
@@ -2450,12 +2442,9 @@ final class AccessibilityLegacyPipeline {
                 && qualityBackfillRunner.circuitAllows(offeredAt)) {
             qualitySchedule.reserve(candidate.visualDocumentEpoch, offeredAt);
         }
-        // Fast demand is registered before this same-capture quality source is offered. Leave the
-        // latest source parked until the FAST worker releases the fast lease; otherwise the
-        // quality worker would immediately reject and discard every useful settled observation.
-        if (concurrentQualityAllowed(SystemClock.uptimeMillis())
-                || shouldScheduleQualityNow(
-                inferenceGate.hasFastDemand(), fastFrames.busy())) {
+        // The FAST mailbox owns demand from acceptance through disposal, including a frame
+        // parked behind an exclusive detail crop. Its idle callback reconsiders that crop.
+        if (concurrentQualityAllowed(SystemClock.uptimeMillis()) || !fastFrames.busy()) {
             scheduleQualityInference();
         }
     }
@@ -2507,8 +2496,8 @@ final class AccessibilityLegacyPipeline {
                         + " durationMs=" + result.durationMillis()
                         + " retryAfterMs=" + result.retryAfterMillis()
                         + " pending=" + qualityBackfillRunner.pendingCount()
-                        + " activeLane=" + inferenceGate.activeLane().name().toLowerCase()
-                        + " fastDemand=" + inferenceGate.hasFastDemand());
+                        + " activeLane=" + inferenceLane()
+                        + " fastDemand=" + fastFrames.hasPending());
                 if (result.status() == QualityBackfillRunner.RunStatus.FAILED
                         && result.failure() != null) {
                     DiagnosticsRepository.fail(DIAGNOSTICS_MODE, result.failure());
@@ -2570,9 +2559,17 @@ final class AccessibilityLegacyPipeline {
             return null;
         }
         if (qualityConcurrencyGovernor.allows(now)) return CONCURRENT_QUALITY_PERMIT;
-        if (inferenceGate.hasFastDemand() || fastFrames.busy()) return null;
-        FastPriorityInferenceGate.QualityAdmission admission = tryAcquireQualityGate();
-        return admission.admitted() ? admission.lease() : null;
+        if (fastFrames.busy()) return null;
+        QualitySchedule.Budget budget = qualitySchedule.budget(
+                screenshotScheduler.lastDispatchMillis(), SystemClock.uptimeMillis());
+        if (!budget.fits()) {
+            logQualityGateSkip("insufficient_slack", fastSubmissionSequence.get(), budget);
+            return null;
+        }
+        // Recheck under the same lock that accepts a competing FAST submission.
+        var lease = fastFrames.tryBorrowIdle();
+        if (lease == null) logQualityGateSkip("busy", fastSubmissionSequence.get(), budget);
+        return lease;
     }
 
     private QualityBackfillCoordinator.BackfillStamp backfillStamp(
@@ -2666,7 +2663,6 @@ final class AccessibilityLegacyPipeline {
         boolean concurrentQuality = concurrentQualityAllowed(now);
         return !qualityBackfillCoordinator.isFresh(sourceStamp, now)
                 || !qualityBackfillRunner.circuitAllows(now)
-                || !concurrentQuality && inferenceGate.hasFastDemand()
                 || !concurrentQuality && fastFrames.busy()
                 || !qualityCircuitAllows(now, qualityContention.until());
     }
@@ -3295,22 +3291,16 @@ final class AccessibilityLegacyPipeline {
                 + " staleDropped=" + dropped);
     }
 
-    private FastPriorityInferenceGate.QualityAdmission tryAcquireQualityGate() {
-        QualitySchedule.Budget budget = qualitySchedule.budget(
-                screenshotScheduler.lastDispatchMillis(), SystemClock.uptimeMillis());
-        FastPriorityInferenceGate.QualityAdmission admission = inferenceGate.tryAcquireQuality(
-                budget.available(), budget.required());
-        if (!admission.admitted()) {
-            logQualityGateSkip(admission.rejection(), fastSubmissionSequence.get(), budget);
-        }
-        return admission;
+    private String inferenceLane() {
+        if (fastFrames.borrowedNanos() >= 0L) return "quality";
+        return fastFrames.busy() ? "fast" : "idle";
     }
 
-    private void logQualityGateSkip(FastPriorityInferenceGate.QualityRejection rejection,
+    private void logQualityGateSkip(String rejection,
             long sourceFastSequence, QualitySchedule.Budget budget) {
-        Log.i(TAG, "QUALITY_GATE_SKIP reason=" + rejection.name().toLowerCase()
-                + " fastDemand=" + inferenceGate.hasFastDemand()
-                + " activeLane=" + inferenceGate.activeLane().name().toLowerCase()
+        Log.i(TAG, "QUALITY_GATE_SKIP reason=" + rejection
+                + " fastDemand=" + fastFrames.hasPending()
+                + " activeLane=" + inferenceLane()
                 + " availableSlackMs=" + budget.available()
                 + " requiredBudgetMs=" + budget.required()
                 + " lastSuccessfulQualityMs=" + budget.lastDuration()
@@ -3318,18 +3308,30 @@ final class AccessibilityLegacyPipeline {
                 + " currentFastSequence=" + fastSubmissionSequence.get());
     }
 
-    static boolean isFastSubmissionCurrent(
-            long sourceFastSequence,
-            long currentFastSequence) {
-        return sourceFastSequence == currentFastSequence;
-    }
-
     /** Return after one frame so queued model changes run before the next admission. */
-    private void processInferenceFrame(InferenceFrame candidate) {
+    private void processInferenceFrame(InferenceFrame candidate, boolean deferred) {
         try {
             if (!isCurrentCapture(candidate.epoch)
                     || (!candidate.continuousMotionInference
                     && candidate.motionGeneration != cameraState.pose().generation())) return;
+            if (deferred) {
+                if (!isCurrentVisualDocument(candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)) return;
+                long now = SystemClock.uptimeMillis();
+                qualityContention = new QualityContention(now + QUALITY_CIRCUIT_BREAKER_MS,
+                        candidate.epoch, candidate.visualDocumentEpoch, cameraState.pose().generation());
+                if (candidate.scene == null || !candidate.scene.canResumeAfterQuality(now)) {
+                    invalidateScene(candidate.scene, "quality-release-expired");
+                    screenshotScheduler.requestSettledFrame();
+                    queueSettledCapture();
+                    return;
+                }
+            }
+            // Allocating a sequence does not transfer a newer frame into the mailbox.
+            if (fastFrames.hasPending()) {
+                invalidateScene(candidate.scene, "fast-replaced-before-model");
+                droppedInferenceFrames.incrementAndGet();
+                return;
+            }
             runInference(candidate);
         } catch (Exception | Error error) {
             if (error instanceof Error || DetectionEngine.resourceCleanupFailed(error)) {
@@ -3351,42 +3353,7 @@ final class AccessibilityLegacyPipeline {
             invalidateScene(candidate.scene, "fast-model-unavailable");
             return;
         }
-        FastPriorityInferenceGate.FastDemand fastDemand = candidate.fastDemand;
-        if (fastDemand == null) {
-            // CPU fast and NNAPI quality own distinct sessions/providers. They may execute at the
-            // same time; the measured governor below can temporarily pause new quality work, but
-            // fast never waits for or cancels an already-running quality invocation.
-            processFastFrame(candidate, realtime, config);
-            return;
-        }
-        FastPriorityInferenceGate.Lease lease = fastDemand.tryAcquire(FAST_GATE_MAX_WAIT_MS);
-        if (lease == null) {
-            preemptQualityInference("fast-gate-timeout");
-            qualityContention = new QualityContention(SystemClock.uptimeMillis() + QUALITY_CIRCUIT_BREAKER_MS,
-                    candidate.epoch, candidate.visualDocumentEpoch, cameraState.pose().generation());
-            screenshotScheduler.requestSettledFrame();
-            queueSettledCapture();
-            Log.w(TAG, "FAST_DROP reason=quality-gate-timeout waitBudgetMs="
-                    + FAST_GATE_MAX_WAIT_MS + " sequence=" + candidate.fastSubmissionSequence);
-            return;
-        }
-        try (FastPriorityInferenceGate.Lease acquired = lease) {
-            if (!isFastSubmissionCurrent(
-                    candidate.fastSubmissionSequence, fastSubmissionSequence.get())) {
-                Log.i(TAG, "FAST_DROP reason=superseded-after-gate sourceSequence="
-                        + candidate.fastSubmissionSequence + " currentSequence="
-                        + fastSubmissionSequence.get() + " waitMs=" + acquired.waitMs());
-                return;
-            }
-            if (acquired.waitMs() > 0L) {
-                Log.i(TAG, "INFERENCE_GATE lane=fast waitMs=" + acquired.waitMs()
-                        + " sequence=" + candidate.fastSubmissionSequence);
-            }
-            // The fast lane is the sole presentation authority, including source-frame effects.
-            // Optional quality runs only through runStreamingQualityInference's cache-only path.
-            if (!isCurrentCapture(candidate.epoch)) return;
-            processFastFrame(candidate, realtime, config);
-        }
+        processFastFrame(candidate, realtime, config);
     }
 
     private List<Detection> detectFastFrame(DetectionEngine engine, InferenceFrame candidate) throws Exception {
@@ -4021,10 +3988,6 @@ final class AccessibilityLegacyPipeline {
     static boolean usesAtomicScenePipeline(DetectorConfig config) {
         return config != null && !config.getEnabledCategories().isEmpty() && config.getInferenceThreads() >= 3
                 && config.getInferenceResolution() > FAST_INFERENCE_RESOLUTION;
-    }
-
-    static boolean shouldPreemptQualityForCapture(boolean qualityActive) {
-        return qualityActive;
     }
 
     static int fastInferenceFrameResolution(
@@ -6906,7 +6869,6 @@ final class AccessibilityLegacyPipeline {
         private final long fastSubmissionSequence;
         private final int captureWindowId;
         private final SceneTransactionCoordinator.Scene scene;
-        private FastPriorityInferenceGate.FastDemand fastDemand;
 
         private InferenceFrame(
                 Bitmap frame,
@@ -6951,14 +6913,9 @@ final class AccessibilityLegacyPipeline {
         }
 
         private void recycle(InferenceBitmapPreparer.ModelRaster raster) {
-            try {
-                if (fastDemand != null) fastDemand.close();
-            } finally {
-                fastDemand = null;
-                Bitmap owned = frame;
-                frame = null;
-                if (owned != null) raster.release(owned);
-            }
+            Bitmap owned = frame;
+            frame = null;
+            if (owned != null) raster.release(owned);
         }
     }
 

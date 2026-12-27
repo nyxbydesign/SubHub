@@ -768,7 +768,6 @@ JAVAC_MAIN_SOURCES = {
     b"app/src/main/java/com/subhub/app/service/DeviceAccessibilityAttachment.java": "main_device_accessibility_attachment",
     b"app/src/main/java/com/subhub/app/service/DeviceProjectionAttachment.java": "main_device_projection_attachment",
     b"app/src/main/java/com/subhub/app/service/FaceGeometryTrace.java": "main_service_face_geometry_trace",
-    b"app/src/main/java/com/subhub/app/service/FastPriorityInferenceGate.java": "main_service_fast_priority_inference_gate",
     b"app/src/main/java/com/subhub/app/service/ForegroundLimitHandoff.java": "main_service_foreground_limit_handoff",
     b"app/src/main/java/com/subhub/app/service/ForegroundUsageSession.java": "main_service_foreground_usage_session",
     b"app/src/main/java/com/subhub/app/service/ForegroundUsageWindowReader.java": "main_service_foreground_usage_window_reader",

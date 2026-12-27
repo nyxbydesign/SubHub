@@ -18,6 +18,8 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -30,7 +32,9 @@ public final class FastPriorityInferenceGateAndroidTest {
         DetectorConfig qualityConfig = DetectorConfig.builder()
                 .inferenceResolution(512).inferenceThreads(4).build();
         DetectorConfig fastConfig = qualityConfig.toBuilder().inferenceResolution(320).build();
-        FastPriorityInferenceGate gate = new FastPriorityInferenceGate();
+        LinkedBlockingQueue<Runnable> fastTurns = new LinkedBlockingQueue<>();
+        AtomicInteger completed = new AtomicInteger();
+        AtomicInteger disposed = new AtomicInteger();
         Bitmap fastFrame = Bitmap.createBitmap(320, 320, Bitmap.Config.ARGB_8888);
         Bitmap qualityFrame = Bitmap.createBitmap(512, 512, Bitmap.Config.ARGB_8888);
         fastFrame.eraseColor(Color.BLACK);
@@ -43,29 +47,48 @@ public final class FastPriorityInferenceGateAndroidTest {
             fast.detect(fastFrame, 320, 320);
             quality.detect(qualityFrame, 512, 512);
 
+            LatestFrameBroker<Integer> gate = new LatestFrameBroker<>(fastTurns::add,
+                    (value, deferred) -> {
+                        assertTrue(deferred);
+                        assertTrue(value == 2);
+                        assertFalse(quality.isNativeInferenceRunning());
+                        try {
+                            var result = fast.detectControlled(fastFrame, 320, 320,
+                                    320, 320, () -> false, ignored -> {});
+                            assertTrue(result.complete && !result.cancelled);
+                        }
+                        catch (Exception failure) { throw new AssertionError(failure); }
+                        completed.incrementAndGet();
+                    }, (value, reason) -> disposed.incrementAndGet(), 1, () -> {});
             CountDownLatch qualityAdmitted = new CountDownLatch(1);
+            CountDownLatch handoff = new CountDownLatch(1);
             Future<?> qualityRun = worker.submit(() -> {
-                FastPriorityInferenceGate.QualityAdmission admission =
-                        gate.tryAcquireQuality(1_000L, 200L);
-                assertTrue(admission.admitted());
-                try (FastPriorityInferenceGate.Lease ignored = admission.lease()) {
+                try (var loan = gate.tryBorrowIdle()) {
+                    assertTrue(loan != null);
                     qualityAdmitted.countDown();
-                    quality.detect(qualityFrame, 512, 512, gate::hasFastDemand);
+                    quality.detect(qualityFrame, 512, 512, gate::busy);
+                    assertTrue(handoff.await(5L, TimeUnit.SECONDS));
                 }
                 return null;
             });
 
-            assertTrue(qualityAdmitted.await(2L, TimeUnit.SECONDS));
-            assertTrue(awaitNativeInference(quality, 2_000L));
-            FastPriorityInferenceGate.FastDemand demand = gate.registerFastDemand();
-            quality.cancelActiveInference();
-            try (FastPriorityInferenceGate.Lease ignored = demand.acquire()) {
-                assertFalse(quality.isNativeInferenceRunning());
-                fast.detect(fastFrame, 320, 320);
+            try {
+                assertTrue(qualityAdmitted.await(2L, TimeUnit.SECONDS));
+                assertTrue(awaitNativeInference(quality, 2_000L));
+                assertTrue(gate.submit(1));
+                quality.cancelActiveInference();
+                assertTrue(gate.submit(2));
+                assertTrue(fastTurns.isEmpty());
+            } finally {
+                handoff.countDown();
             }
             qualityRun.get(5L, TimeUnit.SECONDS);
             assertTrue(quality.wasLastRunCancelled());
-            assertTrue(gate.activeLane() == FastPriorityInferenceGate.Lane.IDLE);
+            assertTrue(fastTurns.size() == 1);
+            fastTurns.remove().run();
+            assertTrue(completed.get() == 1 && disposed.get() == 2);
+            assertFalse(gate.busy());
+            assertTrue(gate.borrowedNanos() < 0);
         } finally {
             worker.shutdownNow();
             fastFrame.recycle();

@@ -2,6 +2,7 @@ package com.subhub.app.service;
 
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /** Single-flight worker that always processes the newest pending observation and drops stale work. */
@@ -9,11 +10,13 @@ final class LatestFrameBroker<T> implements AutoCloseable {
     enum Release { PROCESSED, REPLACED, DISCARDED, REJECTED }
 
     private final Executor executor;
-    private final Consumer<T> processor;
-    private final java.util.function.BiConsumer<T, Release> disposer;
+    private final BiConsumer<T, Boolean> processor;
+    private final BiConsumer<T, Release> disposer;
     private final Runnable idle;
     private final int maximumPerDispatch;
     private T pending;
+    private boolean pendingDeferred;
+    private IdleLease borrowed;
     private Turn turn;
     private boolean closed;
     private long dropped;
@@ -28,7 +31,12 @@ final class LatestFrameBroker<T> implements AutoCloseable {
     }
 
     LatestFrameBroker(Executor executor, Consumer<T> processor,
-            java.util.function.BiConsumer<T, Release> disposer, int maximumPerDispatch, Runnable idle) {
+            BiConsumer<T, Release> disposer, int maximumPerDispatch, Runnable idle) {
+        this(executor, (value, deferred) -> processor.accept(value), disposer, maximumPerDispatch, idle);
+    }
+
+    LatestFrameBroker(Executor executor, BiConsumer<T, Boolean> processor,
+            BiConsumer<T, Release> disposer, int maximumPerDispatch, Runnable idle) {
         if (maximumPerDispatch < 1) throw new IllegalArgumentException("positive dispatch limit required");
         this.executor = executor;
         this.processor = processor;
@@ -39,6 +47,11 @@ final class LatestFrameBroker<T> implements AutoCloseable {
 
     /** Takes ownership even on rejection. A queued turn never owns a particular frame. */
     boolean submit(T value) {
+        return submit(value, false);
+    }
+
+    /** Overlap is a property of this frame only, never of its queued executor turn. */
+    boolean submit(T value, boolean mayOverlap) {
         if (value == null) return false;
         T replaced;
         boolean rejected;
@@ -48,6 +61,7 @@ final class LatestFrameBroker<T> implements AutoCloseable {
             else {
                 replaced = pending;
                 pending = value;
+                pendingDeferred = borrowed != null && !mayOverlap;
                 if (replaced != null) dropped++;
             }
         }
@@ -67,10 +81,41 @@ final class LatestFrameBroker<T> implements AutoCloseable {
     synchronized boolean hasPending() { return pending != null; }
     synchronized boolean busy() { return turn != null || pending != null; }
 
+    /**
+     * Optional work can borrow an idle lane. A new frame stays replaceable until the loan
+     * ends, without occupying the executor or delaying settings and shutdown barriers.
+     */
+    synchronized IdleLease tryBorrowIdle() {
+        if (closed || busy() || borrowed != null) return null;
+        return borrowed = new IdleLease();
+    }
+
+    synchronized long borrowedNanos() {
+        return borrowed == null ? -1L : Math.max(0L, System.nanoTime() - borrowed.started);
+    }
+
+    final class IdleLease implements AutoCloseable {
+        private final long started = System.nanoTime();
+
+        private IdleLease() { }
+
+        @Override public void close() {
+            synchronized (LatestFrameBroker.this) {
+                if (borrowed != this) return;
+                borrowed = null;
+            }
+            schedule();
+        }
+    }
+
+    private boolean ready() {
+        return !closed && pending != null && (!pendingDeferred || borrowed == null);
+    }
+
     private void schedule() {
         Turn next;
         synchronized (this) {
-            if (closed || turn != null || pending == null) return;
+            if (turn != null || !ready()) return;
             turn = next = new Turn();
         }
         try {
@@ -96,20 +141,25 @@ final class LatestFrameBroker<T> implements AutoCloseable {
 
         @Override public void run() {
             T value;
+            boolean deferred;
             synchronized (LatestFrameBroker.this) {
                 if (turn != this || entered) return;
                 entered = true;
-                value = closed ? null : pending;
+                // An authorized overlapping submission can be replaced before this turn runs.
+                // Its successor must satisfy its own admission policy.
+                value = ready() ? pending : null;
+                deferred = pendingDeferred;
                 if (value != null) pending = null;
             }
             try {
                 for (int i = 0; value != null; i++) {
-                    try { processor.accept(value); }
+                    try { processor.accept(value, deferred); }
                     finally { disposer.accept(value, Release.PROCESSED); }
                     if (i + 1 == maximumPerDispatch) break;
                     synchronized (LatestFrameBroker.this) {
-                        if (closed) break;
+                        if (!ready()) break;
                         value = pending;
+                        deferred = pendingDeferred;
                         pending = null;
                     }
                 }

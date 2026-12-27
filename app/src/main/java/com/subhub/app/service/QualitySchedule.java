@@ -15,7 +15,9 @@ final class QualitySchedule {
     private static final long DISPATCH_GUARD_MS = 48L;
 
     record Reservation(long until) {}
-    record Budget(long available, long required, long lastDuration) {}
+    record Budget(long available, long required, long lastDuration) {
+        boolean fits() { return Math.max(0L, available) >= Math.max(0L, required); }
+    }
     private static final Reservation NONE = new Reservation(0L);
     private final LongSupplier document;
     private Reservation reserved = NONE;
