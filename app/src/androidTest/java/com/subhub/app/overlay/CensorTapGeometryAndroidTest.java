@@ -34,6 +34,27 @@ import org.junit.runner.RunWith;
 public final class CensorTapGeometryAndroidTest {
     private static final int WIDTH = 320, HEIGHT = 480;
 
+    @Test public void ocrCorrectionLeavesTheOtherCaptionVisibleAfterReversal() {
+        InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        withView(0f, view -> {
+            view.setMaxExtrapolationMs(0f);
+            var upper = new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", .95f,
+                    new BBox(60, 100, 200, 60), true, false, Detection.ObservationSource.ACCESSIBILITY,
+                    Detection.GeometryQuality.EXACT, "upper");
+            var lower = new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", .95f,
+                    new BBox(60, 140, 200, 60), true, false, Detection.ObservationSource.ACCESSIBILITY,
+                    Detection.GeometryQuality.EXACT, "lower");
+            var correction = new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut", .95f,
+                    new BBox(60, 12, 200, 60), true, false);
+            var rows = DetectionFusion.mergeConfirmedText(List.of(
+                    upper.project(upper.getBox(), 0, -130, WIDTH, HEIGHT),
+                    lower.project(lower.getBox(), 0, -130, WIDTH, HEIGHT)),
+                    List.of(correction), WIDTH, HEIGHT);
+            view.offsetContent(0, -130, false);
+            view.setWorldTextDetections(rows, WIDTH, HEIGHT, 0, 130, WIDTH, HEIGHT);
+        }, new Rect(135, 112, 175, 128), true, view -> view.offsetContent(0, 130, false), true);
+    }
+
     @Test public void twoUnanchoredOcrLinesInOneBucketBothRemainVisible() {
         InstrumentationRegistry.getInstrumentation().getUiAutomation();
         withView(0f, view -> {

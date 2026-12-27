@@ -18,14 +18,70 @@ public final class DetectionFusion {
         if (textSources == null) return merged;
         for (List<Detection> source : textSources) {
             if (source == null) continue;
-            for (Detection candidate : source) addOrFuse(merged, candidate);
+            for (Detection candidate : source) addOrFuse(merged, candidate, merged.size());
         }
         return merged;
     }
 
-    private static void addOrFuse(List<Detection> merged, Detection candidate) {
+    /** Both sources have already passed their own confirmation and share a viewport. */
+    public static List<Detection> mergeConfirmedText(
+            List<Detection> nativeLines, List<Detection> ocrLines, int width, int height) {
+        List<Detection> merged = new ArrayList<>(nativeLines.size() + ocrLines.size());
+        for (Detection row : nativeLines) mergeLine(merged, row, width, height);
+        for (Detection line : ocrLines) mergeLine(merged, line, width, height);
+        return merged;
+    }
+
+    private static void mergeLine(List<Detection> merged, Detection line, int width, int height) {
+        // Compare original extents. At a scrolling edge a narrow strip can look
+        // completely contained by the neighboring row.
+        BBox observed = line.worldLayerExtent(width, height);
+        int match = -1;
+        float best = 0f;
+        boolean tied = false;
+        for (int i = 0; i < merged.size(); i++) {
+            Detection row = merged.get(i);
+            if (distinctAnchors(row, line)) continue;
+            BBox extent = row.worldLayerExtent(width, height);
+            if (!overlapEnough(extent, observed, true)) continue;
+            float overlap = observed.intersectionOverUnion(extent);
+            if (overlap > best) {
+                match = i;
+                best = overlap;
+                tied = false;
+            } else if (overlap == best) {
+                tied = true;
+            }
+        }
+        // An ambiguous OCR bridge must not replace either confirmed row.
+        if (tied) return;
+        if (match < 0) {
+            merged.add(line);
+            return;
+        }
+        Detection row = merged.get(match);
+        Detection fused = mergedDetection(row, line);
+        // Only a unique majority overlap can carry the native identity into OCR.
+        if (best > .5f && row.getSource() == Detection.ObservationSource.ACCESSIBILITY
+                && row.getAnchorKey() != null && fused.getAnchorKey() == null
+                && fused.getSource() == Detection.ObservationSource.OCR) {
+            fused = fused.withObservation(fused.getSource(), fused.getGeometryQuality(), row.getAnchorKey());
+        }
+        merged.set(match, fused);
+    }
+
+    /** The text layer already resolved line identities. Only compare against images here. */
+    public static List<Detection> mergeWithImages(List<Detection> images, List<Detection> lines) {
+        if (images.isEmpty()) return lines;
+        if (lines.isEmpty()) return images;
+        List<Detection> merged = new ArrayList<>(images);
+        for (Detection line : lines) addOrFuse(merged, line, images.size());
+        return merged;
+    }
+
+    private static void addOrFuse(List<Detection> merged, Detection candidate, int limit) {
         if (candidate == null) return;
-        for (int index = 0; index < merged.size(); index++) {
+        for (int index = 0; index < limit; index++) {
             Detection existing = merged.get(index);
             if (!shouldFuse(existing, candidate)) continue;
             merged.set(index, mergedDetection(existing, candidate));
@@ -51,17 +107,19 @@ public final class DetectionFusion {
     }
 
     private static boolean shouldFuse(Detection first, Detection second) {
-        boolean textPair = "text_smut".equals(first.getCategory())
-                && "text_smut".equals(second.getCategory());
-        if (textPair && first.getAnchorKey() != null && second.getAnchorKey() != null
-                && !first.getAnchorKey().equals(second.getAnchorKey())) return false;
-        long intersection = intersection(first.getBox(), second.getBox());
-        long smaller = Math.min(first.getBox().getArea(), second.getBox().getArea());
-        float containment = smaller == 0 ? 0f : (float) intersection / smaller;
-        if (containment >= (textPair ? 0.25f : 0.70f)) return true;
-        // Separate rendered lines must remain separate bars. Only overlapping source estimates
-        // are duplicates; proximity alone used to create oversized blocks spanning whitespace.
-        return false;
+        boolean textPair = isText(first) && isText(second);
+        if (textPair && distinctAnchors(first, second)) return false;
+        return overlapEnough(first.getBox(), second.getBox(), textPair);
+    }
+
+    private static boolean distinctAnchors(Detection first, Detection second) {
+        return first.getAnchorKey() != null && second.getAnchorKey() != null
+                && !first.getAnchorKey().equals(second.getAnchorKey());
+    }
+
+    private static boolean overlapEnough(BBox first, BBox second, boolean textPair) {
+        long smaller = Math.min(first.getArea(), second.getArea());
+        return smaller > 0 && (float) intersection(first, second) / smaller >= (textPair ? .25f : .70f);
     }
 
     private static Detection preferredObservation(Detection first, Detection second) {

@@ -19,9 +19,9 @@ final class InferenceScrollReprojector {
         boolean isEmpty() { return accessibility == null && ocr == null; }
 
         List<Detection> at(int width, int height, int vw, int vh, long x, long y) {
-            return DetectionFusion.merge(List.of(),
+            return DetectionFusion.mergeConfirmedText(
                     project(accessibility, width, height, vw, vh, x, y),
-                    project(ocr, width, height, vw, vh, x, y));
+                    project(ocr, width, height, vw, vh, x, y), width, height);
         }
     }
 
@@ -29,7 +29,8 @@ final class InferenceScrollReprojector {
     static List<Detection> fuseAtViewport(List<Detection> visual, TextSources text,
             int width, int height, int vw, int vh, long visualX, long visualY, long x, long y) {
         List<Detection> aligned = toCurrentViewport(visual, width, height, vw, vh, visualX, visualY, x, y);
-        return text.isEmpty() ? aligned : DetectionFusion.merge(aligned, text.at(width, height, vw, vh, x, y));
+        return text.isEmpty() ? aligned : DetectionFusion.mergeWithImages(
+                aligned, text.at(width, height, vw, vh, x, y));
     }
 
     private static List<Detection> project(TextSource source, int width, int height,

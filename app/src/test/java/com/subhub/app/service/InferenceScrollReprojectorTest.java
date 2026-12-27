@@ -182,6 +182,102 @@ public final class InferenceScrollReprojectorTest {
         }
     }
 
+    @Test public void clippingDoesNotMakeAdjacentLinesDuplicates() {
+        var text = new InferenceScrollReprojector.TextSources(
+                new InferenceScrollReprojector.TextSource(List.of(nativeRow(100, "upper")), 500, 1000, 0, 0),
+                new InferenceScrollReprojector.TextSource(List.of(ocrRow(150)), 500, 1000, 0, 0));
+        for (int y : new int[]{0, 155, 0}) {
+            var lines = text.at(500, 1000, 500, 1000, 0, y);
+            assertEquals(2, lines.size());
+            assertEquals(100 - y, lines.get(0).worldLayerExtent(500, 1000).getY());
+            assertEquals(150 - y, lines.get(1).worldLayerExtent(500, 1000).getY());
+        }
+    }
+
+    @Test public void weakOcrOverlapCannotJoinConfirmedRowsDuringTracking() {
+        var upper = nativeRow(100, "upper");
+        var lower = nativeRow(150, "lower");
+        var ocr = ocrRow(129);
+        var text = new InferenceScrollReprojector.TextSources(
+                new InferenceScrollReprojector.TextSource(List.of(upper, lower), 500, 1000, 0, 0),
+                new InferenceScrollReprojector.TextSource(List.of(ocr), 500, 1000, 0, 0));
+        var world = text.at(500, 1000, 500, 1000, 0, 0);
+        assertEquals(2, world.size());
+        for (var visual : List.of(List.<Detection>of(), List.of(detection(new BBox(10, 500, 30, 60))))) {
+            var tracked = InferenceScrollReprojector.fuseAtViewport(
+                    visual, text, 500, 1000, 500, 1000, 0, 0, 0, 0);
+            assertEquals(visual.size() + 2, tracked.size());
+        }
+    }
+
+    @Test public void ambiguousOcrBridgeCannotReplaceEitherConfirmedRow() {
+        var upper = nativeRow(100, "upper");
+        var lower = nativeRow(140, "lower");
+        var bridge = ocrRow(120);
+        for (var order : List.of(List.of(upper, lower), List.of(lower, upper))) {
+            var text = new InferenceScrollReprojector.TextSources(
+                    new InferenceScrollReprojector.TextSource(order, 500, 1000, 0, 0),
+                    new InferenceScrollReprojector.TextSource(List.of(bridge), 500, 1000, 0, 0));
+            for (int y : new int[]{0, 130}) {
+                var lines = text.at(500, 1000, 500, 1000, 0, y);
+                assertEquals(2, lines.size());
+                for (int i = 0; i < lines.size(); i++) {
+                    var expected = order.get(i);
+                    assertEquals(expected.getAnchorKey(), lines.get(i).getAnchorKey());
+                    assertEquals(expected.getBox().getY() - y, lines.get(i).worldLayerExtent(500, 1000).getY());
+                }
+            }
+        }
+    }
+
+    @Test public void ocrCorrectionFollowsTheMatchingRowAcrossScanOrderAndReversal() {
+        var upper = nativeRow(100, "upper");
+        var lower = nativeRow(140, "lower");
+        var correction = ocrRow(242);
+        var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+        var ids = new java.util.HashMap<String, Integer>();
+        int previous = 0;
+        long now = 1_000_000_000L;
+        for (int y : new int[]{0, 40, 0, 40, 0, 40}) {
+            var rows = y == 0 ? List.of(upper, lower) : List.of(lower, upper);
+            var text = new InferenceScrollReprojector.TextSources(
+                    new InferenceScrollReprojector.TextSource(rows, 500, 1000, 0, 100),
+                    new InferenceScrollReprojector.TextSource(List.of(correction), 500, 1000, 0, 0));
+            var lines = text.at(500, 1000, 500, 1000, 0, 100 + y);
+            assertEquals(2, lines.size());
+            var top = lines.get(y == 0 ? 0 : 1);
+            var bottom = lines.get(y == 0 ? 1 : 0);
+            assertEquals(new BBox(100, 100 - y, 300, 60), top.getBox());
+            assertEquals(new BBox(100, 142 - y, 300, 60), bottom.getBox());
+            assertEquals(Detection.ObservationSource.OCR, bottom.getSource());
+            assertEquals("lower", bottom.getAnchorKey());
+
+            var fused = InferenceScrollReprojector.fuseAtViewport(
+                    List.of(), text, 500, 1000, 500, 1000, 0, 0, 0, 100 + y);
+            tracker.offsetActiveTracks(0, previous - y, 500, 1000);
+            var tracks = tracker.update(fused, now);
+            assertEquals(2, tracks.size());
+            for (var track : tracks) {
+                ids.putIfAbsent(track.getAnchorKey(), track.getId());
+                assertEquals((int) ids.get(track.getAnchorKey()), track.getId());
+                assertEquals(0, track.getFramesMissing());
+            }
+            previous = y;
+            now += 100_000_000L;
+        }
+        assertEquals(2, ids.size());
+    }
+
+    private static Detection nativeRow(int y, String anchor) {
+        return line(y, Detection.ObservationSource.ACCESSIBILITY).withObservation(
+                Detection.ObservationSource.ACCESSIBILITY, Detection.GeometryQuality.EXACT, anchor);
+    }
+
+    private static Detection ocrRow(int y) {
+        return line(y, Detection.ObservationSource.OCR).withObservation(
+                Detection.ObservationSource.OCR, Detection.GeometryQuality.EXACT, null);
+    }
+
     @Test public void nativeAndOcrFuseAtTheirCommonDestinationWithoutIntermediateClipping() {
         var nativeLine = line(20, Detection.ObservationSource.ACCESSIBILITY);
         var ocrLine = line(220, Detection.ObservationSource.OCR);
