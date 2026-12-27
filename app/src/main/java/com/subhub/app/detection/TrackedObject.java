@@ -4,6 +4,7 @@ import com.subhub.app.capture.ImageTime;
 
 /** Mutable temporal state for one censored object. */
 public final class TrackedObject {
+    private static final int CONFIRMATION_OBSERVATIONS = 5;
     private final int id;
     private final String category;
     private final String className;
@@ -25,7 +26,7 @@ public final class TrackedObject {
     private float velocityY;
     private boolean active = true;
     private boolean visible;
-    private boolean confirmed;
+    private int supportingObservations = 1;
     private BBox predictionOriginBox;
     private String anchorKey;
     private Detection.ObservationSource observationSource;
@@ -71,7 +72,7 @@ public final class TrackedObject {
         velocityY = source.velocityY;
         active = source.active;
         visible = source.visible;
-        confirmed = source.confirmed;
+        supportingObservations = source.supportingObservations;
         predictionOriginBox = source.predictionOriginBox;
         anchorKey = source.anchorKey;
         observationSource = source.observationSource;
@@ -111,7 +112,7 @@ public final class TrackedObject {
     public float getProjectedMillis() { return projectedMillis; }
     public boolean isActive() { return active; }
     public boolean isVisible() { return visible; }
-    public boolean isConfirmed() { return confirmed; }
+    public boolean isConfirmed() { return supportingObservations >= CONFIRMATION_OBSERVATIONS; }
     public String getAnchorKey() { return anchorKey; }
     public Detection.ObservationSource getObservationSource() { return observationSource; }
 
@@ -169,9 +170,20 @@ public final class TrackedObject {
         visible = true;
         velocityX = dx;
         velocityY = dy;
-        if (detection.getAnchorKey() != null) anchorKey = detection.getAnchorKey();
+        // A recycled row can replace its caption at exactly the same coordinates.
+        // Keep the region ID for accounting, but require evidence for the new text.
+        // Unanchored OCR can support the row without erasing its last known anchor.
+        String nextAnchor = detection.getAnchorKey();
+        boolean text = "text_smut".equals(category);
+        if (text && "".equals(nextAnchor)) nextAnchor = null;
+        if (text && nextAnchor != null && anchorKey != null
+                && !anchorKey.isEmpty() && !anchorKey.equals(nextAnchor)) {
+            supportingObservations = 1;
+        } else if (!isConfirmed()) {
+            supportingObservations++;
+        }
+        if (nextAnchor != null) anchorKey = nextAnchor;
         observationSource = detection.getSource();
-        if (framesTracked >= 5) confirmed = true;
     }
 
     void miss(BBox predicted) { miss(predicted, null); }

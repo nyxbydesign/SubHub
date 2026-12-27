@@ -44,6 +44,57 @@ public final class BelowMinimumTextTrackingTest {
         assertEquals(1, tracker.activeTracks().size());
     }
 
+    @Test public void replacingACaptionRestartsEvidenceWithoutRestartingTheRegionOrDwell() throws Exception {
+        for (int initial : new int[]{4, 5}) {
+            var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+            var dwell = new DwellInfractionTracker();
+            int id = -1;
+            for (int frame = 0; frame < initial + 5; frame++) {
+                var line = frame < initial ? nativeText() : nativeText().withObservation(
+                        Detection.ObservationSource.ACCESSIBILITY, Detection.GeometryQuality.EXACT, "other");
+                var tracks = tracker.update(List.of(line), 1_000_000_000L + frame * 250_000_000L);
+                assertEquals(1, tracks.size());
+                var track = tracks.get(0);
+                if (frame == 0) id = track.getId();
+                assertEquals(id, track.getId());
+                assertEquals(frame + 1, track.getFramesTracked());
+                assertEquals(line.getAnchorKey(), track.getAnchorKey());
+                int observations = frame < initial ? frame + 1 : frame - initial + 1;
+                assertEquals(observations == 5 ? List.of(id) : List.of(), confirmedIds(tracks));
+                assertEquals(observations == 5, track.snapshot().isConfirmed());
+                assertEquals(frame == 4 ? 1 : 0, dwell.update(tracks, 1_000L + frame * 250L, 1_000L, false));
+            }
+        }
+    }
+
+    @Test public void ocrCanSupportTheSameCaptionAcrossSourceChanges() throws Exception {
+        var tracker = new ObjectTracker(DetectorConfig.builder().build());
+        for (int frame = 0; frame < 6; frame++) {
+            var line = frame % 2 == 0 ? nativeText() : ocrText();
+            var tracks = tracker.update(List.of(line), 1_000_000_000L + frame * 100_000_000L);
+            assertEquals(1, tracks.size());
+            assertEquals("synthetic:body", tracks.get(0).getAnchorKey());
+            assertEquals(frame >= 4 ? 1 : 0, confirmedIds(tracks).size());
+        }
+    }
+
+    @Test public void alternatingCaptionsCannotConfirmEachOtherThroughOcr() throws Exception {
+        var tracker = new ObjectTracker(DetectorConfig.builder().build());
+        for (int frame = 0; frame < 16; frame++) {
+            Detection line = switch (frame % 4) {
+                case 0 -> nativeText();
+                case 2 -> nativeText().withObservation(
+                        Detection.ObservationSource.ACCESSIBILITY, Detection.GeometryQuality.EXACT, "other");
+                case 1 -> ocrText();
+                default -> ocrText().withObservation(
+                        Detection.ObservationSource.OCR, Detection.GeometryQuality.EXACT, "");
+            };
+            var tracks = tracker.update(List.of(line), 1_000_000_000L + frame * 100_000_000L);
+            assertEquals(1, tracks.size());
+            assertTrue(confirmedIds(tracks).isEmpty());
+        }
+    }
+
     @Test public void emptyTextCapturesReconcileRetainedTracksOutOfStatistics() throws Exception {
         ObjectTracker tracker = new ObjectTracker(DetectorConfig.builder().build());
         List<TrackedObject> tracks = Collections.emptyList();
