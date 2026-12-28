@@ -1567,6 +1567,51 @@ public final class SceneMotionIntegrationAndroidTest {
         });
     }
 
+    @Test public void confirmedNeighborsKeepBothOuterEdgesOnReturn() throws Exception {
+        withReentryViewport((service, shift, cache, overlay, view) -> {
+            int w = view.getWidth(), h = view.getHeight(), x = w / 2, y = h / 8;
+            int departure = y + 50;
+            long now = SystemClock.uptimeMillis();
+            var left = new ContentSpaceRegionCache.Observation(-1, "FACE_FEMALE", "face", .9f,
+                    new BBox(x - 70, y - 50, 100, 100), true, false, 0, 0, true, null, true);
+            var right = new ContentSpaceRegionCache.Observation(-1, "FACE_FEMALE", "face", .9f,
+                    new BBox(x - 30, y - 50, 100, 100), true, false, 0, 0, true, null, true);
+            cache.observeCommittedScene(1, "feed", now, 0, 0, w, h, w, h,
+                    ContentSpaceRegionCache.Evidence.quality(now, new BBox(0, 0, w, h)), List.of(right, left));
+            var base = cache.queryNearAsScreenDetections(1, "feed", now, 0, 0, w, h, w, h);
+            assertTrue(base.isEmpty());
+            overlay.updateWorldWithCache(List.of(), base, w, h, null, 0, 0, 0, 0, w, h);
+            cache.markDisplayed(base);
+
+            Method sample = view.getClass().getDeclaredMethod("setRenderTimeForTest", long.class);
+            sample.setAccessible(true);
+            var image = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
+            try {
+                shift.invoke(service, 0, -departure, false, Integer.MAX_VALUE, now, now);
+                assertEquals(departure, service.scrollSnapshot().y());
+                now = SystemClock.uptimeMillis();
+                shift.invoke(service, 0, departure, false, Integer.MAX_VALUE, now, now);
+                assertEquals(0, service.scrollSnapshot().y());
+                sample.invoke(view, SystemClock.uptimeMillis() + 16L);
+                view.draw(new android.graphics.Canvas(image));
+                if ("true".equals(androidx.test.platform.app.InstrumentationRegistry.getArguments()
+                        .getString("capture_reentry"))) {
+                    saveReentryPixels(view.getContext(), image, "neighbor-return");
+                }
+                // Each outer sample belongs to only one detection. A center check misses a lost neighbor.
+                for (int dx : new int[]{-50, 0, 50}) assertReentryPixel(view, image, x + dx, y, true);
+                for (int dx : new int[]{-90, 90}) assertReentryPixel(view, image, x + dx, y, false);
+                assertReentryPixel(view, image, x, y + departure, false);
+            } catch (AssertionError failure) {
+                try { saveReentryPixels(view.getContext(), image, "neighbor-return-failure"); }
+                catch (Exception problem) { failure.addSuppressed(problem); }
+                throw failure;
+            } finally {
+                image.recycle();
+            }
+        });
+    }
+
     private interface ReentryCheck {
         void run(AccessibilityLegacyPipeline service, Method shift, ContentSpaceRegionCache cache,
                 com.subhub.app.overlay.OverlayController overlay, android.view.View view) throws Exception;
