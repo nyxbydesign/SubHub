@@ -196,6 +196,75 @@ public final class QualityBackfillCoordinatorTest {
         assertEquals(1, promoted.readyRegions().size());
     }
 
+    @Test public void detailConfirmationFollowsTheClosestRegionInEitherDetectorOrder() {
+        var original = region("FACE_FEMALE", "face", 100, 100);
+        var neighbor = region("FACE_FEMALE", "face", 140, 100);
+        for (boolean neighborFirst : new boolean[]{true, false}) {
+            var owner = new QualityBackfillCoordinator<String>();
+            owner.observe(stamp(1, 100, 1, 1), context(), 100, List.of(original));
+            var ready = owner.observe(stamp(1, 200, 2, 2), context(), 200,
+                    neighborFirst ? List.of(neighbor, original) : List.of(original, neighbor));
+            assertEquals(1, ready.newlyPromoted());
+            assertEquals(List.of(original), ready.readyRegions());
+            assertEquals(2, owner.candidateCount());
+            var next = owner.observe(stamp(1, 300, 3, 3), context(), 300, List.of(neighbor));
+            assertEquals(1, next.newlyPromoted());
+            assertEquals(List.of(neighbor), next.readyRegions());
+        }
+    }
+
+    @Test public void fullHistoryReservesTheReturningRegionBeforeEvictingAnOlderSlot() {
+        var original = region("FACE_FEMALE", "face", 100, 100);
+        var newcomer = region("FACE_FEMALE", "face", 200, 100);
+        var other = region("FACE_FEMALE", "face", 380, 100);
+        for (boolean newcomerFirst : new boolean[]{true, false}) {
+            var owner = new QualityBackfillCoordinator<String>(2, 2500, .35f);
+            owner.observe(stamp(1, 100, 1, 1), context(), 100, List.of(original));
+            owner.observe(stamp(1, 200, 2, 2), context(), 200, List.of(other));
+            var ready = owner.observe(stamp(1, 300, 3, 3), context(), 300,
+                    newcomerFirst ? List.of(newcomer, original) : List.of(original, newcomer));
+            assertEquals(List.of(original), ready.readyRegions());
+            assertEquals(1, ready.inserted());
+            assertEquals(2, owner.candidateCount());
+            var both = owner.observe(stamp(1, 400, 4, 4), context(), 400, List.of(original, newcomer));
+            assertEquals(1, both.refined());
+            assertEquals(1, both.newlyPromoted());
+        }
+    }
+
+    @Test public void equalOverlapCannotTransferConfirmationToAnArbitraryNeighbor() {
+        var left = region("FACE_FEMALE", "face", 100, 100);
+        var right = region("FACE_FEMALE", "face", 140, 100);
+        var center = region("FACE_FEMALE", "face", 120, 100);
+        for (boolean onePrevious : new boolean[]{true, false}) {
+            var owner = new QualityBackfillCoordinator<String>();
+            var one = List.of(center);
+            var two = List.of(left, right);
+            owner.observe(stamp(1, 100, 1, 1), context(), 100, onePrevious ? one : two);
+            var uncertain = owner.observe(stamp(1, 200, 2, 2), context(), 200, onePrevious ? two : one);
+            assertTrue(uncertain.readyRegions().isEmpty());
+            assertEquals(0, uncertain.matched());
+        }
+    }
+
+    @Test public void removingAnExactMatchResolvesTheRemainingRegionsWithoutReusingAnOwner() {
+        var left = region("FACE_FEMALE", "face", 100, 100);
+        var right = region("FACE_FEMALE", "face", 180, 100);
+        var end = region("FACE_FEMALE", "face", 260, 100);
+        var between = region("FACE_FEMALE", "face", 140, 100);
+        var next = region("FACE_FEMALE", "face", 220, 100);
+        for (boolean leftFirst : new boolean[]{true, false}) {
+            var owner = new QualityBackfillCoordinator<String>();
+            owner.observe(stamp(1, 100, 1, 1), context(), 100,
+                    leftFirst ? List.of(left, right, end) : List.of(end, right, left));
+            var frame = List.of(next, between, left);
+            var ready = owner.observe(stamp(1, 200, 2, 2), context(), 200, frame);
+            assertEquals(3, ready.matched());
+            assertEquals(3, ready.newlyPromoted());
+            assertEquals(frame, ready.readyRegions());
+        }
+    }
+
     @Test public void sameFrameDuplicateRegionsCannotCreateTwinPromotions() {
         QualityBackfillCoordinator<String> coordinator = new QualityBackfillCoordinator<>();
         QualityBackfillCoordinator.BackfillContext context = context();
@@ -335,6 +404,22 @@ public final class QualityBackfillCoordinatorTest {
                 stamp(1L, 140L, 3L, 3L), context, 140L,
                 List.of(region("FACE_FEMALE", "face_female", 8, 8)));
         assertEquals(1, returnObservation.newlyPromoted());
+    }
+
+    @Test public void expiryAndResetClearPendingMatchesWithoutExtendingTheDeadline() {
+        var subject = region("FACE_FEMALE", "face", 100, 100);
+        for (int end : new int[]{200, 201}) {
+            var owner = new QualityBackfillCoordinator<String>(1, 100, .35f);
+            owner.observe(stamp(1, 100, 1, 1), context(), 100, List.of(subject));
+            owner.observe(stamp(1, 150, 2, 2), context(), 150, List.of());
+            var result = owner.observe(stamp(1, end, 3, 3), context(), end, List.of(subject));
+            assertEquals(end == 200 ? 1 : 0, result.newlyPromoted());
+            owner.clear();
+            assertEquals(0, owner.candidateCount());
+            var fresh = owner.observe(stamp(1, 210, 4, 4), context(), 210, List.of(subject));
+            assertEquals(1, fresh.inserted());
+            assertTrue(fresh.readyRegions().isEmpty());
+        }
     }
 
     @Test public void candidateTableHasHardCapacityIndependentOfAbsence() {

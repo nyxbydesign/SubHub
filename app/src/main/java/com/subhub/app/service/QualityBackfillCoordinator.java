@@ -2,7 +2,6 @@ package com.subhub.app.service;
 
 import com.subhub.app.detection.BBox;
 
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
@@ -29,15 +28,9 @@ final class QualityBackfillCoordinator<T> implements AutoCloseable {
     static final int MAX_SURFACE_KEY_CHARS = 512;
     static final int MAX_REGION_METADATA_CHARS = 128;
 
-    private final int maxCandidates;
     private final long maxAgeMillis;
-    private final float minimumWorldIou;
-    private final Candidate[] candidates;
-    private final int[] candidateBatchStamps;
-
+    private final QualityRegionHistory history;
     private BackfillFrame<T> pendingFrame;
-    private int candidateCount;
-    private int batchStamp = 1;
     private boolean closed;
 
     QualityBackfillCoordinator() {
@@ -51,11 +44,8 @@ final class QualityBackfillCoordinator<T> implements AutoCloseable {
                 || minimumWorldIou < 0f || minimumWorldIou > 1f) {
             throw new IllegalArgumentException("minimumWorldIou must be in [0, 1]");
         }
-        this.maxCandidates = maxCandidates;
         this.maxAgeMillis = maxAgeMillis;
-        this.minimumWorldIou = minimumWorldIou;
-        candidates = new Candidate[maxCandidates];
-        candidateBatchStamps = new int[maxCandidates];
+        history = new QualityRegionHistory(maxCandidates, maxAgeMillis, minimumWorldIou);
     }
 
     /**
@@ -143,73 +133,7 @@ final class QualityBackfillCoordinator<T> implements AutoCloseable {
         if (!isFresh(stamp, nowUptimeMillis)) {
             return ObservationResult.rejected(ObservationStatus.REJECTED_STALE);
         }
-        expireCandidates(nowUptimeMillis);
-        if (regions == null || regions.isEmpty()) return ObservationResult.accepted();
-
-        int mark = nextBatchStamp();
-        int inspected = 0;
-        int accepted = 0;
-        int matched = 0;
-        int inserted = 0;
-        int newlyPromoted = 0;
-        int refined = 0;
-        ArrayList<BackfillRegion> ready = null;
-        for (BackfillRegion region : regions) {
-            if (inspected++ >= maxCandidates) break;
-            if (region == null) continue;
-            if (isDuplicateInBatch(stamp, region, mark)) continue;
-            accepted++;
-            int slot = findMatch(stamp, region, mark);
-            if (slot < 0) {
-                slot = allocateCandidate(nowUptimeMillis);
-                if (slot < 0) continue;
-                candidates[slot] = new Candidate(stamp, region, nowUptimeMillis);
-                candidateBatchStamps[slot] = mark;
-                candidateCount++;
-                inserted++;
-                continue;
-            }
-
-            matched++;
-            candidateBatchStamps[slot] = mark;
-            Candidate candidate = candidates[slot];
-            boolean distinctCapture = candidate.observationCount < 2
-                    && candidate.lastCaptureSequence != stamp.captureSequence;
-            if (distinctCapture) candidate.observationCount++;
-            candidate.lastCaptureSequence = stamp.captureSequence;
-            candidate.lastObservedUptimeMillis = Math.max(0L, nowUptimeMillis);
-            candidate.region = region;
-            if (!candidate.promoted && candidate.observationCount >= 2) {
-                candidate.promoted = true;
-                newlyPromoted++;
-                if (ready == null) ready = new ArrayList<>();
-                ready.add(region);
-            } else if (candidate.promoted) {
-                refined++;
-                if (ready == null) ready = new ArrayList<>();
-                ready.add(region);
-            }
-        }
-
-        ObservationStatus status = newlyPromoted > 0
-                ? ObservationStatus.PROMOTED
-                : refined > 0 ? ObservationStatus.REFINED : ObservationStatus.ACCEPTED;
-        return new ObservationResult(status, accepted, matched, inserted,
-                newlyPromoted, refined, ready == null
-                        ? Collections.emptyList() : Collections.unmodifiableList(ready));
-    }
-
-    private boolean isDuplicateInBatch(
-            BackfillStamp stamp, BackfillRegion region, int mark) {
-        float duplicateIou = Math.max(0.70f, minimumWorldIou);
-        for (int index = 0; index < candidates.length; index++) {
-            Candidate candidate = candidates[index];
-            if (candidate == null || candidateBatchStamps[index] != mark
-                    || !sameFence(candidate.stamp, stamp)
-                    || !sameCategoryFamily(candidate.region.category, region.category)) continue;
-            if (worldIou(candidate.region.worldBox, region.worldBox) >= duplicateIou) return true;
-        }
-        return false;
+        return history.observe(stamp, nowUptimeMillis, regions);
     }
 
     /** Convenience overload for a claimed frame; ownership remains with the caller. */
@@ -225,7 +149,7 @@ final class QualityBackfillCoordinator<T> implements AutoCloseable {
     }
 
     synchronized int candidateCount() {
-        return candidateCount;
+        return history.size();
     }
 
     synchronized int pendingCount() {
@@ -242,8 +166,7 @@ final class QualityBackfillCoordinator<T> implements AutoCloseable {
             pendingFrame.close();
             pendingFrame = null;
         }
-        for (int index = 0; index < candidates.length; index++) clearCandidate(index);
-        candidateCount = 0;
+        history.clear();
     }
 
     @Override
@@ -251,42 +174,6 @@ final class QualityBackfillCoordinator<T> implements AutoCloseable {
         if (closed) return;
         clear();
         closed = true;
-    }
-
-    private int findMatch(BackfillStamp stamp, BackfillRegion region, int mark) {
-        int best = -1;
-        float bestIou = minimumWorldIou;
-        for (int index = 0; index < candidates.length; index++) {
-            Candidate candidate = candidates[index];
-            if (candidate == null || candidateBatchStamps[index] == mark
-                    || !sameFence(candidate.stamp, stamp)
-                    || !sameCategoryFamily(candidate.region.category, region.category)) continue;
-            float iou = worldIou(candidate.region.worldBox, region.worldBox);
-            if (iou >= bestIou) {
-                best = index;
-                bestIou = iou;
-            }
-        }
-        return best;
-    }
-
-    private int allocateCandidate(long nowUptimeMillis) {
-        for (int index = 0; index < candidates.length; index++) {
-            if (candidates[index] == null) return index;
-        }
-        int victim = 0;
-        long oldest = Long.MAX_VALUE;
-        for (int index = 0; index < candidates.length; index++) {
-            Candidate candidate = candidates[index];
-            if (candidate.lastObservedUptimeMillis < oldest) {
-                victim = index;
-                oldest = candidate.lastObservedUptimeMillis;
-            }
-        }
-        // Capacity eviction is independent of detector absence. No negative observation removes
-        // a candidate; this is only the hard memory bound required by the backfill plane.
-        clearCandidate(victim);
-        return victim;
     }
 
     /** The last eligible millisecond is inclusive. A stale wake can see a newer offer. */
@@ -304,35 +191,6 @@ final class QualityBackfillCoordinator<T> implements AutoCloseable {
         pendingFrame = null;
         expired.close();
         return true;
-    }
-
-    private void expireCandidates(long nowUptimeMillis) {
-        long now = Math.max(0L, nowUptimeMillis);
-        for (int index = 0; index < candidates.length; index++) {
-            Candidate candidate = candidates[index];
-            if (candidate == null) continue;
-            long age = now >= candidate.lastObservedUptimeMillis
-                    ? now - candidate.lastObservedUptimeMillis : 0L;
-            if (age > maxAgeMillis) {
-                clearCandidate(index);
-            }
-        }
-    }
-
-    private void clearCandidate(int index) {
-        if (candidates[index] != null) {
-            candidates[index] = null;
-            candidateBatchStamps[index] = 0;
-            candidateCount--;
-        }
-    }
-
-    private int nextBatchStamp() {
-        if (++batchStamp == 0) {
-            java.util.Arrays.fill(candidateBatchStamps, 0);
-            batchStamp = 1;
-        }
-        return batchStamp;
     }
 
     boolean isFresh(BackfillStamp stamp, long nowUptimeMillis) {
@@ -390,22 +248,6 @@ final class QualityBackfillCoordinator<T> implements AutoCloseable {
             throw new IllegalArgumentException(name + " is empty or too long");
         }
         return value;
-    }
-
-    private static final class Candidate {
-        private final BackfillStamp stamp;
-        private BackfillRegion region;
-        private long lastCaptureSequence;
-        private long lastObservedUptimeMillis;
-        private int observationCount = 1;
-        private boolean promoted;
-
-        private Candidate(BackfillStamp stamp, BackfillRegion region, long nowUptimeMillis) {
-            this.stamp = stamp;
-            this.region = region;
-            this.lastCaptureSequence = stamp.captureSequence;
-            this.lastObservedUptimeMillis = Math.max(0L, nowUptimeMillis);
-        }
     }
 
     enum OfferStatus {
@@ -514,9 +356,13 @@ final class QualityBackfillCoordinator<T> implements AutoCloseable {
             this.readyRegions = readyRegions;
         }
 
-        private static ObservationResult accepted() {
-            return new ObservationResult(ObservationStatus.ACCEPTED,
-                    0, 0, 0, 0, 0, Collections.emptyList());
+        static ObservationResult accepted(int accepted, int matched, int promoted, List<BackfillRegion> ready) {
+            List<BackfillRegion> confirmed = ready == null ? Collections.emptyList() : Collections.unmodifiableList(ready);
+            int refined = confirmed.size() - promoted;
+            ObservationStatus status = promoted > 0 ? ObservationStatus.PROMOTED
+                    : refined > 0 ? ObservationStatus.REFINED : ObservationStatus.ACCEPTED;
+            return new ObservationResult(status, accepted, matched, accepted - matched,
+                    promoted, refined, confirmed);
         }
 
         private static ObservationResult rejected(ObservationStatus status) {
