@@ -202,6 +202,64 @@ public final class QualityCacheEvidenceTest {
         }
     }
 
+    private static ContentSpaceRegionCache.Observation detail(int x, boolean confirmed) {
+        return new ContentSpaceRegionCache.Observation(-1, "FACE_FEMALE", "face", .9f,
+                new BBox(x, 100, 100, 90), true, false, 0, 0, confirmed);
+    }
+
+    @Test public void independentDetailHitsSurviveBothOrdersAndReturnWithTheirOriginalAnchors() {
+        for (boolean rightFirst : new boolean[]{true, false}) {
+            var cache = new ContentSpaceRegionCache();
+            var left = detail(50, true);
+            var right = detail(90, true);
+            String leftAnchor = null;
+            for (int pass = 0; pass < 2; pass++) {
+                int time = 200 + pass * 100;
+                var source = CaptureTimeReference.accessibility(true, time - 10, time, time + 1);
+                boolean reverse = rightFirst == (pass == 0);
+                observe(cache, time + 10, quality(source),
+                        reverse ? right : left, reverse ? left : right);
+                assertEquals(2, cache.size());
+                var far = cache.queryNearAsScreenDetections(1, "surface", time + 11,
+                        0, 7000, 1000, 2000, 1000, 2000);
+                assertTrue(far.isEmpty());
+                var returned = visible(cache, time + 12);
+                assertEquals(2, returned.size());
+                assertTrue(returned.stream().anyMatch(d -> d.getBox().getX() == 50));
+                assertTrue(returned.stream().anyMatch(d -> d.getBox().getX() == 90));
+                String anchor = returned.stream().filter(d -> d.getBox().getX() == 50)
+                        .findFirst().get().getAnchorKey();
+                if (pass == 0) leftAnchor = anchor;
+                else assertEquals(leftAnchor, anchor);
+            }
+        }
+    }
+
+    @Test public void confirmedNeighborCannotStealAStrongerMatchEvenAfterAnUnconfirmedObservation() {
+        for (boolean first : new boolean[]{true, false}) {
+            for (boolean sameFrame : new boolean[]{true, false}) {
+                var cache = new ContentSpaceRegionCache();
+                var source = CaptureTimeReference.accessibility(true, 210, 250, 260);
+                var prior = sameFrame ? fast(source) :
+                        ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST, 100);
+                observe(cache, 265, prior, tracked(1, 50, 2));
+                String anchor = visible(cache, 266).get(0).getAnchorKey();
+                var original = detail(55, true);
+                var neighbor = detail(90, true);
+                observe(cache, 280, quality(source), detail(55, false),
+                        first ? neighbor : original, first ? original : neighbor);
+                var pair = visible(cache, 281);
+                assertEquals(2, pair.size());
+                assertTrue(pair.stream().anyMatch(d -> d.getBox().getX() == (sameFrame ? 50 : 55)
+                        && anchor.equals(d.getAnchorKey())));
+                assertTrue(pair.stream().anyMatch(d -> d.getBox().getX() == 90
+                        && !anchor.equals(d.getAnchorKey())));
+                observe(cache, 290, quality(source), neighbor, original);
+                assertEquals(2, cache.size());
+            }
+        }
+    }
+
     @Test public void qualityFirstKeepsTheClosestLiveTrackEvenWhenItsNeighborArrivesFirst() {
         assertDetailOwnership(SceneTransactionCoordinator.Mode.SETTLED_FAST_ONLY);
         assertDetailOwnership(SceneTransactionCoordinator.Mode.ACTIVE_FAST);

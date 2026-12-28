@@ -2954,18 +2954,9 @@ final class AccessibilityLegacyPipeline {
                                 candidate.viewportWidth, candidate.viewportHeight);
                         observations.add(new ContentSpaceRegionCache.Observation(
                                 -1, region.className(), region.category(), region.confidence(),
-                                screenBox, region.nsfw(), region.exposed(), 0, 0, false,
-                                region.anchorKey(), !commitVisibleLateQuality, candidate.renderReference));
-                    }
-                    for (QualityBackfillCoordinator.BackfillRegion region : result.readyRegions()) {
-                        BBox screenBox = ContentSpaceRegionCache.worldToScreen(
-                                region.worldBox(), candidate.scrollX, candidate.scrollY,
-                                candidate.sourceWidth, candidate.sourceHeight,
-                                candidate.viewportWidth, candidate.viewportHeight);
-                        observations.add(new ContentSpaceRegionCache.Observation(
-                                -1, region.className(), region.category(), region.confidence(),
-                                screenBox, region.nsfw(), region.exposed(), 0, 0, true,
-                                region.anchorKey(), !commitVisibleLateQuality, candidate.renderReference));
+                                screenBox, region.nsfw(), region.exposed(), 0, 0,
+                                result.readyRegions().contains(region), region.anchorKey(),
+                                !commitVisibleLateQuality, candidate.renderReference));
                     }
                 }
                 StableFastInput input = candidate.inputWitness.get();

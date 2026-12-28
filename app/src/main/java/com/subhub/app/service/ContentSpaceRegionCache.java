@@ -66,6 +66,8 @@ final class ContentSpaceRegionCache {
     private final boolean[] nsfw = new boolean[MAX_ENTRIES];
     private final boolean[] exposed = new boolean[MAX_ENTRIES];
     private final BitSet dormantUntilDeparture = new BitSet(MAX_ENTRIES);
+    // Provisional hits can refute an omission, but only confirmed siblings consume an owner.
+    private final BitSet detailClaims = new BitSet(MAX_ENTRIES);
     private final boolean[] qualityConfirmedEntries = new boolean[MAX_ENTRIES];
     private final long[] lastEvidenceSourceUptime = new long[MAX_ENTRIES];
     private final CaptureTimeReference[] lastCapture = new CaptureTimeReference[MAX_ENTRIES];
@@ -184,6 +186,10 @@ final class ContentSpaceRegionCache {
         int updated = 0;
 
         if (observations != null) {
+            if (evidence.lane == Evidence.QUALITY) {
+                detailClaims.clear();
+                observations = orderDetailHits(observations, cameraX, cameraY);
+            }
             for (Observation observation : observations) {
                 if (observation == null || observation.screenBox == null
                         || observation.framesMissing != 0) continue;
@@ -211,6 +217,7 @@ final class ContentSpaceRegionCache {
                                 || evidence.lane == lastLane[match]) continue;
                         if (durableHit[match]) {
                             if (evidence.lane == Evidence.QUALITY && observation.qualityConfirmed) {
+                                detailClaims.set(match);
                                 qualityConfirmedEntries[match] = true;
                                 detailInput[match] = detailOrigin(evidence);
                             } else if (lastLane[match] == Evidence.QUALITY
@@ -239,6 +246,7 @@ final class ContentSpaceRegionCache {
                     int roomEvictions = ensureAdditionalMetadataRoom(delta, match);
                     if (roomEvictions < 0) continue;
                     evicted += roomEvictions;
+                    if (observation.qualityConfirmed) detailClaims.set(match);
                     updateEntry(match, observation, className, category, sourceAnchor,
                             worldX, worldY, worldWidth, worldHeight, now, newBytes);
                     updated++;
@@ -265,6 +273,7 @@ final class ContentSpaceRegionCache {
                 insertEntry(slot, entryId, renderAnchor, observation, className, category,
                         sourceAnchor, worldX, worldY, worldWidth, worldHeight, now, exactBytes);
                 observedSceneStamp[slot] = stamp;
+                if (observation.qualityConfirmed) detailClaims.set(slot);
                 qualityConfirmedEntries[slot] = observation.qualityConfirmed;
                 detailInput[slot] = observation.qualityConfirmed ? detailOrigin(evidence) : 0;
                 recordEvidence(slot, evidence, true);
@@ -830,10 +839,47 @@ final class ContentSpaceRegionCache {
         return removed;
     }
 
+    private record DetailHit(Observation observation, float overlap) {}
+
+    // Rank confirmed hits against the previous window before any sibling moves an entry.
+    // Two boxes retained by the model can overlap more than the cache's reentry threshold.
+    private List<Observation> orderDetailHits(List<Observation> batch, long cameraX, long cameraY) {
+        if (batch.size() < 2 || entryCount == 0) return batch;
+        int confirmed = 0;
+        for (Observation hit : batch) {
+            if (hit != null && hit.qualityConfirmed && ++confirmed == 2) break;
+        }
+        if (confirmed < 2) return batch;
+        List<Observation> ordered = new ArrayList<>(batch.size());
+        List<DetailHit> ranked = new ArrayList<>();
+        for (Observation hit : batch) {
+            if (hit == null || !hit.qualityConfirmed) {
+                ordered.add(hit);
+                continue;
+            }
+            float best = 0f;
+            if (convertScreenToWorld(hit.screenBox, cameraX, cameraY, sourceWidth, sourceHeight,
+                    viewportWidth, viewportHeight, convertedWorld)) {
+                for (int slot = lruHead; slot >= 0; slot = lruNext[slot]) {
+                    if (!sameFamily(categories[slot], hit.category)) continue;
+                    best = Math.max(best, intersectionOverUnion(worldXs[slot], worldYs[slot],
+                            worldWidths[slot], worldHeights[slot], convertedWorld[0], convertedWorld[1],
+                            convertedWorld[2], convertedWorld[3]));
+                    if (best == 1f) break;
+                }
+            }
+            ranked.add(new DetailHit(hit, best));
+        }
+        ranked.sort((left, right) -> Float.compare(right.overlap, left.overlap));
+        for (DetailHit hit : ranked) ordered.add(hit.observation);
+        return ordered;
+    }
+
     // Geometry can reconnect a retired track under a new ID. It cannot replace an owner
     // that still appears in this batch, even when the neighbor is processed first.
     private boolean reservedForOtherTrack(int slot, Observation incoming, List<Observation> batch,
             Evidence evidence, long cameraX, long cameraY, float overlap) {
+        if (evidence.lane == Evidence.QUALITY) return detailClaims.get(slot);
         int owner = liveTrackIds[slot];
         if (incoming.liveTrackId < 0 || owner == incoming.liveTrackId || batch.size() < 2) return false;
         boolean detailFirst = evidence.isFast() && evidence.capture != null
