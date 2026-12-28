@@ -792,6 +792,7 @@ JAVAC_MAIN_SOURCES = {
     b"app/src/main/java/com/subhub/app/service/ProvisionalScrollSurface.java": "main_service_provisional_scroll_surface",
     b"app/src/main/java/com/subhub/app/service/QualityBackfillCoordinator.java": "main_service_quality_backfill_coordinator",
     b"app/src/main/java/com/subhub/app/service/QualityBackfillRunner.java": "main_service_quality_backfill_runner",
+    b"app/src/main/java/com/subhub/app/service/QualityRegionHistory.java": "main_service_quality_region_history",
     b"app/src/main/java/com/subhub/app/service/QualitySchedule.java": "main_service_quality_schedule",
     b"app/src/main/java/com/subhub/app/service/QualityWake.java": "main_service_quality_wake",
     b"app/src/main/java/com/subhub/app/service/QualityConcurrencyGovernor.java": "main_service_quality_concurrency_governor",
