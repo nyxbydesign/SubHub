@@ -121,7 +121,8 @@ public final class QualityCacheEvidenceTest {
             ContentSpaceRegionCache.Evidence evidence = AccessibilityLegacyPipeline.worldCacheEvidence(kind, true, 123);
             int expected = kind == SceneTransactionCoordinator.Mode.SETTLED_FAST_ONLY
                     ? ContentSpaceRegionCache.Evidence.FAST : ContentSpaceRegionCache.Evidence.NONE;
-            assertEquals(expected, evidence.lane);
+            assertEquals(expected, evidence.negativeLane());
+            assertEquals(kind != SceneTransactionCoordinator.Mode.SINGLE_PASS, evidence.isFast());
             assertEquals(123, evidence.sourceUptime);
             assertEquals(ContentSpaceRegionCache.Evidence.NONE,
                     AccessibilityLegacyPipeline.worldCacheEvidence(kind, false, 123).lane);
@@ -202,6 +203,11 @@ public final class QualityCacheEvidenceTest {
     }
 
     @Test public void qualityFirstKeepsTheClosestLiveTrackEvenWhenItsNeighborArrivesFirst() {
+        assertDetailOwnership(SceneTransactionCoordinator.Mode.SETTLED_FAST_ONLY);
+        assertDetailOwnership(SceneTransactionCoordinator.Mode.ACTIVE_FAST);
+    }
+
+    private static void assertDetailOwnership(SceneTransactionCoordinator.Mode mode) {
         for (boolean first : new boolean[]{true, false}) {
             var cache = new ContentSpaceRegionCache();
             var source = CaptureTimeReference.accessibility(true, 210, 250, 260);
@@ -209,7 +215,9 @@ public final class QualityCacheEvidenceTest {
             String anchor = visible(cache, 271).get(0).getAnchorKey();
             var neighbor = tracked(2, 85, 2);
             var original = tracked(1, 50, 3);
-            observe(cache, 280, fast(source), first ? original : neighbor, first ? neighbor : original);
+            var sibling = AccessibilityLegacyPipeline.worldCacheEvidence(mode, true, source.reportedUptimeMillis)
+                    .fromCapture(source);
+            observe(cache, 280, sibling, first ? original : neighbor, first ? neighbor : original);
             var pair = visible(cache, 281);
             assertEquals(2, pair.size());
             assertTrue(pair.stream().anyMatch(d -> d.getBox().getX() == 85 && !anchor.equals(d.getAnchorKey())));
@@ -217,6 +225,38 @@ public final class QualityCacheEvidenceTest {
                     tracked(1, 600, 4));
             assertTrue(visible(cache, 301).stream().anyMatch(d -> d.getBox().getX() == 600
                     && anchor.equals(d.getAnchorKey())));
+        }
+    }
+
+    @Test public void movingFastHitsCannotTurnOmissionsIntoMisses() {
+        var cache = new ContentSpaceRegionCache();
+        var mode = SceneTransactionCoordinator.Mode.ACTIVE_FAST;
+        observe(cache, 100, AccessibilityLegacyPipeline.worldCacheEvidence(mode, true, 100), fastHit());
+        for (int time : new int[]{200, 300}) {
+            var frame = CaptureTimeReference.accessibility(true, time - 20, time, time + 5);
+            observe(cache, time + 10, AccessibilityLegacyPipeline.worldCacheEvidence(mode, true, time)
+                    .withFastInput(time).fromCapture(frame));
+        }
+        assertEquals(1, visible(cache, 320).size());
+        var settled = SceneTransactionCoordinator.Mode.SETTLED_FAST_ONLY;
+        observe(cache, 400, AccessibilityLegacyPipeline.worldCacheEvidence(settled, true, 400));
+        assertEquals(1, visible(cache, 410).size());
+        observe(cache, 500, AccessibilityLegacyPipeline.worldCacheEvidence(settled, true, 500));
+        assertTrue(visible(cache, 510).isEmpty());
+    }
+
+    @Test public void movingFastCannotClaimDetailFromAnotherCaptureOrWithoutConfirmation() {
+        var mode = SceneTransactionCoordinator.Mode.ACTIVE_FAST;
+        for (boolean same : new boolean[]{false, true}) {
+            var cache = new ContentSpaceRegionCache();
+            var source = CaptureTimeReference.accessibility(true, 210, 250, 260);
+            observe(cache, 270, quality(source), avatar(true));
+            var frame = same ? source : CaptureTimeReference.accessibility(true, 211, 250, 261);
+            observe(cache, 280, AccessibilityLegacyPipeline.worldCacheEvidence(mode, true, 250)
+                    .fromCapture(frame), tracked(1, 50, same ? 1 : 2));
+            observe(cache, 300, AccessibilityLegacyPipeline.worldCacheEvidence(mode, true, 300),
+                    tracked(1, 600, 3));
+            assertEquals(2, visible(cache, 301).size());
         }
     }
 

@@ -4172,9 +4172,12 @@ final class AccessibilityLegacyPipeline {
 
     static ContentSpaceRegionCache.Evidence worldCacheEvidence(
             SceneTransactionCoordinator.Mode kind, boolean motionCurrent, long capturedAtUptime) {
-        int lane = motionCurrent && kind == SceneTransactionCoordinator.Mode.SETTLED_FAST_ONLY
-                ? ContentSpaceRegionCache.Evidence.FAST
-                : ContentSpaceRegionCache.Evidence.NONE;
+        int lane = ContentSpaceRegionCache.Evidence.NONE;
+        if (motionCurrent && kind == SceneTransactionCoordinator.Mode.SETTLED_FAST_ONLY) {
+            lane = ContentSpaceRegionCache.Evidence.FAST;
+        } else if (motionCurrent && kind == SceneTransactionCoordinator.Mode.ACTIVE_FAST) {
+            lane = ContentSpaceRegionCache.Evidence.FAST_HIT_ONLY;
+        }
         return ContentSpaceRegionCache.Evidence.full(lane, capturedAtUptime);
     }
 

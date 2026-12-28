@@ -214,7 +214,7 @@ final class ContentSpaceRegionCache {
                                 qualityConfirmedEntries[match] = true;
                                 detailInput[match] = detailOrigin(evidence);
                             } else if (lastLane[match] == Evidence.QUALITY
-                                    && evidence.lane == Evidence.FAST && observation.liveTrackId >= 0
+                                    && evidence.isFast() && observation.liveTrackId >= 0
                                     && observation.cacheable()) {
                                 // Detail finished first. Keep its geometry and lifetime, but let
                                 // the confirmed live track carry this region across a camera jump.
@@ -272,7 +272,7 @@ final class ContentSpaceRegionCache {
             }
         }
 
-        if (evidence.lane != Evidence.NONE) {
+        if (evidence.negativeLane() != Evidence.NONE) {
             long viewLeft = cameraX;
             long viewTop = cameraY;
             long viewRight = safeAdd(cameraX, viewportWidth);
@@ -379,9 +379,9 @@ final class ContentSpaceRegionCache {
                 && (long) worldYs[slot] + worldHeights[slot] <= (long) coverage[1] + coverage[3];
     }
 
-    /** Negative evidence describes the model and actual inspected crop, not render cadence. */
+    /** A moving FAST hit can own its detail sibling even when an omission cannot retire coverage. */
     static final class Evidence {
-        static final int NONE = 0, FAST = 1, QUALITY = 2, COMPLETE = 3;
+        static final int NONE = 0, FAST = 1, QUALITY = 2, COMPLETE = 3, FAST_HIT_ONLY = 4;
         final int lane;
         final long sourceUptime;
         final BBox inspected;
@@ -412,8 +412,16 @@ final class ContentSpaceRegionCache {
                     inputRun, sourceInspection);
         }
 
+        boolean isFast() {
+            return lane == FAST || lane == FAST_HIT_ONLY;
+        }
+
+        int negativeLane() {
+            return lane == FAST_HIT_ONLY ? NONE : lane;
+        }
+
         static Evidence full(int lane, long sourceUptime) {
-            if (lane != NONE && lane != FAST && lane != COMPLETE) {
+            if (lane != NONE && lane != FAST && lane != FAST_HIT_ONLY && lane != COMPLETE) {
                 throw new IllegalArgumentException("Full evidence must name a valid lane");
             }
             return new Evidence(lane, sourceUptime, null);
@@ -425,7 +433,7 @@ final class ContentSpaceRegionCache {
         }
 
         Evidence inWindow(CaptureViewport viewport) {
-            if (viewport == CaptureViewport.FULL || lane == NONE) return this;
+            if (viewport == CaptureViewport.FULL || negativeLane() == NONE) return this;
             BBox local = inspected == null
                     ? new BBox(0, 0, viewport.width(), viewport.height()) : inspected;
             BBox covered = viewport.inspected(local);
@@ -828,7 +836,7 @@ final class ContentSpaceRegionCache {
             Evidence evidence, long cameraX, long cameraY, float overlap) {
         int owner = liveTrackIds[slot];
         if (incoming.liveTrackId < 0 || owner == incoming.liveTrackId || batch.size() < 2) return false;
-        boolean detailFirst = evidence.lane == Evidence.FAST && evidence.capture != null
+        boolean detailFirst = evidence.isFast() && evidence.capture != null
                 && lastCapture[slot] == evidence.capture && lastLane[slot] == Evidence.QUALITY
                 && durableHit[slot];
         if (owner < 0 && !detailFirst) return false;
