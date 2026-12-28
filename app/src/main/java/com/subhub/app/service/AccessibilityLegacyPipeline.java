@@ -105,6 +105,7 @@ final class AccessibilityLegacyPipeline {
         DetectionEngine model = internal == null ? new DetectionEngine(host, configuration, latencyPriority)
                 : internal.detector(host, configuration, latencyPriority);
         model.requireStrictResourceCleanup();
+        if (latencyPriority) model.observeRuntimeAlongside(detailActivity);
         return model;
     }
     /** Android's existing DUMP permission protects this explicit, read-only shell diagnostic. */
@@ -404,7 +405,7 @@ final class AccessibilityLegacyPipeline {
             this::dispatchFastTurn, this::processInferenceFrame, this::releaseInferenceFrame,
             1, this::scheduleQualityInference);
     private final AtomicBoolean qualityInferenceDraining = new AtomicBoolean();
-    private final AtomicBoolean qualityInferenceExecuting = new AtomicBoolean();
+    private final DetectionEngine.SerialActivity detailActivity = new DetectionEngine.SerialActivity();
     private final AtomicLong droppedInferenceFrames = new AtomicLong();
     private final AtomicLong droppedQualityInferenceFrames = new AtomicLong();
     private final AtomicLong staleQualityInferenceFrames = new AtomicLong();
@@ -1601,7 +1602,7 @@ final class AccessibilityLegacyPipeline {
             long until = qualitySchedule.captureHoldUntil(requestUptime, lastMotionUptime,
                     qualityBackfillRunner.dutyDelayMillis(requestUptime),
                     qualityBackfillRunner.pendingCount() > 0 || qualityInferenceDraining.get(),
-                    textRefreshRunning.get(), borrowed >= 0L || qualityInferenceExecuting.get());
+                    textRefreshRunning.get(), borrowed >= 0L || detailActivity.active());
             if (until > requestUptime) {
                 CensorLabLog.i(TAG, "QUALITY_WINDOW action=reserve-quality activeMs=0"
                         + " remainingMs=" + (until - requestUptime)
@@ -2004,7 +2005,7 @@ final class AccessibilityLegacyPipeline {
             boolean splitInference = supportsDetailInference(currentConfig) && (readyFast != null || warming);
             boolean streamingQualityReady = splitInference && readyFast != null
                     && readyQuality != null
-                    && usesSplitHardwareQuality(readyFast.getActiveProvider(), readyQuality.getActiveProvider());
+                    && supportsQualityPair(readyFast.getActiveProvider(), readyQuality.getActiveProvider());
             AccessibilityScenePresenter presenter = scenePresenter;
             boolean reported = presenter != null && presenter.hasProcessed();
             boolean concurrentQuality = streamingQualityReady
@@ -2316,7 +2317,9 @@ final class AccessibilityLegacyPipeline {
         return nowUptime >= openUntilUptime;
     }
 
-    static boolean usesSplitHardwareQuality(String fastProvider, String qualityProvider) {
+    // NNAPI can delegate all nodes back to CPU. This pair permits a trial of
+    // concurrent work. The runtime measurements decide whether it can continue.
+    static boolean supportsQualityPair(String fastProvider, String qualityProvider) {
         return "CPU".equals(fastProvider) && "NNAPI".equals(qualityProvider);
     }
 
@@ -2325,7 +2328,7 @@ final class AccessibilityLegacyPipeline {
         DetectionEngine fast = fastDetector;
         DetectionEngine quality = detector;
         return fast != null && quality != null && fast != quality
-                && usesSplitHardwareQuality(
+                && supportsQualityPair(
                 fast.getActiveProvider(), quality.getActiveProvider());
     }
 
@@ -2547,12 +2550,12 @@ final class AccessibilityLegacyPipeline {
         long now = SystemClock.uptimeMillis();
         DetectionEngine fast = fastDetector;
         DetectionEngine quality = detector;
-        boolean splitHardware = fast != null && quality != null
-                && usesSplitHardwareQuality(
+        boolean providerPair = fast != null && quality != null
+                && supportsQualityPair(
                 fast.getActiveProvider(), quality.getActiveProvider());
         if (textRefreshRunning.get()
                 || !qualityCircuitAllows(now, qualityContention.until())
-                || !splitHardware) {
+                || !providerPair) {
             return null;
         }
         if (qualityConcurrencyGovernor.allows(now)) return CONCURRENT_QUALITY_PERMIT;
@@ -2636,7 +2639,7 @@ final class AccessibilityLegacyPipeline {
     private void runQualityBackfillSource(
             QualityInferenceFrame candidate,
             QualityBackfillCoordinator.BackfillStamp sourceStamp) throws Exception {
-        qualityInferenceExecuting.set(true);
+        detailActivity.begin();
         try {
             runStreamingQualityInference(candidate, sourceStamp);
         } catch (Exception | Error failure) {
@@ -2645,7 +2648,7 @@ final class AccessibilityLegacyPipeline {
             }
             throw failure;
         } finally {
-            qualityInferenceExecuting.set(false);
+            detailActivity.end();
         }
     }
 
@@ -3425,11 +3428,9 @@ final class AccessibilityLegacyPipeline {
                 return;
             }
         }
-        boolean qualityActiveAtFastStart = qualityInferenceExecuting.get();
         List<Detection> visualDetections = engine == null ? Collections.emptyList()
                 : candidate.projection.map(detectFastFrame(engine, candidate));
-        boolean concurrentQualityOverlap = concurrentQualityConfigured()
-                && (qualityActiveAtFastStart || qualityInferenceExecuting.get());
+        boolean concurrentQualityOverlap = engine != null && engine.lastRuntimeOverlapped();
         if (engine != null && !engine.wasLastRunReused()) {
             observeFastConcurrency(candidate.visualDocumentEpoch, engine.getLastRuntimeMs(), concurrentQualityOverlap);
         }

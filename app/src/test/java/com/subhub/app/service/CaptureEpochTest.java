@@ -159,11 +159,11 @@ public final class CaptureEpochTest {
         assertTrue(AccessibilityLegacyPipeline.qualityCircuitAllows(31_000L, 31_000L));
     }
 
-    @Test public void backgroundQualityRequiresSplitCpuAndNnapiHardware() {
-        assertTrue(AccessibilityLegacyPipeline.usesSplitHardwareQuality("CPU", "NNAPI"));
-        assertFalse(AccessibilityLegacyPipeline.usesSplitHardwareQuality("CPU", "CPU"));
-        assertFalse(AccessibilityLegacyPipeline.usesSplitHardwareQuality("CPU", "XNNPACK"));
-        assertFalse(AccessibilityLegacyPipeline.usesSplitHardwareQuality("NNAPI", "NNAPI"));
+    @Test public void backgroundQualityRequiresTheCpuAndNnapiProviderPair() {
+        assertTrue(AccessibilityLegacyPipeline.supportsQualityPair("CPU", "NNAPI"));
+        assertFalse(AccessibilityLegacyPipeline.supportsQualityPair("CPU", "CPU"));
+        assertFalse(AccessibilityLegacyPipeline.supportsQualityPair("CPU", "XNNPACK"));
+        assertFalse(AccessibilityLegacyPipeline.supportsQualityPair("NNAPI", "NNAPI"));
     }
 
     @Test public void portraitFastInputKeepsLongEdgeAndRoundsShortEdgeToModelStride() {

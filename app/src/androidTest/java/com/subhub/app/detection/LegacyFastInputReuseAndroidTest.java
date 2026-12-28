@@ -144,11 +144,17 @@ public final class LegacyFastInputReuseAndroidTest {
         LegacyFastScope scope = new LegacyFastScope(1, 1, 1);
         try (DetectionEngine engine = new DetectionEngine(context, config)) {
             engine.initializeForProvider("CPU");
+            var activity = new DetectionEngine.SerialActivity();
+            engine.observeRuntimeAlongside(activity);
+            activity.begin();
             engine.detectLegacyFast(frame, 320, 320, null, scope, () -> true);
+            assertTrue(engine.lastRuntimeOverlapped());
             assertFalse(engine.wasLastRunReused());
             assertEquals(1L, engine.legacyFastNativeRuns());
             engine.detectLegacyFast(frame, 320, 320, null, scope, () -> true);
             assertTrue(engine.wasLastRunReused());
+            assertFalse(engine.lastRuntimeOverlapped());
+            activity.end();
             assertEquals(1L, engine.legacyFastNativeRuns());
             assertEquals(1L, engine.legacyFastReuses());
 
@@ -156,6 +162,7 @@ public final class LegacyFastInputReuseAndroidTest {
             engine.detectLegacyFast(frame, 320, 320, null, scope, () -> true);
             assertFalse(engine.wasLastRunReused());
             assertEquals(2L, engine.legacyFastNativeRuns());
+            assertFalse(engine.lastRuntimeOverlapped());
             engine.detectLegacyFast(frame, 320, 320, new int[] {160, 320}, scope, () -> true);
             assertEquals(3L, engine.legacyFastNativeRuns());
 

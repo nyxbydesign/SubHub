@@ -3,7 +3,7 @@ package com.subhub.app.service;
 import java.util.Arrays;
 
 /**
- * Tiny runtime guard for CPU-fast + NNAPI-quality overlap.
+ * Admission policy for optional detail work alongside the fast detector.
  *
  * <p>Fast remains authoritative. The governor learns a conservative idle fast-runtime baseline
  * and pauses new concurrent quality work only after two quality-overlap tail regressions land
@@ -21,11 +21,8 @@ final class QualityConcurrencyGovernor {
 
     private final long pauseMillis;
     private final long[] idleRuntimes = new long[RUNTIME_WINDOW];
-    private final long[] overlapRuntimes = new long[RUNTIME_WINDOW];
     private int idleSamples;
-    private int overlapSamples;
     private int idleWriteIndex;
-    private int overlapWriteIndex;
     private int slowSamplesInWindow;
     private long slowWindowStartedUptimeMillis;
     private long pausedUntilUptimeMillis;
@@ -55,7 +52,6 @@ final class QualityConcurrencyGovernor {
             return Decision.NONE;
         }
         if (idleSamples < 3 || runtime <= 0L) return Decision.NONE;
-        recordOverlapRuntime(runtime);
         long relativeLimit = Math.round(idleRuntimeReferenceMs() * MAX_RELATIVE_RUNTIME);
         boolean slow = runtime >= Math.max(MIN_SLOW_RUNTIME_MS, relativeLimit);
         if (!slow) {
@@ -86,11 +82,8 @@ final class QualityConcurrencyGovernor {
     /** A page change invalidates timing samples but does not change the competing engines. */
     synchronized void resetForDocument() {
         Arrays.fill(idleRuntimes, 0L);
-        Arrays.fill(overlapRuntimes, 0L);
         idleSamples = 0;
-        overlapSamples = 0;
         idleWriteIndex = 0;
-        overlapWriteIndex = 0;
         slowSamplesInWindow = 0;
         slowWindowStartedUptimeMillis = 0L;
     }
@@ -100,12 +93,6 @@ final class QualityConcurrencyGovernor {
         idleRuntimes[idleWriteIndex] = runtimeMillis;
         idleWriteIndex = (idleWriteIndex + 1) % RUNTIME_WINDOW;
         if (idleSamples < RUNTIME_WINDOW) idleSamples++;
-    }
-
-    private void recordOverlapRuntime(long runtimeMillis) {
-        overlapRuntimes[overlapWriteIndex] = runtimeMillis;
-        overlapWriteIndex = (overlapWriteIndex + 1) % RUNTIME_WINDOW;
-        if (overlapSamples < RUNTIME_WINDOW) overlapSamples++;
     }
 
     private float idleRuntimeReferenceMs() {

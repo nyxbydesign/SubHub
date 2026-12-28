@@ -88,6 +88,41 @@ public final class DetectionEngine implements AutoCloseable {
     private FloatBuffer directInput;
     private OnnxTensor inputTensor;
     private Map<String, OnnxTensor> inferenceInputs;
+    /**
+     * One serial worker writes an odd revision on entry and an even one on exit.
+     * Sampling the revision also sees work that started and finished between reads.
+     */
+    public static final class SerialActivity {
+        private volatile long revision;
+
+        public void begin() {
+            if (active()) throw new IllegalStateException("Concurrent entry on a serial worker");
+            revision++;
+        }
+
+        public void end() {
+            if (!active()) throw new IllegalStateException("No work to finish");
+            revision++;
+        }
+
+        public boolean active() { return (revision & 1L) != 0; }
+        public long sample() { return revision; }
+
+        public boolean overlapped(long start) {
+            return (start & 1L) != 0 || start != revision;
+        }
+    }
+
+    private SerialActivity companion;
+    private boolean lastRuntimeOverlapped;
+
+    /** Observe contention only during the interval reported by getLastRuntimeMs(). */
+    public synchronized void observeRuntimeAlongside(SerialActivity activity) {
+        companion = activity;
+    }
+
+    public boolean lastRuntimeOverlapped() { return lastRuntimeOverlapped; }
+
     private long lastInferenceMs;
     private long lastPreprocessMs;
     private long lastRuntimeMs;
@@ -489,6 +524,8 @@ public final class DetectionEngine implements AutoCloseable {
             Consumer<RunCancellation> cancellationBinding, InputScope scope,
             BooleanSupplier scopeCurrent) throws OrtException {
         lastRunComplete = false;
+        lastRuntimeOverlapped = false;
+        lastRuntimeMs = 0L;
         lastRunCancelled = false;
         lastRunReused = false;
         boolean detail = scope instanceof QualityScope;
@@ -593,6 +630,7 @@ public final class DetectionEngine implements AutoCloseable {
             }
 
             ensureInputTensor(inputWidth, inputHeight);
+            long activity = companion == null ? 0L : companion.sample();
             long runtimeStarted = SystemClock.elapsedRealtimeNanos();
             long nativeRunId = NATIVE_RUN_SEQUENCE.incrementAndGet();
             String lane = latencyPriority ? "fast" : "quality";
@@ -632,6 +670,7 @@ public final class DetectionEngine implements AutoCloseable {
                     strictResourceCleanup || cancellationBinding != null)) {
                 OrtSession.Result result = lease.result;
                 long runtimeFinished = SystemClock.elapsedRealtimeNanos();
+                boolean overlapped = companion != null && companion.overlapped(activity);
                 if (inferenceRun != null && inferenceRun.isCancellationRequested()) {
                     return recordCancelledRun(started);
                 }
@@ -687,6 +726,7 @@ public final class DetectionEngine implements AutoCloseable {
                 }
                 lastPreprocessMs = nanosToMillis(runtimeStarted - started);
                 lastRuntimeMs = nanosToMillis(runtimeFinished - runtimeStarted);
+                lastRuntimeOverlapped = overlapped;
                 lastPostprocessMs = nanosToMillis(finished - runtimeFinished);
                 lastInferenceMs = nanosToMillis(finished - started);
                 lastRunComplete = true;

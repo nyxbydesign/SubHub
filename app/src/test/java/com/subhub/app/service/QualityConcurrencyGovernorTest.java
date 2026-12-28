@@ -7,6 +7,58 @@ import static org.junit.Assert.assertTrue;
 import org.junit.Test;
 
 public final class QualityConcurrencyGovernorTest {
+    @Test public void activityOutsideTheMeasuredRuntimeCannotTriggerAPause() {
+        var detail = new com.subhub.app.detection.DetectionEngine.SerialActivity();
+        var governor = new QualityConcurrencyGovernor();
+        for (long time : new long[]{100, 200, 300}) governor.recordFast(122, false, time);
+        governor.recordFast(375, true, 1200);
+        // Detail occupied FAST preparation, then released before the model began.
+        detail.begin();
+        detail.end();
+        long start = detail.sample();
+        boolean overlapped = detail.overlapped(start);
+        detail.begin(); // Next job starts during postprocessing.
+        assertFalse(overlapped);
+        assertEquals(QualityConcurrencyGovernor.Decision.NONE, governor.recordFast(255, overlapped, 1500));
+        assertTrue(governor.allows(1501));
+        detail.end();
+    }
+
+    @Test public void fullyNestedWorkContributesToTheContentionWindow() {
+        var detail = new com.subhub.app.detection.DetectionEngine.SerialActivity();
+        var governor = new QualityConcurrencyGovernor();
+        for (long time : new long[]{100, 200, 300}) governor.recordFast(95, false, time);
+        governor.recordFast(220, true, 1200);
+        long start = detail.sample();
+        detail.begin();
+        detail.end();
+        assertFalse(detail.active());
+        assertTrue(detail.overlapped(start));
+        assertEquals(QualityConcurrencyGovernor.Decision.PAUSE_CONCURRENT_QUALITY,
+                governor.recordFast(232, detail.overlapped(start), 1500));
+        assertFalse(governor.allows(11499));
+        assertTrue(governor.allows(11500));
+    }
+
+    @Test public void eachBoundaryAndRepeatedJobsCountOnlyForTheirOwnInterval() {
+        var detail = new com.subhub.app.detection.DetectionEngine.SerialActivity();
+        long idle = detail.sample();
+        assertFalse(detail.overlapped(idle));
+        detail.begin();
+        assertTrue(detail.overlapped(idle));
+        long active = detail.sample();
+        assertTrue(detail.overlapped(active));
+        detail.end();
+        assertTrue(detail.overlapped(active));
+        long between = detail.sample();
+        for (int i = 0; i < 3; i++) {
+            detail.begin();
+            detail.end();
+        }
+        assertTrue(detail.overlapped(between));
+        assertFalse(detail.overlapped(detail.sample()));
+    }
+
     @Test public void ordinaryOverlapNeverPausesQuality() {
         QualityConcurrencyGovernor governor = new QualityConcurrencyGovernor(1_000L);
         governor.recordFast(40L, false, 100L);

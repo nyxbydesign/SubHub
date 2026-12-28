@@ -1724,8 +1724,8 @@ public final class NativeImageSizeAndroidTest {
     }
     private boolean liveQualityExecuting() {
         try {
-            Object pipeline = livePipeline(); java.lang.reflect.Field field = pipeline.getClass().getDeclaredField("qualityInferenceExecuting"); field.setAccessible(true);
-            return ((java.util.concurrent.atomic.AtomicBoolean) field.get(pipeline)).get();
+            Object pipeline = livePipeline(); java.lang.reflect.Field field = pipeline.getClass().getDeclaredField("detailActivity"); field.setAccessible(true);
+            return ((com.subhub.app.detection.DetectionEngine.SerialActivity) field.get(pipeline)).active();
         } catch (Exception failure) { throw new IllegalStateException("Actual QUALITY lifecycle unavailable", failure); }
     }
     private String actualQualityDrop(java.util.Map<String, Object> output, long minimumDocument) throws Exception {
