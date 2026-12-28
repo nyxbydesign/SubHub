@@ -430,7 +430,7 @@ final class AccessibilityLegacyPipeline {
     private final AtomicLong textSceneGeneration = new AtomicLong();
     private final AtomicLong textContentGeneration = new AtomicLong();
     private final AtomicBoolean initializing = new AtomicBoolean();
-    private final AtomicBoolean qualityInitializing = new AtomicBoolean();
+    private final DetailModelStartup detailStartup = new DetailModelStartup();
     // Person work shares the fast executor; this lock additionally excludes NNAPI quality.
     private final java.util.concurrent.locks.ReentrantLock optionalInferenceLock =
             new java.util.concurrent.locks.ReentrantLock();
@@ -1485,39 +1485,47 @@ final class AccessibilityLegacyPipeline {
                 + " uptimeMs=" + SystemClock.uptimeMillis() + " provider=" + fastDetector.getActiveProvider());
     }
 
-    private void scheduleQualityDetectorInitialization(DetectorConfig requestedConfig) {
-        ScheduledExecutorService qualityWorker = qualityInferenceWorker;
-        if (!running || screenRetirementFailed || !censorScreen.eligible() || requestedConfig == null || !supportsDetailInference(requestedConfig)
-                || qualityWorker == null
-                || qualityWorker.isShutdown()
-                || !qualityInitializing.compareAndSet(false, true)) return;
-        try {
-            long generation = censorScreen.generation();
-            long epoch = captureEpoch.token();
-            worker.execute(() -> qualityWorker.execute(() -> {
-                if (censorScreen.isCurrent(generation) && isCurrentCapture(epoch)) {
-                    initializeQualityDetector(requestedConfig, epoch);
-                }
-                else qualityInitializing.set(false);
-            }));
-        } catch (RejectedExecutionException rejected) {
-            qualityInitializing.set(false);
-            Log.i(TAG, "QUALITY_ENGINE_SKIP reason=executor-shutdown");
-        }
+    private void scheduleQualityDetectorInitialization(DetectorConfig config) {
+        if (!running || !recognitionActive || screenRetirementFailed || detectorConfig != config
+                || !supportsDetailInference(config)) return;
+        var request = detailStartup.claim(captureEpoch, censorScreenGeneration, config);
+        if (request == null) return;
+
+        // Leave the first traversal to FAST. The capture barrier orders this request
+        // after screen retirement, and only the serial model worker samples the OS.
+        main.post(() -> {
+            if (!detailStartupCurrent(request) || worker == null || qualityInferenceWorker == null) return;
+            try {
+                captureEpoch.enqueueStartup(worker, qualityInferenceWorker,
+                        () -> detailStartupEligible(request),
+                        ignored -> initializeQualityDetector(request));
+            } catch (RejectedExecutionException stopping) {
+                if (running) Log.w(TAG, "Detail startup refused", stopping);
+            }
+        });
+    }
+
+    private boolean detailStartupCurrent(DetailModelStartup.Request request) {
+        return running && recognitionActive && !screenRetirementFailed
+                && request.current(captureEpoch, censorScreen.generation(), detectorConfig);
+    }
+
+    private boolean detailStartupEligible(DetailModelStartup.Request request) {
+        return detailStartupCurrent(request) && censorScreen.isCurrent(request.screen())
+                && detailStartupCurrent(request);
     }
 
     /** Warms optional refinement without holding time-to-first-censor behind provider setup. */
-    private void initializeQualityDetector(DetectorConfig requestedConfig, long epoch) {
-        if (screenRetirementFailed || !isCurrentCapture(epoch)) { qualityInitializing.set(false); return; }
-        if (!supportsDetailInference(detectorConfig)) { qualityInitializing.set(false); return; }
-        long screenGeneration = censorScreen.generation();
+    private void initializeQualityDetector(DetailModelStartup.Request request) {
         optionalInferenceLock.lock();
         DetectionEngine candidate = null;
-        long startupSession = captureEpoch.activation();
+        long startupSession = request.session();
+        DetectorConfig requestedConfig = request.config();
         long started = SystemClock.uptimeMillis();
-        Log.i(TAG, "STARTUP session=" + startupSession
-                + " phase=quality-init-begin uptimeMs=" + started);
         try {
+            if (!detailStartupCurrent(request)) return;
+            Log.i(TAG, "STARTUP session=" + startupSession
+                    + " phase=quality-init-begin uptimeMs=" + started);
             DetectionEngine current = detector;
             if (current != null) {
                 current.setConfig(qualityDetectorConfig(requestedConfig));
@@ -1531,11 +1539,7 @@ final class AccessibilityLegacyPipeline {
             DetectionEngine realtime = fastDetector;
             candidate.initializeWithoutBenchmark(
                     realtime == null ? "CPU" : realtime.getActiveProvider());
-            if (screenRetirementFailed || !isCurrentCapture(epoch)
-                    || !censorScreen.isCurrent(screenGeneration)) return;
-            DetectorConfig latestConfig = detectorConfig;
-            if (!running || !censorScreen.isCurrent(screenGeneration) || !supportsDetailInference(latestConfig)) return;
-            candidate.setConfig(qualityDetectorConfig(latestConfig));
+            if (!detailStartupEligible(request)) return;
             detector = candidate;
             candidate = null;
             qualityConcurrencyGovernor.reset();
@@ -1560,7 +1564,6 @@ final class AccessibilityLegacyPipeline {
             } catch (RuntimeException | Error failure) {
                 failVisualRetirement(failure);
             } finally {
-                qualityInitializing.set(false);
                 releaseOptionalInferenceResource();
             }
         }
@@ -3749,13 +3752,9 @@ final class AccessibilityLegacyPipeline {
                 if (firstOverlayAt >= 0L) {
                     Log.i(TAG, "STARTUP session=" + captureEpoch.activation()
                             + " phase=first-fast-overlay uptimeMs=" + firstOverlayAt);
-                    // The presenter runs inside the display tick. Let this traversal
-                    // finish before optional provider startup competes with the first draw.
-                    main.post(() -> {
-                        if (isCurrentCapture(requestedEpoch)) {
-                            scheduleQualityDetectorInitialization(detectorConfig);
-                        }
-                    });
+                }
+                if (firstOverlayAt >= 0L || detector == null) {
+                    scheduleQualityDetectorInitialization(config);
                 }
                 VisualGeometryDelta geometry = recordVisualGeometry(renderTracks);
                 DiagnosticsRepository.recordPublishDelay(DIAGNOSTICS_MODE, publishDelay);

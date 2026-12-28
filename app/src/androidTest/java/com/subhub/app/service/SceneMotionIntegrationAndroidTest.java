@@ -44,6 +44,71 @@ public final class SceneMotionIntegrationAndroidTest {
         fixtures.clear();
     }
 
+    @Test public void selectedAppSwitchDuringDetailStartupRetiresPixelsButKeepsTheModel() throws Exception {
+        var service = freshPipeline();
+        var instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation();
+        var attach = android.content.ContextWrapper.class.getDeclaredMethod(
+                "attachBaseContext", android.content.Context.class);
+        attach.setAccessible(true);
+        var context = instrumentation.getTargetContext();
+        String cache = "detail_startup_" + java.util.UUID.randomUUID();
+        attach.invoke(field(service, "host"), new android.content.ContextWrapper(context) {
+            @Override public android.content.Context getApplicationContext() { return this; }
+            @Override public android.content.SharedPreferences getSharedPreferences(String name, int mode) {
+                return super.getSharedPreferences("detector_provider_cache".equals(name) ? cache : name, mode);
+            }
+        });
+        var epoch = (CaptureEpoch) field(service, "captureEpoch");
+        var screen = (CensorScreenState) field(service, "censorScreen");
+        var config = com.subhub.app.detection.DetectionPreset.MEDIUM.applyTo(DetectorConfig.builder()).build();
+        var start = AccessibilityLegacyPipeline.class.getDeclaredMethod(
+                "scheduleQualityDetectorInitialization", DetectorConfig.class);
+        start.setAccessible(true);
+        var capture = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+        var quality = java.util.concurrent.Executors.newSingleThreadScheduledExecutor();
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var seconds = java.util.concurrent.TimeUnit.SECONDS;
+        try {
+            AccessibilityPipelineFixture.set(service, "worker", capture);
+            AccessibilityPipelineFixture.set(service, "qualityInferenceWorker", quality);
+            AccessibilityPipelineFixture.set(service, "detectorConfig", config);
+            AccessibilityPipelineFixture.set(service, "censorScreenGeneration", screen.generation());
+            AccessibilityPipelineFixture.set(service, "running", true);
+            var barrier = quality.submit(() -> release.await(10, seconds));
+            var activate = new java.util.concurrent.FutureTask<Long>(() -> {
+                epoch.beginActivation();
+                start.invoke(service, config);
+                return epoch.token();
+            });
+            instrumentation.runOnMainSync(activate);
+            long previous = activate.get();
+            // The deferred callback must have passed the capture queue before the switch.
+            instrumentation.runOnMainSync(() -> {});
+            capture.submit(() -> {}).get(5, seconds);
+            instrumentation.runOnMainSync(epoch::invalidate);
+            assertFalse(epoch.accepts(previous, true, true));
+            assertNull(field(service, "detector"));
+            release.countDown();
+            assertTrue(barrier.get(5, seconds));
+            quality.submit(() -> {}).get(15, seconds);
+            var model = (com.subhub.app.detection.DetectionEngine) field(service, "detector");
+            assertNotNull(model);
+            assertNotEquals("uninitialized", model.getActiveProvider());
+            assertEquals(config.getInferenceResolution(), model.getInferenceResolution());
+            assertFalse(epoch.accepts(previous, true, true));
+        } finally {
+            release.countDown();
+            AccessibilityPipelineFixture.set(service, "running", false);
+            capture.shutdown();
+            quality.shutdown();
+            assertTrue(capture.awaitTermination(5, seconds));
+            assertTrue(quality.awaitTermination(15, seconds));
+            var model = (com.subhub.app.detection.DetectionEngine) field(service, "detector");
+            if (model != null) model.close();
+            context.deleteSharedPreferences(cache);
+        }
+    }
+
     @Test public void keyedExpiryAndMotionRemoveOnlyTransientCoverageWithoutNewCaptures() throws Exception {
         AccessibilityLegacyPipeline service = freshPipeline();
         AccessibilityPipelineFixture.set(service, "running", true);
