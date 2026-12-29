@@ -362,6 +362,49 @@ public final class AccessibilityScrollMotionResolverAndroidTest {
         assertEquals(90, nativeMove(resolver, 400, 800, -90, 7, 190).dy);
     }
 
+    @Test
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 28)
+    public void verifiedOriginSurvivesDeltaOnlyReportAndInterveningImageMotion() {
+        for (int sign : new int[]{1, -1}) {
+            for (int image : new int[]{160, 360, 480}) {
+                var resolver = new AccessibilityScrollMotionResolver();
+                var camera = new CaptureCamera();
+                int start = 2820;
+                var first = nativeMove(resolver, 100, start, 200 * sign, 7, camera.pose().y());
+                camera.move(0, first.dy, null, 100, 110);
+                var step = nativeMove(resolver, 200, -1, 180 * sign, 7, camera.pose().y());
+                assertEquals(-180 * sign, step.dy);
+                camera.move(0, step.dy, null, 200, 210);
+                assertFalse(nativeMove(resolver, 150, start, 90 * sign, 7, camera.pose().y()).moved());
+
+                var frame = camera.moveFrame(0, -image * sign, camera.pose().generation(), 1300, 1310);
+                resolver.frameShift(0, -image * sign);
+                assertTrue(camera.finishFrame(frame.generation(), true));
+                var resumed = nativeMove(resolver, 1600, start + 540 * sign, 360 * sign, 7, camera.pose().y());
+                assertEquals((image - 360) * sign, resumed.dy);
+                assertFalse(resumed.allowPrediction);
+                camera.move(0, resumed.dy, null, 1600, 1610);
+                var reverse = nativeMove(resolver, 1720, start, -260 * sign, 7, camera.pose().y());
+                camera.move(0, reverse.dy, null, 1720, 1730);
+                assertEquals(200L * sign, camera.pose().y());
+            }
+        }
+    }
+
+    @Test
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 28)
+    public void missingPositionCannotBridgeAnUnverifiedOwnerOrCreateAnOrigin() {
+        for (long gapDocument : new long[]{-1, 8}) {
+            var resolver = new AccessibilityScrollMotionResolver();
+            nativeMove(resolver, 100, 2820, 200, 7, 0);
+            assertEquals(-180, nativeMove(resolver, 200, -1, 180, gapDocument, 200).dy);
+            assertEquals(-60, nativeMove(resolver, 300, 540, 60, 7, 380).dy);
+        }
+        var fresh = new AccessibilityScrollMotionResolver();
+        assertEquals(-180, nativeMove(fresh, 100, -1, 180, 7, 0).dy);
+        assertEquals(-60, nativeMove(fresh, 200, 540, 60, 7, 180).dy);
+    }
+
     @Test public void ownerBoundariesAndOversizedGapsCannotCarryAnOldOrigin() {
         var resolver = new AccessibilityScrollMotionResolver();
         nativeMove(resolver, 100, 1400, 150, 7, 0);

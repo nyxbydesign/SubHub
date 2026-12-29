@@ -49,7 +49,8 @@ final class AccessibilityScrollMotionResolver {
                 && event.getClassName() != null && "android.widget.ScrollView".contentEquals(event.getClassName())
                 && event.getRecordCount() == 0 && event.getScrollX() == 0 && event.getMaxScrollX() == 0
                 && explicit.dx == 0 && event.getEventTime() > 0L && event.getMaxScrollY() > 0
-                && event.getScrollY() >= 0 && event.getScrollY() <= event.getMaxScrollY()) {
+                && (event.getScrollY() >= 0 || event.getScrollY() == -1 && explicit.dy != 0)
+                && event.getScrollY() <= event.getMaxScrollY()) {
             int y = event.getScrollY(), range = event.getMaxScrollY();
             long time = event.getEventTime();
             boolean same = prior != null && prior.owner.equals(key) && prior.document == verifiedDocument
@@ -57,6 +58,15 @@ final class AccessibilityScrollMotionResolver {
             if (same && time <= prior.time) {
                 origin = prior;
                 return Motion.NONE;
+            }
+            if (y == -1) {
+                // A step from the same verified owner does not change its coordinate origin.
+                // Keep the bias, never infer an absolute position from a possibly skipped step.
+                if (same) origin = new NativeOrigin(key, verifiedDocument, viewportWidth,
+                        viewportHeight, range, prior.cameraBias, time);
+                rememberAbsolute(event, key);
+                rememberIndex(event, key);
+                return explicit;
             }
             // The first event can arrive mid-document. Its last step is the only displacement
             // we know. Thereafter the native position already includes skipped steps and reversals.
