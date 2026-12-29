@@ -99,6 +99,10 @@ final class AccessibilityCaptureScheduler {
         if (request != null && request.stage != Stage.LOOKUP) request.stage = Stage.RETIRED;
     }
 
+    synchronized boolean ownsLookup(long requestId) {
+        return owns(requestId, Stage.LOOKUP);
+    }
+
     private boolean owns(long id, Stage stage) {
         return active && request != null && request.id == id
                 && request.session == session && request.stage == stage;

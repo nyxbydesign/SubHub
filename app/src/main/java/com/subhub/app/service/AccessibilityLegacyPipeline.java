@@ -1640,12 +1640,8 @@ final class AccessibilityLegacyPipeline {
             if (AppModePolicy.shouldAcceptLiveForegroundPackage(
                     livePackage, mode.inputMethodPackage())
                     && !livePackage.equals(foregroundPackage)) {
-                String confirmedPackage = livePackage;
-                main.post(() -> acceptForegroundPackage(
-                        confirmedPackage, System.currentTimeMillis()));
                 traceCaptureAdmission("defer", requestId, "foreground-change");
-                finishScreenshotRequest(requestId,
-                        SystemClock.uptimeMillis() + AccessibilityCaptureScheduler.PLATFORM_INTERVAL_MS);
+                handOffWindowChange(requestId, requestedEpoch, liveWindow);
                 return;
             }
             CaptureCamera.Request request = bindCapture(requestedEpoch, activeWindowId, requestUptime);
@@ -6014,19 +6010,41 @@ final class AccessibilityLegacyPipeline {
         }
     }
 
-    // Keep the lookup reserved until main has retired the old window. No screenshot was
-    // dispatched, so the next lookup may run immediately and must obtain its own live root.
+    // Keep an undispatched lookup reserved until main either accepts or retires it.
+    // The next capture always obtains its own window and respects the last actual dispatch.
     void handOffWindowChange(long requestId, long epoch, ForegroundWindowResolver.Candidate window) {
-        Runnable release = () -> finishScreenshotRequest(requestId);
+        handOffWindowChange(requestId, epoch, window, this::resolveLiveApplicationWindow,
+                name -> acceptForegroundPackage(name, System.currentTimeMillis()));
+    }
+
+    void handOffWindowChange(long requestId, long epoch, ForegroundWindowResolver.Candidate window,
+            java.util.function.Supplier<ForegroundWindowResolver.Candidate> foreground,
+            java.util.function.Consumer<String> acceptPackage) {
+        long retryAt = SystemClock.uptimeMillis() + AccessibilityCaptureScheduler.PLATFORM_INTERVAL_MS;
+        Runnable rejected = () -> finishScreenshotRequest(requestId,
+                screenshotScheduler.ownsLookup(requestId) && captureScopeMatches(epoch)
+                        ? retryAt : SystemClock.uptimeMillis());
         if (!main.post(() -> {
+            boolean retry = false;
             try {
-                if (isCurrentCapture(epoch) && window.packageName.equals(foregroundPackage)) {
+                if (!screenshotScheduler.ownsLookup(requestId) || !isCurrentCapture(epoch)) return;
+                if (window.packageName.equals(foregroundPackage)) {
                     acceptApplicationWindow(window);
+                    return;
                 }
+                // A worker observation alone must not switch usage accounting or clear a newer scene.
+                // Recheck the epoch and request after the potentially blocking root read.
+                retry = true;
+                var live = foreground.get();
+                if (!isCurrentCapture(epoch) || !screenshotScheduler.ownsLookup(requestId)) return;
+                if (live == null || !window.packageName.equals(live.packageName)) return;
+                acceptPackage.accept(live.packageName);
+                retry = false;
             } finally {
-                release.run();
+                if (retry) rejected.run();
+                else finishScreenshotRequest(requestId);
             }
-        }, release)) release.run();
+        }, rejected)) rejected.run();
     }
 
     /** Main owns window changes. Unlike a provisional reload, a new window has no shared coordinates. */

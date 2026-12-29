@@ -473,6 +473,108 @@ public final class SceneMotionIntegrationAndroidTest {
         }
     }
 
+    @Test public void foregroundHandoffReservesLookupAndReleasesWithoutAnArtificialInterval() throws Exception {
+        var service = freshPipeline();
+        var scheduler = foregroundScheduler(service);
+        var epoch = (CaptureEpoch) field(service, "captureEpoch");
+        var next = chatWindow(18);
+        var accepted = new java.util.ArrayList<String>();
+        var instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation();
+        long request = scheduler.acquire(SystemClock.uptimeMillis());
+        try {
+            instrumentation.runOnMainSync(() -> {
+                service.handOffWindowChange(request, epoch.token(), next, () -> next, name -> {
+                    assertTrue(scheduler.ownsLookup(request));
+                    accepted.add(name);
+                });
+                assertTrue(scheduler.ownsLookup(request));
+                assertEquals(0, scheduler.acquire(Long.MAX_VALUE));
+            });
+            instrumentation.waitForIdleSync();
+            assertEquals(List.of(next.packageName), accepted);
+            assertFalse(scheduler.inFlight());
+            assertEquals(-1L, scheduler.lastDispatchMillis());
+            long now = SystemClock.uptimeMillis();
+            long fresh = scheduler.acquire(now);
+            assertTrue(fresh > request);
+            assertTrue(scheduler.dispatched(fresh, now));
+            scheduler.dispatchReturned(fresh, now + 10);
+            assertTrue(scheduler.finish(fresh, now + 20));
+            assertEquals(now + 10 + AccessibilityCaptureScheduler.PLATFORM_INTERVAL_MS,
+                    scheduler.nextEligibleMillis());
+        } finally {
+            scheduler.stop();
+        }
+    }
+
+    @Test public void delayedForegroundCannotReplaceANewerSceneOrReleaseItsLookup() throws Exception {
+        var service = freshPipeline();
+        var scheduler = foregroundScheduler(service);
+        var epoch = (CaptureEpoch) field(service, "captureEpoch");
+        var next = chatWindow(18);
+        var instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation();
+        try {
+            long request = scheduler.acquire(SystemClock.uptimeMillis());
+            instrumentation.runOnMainSync(() -> {
+                service.handOffWindowChange(request, epoch.token(), next,
+                        () -> { throw new AssertionError("Retired lookup read a window"); }, name -> fail());
+                epoch.invalidate();
+            });
+            instrumentation.waitForIdleSync();
+            assertFalse(scheduler.inFlight());
+            long second = scheduler.acquire(SystemClock.uptimeMillis());
+            assertTrue(second > request);
+            service.handOffWindowChange(second, epoch.token(), next, () -> {
+                epoch.invalidate();
+                return next;
+            }, name -> fail("Epoch changed during the window read"));
+            instrumentation.waitForIdleSync();
+            assertFalse(scheduler.inFlight());
+            long third = scheduler.acquire(SystemClock.uptimeMillis());
+            assertTrue(third > second);
+            service.handOffWindowChange(second, epoch.token(), next, () -> next, name -> fail());
+            instrumentation.waitForIdleSync();
+            assertTrue(scheduler.ownsLookup(third));
+        } finally {
+            scheduler.stop();
+        }
+    }
+
+    @Test public void unconfirmedAndRejectedForegroundLookupsKeepTheirBackoff() throws Exception {
+        var instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation();
+        for (boolean rejected : new boolean[]{false, true}) {
+            var service = freshPipeline();
+            var scheduler = foregroundScheduler(service);
+            var epoch = (CaptureEpoch) field(service, "captureEpoch");
+            if (rejected) ((AccessibilityTaskQueues) field(service, "pipelineCallbacks")).seal(() -> {});
+            try {
+                long before = SystemClock.uptimeMillis();
+                long request = scheduler.acquire(before);
+                service.handOffWindowChange(request, epoch.token(), chatWindow(18),
+                        () -> new ForegroundWindowResolver.Candidate("synthetic.other", 19, true, true, 0),
+                        name -> fail("Foreground no longer matches"));
+                instrumentation.waitForIdleSync();
+                assertFalse(scheduler.inFlight());
+                assertEquals(-1, scheduler.lastDispatchMillis());
+                assertTrue(scheduler.nextEligibleMillis() >= before + AccessibilityCaptureScheduler.PLATFORM_INTERVAL_MS);
+            } finally {
+                scheduler.stop();
+            }
+        }
+    }
+
+    private AccessibilityCaptureScheduler foregroundScheduler(AccessibilityLegacyPipeline service)
+            throws Exception {
+        var scheduler = new AccessibilityCaptureScheduler(SystemClock::uptimeMillis,
+                (action, delay) -> () -> {}, () -> fail("No platform capture in this fixture"),
+                AccessibilityCaptureScheduler.PLATFORM_INTERVAL_MS);
+        AccessibilityPipelineFixture.set(service, "screenshotScheduler", scheduler);
+        AccessibilityPipelineFixture.set(service, "running", true);
+        AccessibilityPipelineFixture.set(service, "foregroundPackage", "synthetic.first");
+        scheduler.start();
+        return scheduler;
+    }
+
     @Test public void sameWindowReloadRejectsOldOcrAndRequiresFreshConfirmation() throws Exception {
         var service = freshPipeline();
         AccessibilityPipelineFixture.set(service, "running", true);
