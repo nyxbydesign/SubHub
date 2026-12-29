@@ -1460,28 +1460,38 @@ final class AccessibilityLegacyPipeline {
         long fastInitStarted = SystemClock.uptimeMillis();
         Log.i(TAG, "STARTUP session=" + startupSession
                 + " phase=fast-init-begin uptimeMs=" + fastInitStarted);
-        if (fastDetector == null) {
-            fastDetector = createDetector(fastConfig, true);
-            if (supportsDetailInference(config)) {
-                try {
-                    // The CPU fast lane leaves the 512px quality lane free to use NNAPI.
-                    fastDetector.initializeForProvider("CPU");
-                } catch (Exception cpuUnavailable) {
-                    if (DetectionEngine.resourceCleanupFailed(cpuUnavailable)) throw cpuUnavailable;
-                    Log.w(TAG, "Dedicated CPU fast topology unavailable; benchmarking fallback", cpuUnavailable);
-                    fastDetector.initialize();
-                }
-            } else {
-                fastDetector.initialize();
-            }
-        } else {
-            fastDetector.setConfig(fastConfig);
-        }
-        fastDetector.refreshPowerPolicy();
-        installedFastConfig = config;
+        boolean created = fastDetector == null;
+        if (created) fastDetector = createDetector(fastConfig, true);
+        installFastConfig(fastDetector, config, created);
         Log.i(TAG, "STARTUP session=" + startupSession + " phase=fast-init-end durationMs="
                 + (SystemClock.uptimeMillis() - fastInitStarted)
                 + " uptimeMs=" + SystemClock.uptimeMillis() + " provider=" + fastDetector.getActiveProvider());
+    }
+
+    // All three entry points run on the FAST worker: startup, settings reload and a
+    // newly scoped frame that reaches the worker ahead of its settings task.
+    private void installFastConfig(DetectionEngine model, DetectorConfig config, boolean created)
+            throws Exception {
+        if (!created) model.setConfig(fastDetectorConfig(config));
+        if (needsCpuForDetail(installedFastConfig, config, model.getActiveProvider())) {
+            try {
+                model.initializeForProvider("CPU");
+            } catch (Exception cpuUnavailable) {
+                if (DetectionEngine.resourceCleanupFailed(cpuUnavailable)) throw cpuUnavailable;
+                Log.w(TAG, "Dedicated CPU fast topology unavailable; benchmarking fallback", cpuUnavailable);
+                model.initialize();
+            }
+        } else if (created) {
+            model.initialize();
+        }
+        model.refreshPowerPolicy();
+        installedFastConfig = config;
+    }
+
+    static boolean needsCpuForDetail(DetectorConfig previous, DetectorConfig next, String provider) {
+        // A Low benchmark winner may block both rectangular FAST and the detail pair.
+        // Respect a successful fallback until the next transition into a detail preset.
+        return supportsDetailInference(next) && !supportsDetailInference(previous) && !"CPU".equals(provider);
     }
 
     private void scheduleQualityDetectorInitialization(DetectorConfig config) {
@@ -3432,9 +3442,7 @@ final class AccessibilityLegacyPipeline {
         // The settings callback can publish its new document before its queued
         // configuration task runs. Apply that exact snapshot on the model owner.
         if (engine != null && installedFastConfig != config) {
-            engine.setConfig(fastDetectorConfig(config));
-            engine.refreshPowerPolicy();
-            installedFastConfig = config;
+            installFastConfig(engine, config, false);
             if (detectorConfig != config || !isCurrentCapture(requestedEpoch)
                     || !isCurrentVisualDocument(candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)) {
                 invalidateScene(scene, "fast-settings-changed");
@@ -6635,9 +6643,17 @@ final class AccessibilityLegacyPipeline {
                 try {
                     if (reloadConfig) {
                         DetectorConfig latest = detectorConfig;
-                        if (!fast || installedFastConfig != latest) {
-                            selected.setConfig(fast ? fastDetectorConfig(latest) : qualityDetectorConfig(latest));
-                            if (fast) installedFastConfig = latest;
+                        if (!fast) {
+                            selected.setConfig(qualityDetectorConfig(latest));
+                        } else if (installedFastConfig != latest) {
+                            if (recognitionActive) {
+                                installFastConfig(selected, latest, false);
+                                return;
+                            }
+                            // Revoke the old inputs now, but leave provider work to activation.
+                            selected.setConfig(fastDetectorConfig(latest));
+                            installedFastConfig = null;
+                            return;
                         }
                     }
                     if (recognitionActive) selected.refreshPowerPolicy();

@@ -76,7 +76,8 @@ public final class DetectionEngine implements AutoCloseable {
     private DetectorConfig config;
     private OrtSession session;
     private String inputName = "images";
-    private String activeProvider = "uninitialized";
+    // Capture and detail admission read this while the FAST owner handles preset changes.
+    private volatile String activeProvider = "uninitialized";
     private String activeModel = "";
     private Bitmap letterbox;
     private Canvas letterboxCanvas;

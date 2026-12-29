@@ -2464,6 +2464,53 @@ public final class ProductCensorSessionAndroidTest {
         }
     }
 
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 34)
+    @Test public void promotingWarmLowRestoresTheFastAndDetailProviders() throws Exception {
+        assertTrue(qualification.edit().putBoolean("enabled", false).commit());
+        context.startActivity(targetIntent().putExtra("artworkFixture", true));
+        String component = new ComponentName(context, ScreenshotAccessibilityService.class).flattenToString();
+        try {
+            secure(previousServices == null || previousServices.isEmpty() ? component : previousServices + ":" + component, 1);
+            await("Ordinary Low capture active", ScreenshotAccessibilityService::isRecognitionActive);
+            Object pipeline = boundCensorService();
+            AtomicLong calls = (AtomicLong) censorField(pipeline, "legacyFastNativeRuns");
+            await("First Low observation", 25000, () -> calls.get() > 0);
+            var lane = (java.util.concurrent.ExecutorService) censorField(pipeline, "inferenceWorker");
+            // Low benchmarks providers. Exercise a non-CPU winner independently of this boot's timings.
+            long low = lane.submit(() -> {
+                DetectionEngine model = (DetectionEngine) censorField(pipeline, "fastDetector");
+                assertNull(censorField(pipeline, "detector"));
+                assertEquals(2, ((DetectorConfig) censorField(model, "config")).getInferenceThreads());
+                if (!"NNAPI".equals(model.getActiveProvider())) model.initializeForProvider("NNAPI");
+                assertEquals("NNAPI", model.getActiveProvider());
+                return calls.get();
+            }).get(10, TimeUnit.SECONDS);
+            await("Real Low NNAPI inference", 10000, () -> calls.get() > low);
+            CountDownLatch detail = new CountDownLatch(1);
+            ScreenshotAccessibilityService.setNativeImageQualityOutputHookForTest(output -> detail.countDown());
+            main(() -> assertTrue(preferences.edit().putString(SettingsRepository.KEY_DETECTION_PRESET, "medium").commit()));
+            long before = calls.get();
+            await("Medium frame uses the updated configuration", 15000, () -> {
+                try {
+                    DetectorConfig current = (DetectorConfig) censorField(pipeline, "detectorConfig");
+                    return current.getInferenceThreads() == 3 && calls.get() > before;
+                } catch (Exception failure) { throw new AssertionError(failure); }
+            });
+            assertEquals("CPU", lane.submit(() -> {
+                DetectionEngine model = (DetectionEngine) censorField(pipeline, "fastDetector");
+                assertEquals(3, ((DetectorConfig) censorField(model, "config")).getInferenceThreads());
+                return model.getActiveProvider();
+            }).get(10, TimeUnit.SECONDS));
+            assertTrue("Real detail inference after promotion", detail.await(15, TimeUnit.SECONDS));
+            assertEquals("NNAPI", ((DetectionEngine) censorField(pipeline, "detector")).getActiveProvider());
+            assertSame(pipeline, boundCensorService());
+        } finally {
+            ScreenshotAccessibilityService.setNativeImageQualityOutputHookForTest(null);
+            secure(previousServices, previousEnabled);
+            await("Default owner released", () -> !ScreenshotAccessibilityService.isRunning());
+        }
+    }
+
     @Test public void queuedFastFrameUsesNewCategoriesBeforeQueuedReload() throws Exception {
         assertTrue(qualification.edit().putBoolean("enabled", false).commit());
         assertTrue(preferences.edit().putString(SettingsRepository.KEY_DETECTION_PRESET, "high").commit());

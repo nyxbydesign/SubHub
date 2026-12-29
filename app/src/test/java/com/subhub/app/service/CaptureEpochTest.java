@@ -159,6 +159,23 @@ public final class CaptureEpochTest {
         assertTrue(AccessibilityLegacyPipeline.qualityCircuitAllows(31_000L, 31_000L));
     }
 
+    @Test public void warmFastProviderSelectionFollowsTheTransitionIntoDetail() {
+        DetectorConfig low = DetectionPreset.LOW.applyTo(DetectorConfig.builder()).build();
+        DetectorConfig medium = DetectionPreset.MEDIUM.applyTo(DetectorConfig.builder()).build();
+        DetectorConfig high = DetectionPreset.HIGH.applyTo(DetectorConfig.builder()).build();
+        DetectorConfig off = high.toBuilder().enabledCategories(java.util.Collections.emptySet()).build();
+        assertTrue(AccessibilityLegacyPipeline.needsCpuForDetail(null, medium, "uninitialized"));
+        assertTrue(AccessibilityLegacyPipeline.needsCpuForDetail(low, high, "NNAPI"));
+        assertTrue(AccessibilityLegacyPipeline.needsCpuForDetail(low, medium, "XNNPACK"));
+        assertTrue(AccessibilityLegacyPipeline.needsCpuForDetail(off, medium, "NNAPI"));
+        assertFalse(AccessibilityLegacyPipeline.needsCpuForDetail(low, medium, "CPU"));
+        assertFalse(AccessibilityLegacyPipeline.needsCpuForDetail(medium, low, "NNAPI"));
+        assertFalse(AccessibilityLegacyPipeline.needsCpuForDetail(medium, off, "NNAPI"));
+        // CPU setup failed and the cold fallback selected NNAPI. Reloads must not keep retrying.
+        assertFalse(AccessibilityLegacyPipeline.needsCpuForDetail(medium, high, "NNAPI"));
+        assertFalse(AccessibilityLegacyPipeline.needsCpuForDetail(high, high.toBuilder().build(), "NNAPI"));
+    }
+
     @Test public void backgroundQualityRequiresTheCpuAndNnapiProviderPair() {
         assertTrue(AccessibilityLegacyPipeline.supportsQualityPair("CPU", "NNAPI"));
         assertFalse(AccessibilityLegacyPipeline.supportsQualityPair("CPU", "CPU"));
