@@ -40,8 +40,8 @@ public final class ReplacementScrollPresentation {
         float x, y;
         long lastProducer, previousDx, previousDy, olderDx, olderDy;
         long discardedThrough = -1, trustedProducer, lastAdmittedAt;
-        Surface(SceneEngine.Region bounds, boolean nativeSpline, float density, float friction, long now) {
-            this.bounds = bounds; motion.reset(0, 0, now); motion.setNativeSpline(nativeSpline, density, friction, now);
+        Surface(SceneEngine.Region bounds, long now) {
+            this.bounds = bounds; motion.reset(0, 0, now);
             lastAdmittedAt = now;
         }
         Position at(long time) {
@@ -168,8 +168,7 @@ public final class ReplacementScrollPresentation {
         }
         if (surface == null) {
             if (surfaces.size() >= MAXIMUM_OWNERS) return false;
-            surface = new Surface(sample.reportedViewport, nativePackage && sample.ownerKind == ScrollMotionLedger.OwnerKind.RECYCLER_VIEW,
-                    density, friction, receipt.admittedAtMillis);
+            surface = new Surface(sample.reportedViewport, receipt.admittedAtMillis);
             surfaces.put(sample.owner, surface);
         }
         if (!surface.history.isEmpty() && sample.sourceAtMillis < surface.history.getLast().at) {
@@ -191,10 +190,8 @@ public final class ReplacementScrollPresentation {
                 sample.sourceAtMillis, sample.receivedAtMillis);
         if (absolute) surface.trustedProducer = sample.producer;
         if (duplicate) return false;
-        // Only this admitted owner's validated provider kind selects its trajectory. Existing
-        // setNativeSpline preserves the current displayed position on a genuine kind change.
         surface.motion.setNativeSpline(nativePackage && sample.ownerKind == ScrollMotionLedger.OwnerKind.RECYCLER_VIEW,
-                density, friction, receipt.admittedAtMillis);
+                density, friction);
         correctPendingTurn(surface, sample, dx, dy, receipt.admittedAtMillis);
         if (dx != null) surface.x -= dx;
         if (dy != null) surface.y -= dy;

@@ -48,7 +48,7 @@ public final class NativeScrollTrajectoryTest {
         for (int sign : new int[]{-1, 1}) {
             ViewportMotion motion = new ViewportMotion();
             motion.reset(0, 0, 900);
-            motion.setNativeSpline(true, 3, .015f, 900);
+            motion.setNativeSpline(true, 3, .015f);
             motion.addDelta(0, sign * 480, 1000, 1344, 2992, true, 1000);
             motion.addDelta(0, sign * 480, 1220, 1344, 2992, true, 1100);
             float before = sign * motion.position(1325).y;
@@ -135,13 +135,40 @@ public final class NativeScrollTrajectoryTest {
             assertEquals(exact, t.position(2500), .001f);
         }
     }
+    @Test public void curveChangeWaitsForAnObservationOnEachAxis() {
+        for (boolean nativeFirst : new boolean[]{true, false}) {
+            for (int sign : new int[]{-1, 1}) {
+                ViewportMotion motion = new ViewportMotion();
+                ViewportMotion control = new ViewportMotion();
+                for (ViewportMotion m : new ViewportMotion[]{motion, control}) {
+                    m.reset(0, 0, 1000);
+                    m.setNativeSpline(nativeFirst, 1, .015f);
+                    for (int i = 1; i <= 2; i++) {
+                        m.addReportedDelta(0f, sign * 300f, 1003 + i * 100, 1000, 2000, 1000 + i * 100);
+                    }
+                }
+                assertTrue(Math.abs(motion.position(1256).y - sign * 600) > 100);
+                motion.setNativeSpline(!nativeFirst, 1, .015f);
+                motion.addReportedDelta(80f, null, 1256, 1000, 2000, 1255);
+                for (int time = 1256; time <= 2000; time += 8) {
+                    assertEquals(control.position(time).y, motion.position(time).y, .001f);
+                }
+                assertFalse(motion.isAnimating(2000));
+                assertEquals(80, motion.position(2000).x, .001f);
+                assertEquals(sign * 600, motion.position(2000).y, .001f);
+                motion.addReportedDelta(null, -sign * 200f, 2020, 1000, 2000, 2019);
+                assertEquals(sign * 400, motion.position(3000).y, .001f);
+            }
+        }
+    }
+
     @Test public void nativeStrategyRoutesThroughViewportMotionWithoutChangingCameraAuthority() {
         ViewportMotion t = new ViewportMotion();
         t.reset(0, 0, 1000);
-        t.setNativeSpline(true, 3, .015f, 1000);
+        t.setNativeSpline(true, 3, .015f);
         t.addDelta(0, 200, 1120, 1080, 2400, true, 1100);
         assertEquals(200, t.position(1120).y, .001f);
-        t.setNativeSpline(false, 3, .015f, 1121);
+        t.setNativeSpline(false, 3, .015f);
         assertEquals(200, t.position(1121).y, .001f);
     }
     @Test public void splineNeedsAnIndependentThirdIntervalAndThenTracksItsPhysicalContinuation() {

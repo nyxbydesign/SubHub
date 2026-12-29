@@ -20,9 +20,9 @@ public final class ViewportMotion {
     private final Axis x = new Axis();
     private final Axis y = new Axis();
 
-    public void setNativeSpline(boolean enabled, float density, float friction, long now) {
-        x.setNativeSpline(enabled, density, friction, now);
-        y.setNativeSpline(enabled, density, friction, now);
+    public void setNativeSpline(boolean enabled, float density, float friction) {
+        x.setNativeSpline(enabled, density, friction);
+        y.setNativeSpline(enabled, density, friction);
     }
 
     public void reset(float x, float y, long nowMillis) {
@@ -115,7 +115,7 @@ public final class ViewportMotion {
 
     private static final class Axis {
         private final EventScrollTrajectory eventTrajectory = new EventScrollTrajectory();
-        private NativeScrollTrajectory nativeTrajectory;
+        private NativeScrollTrajectory nativeTrajectory, selectedNative;
         private boolean eventMode;
         private float exact;
         private float segmentStart;
@@ -132,13 +132,12 @@ public final class ViewportMotion {
         private long absoluteSourceMillis = -1L;
         private long absoluteReadStartMillis, measurementOriginMillis, lastAuthoritySourceMillis;
 
-        void setNativeSpline(boolean enabled, float density, float friction, long now) {
-            if (enabled == (nativeTrajectory != null)) return;
-            float displayed = position(now);
-            eventTrajectory.reset(displayed, 0, now);
-            nativeTrajectory = enabled ? new NativeScrollTrajectory(density, friction) : null;
-            if (nativeTrajectory != null) nativeTrajectory.reset(displayed, now);
-            // Keep authoritative camera and current displayed position intact on a mode switch.
+        void setNativeSpline(boolean enabled, float density, float friction) {
+            // A provider can report just one axis. Keep the other axis on its
+            // existing trajectory until a measurement actually replaces it.
+            if (enabled != (selectedNative != null)) {
+                selectedNative = enabled ? new NativeScrollTrajectory(density, friction) : null;
+            }
         }
 
         boolean acceptsMeasurement(float value, long readStart, long sourceMillis, int viewportSize) {
@@ -297,7 +296,9 @@ public final class ViewportMotion {
                 return;
             }
 
-            if (!eventMode) {
+            if (!eventMode || nativeTrajectory != selectedNative) {
+                if (nativeTrajectory != selectedNative) velocityBefore = 0f;
+                nativeTrajectory = selectedNative;
                 eventTrajectory.reset(displayedBefore, velocityBefore, sampleMillis);
                 if (nativeTrajectory != null) nativeTrajectory.reset(displayedBefore, sampleMillis);
             }

@@ -47,7 +47,7 @@ public final class ReplacementOwnerCurveSelectionTest {
 
     private static double reference(boolean nativeCurve, long at) {
         ViewportMotion motion = new ViewportMotion(); motion.reset(0, 0, 1003);
-        motion.setNativeSpline(nativeCurve, 1, .015f, 1003);
+        motion.setNativeSpline(nativeCurve, 1, .015f);
         for (int n = 0; n < 3; n++) motion.addReportedDelta(0f, n == 0 ? 0f : -300f,
                 1003 + n * 100, 400, 2000, 1000 + n * 100);
         return 600 + motion.position(at).y;
@@ -125,6 +125,25 @@ public final class ReplacementOwnerCurveSelectionTest {
         assertEquals(ScrollMotionLedger.Admission.GAP, refused.admission);
         assertEquals(ScrollMotionLedger.Refusal.CONFLICT, refused.refusal);
     }
+    @Test public void horizontalReportCannotFreezeThePreviousVerticalForecast() {
+        for (var first : new ScrollMotionLedger.OwnerKind[]{RECYCLER, OTHER}) {
+            Driver driver = new Driver("com.twitter.android");
+            driver.seed(first);
+            double moving = driver.top(1256);
+            assertTrue(moving < -100);
+            var horizontal = new ScrollMotionLedger.Sample(SCOPE, ++driver.delivery, 10, 1,
+                    1253, 1253, 1254, 1255, ScrollMotionLedger.Coordinate.absolute(40),
+                    ScrollMotionLedger.Coordinate.unknown(), OWNER, first == OTHER ? RECYCLER : OTHER);
+            var receipt = driver.ledger.observe(horizontal, 1256);
+            assertEquals(ScrollMotionLedger.Admission.UNKNOWN, receipt.admission);
+            assertTrue(driver.presentation.observe(receipt));
+            assertEquals(moving, driver.top(1256), .001);
+            assertEquals(0, driver.top(2000), .001);
+            assertEquals(60, driver.presentation.pose(driver.mask, 2000).region.left, .001);
+            assertFalse(driver.presentation.isAnimating(2000));
+        }
+    }
+
     @Test public void providerClassMappingDoesNotBroadenTheExactAllowlist() {
         assertEquals(RECYCLER, ScrollMotionLedger.OwnerKind.fromProviderClass(new StringBuilder("androidx.recyclerview.widget.RecyclerView")));
         for (String name : new String[]{"android.support.v7.widget.RecyclerView", "androidx.recyclerview.widget.RecyclerView$Child",

@@ -662,7 +662,7 @@ final class CensorOverlayView extends View {
     void setNativeScrollSpline(boolean enabled) {
         lastSceneSampleMillis = -1L;
         viewportMotion.setNativeSpline(enabled, getResources().getDisplayMetrics().density,
-                android.view.ViewConfiguration.getScrollFriction(), SystemClock.uptimeMillis());
+                android.view.ViewConfiguration.getScrollFriction());
     }
 
     void offsetContent(int deltaX, int deltaY) {
