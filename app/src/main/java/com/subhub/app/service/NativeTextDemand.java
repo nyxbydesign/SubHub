@@ -12,6 +12,11 @@ final class NativeTextDemand {
     private Scan pending = Scan.FRESH;
     private long retryAt;
 
+    static boolean ownsRoot(String selectedPackage, int selectedWindow, CharSequence rootPackage, int rootWindow) {
+        return selectedWindow >= 0 && selectedWindow == rootWindow && !selectedPackage.isEmpty()
+                && rootPackage != null && selectedPackage.contentEquals(rootPackage);
+    }
+
     synchronized void request() {
         pending = Scan.FRESH;
     }

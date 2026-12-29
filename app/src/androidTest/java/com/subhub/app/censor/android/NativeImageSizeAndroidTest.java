@@ -1161,6 +1161,67 @@ public final class NativeImageSizeAndroidTest {
         @Override public void close() { for (Bitmap pixels : new Bitmap[]{source, scratch, composed}) if (pixels != null && !pixels.isRecycled()) pixels.recycle(); }
     }
 
+    @Test public void liveLegacySamePackageWindowsDoNotShareText() throws Exception {
+        show("text", null, true);
+        await("Positive caption tracked", 20000, () -> liveDiagnostics().optInt("textTracks") > 0);
+        Object pipeline = livePipeline();
+        Object overlay = field(pipeline, "overlay");
+        Object view = field(overlay, "view");
+        var selected = (java.util.concurrent.atomic.AtomicInteger) field(pipeline, "activeApplicationWindowId");
+        int first = selected.get();
+        assertTrue(first >= 0);
+        long firstEpoch = liveDiagnostics().getLong("epoch");
+        await("First window has a displayed caption", () -> windowHasText(view, selected, first, true));
+        records.put(new JSONObject().put("phase", "first").put("window", first).put("epoch", firstEpoch));
+
+        Intent other = new Intent().setClassName(targetPackage, ProductTargetFixtureActivity.class.getName())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra("captionGroup", true).putExtra("label", "Target");
+        int second;
+        long secondEpoch;
+        try {
+            start(other);
+            await("Safe window selected in the same package", () -> selected.get() >= 0 && selected.get() != first
+                    && windowHasText(view, selected, selected.get(), false));
+            second = selected.get();
+            JSONObject safe = liveDiagnostics();
+            secondEpoch = safe.getLong("epoch");
+            assertTrue(secondEpoch > firstEpoch);
+            assertSame(overlay, field(livePipeline(), "overlay"));
+            assertEquals(0, safe.getInt("textTracks"));
+            await("Fresh capture in safe window", () ->
+                    liveDiagnostics().optLong("decisions") > safe.optLong("decisions"));
+            assertTrue(windowHasText(view, selected, second, false));
+            assertEquals(secondEpoch, liveDiagnostics().getLong("epoch"));
+            records.put(new JSONObject().put("phase", "second").put("window", second).put("epoch", secondEpoch));
+        } finally {
+            start(new Intent(other).putExtra("finish", true));
+        }
+
+        // Returning to the original activity must restore text without a synthetic content event.
+        await("Caption detected again on return", 20000, () -> selected.get() >= 0 && selected.get() != second
+                && liveDiagnostics().optInt("textTracks") > 0 && windowHasText(view, selected, selected.get(), true));
+        assertSame(overlay, field(livePipeline(), "overlay"));
+        long returned = liveDiagnostics().getLong("epoch");
+        assertTrue(returned > secondEpoch);
+        records.put(new JSONObject().put("phase", "return").put("window", selected.get()).put("epoch", returned));
+        passed = true;
+    }
+
+    private boolean windowHasText(Object view, java.util.concurrent.atomic.AtomicInteger selected, int expected, boolean present) {
+        AccessibilityNodeInfo root = ui.getRootInActiveWindow();
+        if (root == null) return false;
+        try {
+            if (root.getWindowId() != expected || root.getPackageName() == null
+                    || !targetPackage.contentEquals(root.getPackageName())) return false;
+        } finally { root.recycle(); }
+        var state = new java.util.concurrent.FutureTask<Boolean>(() -> selected.get() == expected
+                && (((java.util.List<?>) field(view, "textTracks")).size() > 0) == present);
+        instrumentation.runOnMainSync(state);
+        try { return state.get(); }
+        catch (Exception failure) { throw new IllegalStateException(failure); }
+    }
+
     @Test public void liveLegacyPositiveToSmallRetiresVisualButKeepsText() throws Exception {
         String expected = preparePositive();
         android.util.Log.i("NativeImageSizeFixture", "NATIVE_IMAGE_LIVE_CASE schema=1 phase=POSITIVE_BEGIN");

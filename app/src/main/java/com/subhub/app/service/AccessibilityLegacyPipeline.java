@@ -1632,7 +1632,10 @@ final class AccessibilityLegacyPipeline {
             int activeWindowId = liveWindow == null ? -1 : liveWindow.windowId;
             String livePackage = liveWindow == null ? "" : liveWindow.packageName;
             if (activeWindowId >= 0 && livePackage.equals(foregroundPackage)) {
-                acceptApplicationWindow(activeWindowId);
+                if (activeWindowId != activeApplicationWindowId.get()) {
+                    handOffWindowChange(requestId, requestedEpoch, livePackage, activeWindowId);
+                    return;
+                }
                 ensureProvisionalScrollSurface(livePackage, activeWindowId);
             }
             AppModeManager mode = new AppModeManager(host);
@@ -4770,7 +4773,10 @@ final class AccessibilityLegacyPipeline {
                 root = accessibilityTextRoot();
                 long rootReadyUptime = SystemClock.uptimeMillis();
                 if (!isCurrentTextRequest(epoch, config)) return;
-                if (root == null) {
+                if (root == null || !NativeTextDemand.ownsRoot(foregroundPackage, activeApplicationWindowId.get(),
+                        root.getPackageName(), root.getWindowId())) {
+                    // Android may report an overlay as active while capture still targets the app.
+                    // An unrelated tree is unavailable evidence, never a negative text scan.
                     textDemand.missingRoot(demand, rootReadyUptime + MIN_TEXT_REFRESH_MS);
                     return;
                 }
@@ -5957,7 +5963,6 @@ final class AccessibilityLegacyPipeline {
             return;
         }
         acceptForegroundPackage(confirmedPackage, System.currentTimeMillis());
-        if (liveWindow != null) activeApplicationWindowId.set(liveWindow.windowId);
     }
 
     private void handleProductAccessibilityEvent(AccessibilityEvent event) {
@@ -5995,13 +6000,34 @@ final class AccessibilityLegacyPipeline {
         }
     }
 
-    private void acceptApplicationWindow(int windowId) {
+    // Keep the lookup reserved until main has retired the old window. No screenshot was
+    // dispatched, so the next lookup may run immediately and must obtain its own live root.
+    void handOffWindowChange(long requestId, long epoch, String packageName, int windowId) {
+        Runnable release = () -> finishScreenshotRequest(requestId);
+        if (!main.post(() -> {
+            try {
+                if (isCurrentCapture(epoch) && packageName.equals(foregroundPackage)) {
+                    acceptApplicationWindow(windowId);
+                }
+            } finally {
+                release.run();
+            }
+        }, release)) release.run();
+    }
+
+    /** Main owns window changes. Unlike a provisional reload, a new window has no shared coordinates. */
+    void acceptApplicationWindow(int windowId) {
         if (windowId < 0) return;
         int previous = activeApplicationWindowId.getAndSet(windowId);
-        if (previous >= 0 && previous != windowId) {
-            invalidateWorldCache("application-window-change");
-            lastScrollTraceEventUptime = 0L;
+        if (windowId == previous) return;
+        if (recognitionActive && previous >= 0) {
+            captureEpoch.invalidate();
+            resetScrollCompensation("application-window-change");
+            dwellTracker.clear();
+            if (overlay != null) overlay.clear();
+            clearPopupDetections();
         }
+        if (recognitionActive) requestTextRefresh();
     }
 
     // The window event runs on main. Retire the displayed copy before a new document can
@@ -6044,6 +6070,7 @@ final class AccessibilityLegacyPipeline {
         long document;
         synchronized (cameraState) {
             synchronized (worldCacheLock) {
+                if (windowId != activeApplicationWindowId.get() || !packageName.equals(foregroundPackage)) return;
                 if (activeScrollSurfaceKey != null && !activeScrollSurfaceKey.isEmpty()) return;
                 removed = contentSpaceRegionCache.clear();
                 qualityBackfillCoordinator.clear();
@@ -6230,6 +6257,7 @@ final class AccessibilityLegacyPipeline {
                 + " selected="
                 + appMode.isCensorPackage(foregroundPackage)
                 + " settingsPackage=" + settingsPackage);
+        if (shouldRun) acceptApplicationWindow(live.windowId);
         if (shouldRun && !recognitionActive) activateRecognition();
         else if (!shouldRun && recognitionActive) deactivateRecognition();
         syncPopupParticipation(

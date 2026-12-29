@@ -293,6 +293,146 @@ public final class SceneMotionIntegrationAndroidTest {
         assertEquals(1, service.acceptOcr(resized, List.of(), start + 17_600).getBridgedConfirmed());
     }
 
+    @Test public void differentWindowInSameAppRetiresNativeTextBeforeNewPublication() throws Exception {
+        var service = freshPipeline();
+        var instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation();
+        var context = instrumentation.getTargetContext();
+        var attach = android.content.ContextWrapper.class.getDeclaredMethod("attachBaseContext", android.content.Context.class);
+        attach.setAccessible(true);
+        attach.invoke(field(service, "host"), context);
+        AccessibilityPipelineFixture.set(service, "running", true);
+        AccessibilityPipelineFixture.set(service, "foregroundPackage", "synthetic.chat");
+        AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
+        AccessibilityPipelineFixture.set(service, "textSmutConfig",
+                new com.subhub.app.detection.text.TextSmutConfig(true, 1, null));
+        var publish = AccessibilityLegacyPipeline.class.getDeclaredMethod("publishTextLane",
+                long.class, String.class, long.class, long.class, long.class);
+        publish.setAccessible(true);
+        var overlay = new com.subhub.app.overlay.OverlayController(context);
+        var lines = List.of(new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", .95f,
+                new BBox(30, 120, 180, 20), true, false));
+        var evidence = nativeEvidence(service);
+        try {
+            AccessibilityPipelineFixture.set(service, "overlay", overlay);
+            Object view = field(overlay, "view");
+            var check = new java.util.concurrent.FutureTask<Void>(() -> {
+                service.acceptApplicationWindow(17);
+                var old = nativeFrame(service);
+                var first = service.acceptNativeScan(old, old.content(), lines, false);
+                assertEquals(1, service.confirmNativeScan(first, lines).getNewlyConfirmedCandidates());
+                overlay.updateWorldText(lines, 500, 1000, 0, 0, 500, 1000);
+                var shown = field(view, "textTracks");
+                assertEquals(1, ((List<?>) shown).size());
+                var pending = service.acceptNativeScan(old, old.content(), List.of(lines.get(0),
+                        new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", .95f,
+                                new BBox(30, 300, 180, 20), true, false)), false);
+                service.acceptApplicationWindow(17);
+                assertTrue(evidence.awaits(pending));
+                assertSame(shown, field(view, "textTracks"));
+                publish.invoke(service, old.epoch(), "accessibility", old.motion(), old.scene(), old.content());
+                service.acceptApplicationWindow(18);
+                assertTrue("Previous window caption still displayed", ((List<?>) field(view, "textTracks")).isEmpty());
+                assertSame(TextDetectionSnapshot.EMPTY, evidence.snapshot());
+                assertNull(service.confirmNativeScan(pending, lines));
+                assertNull(service.acceptNativeScan(old, old.content(), lines, false));
+                var fresh = nativeFrame(service);
+                var next = service.acceptNativeScan(fresh, fresh.content(), lines, false);
+                assertTrue(next.result().needsConfirmation());
+                assertEquals(1, service.confirmNativeScan(next, lines).getNewlyConfirmedCandidates());
+                publish.invoke(service, fresh.epoch(), "accessibility", fresh.motion(), fresh.scene(), fresh.content());
+                return null;
+            });
+            instrumentation.runOnMainSync(check);
+            check.get();
+            instrumentation.waitForIdleSync();
+            assertEquals(1, ((List<?>) field(view, "textTracks")).size());
+            assertEquals(nativeFrame(service).scene(), evidence.snapshot().sceneGeneration);
+        } finally {
+            AccessibilityPipelineFixture.set(service, "overlay", null);
+            instrumentation.runOnMainSync(overlay::close);
+        }
+    }
+
+    @Test public void differentWindowInSameAppRejectsOldOcrEvenWithIdenticalText() throws Exception {
+        var service = freshPipeline();
+        AccessibilityPipelineFixture.set(service, "running", true);
+        AccessibilityPipelineFixture.set(service, "foregroundPackage", "synthetic.chat");
+        AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
+        AccessibilityPipelineFixture.set(service, "detectorConfig", DetectorConfig.builder().inferenceThreads(4).build());
+        var config = new com.subhub.app.detection.text.TextSmutConfig(true, 1, null);
+        AccessibilityPipelineFixture.set(service, "textSmutConfig", config);
+        var lines = List.of(new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut", .95f,
+                new BBox(30, 120, 180, 20), true, false));
+        var check = new java.util.concurrent.FutureTask<Void>(() -> {
+            service.acceptApplicationWindow(17);
+            var old = nativeFrame(service);
+            var a = new ScreenshotOcr.Source(ocr(service).bind(old.epoch(), old.scene(), config),
+                    old.motion(), 0, 0, 500, 1000, CaptureViewport.FULL);
+            long now = SystemClock.uptimeMillis();
+            assertTrue(service.acceptOcr(a, lines, now).needsConfirmation());
+            service.acceptApplicationWindow(17);
+            assertEquals(1, service.acceptOcr(a, lines, now + 1).getConfirmedPresent());
+            service.acceptApplicationWindow(18);
+            assertNull("OCR from the previous window was accepted", service.acceptOcr(a, lines, now + 2));
+            var fresh = nativeFrame(service);
+            var b = new ScreenshotOcr.Source(ocr(service).bind(fresh.epoch(), fresh.scene(), config),
+                    fresh.motion(), 0, 0, 500, 1000, CaptureViewport.FULL);
+            assertTrue(service.acceptOcr(b, lines, now + 3).needsConfirmation());
+            assertNull(service.acceptOcr(a, List.of(), now + 4));
+            assertEquals(1, service.acceptOcr(b, lines, now + 5).getConfirmedPresent());
+            return null;
+        });
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync(check);
+        check.get();
+    }
+
+    @Test public void windowLookupHandsOffOnceAndCannotReopenAReplacedWindow() throws Exception {
+        var service = freshPipeline();
+        var instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation();
+        var epoch = (CaptureEpoch) field(service, "captureEpoch");
+        var window = (java.util.concurrent.atomic.AtomicInteger) field(service, "activeApplicationWindowId");
+        var scheduler = new AccessibilityCaptureScheduler(SystemClock::uptimeMillis,
+                (action, delay) -> () -> {}, () -> fail("No platform capture in this fixture"), 334);
+        AccessibilityPipelineFixture.set(service, "screenshotScheduler", scheduler);
+        AccessibilityPipelineFixture.set(service, "running", true);
+        AccessibilityPipelineFixture.set(service, "foregroundPackage", "synthetic.chat");
+        AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
+        var tracker = new ObjectTracker(DetectorConfig.builder().build());
+        AccessibilityPipelineFixture.set(service, "tracker", tracker);
+        instrumentation.runOnMainSync(() -> service.acceptApplicationWindow(17));
+        tracker.update(List.of(face(40)));
+        assertEquals(1, tracker.activeTracks().size());
+        service.commitScrollMotion(0, -180, null, 1, 2);
+        var old = nativeFrame(service);
+        assertEquals(180L, old.y());
+        scheduler.start();
+        try {
+            long request = scheduler.acquire(SystemClock.uptimeMillis());
+            assertTrue(request > 0);
+            service.handOffWindowChange(request, old.epoch(), "synthetic.chat", 18);
+            instrumentation.waitForIdleSync();
+            assertFalse(scheduler.inFlight());
+            assertEquals(-1L, scheduler.lastDispatchMillis());
+            assertEquals(18, window.get());
+            assertTrue(tracker.activeTracks().isEmpty());
+            assertEquals(0L, service.scrollSnapshot().y());
+            assertNotEquals(old.epoch(), epoch.token());
+            instrumentation.runOnMainSync(() -> service.acceptApplicationWindow(17));
+            var returned = nativeFrame(service);
+            tracker.update(List.of(face(60)));
+            long delayed = scheduler.acquire(SystemClock.uptimeMillis());
+            assertTrue(delayed > request);
+            service.handOffWindowChange(delayed, old.epoch(), "synthetic.chat", 18);
+            instrumentation.waitForIdleSync();
+            assertFalse(scheduler.inFlight());
+            assertEquals(17, window.get());
+            assertEquals(returned, nativeFrame(service));
+            assertEquals(1, tracker.activeTracks().size());
+        } finally {
+            scheduler.stop();
+        }
+    }
+
     @Test public void sameWindowReloadRejectsOldOcrAndRequiresFreshConfirmation() throws Exception {
         var service = freshPipeline();
         AccessibilityPipelineFixture.set(service, "running", true);

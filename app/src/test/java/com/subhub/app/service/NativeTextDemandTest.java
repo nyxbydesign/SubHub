@@ -6,6 +6,15 @@ import static com.subhub.app.service.NativeTextDemand.Scan.*;
 import static org.junit.Assert.*;
 
 public final class NativeTextDemandTest {
+    @Test public void onlyTheSelectedApplicationWindowCanSupplyNativeText() {
+        assertTrue(NativeTextDemand.ownsRoot("chat", 0, new StringBuilder("chat"), 0));
+        assertFalse(NativeTextDemand.ownsRoot("chat", 7, "chat", 8));
+        assertFalse(NativeTextDemand.ownsRoot("chat", 7, "overlay", 7));
+        assertFalse(NativeTextDemand.ownsRoot("chat", -1, "chat", -1));
+        assertFalse(NativeTextDemand.ownsRoot("chat", 7, null, 7));
+        assertFalse(NativeTextDemand.ownsRoot("", 7, "", 7));
+    }
+
     @Test public void contentDeadlineSurvivesTimerDeliveryAndAQueuedWorker() {
         NativeTextDemand demand = new NativeTextDemand();
         assertEquals(80L, demand.contentChanged(10_000L));
