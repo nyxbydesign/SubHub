@@ -2019,65 +2019,75 @@ final class AccessibilityLegacyPipeline {
                     nowUptime, qualityContention.until())
                     && (concurrentQuality || motionSettled && qualitySchedule.refinementDue(
                     nowUptime, lastMotionUptime, reported, fastFrames.hasPending()));
+            boolean retainSourceFrame = overlayNeedsSourceFrame;
             int fastFrameResolution = fastInferenceFrameResolution(
-                    currentConfig, splitInference, overlayNeedsSourceFrame);
+                    currentConfig, splitInference, retainSourceFrame);
             // Bind the tensor shape to these pixels before enqueue. A later scroll can
             // change publication geometry, but must never resample this frame a second time.
             // Capture can beat CPU initialization. Prepare the first settled Medium
             // input without waiting. detectFastFrame still checks the actual provider.
             int[] settledInput = captureWindow && captureTime.valid && normalSource
-                    && !overlayNeedsSourceFrame && splitInference
+                    && !retainSourceFrame && splitInference
                     && (warming && !reported || readyFast != null && "CPU".equals(readyFast.getActiveProvider()))
                     && !rectangularFastInputDisabled.get()
                     ? VisualInferencePolicy.settledInput(pixelWidth, pixelHeight, currentConfig,
                             motionSettled, !capturePhase.phaseUncertain, reported) : null;
             if (settledInput != null) fastFrameResolution = Math.max(settledInput[0], settledInput[1]);
-            traceCaptureStage(requestedAtUptimeMillis, "prepare-start");
-            // Only the original source may back quality crops. FAST keeps model-sized pixels.
-            boolean shareQuality = qualityRefine && qualityReadback.get() == null;
-            // Readiness can change during FAST preparation. Retain the source through the
-            // callback when OCR is configured, and decide admission only after FAST enqueue.
-            TextSmutConfig text = textSmutConfig;
-            boolean shareOcr = usesScreenshotOcr(currentConfig) && text != null && text.isEnabled()
-                    && Math.max(pixelWidth, pixelHeight) > fastFrameResolution;
-            // FAST and OCR may still read directly while a deferred crop owns the first copy.
-            boolean directCandidate = !readForMotion && (!qualityRefine || shareQuality)
-                    && sharedReadback == null && captureWindow
-                    && captureTime.valid;
-            if (directCandidate && Build.VERSION.SDK_INT >= 34) {
-                sharedReadback = windowReadback.forWindow(buffer, result.getColorSpace(),
-                        qualityRefine ? null : qualityReadback.get());
+            // Geometry, timing and text still travel through the same scene even when
+            // nothing downstream consumes a detector-sized bitmap.
+            Bitmap captureSource = null;
+            if (requiresFastBitmap(currentConfig, retainSourceFrame, normalSource, rowMotionShadow)) {
+                traceCaptureStage(requestedAtUptimeMillis, "prepare-start");
+                // Only the original source may back quality crops. FAST keeps model-sized pixels.
+                boolean shareQuality = qualityRefine && qualityReadback.get() == null;
+                // Readiness can change during FAST preparation. Retain the source through the
+                // callback when OCR is configured, and decide admission only after FAST enqueue.
+                TextSmutConfig text = textSmutConfig;
+                boolean shareOcr = usesScreenshotOcr(currentConfig) && text != null && text.isEnabled()
+                        && Math.max(pixelWidth, pixelHeight) > fastFrameResolution;
+                // FAST and OCR may still read directly while a deferred crop owns the first copy.
+                boolean directCandidate = !readForMotion && (!qualityRefine || shareQuality)
+                        && sharedReadback == null && captureWindow
+                        && captureTime.valid;
+                if (directCandidate && Build.VERSION.SDK_INT >= 34) {
+                    sharedReadback = windowReadback.forWindow(buffer, result.getColorSpace(),
+                            qualityRefine ? null : qualityReadback.get());
+                }
+                // Wrapping a hardware buffer also registers its allocation with Android.
+                // Direct window reads already own the callback pixels needed by FAST and OCR.
+                if (wrapped == null && sharedReadback == null) {
+                    wrapped = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
+                    if (wrapped == null) return;
+                }
+                boolean shareFast = shareQuality || (sharedReadback == null
+                        ? shareOcr : sharedReadback.direct() || mayShareCpuReadback(imageSource, requestedWindowId));
+                if (shareFast && sharedReadback == null) {
+                    sharedReadback = InferenceBitmapPreparer.shareSrgbReadback(wrapped);
+                }
+                captureSource = sharedReadback == null ? wrapped : sharedReadback.source();
+                InferenceBitmapPreparer.Prepared prepared = InferenceBitmapPreparer.prepare(
+                        captureSource, fastFrameResolution, retainSourceFrame, shareFast ? sharedReadback : null,
+                        fastRaster);
+                if (prepared == null) return;
+                frame = prepared.bitmap;
+                if (BuildConfig.DEBUG) {
+                    CensorLabLog.i(TAG, "CAPTURE_PREPARE id=" + requestedAtUptimeMillis
+                            + " scaleUs=" + prepared.scaleNanos / 1_000L
+                            + " readbackUs=" + prepared.readbackNanos / 1_000L
+                            + " hardwareReadback=" + prepared.hardwareReadback
+                            + " directWindow=" + (sharedReadback != null && sharedReadback.direct())
+                            + (sampleUs >= 0L && shareFast && motionSource == captureSource
+                                    ? " motionSharedUs=" + sampleUs : "")
+                            + " source=" + prepared.sourceWidth + 'x' + prepared.sourceHeight
+                            + " output=" + prepared.bitmap.getWidth() + 'x'
+                            + prepared.bitmap.getHeight());
+                }
+                traceCaptureStage(requestedAtUptimeMillis, "prepare-end");
+            } else if (warmScreenshotOcr(currentConfig, textScope.config())) {
+                // OCR reads the original pixels only after its own admission checks.
+                if (wrapped == null) wrapped = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
+                captureSource = wrapped;
             }
-            // Wrapping a hardware buffer also registers its allocation with Android.
-            // Direct window reads already own the callback pixels needed by FAST and OCR.
-            if (wrapped == null && sharedReadback == null) {
-                wrapped = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
-                if (wrapped == null) return;
-            }
-            boolean shareFast = shareQuality || (sharedReadback == null
-                    ? shareOcr : sharedReadback.direct() || mayShareCpuReadback(imageSource, requestedWindowId));
-            if (shareFast && sharedReadback == null) {
-                sharedReadback = InferenceBitmapPreparer.shareSrgbReadback(wrapped);
-            }
-            Bitmap fastSource = sharedReadback == null ? wrapped : sharedReadback.source();
-            InferenceBitmapPreparer.Prepared prepared = InferenceBitmapPreparer.prepare(
-                    fastSource, fastFrameResolution, overlayNeedsSourceFrame, shareFast ? sharedReadback : null,
-                    fastRaster);
-            if (prepared == null) return;
-            frame = prepared.bitmap;
-            if (BuildConfig.DEBUG) {
-                CensorLabLog.i(TAG, "CAPTURE_PREPARE id=" + requestedAtUptimeMillis
-                        + " scaleUs=" + prepared.scaleNanos / 1_000L
-                        + " readbackUs=" + prepared.readbackNanos / 1_000L
-                        + " hardwareReadback=" + prepared.hardwareReadback
-                        + " directWindow=" + (sharedReadback != null && sharedReadback.direct())
-                        + (sampleUs >= 0L && shareFast && motionSource == fastSource
-                                ? " motionSharedUs=" + sampleUs : "")
-                        + " source=" + prepared.sourceWidth + 'x' + prepared.sourceHeight
-                        + " output=" + prepared.bitmap.getWidth() + 'x'
-                        + prepared.bitmap.getHeight());
-            }
-            traceCaptureStage(requestedAtUptimeMillis, "prepare-end");
             if (rowMotionShadow) {
                 long rowStarted = SystemClock.uptimeMillis();
                 long rowCpuStarted = android.os.Debug.threadCpuTimeNanos();
@@ -2096,18 +2106,18 @@ final class AccessibilityLegacyPipeline {
                     frame.getPixels(rowPixels,0,fw,0,0,fw,fh);
                     RowMotionObserver.Sample rowSample=rowMotionObserver.observe(rowPixels,fw,fh,
                             fh/5,fh*19/20,new RowMotionObserver.Scope(requestedEpoch,
-                            requestedDocumentEpoch,requestedWindowId,prepared.sourceWidth,prepared.sourceHeight),
+                            requestedDocumentEpoch,requestedWindowId,pixelWidth,pixelHeight),
                             capturePhase.screenshotUptimeMillis,
                             lastScrollTraceEventUptime>0 && SystemClock.uptimeMillis()-lastScrollTraceEventUptime<750);
                     CensorLabLog.i(TAG,"ROW_MOTION accepted="+rowSample.accepted
                             +" previousMs="+rowSample.previousTime+" currentMs="+rowSample.currentTime
                             +" dyMilliPx="+Math.round(rowSample.dy*1000)+" bands="+rowSample.bands
-                            +" preparedHeight="+fh+" sourceHeight="+prepared.sourceHeight
+                            +" preparedHeight="+fh+" sourceHeight="+pixelHeight
                             +" costMs="+(SystemClock.uptimeMillis()-rowStarted)
                             +" cpuUs="+(android.os.Debug.threadCpuTimeNanos()-rowCpuStarted)/1000);
                     VisualCameraShadow.Result cameraSample = visualCameraShadow.observe(
                             new RowMotionObserver.Scope(requestedEpoch, requestedDocumentEpoch,
-                                    requestedWindowId, prepared.sourceWidth, prepared.sourceHeight),
+                                    requestedWindowId, pixelWidth, pixelHeight),
                             rowSample, fh, sourceScrollY, captureTime);
                     CensorLabLog.i(TAG, "ROW_CAMERA previousMs=" + rowSample.previousTime
                             + " currentMs=" + rowSample.currentTime
@@ -2138,16 +2148,18 @@ final class AccessibilityLegacyPipeline {
             traceCaptureStage(requestedAtUptimeMillis, "scene-staged");
             InferenceFrame inferenceFrame = new InferenceFrame(
                     frame, request, sourceScrollX,
-                    sourceScrollY, prepared.sourceWidth, prepared.sourceHeight,
-                    prepared.retainedSourceFrame, captureTime, inferenceSurfaceKey, scene, projection, settledInput);
+                    sourceScrollY, pixelWidth, pixelHeight,
+                    retainSourceFrame, captureTime, inferenceSurfaceKey, scene, projection, settledInput);
             frame = null; // enqueueInference takes ownership, including on refusal.
             long submittedFastSequence = enqueueInference(inferenceFrame);
             if (submittedFastSequence != Long.MIN_VALUE) {
                 screenshotScheduler.inferenceSubmitted(screenshotRequestId, motionSettled);
             }
-            maybeRequestOcr(fastSource, sharedReadback, requestedAtUptimeMillis,
-                    textScope, sourceScrollX, sourceScrollY,
-                    inferenceMotionGeneration, currentConfig, projection, false);
+            if (captureSource != null) {
+                maybeRequestOcr(captureSource, sharedReadback, requestedAtUptimeMillis,
+                        textScope, sourceScrollX, sourceScrollY,
+                        inferenceMotionGeneration, currentConfig, projection, false);
+            }
             // Transfer just one source. With software pixels, callback cleanup
             // still owns the hardware wrapper and the native screenshot lease.
             if (submittedFastSequence != Long.MIN_VALUE && scene.qualityExpected) {
@@ -3329,6 +3341,12 @@ final class AccessibilityLegacyPipeline {
 
     private void runInference(InferenceFrame candidate) throws Exception {
         DetectorConfig config = detectorConfig;
+        // A queued text scene cannot supply pixels to newly enabled media or effects.
+        if (candidate.frame == null && requiresFastBitmap(config, overlayNeedsSourceFrame,
+                captureEpoch.allowsNormalEffects(candidate.epoch), rowMotionShadow)) {
+            invalidateScene(candidate.scene, "missing-frame-after-settings-change");
+            return;
+        }
         if (config != null && config.getEnabledCategories().isEmpty()) {
             processFastFrame(candidate, null, config);
             return;
@@ -3957,6 +3975,12 @@ final class AccessibilityLegacyPipeline {
     static boolean supportsDetailInference(DetectorConfig config) {
         return config != null && !config.getEnabledCategories().isEmpty() && config.getInferenceThreads() >= 3
                 && config.getInferenceResolution() > FAST_INFERENCE_RESOLUTION;
+    }
+
+    static boolean requiresFastBitmap(DetectorConfig config, boolean sourceFrameRequired,
+            boolean normalSource, boolean observeRows) {
+        return sourceFrameRequired || !normalSource || observeRows
+                || config == null || !config.getEnabledCategories().isEmpty();
     }
 
     static int fastInferenceFrameResolution(

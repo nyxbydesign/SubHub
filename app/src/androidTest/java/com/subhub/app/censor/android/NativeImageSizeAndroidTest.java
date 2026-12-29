@@ -140,7 +140,8 @@ public final class NativeImageSizeAndroidTest {
                 instrumentation.runOnMainSync(() -> mode.save(true, Collections.emptySet()));
                 assertTrue(mode.getIncludedPackages().isEmpty()); assertFalse(mode.shouldRecognize(targetPackage));
             }
-            if ("liveLegacyMediaOffKeepsNativeTextActive".equals(testName.getMethodName())) configureMediaOff();
+            if ("liveLegacyMediaOffKeepsNativeTextActive".equals(testName.getMethodName())) configureMediaOff(false);
+            if ("liveLegacyMediaOffKeepsScreenshotOcrActive".equals(testName.getMethodName())) configureMediaOff(true);
             String product = new ComponentName(context, ScreenshotAccessibilityService.class).flattenToString();
             liveActivationOwned = true;
             secure(product, "1");
@@ -281,7 +282,7 @@ public final class NativeImageSizeAndroidTest {
         if (cleanup instanceof Exception) throw (Exception) cleanup;
     }
 
-    private void configureMediaOff() {
+    private void configureMediaOff(boolean screenshotOcr) {
         Map<String, Object> overrides = new LinkedHashMap<>();
         overrides.put(AppModeManager.KEY_ARMED, true);
         overrides.put(AppModeManager.KEY_CENSOR_ALL_APPS, false);
@@ -290,6 +291,7 @@ public final class NativeImageSizeAndroidTest {
         overrides.put(SettingsRepository.KEY_CAPTURE_METHOD, CaptureMethod.APP_MODE.preferenceValue());
         overrides.put(SettingsRepository.KEY_ENABLED_CATEGORIES, Set.of());
         overrides.put(SettingsRepository.KEY_TEXT_SMUT_ENABLED, true);
+        if (screenshotOcr) overrides.put(SettingsRepository.KEY_DETECTION_PRESET, "high");
 
         SharedPreferences settings = new SettingsRepository(context).preferences();
         Map<String, ?> before = settings.getAll();
@@ -319,6 +321,28 @@ public final class NativeImageSizeAndroidTest {
         else if (value instanceof String) editor.putString(key, (String) value);
         else if (value instanceof Set<?>) editor.putStringSet(key, (Set<String>) value);
         else throw new AssertionError("Unexpected owned fixture setting type");
+    }
+
+    @Test public void liveLegacyMediaOffKeepsScreenshotOcrActive() throws Exception {
+        show("ocr-text", null, true);
+        await("Real screenshot OCR publishes with Media Off", 30000, () -> {
+            JSONObject ocr = coldOcrDiagnostics();
+            return ocr.optLong("ocrRuns") >= 2 && ocr.optInt("lastOcrStable") > 0
+                    && liveDiagnostics().optInt("textTracks") > 0;
+        });
+        JSONObject image = liveDiagnostics(), ocr = coldOcrDiagnostics();
+        JSONArray tracks = actualOcrTextTracks();
+        records.put(new JSONObject().put("phase", "media-off-ocr").put("diagnostics", image)
+                .put("ocr", ocr).put("tracks", tracks));
+        assertTrue(tracks.length() > 0);
+        assertEquals(0, ocr.getInt("accessibilityCandidates"));
+        assertTrue(image.getLong("fastSequence") > 0L);
+        assertEquals(0L, image.getLong("decisions"));
+        assertFalse(image.getBoolean("firstVisualFramePublished"));
+        assertEquals(0L, image.getLong("sharedSrgbHardwareCopies"));
+        assertNull(field(livePipeline(), "fastDetector"));
+        assertNull(field(livePipeline(), "detector"));
+        passed = true;
     }
 
     @Test public void liveLegacyMediaOffKeepsNativeTextActive() throws Exception {

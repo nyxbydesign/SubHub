@@ -2320,6 +2320,9 @@ public final class ProductCensorSessionAndroidTest {
                     stats.load().getTotalBlocks() > 0 && textFramePublished(pipeline));
             assertNull(ProductCensorQualification.current());
             assertSinglePassFrame(pipeline);
+            JSONObject state = new JSONObject(ScreenshotAccessibilityService.nativeImageSizeDiagnostics());
+            assertTrue(state.getLong("fastSequence") > 0L);
+            assertEquals(0L, state.getLong("sharedSrgbHardwareCopies"));
             assertNull(censorField(pipeline, "fastDetector"));
             assertNull(censorField(pipeline, "detector"));
         } finally {

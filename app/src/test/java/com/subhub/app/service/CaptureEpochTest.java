@@ -394,6 +394,20 @@ public final class CaptureEpochTest {
                 high, true, false));
     }
 
+    @Test public void onlyOrdinaryTextScenesWithoutPixelConsumersCanOmitTheFastBitmap() {
+        for (DetectionPreset preset : new DetectionPreset[]{DetectionPreset.LOW, DetectionPreset.MEDIUM, DetectionPreset.HIGH}) {
+            DetectorConfig media = preset.applyTo(DetectorConfig.builder()).build();
+            DetectorConfig text = media.toBuilder().enabledCategories(java.util.Collections.emptySet()).build();
+            assertFalse(AccessibilityLegacyPipeline.requiresFastBitmap(text, false, true, false));
+            assertFalse(AccessibilityLegacyPipeline.supportsDetailInference(text));
+            assertTrue(AccessibilityLegacyPipeline.requiresFastBitmap(media, false, true, false));
+            assertTrue(AccessibilityLegacyPipeline.requiresFastBitmap(text, true, true, false));
+            assertTrue(AccessibilityLegacyPipeline.requiresFastBitmap(text, false, false, false));
+            assertTrue(AccessibilityLegacyPipeline.requiresFastBitmap(text, false, true, true));
+        }
+        assertTrue(AccessibilityLegacyPipeline.requiresFastBitmap(null, false, true, false));
+    }
+
     @Test public void qualityRefinementUsesTheFirstPlatformSafeSettledCapture() {
         var schedule = new QualitySchedule(() -> 1L);
         assertFalse(schedule.refinementDue(10_129L, 10_000L, true, false));
