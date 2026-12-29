@@ -1767,6 +1767,104 @@ public final class SceneMotionIntegrationAndroidTest {
         assertEquals(1, released.get());
     }
 
+    @Test public void fastWithdrawalWakesIdleOverlayWithoutAPublication() throws Exception {
+        var instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation();
+        var service = freshPipeline();
+        AccessibilityPipelineFixture.set(service, "running", true);
+        AccessibilityPipelineFixture.set(service, "activeScrollSurfaceKey", "test");
+        var cache = (ContentSpaceRegionCache) field(service, "contentSpaceRegionCache");
+        var old = new ContentSpaceRegionCache.Observation(7, "FACE_FEMALE", "face", 1f,
+                new BBox(30, 60, 40, 40), true, false, 2, 0, false);
+        long now = SystemClock.uptimeMillis();
+        cache.observeCommittedScene(1, "test", now - 900, 0, 0, 100, 200, 100, 200, false, List.of(old));
+        cache.observeCommittedScene(1, "test", now - 600, 0, 0, 100, 200, 100, 200, true, List.of());
+        var base = cache.queryNearAsScreenDetections(1, "test", now - 300, 0, 0, 100, 200, 100, 200);
+        assertEquals(1, base.size());
+        var create = new java.util.concurrent.FutureTask<com.subhub.app.overlay.OverlayController>(
+                () -> new com.subhub.app.overlay.OverlayController(instrumentation.getTargetContext()));
+        instrumentation.runOnMainSync(create);
+        var overlay = create.get();
+        try {
+            AccessibilityPipelineFixture.set(service, "overlay", overlay);
+            var view = (android.view.View) field(overlay, "view");
+            instrumentation.runOnMainSync(() ->
+                    overlay.updateWorldWithCache(List.of(), base, 100, 200, null, 0, 0, 0, 0, 100, 200));
+            assertEquals(android.view.View.VISIBLE, view.getVisibility());
+            assertEquals(1, ((List<?>) field(view, "cachedTracks")).size());
+            assertTrue(updateCache(service, List.of(), service.scrollSnapshot().generation(), true).isEmpty());
+            assertEquals(0, cache.size());
+            instrumentation.waitForIdleSync();
+            // The test never submits the new frame or draws the view.
+            assertEquals(android.view.View.INVISIBLE, view.getVisibility());
+            assertTrue(((List<?>) field(view, "cachedTracks")).isEmpty());
+        } finally {
+            AccessibilityPipelineFixture.set(service, "overlay", null);
+            instrumentation.runOnMainSync(overlay::close);
+        }
+    }
+
+    @Test public void withdrawnRegionCannotRideTheNextScrollDraw() throws Exception {
+        withReentryViewport((service, shift, cache, overlay, view) -> {
+            int w = view.getWidth(), h = view.getHeight(), x = w / 2, y = h / 4;
+            int step = 18;
+            var old = new ContentSpaceRegionCache.Observation(7, "FACE_FEMALE", "face", 1f,
+                    new BBox(x - 40, y - 40, 80, 80), true, false, 2, 0, false);
+            var neighbor = new ContentSpaceRegionCache.Observation(8, "FACE_FEMALE", "face", 1f,
+                    new BBox(x - 40, 2 * y - 40, 80, 80), true, false, 2, 0, false);
+            long now = SystemClock.uptimeMillis();
+            cache.observeCommittedScene(1, "feed", now - 900, 0, 0, w, h, w, h, false, List.of(old, neighbor));
+            var base = cache.queryNearAsScreenDetections(1, "feed", now - 900, 0, 0, w, h, w, h);
+            assertEquals(2, base.size());
+            var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+            var person = new Detection("FACE_FEMALE", "face", .99f,
+                    new BBox(x - 40, 3 * y - 40, 80, 80), true, false);
+            tracker.update(List.of(person));
+            var live = tracker.update(List.of(person));
+            overlay.updateWorldWithCache(live, base, w, h, null, 0, 0, 0, 0, w, h);
+            cache.markDisplayed(base);
+            var image = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
+            try {
+                for (int miss = 1; miss <= 2; miss++) {
+                    long at = now - (3 - miss) * 300L;
+                    var evidence = AccessibilityLegacyPipeline.worldCacheEvidence(
+                            SceneTransactionCoordinator.Mode.SETTLED_FAST_ONLY, true, at)
+                            .fromCapture(CaptureTimeReference.accessibility(true, at, at, at));
+                    // Hold the worker's prepared replacement. The current view can draw
+                    // before a queued retirement or any later successful publication.
+                    var update = cache.observeCommittedScene(1, "feed", at, 0, 0, w, h, w, h,
+                            evidence, List.of(neighbor));
+                    assertEquals(miss - 1, update.evicted);
+                    assertEquals(3 - miss, cache.queryNearAsScreenDetections(
+                            1, "feed", at, 0, 0, w, h, w, h).size());
+                    assertEquals(3 - miss, ContentSpaceRegionCache.forDisplay(base).size());
+                    if (miss == 2) {
+                        assertFalse(cache.needsViewportQuery(1, "feed", 0, step, w, h, w, h));
+                        long event = SystemClock.uptimeMillis();
+                        shift.invoke(service, 0, -step, false, Integer.MAX_VALUE, event, event);
+                        assertEquals(step, service.scrollSnapshot().y());
+                    }
+                    Method sample = view.getClass().getDeclaredMethod("setRenderTimeForTest", long.class);
+                    sample.setAccessible(true);
+                    sample.invoke(view, SystemClock.uptimeMillis() + 32L);
+                    image.eraseColor(0);
+                    view.draw(new android.graphics.Canvas(image));
+                    if ("true".equals(androidx.test.platform.app.InstrumentationRegistry.getArguments()
+                            .getString("capture_reentry"))) {
+                        saveReentryPixels(view.getContext(), image, "withdraw-" + miss);
+                    }
+                    int dy = miss == 2 ? step : 0;
+                    assertReentryPixel(view, image, x, 3 * y - dy, true);
+                    assertReentryPixel(view, image, x, 2 * y - dy, true);
+                    assertReentryPixel(view, image, x, y - dy, miss == 1);
+                }
+            } catch (AssertionError failure) {
+                try { saveReentryPixels(view.getContext(), image, "withdraw-failed"); }
+                catch (Exception problem) { failure.addSuppressed(problem); }
+                throw failure;
+            } finally { image.recycle(); }
+        });
+    }
+
     @Test public void retiredScrollSurfaceWithdrawsOnlyCachedPixelsBeforeTheNextCapture() throws Exception {
         withReentryViewport((service, shift, cache, overlay, view) -> {
             int w = view.getWidth(), h = view.getHeight(), x = w / 2, y = h / 4;

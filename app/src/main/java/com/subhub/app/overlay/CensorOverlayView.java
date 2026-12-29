@@ -480,9 +480,9 @@ final class CensorOverlayView extends View {
         if (worldSpaceTracks && !cachedTracks.isEmpty()) replaceCachedTracks(Collections.emptyList(), 0);
     }
 
-    void removeRetiredRegions() {
+    boolean removeRetiredRegions() {
         // Only inspect the current world geometry. A delayed wake cannot replay an older camera.
-        if (!worldSpaceTracks) return;
+        if (!worldSpaceTracks || retirements.isEmpty()) return false;
         int previous = cachedTracks.size();
         for (int i = retirements.size() - 1; i >= 0; i--) {
             BooleanSupplier retired = retirements.get(i);
@@ -491,7 +491,9 @@ final class CensorOverlayView extends View {
                 cachedTracks.remove(i);
             }
         }
-        if (cachedTracks.size() != previous) replaceCachedTracks(cachedTracks, cachedTracks.size());
+        if (cachedTracks.size() == previous) return false;
+        replaceCachedTracks(cachedTracks, cachedTracks.size());
+        return true;
     }
 
     private void replaceCachedTracks(List<RenderTrackSnapshot> cachedSnapshots, int requested) {
@@ -651,6 +653,7 @@ final class CensorOverlayView extends View {
     }
 
     private void hideLayers() {
+        displayedTapRegions.clear();
         lastSceneSampleMillis = -1L;
         motionDrawPending = false;
         motionAnimationWasActive = false;
@@ -840,6 +843,9 @@ final class CensorOverlayView extends View {
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         if (!dependencies.tryNormal(() -> {
+            // A scroll or animation traversal can beat the worker's retirement wake.
+            // Filter before grouping and painting so pixels and tap regions agree.
+            if (removeRetiredRegions() && tracks.isEmpty() && textTracks.isEmpty()) return;
             customImages.draw(drawing -> {
                 if (canvas.isHardwareAccelerated() && !nativeHardwareDrawSeen) {
                     nativeHardwareDrawSeen = true;

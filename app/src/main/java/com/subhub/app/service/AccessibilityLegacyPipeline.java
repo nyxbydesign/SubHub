@@ -3009,12 +3009,7 @@ final class AccessibilityLegacyPipeline {
                 + " cacheGenerationAccepted=" + cacheGenerationAccepted
                 + " sourceGeneration=" + candidate.motionGeneration
                 + " currentGeneration=" + cameraState.pose().generation());
-        if (update.evicted > 0) {
-            OverlayController owner = overlay;
-            if (owner != null) main.post(() -> {
-                if (running && recognitionActive && overlay == owner) owner.removeRetiredRegions();
-            });
-        }
+        notifyCacheRetirement(update);
         if (commitVisibleLateQuality && !presentationRegions.isEmpty()) {
             stageLateQualityPresentation(candidate, presentationRegions, readyAtUptime, false);
         }
@@ -4229,6 +4224,7 @@ final class AccessibilityLegacyPipeline {
                     sourceWidth, sourceHeight, viewportWidth, viewportHeight);
             entries = contentSpaceRegionCache.size();
         }
+        notifyCacheRetirement(update);
         CensorLabLog.i(TAG, "WORLD_CACHE_QUERY source=" + source
                 + " entries=" + entries
                 + " inserted=" + update.inserted
@@ -4241,6 +4237,16 @@ final class AccessibilityLegacyPipeline {
                 + " cacheWriteAccepted=" + cacheWriteAccepted
                 + " sourceGeneration=" + expectedMotionGeneration);
         return cached;
+    }
+
+    // A worker can retire the last visible cache entry even if its prepared
+    // scene is later superseded. Wake the current display independently of publication.
+    private void notifyCacheRetirement(ContentSpaceRegionCache.Update update) {
+        if (update.evicted == 0 && !update.viewportReset) return;
+        OverlayController owner = overlay;
+        if (owner != null) main.post(() -> {
+            if (running && recognitionActive && overlay == owner) owner.removeRetiredRegions();
+        });
     }
 
     CaptureCamera.Pose scrollSnapshot() { return cameraState.pose(); }
