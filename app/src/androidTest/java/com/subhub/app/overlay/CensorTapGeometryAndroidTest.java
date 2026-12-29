@@ -120,6 +120,28 @@ public final class CensorTapGeometryAndroidTest {
         check.get();
     }
 
+    @Test public void wrappingAndUnwrappingUpdateTheFirstDrawAndTapRegionTogether() {
+        InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        for (boolean wrap : new boolean[]{true, false}) {
+            withView(0f, view -> {
+                view.setMaxExtrapolationMs(0f);
+                view.setWorldTextDetections(List.of(caption(wrap ? 36 : 108)),
+                        WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT);
+            }, new Rect(135, 150, 175, 170), wrap, view -> {
+                // Freeze evaluation at publication so a later animation cannot hide an exposed line.
+                view.setRenderTimeForTest(SystemClock.uptimeMillis());
+                view.setWorldTextDetections(List.of(caption(wrap ? 108 : 36)),
+                        WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT);
+            }, true, wrap);
+        }
+    }
+
+    private static Detection caption(int height) {
+        return new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", .95f,
+                new BBox(60, 80, 200, height), true, false, Detection.ObservationSource.ACCESSIBILITY,
+                Detection.GeometryQuality.EXACT, "caption");
+    }
+
     @Test public void reflowReplacesRowBeforeAnyAnimationCallback() throws Exception {
         var instrumentation = InstrumentationRegistry.getInstrumentation();
         var check = new java.util.concurrent.FutureTask<Void>(() -> {

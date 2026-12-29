@@ -22,30 +22,42 @@ final class ContinuousTrackSteering {
 
     private final Map<Integer, State> states = new HashMap<>();
 
-    /** Reflow replaces a line. An anchored edit changes width independently of vertical motion. */
+    /** A reflow owns its new extent immediately. Translation still follows the display clock. */
     void updateTextTarget(int id, BBox box, int width, int height, long nowMillis) {
         BBox drawn = position(id, width, height, nowMillis);
-        if (drawn != null && (drawn.getRight() <= box.getX() || box.getRight() <= drawn.getX()
-                || drawn.getBottom() <= box.getY() || box.getBottom() <= drawn.getY())) {
+        if (drawn == null || drawn.getRight() <= box.getX() || box.getRight() <= drawn.getX()
+                || drawn.getBottom() <= box.getY() || box.getBottom() <= drawn.getY()) {
             forget(id);
+            updateTarget(id, box, width, height, nowMillis, false);
+            return;
         }
+
+        // Compare successive observations, not the intermediate pixels of a moving caption.
+        State state = states.get(id);
+        boolean resizeX = anchoredResize(state.targetCenterX, state.targetWidth,
+                width, box.getX(), box.getWidth());
+        boolean resizeY = anchoredResize(state.targetCenterY, state.targetHeight,
+                height, box.getY(), box.getHeight());
         updateTarget(id, box, width, height, nowMillis, false);
-        if (drawn != null && isLineEdit(drawn, box)) {
-            State state = states.get(id);
+        if (resizeX) {
             state.currentCenterX = state.targetCenterX;
             state.currentWidth = state.targetWidth;
         }
+        if (resizeY) {
+            state.currentCenterY = state.targetCenterY;
+            state.currentHeight = state.targetHeight;
+        }
     }
 
-    private static boolean isLineEdit(BBox drawn, BBox box) {
-        return drawn.getHeight() == box.getHeight() && drawn.getWidth() != box.getWidth()
-                && (drawn.getX() == box.getX() || drawn.getRight() == box.getRight()
-                        || Math.abs(doubledCenter(drawn) - doubledCenter(box)) <= 1L);
-    }
-
-    // Centered edits can alternate between odd and even widths on the pixel grid.
-    private static long doubledCenter(BBox box) {
-        return 2L * box.getX() + box.getWidth();
+    private static boolean anchoredResize(float center, float extent, int dimension, int start, int size) {
+        int pixels = Math.max(1, dimension);
+        int priorSize = Math.max(1, Math.round(extent * pixels));
+        if (priorSize == size) return false;
+        int priorStart = Math.round(center * pixels - priorSize * .5f);
+        long shift = (long) start - priorStart;
+        long change = (long) size - priorSize;
+        // A centered line can alternate between odd and even pixel sizes.
+        return shift == 0 || shift + change == 0 || Math.abs(2 * shift + change) <= 1;
     }
 
     void updateTarget(

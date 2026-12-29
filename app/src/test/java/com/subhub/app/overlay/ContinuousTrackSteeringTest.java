@@ -55,6 +55,34 @@ public final class ContinuousTrackSteeringTest {
         }
     }
 
+    @Test public void overlappingWrappedCaptionsCoverAllCurrentLinesAndReleaseOldRows() {
+        for (int anchor = 0; anchor <= 2; anchor++) {
+            var steering = new ContinuousTrackSteering();
+            long time = 10;
+            for (int height : new int[]{36, 108, 73, 36}) {
+                int width = height == 36 ? 200 : 120;
+                BBox caption = new BBox(60, 9000 - anchor * height / 2, width, height);
+                steering.updateTextTarget(7, caption, 320, 480, time);
+                assertEquals(caption, steering.position(7, 320, 480, time));
+                assertFalse(steering.isAnimating(time));
+                time += 16;
+            }
+        }
+    }
+
+    @Test public void wrappingWhileTranslatingUsesTheLastObservedEdge() {
+        var steering = new ContinuousTrackSteering();
+        steering.updateTextTarget(7, new BBox(60, 80, 200, 36), 320, 480, 10);
+        steering.updateTextTarget(7, new BBox(80, 92, 200, 36), 320, 480, 26);
+        BBox moving = steering.position(7, 320, 480, 42);
+        assertTrue(moving.getX() > 60 && moving.getX() < 80);
+        assertTrue(moving.getY() > 80 && moving.getY() < 92);
+        steering.updateTextTarget(7, new BBox(80, 92, 200, 108), 320, 480, 42);
+        assertEquals(new BBox(moving.getX(), 92, 200, 108), steering.position(7, 320, 480, 42));
+        assertTrue(steering.isAnimating(42));
+        assertEquals(new BBox(80, 92, 200, 108), steering.position(7, 320, 480, 300));
+    }
+
     @Test public void textReflowSnapsButOverlappingCorrectionsStillSteer() {
         var steering = new ContinuousTrackSteering();
         steering.updateTextTarget(7, box(10), 1000, 1000, 10);
