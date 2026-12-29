@@ -2271,15 +2271,28 @@ public final class ProductCensorSessionAndroidTest {
                 assertNull(censorField(pipeline, "detector"));
                 return;
             }
-            motion.sample(() -> {
+            PositivePhotoScrollObservation.ContextRead read = () -> {
                 assertSame(pipeline, boundCensorService());
                 long[] camera = com.subhub.app.service.AccessibilityPipelineFixture.camera(pipeline);
                 return new JSONObject(ScreenshotAccessibilityService.nativeImageSizeDiagnostics())
                         .put("cameraY", camera[0]).put("motionGeneration", camera[1])
                         .put("lookups", lookups.get()).put("pending", queue.outstanding())
                         .put("timeout", service.getServiceInfo().notificationTimeout);
-            });
-            saveDefaultFrame(photo, "returned.png");
+            };
+            motion.sample(read);
+            // Preserve the immediate return. A separate fixed-time sample distinguishes
+            // a late last gesture from a persistent miss without waiting for a mask.
+            long returnedAt = SystemClock.uptimeMillis();
+            JSONObject immediate = saveDefaultFrame(photo, "returned.png", read);
+            long remaining = returnedAt + 1000L - SystemClock.uptimeMillis();
+            if (remaining > 0) Thread.sleep(remaining);
+            JSONObject later = saveDefaultFrame(photo, "after-return.png", read);
+            File evidence = new File(photo.outputDirectory(), "return-observations.json");
+            assertTrue(evidence.createNewFile());
+            try (FileOutputStream stream = new FileOutputStream(evidence)) {
+                stream.write(new JSONObject().put("schemaVersion", 1).put("requestedAtMillis", returnedAt + 1000L)
+                        .put("immediate", immediate).put("later", later).toString().getBytes(StandardCharsets.UTF_8));
+            }
         } finally {
             try {
                 if (bound) {
@@ -2335,15 +2348,21 @@ public final class ProductCensorSessionAndroidTest {
         }
     }
 
-    private void saveDefaultFrame(ProductFirstObservedCensor photo, String name) throws Exception {
+    private JSONObject saveDefaultFrame(ProductFirstObservedCensor photo, String name,
+            PositivePhotoScrollObservation.ContextRead read) throws Exception {
+        long started = SystemClock.uptimeMillis();
         Bitmap frame = ui.takeScreenshot();
+        long ended = SystemClock.uptimeMillis();
         assertNotNull(frame);
         try {
+            JSONObject after = read.read();
             File file = new File(photo.outputDirectory(), name);
             assertTrue(file.createNewFile());
             try (FileOutputStream stream = new FileOutputStream(file)) {
                 assertTrue(frame.compress(Bitmap.CompressFormat.PNG, 100, stream));
             }
+            return new JSONObject().put("filename", name).put("readStartedAtMillis", started)
+                    .put("readEndedAtMillis", ended).put("contextAfter", after);
         } finally { frame.recycle(); }
     }
 
@@ -2367,12 +2386,18 @@ public final class ProductCensorSessionAndroidTest {
             assertNotNull(before);
             assertEquals(TARGET, before.packageName);
             assertTrue(com.subhub.app.service.AccessibilityPipelineFixture.samePlacement(host, before));
-            int width = (int) censorField(pipeline, "latestCaptureWidth");
-            int height = (int) censorField(pipeline, "latestCaptureHeight");
+            Object pixels = censorField(pipeline, "latestCapture");
+            int width = (int) censorField(pixels, "width");
+            int height = (int) censorField(pixels, "height");
             Bitmap display = ui.takeScreenshot();
             assertNotNull(display);
             try { assertTrue(width > 0 && width < display.getWidth()); }
             finally { display.recycle(); }
+            var submissions = (AtomicLong) censorField(pipeline, "fastSubmissionSequence");
+            var document = (AtomicLong) censorField(pipeline, "visualDocumentEpoch");
+            var text = (AtomicLong) censorField(pipeline, "textSceneGeneration");
+            long originalDocument = document.get(), originalText = text.get();
+            long originalEpoch = (long) ScreenshotAccessibilityService.nativeImageSizeDiagnostics().get("epoch");
             context.startActivity(targetIntent().putExtra("insetWindow", true).putExtra("insetLeft", 8));
             long until = SystemClock.uptimeMillis() + 5000;
             while (com.subhub.app.service.AccessibilityPipelineFixture.samePlacement(host, before)) {
@@ -2385,11 +2410,20 @@ public final class ProductCensorSessionAndroidTest {
             assertEquals(before.windowId, after.windowId);
             assertFalse(com.subhub.app.service.AccessibilityPipelineFixture.samePlacement(host, before));
             assertTrue(com.subhub.app.service.AccessibilityPipelineFixture.samePlacement(host, after));
-            AtomicLong submissions = (AtomicLong) censorField(pipeline, "fastSubmissionSequence");
             long prior = submissions.get();
             await("Fresh captures after move", () -> submissions.get() >= prior + 2);
-            assertEquals(width, censorField(pipeline, "latestCaptureWidth"));
-            assertEquals(height, censorField(pipeline, "latestCaptureHeight"));
+            Object moved = censorField(pipeline, "latestCapture");
+            assertEquals(width, censorField(moved, "width"));
+            assertEquals(height, censorField(moved, "height"));
+            assertSame(pipeline, boundCensorService());
+            long movedEpoch = (long) ScreenshotAccessibilityService.nativeImageSizeDiagnostics().get("epoch");
+            assertTrue("A previous capture still matches the moved window",
+                    movedEpoch != originalEpoch || document.get() != originalDocument);
+            assertNotEquals("Old text coordinates survived a placement change", originalText, text.get());
+            long stable = submissions.get();
+            await("Capture continues at the new placement", () -> submissions.get() > stable);
+            assertEquals("Unchanged placement must not restart capture", movedEpoch,
+                    (long) ScreenshotAccessibilityService.nativeImageSizeDiagnostics().get("epoch"));
         } finally {
             secure(previousServices, previousEnabled);
             await("Default owner released", () -> !ScreenshotAccessibilityService.isRunning());

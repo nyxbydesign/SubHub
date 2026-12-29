@@ -31,6 +31,20 @@ public final class CaptureViewportTest {
         assertNull(CaptureViewport.resolve(0, 30, 200, 410, 200, 380, 200, 400));
     }
 
+    @Test public void sameWindowMotionRequiresTwoObservedPlacements() {
+        var before = new ForegroundWindowResolver.Candidate("test", 7, true, true, 0, 20, 120, 320, 520);
+        var crop = new CaptureViewport.Basis(300, 400,
+                CaptureViewport.resolve(20, 120, 320, 520, 300, 400, 400, 600), before);
+        assertFalse(CaptureViewport.Basis.EMPTY.moved(before));
+        assertFalse(crop.moved(null));
+        assertFalse(crop.moved(new ForegroundWindowResolver.Candidate("test", 7, true, true, 0)));
+        assertFalse(crop.moved(new ForegroundWindowResolver.Candidate("test", 7, false, false, 8, 20, 120, 320, 520)));
+        assertTrue(crop.moved(new ForegroundWindowResolver.Candidate("test", 7, true, true, 0, 30, 120, 330, 520)));
+        assertTrue(crop.moved(new ForegroundWindowResolver.Candidate("test", 7, true, true, 0, 20, 130, 320, 530)));
+        assertTrue(crop.moved(new ForegroundWindowResolver.Candidate("test", 7, true, true, 0, 20, 120, 320, 530)));
+        assertFalse(crop.moved(new ForegroundWindowResolver.Candidate("test", 9, true, true, 0, 20, 120, 320, 530)));
+    }
+
     @Test public void delayedCropRequiresItsOriginalOwnerAndCurrentPlacement() {
         var owner = new ForegroundWindowResolver.Candidate("test", 7, true, true, 0,
                 20, 120, 320, 520);

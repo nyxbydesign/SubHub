@@ -293,6 +293,10 @@ public final class SceneMotionIntegrationAndroidTest {
         assertEquals(1, service.acceptOcr(resized, List.of(), start + 17_600).getBridgedConfirmed());
     }
 
+    private static ForegroundWindowResolver.Candidate chatWindow(int window) {
+        return new ForegroundWindowResolver.Candidate("synthetic.chat", window, true, true, 0);
+    }
+
     @Test public void differentWindowInSameAppRetiresNativeTextBeforeNewPublication() throws Exception {
         var service = freshPipeline();
         var instrumentation = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation();
@@ -316,7 +320,7 @@ public final class SceneMotionIntegrationAndroidTest {
             AccessibilityPipelineFixture.set(service, "overlay", overlay);
             Object view = field(overlay, "view");
             var check = new java.util.concurrent.FutureTask<Void>(() -> {
-                service.acceptApplicationWindow(17);
+                service.acceptApplicationWindow(chatWindow(17));
                 var old = nativeFrame(service);
                 var first = service.acceptNativeScan(old, old.content(), lines, false);
                 assertEquals(1, service.confirmNativeScan(first, lines).getNewlyConfirmedCandidates());
@@ -326,11 +330,11 @@ public final class SceneMotionIntegrationAndroidTest {
                 var pending = service.acceptNativeScan(old, old.content(), List.of(lines.get(0),
                         new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", .95f,
                                 new BBox(30, 300, 180, 20), true, false)), false);
-                service.acceptApplicationWindow(17);
+                service.acceptApplicationWindow(chatWindow(17));
                 assertTrue(evidence.awaits(pending));
                 assertSame(shown, field(view, "textTracks"));
                 publish.invoke(service, old.epoch(), "accessibility", old.motion(), old.scene(), old.content());
-                service.acceptApplicationWindow(18);
+                service.acceptApplicationWindow(chatWindow(18));
                 assertTrue("Previous window caption still displayed", ((List<?>) field(view, "textTracks")).isEmpty());
                 assertSame(TextDetectionSnapshot.EMPTY, evidence.snapshot());
                 assertNull(service.confirmNativeScan(pending, lines));
@@ -364,15 +368,15 @@ public final class SceneMotionIntegrationAndroidTest {
         var lines = List.of(new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut", .95f,
                 new BBox(30, 120, 180, 20), true, false));
         var check = new java.util.concurrent.FutureTask<Void>(() -> {
-            service.acceptApplicationWindow(17);
+            service.acceptApplicationWindow(chatWindow(17));
             var old = nativeFrame(service);
             var a = new ScreenshotOcr.Source(ocr(service).bind(old.epoch(), old.scene(), config),
                     old.motion(), 0, 0, 500, 1000, CaptureViewport.FULL);
             long now = SystemClock.uptimeMillis();
             assertTrue(service.acceptOcr(a, lines, now).needsConfirmation());
-            service.acceptApplicationWindow(17);
+            service.acceptApplicationWindow(chatWindow(17));
             assertEquals(1, service.acceptOcr(a, lines, now + 1).getConfirmedPresent());
-            service.acceptApplicationWindow(18);
+            service.acceptApplicationWindow(chatWindow(18));
             assertNull("OCR from the previous window was accepted", service.acceptOcr(a, lines, now + 2));
             var fresh = nativeFrame(service);
             var b = new ScreenshotOcr.Source(ocr(service).bind(fresh.epoch(), fresh.scene(), config),
@@ -380,6 +384,42 @@ public final class SceneMotionIntegrationAndroidTest {
             assertTrue(service.acceptOcr(b, lines, now + 3).needsConfirmation());
             assertNull(service.acceptOcr(a, List.of(), now + 4));
             assertEquals(1, service.acceptOcr(b, lines, now + 5).getConfirmedPresent());
+            return null;
+        });
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync(check);
+        check.get();
+    }
+
+    @Test public void sameWindowMoveBeforeTheFirstScreenshotRetiresOnlyOldCoordinates() throws Exception {
+        var service = freshPipeline();
+        AccessibilityPipelineFixture.set(service, "running", true);
+        AccessibilityPipelineFixture.set(service, "foregroundPackage", "synthetic.chat");
+        AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
+        AccessibilityPipelineFixture.set(service, "textSmutConfig",
+                new com.subhub.app.detection.text.TextSmutConfig(true, 1, null));
+        var lines = List.of(new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", .95f,
+                new BBox(30, 120, 180, 20), true, false));
+        var first = new ForegroundWindowResolver.Candidate("synthetic.chat", 7, true, true, 0,
+                20, 80, 320, 480);
+        var moved = new ForegroundWindowResolver.Candidate("synthetic.chat", 7, true, true, 0,
+                40, 80, 340, 480);
+        var check = new java.util.concurrent.FutureTask<Void>(() -> {
+            service.acceptApplicationWindow(first);
+            var prior = nativeFrame(service);
+            var pending = service.acceptNativeScan(prior, prior.content(), lines, false);
+            service.acceptApplicationWindow(chatWindow(7));
+            service.acceptApplicationWindow(first);
+            assertTrue(nativeEvidence(service).awaits(pending));
+            service.acceptApplicationWindow(moved);
+            assertNull(service.confirmNativeScan(pending, lines));
+            var recent = nativeFrame(service);
+            var fresh = service.acceptNativeScan(recent, recent.content(), lines, false);
+            assertEquals(1, service.confirmNativeScan(fresh, lines).getConfirmedPresent());
+            service.acceptApplicationWindow(moved);
+            assertEquals(recent, nativeFrame(service));
+            service.acceptApplicationWindow(first);
+            assertNull(service.acceptNativeScan(recent, recent.content(), lines, false));
+            assertSame(TextDetectionSnapshot.EMPTY, nativeEvidence(service).snapshot());
             return null;
         });
         androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().runOnMainSync(check);
@@ -399,7 +439,7 @@ public final class SceneMotionIntegrationAndroidTest {
         AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
         var tracker = new ObjectTracker(DetectorConfig.builder().build());
         AccessibilityPipelineFixture.set(service, "tracker", tracker);
-        instrumentation.runOnMainSync(() -> service.acceptApplicationWindow(17));
+        instrumentation.runOnMainSync(() -> service.acceptApplicationWindow(chatWindow(17)));
         tracker.update(List.of(face(40)));
         assertEquals(1, tracker.activeTracks().size());
         service.commitScrollMotion(0, -180, null, 1, 2);
@@ -409,7 +449,7 @@ public final class SceneMotionIntegrationAndroidTest {
         try {
             long request = scheduler.acquire(SystemClock.uptimeMillis());
             assertTrue(request > 0);
-            service.handOffWindowChange(request, old.epoch(), "synthetic.chat", 18);
+            service.handOffWindowChange(request, old.epoch(), chatWindow(18));
             instrumentation.waitForIdleSync();
             assertFalse(scheduler.inFlight());
             assertEquals(-1L, scheduler.lastDispatchMillis());
@@ -417,12 +457,12 @@ public final class SceneMotionIntegrationAndroidTest {
             assertTrue(tracker.activeTracks().isEmpty());
             assertEquals(0L, service.scrollSnapshot().y());
             assertNotEquals(old.epoch(), epoch.token());
-            instrumentation.runOnMainSync(() -> service.acceptApplicationWindow(17));
+            instrumentation.runOnMainSync(() -> service.acceptApplicationWindow(chatWindow(17)));
             var returned = nativeFrame(service);
             tracker.update(List.of(face(60)));
             long delayed = scheduler.acquire(SystemClock.uptimeMillis());
             assertTrue(delayed > request);
-            service.handOffWindowChange(delayed, old.epoch(), "synthetic.chat", 18);
+            service.handOffWindowChange(delayed, old.epoch(), chatWindow(18));
             instrumentation.waitForIdleSync();
             assertFalse(scheduler.inFlight());
             assertEquals(17, window.get());
@@ -805,8 +845,8 @@ public final class SceneMotionIntegrationAndroidTest {
             AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
             var config = new com.subhub.app.detection.text.TextSmutConfig(true, 1, null);
             AccessibilityPipelineFixture.set(service, "textSmutConfig", config);
-            AccessibilityPipelineFixture.set(service, "latestCaptureWidth", 500);
-            AccessibilityPipelineFixture.set(service, "latestCaptureHeight", 1000);
+            AccessibilityPipelineFixture.set(service, "latestCapture",
+                    new CaptureViewport.Basis(500, 1000, CaptureViewport.FULL, null));
             var epoch = (CaptureEpoch) field(service, "captureEpoch");
             var scene = (AtomicLong) field(service, "textSceneGeneration");
             var content = (AtomicLong) field(service, "textContentGeneration");
@@ -1391,8 +1431,8 @@ public final class SceneMotionIntegrationAndroidTest {
         var viewport = (android.graphics.Rect) bounds.invoke(service);
         int w = viewport.width(), h = viewport.height();
         AccessibilityPipelineFixture.set(service, "activeScrollSurfaceKey", surface);
-        AccessibilityPipelineFixture.set(service, "latestCaptureWidth", w);
-        AccessibilityPipelineFixture.set(service, "latestCaptureHeight", h);
+        AccessibilityPipelineFixture.set(service, "latestCapture",
+                new CaptureViewport.Basis(w, h, CaptureViewport.FULL, null));
         ((AtomicLong) field(service, "fastSubmissionSequence")).set(1);
         long now = SystemClock.uptimeMillis();
         var scene = begin(service, 1, now, true, false);
@@ -1434,7 +1474,8 @@ public final class SceneMotionIntegrationAndroidTest {
                     case "activation" -> ((CaptureEpoch) field(service, "captureEpoch")).invalidate();
                     case "window" -> ((java.util.concurrent.atomic.AtomicInteger)
                             field(service, "activeApplicationWindowId")).incrementAndGet();
-                    case "size" -> AccessibilityPipelineFixture.set(service, "latestCaptureWidth", w + 1);
+                    case "size" -> AccessibilityPipelineFixture.set(service, "latestCapture",
+                            new CaptureViewport.Basis(w + 1, h, CaptureViewport.FULL, null));
                 }
                 return null;
             }).get(2, java.util.concurrent.TimeUnit.SECONDS);
@@ -1840,8 +1881,8 @@ public final class SceneMotionIntegrationAndroidTest {
             var viewport = (android.graphics.Rect) bounds.invoke(service);
             int w = viewport.width(), h = viewport.height();
             AccessibilityPipelineFixture.set(service, "activeScrollSurfaceKey", "feed");
-            AccessibilityPipelineFixture.set(service, "latestCaptureWidth", w);
-            AccessibilityPipelineFixture.set(service, "latestCaptureHeight", h);
+            AccessibilityPipelineFixture.set(service, "latestCapture",
+                    new CaptureViewport.Basis(w, h, CaptureViewport.FULL, null));
             AccessibilityPipelineFixture.set(service, "tapTracker", new com.subhub.app.penance.CensorTapTracker());
             var cache = (ContentSpaceRegionCache) field(service, "contentSpaceRegionCache");
             try (var overlay = new com.subhub.app.overlay.OverlayController(context)) {

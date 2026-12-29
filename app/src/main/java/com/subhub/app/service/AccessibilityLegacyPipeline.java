@@ -655,9 +655,7 @@ final class AccessibilityLegacyPipeline {
     private volatile OverlayController overlay;
     private volatile DetectorConfig detectorConfig;
     private volatile TextSmutConfig textSmutConfig;
-    private volatile int latestCaptureWidth = 1;
-    private volatile int latestCaptureHeight = 1;
-    private volatile CaptureViewport latestProjection = CaptureViewport.FULL;
+    private volatile CaptureViewport.Basis latestCapture = CaptureViewport.Basis.EMPTY;
     private volatile long lastTextRefreshMillis;
     private volatile long lastMotionUptime;
     private record PassiveWarmup(long screenGeneration, DetectorConfig config) {}
@@ -1632,8 +1630,8 @@ final class AccessibilityLegacyPipeline {
             int activeWindowId = liveWindow == null ? -1 : liveWindow.windowId;
             String livePackage = liveWindow == null ? "" : liveWindow.packageName;
             if (activeWindowId >= 0 && livePackage.equals(foregroundPackage)) {
-                if (activeWindowId != activeApplicationWindowId.get()) {
-                    handOffWindowChange(requestId, requestedEpoch, livePackage, activeWindowId);
+                if (activeWindowId != activeApplicationWindowId.get() || latestCapture.moved(liveWindow)) {
+                    handOffWindowChange(requestId, requestedEpoch, liveWindow);
                     return;
                 }
                 ensureProvisionalScrollSurface(livePackage, activeWindowId);
@@ -1840,9 +1838,9 @@ final class AccessibilityLegacyPipeline {
                 }
             }
             synchronized (cameraState) {
-                latestCaptureWidth = pixelWidth;
-                latestCaptureHeight = pixelHeight;
-                latestProjection = projection;
+                // A window change may have retired this callback during the placement check.
+                if (!request.matches(captureEpoch.token(), visualDocumentEpoch.get(), activeApplicationWindowId.get())) return;
+                latestCapture = latestCapture.captured(pixelWidth, pixelHeight, projection, captureOwner);
             }
             DetectorConfig currentConfig = detectorConfig;
             if (imageSource != null && currentConfig != null && !currentConfig.getEnabledCategories().isEmpty()) {
@@ -2610,8 +2608,9 @@ final class AccessibilityLegacyPipeline {
           synchronized (worldCacheLock) {
             String surface = activeScrollSurfaceKey;
             try {
-                long transform = backfillTransformToken(latestCaptureWidth, latestCaptureHeight,
-                        viewport.width(), viewport.height(), latestProjection);
+                var pixels = latestCapture;
+                long transform = backfillTransformToken(pixels.width(), pixels.height(),
+                        viewport.width(), viewport.height(), pixels.projection());
                 if (surface == null || surface.isEmpty()) {
                     return QualityBackfillCoordinator.BackfillContext.currentOnly(
                             captureEpoch.token(), visualDocumentEpoch.get(),
@@ -2938,7 +2937,7 @@ final class AccessibilityLegacyPipeline {
             synchronized (worldCacheLock) {
                 if (!isCurrentVisualDocument(candidate.visualDocumentEpoch, candidate.scrollSurfaceKey)
                         || candidate.surfaceTelemetryToken != activeScrollTelemetryToken
-                        || !candidate.projection.equals(latestProjection)
+                        || !candidate.projection.equals(latestCapture.projection())
                         || (checkPresentation && !captureSampleMatches(candidate.epoch, screenGeneration))) {
                     return result;
                 }
@@ -3047,6 +3046,7 @@ final class AccessibilityLegacyPipeline {
             QualityInferenceFrame candidate,
             Rect viewport) {
         long currentFastSequence = fastSubmissionSequence.get();
+        var pixels = latestCapture;
         return overlay != null
                 && currentFastSequence >= candidate.fastSubmissionSequence
                 && (candidate.scrollSurfaceKey.isEmpty()
@@ -3060,9 +3060,9 @@ final class AccessibilityLegacyPipeline {
                 && candidate.visualDocumentEpoch == visualDocumentEpoch.get()
                 && candidate.surfaceTelemetryToken == activeScrollTelemetryToken
                 && candidate.scrollSurfaceKey.equals(activeScrollSurfaceKey)
-                && candidate.projection.equals(latestProjection)
-                && latestCaptureWidth == candidate.sourceWidth
-                && latestCaptureHeight == candidate.sourceHeight
+                && candidate.projection.equals(pixels.projection())
+                && pixels.width() == candidate.sourceWidth
+                && pixels.height() == candidate.sourceHeight
                 && viewport != null
                 && viewport.width() == candidate.viewportWidth
                 && viewport.height() == candidate.viewportHeight
@@ -3141,12 +3141,13 @@ final class AccessibilityLegacyPipeline {
             synchronized (cameraState) {
                 synchronized (worldCacheLock) {
                     Rect viewport = screenBounds();
+                    var pixels = latestCapture;
                     LateQualityPresentationGate.Stamp current = new LateQualityPresentationGate.Stamp(
                             fastSubmissionSequence.get(), captureEpoch.token(), visualDocumentEpoch.get(),
                             activeScrollSurfaceKey, activeScrollTelemetryToken, cameraState.pose().generation(),
-                            cameraState.pose().x(), cameraState.pose().y(), latestCaptureWidth,
-                            latestCaptureHeight, viewport.width(), viewport.height(),
-                            activeApplicationWindowId.get(), activeScrollSurfaceKey.isEmpty(), latestProjection);
+                            cameraState.pose().x(), cameraState.pose().y(), pixels.width(),
+                            pixels.height(), viewport.width(), viewport.height(),
+                            activeApplicationWindowId.get(), activeScrollSurfaceKey.isEmpty(), pixels.projection());
                     long now = SystemClock.uptimeMillis();
                     if (!ImmediateQualityPresentationGate.allows(source.stamp(), displayed.stamp,
                             current, source.phaseCertain && displayed.phaseCertain,
@@ -3686,13 +3687,14 @@ final class AccessibilityLegacyPipeline {
                     CaptureCamera.Pose pose = cameraState.pose();
                     List<Detection> base = contentSpaceRegionCache.selectForFast(
                             cachedRenderRegions, cameras.destination(), pose);
+                    var pixels = latestCapture;
                     lateQualityPublished = base == cachedRenderRegions
                             && lateQualityForScene != null && !capturePhaseUncertain
                             && lateQualityForScene.matchFast(sequence,
                                     captureEpoch.token(), visualDocumentEpoch.get(), activeScrollSurfaceKey,
                                     activeScrollTelemetryToken, pose.generation(), pose.x(), pose.y(),
-                                    latestCaptureWidth, latestCaptureHeight, liveViewport.width(),
-                                    liveViewport.height(), activeApplicationWindowId.get(), latestProjection)
+                                    pixels.width(), pixels.height(), liveViewport.width(),
+                                    liveViewport.height(), activeApplicationWindowId.get(), pixels.projection())
                                     == LateQualityPresentation.Match.MATCH
                             && pendingLateQualityPresentation.acquireForFast(
                                     lateQualityForScene, lateQualityForScene.surfaceKey.isEmpty(),
@@ -4414,8 +4416,9 @@ final class AccessibilityLegacyPipeline {
         queueSettledCapture();
         String cacheSurface = activeScrollSurfaceKey;
         long cacheDocument = visualDocumentEpoch.get();
-        int cacheSourceWidth = latestCaptureWidth;
-        int cacheSourceHeight = latestCaptureHeight;
+        var pixels = latestCapture;
+        int cacheSourceWidth = pixels.width();
+        int cacheSourceHeight = pixels.height();
         ScrollPosition cacheCamera = currentScrollPosition();
         // An incremental shift needs no display query. A cache replacement always uses fresh
         // metrics and rechecks the camera threshold under the same lock as the region query.
@@ -4747,8 +4750,7 @@ final class AccessibilityLegacyPipeline {
                 finishTextRefresh();
                 return;
             }
-            int captureWidthAtRequest = latestCaptureWidth;
-            int captureHeightAtRequest = latestCaptureHeight;
+            var pixels = latestCapture;
             long scanLookup = scrollLookupSequence.get();
             long scanMotionGeneration = cameraState.pose().generation();
             long scanSceneGeneration = textSceneGeneration.get();
@@ -4782,7 +4784,7 @@ final class AccessibilityLegacyPipeline {
                 }
                 Rect screen = screenBounds();
                 TextDetectionCoordinateMapper.CaptureBasis basis = TextDetectionCoordinateMapper.captureOrScreen(
-                        captureWidthAtRequest, captureHeightAtRequest, screen.width(), screen.height());
+                        pixels.width(), pixels.height(), screen.width(), screen.height());
                 int captureWidth = basis.width(), captureHeight = basis.height();
                 scan = accessibilityText.detectWithMetrics(
                         root, config, screen.width(), screen.height(),
@@ -5155,8 +5157,9 @@ final class AccessibilityLegacyPipeline {
                 CensorLabLog.i(TAG, "TEXT_PUBLISH skipped=stale source=" + source);
                 return;
             }
+            var pixels = latestCapture;
             var basis = TextDetectionCoordinateMapper.captureOrScreen(
-                    latestCaptureWidth, latestCaptureHeight, viewport.width(), viewport.height());
+                    pixels.width(), pixels.height(), viewport.width(), viewport.height());
             int width = basis.width(), height = basis.height();
             var sources = cachedTextSources(nativeText.snapshot(), !textCleanupFailed);
             List<Detection> detections = sources.at(width, height,
@@ -5556,8 +5559,9 @@ final class AccessibilityLegacyPipeline {
         long received = SystemClock.uptimeMillis();
         SerialOwnedLookup<PendingScrollEvent> queue = scrollLookup;
         if (queue == null) return;
+        var pixels = latestCapture;
         var admission = AccessibilityScrollMotionResolver.admission(
-                event, latestCaptureWidth, latestCaptureHeight, queue.outstanding() != 0);
+                event, pixels.width(), pixels.height(), queue.outstanding() != 0);
         boolean directReset = admission == AccessibilityScrollMotionResolver.Admission.RESET;
         PendingScrollEvent pending = new PendingScrollEvent(directReset ? event : AccessibilityEvent.obtain(event),
                 scrollLookupSequence.incrementAndGet(), received, captureEpoch.token(),
@@ -5758,8 +5762,9 @@ final class AccessibilityLegacyPipeline {
         String motionSurface = observedMotionToken == 0L
                 ? AccessibilityScrollMotionResolver.surfaceKey(event)
                 : "event:" + Long.toUnsignedString(observedMotionToken, 16);
-        int viewportWidth = latestCaptureWidth;
-        int viewportHeight = latestCaptureHeight;
+        var pixels = latestCapture;
+        int viewportWidth = pixels.width();
+        int viewportHeight = pixels.height();
         if (viewportWidth <= 1 || viewportHeight <= 1) {
             android.util.DisplayMetrics metrics = host.getResources().getDisplayMetrics();
             viewportWidth = Math.max(1, metrics.widthPixels);
@@ -5831,7 +5836,7 @@ final class AccessibilityLegacyPipeline {
             if (rowMotionShadow) {
                 visualCameraShadow.event(new RowMotionObserver.Scope(captureEpoch.token(),
                                 visualDocumentEpoch.get(), activeApplicationWindowId.get(),
-                                latestCaptureWidth, latestCaptureHeight), observedMotionToken,
+                                pixels.width(), pixels.height()), observedMotionToken,
                         sourceTime, motion.dx, motion.dy, cameraState.pose().y());
             }
             applyEventMotion(motion.dx, motion.dy, motion.authoritative && rawMotion.allowPrediction,
@@ -5951,7 +5956,7 @@ final class AccessibilityLegacyPipeline {
                     confirmedWindowId, activeScrollSurfaceWindowId)) {
                 invalidateProvisionalDocument();
             }
-            if (liveWindow != null) acceptApplicationWindow(liveWindow.windowId);
+            if (liveWindow != null) acceptApplicationWindow(liveWindow);
             if (!packageName.equals(confirmedPackage)) {
                 Log.i(TAG, "FOREGROUND_HOLD eventPackage=" + packageName
                         + " protectedPackage=" + confirmedPackage);
@@ -6002,12 +6007,12 @@ final class AccessibilityLegacyPipeline {
 
     // Keep the lookup reserved until main has retired the old window. No screenshot was
     // dispatched, so the next lookup may run immediately and must obtain its own live root.
-    void handOffWindowChange(long requestId, long epoch, String packageName, int windowId) {
+    void handOffWindowChange(long requestId, long epoch, ForegroundWindowResolver.Candidate window) {
         Runnable release = () -> finishScreenshotRequest(requestId);
         if (!main.post(() -> {
             try {
-                if (isCurrentCapture(epoch) && packageName.equals(foregroundPackage)) {
-                    acceptApplicationWindow(windowId);
+                if (isCurrentCapture(epoch) && window.packageName.equals(foregroundPackage)) {
+                    acceptApplicationWindow(window);
                 }
             } finally {
                 release.run();
@@ -6016,12 +6021,21 @@ final class AccessibilityLegacyPipeline {
     }
 
     /** Main owns window changes. Unlike a provisional reload, a new window has no shared coordinates. */
-    void acceptApplicationWindow(int windowId) {
+    void acceptApplicationWindow(ForegroundWindowResolver.Candidate window) {
+        int windowId = window.windowId;
         if (windowId < 0) return;
-        int previous = activeApplicationWindowId.getAndSet(windowId);
-        if (windowId == previous) return;
-        if (recognitionActive && previous >= 0) {
-            captureEpoch.invalidate();
+        boolean retire;
+        synchronized (cameraState) {
+            int previous = activeApplicationWindowId.getAndSet(windowId);
+            if (windowId == previous && !latestCapture.moved(window)) {
+                latestCapture = latestCapture.observe(window);
+                return;
+            }
+            retire = recognitionActive && previous >= 0;
+            if (retire) captureEpoch.invalidate();
+            latestCapture = CaptureViewport.Basis.EMPTY.observe(window);
+        }
+        if (retire) {
             resetScrollCompensation("application-window-change");
             dwellTracker.clear();
             if (overlay != null) overlay.clear();
@@ -6152,8 +6166,11 @@ final class AccessibilityLegacyPipeline {
                 || packageName.equals(foregroundPackage)) return;
         accountForegroundUsage(now);
         limits.foregroundChanged(packageName);
-        if (!productQualificationRoute) captureEpoch.invalidate();
-        activeApplicationWindowId.set(-1);
+        synchronized (cameraState) {
+            if (!productQualificationRoute) captureEpoch.invalidate();
+            activeApplicationWindowId.set(-1);
+            latestCapture = CaptureViewport.Basis.EMPTY;
+        }
         String activityPreviousPackage = foregroundPackage;
         foregroundPackage = packageName;
         if (!productQualificationRoute && Build.VERSION.SDK_INT >= 34
@@ -6257,7 +6274,7 @@ final class AccessibilityLegacyPipeline {
                 + " selected="
                 + appMode.isCensorPackage(foregroundPackage)
                 + " settingsPackage=" + settingsPackage);
-        if (shouldRun) acceptApplicationWindow(live.windowId);
+        if (shouldRun) acceptApplicationWindow(live);
         if (shouldRun && !recognitionActive) activateRecognition();
         else if (!shouldRun && recognitionActive) deactivateRecognition();
         syncPopupParticipation(

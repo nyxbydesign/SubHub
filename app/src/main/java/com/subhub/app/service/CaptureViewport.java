@@ -16,6 +16,33 @@ import java.util.List;
 record CaptureViewport(int left, int top, int width, int height, int displayWidth, int displayHeight) {
     static final CaptureViewport FULL = new CaptureViewport(0, 0, 1, 1, 1, 1);
 
+    /** Screen placement is available before the first buffer, including native text startup. */
+    record Basis(int width, int height, CaptureViewport projection, ForegroundWindowResolver.Candidate owner) {
+        static final Basis EMPTY = new Basis(1, 1, FULL, null);
+
+        private static boolean placed(ForegroundWindowResolver.Candidate window) {
+            return window != null && window.windowId >= 0
+                    && window.right > window.left && window.bottom > window.top;
+        }
+
+        Basis observe(ForegroundWindowResolver.Candidate next) {
+            return placed(owner) || !placed(next) ? this : new Basis(width, height, projection, next);
+        }
+
+        Basis captured(int w, int h, CaptureViewport mapping, ForegroundWindowResolver.Candidate source) {
+            return new Basis(w, h, mapping, placed(source) ? source : owner);
+        }
+
+        boolean moved(ForegroundWindowResolver.Candidate next) {
+            // The active-root fallback identifies an app without reporting a rectangle.
+            // Missing bounds and changes of focus/layer are not evidence of movement.
+            return placed(owner) && placed(next) && owner.windowId == next.windowId
+                    && owner.packageName.equals(next.packageName)
+                    && (owner.left != next.left || owner.top != next.top
+                    || owner.right != next.right || owner.bottom != next.bottom);
+        }
+    }
+
     static CaptureViewport resolve(int left, int top, int right, int bottom, int width, int height,
             int displayWidth, int displayHeight) {
         if (width <= 0 || height <= 0) return null;
