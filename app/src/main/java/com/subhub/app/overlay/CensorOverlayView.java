@@ -120,7 +120,9 @@ final class CensorOverlayView extends View {
 
     private List<RenderTrackSnapshot> liveTracks = new ArrayList<>();
     private record OriginShift(long x, long y) {}
-    private final Map<RenderSourceReference, OriginShift> originShifts = new java.util.IdentityHashMap<>();
+    // A live track owns its frame reference even when duplicate arbitration skips a draw.
+    // Weak keys keep that correction available without retaining retired observations.
+    private final Map<RenderSourceReference, OriginShift> originShifts = new java.util.WeakHashMap<>();
     private List<BooleanSupplier> retirements = Collections.emptyList();
     private List<RenderTrackSnapshot> cachedTracks = new ArrayList<>();
     private List<RenderTrackSnapshot> tracks = new ArrayList<>();
@@ -388,11 +390,9 @@ final class CensorOverlayView extends View {
             originShifts.putIfAbsent(sourceReference, new OriginShift(
                     sourceCameraX - trackCameraX, sourceCameraY - trackCameraY));
         }
-        Set<RenderSourceReference> retained = originShifts.isEmpty() ? null : new HashSet<>();
         List<RenderTrackSnapshot> snapshots = new ArrayList<>(value.size());
         for (TrackedObject track : value) {
             OriginShift shift = originShifts.get(track.getRenderSourceReference());
-            if (shift != null) retained.add(track.getRenderSourceReference());
             snapshots.add(RenderTrackSnapshot.fromWorld(
                     track, shift == null ? trackCameraX : trackCameraX + shift.x(),
                     shift == null ? trackCameraY : trackCameraY + shift.y(),
@@ -401,7 +401,6 @@ final class CensorOverlayView extends View {
         tracksPublishedAtMillis = SystemClock.uptimeMillis();
         captureWidth = Math.max(1, sourceWidth);
         captureHeight = Math.max(1, sourceHeight);
-        if (retained != null) originShifts.keySet().retainAll(retained);
         // Keep original head/body membership for cache refreshes. Feeding previously merged
         // rectangles back into grouping loses head anchors and can bridge neighboring people.
         liveTracks = Collections.unmodifiableList(snapshots);

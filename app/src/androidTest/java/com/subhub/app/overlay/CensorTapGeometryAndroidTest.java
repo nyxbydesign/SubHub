@@ -287,6 +287,72 @@ public final class CensorTapGeometryAndroidTest {
         }, new Rect(135, 105, 175, 125));
     }
 
+    @Test public void heldMaskKeepsItsOriginAfterOneSuppressedPublication() {
+        checkCrossing(Crossing.HELD);
+    }
+
+    @Test public void suppressedMaskHasNoPixelsOrTapTarget() {
+        checkCrossing(Crossing.SUPPRESSED);
+    }
+
+    @Test public void reacquiredMaskUsesItsNewOrigin() {
+        checkCrossing(Crossing.REACQUIRED);
+    }
+
+    private enum Crossing { SUPPRESSED, HELD, REACQUIRED }
+
+    private static void checkCrossing(Crossing state) {
+        boolean reacquire = state == Crossing.REACQUIRED;
+        boolean expected = state != Crossing.SUPPRESSED;
+        int targetY = reacquire ? 130 : 370;
+        InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+        var origin = RenderSourceReference.unmeasuredFrame();
+        var unknown = RenderSourceReference.UNKNOWN;
+        withView(0f, view -> {
+            view.setMaxExtrapolationMs(0f);
+            for (int i = 1; i <= 2; i++) {
+                tracker.update(List.of(faceAt(300), faceAt(390)), i * 300_000_000L);
+            }
+            var corrected = tracker.update(List.of(faceAt(300).withRenderSourceReference(origin)),
+                    900_000_000L);
+            // Only the newly observed face includes the late scroll. Its world Y is 500.
+            view.offsetContent(0, -200, false);
+            view.setWorldTracksAndCache(VisualTrackArbitrator.arbitrate(corrected).tracks(),
+                    List.of(), WIDTH, HEIGHT, null, 0, 0, 0, 200, WIDTH, HEIGHT, null, origin);
+        }, new Rect(135, targetY - 10, 165, targetY + 10), expected, view -> {
+            tracker.offsetActiveTracks(0, -200, WIDTH, HEIGHT);
+            var crossing = tracker.update(List.of(faceAt(150)), 1_200_000_000L);
+            var selected = VisualTrackArbitrator.arbitrate(crossing);
+            assertEquals(1, selected.suppressed());
+            assertSame(origin, crossing.get(0).getRenderSourceReference());
+            assertEquals(2, selected.tracks().get(0).getId());
+            view.setWorldTracksAndCache(selected.tracks(), List.of(), WIDTH, HEIGHT, null,
+                    0, 200, 0, 200, WIDTH, HEIGHT, null, unknown);
+            if (expected) {
+                tracker.offsetActiveTracks(0, 40, WIDTH, HEIGHT);
+                view.offsetContent(0, 40, false);
+                var fresh = RenderSourceReference.unmeasuredFrame();
+                var returning = tracker.update(reacquire
+                        ? List.of(faceAt(110).withRenderSourceReference(fresh)) : List.of(),
+                        1_500_000_000L);
+                var masks = VisualTrackArbitrator.arbitrate(returning).tracks();
+                assertEquals(2, masks.size());
+                var first = masks.stream().filter(t -> t.getId() == 1).findFirst().get();
+                assertEquals(reacquire ? 0 : 2, first.getFramesMissing());
+                assertSame(reacquire ? fresh : origin, first.getRenderSourceReference());
+                assertEquals(reacquire ? 110 : 140, first.getBox().getY());
+                view.setWorldTracksAndCache(masks, List.of(), WIDTH, HEIGHT, null,
+                        0, 160, 0, 160, WIDTH, HEIGHT, null, reacquire ? fresh : unknown);
+            }
+            view.setRenderTimeForTest(SystemClock.uptimeMillis() + 1000L);
+        }, true, expected);
+    }
+
+    private static Detection faceAt(int y) {
+        return region(new BBox(110, y, 80, 80), "face", null);
+    }
+
     @Test public void identicalEdgeStripsRevealTheLargerObservationOnReversal() {
         InstrumentationRegistry.getInstrumentation().getUiAutomation();
         withView(0f, view -> {
