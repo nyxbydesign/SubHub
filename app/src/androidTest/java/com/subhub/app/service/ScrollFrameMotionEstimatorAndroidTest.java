@@ -73,6 +73,39 @@ public final class ScrollFrameMotionEstimatorAndroidTest {
         }
     }
 
+    @Test public void periodicScrollNeedsDistinctiveContentOnHardware() {
+        var request = new CaptureCamera.Request(1, 2, 3, 100, new CaptureCamera().pose());
+        for (boolean marker : new boolean[]{false, true}) {
+            try (var estimator = new ScrollFrameMotionEstimator()) {
+                int[] argb = new int[216 * 384];
+                long at = 100;
+                for (int displacement : new int[]{0, 3, 0}) {
+                    for (int i = 0; i < argb.length; i++) {
+                        int x = i % 216 / 4, row = i / 216 / 4 - displacement;
+                        int y = Math.floorMod(row, 11);
+                        int value = (x * 37 + y * 17 + x * y * 3 + (x ^ y) * 11) & 255;
+                        if (marker && row >= 40 && row < 48) value = 255 - value;
+                        argb[i] = Color.rgb(value, value, value);
+                    }
+                    Bitmap source = Bitmap.createBitmap(argb, 216, 384, Bitmap.Config.ARGB_8888);
+                    Bitmap hardware = source.copy(Bitmap.Config.HARDWARE, false);
+                    try {
+                        assertNotNull(hardware);
+                        var motion = estimator.update(hardware, estimator.sampleEpoch(), request,
+                                CaptureViewport.FULL, CaptureTimeReference.accessibility(true, at, at, at));
+                        org.junit.Assert.assertEquals(0, motion.dx);
+                        org.junit.Assert.assertEquals(!marker || at == 100 ? 0 : displacement == 3 ? 12 : -12,
+                                motion.dy);
+                    } finally {
+                        if (hardware != null) hardware.recycle();
+                        source.recycle();
+                    }
+                    at += 400;
+                }
+            }
+        }
+    }
+
     @Test public void samplesAccessibilityStyleHardwareBitmapWithoutFullReadback() {
         Bitmap software = Bitmap.createBitmap(216, 384, Bitmap.Config.ARGB_8888);
         for (int y = 0; y < software.getHeight(); y++) {

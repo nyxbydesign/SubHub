@@ -20,7 +20,7 @@ final class ScrollFrameMotionEstimator implements AutoCloseable {
     private static final float MAX_ERROR_RATIO = 0.78f;
 
     private final int[] pixels = new int[SAMPLE_WIDTH * SAMPLE_HEIGHT];
-    private final boolean[] sampleEdges = new boolean[SAMPLE_WIDTH * SAMPLE_HEIGHT];
+    private final Features features = new Features(SAMPLE_WIDTH, SAMPLE_HEIGHT);
     private int[] previous = new int[SAMPLE_WIDTH * SAMPLE_HEIGHT];
     private int[] current = new int[SAMPLE_WIDTH * SAMPLE_HEIGHT];
     private final AtomicLong resetGeneration = new AtomicLong();
@@ -78,7 +78,7 @@ final class ScrollFrameMotionEstimator implements AutoCloseable {
             swapFrames();
             return Motion.NONE;
         }
-        SampleMotion sampleMotion = estimate(previous, current, SAMPLE_WIDTH, SAMPLE_HEIGHT, sampleEdges);
+        SampleMotion sampleMotion = estimate(previous, current, SAMPLE_WIDTH, SAMPLE_HEIGHT, features);
         swapFrames();
         if (epoch != resetGeneration.get() || !sampleMotion.moved) return Motion.NONE;
         return new Motion(
@@ -104,143 +104,132 @@ final class ScrollFrameMotionEstimator implements AutoCloseable {
                 || previous.length / width < height || current.length / width < height) {
             return SampleMotion.NONE;
         }
-        return estimate(previous, current, width, height, new boolean[width * height]);
+        return estimate(previous, current, width, height, new Features(width, height));
     }
 
     private static SampleMotion estimate(int[] previous, int[] current, int width, int height,
-            boolean[] edges) {
+            Features features) {
         if (java.util.Arrays.equals(previous, current)) return SampleMotion.NONE;
-        // Every candidate tests the same source edges. Rebuild once per pair before
-        // searching, including the rows and columns used only to verify the winner.
-        for (int i = width; i < edges.length; i++) {
-            edges[i] = Math.abs(previous[i] - previous[i - 1])
-                    + Math.abs(previous[i] - previous[i - width]) >= EDGE_THRESHOLD;
-        }
-        Score stationary = score(edges, previous, current, width, height, 0, 0);
-        if (stationary.features < MIN_FEATURES) return SampleMotion.NONE;
+        int horizontal = Math.min(MAX_DX, Math.max(1, width / 12));
+        int vertical = Math.min(MAX_DY, Math.max(2, height / 3));
+        float stationary = features.collect(previous, current, width, height, horizontal);
+        if (stationary == 0) return SampleMotion.NONE;
 
-        Score best = stationary;
-        int bestX = 0;
-        int bestY = 0;
-        int horizontalLimit = Math.min(MAX_DX, Math.max(1, width / 12));
-        int verticalLimit = Math.min(MAX_DY, Math.max(2, height / 3));
-        if (stationary.average == 0f) return SampleMotion.NONE;
-        // Search the full horizontal range on alternate rows, then refine locally.
-        for (int dy = -verticalLimit; dy <= verticalLimit; dy += 2) {
-            for (int dx = -horizontalLimit; dx <= horizontalLimit; dx++) {
+        // Both directions and both row phases compete on the same features. An
+        // apparently perfect translation can have a second, equally good origin.
+        float best = Float.POSITIVE_INFINITY;
+        float limit = Math.min(38f, stationary * MAX_ERROR_RATIO);
+        int bestX = 0, bestY = 0;
+        int stride = horizontal * 2 + 1;
+        java.util.Arrays.fill(features.cost, Float.POSITIVE_INFINITY);
+        for (int step = 0; step <= vertical * 2; step++) {
+            int dy = (step + 1) / 2 * (step % 2 == 0 ? 1 : -1);
+            int top = Math.max(6, 2 - dy), bottom = Math.min(height - 6, height - 2 - dy);
+            int lo = features.start[top], hi = features.start[bottom];
+            if (hi - lo < MIN_FEATURES || !features.spansFeed(lo, hi, height)) continue;
+            for (int dx = -horizontal; dx <= horizontal; dx++) {
                 if (dx == 0 && dy == 0) continue;
-                Score candidate = score(edges, previous, current, width, height, dx, dy);
-                if (candidate.features < MIN_FEATURES || candidate.coveredBands < 3) continue;
-                if (candidate.average < best.average) {
-                    best = candidate;
+                float cost = features.score(previous, current, lo, hi, dy * width + dx, limit);
+                features.cost[(dy + vertical) * stride + dx + horizontal] = cost;
+                if (cost < best) {
+                    best = cost;
                     bestX = dx;
                     bestY = dy;
+                    limit = Math.min(limit, best / MAX_ERROR_RATIO);
                 }
             }
         }
-        int coarseY = bestY;
-        int refineTop = Math.max(-verticalLimit, coarseY - 1);
-        int refineBottom = Math.min(verticalLimit, coarseY + 1);
-        for (int dy = refineTop; dy <= refineBottom; dy++) {
-            for (int dx = -horizontalLimit; dx <= horizontalLimit; dx++) {
-                if (dx == bestX && dy == bestY) continue;
-                Score candidate = score(edges, previous, current, width, height, dx, dy);
-                if (candidate.features < MIN_FEATURES || candidate.coveredBands < 3) continue;
-                if (candidate.average < best.average) {
-                    best = candidate;
-                    bestX = dx;
-                    bestY = dy;
+        if (!Float.isFinite(best)) return SampleMotion.NONE;
+        // A displacement between rows can support either neighboring integer.
+        // Only a second peak outside that neighborhood contradicts the match.
+        for (int y = -vertical; y <= vertical; y++) {
+            for (int x = -horizontal; x <= horizontal; x++) {
+                if (Math.abs(x - bestX) <= 1 && Math.abs(y - bestY) <= 1) continue;
+                float alternative = features.cost[(y + vertical) * stride + x + horizontal];
+                if (best >= alternative * MAX_ERROR_RATIO) return SampleMotion.NONE;
+            }
+        }
+        if (!features.improvesOverlap(previous, current, width, height, bestX, bestY)) return SampleMotion.NONE;
+        return new SampleMotion(bestX, bestY, true);
+    }
+
+    private static final class Features {
+        final int[] index;
+        final int[] start;
+        final float[] cost = new float[(2 * MAX_DX + 1) * (2 * MAX_DY + 1)];
+
+        Features(int width, int height) {
+            index = new int[width * height];
+            start = new int[height + 1];
+        }
+
+        // Keep the same columns across displacements, excluding the destination
+        // border even at maximum horizontal travel. The source rows stay ordered.
+        float collect(int[] previous, int[] current, int width, int height, int horizontal) {
+            int n = 0, sampled = 0;
+            long still = 0;
+            int margin = horizontal + 2;
+            for (int y = 0; y < height; y++) {
+                start[y] = n;
+                if (y < 6 || y >= height - 6) continue;
+                for (int x = margin; x < width - margin; x++) {
+                    int i = y * width + x;
+                    int value = previous[i];
+                    if (Math.abs(value - previous[i - 1]) + Math.abs(value - previous[i - width])
+                            < EDGE_THRESHOLD) continue;
+                    index[n++] = i;
+                    // Preserve the minimum support on the original two-pixel grid.
+                    if ((x & 1) == 1 && (y & 1) == 0) sampled++;
+                    still += Math.min(96, Math.abs(value - current[i]));
                 }
             }
+            start[height] = n;
+            return sampled < MIN_FEATURES ? 0f : still / (float) n;
         }
-        // A detailed feed can have no correlation one row either side of the
-        // true shift. Check skipped vertical offsets before rejecting motion.
-        if (!material(best, stationary)) {
-            for (int dy = 1 - verticalLimit; dy < verticalLimit; dy += 2) {
-                if (dy >= refineTop && dy <= refineBottom) continue;
-                Score candidate = score(edges, previous, current, width, height, 0, dy);
-                if (candidate.features >= MIN_FEATURES && candidate.coveredBands >= 3
-                        && candidate.average < best.average) {
-                    best = candidate;
-                    bestX = 0;
-                    bestY = dy;
-                }
+
+        boolean spansFeed(int lo, int hi, int height) {
+            int covered = 0;
+            for (int band = 1; band <= 4; band++) {
+                int end = Math.min(hi, start[(band * height + 3) / 4]);
+                if (end - lo >= 8) covered++;
+                lo = Math.max(lo, end);
             }
+            return covered >= 3;
         }
-        if (!material(best, stationary)) return SampleMotion.NONE;
-        // A shifted crop can exclude the only changing part of a stationary feed.
-        // Confirm the winner against no motion in at least one of the matched bands.
-        Score support = score(edges, previous, current, width, height, bestX, bestY, true);
-        // Sampling every other row can tie two neighboring displacements on thin text.
-        // Resolve the last row on the full grid, within the original search bounds.
-        int selectedY = bestY;
-        for (int dy = bestY - 1; dy <= bestY + 1; dy += 2) {
-            if (Math.abs(dy) > verticalLimit || (bestX == 0 && dy == 0)) continue;
-            if (support.average == 0f) break;
-            Score detail = score(edges, previous, current, width, height, bestX, dy, true);
-            if (detail.features >= MIN_FEATURES && detail.coveredBands >= 3
-                    && detail.average < support.average) {
-                support = detail;
-                selectedY = dy;
+
+        float score(int[] previous, int[] current, int lo, int hi, int offset, float limit) {
+            long sum = 0;
+            // The sum can only grow. Stop once this shift cannot even be a rival.
+            float bound = limit * (hi - lo);
+            for (int j = lo; j < hi; j++) {
+                int i = index[j];
+                sum += Math.min(96, Math.abs(previous[i] - current[i + offset]));
+                if (sum > bound) return Float.POSITIVE_INFINITY;
             }
+            return sum / (float) (hi - lo);
         }
-        if (support.improvedBands == 0
-                || !material(support, score(edges, previous, current, width, height, 0, 0, true))) {
-            return SampleMotion.NONE;
-        }
-        return new SampleMotion(bestX, selectedY, true);
-    }
 
-    private static boolean material(Score best, Score stationary) {
-        // Require a material global improvement. Local GIF/video animation should not drag every
-        // censor, while actual scrolling aligns edges across most of the sampled feed.
-        return best.average <= 38f && best.average <= stationary.average * MAX_ERROR_RATIO;
-    }
-
-    private static Score score(
-            boolean[] edges, int[] previous, int[] current, int width, int height, int dx, int dy) {
-        return score(edges, previous, current, width, height, dx, dy, false);
-    }
-
-    private static Score score(boolean[] edges, int[] previous, int[] current, int width, int height,
-            int dx, int dy, boolean verify) {
-        int y = Math.max(6, 2 - dy);
-        int bottom = Math.min(height - 6, height - 2 - dy);
-        int left = Math.max(3, 2 - dx);
-        int right = Math.min(width - 3, width - 2 - dx);
-        long difference = 0L;
-        int features = 0, covered = 0, improved = 0;
-        int stride = verify ? 1 : 2;
-        int shift = dy * width + dx;
-        // Carry the sampling phase across band boundaries. Only the finalists
-        // need the two stationary costs, both on the same overlapping pixels.
-        for (int band = 1; band <= 4; band++) {
-            int end = Math.min(bottom, (band * height + 3) / 4);
-            int count = 0;
-            long source = 0, destination = 0, residual = 0;
-            for (; y < end; y += stride) {
-                int row = y * width;
-                for (int index = row + left; index < row + right; index += stride) {
-                    if (!edges[index]) continue;
-                    int value = previous[index];
-                    int shifted = index + shift;
-                    residual += Math.min(96, Math.abs(value - current[shifted]));
-                    if (verify) {
-                        source += Math.min(96, Math.abs(value - current[index]));
-                        destination += Math.min(96, Math.abs(previous[shifted] - current[shifted]));
+        // Cropping away a changing banner must not look like a moving page.
+        boolean improvesOverlap(int[] previous, int[] current, int width, int height, int dx, int dy) {
+            int shift = dy * width + dx;
+            int lo = start[Math.max(6, 2 - dy)], hi = start[Math.min(height - 6, height - 2 - dy)];
+            for (int band = 1; band <= 4; band++) {
+                int end = Math.min(hi, start[(band * height + 3) / 4]);
+                if (end - lo >= 8) {
+                    long source = 0, destination = 0, residual = 0;
+                    for (int j = lo; j < end; j++) {
+                        int i = index[j], target = i + shift;
+                        residual += Math.min(96, Math.abs(previous[i] - current[target]));
+                        source += Math.min(96, Math.abs(previous[i] - current[i]));
+                        destination += Math.min(96, Math.abs(previous[target] - current[target]));
                     }
-                    count++;
+                    long stationary = Math.min(source, destination);
+                    if (stationary > 0 && residual <= stationary * MAX_ERROR_RATIO) return true;
                 }
+                lo = Math.max(lo, end);
             }
-            features += count;
-            difference += residual;
-            if (count < 8) continue;
-            covered++;
-            long stationary = Math.min(source, destination);
-            if (stationary > 0 && residual <= stationary * MAX_ERROR_RATIO) improved++;
+            return false;
         }
-        return new Score(features == 0 ? Float.MAX_VALUE : difference / (float) features,
-                features, covered, improved);
     }
 
     @Override public void close() {
@@ -267,16 +256,4 @@ final class ScrollFrameMotionEstimator implements AutoCloseable {
         }
     }
 
-    private static final class Score {
-        final float average;
-        final int features;
-        final int coveredBands;
-        final int improvedBands;
-        Score(float average, int features, int coveredBands, int improvedBands) {
-            this.improvedBands = improvedBands;
-            this.average = average;
-            this.features = features;
-            this.coveredBands = coveredBands;
-        }
-    }
 }

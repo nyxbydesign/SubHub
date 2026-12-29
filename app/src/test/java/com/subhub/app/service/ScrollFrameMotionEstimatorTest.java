@@ -56,6 +56,40 @@ public final class ScrollFrameMotionEstimatorTest {
         }
     }
 
+    @Test public void repeatingFeedCannotChooseBetweenOppositeTranslations() {
+        for (int period : new int[]{8, 11, 24, 31, 48, 60}) {
+            int[] first = repeatedRows(period, 0, false);
+            for (int dy = 1; dy <= 30; dy++) {
+                if (dy >= period || period - dy > 30) continue;
+                int[] next = repeatedRows(period, dy, false);
+                org.junit.Assert.assertArrayEquals(next, repeatedRows(period, dy - period, false));
+                assertFalse(ScrollFrameMotionEstimator.estimate(first, next, 54, 96).moved);
+                assertFalse(ScrollFrameMotionEstimator.estimate(next, first, 54, 96).moved);
+            }
+        }
+    }
+
+    @Test public void distinguishingRowBeatsRepeatedPatternEvenAtAnOddOffset() {
+        int[] first = repeatedRows(11, 0, true);
+        int[] next = repeatedRows(11, 3, true);
+        assertEquals(3, ScrollFrameMotionEstimator.estimate(first, next, 54, 96).dy);
+        assertEquals(-3, ScrollFrameMotionEstimator.estimate(next, first, 54, 96).dy);
+    }
+
+    @Test public void halfRowMotionStillHasOnePeak() {
+        int[] first = repeatedRows(128, 0, false);
+        int[] next = repeatedRows(128, 5, false);
+        int[] adjacent = repeatedRows(128, 6, false);
+        // Keep the blended row below the absolute error ceiling on both sides.
+        for (int i = 0; i < next.length; i++) {
+            first[i] /= 2;
+            next[i] = (next[i] + adjacent[i]) / 4;
+        }
+        var motion = ScrollFrameMotionEstimator.estimate(first, next, 54, 96);
+        assertEquals(0, motion.dx);
+        assertTrue(motion.dy == 5 || motion.dy == 6);
+    }
+
     @Test public void movingDistinctRowDisambiguatesRepeatedFeedAcrossReversal() {
         int[] first = repeatedRows(24, 0, true);
         for (int dy : new int[]{-30, -7, 7, 30}) {
