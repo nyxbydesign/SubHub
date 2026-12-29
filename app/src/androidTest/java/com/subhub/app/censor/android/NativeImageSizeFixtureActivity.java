@@ -86,6 +86,9 @@ public final class NativeImageSizeFixtureActivity extends Activity {
         textDecoration = null; textDecorationKind = null;
         if (web != null) { web.destroy(); web = null; }
         root = identified(new FrameLayout(this), "chat_root"); root.setBackgroundColor(Color.WHITE);
+        // In edge-to-edge windows Android can mark the entire first row invisible to
+        // Accessibility even when the status bar is transparent and the pixels are readable.
+        root.setFitsSystemWindows(true);
         FrameLayout textRow = identified(new FrameLayout(this), "text_row");
         root.addView(textRow, position(-1, dp(180), 0, 0));
         root.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
