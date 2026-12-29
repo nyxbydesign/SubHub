@@ -984,8 +984,54 @@ final class ContentSpaceRegionCache {
                 bestIou = iou;
             }
         }
+        if (best >= 0 && evidence.isFast() && observation.liveTrackId >= 0 && observation.cacheable()
+                && batch.size() > 1 && entryCount > 1 && !isAnchoredText(category)) {
+            best = reserveSoleReturn(best, observation, batch, evidence.sourceUptime, cameraX, cameraY, convertedWorld);
+        }
         if (best >= 0) touch(best);
         return best;
+    }
+
+    // After both tracks have left the viewport, neither returning ID owns its old slot.
+    // If one hit can use either anchor but its neighbor can use only the shared one,
+    // take the alternative before either geometry changes. Never widen the overlap gate.
+    private int reserveSoleReturn(int shared, Observation incoming, List<Observation> batch,
+            long sourceTime, long cameraX, long cameraY, int[] incomingWorld) {
+        if (suppressed(shared) || liveTrackIds[shared] < 0 || lastEvidenceSourceUptime[shared] >= sourceTime) {
+            return shared;
+        }
+        Observation neighbor = null;
+        for (Observation other : batch) {
+            if (other == null || other == incoming || other.framesMissing != 0
+                    || !sameFamily(incoming.category, other.category)) continue;
+            // Do not infer a pairing for a larger group or a provisional observation.
+            if (neighbor != null || other.liveTrackId < 0 || other.liveTrackId == incoming.liveTrackId
+                    || !other.cacheable() || safeMetadataString(other.className) == null) return shared;
+            neighbor = other;
+        }
+        if (neighbor == null || !convertScreenToWorld(neighbor.screenBox, cameraX, cameraY,
+                sourceWidth, sourceHeight, viewportWidth, viewportHeight, inspectedWorld)
+                || overlapWith(shared, inspectedWorld) < MATCH_IOU) return shared;
+
+        int alternate = -1;
+        for (int slot = lruHead; slot >= 0; slot = lruNext[slot]) {
+            if (slot == shared || !sameFamily(categories[slot], incoming.category)) continue;
+            // A live owner, another option for the neighbor, or a contested alternative
+            // leaves the normal identity and geometry rules in charge.
+            if (liveTrackIds[slot] == neighbor.liveTrackId || overlapWith(slot, inspectedWorld) >= MATCH_IOU) {
+                return shared;
+            }
+            if (overlapWith(slot, incomingWorld) < MATCH_IOU) continue;
+            if (alternate >= 0 || liveTrackIds[slot] < 0 || suppressed(slot)
+                    || lastEvidenceSourceUptime[slot] >= sourceTime) return shared;
+            alternate = slot;
+        }
+        return alternate < 0 ? shared : alternate;
+    }
+
+    private float overlapWith(int slot, int[] world) {
+        return intersectionOverUnion(worldXs[slot], worldYs[slot], worldWidths[slot], worldHeights[slot],
+                world[0], world[1], world[2], world[3]);
     }
 
     private void insertEntry(int slot, long entryId, String renderAnchor,

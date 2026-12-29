@@ -318,6 +318,48 @@ public final class QualityCacheEvidenceTest {
         }
     }
 
+    @Test public void returningFastNeighborsUseBothPriorAnchorsInEitherOrder() {
+        for (int lane : new int[]{ContentSpaceRegionCache.Evidence.FAST, ContentSpaceRegionCache.Evidence.FAST_HIT_ONLY}) {
+            for (boolean reverse : new boolean[]{true, false}) {
+                for (int delta : new int[]{25, -25, 40, -40}) {
+                    var cache = new ContentSpaceRegionCache();
+                    observe(cache, 100, ContentSpaceRegionCache.Evidence.full(lane, 100),
+                            tracked(1, 100, 2), tracked(2, 140, 2));
+                    var original = visible(cache, 101);
+                    assertEquals(2, original.size());
+                    assertTrue(cache.queryNearAsScreenDetections(1, "surface", 110,
+                            0, 7000, 1000, 2000, 1000, 2000).isEmpty());
+                    for (int frames = 1; frames <= 2; frames++) {
+                        var left = tracked(3, 100 + delta, frames);
+                        var right = tracked(4, 140 + delta, frames);
+                        observe(cache, 200 + frames, ContentSpaceRegionCache.Evidence.full(lane, 200 + frames),
+                                reverse ? right : left, reverse ? left : right);
+                    }
+                    var returned = visible(cache, 210);
+                    assertEquals(2, returned.size());
+                    for (var old : original) {
+                        assertTrue(returned.stream().anyMatch(hit -> old.getAnchorKey().equals(hit.getAnchorKey())
+                                && old.getBox().getX() + delta == hit.getBox().getX()));
+                    }
+                }
+            }
+        }
+    }
+
+    @Test public void aNewerOnlyMatchCannotRedirectAnOlderFrameOntoItsNeighbor() {
+        var cache = new ContentSpaceRegionCache();
+        observe(cache, 100, ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST_HIT_ONLY, 100),
+                tracked(1, 100, 2), tracked(2, 140, 2));
+        observe(cache, 300, ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST_HIT_ONLY, 300),
+                tracked(2, 140, 3));
+        observe(cache, 400, ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST_HIT_ONLY, 200),
+                tracked(3, 125, 2), tracked(4, 165, 2));
+        var entries = visible(cache, 410);
+        assertEquals(2, entries.size());
+        assertTrue(entries.stream().anyMatch(hit -> hit.getBox().getX() == 100));
+        assertTrue(entries.stream().anyMatch(hit -> hit.getBox().getX() == 140));
+    }
+
     @Test public void replacementTrackCanStillRejoinWhenOriginalHasLeft() {
         var cache = new ContentSpaceRegionCache();
         observe(cache, 100, ContentSpaceRegionCache.Evidence.full(ContentSpaceRegionCache.Evidence.FAST, 100), fastHit());
