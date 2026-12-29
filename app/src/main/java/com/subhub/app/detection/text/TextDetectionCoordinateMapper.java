@@ -32,27 +32,28 @@ public final class TextDetectionCoordinateMapper {
         List<Detection> mapped = new ArrayList<>(source.size());
         for (Detection detection : source) {
             if (detection == null) continue;
-            BBox box = detection.getBox();
-            int left = scaleEdge(box.getX(), screenWidth, captureWidth);
-            int top = scaleEdge(box.getY(), screenHeight, captureHeight);
-            int right = scaleEdge(box.getRight(), screenWidth, captureWidth);
-            int bottom = scaleEdge(box.getBottom(), screenHeight, captureHeight);
-            left = clamp(left, 0, Math.max(0, captureWidth - 1));
-            top = clamp(top, 0, Math.max(0, captureHeight - 1));
-            right = clamp(right, left + 1, captureWidth);
-            bottom = clamp(bottom, top + 1, captureHeight);
-            mapped.add(new Detection(
-                    detection.getClassName(),
-                    detection.getCategory(),
-                    detection.getConfidence(),
-                    new BBox(left, top, right - left, bottom - top),
-                    detection.isNsfw(),
-                    detection.isExposed(),
-                    detection.getSource(),
-                    detection.getGeometryQuality(),
-                    detection.getAnchorKey()));
+            BBox box = scale(detection.getBox(), screenWidth, screenHeight, captureWidth, captureHeight);
+            Detection target = new Detection(detection.getClassName(), detection.getCategory(),
+                    detection.getConfidence(), box, detection.isNsfw(), detection.isExposed(),
+                    detection.getSource(), detection.getGeometryQuality(), detection.getAnchorKey());
+            if (!detection.sourceLines().isEmpty()) {
+                List<BBox> rows = new ArrayList<>(detection.sourceLines().size());
+                for (BBox row : detection.sourceLines()) {
+                    rows.add(scale(row, screenWidth, screenHeight, captureWidth, captureHeight));
+                }
+                target = target.withSourceLines(rows);
+            }
+            mapped.add(target);
         }
         return Collections.unmodifiableList(mapped);
+    }
+
+    private static BBox scale(BBox box, int screenWidth, int screenHeight, int captureWidth, int captureHeight) {
+        int left = clamp(scaleEdge(box.getX(), screenWidth, captureWidth), 0, captureWidth - 1);
+        int top = clamp(scaleEdge(box.getY(), screenHeight, captureHeight), 0, captureHeight - 1);
+        int right = clamp(scaleEdge(box.getRight(), screenWidth, captureWidth), left + 1, captureWidth);
+        int bottom = clamp(scaleEdge(box.getBottom(), screenHeight, captureHeight), top + 1, captureHeight);
+        return new BBox(left, top, right - left, bottom - top);
     }
 
     private static int scaleEdge(int value, int sourceExtent, int targetExtent) {

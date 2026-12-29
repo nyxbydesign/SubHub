@@ -17,22 +17,6 @@ final class AccessibilityTextGeometry {
 
     private AccessibilityTextGeometry() {}
 
-    static Rect resolve(
-            AccessibilityNodeInfo node,
-            String classifiedText,
-            SmutTextClassifier.Match match,
-            int screenWidth,
-            int screenHeight) {
-        try {
-            List<Rect> lines = resolveLines(node, classifiedText, match, screenWidth, screenHeight);
-            if (lines == null || lines.isEmpty()) return null;
-            Rect hull = new Rect(lines.get(0));
-            for (int i = 1; i < lines.size(); i++) hull.union(lines.get(i));
-            return hull;
-        } catch (IncompleteGeometry unavailable) { return null; }
-    }
-
-    /** Native readers retain these individual lines, never the compatibility method's gap hull. */
     static List<Rect> resolveLines(
             AccessibilityNodeInfo node, String classifiedText, SmutTextClassifier.Match match,
             int screenWidth, int screenHeight) {

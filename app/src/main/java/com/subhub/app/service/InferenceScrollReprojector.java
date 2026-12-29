@@ -19,9 +19,17 @@ final class InferenceScrollReprojector {
         boolean isEmpty() { return accessibility == null && ocr == null; }
 
         List<Detection> at(int width, int height, int vw, int vh, long x, long y) {
+            return resolve(width, height, vw, vh, x, y, false);
+        }
+
+        List<Detection> forDisplay(int width, int height, int vw, int vh, long x, long y) {
+            return resolve(width, height, vw, vh, x, y, true);
+        }
+
+        private List<Detection> resolve(int width, int height, int vw, int vh, long x, long y, boolean display) {
             return DetectionFusion.mergeConfirmedText(
-                    project(accessibility, width, height, vw, vh, x, y),
-                    project(ocr, width, height, vw, vh, x, y), width, height);
+                    project(accessibility, width, height, vw, vh, x, y, display),
+                    project(ocr, width, height, vw, vh, x, y, false), width, height);
         }
     }
 
@@ -34,7 +42,7 @@ final class InferenceScrollReprojector {
     }
 
     private static List<Detection> project(TextSource source, int width, int height,
-            int vw, int vh, long x, long y) {
+            int vw, int vh, long x, long y, boolean displayLines) {
         if (source == null) return List.of();
         ScreenMotion shift = frameMotion(source.x, source.y, x, y, width, height, vw, vh);
         float scaleX = width / (float) source.width;
@@ -42,16 +50,36 @@ final class InferenceScrollReprojector {
         List<Detection> result = new ArrayList<>(source.detections.size());
         for (Detection detection : source.detections) {
             BBox box = detection.getBox();
-            int left = Math.round(box.getX() * scaleX);
-            int top = Math.round(box.getY() * scaleY);
-            int right = Math.round(box.getRight() * scaleX);
-            int bottom = Math.round(box.getBottom() * scaleY);
-            if ((long) right + shift.dx <= 0 || (long) bottom + shift.dy <= 0) continue;
-            BBox scaled = new BBox(left, top, Math.max(1, right - left), Math.max(1, bottom - top));
+            if ((long) Math.round(box.getRight() * scaleX) + shift.dx <= 0
+                    || (long) Math.round(box.getBottom() * scaleY) + shift.dy <= 0) continue;
+            BBox scaled = scale(box, scaleX, scaleY);
             Detection projected = detection.project(scaled, shift.dx, shift.dy, width, height);
-            if (projected != null) result.add(projected);
+            if (projected == null) continue;
+            if (!displayLines || detection.sourceLines().isEmpty()) {
+                result.add(projected);
+                continue;
+            }
+            // Keep every observed row while the block intersects the viewport. The world
+            // renderer clips at draw time so a reversal can restore a row without another scan.
+            int index = 0;
+            for (BBox row : detection.sourceLines()) {
+                BBox line = scale(row, scaleX, scaleY);
+                BBox extent = new BBox(line.getX() + shift.dx, line.getY() + shift.dy,
+                        line.getWidth(), line.getHeight());
+                result.add(new Detection(detection.getClassName(), detection.getCategory(),
+                        detection.getConfidence(), extent, detection.isNsfw(), detection.isExposed(),
+                        detection.getSource(), detection.getGeometryQuality(),
+                        detection.getAnchorKey() + "/line/" + index++)
+                        .withRenderSourceReference(detection.getRenderSourceReference()));
+            }
         }
         return result;
+    }
+
+    private static BBox scale(BBox box, float x, float y) {
+        int left = Math.round(box.getX() * x), top = Math.round(box.getY() * y);
+        return new BBox(left, top, Math.max(1, Math.round(box.getRight() * x) - left),
+                Math.max(1, Math.round(box.getBottom() * y) - top));
     }
 
     static List<Detection> toCurrentViewport(

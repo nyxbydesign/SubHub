@@ -136,6 +136,25 @@ public final class CensorTapGeometryAndroidTest {
         }
     }
 
+    @Test public void ocrOnFirstLinePreservesSecondLinePixelsAndLeavesGapUntappable() {
+        InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        BBox first = new BBox(60, 80, 200, 36);
+        BBox second = new BBox(60, 152, 120, 36);
+        var block = caption(108).withSourceLines(List.of(first, second));
+        var ocr = new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut", .95f, first, true, false);
+        var rows = com.subhub.app.service.AccessibilityPipelineFixture.displayText(block, ocr, WIDTH, HEIGHT);
+        Setup show = view -> {
+            view.setMaxExtrapolationMs(0f);
+            view.setWorldTextDetections(rows, WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT);
+        };
+        withView(0f, show, new Rect(90, 160, 130, 180));
+        var nativeOnly = com.subhub.app.service.AccessibilityPipelineFixture.displayText(block, null, WIDTH, HEIGHT);
+        withView(0f, view -> {
+            view.setMaxExtrapolationMs(0f);
+            view.setWorldTextDetections(nativeOnly, WIDTH, HEIGHT, 0, 0, WIDTH, HEIGHT);
+        }, new Rect(90, 126, 130, 142), false, null, false, false);
+    }
+
     private static Detection caption(int height) {
         return new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", .95f,
                 new BBox(60, 80, 200, height), true, false, Detection.ObservationSource.ACCESSIBILITY,

@@ -1,5 +1,8 @@
 package com.subhub.app.detection;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.Objects;
 
 /** One decoded detector result in original-frame coordinates. */
@@ -30,6 +33,7 @@ public final class Detection {
     private final RenderSourceReference renderSourceReference;
     record Edge(BBox extent, int width, int height) {}
     private final Edge edge;
+    private final List<BBox> sourceLines;
     private int trackId = -1;
 
     public Detection(
@@ -54,13 +58,14 @@ public final class Detection {
             GeometryQuality geometryQuality,
             String anchorKey) {
         this(className, category, confidence, box, nsfw, exposed, source,
-                geometryQuality, anchorKey, RenderSourceReference.UNKNOWN, null);
+                geometryQuality, anchorKey, RenderSourceReference.UNKNOWN, null, Collections.emptyList());
     }
 
     private Detection(String className, String category, float confidence, BBox box,
             boolean nsfw, boolean exposed, ObservationSource source,
             GeometryQuality geometryQuality, String anchorKey,
-            RenderSourceReference renderSourceReference, Edge edge) {
+            RenderSourceReference renderSourceReference, Edge edge, List<BBox> sourceLines) {
+        this.sourceLines = sourceLines;
         this.edge = edge;
         this.className = Objects.requireNonNull(className);
         this.category = Objects.requireNonNull(category);
@@ -87,6 +92,21 @@ public final class Detection {
     public int getTrackId() { return trackId; }
     public void setTrackId(int trackId) { this.trackId = trackId; }
 
+    /** Optional native rows in the source grid, consumed before viewport projection. */
+    public List<BBox> sourceLines() { return sourceLines; }
+
+    public Detection withSourceLines(List<BBox> lines) {
+        if (source != ObservationSource.ACCESSIBILITY || geometryQuality != GeometryQuality.EXACT
+                || !"text_smut".equals(category) || anchorKey == null || edge != null || lines.size() < 2) {
+            throw new IllegalArgumentException("Expected an anchored native text block");
+        }
+        Detection copy = new Detection(className, category, confidence, box, nsfw, exposed,
+                source, geometryQuality, anchorKey, renderSourceReference, null,
+                Collections.unmodifiableList(new ArrayList<>(lines)));
+        copy.trackId = trackId;
+        return copy;
+    }
+
     Edge edge() { return edge; }
 
     /** Only the world renderer can expose the clipped portion again on a reversal. */
@@ -105,7 +125,7 @@ public final class Detection {
                     scaled.getWidth(), scaled.getHeight()), width, height);
         }
         Detection copy = new Detection(className, category, confidence, visible, nsfw, exposed,
-                source, geometryQuality, anchorKey, renderSourceReference, clipped);
+                source, geometryQuality, anchorKey, renderSourceReference, clipped, Collections.emptyList());
         copy.trackId = trackId;
         return copy;
     }
@@ -114,7 +134,7 @@ public final class Detection {
     public Detection supportedBy(Detection other) {
         Detection copy = new Detection(className, category, Math.max(confidence, other.confidence), box,
                 nsfw || other.nsfw, exposed || other.exposed, source, geometryQuality,
-                anchorKey, renderSourceReference, edge);
+                anchorKey, renderSourceReference, edge, sourceLines);
         copy.trackId = trackId;
         return copy;
     }
@@ -124,14 +144,16 @@ public final class Detection {
             GeometryQuality valueGeometryQuality,
             String valueAnchorKey) {
         Detection copy = new Detection(className, category, confidence, box, nsfw, exposed,
-                valueSource, valueGeometryQuality, valueAnchorKey, renderSourceReference, edge);
+                valueSource, valueGeometryQuality, valueAnchorKey, renderSourceReference, edge,
+                source == valueSource && geometryQuality == valueGeometryQuality && valueAnchorKey != null
+                        ? sourceLines : List.of());
         copy.trackId = trackId;
         return copy;
     }
 
     public Detection withRenderSourceReference(RenderSourceReference reference) {
         Detection copy = new Detection(className, category, confidence, box, nsfw, exposed,
-                source, geometryQuality, anchorKey, reference, edge);
+                source, geometryQuality, anchorKey, reference, edge, sourceLines);
         copy.trackId = trackId;
         return copy;
     }

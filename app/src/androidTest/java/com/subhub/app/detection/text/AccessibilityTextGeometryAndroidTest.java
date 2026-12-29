@@ -47,6 +47,20 @@ public final class AccessibilityTextGeometryAndroidTest {
         assertEquals(new BBox(64, 420, 448, 38), result.getBox());
     }
 
+    @Test public void oneNativeMatchKeepsBothObservedRowsWithoutFillingTheGap() {
+        RectF[] glyphs = {new RectF(62, 82, 258, 114), new RectF(62, 154, 178, 186)};
+        var rows = AccessibilityTextGeometry.lineBoundsParts(glyphs, 0, 2, 320, 480);
+        var classifier = new SmutTextClassifier();
+        var match = classifier.classify("touch yourself like a needy pet", new TextSmutConfig(
+                true, TextSmutConfig.SENSITIVITY_BALANCED, TextSmutConfig.DEFAULT_CATEGORIES));
+        Detection block = new AccessibilityTextSmutDetector(classifier)
+                .exactBlock(rows, match, 320, 480, "caption");
+        assertNotNull(block);
+        assertEquals(new BBox(60, 80, 200, 108), block.getBox());
+        assertEquals(java.util.List.of(new BBox(60, 80, 200, 36),
+                new BBox(60, 152, 120, 36)), block.sourceLines());
+    }
+
     @Test public void whollyOffscreenRowsCannotBecomePositiveOnePixelEdgeRectangles() {
         RectF[] characters = new RectF[]{new RectF(50, 1000, 80, 1030), new RectF(80, 1000, 110, 1030)};
         org.junit.Assert.assertTrue("Known nonintersection is not visible edge coverage",

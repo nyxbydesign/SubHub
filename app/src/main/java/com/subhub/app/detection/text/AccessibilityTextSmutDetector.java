@@ -4,6 +4,7 @@ import android.graphics.Rect;
 import android.os.Build;
 import android.view.accessibility.AccessibilityNodeInfo;
 
+import com.subhub.app.detection.BBox;
 import com.subhub.app.detection.Detection;
 
 import java.util.ArrayDeque;
@@ -354,25 +355,34 @@ public final class AccessibilityTextSmutDetector {
     private Detection projectMatch(AccessibilityNodeInfo node, String text, Rect bounds,
             SmutTextClassifier.Match match, int width, int height, boolean exactGeometryPreferred) {
         if (!match.isMatched()) return null;
-        Rect characterBounds = AccessibilityTextGeometry.resolve(
-                node, text, match, width, height);
-        if (characterBounds == null
-                && (!isPlausibleTextRegion(text, bounds, width)
-                || (exactGeometryPreferred && !isTightEstimatedRegion(bounds, width)))) {
-            return null;
+        List<Rect> lines;
+        try {
+            lines = AccessibilityTextGeometry.resolveLines(node, text, match, width, height);
+        } catch (AccessibilityTextGeometry.IncompleteGeometry unavailable) {
+            lines = null;
         }
-        Detection detection = characterBounds == null
-                ? factory.create(text, bounds, match, width, height,
-                        "TEXT_SMUT_ACCESSIBILITY_")
-                : factory.createExact(characterBounds, match, width, height,
-                        "TEXT_SMUT_ACCESSIBILITY_");
-        if (detection == null) return null;
-        return detection.withObservation(
-                Detection.ObservationSource.ACCESSIBILITY,
-                characterBounds == null
-                        ? Detection.GeometryQuality.ESTIMATED
-                        : Detection.GeometryQuality.EXACT,
-                anchorFor(node, text));
+        if (lines != null && !lines.isEmpty()) {
+            return exactBlock(lines, match, width, height, anchorFor(node, text));
+        }
+        if (!isPlausibleTextRegion(text, bounds, width)
+                || (exactGeometryPreferred && !isTightEstimatedRegion(bounds, width))) return null;
+        Detection estimate = factory.create(text, bounds, match, width, height, "TEXT_SMUT_ACCESSIBILITY_");
+        return estimate == null ? null : estimate.withObservation(Detection.ObservationSource.ACCESSIBILITY,
+                Detection.GeometryQuality.ESTIMATED, anchorFor(node, text));
+    }
+
+    /** Keep one confirmation and accounting identity for all lines of a match. */
+    Detection exactBlock(List<Rect> lines, SmutTextClassifier.Match match, int width, int height, String anchor) {
+        Rect bounds = new Rect(lines.get(0));
+        for (int i = 1; i < lines.size(); i++) bounds.union(lines.get(i));
+        Detection block = factory.createExact(bounds, match, width, height, "TEXT_SMUT_ACCESSIBILITY_");
+        if (block == null) return null;
+        block = block.withObservation(Detection.ObservationSource.ACCESSIBILITY,
+                Detection.GeometryQuality.EXACT, anchor);
+        if (lines.size() == 1) return block;
+        List<BBox> rows = new ArrayList<>(lines.size());
+        for (Rect row : lines) rows.add(new BBox(row.left, row.top, row.width(), row.height()));
+        return block.withSourceLines(rows);
     }
 
     private static AccessibilityNodeInfo copyNode(AccessibilityNodeInfo node) {

@@ -14,6 +14,91 @@ import org.junit.Test;
 import java.util.List;
 
 public final class InferenceScrollReprojectorTest {
+    @Test public void ocrOnEitherLineKeepsBothNativeRowsAndOneTrackedObservation() {
+        var upper = new BBox(60, 80, 200, 36);
+        var lower = new BBox(60, 152, 120, 36);
+        var rows = new java.util.ArrayList<>(List.of(upper, lower));
+        var block = nativeBlock(rows);
+        rows.clear();
+        var confirmations = new com.subhub.app.detection.text.TextDetectionStabilizer();
+        assertEquals(0, confirmations.update(List.of(block), false).size());
+        var confirmed = confirmations.update(List.of(block), false);
+        assertEquals(1, confirmed.size());
+        for (BBox row : List.of(upper, lower)) {
+            var ocr = new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut", .95f, row, true, false);
+            var pair = new InferenceScrollReprojector.TextSources(
+                    new InferenceScrollReprojector.TextSource(confirmed, 320, 480, 0, 0),
+                    new InferenceScrollReprojector.TextSource(List.of(ocr), 320, 480, 0, 0));
+            var observations = InferenceScrollReprojector.fuseAtViewport(
+                    List.of(), pair, 320, 480, 320, 480, 0, 0, 0, 0);
+            var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+            assertEquals(1, observations.size());
+            // A partial OCR match does not inherit the whole native block's identity.
+            // Its first observation owns an ID but needs confirmation before display.
+            assertEquals(0, tracker.update(observations).size());
+            int pending = observations.get(0).getTrackId();
+            var next = tracker.update(pair.at(320, 480, 320, 480, 0, 0));
+            assertEquals(1, next.size());
+            assertEquals(pending, next.get(0).getId());
+            var layers = pair.forDisplay(320, 480, 320, 480, 0, 0);
+            assertEquals(2, layers.size());
+            assertEquals(upper, layers.get(0).getBox());
+            assertEquals(lower, layers.get(1).getBox());
+            org.junit.Assert.assertNotEquals(layers.get(0).getAnchorKey(), layers.get(1).getAnchorKey());
+            assertEquals(Detection.ObservationSource.OCR, layers.get(row == upper ? 0 : 1).getSource());
+        }
+    }
+
+    @Test public void separateRowsRetainTheirOwnExtentsAcrossScalingAndScrollReversal() {
+        var block = nativeBlock(List.of(new BBox(60, 80, 200, 36), new BBox(60, 152, 120, 36)));
+        var mapped = com.subhub.app.detection.text.TextDetectionCoordinateMapper.screenToCapture(
+                List.of(block), 320, 480, 160, 240);
+        assertEquals(1, mapped.size());
+        var text = new InferenceScrollReprojector.TextSources(
+                new InferenceScrollReprojector.TextSource(mapped, 160, 240, 0, 500), null);
+        for (int dy : new int[]{0, 140, 0, -340, 0}) {
+            var layers = text.forDisplay(320, 480, 320, 480, 0, 500 + dy);
+            assertEquals(2, layers.size());
+            assertEquals(new BBox(60, 80 - dy, 200, 36), layers.get(0).worldLayerExtent(320, 480));
+            assertEquals(new BBox(60, 152 - dy, 120, 36), layers.get(1).worldLayerExtent(320, 480));
+            assertEquals(1, text.at(320, 480, 320, 480, 0, 500 + dy).size());
+        }
+        assertEquals(0, text.forDisplay(320, 480, 320, 480, 0, 700).size());
+    }
+
+    @Test public void ocrInTheGapCannotReplaceEitherExactLine() {
+        var block = nativeBlock(List.of(new BBox(60, 80, 200, 36), new BBox(60, 152, 120, 36)));
+        var middle = new Detection("TEXT_SMUT_OCR_EXPLICIT", "text_smut", .95f,
+                new BBox(80, 125, 100, 14), true, false);
+        var pair = new InferenceScrollReprojector.TextSources(
+                new InferenceScrollReprojector.TextSource(List.of(block), 320, 480, 0, 0),
+                new InferenceScrollReprojector.TextSource(List.of(middle), 320, 480, 0, 0));
+        var display = pair.forDisplay(320, 480, 320, 480, 0, 0);
+        assertEquals(3, display.size());
+        assertEquals(block.sourceLines().get(0), display.get(0).getBox());
+        assertEquals(block.sourceLines().get(1), display.get(1).getBox());
+        assertEquals(middle.getBox(), display.get(2).getBox());
+    }
+
+    @Test public void sameOuterBoundsCannotHideAChangedLowerRow() {
+        var first = new BBox(60, 80, 200, 36);
+        var fingerprints = new java.util.HashSet<String>();
+        for (int width : new int[]{120, 160}) {
+            var block = nativeBlock(List.of(first, new BBox(60, 152, width, 36)));
+            var text = new InferenceScrollReprojector.TextSources(
+                    new InferenceScrollReprojector.TextSource(List.of(block), 320, 480, 0, 0), null);
+            var lines = text.forDisplay(320, 480, 320, 480, 0, 0);
+            fingerprints.add(AccessibilityLegacyPipeline.textLayerFingerprint(lines, 320, 480));
+        }
+        assertEquals(2, fingerprints.size());
+    }
+
+    private static Detection nativeBlock(List<BBox> rows) {
+        return new Detection("TEXT_SMUT_ACCESSIBILITY_EXPLICIT", "text_smut", .95f,
+                new BBox(60, 80, 200, 108), true, false, Detection.ObservationSource.ACCESSIBILITY,
+                Detection.GeometryQuality.EXACT, "caption").withSourceLines(rows);
+    }
+
     @Test public void aMatchingVisibleStripCannotHideNewTextGeometry() {
         var line = line(20, Detection.ObservationSource.OCR);
         var clipped = line.project(line.getBox(), 0, -50, 500, 1000);

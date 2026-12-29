@@ -1,6 +1,8 @@
 package com.subhub.app.service;
 
+import com.subhub.app.detection.Detection;
 import java.lang.reflect.Field;
+import java.util.List;
 import static org.junit.Assert.*;
 
 /** Test-only detached pipeline ownership. Never connects a Service or starts native capture. */
@@ -19,6 +21,15 @@ public final class AccessibilityPipelineFixture {
     public static long[] camera(Object owner) {
         var pose = ((AccessibilityLegacyPipeline) owner).scrollSnapshot();
         return new long[]{pose.y(), pose.generation()};
+    }
+    public static List<Detection> displayText(
+            Detection block, Detection ocr,
+            int width, int height) {
+        var sources = new InferenceScrollReprojector.TextSources(
+                new InferenceScrollReprojector.TextSource(List.of(block), width, height, 0, 0),
+                ocr == null ? null : new InferenceScrollReprojector.TextSource(List.of(ocr), width, height, 0, 0));
+        assertEquals(1, sources.at(width, height, width, height, 0, 0).size());
+        return sources.forDisplay(width, height, width, height, 0, 0);
     }
     public static Class<?> type() { return AccessibilityLegacyPipeline.class; }
     public static Object detached(ScreenshotAccessibilityService host) {

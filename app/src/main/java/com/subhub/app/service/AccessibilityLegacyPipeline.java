@@ -5164,7 +5164,7 @@ final class AccessibilityLegacyPipeline {
                     pixels.width(), pixels.height(), viewport.width(), viewport.height());
             int width = basis.width(), height = basis.height();
             var sources = cachedTextSources(nativeText.snapshot(), !textCleanupFailed);
-            List<Detection> detections = sources.at(width, height,
+            List<Detection> detections = sources.forDisplay(width, height,
                     viewport.width(), viewport.height(), current.x(), current.y());
             String fingerprint = width + "x" + height + '/' + viewport.width() + 'x' + viewport.height()
                     + '@' + current.x() + ',' + current.y() + '|'
