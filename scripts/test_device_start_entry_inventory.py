@@ -24,11 +24,11 @@ class DeviceStartEntryInventoryTest(unittest.TestCase):
     def test_installed_start_returns_before_all_legacy_effects(self):
         start = body(self.home, 'private void toggleProtection(')
         installed = body(start, 'if (gateway != null)')
-        self.assertIn('deviceStart.begin(gateway, new AppRuntimeGateway.DeviceStartSpec(', installed)
+        self.assertIn('deviceStart.begin(gateway, AppRuntimeGateway.DeviceStartSpec.permanentService(capture))', installed)
         self.assertIn('return;', installed)
-        for old in ('setArmed(', 'startSelectedPact(', 'startService(', 'startForegroundService('):
+        for old in ('setArmed(', 'armLegacyPermanentService(', 'startService(', 'startForegroundService('):
             self.assertNotIn(old, installed)
-        self.assertLess(start.index('if (gateway != null)'), start.index('appMode.setArmed(true)'))
+        self.assertLess(start.index('if (gateway != null)'), start.index('armLegacyPermanentService(appMode)'))
 
     def test_start_callbacks_capture_the_exact_registered_route(self):
         self.assertIn('DeviceStartResultRegistry(getActivityResultRegistry(), deviceStartUi::granted)', self.home)
@@ -41,13 +41,17 @@ class DeviceStartEntryInventoryTest(unittest.TestCase):
         self.assertIn('deviceStartResults.close()', body(self.home, 'protected void onDestroy()'))
 
     def test_legacy_continuations_refuse_after_installation(self):
-        for signature in ('private void continueStartFlow()', 'private void requestProjection()',
-                          'private void startSelectedPact()'):
+        for signature in ('private void continueStartFlow()', 'private void requestProjection()'):
             method = body(self.home, signature)
             gate = body(method, 'if (AppRuntimeGateway.current(this) != null)')
             self.assertIn('return;', gate)
         legacy = self.home[self.home.index('        projectionPermission ='):self.home.index('        overlayPermission =')]
-        self.assertLess(legacy.index('AppRuntimeGateway.current(this)'), legacy.index('setArmed(true)'))
+        self.assertLess(legacy.index('AppRuntimeGateway.current(this)'), legacy.index('armLegacyPermanentService('))
+        self.assertLess(legacy.index('if (!armLegacyPermanentService('), legacy.index('startForegroundService('))
+        arm = body(self.home, 'private boolean armLegacyPermanentService(')
+        self.assertIn('if (appMode.startPermanentService()) return true;', arm)
+        self.assertIn('catch (AppRuntimeGateway.DeviceAdmissionException denied)', arm)
+        self.assertIn('return false;', arm)
 
     def test_actual_callback_is_posted_and_never_faked_by_cancellation(self):
         callback = body(self.flow, 'private void permissionReturned(')
@@ -65,7 +69,7 @@ class DeviceStartEntryInventoryTest(unittest.TestCase):
 
     def test_mutation_permits_span_original_runtime_transactions(self):
         files = {
-            'AppModeManager.java': ('public void setArmed(', 'public void save('),
+            'AppModeManager.java': ('private boolean changeArmed(', 'public void save('),
             'ProtectionSessionManager.java': ('public static void markMediaProjectionStarted(',
                                               'public static void markMediaProjectionExplicitlyStopped('),
         }

@@ -5,7 +5,6 @@ import android.content.Context;
 import android.content.Intent;
 
 import com.subhub.app.commitment.CommitmentManager;
-import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.HardcoreModeManager;
 import com.subhub.app.security.HardcoreReadinessNotificationManager;
 import com.subhub.app.security.ProtectionStopPolicy;
@@ -28,11 +27,11 @@ public final class BootReceiver extends BroadcastReceiver {
 
     private void receive(Context context, Intent intent) {
         String action = intent == null ? "" : intent.getAction();
+        if (!CommitmentManager.retireLegacyTimedSession(context)) return;
         AppModeManager mode = new AppModeManager(context);
         if (ACTION_DISARM.equals(action)) {
             if (ProtectionStopPolicy.decision(context)
                     != ProtectionStopPolicy.Decision.ALLOW) {
-                CommitmentManager.reinforceProtection(context);
                 new HardcoreModeManager(context).applyBootPolicy();
                 return;
             }
@@ -42,13 +41,11 @@ public final class BootReceiver extends BroadcastReceiver {
             return;
         }
         if (Intent.ACTION_BOOT_COMPLETED.equals(action)) {
-            ControllerPinManager.enterSubMode();
             PaidPauseManager paidPause = new PaidPauseManager(context);
             if (paidPause.isActive()) {
                 paidPause.applyBootPolicy();
             } else {
                 mode.applyBootPolicy();
-                CommitmentManager.applyBootPolicy(context);
                 new HardcoreModeManager(context).applyBootPolicy();
                 HardcoreAutoPayManager.schedule(context);
             }

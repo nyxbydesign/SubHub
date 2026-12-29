@@ -22,6 +22,7 @@ import com.subhub.app.activity.ActivitySources;
 import com.subhub.app.people.*;
 import com.subhub.app.relationships.DomScopeObserverFixture;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.settings.SettingsRepository;
@@ -68,7 +69,7 @@ public final class SubHubNavigationReselectionAndroidTest {
                 for (Map.Entry<Field, Object> entry : hooks.entrySet()) entry.getKey().set(null, entry.getValue());
             } catch (IllegalAccessException failure) { throw new AssertionError(failure); }
             finally {
-                if (originalDom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+                if (originalDom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             }
         }
     };
@@ -134,16 +135,16 @@ public final class SubHubNavigationReselectionAndroidTest {
         ControllerPinManager.enterSubMode();
         try (ActivityScenario<ContractActivity> page = ActivityScenario.launch(ContractActivity.class)) {
             ContractActivity activity = host(page);
-            await(() -> activity.findViewById(android.R.id.content).findViewWithTag("contract_section:apps") != null);
+            await(() -> activity.findViewById(android.R.id.content).findViewWithTag("contract_section:censor") != null);
             onView(withTagValue(is("contract_dom_about_expand"))).perform(NativeUiActions.revealAboveNavigation(), click());
-            onView(withTagValue(is("contract_section:apps"))).perform(NativeUiActions.revealAboveNavigation(), click());
-            await(() -> activity.findViewById(android.R.id.content).findViewWithTag("contract_details:apps").isShown());
+            onView(withTagValue(is("contract_section:censor"))).perform(NativeUiActions.revealAboveNavigation(), click());
+            await(() -> activity.findViewById(android.R.id.content).findViewWithTag("contract_censor_app_scope").isShown());
             moveDown(activity);
             onView(withId(R.id.nav_contract)).perform(click());
             await(() -> scroll(activity).getScrollY() == 0);
             page.onActivity(value -> {
                 assertEquals(View.GONE, value.findViewById(android.R.id.content)
-                        .findViewWithTag("contract_details:apps").getVisibility());
+                        .findViewWithTag("contract_details:censor").getVisibility());
                 assertEquals(2, ((android.widget.TextView) value.findViewById(android.R.id.content)
                         .findViewWithTag("contract_dom_about")).getMaxLines());
                 assertFalse(ControllerPinManager.isDomModeActive());
@@ -151,11 +152,11 @@ public final class SubHubNavigationReselectionAndroidTest {
             onView(withId(R.id.nav_contract)).perform(click());
             page.recreate();
             ContractActivity recreated = host(page);
-            await(() -> recreated.findViewById(android.R.id.content).findViewWithTag("contract_details:apps") != null);
+            await(() -> recreated.findViewById(android.R.id.content).findViewWithTag("contract_censor_app_scope") != null);
             page.onActivity(value -> {
                 assertEquals(0, scroll(value).getScrollY());
                 assertEquals(View.GONE, value.findViewById(android.R.id.content)
-                        .findViewWithTag("contract_details:apps").getVisibility());
+                        .findViewWithTag("contract_details:censor").getVisibility());
                 assertFalse(ControllerPinManager.isDomModeActive());
             });
         }
@@ -163,7 +164,7 @@ public final class SubHubNavigationReselectionAndroidTest {
 
     @Test public void profileReselectionLeavesTheCatalogAtTheTopInEitherWorkspace() throws Exception {
         for (boolean dom : new boolean[]{true, false}) {
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             assertTrue(ProfileStore.save(context, dom, dom ? "Synthetic Dom" : "Synthetic Sub",
                     "Synthetic reading, running and cooking profile. ".repeat(10), ""));
             Map<String, ?> profiles = new LinkedHashMap<>(context.getSharedPreferences("subhub_profile_names", 0).getAll());
@@ -221,7 +222,7 @@ public final class SubHubNavigationReselectionAndroidTest {
         PersonSnapshot local = overviewPerson(person(PersonId.LOCAL, "Synthetic Sub"), allowances, 0);
         People.installLocalProjection(ignored -> local);
         for (boolean dom : new boolean[]{true, false}) {
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             try (ActivityScenario<MainActivity> page = ActivityScenario.launch(MainActivity.class)) {
                 MainActivity activity = host(page);
                 if (dom) {
@@ -257,7 +258,7 @@ public final class SubHubNavigationReselectionAndroidTest {
     }
 
     @Test public void peopleReselectionResetsTheNestedRosterWithoutChangingFavorites() throws Exception {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         Map<PersonId, PersonSnapshot> roster = new LinkedHashMap<>();
         List<com.subhub.app.relationships.RelationshipUi.Edge> edges = new ArrayList<>();
         String[] names = {"Morgan", "Sage", "River", "Robin", "Avery", "Quinn", "Rowan", "Alex"};

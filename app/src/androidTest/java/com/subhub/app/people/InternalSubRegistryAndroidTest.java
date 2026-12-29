@@ -5,8 +5,13 @@ import android.content.ContextWrapper;
 import android.content.SharedPreferences;
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import com.subhub.app.points.PointsRepository;
+import com.subhub.app.remote.DummyPreviewEndpointFixture;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
+import com.subhub.app.settings.SettingsRepository;
+import com.subhub.app.settings.SharedPreferenceTestRestore;
 import java.io.File;
 import java.lang.reflect.Field;
 import java.nio.file.Files;
@@ -19,24 +24,30 @@ import static org.junit.Assert.*;
 /** Registry tests own both provisioning evidence and filesystem roots; no real profile is replaced. */
 @RunWith(AndroidJUnit4.class)
 public final class InternalSubRegistryAndroidTest {
+    private static final String TEST_PIN = "2468";
     private Context physical;
     private OwnedContext owned;
     private File root;
     private InternalVisibilityIdleFixture visibility;
     private boolean originalDom;
-    private DeviceRolePreferences.Mode originalMode;
+    private SharedPreferences settings;
+    private Map<String, ?> originalSettings;
     private Field tokenField, persistenceField;
     private Object originalToken;
-    private boolean originalPersistenceFailure;
+    private boolean originalPersistenceFailure, persistenceCaptured;
 
     @Before public void prepare() throws Exception {
         physical = ApplicationProvider.getApplicationContext();
         originalDom = ControllerPinManager.isDomModeActive();
-        originalMode = DeviceRolePreferences.get(physical);
+        settings = physical.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, Context.MODE_PRIVATE);
+        originalSettings = new LinkedHashMap<>(settings.getAll());
         tokenField = DummySubPreview.class.getDeclaredField("token"); tokenField.setAccessible(true); originalToken = tokenField.get(null);
         persistenceField = DummySubPreview.class.getDeclaredField("persistenceFailed"); persistenceField.setAccessible(true);
-        originalPersistenceFailure = persistenceField.getBoolean(null); persistenceField.setBoolean(null, false);
-        assertTrue(ControllerPinManager.verify(physical, "2468"));
+        originalPersistenceFailure = persistenceField.getBoolean(null);
+        persistenceCaptured = true;
+        persistenceField.setBoolean(null, false);
+        assertTrue("Install the owned registry fixture's PIN", ControllerWorkspaceTestFixture.setPin(physical, TEST_PIN));
+        assertTrue("Authenticate the owned registry fixture", ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(physical, TEST_PIN));
         assertTrue(DeviceRolePreferences.set(physical, DeviceRolePreferences.Mode.BOTH));
         root = new File(physical.getCacheDir(), "internal-registry-" + UUID.randomUUID());
         assertTrue(root.mkdir());
@@ -45,7 +56,8 @@ public final class InternalSubRegistryAndroidTest {
     }
 
     @After public void restore() throws Exception {
-        try {
+        OwnedFixtureCleanup cleanup = new OwnedFixtureCleanup();
+        cleanup.attempt(() -> {
             if (owned != null) {
                 forgetCached();
                 owned.registry.edit().clear().commit(); owned.legacy.edit().clear().commit(); owned.ownerRegistry.edit().clear().commit();
@@ -55,16 +67,27 @@ public final class InternalSubRegistryAndroidTest {
             if (root != null && root.exists()) try (java.util.stream.Stream<java.nio.file.Path> paths = Files.walk(root.toPath())) {
                 for (java.nio.file.Path path : paths.sorted(Comparator.reverseOrder()).collect(java.util.stream.Collectors.toList())) Files.delete(path);
             }
-        } finally {
-            if (visibility != null) visibility.close();
-            if (tokenField != null) tokenField.set(null, originalToken);
-            if (persistenceField != null) persistenceField.setBoolean(null, originalPersistenceFailure);
-            if (physical != null) {
-                assertTrue(ControllerPinManager.verify(physical, "2468"));
-                assertTrue(DeviceRolePreferences.set(physical, originalMode));
-                if (!originalDom) ControllerPinManager.enterSubMode();
-            }
+        });
+        if (visibility != null) cleanup.attempt(visibility::close);
+        if (originalToken != null) cleanup.attempt(() -> tokenField.set(null, originalToken));
+        if (persistenceCaptured)
+            cleanup.attempt(() -> persistenceField.setBoolean(null, originalPersistenceFailure));
+        if (originalSettings != null) {
+            cleanup.attempt(() -> {
+                if (!originalSettings.equals(settings.getAll()))
+                    SharedPreferenceTestRestore.restore(settings, originalSettings);
+                assertTrue("Restore original controller and role preferences",
+                        originalSettings.equals(settings.getAll()));
+            });
+            cleanup.attempt(() -> {
+                if (originalDom != ControllerPinManager.isDomModeActive()) {
+                    if (originalDom) ControllerWorkspaceTestFixture.selectDom();
+                    else ControllerPinManager.enterSubMode();
+                }
+                assertEquals(originalDom, ControllerPinManager.isDomModeActive());
+            });
         }
+        cleanup.finish();
     }
 
     @Test public void enabledLegacyMigratesVisibilityAndFirstToggleRemovesIt() throws Exception {
@@ -87,6 +110,26 @@ public final class InternalSubRegistryAndroidTest {
         assertTrue(InternalSubData.loadIfProvisioned(owned));
         assertFalse(DummySubPreview.isEnabled(owned));
         assertTrue(DummySubPreview.toggle(owned));
+    }
+
+    @Test public void pointsRosterHydratesAnOlderDemoBeforeSelectingItsOnlySub() throws Exception {
+        try (DummyPreviewEndpointFixture endpoint = new DummyPreviewEndpointFixture(physical)) {
+            PointsRepository points = new PointsRepository(owned);
+            assertTrue(points.people().isEmpty());
+            assertTrue(owned.registry.getAll().isEmpty());
+            assertTrue(owned.legacy.edit().putBoolean("enabled", true).commit());
+            assertNull(InternalSubData.peek(owned));
+
+            assertEquals(List.of(PersonId.INTERNAL), points.people());
+            assertEquals("ready", owned.registry.getString("provisioning", ""));
+            String generation = InternalRoster.generation(owned);
+            assertFalse(generation.isEmpty());
+
+            forgetCached();
+            assertNull(InternalSubData.peek(owned));
+            assertEquals(List.of(PersonId.INTERNAL), points.people());
+            assertEquals(generation, InternalRoster.generation(owned));
+        }
     }
 
     @Test public void establishedMissingRootCannotBeReseededByLegacyOrToggle() throws Exception {

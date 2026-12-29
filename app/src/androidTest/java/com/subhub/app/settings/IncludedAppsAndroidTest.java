@@ -15,6 +15,7 @@ import com.subhub.app.people.LocalAppsActivity;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonRoutes;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 
 import org.junit.*;
 
@@ -25,8 +26,8 @@ public class IncludedAppsAndroidTest {
 
     @Before
     public void fixture() {
-        ControllerPinManager.setPin(context, "2468");
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.setPin(context, "2468");
+        ControllerWorkspaceTestFixture.selectDom();
         new AppModeManager(context).save(false, Set.of());
     }
 

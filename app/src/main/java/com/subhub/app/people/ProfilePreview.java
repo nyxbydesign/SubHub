@@ -49,7 +49,11 @@ public final class ProfilePreview extends LinearLayout {
     }
 
     public static ProfilePreview own(Context context, ProfileData profile, boolean dom) {
-        return new ProfilePreview(context, profile, dom, "self_profile", false, null, false, null);
+        return own(context, profile, dom, null);
+    }
+
+    static ProfilePreview own(Context context, ProfileData profile, boolean dom, Bitmap loadedAvatar) {
+        return new ProfilePreview(context, profile, dom, "self_profile", false, null, false, loadedAvatar);
     }
 
     public static ProfilePreview roster(Context context, ProfileData profile, String prefix) {

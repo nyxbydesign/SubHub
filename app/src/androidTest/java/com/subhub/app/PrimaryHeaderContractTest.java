@@ -25,6 +25,7 @@ import com.subhub.app.appmode.AppModeActivity;
 import com.subhub.app.atmosphere.AtmosphereActivity;
 import com.subhub.app.penance.PenanceActivity;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.FeatureModuleManager;
 import com.subhub.app.settings.GlobalSettingsActivity;
 import com.subhub.app.settings.SettingsActivity;
@@ -40,7 +41,7 @@ public final class PrimaryHeaderContractTest {
 
     @Before public void setUp() {
         context = ApplicationProvider.getApplicationContext();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         new FeatureModuleManager(context).save(true, true, true);
     }
 
@@ -126,12 +127,12 @@ public final class PrimaryHeaderContractTest {
             assertHeader(GlobalSettingsActivity.class, R.string.global_settings_title);
             assertHeader(PenanceActivity.class, R.string.penance_title);
         } finally {
-            ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
         }
     }
 
     @Test public void secondaryHeadersFitEveryPageTitleAndControllerState() {
-        int[] titles = {R.string.person_duration_title, R.string.custom_images_title,
+        int[] titles = {R.string.person_apps_title, R.string.custom_images_title,
                 R.string.diagnostics_title, R.string.export_title, R.string.export_workspace_title,
                 R.string.authenticator_title, R.string.keyholder_handover_title, R.string.help_title,
                 R.string.popup_title,
@@ -148,6 +149,8 @@ public final class PrimaryHeaderContractTest {
                 for (int title : titles) for (boolean controller : new boolean[] {false, true}) {
                     ViewGroup root = (ViewGroup) LayoutInflater.from(themed)
                             .inflate(R.layout.view_secondary_header, null, false);
+                    View settings = root.findViewById(R.id.primary_header_settings);
+                    settings.setVisibility(View.VISIBLE);
                     PrimaryHeader.bindSecondary(root, title, controller);
                     int availableWidth = dp(themed, width) - 2 * themed.getResources()
                             .getDimensionPixelSize(R.dimen.page_margin);
@@ -160,6 +163,13 @@ public final class PrimaryHeaderContractTest {
                     assertTextFits(header, PrimaryHeader.backButton(root));
                     assertTrue(PrimaryHeader.backButton(root).getHeight() >= dp(themed, 48));
                     assertTrue(PrimaryHeader.backButton(root).getWidth() >= dp(themed, 48));
+                    assertTrue(settings.getWidth() >= dp(themed, 48));
+                    assertTrue(settings.getHeight() >= dp(themed, 48));
+                    if (header.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL) {
+                        assertEquals(header.getPaddingEnd(), settings.getLeft());
+                    } else {
+                        assertEquals(header.getWidth() - header.getPaddingEnd(), settings.getRight());
+                    }
                     assertEquals("", PrimaryHeader.backButton(root).getText().toString());
                     assertEquals(root.getResources().getString(R.string.back),
                             PrimaryHeader.backButton(root).getContentDescription());

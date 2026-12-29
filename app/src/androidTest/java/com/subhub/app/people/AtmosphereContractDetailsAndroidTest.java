@@ -37,6 +37,7 @@ import com.subhub.app.remote.RemoteExtraTimeUiFixture;
 import com.subhub.app.remote.RemoteFeature;
 import com.subhub.app.remote.RemotePersonRepository;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.security.SubFeaturePolicy;
@@ -194,10 +195,10 @@ public final class AtmosphereContractDetailsAndroidTest {
                         if (((ViewGroup) body).getChildCount() == 0) return true;
                         body.getViewTreeObserver().removeOnPreDrawListener(this);
                         try {
-                            for (String key : List.of("apps", "duration", "censor", "limits", "wallet", "atmosphere"))
+                            for (String key : List.of("censor", "limits", "wallet", "atmosphere"))
                                 assertNotNull(key, tagged(activity, "contract_section:" + key));
                             assertEquals("Cached Dom", text(tagged(activity, "contract_dom_name")));
-                            assertTrue(text(tagged(activity, "contract_details:apps")).contains(appLabel));
+                            assertTrue(text(tagged(activity, "contract_censor_app_scope")).contains(appLabel));
                             assertTrue(text(tagged(activity, "contract_details:atmosphere")).contains("Placement: Center"));
                             ViewGroup avatar = (ViewGroup) tagged(activity, "contract_dom_avatar");
                             ImageView image = (ImageView) avatar.getChildAt(1);
@@ -502,7 +503,8 @@ public final class AtmosphereContractDetailsAndroidTest {
                             assertFalse(tagged(a, headerTag).isClickable());
                         } else {
                             assertTrue(copy.contains(expected()));
-                            assertTrue(text(tagged(a, "person_contract_scope")).contains(context.getString(R.string.role_stale_data)));
+                            View status = tagged(a, "person_contract_features");
+                            assertTrue(text(status).contains(context.getString(R.string.role_stale_data)));
                             if (!dom) {
                                 assertTrue(text(tagged(a, headerTag)).contains(context.getResources()
                                         .getQuantityString(R.plurals.atmosphere_effects_active, 2, 2)));
@@ -532,11 +534,11 @@ public final class AtmosphereContractDetailsAndroidTest {
     }
 
     private void readyUi(boolean dom) {
-        assertTrue(ControllerPinManager.setPin(context, "2468"));
-        assertTrue(ControllerPinManager.verify(context, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
         assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.BOTH));
         OnboardingState.complete(context);
-        if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+        if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
         // Contract identity remains an unpaired presentation; no synthetic transport or session action.
         People.installLocalProjection(p -> p.withContractDom(ProfileData.empty("Dom"), null));
     }

@@ -40,6 +40,7 @@ import com.subhub.app.people.PersonRepository;
 import com.subhub.app.people.PersonSnapshot;
 import com.subhub.app.people.ProfileData;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.settings.SettingsRepository;
@@ -165,7 +166,7 @@ public final class RelationshipUiAndroidTest {
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
         assertTrue(new SettingsRepository(context).preferences().edit()
                 .putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.BOTH.name()).commit());
-        assertTrue(ControllerPinManager.setPin(context, "2468")); ControllerPinManager.enterDomMode();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468")); ControllerWorkspaceTestFixture.selectDom();
         OnboardingState.complete(context);
         RelationshipUi.install(RelationshipUi.unavailable());
     }

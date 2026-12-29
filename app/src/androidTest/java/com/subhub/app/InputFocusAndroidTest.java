@@ -10,7 +10,6 @@ import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.*;
 
 import android.content.Context;
-import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.SystemClock;
 import android.view.View;
@@ -24,6 +23,7 @@ import com.subhub.app.help.HelpActivity;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinGate;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
 import com.subhub.app.util.ThemedDialogs;
@@ -44,7 +44,7 @@ public class InputFocusAndroidTest {
         }
         context.getSharedPreferences("subhub_privacy", 0).edit().putBoolean("app_lock", false).commit();
         OnboardingState.complete(context);
-        ControllerPinManager.setPin(context, "2468");
+        ControllerWorkspaceTestFixture.setPin(context, "2468");
         ControllerPinManager.enterSubMode();
     }
     @After public void restore() {
@@ -63,36 +63,6 @@ public class InputFocusAndroidTest {
             page.recreate();
             page.onActivity(a -> { search.set(a.findViewById(R.id.help_search)); assertFalse(search.get().hasFocus()); });
             awaitIme(search.get(), false);
-        }
-    }
-
-    @Test public void contractDurationKeyboardRequiresATapAfterLaunchAndRecreation() {
-        ControllerPinManager.enterDomMode();
-        context.getSharedPreferences("subhub_service_duration_ui", 0).edit()
-                .putLong("duration", com.subhub.app.commitment.ServiceDurationView.RANDOM)
-                .putLong("minimum", 3_600_000L).putLong("maximum", 7_200_000L).commit();
-        AtomicReference<View> field = new AtomicReference<>();
-        Intent target = new Intent(context, com.subhub.app.people.ServiceDurationActivity.class)
-                .putExtra(com.subhub.app.people.PersonRoutes.EXTRA_PERSON_ID,
-                        com.subhub.app.people.PersonId.LOCAL.value());
-        try (ActivityScenario<com.subhub.app.people.ServiceDurationActivity> page = ActivityScenario.launch(target)) {
-            page.onActivity(activity -> {
-                field.set(activity.findViewById(R.id.service_duration_min_hours));
-                assertFalse(field.get().hasFocus());
-            });
-            awaitIme(field.get(), false);
-            onView(withId(R.id.service_duration_min_hours)).perform(
-                    androidx.test.espresso.action.ViewActions.scrollTo(), click());
-            awaitIme(field.get(), true);
-            page.recreate();
-            page.onActivity(activity -> {
-                field.set(activity.findViewById(R.id.service_duration_min_hours));
-                assertFalse(field.get().hasFocus());
-            });
-            awaitIme(field.get(), false);
-            onView(withId(R.id.service_duration_min_hours)).perform(
-                    androidx.test.espresso.action.ViewActions.scrollTo(), click());
-            awaitIme(field.get(), true);
         }
     }
 
@@ -118,7 +88,7 @@ public class InputFocusAndroidTest {
     @Test public void domUnlockAndSetupKeepAutomaticFocusAndKeyboard() {
         AtomicReference<View> pin = new AtomicReference<>();
         try (ActivityScenario<HelpActivity> page = ActivityScenario.launch(HelpActivity.class)) {
-            page.onActivity(a -> ControllerPinGate.unlock(a, () -> {}, false));
+            page.onActivity(a -> ControllerPinGate.unlockDomWorkspace(a, () -> {}, false));
             onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).check((view, error) -> {
                 assertNull(error); assertTrue(view.hasFocus()); pin.set(view);
             });
@@ -129,7 +99,7 @@ public class InputFocusAndroidTest {
                         .remove("controller_pin_salt").remove("controller_pin_hash")
                         .remove("controller_keyholder_optional").commit();
                 context.getSharedPreferences("subhub_controller_auth", 0).edit().clear().commit();
-                ControllerPinGate.ensureConfigured(a, () -> {});
+                ControllerPinGate.setupBothPin(a, () -> {});
             });
             onView(withHint(R.string.controller_pin_label)).inRoot(isDialog()).check((view, error) -> {
                 assertNull(error); assertTrue(view.hasFocus()); pin.set(view);

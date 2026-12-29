@@ -17,14 +17,22 @@ import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
-/** Read-only, opt-in requests outside the normal durable synchronization protocol. */
+/** Opt-in live requests outside the durable synchronization protocol. */
 final class FullAccessExchange {
-    private static final Set<String> SCOPES = Set.of("contacts", "notifications", "sms", "apps", "files", "screen");
+    @FunctionalInterface interface AppBlockControl {
+        String apply(String app, Boolean block);
+    }
+    private static final Set<String> SCOPES = Set.of("contacts", "notifications", "sms", "apps", "files", "screen", "device_status");
     private static final int MAX_JPEG = 512 * 1024;
 
     private FullAccessExchange() { }
 
     static boolean validScope(String scope) { return scope != null && SCOPES.contains(scope); }
+
+    interface NotificationPreviewKeys {
+        NotificationPreviewInbox.Released key(String event);
+        boolean current();
+    }
 
     static void serve(Context context, PeerTransport.Connection connection, String scope, BooleanSupplier current,
             BooleanSupplier foreground, boolean screenRequestStates, Consumer<AutoCloseable> ownSource) throws Exception {
@@ -34,6 +42,19 @@ final class FullAccessExchange {
     static void serve(Context context, PeerTransport.Connection connection, String scope, BooleanSupplier current,
             BooleanSupplier foreground, boolean screenRequestStates, boolean screenVideoRequested,
             Consumer<AutoCloseable> ownSource) throws Exception {
+        serve(context, connection, scope, current, foreground, screenRequestStates, screenVideoRequested, ownSource, null);
+    }
+
+    static void serve(Context context, PeerTransport.Connection connection, String scope, BooleanSupplier current,
+            BooleanSupplier foreground, boolean screenRequestStates, boolean screenVideoRequested,
+            Consumer<AutoCloseable> ownSource, AppBlockControl appBlocks) throws Exception {
+        serve(context, connection, scope, current, foreground, screenRequestStates, screenVideoRequested,
+                ownSource, appBlocks, null);
+    }
+
+    static void serve(Context context, PeerTransport.Connection connection, String scope, BooleanSupplier current,
+            BooleanSupplier foreground, boolean screenRequestStates, boolean screenVideoRequested,
+            Consumer<AutoCloseable> ownSource, AppBlockControl appBlocks, NotificationPreviewKeys previewKeys) throws Exception {
         if (!current.getAsBoolean()) {
             RemoteProtocol.write(connection.output(), FullAccessChannel.frame(FullAccessChannel.OPENED)
                     .put("status", "disabled"));
@@ -52,14 +73,48 @@ final class FullAccessExchange {
             }
             write(connection, FullAccessChannel.frame(FullAccessChannel.OPENED).put("status", "ready")
                     .put("detailVersion", FullAccessChannel.DETAIL_VERSION)
+                    .put(FullAccessChannel.DASHBOARD, "device_status".equals(scope))
                     .put(FullAccessVideo.CAPABILITY, video)
-                    .put("lazyContactPhotos", "contacts".equals(scope)).put("lazyAppUsage", "apps".equals(scope)), current);
+                    .put("lazyContactPhotos", "contacts".equals(scope)).put("lazyAppUsage", "apps".equals(scope))
+                    .put(com.subhub.app.fullaccess.LaunchBlocks.CAPABILITY, "apps".equals(scope) && appBlocks != null)
+                    .put(NotificationPreviewInbox.CAPABILITY, "notifications".equals(scope) && previewKeys != null), current);
             while (current.getAsBoolean()) {
                 connection.setReadTimeoutMillis("screen".equals(scope) ? 4_000 : 12_000);
                 JSONObject request = RemoteProtocol.read(connection.input());
                 FullAccessChannel.require(request, FullAccessChannel.REQUEST);
                 String operation = FullAccessChannel.text(request, "op");
-                if ("files".equals(scope) && "keepalive".equals(operation)) {
+                if (FullAccessChannel.DASHBOARD.equals(operation) && "device_status".equals(scope)) {
+                    if (!FullAccessChannel.text(request, "node").isEmpty()
+                            || !FullAccessChannel.text(request, "cursor").isEmpty())
+                        throw new IOException("Invalid Device Access dashboard request");
+                    JSONObject previews = FullAccessDataSources.dashboard(context);
+                    respond(connection, new JSONObject().put("status", "ok").put("pages", previews),
+                            () -> current.getAsBoolean() && FullAccessDataSources.dashboardCurrent(context, previews));
+                } else if ("notifications".equals(scope) && previewKeys != null
+                        && NotificationPreviewInbox.REQUEST_KEY.equals(operation)) {
+                    String event = FullAccessChannel.text(request, "node");
+                    if (!event.matches("[0-9a-f]{32}") || !FullAccessChannel.text(request, "cursor").isEmpty())
+                        throw new IOException("Invalid preview request");
+                    var released = current.getAsBoolean() && previewKeys.current() ? previewKeys.key(event) : null;
+                    if (released == null) respond(connection, new JSONObject().put("status", "unavailable"), current);
+                    else try {
+                        respond(connection, new JSONObject().put("status", "ok")
+                                .put("key", Base64.getEncoder().encodeToString(released.key())),
+                                () -> current.getAsBoolean() && previewKeys.current()
+                                        && released.observedExpiry() > android.os.SystemClock.elapsedRealtime());
+                    } finally { java.util.Arrays.fill(released.key(), (byte) 0); }
+                } else if ("apps".equals(scope) && appBlocks != null
+                        && ("launch_block_status".equals(operation) || "launch_block".equals(operation)
+                        || "launch_unblock".equals(operation))) {
+                    if (!current.getAsBoolean()) throw new IOException("Device Access was revoked");
+                    String app = FullAccessChannel.text(request, "node");
+                    if (!FullAccessChannel.text(request, "cursor").isEmpty())
+                        throw new IOException("Invalid app action");
+                    Boolean next = "launch_block_status".equals(operation) ? null
+                            : Boolean.valueOf("launch_block".equals(operation));
+                    String status = appBlocks.apply(app, next);
+                    respond(connection, new JSONObject().put("status", status), current);
+                } else if ("files".equals(scope) && "keepalive".equals(operation)) {
                     respond(connection, new JSONObject().put("status", "ready"), current);
                 } else if (files != null) {
                     String node = FullAccessChannel.text(request, "node");
@@ -89,8 +144,15 @@ final class FullAccessExchange {
                     String node = FullAccessChannel.text(request, "node");
                     if (!FullAccessDataSources.supportsRead(scope, operation, node))
                         throw new IOException("Invalid Full Access view operation");
-                    respond(connection, FullAccessDataSources.page(context, scope, operation, node,
-                            FullAccessChannel.text(request, "cursor"), pages), current);
+                    JSONObject page = FullAccessDataSources.page(context, scope, operation, node,
+                            FullAccessChannel.text(request, "cursor"), pages);
+                    if ("device_status".equals(scope) && "ok".equals(page.optString("status"))) {
+                        respond(connection, page, () -> current.getAsBoolean()
+                                && FullAccessDataSources.isScopeEnabled(context, scope)
+                                && (!page.has("foregroundApp") || FullAccessDataSources.hasUsageAccess(context)));
+                    } else {
+                        respond(connection, page, current);
+                    }
                 }
             }
         } finally {

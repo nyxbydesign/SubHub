@@ -1,6 +1,7 @@
 package com.subhub.app.atmosphere;
 
 import android.view.inputmethod.InputConnection;
+import java.util.function.BooleanSupplier;
 
 /** Remembers where a suggestion can be followed by a separator. */
 record GagSuggestionSpace(InputConnection input, GagDeleteSuggestion.Snapshot position, int previousCursor) {
@@ -24,7 +25,7 @@ record GagSuggestionSpace(InputConnection input, GagDeleteSuggestion.Snapshot po
     static GagSuggestionSpace capture(InputConnection input, GagDeleteSuggestion.Snapshot before,
             int originalLength, String inserted) {
         if (before == null || originalLength < 0 || before.cursor() < originalLength || inserted.isEmpty()
-                || !needsSpace(before.right())) return null;
+                || (!before.right().isEmpty() && joinsPrevious(before.right().codePointAt(0)))) return null;
         int start = before.cursor() - originalLength;
         if (start > Integer.MAX_VALUE - inserted.length()) return null;
         String knownLeft = before.left().substring(0, Math.max(0, before.left().length() - originalLength))
@@ -47,6 +48,17 @@ record GagSuggestionSpace(InputConnection input, GagDeleteSuggestion.Snapshot po
 
     boolean matches(InputConnection current) {
         return current == input && isExpected(GagDeleteSuggestion.editorSnapshot(current));
+    }
+
+    // Typing before existing whitespace still needs a separator on the left of the new word.
+    // Next-word predictions only use a virtual separator when there is no existing boundary.
+    boolean matchesVirtualSeparator(InputConnection current) {
+        return matchesVirtualSeparator(current, () -> true);
+    }
+
+    boolean matchesVirtualSeparator(InputConnection current, BooleanSupplier stillCurrent) {
+        return current == input && needsSpace(position.right())
+                && isExpected(GagDeleteSuggestion.editorSnapshot(current, stillCurrent));
     }
 
     private boolean isExpected(GagDeleteSuggestion.Snapshot current) {

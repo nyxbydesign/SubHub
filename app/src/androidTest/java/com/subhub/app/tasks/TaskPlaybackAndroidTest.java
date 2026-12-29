@@ -3,6 +3,9 @@ package com.subhub.app.tasks;
 import android.content.*;
 import android.os.SystemClock;
 import android.widget.VideoView;
+import androidx.lifecycle.Lifecycle;
+import androidx.lifecycle.LifecycleOwner;
+import androidx.lifecycle.LifecycleRegistry;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -10,6 +13,7 @@ import com.subhub.app.people.*;
 import com.subhub.app.remote.*;
 import com.subhub.app.security.*;
 import com.subhub.app.settings.*;
+import com.subhub.app.util.AsyncUiScope;
 import org.junit.*;
 import org.junit.runner.RunWith;
 import java.io.*;
@@ -17,6 +21,7 @@ import java.nio.*;
 import java.time.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
@@ -37,7 +42,7 @@ public class TaskPlaybackAndroidTest {
         consent = new HashMap<>(context.getSharedPreferences(SubFeaturePolicy.STORE, 0).getAll());
         context.getSharedPreferences(SubFeaturePolicy.STORE, 0).edit().putBoolean("tasks", true).putBoolean("hardcore_locally_consented", false).commit();
         context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit().putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.BOTH.name()).commit();
-        ControllerPinManager.initialize(context); assertTrue(ControllerPinManager.setPin(context, "2468")); ControllerPinManager.enterDomMode();
+        ControllerPinManager.initialize(context); assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468")); ControllerWorkspaceTestFixture.selectDom();
     }
     @After public void cleanup() throws Exception {
         integration.drainReaders();
@@ -153,12 +158,151 @@ public class TaskPlaybackAndroidTest {
         File file = runtime.assets("local").finish(attachment.hash); assertTrue(file.delete());
         try (ActivityScenario<TasksActivity> page = inline()) {
             awaitInline(page, "task_inline_error");
+            assertInlineUnavailable(page);
             RemoteAssets assets = runtime.assets("local"); assets.reserve(attachment.hash, bytes.length);
             assets.append(attachment.hash, 0, bytes); assets.finish(attachment.hash);
             runtime.store.changed(); awaitInline(page, "task_inline_image");
         }
         try (FileOutputStream stream = new FileOutputStream(file)) { stream.write(new byte[]{0, 1, 2, 3}); }
-        try (ActivityScenario<TasksActivity> page = inline()) { awaitInline(page, "task_inline_error"); }
+        try (ActivityScenario<TasksActivity> page = inline()) {
+            awaitInline(page, "task_inline_error");
+            assertInlineUnavailable(page);
+        }
+    }
+
+    @Test public void inlineImageArrivalWhileMissingReadIsPendingRetriesWithoutAnotherEvent() throws Exception {
+        byte[] bytes = android.util.Base64.decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7",
+                android.util.Base64.DEFAULT);
+        seed(bytes, "image/gif");
+        RemoteAssets assets = runtime.assets("local");
+        assertTrue(assets.finish(attachment.hash).delete());
+        HeldPreviewLifecycle owner = new HeldPreviewLifecycle();
+        AtomicReference<AsyncUiScope> async = new AtomicReference<>();
+        AtomicReference<TaskAttachmentView> preview = new AtomicReference<>();
+        try (ActivityScenario<TasksActivity> page = inline()) {
+            try {
+                page.onActivity(activity -> {
+                    owner.registry.setCurrentState(Lifecycle.State.CREATED);
+                    async.set(new AsyncUiScope(owner, "task-preview-ordered-delivery"));
+                    TaskRepository repo = new TaskRepository(context, PersonId.LOCAL);
+                    preview.set(new TaskAttachmentView(activity, async.get(), repo, attachment,
+                            "local", true, () -> true, () -> {}));
+                    activity.addContentView(preview.get(), new android.widget.FrameLayout.LayoutParams(-1, -2));
+                });
+                await(() -> {
+                    AtomicBoolean readyToFail = new AtomicBoolean();
+                    page.onActivity(activity -> readyToFail.set(hasHeldMissingRead(async.get())));
+                    return readyToFail.get();
+                });
+
+                assets.append(attachment.hash, 0, bytes);
+                assets.finish(attachment.hash);
+                runtime.store.changed();
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+                page.onActivity(activity -> {
+                    assertTrue(hasHeldMissingRead(async.get()));
+                    owner.registry.setCurrentState(Lifecycle.State.STARTED);
+                });
+                await(() -> {
+                    AtomicBoolean decoded = new AtomicBoolean();
+                    page.onActivity(activity -> decoded.set(preview.get().findViewWithTag("task_inline_image") != null));
+                    return decoded.get();
+                });
+            } finally {
+                page.onActivity(activity -> {
+                    if (preview.get() != null && preview.get().getParent() instanceof android.view.ViewGroup parent)
+                        parent.removeView(preview.get());
+                    owner.registry.setCurrentState(Lifecycle.State.DESTROYED);
+                });
+            }
+        }
+    }
+
+    @Test public void pendingTaskPanelRendersOnlyRetainedProgressAndHidesOnRevocation() throws Exception {
+        byte[] gif = android.util.Base64.decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", 0);
+        byte[] bytes = Arrays.copyOf(gif, 9_000);
+        seed(bytes, "image/gif");
+        RemoteAssets assets = runtime.assets("local");
+        assertTrue(assets.finish(attachment.hash).delete());
+        long prefix = assets.append(attachment.hash, 0, Arrays.copyOf(bytes, 2_000));
+        assertEquals(2_000, prefix);
+        AtomicBoolean authorized = new AtomicBoolean(true);
+        AtomicReference<TaskAttachmentProgress> progress = new AtomicReference<>();
+        try (ActivityScenario<TasksActivity> page = inline()) {
+            try {
+                page.onActivity(activity -> {
+                    var panel = new android.widget.LinearLayout(activity);
+                    panel.setOrientation(android.widget.LinearLayout.VERTICAL);
+                    activity.addContentView(panel, new android.widget.FrameLayout.LayoutParams(-1, -2));
+                    var missing = new TaskMediaActivity.PendingSyncException(new IOException("Test media pending"), "local", prefix);
+                    progress.set(new TaskAttachmentProgress(panel, new TaskRepository(context, PersonId.LOCAL), attachment,
+                            missing, "observed_pending", authorized::get, () -> {}));
+                    var bar = (android.widget.ProgressBar) panel.findViewWithTag("task_attachment_progress");
+                    assertFalse(bar.isIndeterminate());
+                    assertEquals(bytes.length, bar.getMax());
+                    assertEquals(prefix, bar.getProgress());
+                });
+                long updated = assets.append(attachment.hash, prefix, Arrays.copyOfRange(bytes, 2_000, 5_000));
+                runtime.mediaDemand.progress("local", attachment.hash,
+                        new TaskMediaDemand.Progress(updated, bytes.length, TaskMediaDemand.Phase.RECEIVING, SystemClock.elapsedRealtime()));
+                awaitPanel(page, (bar, label) -> bar.getProgress() == updated
+                        && label.getText().toString().equals(context.getString(com.subhub.app.R.string.tasks_media_download_receiving)));
+                runtime.mediaDemand.progress("local", attachment.hash,
+                        new TaskMediaDemand.Progress(updated, bytes.length, TaskMediaDemand.Phase.STALLED, SystemClock.elapsedRealtime()));
+                awaitPanel(page, (bar, label) -> bar.getProgress() == updated
+                        && label.getText().toString().equals(context.getString(com.subhub.app.R.string.tasks_media_download_stalled)));
+                authorized.set(false);
+                runtime.mediaDemand.progress("local", attachment.hash,
+                        new TaskMediaDemand.Progress(updated, bytes.length, TaskMediaDemand.Phase.WAITING, SystemClock.elapsedRealtime()));
+                awaitPanel(page, (bar, label) -> bar.getVisibility() == android.view.View.GONE
+                        && label.getVisibility() == android.view.View.GONE);
+            } finally {
+                page.onActivity(activity -> { if (progress.get() != null) progress.get().close(); });
+            }
+        }
+    }
+
+    private static void awaitPanel(ActivityScenario<TasksActivity> page,
+            java.util.function.BiPredicate<android.widget.ProgressBar, android.widget.TextView> ready) throws Exception {
+        await(() -> {
+            AtomicBoolean result = new AtomicBoolean();
+            page.onActivity(activity -> {
+                android.view.View content = activity.findViewById(android.R.id.content);
+                result.set(ready.test(content.findViewWithTag("task_attachment_progress"), content.findViewWithTag("observed_pending")));
+            });
+            return result.get();
+        });
+    }
+
+    private static boolean hasHeldMissingRead(AsyncUiScope scope) {
+        try {
+            var jobs = AsyncUiScope.class.getDeclaredField("jobs");
+            jobs.setAccessible(true);
+            Map<?, ?> pending = (Map<?, ?>) jobs.get(scope);
+            if (pending.size() != 1) return false;
+            Object read = pending.values().iterator().next();
+            var ready = read.getClass().getDeclaredField("ready");
+            var failure = read.getClass().getDeclaredField("error");
+            ready.setAccessible(true);
+            failure.setAccessible(true);
+            return ready.getBoolean(read) && failure.get(read) instanceof RemoteAssets.MissingAssetException;
+        } catch (ReflectiveOperationException failed) {
+            throw new AssertionError(failed);
+        }
+    }
+
+    private static final class HeldPreviewLifecycle implements LifecycleOwner {
+        final LifecycleRegistry registry = new LifecycleRegistry(this);
+        @Override public Lifecycle getLifecycle() { return registry; }
+    }
+
+    private void assertInlineUnavailable(ActivityScenario<TasksActivity> page) {
+        page.onActivity(activity -> {
+            android.view.View root = activity.findViewById(android.R.id.content);
+            android.widget.TextView error = root.findViewWithTag("task_inline_error");
+            assertEquals(context.getString(com.subhub.app.R.string.tasks_media_unavailable), error.getText().toString());
+            assertNull(root.findViewWithTag("task_inline_pending"));
+        });
     }
 
     @Test public void inlineMp4NativeControlsSeekPauseAndRetainPlaybackAcrossRefresh() throws Exception {

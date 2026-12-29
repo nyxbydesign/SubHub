@@ -1,8 +1,11 @@
 package com.subhub.app.people;
 
 import android.content.Context;
+import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.TouchDelegate;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
@@ -17,6 +20,8 @@ import java.util.List;
 /** Compact native composition used by the two overviews and the Sub's Contract. */
 public final class OverviewUi {
     private OverviewUi() { }
+
+    private enum ValueLayout { RESPONSIVE, WEIGHTED, INLINE_END }
 
     public static LinearLayout card(LinearLayout parent) {
         return UiIdentity.addCard(parent, parent.getContext(), R.drawable.bg_overview_card);
@@ -79,10 +84,111 @@ public final class OverviewUi {
         parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
     }
 
+    /** Title, trailing detail and divider for full-size Home cards. */
+    public static final class HomeHeader extends LinearLayout {
+        private final LinearLayout row;
+        private final boolean stacked;
+        private TextView actionLink;
+
+        public HomeHeader(Context context, int title) {
+            this(context, context.getString(title), 0);
+        }
+
+        private HomeHeader(Context context, CharSequence title, int icon) {
+            super(context);
+            setOrientation(VERTICAL);
+            setTag("home_card_header");
+            stacked = context.getResources().getConfiguration().fontScale >= 1.3f;
+            row = new LinearLayout(context);
+            row.setOrientation(stacked ? VERTICAL : HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setMinimumHeight(dp(context, 28));
+            TextView label = text(context, title, 16, true);
+            label.setTag("home_card_title");
+            if (icon != 0) UiIdentity.sectionIcon(label, icon);
+            ViewCompat.setAccessibilityHeading(label, true);
+            row.addView(label, stacked ? new LayoutParams(-1, -2) : new LayoutParams(0, -2, 1));
+            addView(row, new LayoutParams(-1, -2));
+            divider(this);
+            getChildAt(1).setTag("home_card_underline");
+        }
+
+        public TextView detail(CharSequence value) {
+            TextView detail = text(getContext(), value, 12, false);
+            detail.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            trailing(detail);
+            return detail;
+        }
+
+        public void trailing(View view) {
+            LayoutParams size = new LayoutParams(-2, -2);
+            if (stacked) size.gravity = Gravity.END;
+            else size.setMarginStart(dp(getContext(), 8));
+            row.addView(view, size);
+        }
+
+        public View action(int title, Runnable action) {
+            Context context = getContext();
+            TextView link = detail(context.getString(title));
+            setChevron(link);
+            if (stacked) link.setMinHeight(dp(context, 48));
+            link.setMinWidth(dp(context, 48));
+            click(link, action);
+            actionLink = link;
+            return link;
+        }
+
+        private static void setChevron(TextView text) {
+            Context context = text.getContext();
+            android.graphics.drawable.Drawable arrow = context.getDrawable(R.drawable.ic_overview_chevron).mutate();
+            arrow.setBounds(0, 0, dp(context, 16), dp(context, 16));
+            arrow.setTint(context.getColor(R.color.text_secondary));
+            text.setCompoundDrawablesRelative(null, null, arrow, null);
+            text.setCompoundDrawablePadding(dp(context, 4));
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+            super.onLayout(changed, left, top, right, bottom);
+            if (stacked || actionLink == null || !(getParent() instanceof ViewGroup)) return;
+
+            // Use the card's blank top padding for the hit area, not the header's measured height.
+            ViewGroup card = (ViewGroup) getParent();
+            Rect hit = new Rect(0, 0, actionLink.getWidth(), actionLink.getHeight());
+            card.offsetDescendantRectToMyCoords(actionLink, hit);
+            hit.top = Math.max(0, hit.bottom - dp(getContext(), 48));
+            hit.bottom = Math.max(hit.bottom, hit.top + dp(getContext(), 48));
+            card.setTouchDelegate(new TouchDelegate(hit, actionLink));
+        }
+    }
+
+    public static HomeHeader homeHeader(LinearLayout card, int title) {
+        return homeHeader(card, title, 0);
+    }
+
+    public static HomeHeader homeHeader(LinearLayout card, int title, int icon) {
+        return homeHeader(card, card.getContext().getString(title), icon);
+    }
+
+    public static HomeHeader homeHeader(LinearLayout card, CharSequence title) {
+        return homeHeader(card, title, 0);
+    }
+
+    private static HomeHeader homeHeader(LinearLayout card, CharSequence title, int icon) {
+        HomeHeader header = new HomeHeader(card.getContext(), title, icon);
+        card.addView(header, new LinearLayout.LayoutParams(-1, -2));
+        return header;
+    }
+
     public static Identity identity(LinearLayout parent, ProfileData profile, boolean dom, String prefix) {
+        return identity(parent, profile, dom, prefix, null);
+    }
+
+    static Identity identity(LinearLayout parent, ProfileData profile, boolean dom, String prefix,
+            android.graphics.Bitmap portrait) {
         Context context = parent.getContext();
         LinearLayout row = new LinearLayout(context); row.setGravity(Gravity.CENTER_VERTICAL);
-        View avatar = ProfileViews.avatar(context, profile); avatar.setTag(prefix + "_avatar");
+        View avatar = new ProfileAvatarView(context, profile, portrait); avatar.setTag(prefix + "_avatar");
         row.addView(avatar, new LinearLayout.LayoutParams(dp(context, 56), dp(context, 56)));
         LinearLayout copy = PersonUi.column(context);
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -2, 1);
@@ -108,6 +214,35 @@ public final class OverviewUi {
 
     public static LinearLayout row(LinearLayout parent, int icon, CharSequence title, CharSequence value,
             Runnable action, boolean inlineValue) {
+        return row(parent, icon, title, value, action, inlineValue ? ValueLayout.WEIGHTED : ValueLayout.RESPONSIVE);
+    }
+
+    static ImageView appTimeRow(LinearLayout parent, PersonSnapshot.Allowance allowance,
+            CharSequence value, boolean compact) {
+        Context context = parent.getContext();
+        LinearLayout details = PersonUi.column(context);
+        LinearLayout nameAndTime = row(details, 0, allowance.label, value, null,
+                compact ? ValueLayout.RESPONSIVE : ValueLayout.INLINE_END);
+        int compactLabelHeight = dp(context, 32);
+        if (compact) {
+            nameAndTime.setMinimumHeight(compactLabelHeight);
+            nameAndTime.setPadding(0, dp(context, 4), 0, dp(context, 4));
+        }
+        android.widget.ProgressBar meter = com.subhub.app.appmode.AllowanceProgress.add(details, allowance, 0);
+        ImageView icon = new ImageView(context);
+        int iconInset = dp(context, 2);
+        icon.setPadding(iconInset, iconInset, iconInset, iconInset);
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams meterSize = (LinearLayout.LayoutParams) meter.getLayoutParams();
+        int homeIconContentSize = compactLabelHeight + meterSize.topMargin + meterSize.height - iconInset * 2;
+        LinearLayout meterRow = new com.subhub.app.appmode.AllowanceProgress.IconRow(icon, details, meter, 24, 12,
+                homeIconContentSize);
+        parent.addView(meterRow, new LinearLayout.LayoutParams(-1, -2));
+        return icon;
+    }
+
+    private static LinearLayout row(LinearLayout parent, int icon, CharSequence title, CharSequence value,
+            Runnable action, ValueLayout valueLayout) {
         Context context = parent.getContext();
         LinearLayout row = new LinearLayout(context); row.setGravity(Gravity.CENTER_VERTICAL);
         row.setMinimumHeight(dp(context, 48)); row.setPadding(0, dp(context, 6), 0, dp(context, 6));
@@ -118,17 +253,25 @@ public final class OverviewUi {
             LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(context, 24), dp(context, 24));
             size.setMarginEnd(dp(context, 12)); row.addView(image, size);
         }
-        boolean stacked = !inlineValue && context.getResources().getConfiguration().fontScale >= 1.3f;
+        boolean stacked = valueLayout == ValueLayout.RESPONSIVE
+                && context.getResources().getConfiguration().fontScale >= 1.3f;
         LinearLayout copy = new LinearLayout(context);
         copy.setGravity(Gravity.CENTER_VERTICAL); copy.setOrientation(stacked ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
         TextView label = text(context, title, 14, true);
+        if (valueLayout == ValueLayout.INLINE_END) {
+            label.setMaxLines(1);
+            label.setEllipsize(TextUtils.TruncateAt.END);
+        }
         copy.addView(label, stacked ? new LinearLayout.LayoutParams(-1, -2) : new LinearLayout.LayoutParams(0, -2, 1));
         TextView detail = text(context, value, 13, false); detail.setTag("overview_row_value");
         if (stacked) detail.setPadding(0, dp(context, 4), 0, 0);
-        else { if (!inlineValue) detail.setMaxWidth(dp(context, 150)); detail.setGravity(Gravity.END); }
+        else {
+            if (valueLayout != ValueLayout.WEIGHTED) detail.setMaxWidth(dp(context, 150));
+            detail.setGravity(Gravity.END);
+        }
         detail.setVisibility(value == null || value.length() == 0 ? View.GONE : View.VISIBLE);
-        LinearLayout.LayoutParams detailSize = inlineValue
+        LinearLayout.LayoutParams detailSize = valueLayout == ValueLayout.WEIGHTED
                 ? new LinearLayout.LayoutParams(0, -2, 1.7f)
                 : new LinearLayout.LayoutParams(stacked ? -1 : -2, -2);
         if (!stacked) detailSize.setMarginStart(dp(context, 10));

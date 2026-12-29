@@ -28,7 +28,11 @@ public final class LocalContractDetails extends ContextWrapper {
     public String forSection(String section) {
         List<ArrangementDetail> rows;
         switch (section) {
-            case "censor": rows = censorArrangementRows(); break;
+            case "censor":
+                SettingsRepository repository = new SettingsRepository(this);
+                rows = censorArrangementRows(repository, repository.loadDetectorConfig(),
+                        repository.loadTextSmutConfig());
+                break;
             case "limits":
                 AppTimerManager timers = new AppTimerManager(this);
                 rows = limitsArrangementDetails(timers, timers.loadSettings(), false);
@@ -57,15 +61,41 @@ public final class LocalContractDetails extends ContextWrapper {
 
     private String format(List<ArrangementDetail> rows) {
         List<String> values = new ArrayList<>();
-        for (ArrangementDetail row : rows) values.add(getString(
-                R.string.arrangement_detail_line, getString(row.label), row.value));
+        for (ArrangementDetail row : rows) values.add(format(row));
         return String.join("\n\n", values);
     }
 
-    private List<ArrangementDetail> censorArrangementRows() {
-        SettingsRepository repository = new SettingsRepository(this);
+    private String format(ArrangementDetail row) {
+        return getString(R.string.arrangement_detail_line, getString(row.label), row.value);
+    }
+
+    PersonSnapshot.Section censorSection(SettingsRepository repository, boolean enabled) {
         DetectorConfig detector = repository.loadDetectorConfig();
         TextSmutConfig text = repository.loadTextSmutConfig();
+        int filterCount = detector.getEnabledCategories().size()
+                + (text.isEnabled() ? text.getEnabledCategories().size() : 0);
+        List<ArrangementDetail> rows = censorArrangementRows(repository, detector, text);
+        List<String> sharedRows = new ArrayList<>();
+        List<String> mediaRows = new ArrayList<>();
+        List<String> textRows = new ArrayList<>();
+        for (ArrangementDetail row : rows) {
+            switch (row.label) {
+                case R.string.arrangement_censor_quality, R.string.arrangement_censor_images -> mediaRows.add(format(row));
+                case R.string.arrangement_censor_text -> textRows.add(format(row));
+                default -> sharedRows.add(format(row));
+            }
+        }
+        return new PersonSnapshot.Section("censor", getString(R.string.sub_censor_title),
+                enabled && filterCount > 0 ? getString(R.string.role_filter_count, filterCount)
+                        : getString(R.string.role_disabled),
+                format(rows), Collections.emptyList(), List.of(
+                        new PersonSnapshot.Section.DetailGroup(0, sharedRows),
+                        new PersonSnapshot.Section.DetailGroup(R.string.censor_media_heading, mediaRows),
+                        new PersonSnapshot.Section.DetailGroup(R.string.censor_text_heading, textRows)));
+    }
+
+    private List<ArrangementDetail> censorArrangementRows(SettingsRepository repository,
+            DetectorConfig detector, TextSmutConfig text) {
         CensorAppearance appearance = repository.loadAppearance();
         List<ArrangementDetail> lines = new ArrayList<>();
         lines.add(
@@ -80,7 +110,8 @@ public final class LocalContractDetails extends ContextWrapper {
         lines.add(
                 detailLine(
                         R.string.arrangement_censor_quality,
-                        friendlyDetectionPreset(repository.loadDetectionPreset())));
+                        detector.getEnabledCategories().isEmpty() ? getString(R.string.control_state_off)
+                                : friendlyDetectionPreset(repository.loadDetectionPreset())));
         lines.add(
                 detailLine(
                         R.string.arrangement_censor_capture,
@@ -98,17 +129,14 @@ public final class LocalContractDetails extends ContextWrapper {
                         text.isEnabled()
                                 ? friendlyTextFilter(text)
                                 : getString(R.string.popup_off)));
-        Set<String> phraseGroups =
-                repository
-                        .preferences()
-                        .getStringSet(
-                                SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES,
-                                CensorPhrases.DEFAULT_ENABLED);
+        Set<String> phraseGroups = new java.util.LinkedHashSet<>(repository.phraseCategories());
+        phraseGroups.retainAll(CensorPhrases.categoryNames());
+        boolean hasCustomPhrases = !CensorPhrases.build(Set.of(), repository.customPhrases()).isEmpty();
         lines.add(
                 detailLine(
                         R.string.arrangement_censor_phrases,
                         appearance.isShowText()
-                                ? friendlyPhraseNames(phraseGroups)
+                                ? friendlyPhraseNames(phraseGroups, hasCustomPhrases)
                                 : getString(R.string.popup_off)));
         return lines;
     }
@@ -125,20 +153,16 @@ public final class LocalContractDetails extends ContextWrapper {
         lines.add(detailLine(R.string.arrangement_limits_individual,
                 getString(settings.perAppEnabled ? R.string.control_state_on : R.string.control_state_off)
                         + (settings.perAppEnabled || !hideInactiveAllowances
-                        ? "\n" + appAllowances(timers, hideInactiveAllowances) : "")));
+                        ? "\n" + appAllowances(timers) : "")));
         return lines;
     }
 
-    private String appAllowances(AppTimerManager timers, boolean observeOnly) {
+    private String appAllowances(AppTimerManager timers) {
         List<String> apps = new ArrayList<>();
-        android.content.pm.PackageManager packages = getPackageManager();
-        Set<String> included = observeOnly ? AppModeManager.observedIncludedPackages(this)
-                : new AppModeManager(this).getIncludedPackages();
+        Set<String> included = new AppModeManager(this).getTimeLimitPackages();
         for (String name : included) {
-            String label = name;
-            try { label = packages.getApplicationLabel(packages.getApplicationInfo(name, 0)).toString(); }
-            catch (android.content.pm.PackageManager.NameNotFoundException absent) { /* Keep saved assignments. */ }
-            apps.add(getString(R.string.arrangement_app_allowance, label, timers.allowanceMinutes(name)));
+            String label = com.subhub.app.settings.InstalledAppCatalog.installedLabel(this, name);
+            if (label != null) apps.add(getString(R.string.arrangement_app_allowance, label, timers.allowanceMinutes(name)));
         }
         Collections.sort(apps, String.CASE_INSENSITIVE_ORDER);
         return apps.isEmpty() ? getString(R.string.arrangement_no_apps) : String.join("\n", apps);
@@ -147,7 +171,7 @@ public final class LocalContractDetails extends ContextWrapper {
     private List<String> walletRuleLabels(PenanceManager wallet) {
         List<String> rules = new ArrayList<>();
         for (PenanceInfraction infraction : PenanceInfraction.values()) {
-            if (infraction == PenanceInfraction.PAID_PAUSE
+            if (infraction == PenanceInfraction.PAID_PAUSE || infraction == PenanceInfraction.WATCHED_APP_OPEN
                     || !wallet.isInfractionEnabled(infraction)) continue;
             String trigger = friendlyInfraction(infraction);
             if (infraction == PenanceInfraction.NEW_DETECTION) {
@@ -205,10 +229,7 @@ public final class LocalContractDetails extends ContextWrapper {
     }
 
     String censorArrangementDetails() {
-        List<String> lines = new ArrayList<>();
-        for (ArrangementDetail row : censorArrangementRows())
-            lines.add(getString(R.string.arrangement_detail_line, getString(row.label), row.value));
-        return android.text.TextUtils.join("\n\n", lines);
+        return forSection("censor");
     }
 
     private String friendlyCategories(Set<String> categories) {
@@ -243,9 +264,7 @@ public final class LocalContractDetails extends ContextWrapper {
         return false;
     }
 
-    private String friendlyPhraseNames(Set<String> values) {
-        if (values == null || values.isEmpty())
-            return getString(R.string.arrangement_none_selected);
+    private String friendlyPhraseNames(Set<String> values, boolean hasCustomPhrases) {
         List<String> labels = new ArrayList<>();
         for (String value : values) {
             if (value == null) continue;
@@ -281,6 +300,7 @@ public final class LocalContractDetails extends ContextWrapper {
             }
         }
         Collections.sort(labels, String.CASE_INSENSITIVE_ORDER);
+        if (hasCustomPhrases) labels.add(getString(R.string.custom_phrases_label));
         return labels.isEmpty()
                 ? getString(R.string.arrangement_none_selected)
                 : android.text.TextUtils.join(", ", labels);

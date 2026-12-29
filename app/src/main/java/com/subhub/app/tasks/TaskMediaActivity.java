@@ -18,8 +18,11 @@ import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonRoutes;
 import com.subhub.app.people.PersonUi;
 import com.subhub.app.people.RolePage;
+import com.subhub.app.remote.RemoteAssets;
+import com.subhub.app.remote.RemoteProtocol;
 import com.subhub.app.util.SubHubNavigation;
 import java.io.File;
+import java.io.IOException;
 import java.io.InputStream;
 import org.json.JSONObject;
 
@@ -32,13 +35,14 @@ public final class TaskMediaActivity extends RolePage {
     private PersonId person;
     private TaskAttachment attachment;
     private String scope;
-    private boolean dom, resumed;
+    private boolean dom, resumed, mediaChangedDuringLoad, requestedMedia;
     private TaskStore.Observation taskObservation;
     private long generation;
     private ImageView image;
     private VideoView player;
     private MediaController controls;
     private Loaded displayed;
+    private TaskAttachmentProgress pendingProgress;
     private final Handler authorizationClock = new Handler(Looper.getMainLooper());
     private final Runnable observeAuthorization = this::observeAuthorization;
 
@@ -63,8 +67,11 @@ public final class TaskMediaActivity extends RolePage {
 
     @Override protected void onResume() {
         resumed = true;
+        requestedMedia = false;
         taskObservation = TaskRuntime.get(this).store.observe(() -> {
-            if (resumed && displayed == null && !data.isPending("task-media")) refresh();
+            if (!resumed || displayed != null) return;
+            if (data.isPending("task-media")) mediaChangedDuringLoad = true;
+            else refresh();
         });
         super.onResume();
         if (body != null) secondaryBack(this::finish);
@@ -88,6 +95,7 @@ public final class TaskMediaActivity extends RolePage {
 
     @Override protected void refresh() {
         if (repository == null || !resumed) return;
+        mediaChangedDuringLoad = false;
         clearMedia();
         data.cancel("task-play");
         if (!liveRole()) { finish(); return; }
@@ -97,8 +105,9 @@ public final class TaskMediaActivity extends RolePage {
         String expected = scope;
         boolean mode = dom;
         Context app = getApplicationContext();
-        loading();
-        data.load("task-media", () -> load(repo, media, expected, mode, app), result -> {
+        boolean requestMedia = !requestedMedia;
+        requestedMedia = true;
+        data.load("task-media", () -> load(repo, media, expected, mode, app, requestMedia), result -> {
             if (!resumed || requested != generation) { result.close(); return; }
             if (!liveRole()) { result.close(); revokeAccess(); return; }
             scope = result.scope;
@@ -121,7 +130,7 @@ public final class TaskMediaActivity extends RolePage {
                 player.setMediaController(controls);
                 int height = PersonUi.dp(this, attachment.mime.startsWith("audio/") ? 120 : 280);
                 body.addView(player, new LinearLayout.LayoutParams(-1, height));
-                player.setOnErrorListener((mp, what, extra) -> { showFailure(); return true; });
+                player.setOnErrorListener((mp, what, extra) -> { showStatus(R.string.tasks_media_unavailable); return true; });
                 player.setVideoURI(Uri.fromFile(result.file));
                 player.setOnPreparedListener(mp -> {
                     if (!resumed || requested != generation) return;
@@ -135,7 +144,12 @@ public final class TaskMediaActivity extends RolePage {
         }, failure -> {
             if (!resumed || requested != generation) return;
             if (failure instanceof SecurityException || !liveRole()) revokeAccess();
-            else showFailure();
+            else if (mediaChangedDuringLoad) refresh();
+            else if (failure instanceof PendingSyncException pending) {
+                clearMedia();
+                pendingProgress = new TaskAttachmentProgress(body, repository, attachment, pending, "task_media_pending",
+                        () -> livePending(pending.scope), () -> { requestedMedia = false; refresh(); });
+            } else showStatus(R.string.tasks_media_unavailable);
         });
     }
 
@@ -190,7 +204,7 @@ public final class TaskMediaActivity extends RolePage {
         }, failure -> {
             if (!resumed || requested != generation) return;
             if (failure instanceof SecurityException || !liveRole()) revokeAccess();
-            else showFailure();
+            else showStatus(R.string.tasks_media_unavailable);
         });
     }
 
@@ -206,13 +220,21 @@ public final class TaskMediaActivity extends RolePage {
         catch (IllegalArgumentException invalid) { return false; }
     }
 
-    private void showFailure() {
+    private boolean livePending(String expectedScope) {
+        try { return resumed && !isFinishing() && liveRole()
+                && expectedScope.equals(repository.target().scope) && repository.allowed(); }
+        catch (RuntimeException unavailable) { return false; }
+    }
+
+    private void showStatus(int message) {
         clearMedia();
         if (!resumed || isFinishing()) return;
-        PersonUi.text(body, getString(R.string.tasks_media_unavailable), false);
+        PersonUi.text(body, getString(message), false)
+                .setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
     }
 
     private void clearMedia() {
+        if (pendingProgress != null) { pendingProgress.close(); pendingProgress = null; }
         authorizationClock.removeCallbacks(observeAuthorization);
         if (data != null) data.cancel("task-observe");
         if (controls != null) { controls.hide(); controls = null; }
@@ -228,21 +250,53 @@ public final class TaskMediaActivity extends RolePage {
     }
 
     static File resolve(TaskRepository repo, TaskAttachment media, String expected, boolean dom) throws Exception {
+        return resolve(repo, media, expected, dom, false);
+    }
+
+    static File resolve(TaskRepository repo, TaskAttachment media, String expected, boolean dom,
+            boolean requestMedia) throws Exception {
         TaskRepository.Target target = repo.target();
         if ((expected != null && !expected.equals(target.scope)) || dom != repo.isDom() || !repo.allowed())
             throw new SecurityException("Attachment access changed");
-        TaskAttachment actual = TaskMedia.references(repo.engine()).get(media.hash);
+        TaskEngine engine = repo.engine();
+        TaskAttachment actual = TaskMedia.references(engine).get(media.hash);
         if (actual == null || !actual.compatible(media))
             throw new SecurityException("Attachment unavailable");
-        File file = repo.mediaFile(actual);
+        File file;
+        try {
+            file = repo.mediaFile(actual);
+        } catch (RemoteAssets.MissingAssetException missing) {
+            // Match the receiving Task sync path. Locally authored media is never a download.
+            if (target.peer != null && TaskMedia.published(engine, target.peer.localRole == RemoteProtocol.Role.SUB)
+                    .containsKey(actual.hash)) {
+                long retained = repo.retainedPeerMedia(target, actual);
+                if (!target.scope.equals(repo.target().scope) || dom != repo.isDom() || !repo.allowed())
+                    throw new SecurityException("Attachment access changed");
+                if (requestMedia) repo.prioritizePeerMedia(target, actual.hash, dom);
+                throw new PendingSyncException(missing, target.scope, retained);
+            }
+            throw missing;
+        }
         if (!target.scope.equals(repo.target().scope) || dom != repo.isDom())
             throw new SecurityException("Attachment access changed");
         return file;
     }
 
-    static Loaded load(TaskRepository repo, TaskAttachment media, String expected, boolean dom, Context app) throws Exception {
+    static final class PendingSyncException extends IOException {
+        final String scope;
+        final long retained;
+
+        PendingSyncException(IOException cause, String scope, long retained) {
+            super(cause);
+            this.scope = scope;
+            this.retained = retained;
+        }
+    }
+
+    static Loaded load(TaskRepository repo, TaskAttachment media, String expected, boolean dom, Context app,
+            boolean requestMedia) throws Exception {
         String scope = repo.target().scope;
-        File file = resolve(repo, media, expected == null ? scope : expected, dom);
+        File file = resolve(repo, media, expected == null ? scope : expected, dom, requestMedia);
         String privateRoot = app.getFilesDir().getCanonicalPath() + File.separator;
         if (!file.getCanonicalPath().startsWith(privateRoot)) throw new SecurityException("Private attachment required");
         Bitmap bitmap = null;

@@ -31,7 +31,7 @@ public final class AtmosphereActivity extends FeatureEditorActivity {
         super.onCreate(state);
         if (!FeatureEditorSession.attach(this, "atmosphere", state)) return;
         if (!FeatureEditorSession.canView(this, "atmosphere")) {
-            FeatureEditorSession.leaveEditor(this);
+            finish();
             return;
         }
         PopupStormEditorPanel.LocalRequests localRequests = null;
@@ -47,7 +47,9 @@ public final class AtmosphereActivity extends FeatureEditorActivity {
         PrimaryHeader.bind(root, R.drawable.ic_atmosphere, R.string.atmosphere_title, R.string.role_this_device);
         PrimaryHeader.backButton(root).setVisibility(View.VISIBLE);
         PrimaryHeader.backButton(root).setOnClickListener(view -> finish());
-        PrimaryHeader.editLockButton(root).setOnClickListener(view -> FeatureEditorSession.leaveEditor(this));
+        PrimaryHeader.editLockButton(root).setOnClickListener(view -> {
+            if (!FeatureEditorSession.remote(this)) ControllerEditMode.switchWorkspace(this);
+        });
         Bundle panelState = state != null
                 && state.getLong(WORKSPACE, -1) == ControllerPinManager.domWorkspaceRevision()
                 && (!FeatureEditorSession.internal(this) || FeatureEditorSession.restoreInternalWidgets(this, state))
@@ -61,7 +63,7 @@ public final class AtmosphereActivity extends FeatureEditorActivity {
         super.onResume();
         if (panels == null || isFinishing()) return;
         if (!FeatureEditorSession.canView(this, "atmosphere")) {
-            FeatureEditorSession.leaveEditor(this);
+            finish();
             return;
         }
         View root = binding.getRoot();

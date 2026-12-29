@@ -19,6 +19,11 @@ public final class GagParticipation {
         return allowed(preferences, !preferences.contains(ENABLED) && keyboardEnabled(context));
     }
 
+    /** The shop may offer the capability unless the Sub has explicitly disabled Gag rules. */
+    public static boolean availableAsPauseTarget(Context context) {
+        return allowed(preferences(context), true);
+    }
+
     static boolean allowed(SharedPreferences preferences, boolean defaultAllowed) {
         try { return preferences.getBoolean(ENABLED, defaultAllowed); }
         catch (ClassCastException invalid) { return false; }

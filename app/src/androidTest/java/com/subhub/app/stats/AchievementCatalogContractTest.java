@@ -29,7 +29,7 @@ public final class AchievementCatalogContractTest {
         Context context = ApplicationProvider.getApplicationContext();
         AchievementManager manager = new AchievementManager(context);
 
-        assertEquals(43, manager.getTotalCount());
+        assertEquals(41, manager.getTotalCount());
         Set<String> ids = new HashSet<>();
         Set<Integer> badgeResources = new HashSet<>();
         Set<String> badgeDigests = new HashSet<>();
@@ -50,15 +50,15 @@ public final class AchievementCatalogContractTest {
             }
         }
 
-        assertEquals(43, badgeResources.size());
-        assertEquals(43, badgeDigests.size());
+        assertEquals(41, badgeResources.size());
+        assertEquals(41, badgeDigests.size());
         assertFalse(ids.contains("pack_curator"));
         assertFalse(ids.contains("profile_creator"));
         assertFalse(ids.contains("profile_organizer"));
         for (String id : java.util.List.of("app_mode_guardian", "app_assignment_curator",
                 "limits_setter", "limits_dual_guard")) assertFalse(ids.contains(id));
-        assertEquals(R.drawable.achievement_badge_pact_sealed,
-                find(manager, "pact_sealed").getBadgeArtRes());
+        assertFalse(ids.contains("pact_sealed"));
+        assertFalse(ids.contains("pact_long_haul"));
         assertEquals(R.drawable.achievement_badge_hardcore_guardian,
                 find(manager, "hardcore_guardian").getBadgeArtRes());
         assertEquals(R.drawable.achievement_badge_paypal_vault,

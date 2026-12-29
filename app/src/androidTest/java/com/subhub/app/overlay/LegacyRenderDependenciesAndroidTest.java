@@ -152,6 +152,8 @@ public final class LegacyRenderDependenciesAndroidTest {
             main.put(SettingsRepository.KEY_DETECTION_PRESET, "high");
             main.put(SettingsRepository.KEY_CENSOR_SIZE_PADDING, 0f);
             main.put(SettingsRepository.KEY_SHOW_BORDER, reverse); main.put(SettingsRepository.KEY_SHOW_TEXT, reverse);
+            main.put(SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES,
+                    reverse ? CensorPhrases.DEFAULT_ENABLED : Collections.emptySet());
             main.put(SettingsRepository.KEY_BORDER_EFFECT, "rainbow");
             main.put(SettingsRepository.KEY_REVERSE_MODE, reverse); main.put(SettingsRepository.KEY_REVERSE_STRENGTH, 0.37f);
             main.put(SettingsRepository.KEY_REVERSE_CUTOUT_SHAPE, "ellipse");

@@ -1,0 +1,4 @@
+<resources>
+    <string name="notification_censor_apps">Censor apps</string>
+    <string name="notification_time_limits_apps">Time Limits apps</string>
+</resources>

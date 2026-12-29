@@ -26,6 +26,7 @@ import com.subhub.app.configuration.LegacyPackMigration;
 import com.subhub.app.security.Totp;
 import java.io.File;
 import java.lang.reflect.Field;
+import java.net.SocketTimeoutException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
@@ -36,6 +37,7 @@ import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.Rule;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import org.junit.runner.RunWith;
 
@@ -78,14 +80,18 @@ public final class PeerSyncForegroundServiceAndroidTest {
                 for(Map.Entry<Field,Object> entry:hooks.entrySet())entry.getKey().set(null,entry.getValue());
                 application.set(null,originalApplication);
             }catch(IllegalAccessException failure){throw new AssertionError(failure);}
-            if(originalDom)ControllerPinManager.enterDomMode();else ControllerPinManager.enterSubMode();
+            if(originalDom)ControllerWorkspaceTestFixture.selectDom();else ControllerPinManager.enterSubMode();
             InstrumentationRegistry.getInstrumentation().waitForIdleSync();
         }
     };
     @Test public void activeServiceDeliversBothDirectionsHonorsOptOutAndResumesBeforeUnpair() throws Exception {
-        try(Fixture fixture=new Fixture(()->readersDrained=true)) { fixture.exchange(); }
+        try(Fixture fixture=new Fixture(()->readersDrained=true)) { fixture.exchange(false); }
+    }
+    @Test public void unchangedForegroundPairStaysQuietAndSendsARealEditPromptly() throws Exception {
+        try(Fixture fixture=new Fixture(()->readersDrained=true)) { fixture.exchange(true); }
     }
     private static final class Fixture implements AutoCloseable {
+        private static final long FOREGROUND_QUIET_MILLIS = 8_000;
         private final Runnable drained;
         Fixture(Runnable drained){this.drained=drained;}
         final Context target=InstrumentationRegistry.getInstrumentation().getTargetContext();
@@ -115,7 +121,7 @@ public final class PeerSyncForegroundServiceAndroidTest {
         int previousChannelImportance;
         final java.util.concurrent.atomic.AtomicReference<PeerSyncForegroundService> actualService=new java.util.concurrent.atomic.AtomicReference<>();
         final java.util.concurrent.atomic.AtomicInteger fallbackKicks=new java.util.concurrent.atomic.AtomicInteger();
-        void exchange() throws Exception {
+        void exchange(boolean measureForeground) throws Exception {
             // This fixture must not displace a user's already running paired-device service.
             org.junit.Assume.assumeFalse("An existing connection service owns this guest",runningService()!=null);
             org.junit.Assume.assumeTrue("Use an owned guest without application peer relationships",RemoteFeature.get(target).store.peers(false).isEmpty());
@@ -140,7 +146,7 @@ public final class PeerSyncForegroundServiceAndroidTest {
                 public void kick(Context ignored){fallbackKicks.incrementAndGet();}
             });
             assertTrue(feature.recoveryReady());assertFalse((Boolean)field("foreground").get(feature));
-            assertTrue(ControllerPinManager.setPin(context,"624871"));assertTrue(ControllerPinManager.verify(context,"624871"));
+            assertTrue(ControllerWorkspaceTestFixture.setPin(context,"624871"));assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,"624871"));
 
             NotificationManager notifications=target.getSystemService(NotificationManager.class);
             NotificationChannel previousChannel=notifications.getNotificationChannel(PeerSyncForegroundService.CHANNEL);
@@ -148,13 +154,17 @@ public final class PeerSyncForegroundServiceAndroidTest {
             factoryField=PeerSyncForegroundService.class.getDeclaredField("factory");factoryField.setAccessible(true);
             previousFactory=factoryField.get(null);factoryField.set(null,(PeerSyncForegroundService.FeatureFactory)service->{actualService.set((PeerSyncForegroundService)service);return feature;});factoryInstalled=true;
             local.publish(peerIdentity,generation,RemoteProtocol.Stream.CONFIGURATION,"service-proof",new JSONObject().put("phase",1),false,System.currentTimeMillis());
-            remote.publish(localIdentity,generation,RemoteProtocol.Stream.STATS,"service-proof",new JSONObject().put("phase",1),false,System.currentTimeMillis());
+            remote.publish(localIdentity,generation,RemoteProtocol.Stream.RUNTIME,"service-proof",new JSONObject().put("phase",1),false,System.currentTimeMillis());
             String observedSession=String.join("",Collections.nCopies(64,"a"));
             JSONObject runtime=new JSONObject().put("schema",1).put("device","Synthetic peer").put("observedAt",System.currentTimeMillis())
                     .put("serviceActive",true).put("endSessionSupported",true).put("sessionIdentity",observedSession)
                     .put("sessionStart",0).put("sessionEnd",0).put("appliedRevision",0);
             for(String field:new String[]{"screenCapture","recognitionActive","accessibilityBound","accessibilityEnabled","overlayPermission","notifications","armed","paused"})runtime.put(field,false);
             assertTrue(RemoteTelemetry.validRuntime(runtime));remote.publish(localIdentity,generation,RemoteProtocol.Stream.RUNTIME,"current",runtime,false,System.currentTimeMillis());
+            if (measureForeground) {
+                measureForeground();
+                return;
+            }
             CountDownLatch backgrounded=new CountDownLatch(1);
             initial=workers.submit(()->{assertTrue(backgrounded.await(15,TimeUnit.SECONDS));serve();return null;});
             page=ActivityScenario.launch(HelpActivity.class);
@@ -166,7 +176,7 @@ public final class PeerSyncForegroundServiceAndroidTest {
             await(()->((Set<?>)value("busy")).isEmpty()&&((java.util.concurrent.atomic.AtomicInteger)value("leases")).get()==0);
             assertEquals(0,((java.util.concurrent.atomic.AtomicInteger)value("backgroundWindows")).get());
             assertFalse((Boolean)value("foreground"));assertTrue(feature.hasConnectedService());
-            assertEquals(1,local.mirrored(peerIdentity,generation,RemoteProtocol.Stream.STATS,"service-proof").getInt("phase"));
+            assertEquals(1,local.mirrored(peerIdentity,generation,RemoteProtocol.Stream.RUNTIME,"service-proof").getInt("phase"));
             assertEquals(1,remote.mirrored(localIdentity,generation,RemoteProtocol.Stream.CONFIGURATION,"service-proof").getInt("phase"));
             boolean drawerWitness=assertNotification(notifications);
             System.out.println("CONNECTED_SERVICE_OS "+new JSONObject().put("foregroundType",actualService.get().getForegroundServiceType()).put("foreground",runningService().foreground).put("notificationPermission",notifications.areNotificationsEnabled()).put("privateNotificationObserved",drawerWitness).put("startedActivities",0).put("workerWindows",0));
@@ -190,14 +200,14 @@ public final class PeerSyncForegroundServiceAndroidTest {
             assertTrue(local.nextBatch(peerIdentity,generation,RemoteProtocol.Stream.CONFIGURATION).changes.isEmpty());
             await(()->((Set<?>)value("busy")).isEmpty());
             // A later peer-initiated authenticated transfer reaches the same idle service-owned endpoint.
-            remote.publish(localIdentity,generation,RemoteProtocol.Stream.STATS,"service-proof",new JSONObject().put("phase",2),false,System.currentTimeMillis());
+            remote.publish(localIdentity,generation,RemoteProtocol.Stream.RUNTIME,"service-proof",new JSONObject().put("phase",2),false,System.currentTimeMillis());
             try(PeerTransport.Connection connection=peer.connect(localIdentity,original.inviteRoute(),8_000)){
                 assertEquals(localIdentity,connection.authenticatedPeerIdentity());assertTrue(connection.isDirect());
                 session().outgoing(connection,remote.peer(localIdentity,generation),System.nanoTime()+TimeUnit.SECONDS.toNanos(15));
             }
             await(()->((Set<?>)value("busy")).isEmpty());
-            assertEquals(2,local.mirrored(peerIdentity,generation,RemoteProtocol.Stream.STATS,"service-proof").getInt("phase"));
-            assertTrue(remote.nextBatch(localIdentity,generation,RemoteProtocol.Stream.STATS).changes.isEmpty());
+            assertEquals(2,local.mirrored(peerIdentity,generation,RemoteProtocol.Stream.RUNTIME,"service-proof").getInt("phase"));
+            assertTrue(remote.nextBatch(localIdentity,generation,RemoteProtocol.Stream.RUNTIME).changes.isEmpty());
             // Break the actual native listener, then verify bounded rebind and delivery without restarting the service.
             Future<?> reconnected=workers.submit(()->{serve();return null;});original.close();
             local.publish(peerIdentity,generation,RemoteProtocol.Stream.CONFIGURATION,"service-proof",new JSONObject().put("phase",3),false,System.currentTimeMillis());feature.changed();
@@ -218,13 +228,13 @@ public final class PeerSyncForegroundServiceAndroidTest {
             assertFalse(local.nextBatch(peerIdentity,generation,RemoteProtocol.Stream.CONFIGURATION).changes.isEmpty());
             assertEquals(3,remote.mirrored(localIdentity,generation,RemoteProtocol.Stream.CONFIGURATION,"service-proof").getInt("phase"));
             feature.installLifecycle((android.app.Application)target.getApplicationContext());
-            remote.publish(localIdentity,generation,RemoteProtocol.Stream.STATS,"service-proof",new JSONObject().put("phase",3),false,System.currentTimeMillis());
+            remote.publish(localIdentity,generation,RemoteProtocol.Stream.RUNTIME,"service-proof",new JSONObject().put("phase",3),false,System.currentTimeMillis());
             Future<?> foregroundDelivery=workers.submit(()->{serve();return null;});
             page.moveToState(Lifecycle.State.RESUMED);foregroundDelivery.get(25,TimeUnit.SECONDS);
             assertEquals(4,remote.mirrored(localIdentity,generation,RemoteProtocol.Stream.CONFIGURATION,"service-proof").getInt("phase"));
-            assertEquals(3,local.mirrored(peerIdentity,generation,RemoteProtocol.Stream.STATS,"service-proof").getInt("phase"));
+            assertEquals(3,local.mirrored(peerIdentity,generation,RemoteProtocol.Stream.RUNTIME,"service-proof").getInt("phase"));
             assertTrue(local.nextBatch(peerIdentity,generation,RemoteProtocol.Stream.CONFIGURATION).changes.isEmpty());
-            assertTrue(remote.nextBatch(localIdentity,generation,RemoteProtocol.Stream.STATS).changes.isEmpty());
+            assertTrue(remote.nextBatch(localIdentity,generation,RemoteProtocol.Stream.RUNTIME).changes.isEmpty());
             assertNull("Foreground sync while opted out does not need an ongoing service",runningService());
             assertTrue(feature.setBackgroundSyncEnabled(true));
             await(()->runningService()!=null&&runningService().foreground&&feature.hasConnectedService());
@@ -233,20 +243,167 @@ public final class PeerSyncForegroundServiceAndroidTest {
             local.publish(peerIdentity,generation,RemoteProtocol.Stream.CONFIGURATION,"service-proof",new JSONObject().put("phase",5),false,System.currentTimeMillis());feature.changed();
             resumedDelivery.get(25,TimeUnit.SECONDS);
             assertEquals(5,remote.mirrored(localIdentity,generation,RemoteProtocol.Stream.CONFIGURATION,"service-proof").getInt("phase"));
-            assertTrue(feature.hasConnectedService());await(()->((Set<?>)value("busy")).isEmpty());
+            assertTrue(feature.hasConnectedService());
+            Set<?> busy = (Set<?>) value("busy");
+            awaitPeerIdle(busy::isEmpty, "Interactive sync still owns a worker before unpair");
             local.revoke(peerIdentity,generation);
             await(()->!feature.hasConnectedService()&&runningService()==null);
-            await(()->value("endpoint")==null);
+            awaitPeerIdle(() -> value("endpoint") == null, "Endpoint is still retained after revocation");
             assertEquals(RemoteStore.State.REVOKED,local.peer(peerIdentity,generation).state);
             assertTrue("Retained revocation still requests bounded fallback work",fallbackKicks.get()>0);
             assertTrue(((Map<?,?>)value("pairingLeases")).isEmpty());
             for(StatusBarNotification notification:notifications.getActiveNotifications())assertNotEquals(PeerSyncForegroundService.NOTIFICATION,notification.getId());
         }
-        void serve()throws Exception{
-            try(PeerTransport.Connection connection=peer.accept(20_000)){
-                assertEquals(localIdentity,connection.authenticatedPeerIdentity());assertTrue(connection.isDirect());connection.setReadTimeoutMillis(10_000);
-                JSONObject hello=RemoteProtocol.read(connection.input());assertEquals("hello",hello.getString("type"));
-                session().incoming(connection,hello,System.nanoTime()+TimeUnit.SECONDS.toNanos(20));
+        void measureForeground() throws Exception {
+            // Exercise the real visible scheduler, independently of scheduled or connected-service work.
+            assertTrue(BackgroundSyncPreferences.set(target, false));
+            feature.installLifecycle((android.app.Application) target.getApplicationContext());
+            Future<PeerSyncDiagnostics.Progress> first = workers.submit(this::serveMeasured);
+            page = ActivityScenario.launch(HelpActivity.class);
+            PeerSyncDiagnostics.Progress initialBytes = first.get(20, TimeUnit.SECONDS);
+            awaitForegroundCheckpoint("after-initial-delivery", true);
+            assertTrue((Boolean) value("foreground"));
+            assertNull(runningService());
+            assertFalse(feature.hasConnectedService());
+            assertEquals(0, ((java.util.concurrent.atomic.AtomicInteger) value("backgroundWindows")).get());
+            assertEquals(1, local.mirrored(peerIdentity, generation, RemoteProtocol.Stream.RUNTIME,
+                    "service-proof").getInt("phase"));
+            assertEquals(1, remote.mirrored(localIdentity, generation, RemoteProtocol.Stream.CONFIGURATION,
+                    "service-proof").getInt("phase"));
+            assertQuietForeground("after-initial-delivery");
+
+            Future<PeerSyncDiagnostics.Progress> delivery = workers.submit(this::serveMeasured);
+            local.publish(peerIdentity, generation, RemoteProtocol.Stream.CONFIGURATION, "service-proof",
+                    new JSONObject().put("phase", 2), false, System.currentTimeMillis());
+            remote.publish(localIdentity, generation, RemoteProtocol.Stream.RUNTIME, "service-proof",
+                    new JSONObject().put("phase", 2), false, System.currentTimeMillis());
+            long changedAt = SystemClock.elapsedRealtime();
+            feature.changed(local.peer(peerIdentity, generation));
+            PeerSyncDiagnostics.Progress editBytes = delivery.get(12, TimeUnit.SECONDS);
+            long latency = SystemClock.elapsedRealtime() - changedAt;
+            assertTrue("Actual queued edit must reach its peer before the foreground refresh", latency < 12_000);
+            assertEquals(2, local.mirrored(peerIdentity, generation, RemoteProtocol.Stream.RUNTIME,
+                    "service-proof").getInt("phase"));
+            assertEquals(2, remote.mirrored(localIdentity, generation, RemoteProtocol.Stream.CONFIGURATION,
+                    "service-proof").getInt("phase"));
+            assertTrue(local.nextBatch(peerIdentity, generation, RemoteProtocol.Stream.CONFIGURATION).changes.isEmpty());
+            assertTrue(remote.nextBatch(localIdentity, generation, RemoteProtocol.Stream.RUNTIME).changes.isEmpty());
+            android.util.Log.i("PeerWireFixture", "PAIR_SYNC_FOREGROUND_EDIT " + new JSONObject()
+                    .put("latencyMillis", latency)
+                    .put("initialPeerSentBytes", initialBytes.sentBytes()).put("initialPeerReceivedBytes", initialBytes.receivedBytes())
+                    .put("editPeerSentBytes", editBytes.sentBytes()).put("editPeerReceivedBytes", editBytes.receivedBytes()));
+            awaitForegroundCheckpoint("after-real-edit", false);
+            assertQuietForeground("after-real-edit");
+        }
+
+        void awaitForegroundCheckpoint(String phase, boolean startup) throws Exception {
+            long started = SystemClock.elapsedRealtime();
+            long earliest = started + (startup ? StableConnectionWake.STABLE_MILLIS + 250 : 0);
+            long deadline = started + 5_000;
+            int admitted = 0, completed = 0;
+            long sent = 0, received = 0;
+            boolean settled = false;
+            // Visibility and initial network stabilization can legitimately queue a follow-up.
+            // Serve that tail, but require a real healthy deferment before the measured idle window.
+            try {
+                while (SystemClock.elapsedRealtime() < deadline) {
+                    if (SystemClock.elapsedRealtime() >= earliest && foregroundCheckpointParked()) {
+                        settled = true;
+                        break;
+                    }
+                    PeerTransport.Connection admittedConnection;
+                    try { admittedConnection = peer.accept(250); }
+                    catch (SocketTimeoutException waiting) { continue; }
+                    try (PeerTransport.Connection connection = admittedConnection) {
+                        admitted++;
+                        if (admitted > 2) break;
+                        PeerSyncDiagnostics.Progress observed = measureConnection(connection);
+                        completed++;
+                        sent += observed.sentBytes();
+                        received += observed.receivedBytes();
+                    }
+                }
+            } finally {
+                android.util.Log.i("PeerWireFixture", "PAIR_SYNC_FOREGROUND_TAIL " + new JSONObject().put("phase", phase)
+                        .put("elapsedMillis", SystemClock.elapsedRealtime() - started).put("admitted", admitted).put("completed", completed)
+                        .put("peerSentBytes", sent).put("peerReceivedBytes", received).put("settled", settled));
+            }
+            assertTrue("More than two follow-up sessions before the foreground checkpoint", admitted <= 2);
+            assertTrue("Foreground sync did not park a healthy checkpoint within five seconds", settled);
+        }
+
+        boolean foregroundCheckpointParked() {
+            String scope = peerIdentity + ":" + generation;
+            Set<?> busy = (Set<?>) value("busy");
+            Map<?, ?> failures = (Map<?, ?>) value("consecutiveFailures");
+            Object due = ((Map<?, ?>) value("nextAttempt")).get(scope);
+            return !busy.contains(scope) && !failures.containsKey(scope)
+                    && due instanceof Long planned && planned - SystemClock.elapsedRealtime() >= FOREGROUND_QUIET_MILLIS + 1_000;
+        }
+
+        void assertQuietForeground(String phase) throws Exception {
+            long started = SystemClock.elapsedRealtime();
+            long deadline = started + FOREGROUND_QUIET_MILLIS;
+            int admitted = 0;
+            long sent = 0, received = 0;
+            while (SystemClock.elapsedRealtime() < deadline) {
+                long remaining = Math.max(1, deadline - SystemClock.elapsedRealtime());
+                PeerTransport.Connection admittedConnection;
+                try { admittedConnection = peer.accept(remaining); }
+                catch (SocketTimeoutException waiting) { continue; }
+                try (PeerTransport.Connection connection = admittedConnection) {
+                    PeerSyncDiagnostics.Progress observed = measureConnection(connection);
+                    admitted++;
+                    sent += observed.sentBytes();
+                    received += observed.receivedBytes();
+                }
+            }
+            android.util.Log.i("PeerWireFixture", "PAIR_SYNC_FOREGROUND_QUIET " + new JSONObject().put("phase", phase)
+                    .put("elapsedMillis", SystemClock.elapsedRealtime() - started).put("sessions", admitted)
+                    .put("peerSentBytes", sent).put("peerReceivedBytes", received));
+            assertEquals("Unchanged visible pairing must not exchange a session every poll", 0, admitted);
+            assertEquals(0, sent + received);
+        }
+
+        PeerSyncDiagnostics.Progress serveMeasured() throws Exception {
+            try (PeerTransport.Connection connection = peer.accept(12_000)) {
+                return measureConnection(connection);
+            }
+        }
+
+        PeerSyncDiagnostics.Progress measureConnection(PeerTransport.Connection connection) throws Exception {
+            PeerSyncDiagnostics.Attempt measurement = new PeerSyncDiagnostics.Attempt(PeerSyncDiagnostics.Phase.NEGOTIATING);
+            serve(measurement.observe(connection));
+            return measurement.snapshot();
+        }
+
+        void awaitPeerIdle(java.util.function.BooleanSupplier settled, String message) throws Exception {
+            long deadline = SystemClock.elapsedRealtime() + 5_000;
+            // An admitted follow-up or authenticated revocation can finish before the endpoint retires.
+            while (!settled.getAsBoolean() && SystemClock.elapsedRealtime() < deadline) {
+                PeerTransport.Connection admitted;
+                try { admitted = peer.accept(250); }
+                catch (SocketTimeoutException waiting) { continue; }
+                try (PeerTransport.Connection connection = admitted) { serve(connection); }
+            }
+            assertTrue(message, settled.getAsBoolean());
+        }
+        void serve() throws Exception {
+            try (PeerTransport.Connection connection = peer.accept(20_000)) { serve(connection); }
+        }
+        void serve(PeerTransport.Connection connection) throws Exception {
+            assertEquals(localIdentity, connection.authenticatedPeerIdentity());
+            assertTrue(connection.isDirect());
+            connection.setReadTimeoutMillis(10_000);
+            JSONObject first = RemoteProtocol.read(connection.input());
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            RemoteSession session = session();
+            switch (first.getString("type")) {
+                case "revoke" -> session.receiveRevocation(connection, first, deadline);
+                case "hello" -> session.incoming(connection, first, deadline);
+                case RemoteSession.BULK_HELLO -> session.incomingBulk(connection,
+                        remote.peer(localIdentity, generation), first, deadline);
+                default -> throw new AssertionError("Unexpected fixture session type");
             }
         }
         ActivityManager.RunningServiceInfo runningService(){
@@ -273,6 +430,7 @@ public final class PeerSyncForegroundServiceAndroidTest {
         RemoteSession session(){
             RemoteKeyholder keyholder=new RemoteKeyholder(context,remote,peerSecrets);
             return new RemoteSession(remote,peer,new RemoteSession.Hooks(){
+                @Override public boolean splitLanes() { return true; }
                 @Override public void authenticate(PeerTransport.Connection wire,RemoteStore.Peer current,long deadline)throws Exception{
                     wire.setReadTimeoutMillis(10_000);
                     RemoteProtocol.write(wire.output(),new JSONObject().put("version",1).put("type","keyholder_credential").put("generation",generation).put("authVersion",1).put("authSecret",keyholder.provisionSub(current,peerIdentity)));

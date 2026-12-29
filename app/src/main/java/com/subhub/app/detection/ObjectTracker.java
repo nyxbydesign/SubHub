@@ -220,6 +220,14 @@ public final class ObjectTracker {
         nextId = 1;
     }
 
+    /** Verified native below-minimum layout retires image state without a fake detector miss. */
+    public synchronized int clearVisualTracks() {
+        int before = tracks.size();
+        tracks.entrySet().removeIf(entry -> !"text_smut".equals(entry.getValue().getCategory())
+                && !entry.getValue().getCategory().startsWith("text_"));
+        return before - tracks.size();
+    }
+
     /** Keeps tracker identity in the same moving screen coordinate space as the overlay. */
     public synchronized void offsetActiveTracks(int dx, int dy, int frameWidth, int frameHeight) {
         offsetActiveTracks(dx, dy, frameWidth, frameHeight, Collections.emptyMap());

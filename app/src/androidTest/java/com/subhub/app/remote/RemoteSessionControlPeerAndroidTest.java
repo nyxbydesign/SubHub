@@ -87,7 +87,9 @@ public final class RemoteSessionControlPeerAndroidTest {
             sub.putMetadata(dt.localIdentity(), generation, "session_control_version", "1");
             if (crashFixture != null) assertTrue(crashFixture.edit().putString("generation", generation).commit());
         }
-        stats = RemoteSessionStatsFixture.create(subContext); nativeSession = RemoteSessionNative.installFixture(subContext, () -> stats);
+        stats = RemoteSessionStatsFixture.create(subContext);
+        nativeSession = RemoteSessionNative.installLegacyFixture(subContext, () -> stats,
+                (android.app.Application) target.getApplicationContext());
         RemoteSessionClock.observe(subContext);
         domWire = new RemoteSessionControlPeer(target, dom, dt.localIdentity(), null);
         subWire = new RemoteSessionControlPeer(subContext, sub, st.localIdentity(), this::state);

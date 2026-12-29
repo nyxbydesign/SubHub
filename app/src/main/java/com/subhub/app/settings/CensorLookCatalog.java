@@ -1,12 +1,11 @@
 package com.subhub.app.settings;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /** Original combinations of the existing effects. No detector options belong to a visual look. */
 public final class CensorLookCatalog {
@@ -65,7 +64,7 @@ public final class CensorLookCatalog {
         values.put("reverse_mode", false);
         values.put("reverse_strength", 1f);
         values.put("reverse_cutout_shape", "rectangle");
-        values.put("enabled_phrase_categories", new LinkedHashSet<>(Arrays.asList("denial")));
+        values.put("enabled_phrase_categories", text ? Set.of("denial") : Set.of());
         values.put("effect_palette_" + style + "_1", first);
         values.put("effect_palette_" + style + "_2", second);
         values.put("effect_palette_" + style + "_3", third);

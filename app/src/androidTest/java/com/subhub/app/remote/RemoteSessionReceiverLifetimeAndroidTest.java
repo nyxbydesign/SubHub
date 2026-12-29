@@ -176,7 +176,7 @@ public final class RemoteSessionReceiverLifetimeAndroidTest {
                 return super.getSystemService(name);
             }
         };
-        SharedPreferences prefs = isolated.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0);
+        SharedPreferences prefs = isolated.getSharedPreferences(com.subhub.app.penance.PenanceManager.PREFS_NAME, 0);
         Future<?> blocked = alarmWorker().submit(() -> {
             workerEntered.countDown();
             try { assertTrue(releaseWorker.await(15, TimeUnit.SECONDS)); }
@@ -186,9 +186,9 @@ public final class RemoteSessionReceiverLifetimeAndroidTest {
             assertTrue(workerEntered.await(5, TimeUnit.SECONDS));
             CompletableFuture<Void> first = SessionExpiryAlarms.whenIdle();
             synchronized (RuntimeSessionIdentity.LOCK) {
-                assertTrue(prefs.edit().putString("commitment_session_identity", identity).commit());
-                SessionExpiryAlarms.update(isolated, SessionExpiryAlarms.Kind.PACT, "", identity,
-                        android.os.SystemClock.elapsedRealtime() + 3600000);
+                assertTrue(prefs.edit().putString("paid_pause_session_identity", identity).commit());
+                SessionExpiryAlarms.update(isolated, SessionExpiryAlarms.Kind.PAUSE, "", identity,
+                        System.currentTimeMillis() + 3600000);
             }
             CompletableFuture<Void> second = SessionExpiryAlarms.whenIdle();
             releaseWorker.countDown(); blocked.get(5, TimeUnit.SECONDS);
@@ -196,17 +196,17 @@ public final class RemoteSessionReceiverLifetimeAndroidTest {
             assertFalse("First waiter escaped later drain", first.isDone());
             assertFalse("Second waiter escaped its producer", second.isDone());
             releaseAlarm.countDown(); first.get(5, TimeUnit.SECONDS); second.get(5, TimeUnit.SECONDS);
-            assertNotNull(android.app.PendingIntent.getBroadcast(context, 8317,
-                    SessionExpiryAlarms.intent(context, SessionExpiryAlarms.Kind.PACT, identity),
+            assertNotNull(android.app.PendingIntent.getBroadcast(context, 8349,
+                    SessionExpiryAlarms.intent(context, SessionExpiryAlarms.Kind.PAUSE, identity),
                     android.app.PendingIntent.FLAG_NO_CREATE | android.app.PendingIntent.FLAG_IMMUTABLE));
         } finally {
             releaseWorker.countDown(); releaseAlarm.countDown(); blocked.get(5, TimeUnit.SECONDS);
             synchronized (RuntimeSessionIdentity.LOCK) {
                 assertTrue(prefs.edit().clear().commit());
-                SessionExpiryAlarms.update(isolated, SessionExpiryAlarms.Kind.PACT, identity, "", 0L);
+                SessionExpiryAlarms.update(isolated, SessionExpiryAlarms.Kind.PAUSE, identity, "", 0L);
             }
             SessionExpiryAlarms.whenIdle().get(5, TimeUnit.SECONDS);
-            context.deleteSharedPreferences(prefix + SettingsRepository.PREFERENCES_NAME);
+            context.deleteSharedPreferences(prefix + com.subhub.app.penance.PenanceManager.PREFS_NAME);
         }
     }
 }

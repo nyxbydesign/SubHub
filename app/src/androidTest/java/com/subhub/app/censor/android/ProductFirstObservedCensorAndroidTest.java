@@ -92,6 +92,8 @@ public final class ProductFirstObservedCensorAndroidTest {
                     .putBoolean(SettingsRepository.KEY_TEXT_SMUT_ENABLED, false).putString(SettingsRepository.KEY_CENSOR_TYPE, "box")
                     .putInt(SettingsRepository.KEY_CENSOR_INTENSITY, 100).putFloat(SettingsRepository.KEY_CENSOR_SIZE_PADDING, 0)
                     .putBoolean(SettingsRepository.KEY_SHOW_BORDER, false).putBoolean(SettingsRepository.KEY_SHOW_TEXT, false)
+                    .putStringSet(SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES, Collections.emptySet())
+                    .putStringSet(SettingsRepository.KEY_CUSTOM_PHRASES, Collections.emptySet())
                     .putBoolean(SettingsRepository.KEY_REVERSE_MODE, false)
                     .putString(SettingsRepository.paletteKey(CensorAppearance.Type.BOX, 1), "#FFFF0080")
                     .putBoolean(AppTimerManager.KEY_PER_APP_ENABLED, false).putBoolean(AppTimerManager.KEY_TOTAL_ENABLED, false)

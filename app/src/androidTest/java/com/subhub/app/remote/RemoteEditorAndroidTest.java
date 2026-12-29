@@ -3,6 +3,7 @@ package com.subhub.app.remote;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.action.ViewActions.scrollTo;
+import static androidx.test.espresso.action.ViewActions.swipeUp;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withTagValue;
 import static com.subhub.app.NativeUiActions.revealAboveNavigation;
@@ -31,6 +32,7 @@ import com.subhub.app.configuration.FeatureEditorSession;
 import com.subhub.app.people.*;
 import com.subhub.app.popup.PopupStormActivity;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.SettingsActivity;
 import com.subhub.app.stats.StatsActivity;
 import com.subhub.app.subliminal.SubliminalSettingsActivity;
@@ -51,8 +53,8 @@ public class RemoteEditorAndroidTest {
         context=InstrumentationRegistry.getInstrumentation().getTargetContext();UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
         assertTrue(context.getSharedPreferences(com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME,0).edit()
                 .putString(com.subhub.app.security.DeviceRolePreferences.KEY_MODE,com.subhub.app.security.DeviceRolePreferences.Mode.BOTH.name()).commit());
-        assertTrue(ControllerPinManager.setPin(context,"2468"));
-        assertTrue(ControllerPinManager.verify(context,"2468"));ControllerPinManager.enterDomMode();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context,"2468"));
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,"2468"));ControllerWorkspaceTestFixture.selectDom();
         database="editor-"+UUID.randomUUID();feature=new RemoteFeature(context,new RemoteStore(context,database+".db"));source=new RemoteStore(context,database+"source.db");
         char[] a=new char[64],b=new char[64];Arrays.fill(a,'a');Arrays.fill(b,'b');String dom=new String(a),sub=new String(b);
         PairingInvite invite=PairingInvite.create(dom,"ticket",1000);generation=invite.id;TimedPairingFixture.activeDom(feature.store, invite, sub, "Fixture Sub");TimedPairingFixture.activeSub(source, invite, sub, "Dom");peer=feature.store.peer(sub,generation);
@@ -66,6 +68,17 @@ public class RemoteEditorAndroidTest {
     public void pairedAppsNavigationSelectsAnAppAndPreservesTheExistingAllowance() throws Exception {
         String addedPackage = "com.example.fixture.browser";
         String dom = source.peers(false).get(0).identity;
+        feature.store.putMetadata(peer.identity, generation, AppScopeContractFields.VERSION, "1");
+        JSONObject baseline = RemoteConfigurationAndroidTest.configuration();
+        JSONObject scopes = baseline.getJSONObject("apps");
+        scopes.remove("all");
+        scopes.remove("packages");
+        JSONObject selected = new JSONObject().put("all", false)
+                .put("packages", new JSONArray(List.of("com.android.settings")));
+        scopes.put("censor", selected).put("timeLimits", new JSONObject(selected.toString()));
+        scopes.getJSONObject("allowances").put("com.android.settings", 37);
+        source.publish(dom, generation, RemoteProtocol.Stream.BASELINE, "active", baseline, false, 2);
+        feature.store.receive(peer.identity, source.nextBatch(dom, generation, RemoteProtocol.Stream.BASELINE));
         source.publish(dom, generation, RemoteProtocol.Stream.APP_CATALOG, addedPackage,
                 new JSONObject().put("label", "Fixture Browser"), false, 2);
         feature.store.receive(peer.identity, source.nextBatch(dom, generation, RemoteProtocol.Stream.APP_CATALOG));
@@ -81,14 +94,15 @@ public class RemoteEditorAndroidTest {
         try (ActivityScenario<PersonActivity> page = ActivityScenario.launch(profile)) {
             tapPairedProfileAction(page, "person_tab:contracts");
             Instrumentation.ActivityMonitor monitor =
-                    instrument.addMonitor(LocalAppsActivity.class.getName(), null, false);
-            LocalAppsActivity apps = null;
+                    instrument.addMonitor(SettingsActivity.class.getName(), null, false);
+            SettingsActivity apps = null;
             try {
-                tapPairedProfileAction(page, "person_apps");
-                apps = (LocalAppsActivity) monitor.waitForActivityWithTimeout(5_000);
-                assertNotNull("Paired Contract must open the shared Apps editor", apps);
+                tapPairedProfileAction(page, "person_section:censor");
+                apps = (SettingsActivity) monitor.waitForActivityWithTimeout(5_000);
+                assertNotNull("Paired Contract must open the Censor editor", apps);
                 assertEquals(person, PersonRoutes.requireId(apps.getIntent()).value());
-                LocalAppsActivity editor = apps;
+                SettingsActivity editor = apps;
+                onView(withTagValue(is("censor_apps_settings"))).perform(revealAboveNavigation(), click());
                 AtomicReference<CheckBox> choice = new AtomicReference<>();
                 await(() -> {
                     instrument.runOnMainSync(() -> choice.set(editor.getWindow().getDecorView()
@@ -97,15 +111,10 @@ public class RemoteEditorAndroidTest {
                 });
                 instrument.runOnMainSync(() -> {
                     View panel = editor.findViewById(R.id.person_apps_panel);
-                    assertEquals("person_apps:" + person, panel.getTag());
+                    assertTrue(panel.isShown());
                     assertTrue(((CheckBox) panel.findViewWithTag("included:com.android.settings")).isChecked());
                     assertFalse(choice.get().isChecked());
                     assertTrue(choice.get().isEnabled());
-                    View body = editor.findViewById(R.id.role_page_body);
-                    assertNull(find(body, "Import contract"));
-                    assertNull(body.findViewById(R.id.button_add_censor_images));
-                    assertNull(find(body, context.getString(
-                            com.subhub.app.configuration.ConfigurationSettingCatalog.field("modules", "module_censor_enabled").label)));
                 });
                 inspectLayout(editor, "paired-apps");
                 assertNull(feature.store.latestCommand(peer.identity, generation));
@@ -120,14 +129,66 @@ public class RemoteEditorAndroidTest {
         JSONObject configuration = new JSONObject(command.body).getJSONObject("configuration");
         JSONObject savedApps = configuration.getJSONObject("apps");
         assertEquals(RemoteStore.CommandState.QUEUED, command.state);
-        assertEquals(Set.of("com.android.settings", addedPackage), RemoteConfiguration.selected(configuration));
+        assertEquals(Set.of("com.android.settings", addedPackage),
+                AppScopeContractFields.censor(configuration).selected());
+        assertEquals(Set.of("com.android.settings"), AppScopeContractFields.timeLimits(configuration).selected());
         assertEquals(37, savedApps.getJSONObject("allowances").getInt("com.android.settings"));
-        assertFalse(savedApps.getBoolean("all"));
+        assertFalse(AppScopeContractFields.censor(configuration).all());
+        assertFalse(AppScopeContractFields.timeLimits(configuration).all());
         assertEquals(before, local.getAll());
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
-    public void pairedContractKeepsManageAppsAboveAnExpandablePreview() throws Exception {
+    public void pairedCensorDropdownScrollsToAppsBelowItsHeightCapAndSavesTheSelection() throws Exception {
+        String dom = source.peers(false).get(0).identity;
+        feature.store.putMetadata(peer.identity, generation, AppScopeContractFields.VERSION, "1");
+        JSONObject baseline = RemoteConfigurationAndroidTest.configuration();
+        JSONObject scopes = baseline.getJSONObject("apps");
+        scopes.remove("all");
+        scopes.remove("packages");
+        JSONObject selected = new JSONObject().put("all", false)
+                .put("packages", new JSONArray(List.of("com.android.settings")));
+        scopes.put("censor", selected).put("timeLimits", new JSONObject(selected.toString()));
+        source.publish(dom, generation, RemoteProtocol.Stream.BASELINE, "active", baseline, false, 2);
+        feature.store.receive(peer.identity, source.nextBatch(dom, generation, RemoteProtocol.Stream.BASELINE));
+        String packagePrefix = "com.example.fixture.app";
+        for (int index = 1; index <= 8; index++)
+            source.publish(dom, generation, RemoteProtocol.Stream.APP_CATALOG, packagePrefix + index,
+                    new JSONObject().put("label", "Test app " + index), false, 2);
+        feature.store.receive(peer.identity, source.nextBatch(dom, generation, RemoteProtocol.Stream.APP_CATALOG));
+        SharedPreferences local = context.getSharedPreferences(
+                com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME, 0);
+        Map<String, ?> before = new HashMap<>(local.getAll());
+        String lastApp = packagePrefix + "8";
+        try (ActivityScenario<SettingsActivity> page = ActivityScenario.launch(pairedIntent(SettingsActivity.class))) {
+            onView(withTagValue(is("censor_apps_settings"))).perform(revealAboveNavigation(), click());
+            await(() -> {
+                AtomicReference<Boolean> ready = new AtomicReference<>(false);
+                page.onActivity(editor -> {
+                    ListView list = editor.findViewById(R.id.app_list);
+                    ready.set(list.getCount() == 9 && list.getHeight() > 0 && list.canScrollVertically(1));
+                });
+                return ready.get();
+            });
+            page.onActivity(editor -> {
+                ListView list = editor.findViewById(R.id.app_list);
+                assertTrue(list.getHeight() <= PersonUi.dp(editor, 336));
+                assertNull(list.findViewWithTag("included:" + lastApp));
+            });
+            assertNull(feature.store.latestCommand(peer.identity, generation));
+            onView(withId(R.id.app_list)).perform(revealAboveNavigation(), swipeUp());
+            onView(withTagValue(is("included:" + lastApp))).perform(revealAboveNavigation(), click());
+            await(() -> feature.store.latestCommand(peer.identity, generation) != null);
+        }
+        RemoteStore.Command command = feature.store.latestCommand(peer.identity, generation);
+        JSONObject saved = new JSONObject(command.body).getJSONObject("configuration");
+        assertEquals(Set.of("com.android.settings", lastApp), AppScopeContractFields.censor(saved).selected());
+        assertEquals(Set.of("com.android.settings"), AppScopeContractFields.timeLimits(saved).selected());
+        assertEquals(before, local.getAll());
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void pairedContractKeepsCensorInFeaturesWithoutADuplicateAppsCard() throws Exception {
         String dom = source.peers(false).get(0).identity;
         JSONObject doc = RemoteConfigurationAndroidTest.configuration();
         JSONArray apps = doc.getJSONObject("apps").getJSONArray("packages");
@@ -144,44 +205,38 @@ public class RemoteEditorAndroidTest {
             await(() -> {
                 AtomicReference<Boolean> ready = new AtomicReference<>();
                 page.onActivity(a -> ready.set(a.hasWindowFocus() && a.findViewById(android.R.id.content)
-                        .findViewWithTag("person_contract_apps_disclosure") != null));
+                        .findViewWithTag("person_section:censor") != null));
                 return ready.get();
             });
-            checkContractAppPreview(page, 3);
-            tapPairedProfileAction(page, "person_contract_apps_disclosure");
-            checkContractAppPreview(page, 6);
+            assertNoContractAppPreview(page);
             page.recreate();
             await(() -> {
                 AtomicReference<Boolean> ready = new AtomicReference<>();
                 page.onActivity(a -> ready.set(a.hasWindowFocus() && a.findViewById(android.R.id.content)
-                        .findViewWithTag("person_contract_apps_disclosure") != null));
+                        .findViewWithTag("person_section:censor") != null));
                 return ready.get();
             });
-            checkContractAppPreview(page, 6);
-            tapPairedProfileAction(page, "person_contract_apps_disclosure");
-            checkContractAppPreview(page, 3);
+            assertNoContractAppPreview(page);
             assertNull(feature.store.latestCommand(peer.identity, generation));
         }
     }
 
-    private void checkContractAppPreview(ActivityScenario<PersonActivity> page, int visible) {
+    private void assertNoContractAppPreview(ActivityScenario<PersonActivity> page) {
         page.onActivity(a -> {
             View root = a.findViewById(android.R.id.content);
-            LinearLayout scope = root.findViewWithTag("person_contract_scope");
-            LinearLayout rows = root.findViewWithTag("person_contract_app_rows");
+            View features = root.findViewWithTag("person_contract_features");
             View allowedFeatures = root.findViewWithTag("person_allowed_features");
-            View manage = scope.findViewWithTag("person_apps");
-            LinearLayout contract = (LinearLayout) scope.getParent();
+            LinearLayout contract = (LinearLayout) features.getParent();
             assertNotNull(allowedFeatures);
             LinearLayout body = (LinearLayout) contract.getParent();
             View permissions = (View) allowedFeatures.getParent();
             assertSame(body, permissions.getParent());
             assertTrue(body.indexOfChild(contract) < body.indexOfChild(permissions));
-            assertTrue(manage.isClickable());
-            assertTrue(scope.indexOfChild(manage) < scope.indexOfChild(rows));
+            assertTrue(features.findViewWithTag("person_section:censor").isClickable());
+            assertNull(root.findViewWithTag("person_contract_scope"));
+            assertNull(root.findViewWithTag("person_apps"));
             for (int index = 1; index <= 6; index++) {
-                View icon = rows.findViewWithTag("contract_app_icon:com.example.fixture.app" + index);
-                if (index <= visible) assertNotNull(icon); else assertNull(icon);
+                assertNull(root.findViewWithTag("contract_app_icon:com.example.fixture.app" + index));
             }
         });
     }
@@ -273,6 +328,57 @@ public class RemoteEditorAndroidTest {
         source.publish(dom, generation, RemoteProtocol.Stream.BASELINE, "active", baseline, false, 2);
         feature.store.receive(peer.identity, source.nextBatch(dom, generation, RemoteProtocol.Stream.BASELINE));
         return ActivityScenario.launch(pairedIntent(AppModeActivity.class));
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
+    public void capturePairedLimitsWithTwoDailyAllowances() throws Exception {
+        Map<String, Integer> allowances = new LinkedHashMap<>();
+        allowances.put("com.android.chrome", 20);
+        allowances.put("com.android.vending", 10);
+        JSONObject baseline = feature.contracts.current(peer);
+        JSONObject apps = baseline.getJSONObject("apps");
+        apps.put("packages", new JSONArray(allowances.keySet()));
+        apps.put("allowances", new JSONObject(allowances));
+        JSONObject limits = baseline.getJSONObject("contract").getJSONObject("sections").getJSONObject("limits");
+        limits.put("app_timer_per_app_enabled", true);
+        limits.put("app_timer_total_enabled", false);
+        String dom = source.peers(false).get(0).identity;
+        Map<String, String> labels = new LinkedHashMap<>();
+        android.content.pm.PackageManager packages = context.getPackageManager();
+        for (String app : allowances.keySet()) {
+            String label = packages.getApplicationLabel(packages.getApplicationInfo(app, 0)).toString();
+            labels.put(app, label);
+            source.publish(dom, generation, RemoteProtocol.Stream.APP_CATALOG, app,
+                    new JSONObject().put("label", label), false, 2);
+        }
+        feature.store.receive(peer.identity, source.nextBatch(dom, generation, RemoteProtocol.Stream.APP_CATALOG));
+        source.publish(dom, generation, RemoteProtocol.Stream.BASELINE, "active", baseline, false, 2);
+        feature.store.receive(peer.identity, source.nextBatch(dom, generation, RemoteProtocol.Stream.BASELINE));
+        try (ActivityScenario<AppModeActivity> page = ActivityScenario.launch(pairedIntent(AppModeActivity.class))) {
+            await(() -> {
+                AtomicReference<Boolean> ready = new AtomicReference<>(false);
+                page.onActivity(activity -> {
+                    View root = activity.getWindow().getDecorView();
+                    ready.set(labels.entrySet().stream().allMatch(app -> {
+                        EditText input = root.findViewWithTag("limit:" + app.getKey());
+                        return input != null && activity.getString(R.string.app_timer_allowance_accessibility,
+                                app.getValue()).contentEquals(input.getContentDescription());
+                    }));
+                });
+                return ready.get();
+            });
+            onView(withId(R.id.per_app_allowances_list)).perform(revealAboveNavigation());
+            page.onActivity(activity -> {
+                ViewGroup rows = activity.findViewById(R.id.per_app_allowances_list);
+                assertEquals("Two allowance rows and their separator", 3, rows.getChildCount());
+                for (Map.Entry<String, Integer> app : allowances.entrySet()) {
+                    EditText input = rows.findViewWithTag("limit:" + app.getKey());
+                    assertTrue(input.isShown());
+                    assertEquals(app.getValue().toString(), input.getText().toString());
+                }
+            });
+            inspectLayout(page, "dom-limits");
+        }
     }
 
     private Intent pairedIntent(Class<? extends Activity> destination) {
@@ -369,8 +475,8 @@ public class RemoteEditorAndroidTest {
         importPopupArtworkAcrossRecreation();
     }
 
-    @androidx.annotation.RequiresApi(29)
     private void importPopupArtworkAcrossRecreation() throws Exception {
+        if (android.os.Build.VERSION.SDK_INT < 29) throw new AssertionError("Requires API 29");
         RemoteStore.Command pending = feature.store.latestCommand(peer.identity, generation);
         assertNotNull(pending);
         assertTrue(pending.pending());
@@ -491,15 +597,14 @@ public class RemoteEditorAndroidTest {
             inspectLayout(page, "stats");
         }
     }
-    @androidx.annotation.RequiresApi(29)
     private <T extends Activity> void inspectLayout(ActivityScenario<T> page,String name)throws Exception {
         AtomicReference<T> activity = new AtomicReference<>();
         page.onActivity(activity::set);
         inspectLayout(activity.get(), name);
     }
 
-    @androidx.annotation.RequiresApi(29)
     private void inspectLayout(Activity activity, String name) throws Exception {
+        if (android.os.Build.VERSION.SDK_INT < 29) throw new AssertionError("Requires API 29");
         Instrumentation instrument = InstrumentationRegistry.getInstrumentation();
         await(() -> {
             AtomicReference<Boolean> settled = new AtomicReference<>(false);
@@ -546,16 +651,16 @@ public class RemoteEditorAndroidTest {
         Map<String,?> before=new HashMap<>(local.getAll()),walletBefore=new HashMap<>(wallet.getAll());
         Class<?>[] destinations={com.subhub.app.settings.SettingsActivity.class,com.subhub.app.appmode.AppModeActivity.class,
                 com.subhub.app.penance.PenanceActivity.class,com.subhub.app.subliminal.SubliminalSettingsActivity.class,
-                com.subhub.app.popup.PopupStormActivity.class,com.subhub.app.people.LocalAppsActivity.class,
-                com.subhub.app.people.ServiceDurationActivity.class};
+                com.subhub.app.popup.PopupStormActivity.class,com.subhub.app.people.LocalAppsActivity.class};
         for(Class<?> destination:destinations)try(ActivityScenario<?> page=ActivityScenario.launch(new Intent(context,destination)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID,RemotePersonRepository.id(peer).value()))) {
             page.onActivity(a->{
                 assertTrue(destination.getSimpleName(),com.subhub.app.configuration.FeatureEditorSession.remote(a));
                 assertNull(a.findViewById(android.R.id.content).findViewWithTag("feature_editor_apply"));
                 assertNotNull(a.findViewById(android.R.id.content).findViewWithTag("remote_configuration_save_status"));
-                View navigation=a.findViewById(R.id.bottom_navigation);
-                assertTrue(navigation==null || navigation.getVisibility()==View.GONE);
+                assertTrue(a.findViewById(R.id.bottom_navigation).isShown());
+                assertTrue(a.findViewById(R.id.primary_header_settings).isShown());
+                assertTrue(a.findViewById(R.id.nav_people).isSelected());
                 if (a instanceof com.subhub.app.appmode.AppModeActivity) {
                     assertEquals(View.GONE, a.findViewById(R.id.timer_card).getVisibility());
                     assertEquals(View.GONE, a.findViewById(R.id.limits_combined_usage).getVisibility());
@@ -656,7 +761,9 @@ public class RemoteEditorAndroidTest {
             await(() -> statsContains(page, R.string.daily_unavailable) && statsContains(page, R.string.role_stale_data));
             page.onActivity(a -> {
                 assertNotNull(a.findViewById(R.id.daily_statistics_panel));
-                assertEquals(View.GONE, a.findViewById(R.id.bottom_navigation).getVisibility());
+                assertTrue(a.findViewById(R.id.bottom_navigation).isShown());
+                assertTrue(a.findViewById(R.id.primary_header_settings).isShown());
+                assertTrue(a.findViewById(R.id.nav_people).isSelected());
                 assertNotNull(find(a.findViewById(R.id.stats_lifetime_summary), a.getString(R.string.role_unknown_data)));
             });
             String day = java.time.LocalDate.now().toString();
@@ -742,9 +849,9 @@ public class RemoteEditorAndroidTest {
         assertEquals(running,com.subhub.app.popup.PopupStormManager.get().isRunning());
     }
     @Test public void sharedTributeRuleSavesWithoutOpeningOrChangingPaymentCredentials() throws Exception {
-        JSONObject saved=nativeToggle(com.subhub.app.penance.PenanceActivity.class,R.id.rule_app_open_enabled);
+        JSONObject saved=nativeToggle(com.subhub.app.penance.PenanceActivity.class,R.id.rule_tap_enabled);
         assertTrue(saved.getJSONObject("contract").getJSONObject("sections").getJSONObject("wallet")
-                .getBoolean("rule_"+com.subhub.app.penance.PenanceInfraction.WATCHED_APP_OPEN.preferenceKey()+"_enabled"));
+                .getBoolean("rule_"+com.subhub.app.penance.PenanceInfraction.CENSORED_TAP.preferenceKey()+"_enabled"));
     }
     @Test public void editorDerivedFilesSurviveRecreationAndCloseWithoutDeletingPeerAssets() throws Exception {
         byte[] original={17,23,42};String hash=RemoteProtocol.sha256(original);RemoteAssets assets=feature.contracts.assets(peer);

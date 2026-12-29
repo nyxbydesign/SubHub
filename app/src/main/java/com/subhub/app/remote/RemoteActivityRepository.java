@@ -96,6 +96,11 @@ public final class RemoteActivityRepository implements ActivityRepository, Remot
         refreshSource();notifications.cancelPeer(context, RemotePersonRepository.id(peer));changed();
     }
 
+    void removeLocalDomPeer(RemoteStore.Peer peer) {
+        notifications.cancelPeer(context, RemotePersonRepository.id(peer));
+        changed();
+    }
+
     @Override public RemoteActivityRecorder.PaymentAudience paymentAudience(Context origin) {
         if (origin.getApplicationContext() != context || !DeviceRolePreferences.supportsSub(context)) return RemoteActivityRecorder.PaymentAudience.NONE;
         synchronized (store) {
@@ -235,6 +240,17 @@ public final class RemoteActivityRepository implements ActivityRepository, Remot
             }
         }
         return published;
+    }
+
+    boolean hasPendingPublication(RemoteStore.Peer peer) {
+        synchronized (store) {
+            if (!activeSource(peer)) return false;
+            try (Cursor row = store.getReadableDatabase().rawQuery(
+                    "SELECT 1 FROM activity_source WHERE peer=? AND generation=? AND published=0 LIMIT 1",
+                    new String[]{peer.identity, peer.generation})) {
+                return row.moveToFirst();
+            }
+        }
     }
 
     void prepare(RemoteStore.Peer peer) throws Exception {

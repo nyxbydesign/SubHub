@@ -3,13 +3,12 @@ package com.subhub.app.runtime;
 import android.app.Application;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.appmode.ProtectionSessionManager;
-import com.subhub.app.commitment.CommitmentManager;
 import com.subhub.app.settings.CaptureMethod;
 import java.util.Objects;
 
 /**
  * Concrete acknowledged DEVICE startup, rollback, and cleanup for an admitted local End.
- * An ACTIVE capture loss must preserve pact/Hardcore continuation; until that owned
+ * An ACTIVE capture loss must preserve Hardcore continuation; until that owned
  * continuation is integrated, it retains recovery occupancy instead of silently ending protection.
  */
 final class AndroidDeviceStartLifecycle {
@@ -18,7 +17,6 @@ final class AndroidDeviceStartLifecycle {
     private final AndroidRuntimeFactory.DeviceAssembly assembly;
     private final DeviceRuntimeEffects.DeviceComponent component;
     private final AppModeManager.ManagedArm arm;
-    private final CommitmentManager.ManagedPact pact;
     private final ProtectionSessionManager.ManagedProjection projection;
     private boolean attempted, startAcknowledged;
 
@@ -31,9 +29,6 @@ final class AndroidDeviceStartLifecycle {
         this.factory = Objects.requireNonNull(factory); this.assembly = Objects.requireNonNull(assembly);
         DeviceConfiguration config = assembly.admission.configuration;
         arm = AppModeManager.prepareManaged(physical, assembly.runtime.identity());
-        pact = config.specification.minimum == 0 ? null : CommitmentManager.prepareManaged(physical,
-                assembly.runtime.identity(), config.specification.minimum, config.specification.maximum,
-                config.specification.hidden);
         projection = config.plan.capture == CaptureMethod.SCREEN_RECORDING
                 ? ProtectionSessionManager.prepareManaged(physical, assembly.runtime.identity()) : null;
         component = assembly.effects.component("device_start");
@@ -47,9 +42,8 @@ final class AndroidDeviceStartLifecycle {
         attempted = true;
         boolean admitted = component.startup(() -> {
             arm.start();
-            if (pact != null) pact.start();
             if (projection != null) projection.start();
-            if (!arm.startAcknowledged() || pact != null && !pact.startAcknowledged()
+            if (!arm.startAcknowledged()
                     || projection != null && !projection.startAcknowledged())
                 throw new IllegalStateException("DEVICE startup receipt incomplete");
             com.subhub.app.stats.StatsRepository.SessionStamp stamp = arm.statisticsStamp();
@@ -76,7 +70,7 @@ final class AndroidDeviceStartLifecycle {
 
     private void close(DeviceRuntimeEffects.DeviceComponent.Cleanup cleanup) {
         factory.submitDeviceCleanup(assembly, () -> {
-            // Loss of a capture component is not controller consent to cancel the physical pact.
+            // Loss of a capture component is not controller consent to end the physical session.
             if (!factory.deviceStartupRollbackEligible(assembly) && !factory.deviceEndCleanupEligible(assembly)) {
                 component.cleanupFailed();
                 assembly.endFailed(new IllegalStateException("DEVICE cleanup authority is unavailable"));
@@ -85,10 +79,9 @@ final class AndroidDeviceStartLifecycle {
             try {
                 cleanup.run(() -> {
                     if (projection != null) projection.finish();
-                    if (pact != null) pact.finish();
                     arm.finish();
                 });
-                if (!arm.finishAcknowledged() || pact != null && !pact.finishAcknowledged()
+                if (!arm.finishAcknowledged()
                         || projection != null && !projection.finishAcknowledged())
                     throw new IllegalStateException("DEVICE rollback receipt incomplete");
                 cleanup.drained();

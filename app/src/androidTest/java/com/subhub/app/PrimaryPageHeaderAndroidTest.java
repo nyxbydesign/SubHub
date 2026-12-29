@@ -8,6 +8,7 @@ import static org.junit.Assert.*;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -29,6 +30,7 @@ import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.people.ContractActivity;
 import com.subhub.app.people.PeopleActivity;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.DeviceRolePreferences.Mode;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
@@ -58,17 +60,33 @@ public final class PrimaryPageHeaderAndroidTest {
     @Rule public final UiAutomationStateRule automation = new UiAutomationStateRule();
     private final Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
     private Map<String, ?> achievements;
+    private SharedPreferences rolePreferences;
+    private String previousMode;
 
     @Before public void prepare() {
         assertFalse(new AppModeManager(context).isArmed());
         assertFalse(com.subhub.app.people.LocalSessionControls.isActive(context));
         achievements = new LinkedHashMap<>(context.getSharedPreferences("betablocker_achievements", 0).getAll());
         OnboardingState.complete(context);
-        assertTrue(ControllerPinManager.setPin(context, "2468"));
+        SharedPreferences preferences = new SettingsRepository(context).preferences();
+        previousMode = preferences.getString(DeviceRolePreferences.KEY_MODE, null);
+        rolePreferences = preferences;
+        assertTrue(preferences.edit().putString(DeviceRolePreferences.KEY_MODE, Mode.BOTH.name()).commit());
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
         new AchievementManager(context).takePendingNotifications();
     }
     @After public void restore() {
-        SharedPreferenceTestRestore.restore(context.getSharedPreferences("betablocker_achievements", 0), achievements);
+        try {
+            if (rolePreferences != null) {
+                SharedPreferences.Editor restore = rolePreferences.edit();
+                if (previousMode == null) restore.remove(DeviceRolePreferences.KEY_MODE);
+                else restore.putString(DeviceRolePreferences.KEY_MODE, previousMode);
+                assertTrue(restore.commit());
+            }
+        } finally {
+            if (achievements != null) SharedPreferenceTestRestore.restore(
+                    context.getSharedPreferences("betablocker_achievements", 0), achievements);
+        }
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
@@ -80,11 +98,43 @@ public final class PrimaryPageHeaderAndroidTest {
     @Test @SdkSuppress(minSdkVersion = 29)
     public void bothDomHeadersMatchSettingsWithoutChangingRole() throws Exception { inspect(Mode.BOTH, true, "both-dom"); }
 
+    @Test public void singleRoleShellHidesRoleBadgeAndBothKeepsSwitch() {
+        Intent overview = new Intent(context, MainActivity.class).setAction(Intent.ACTION_MAIN)
+                .putExtra(MainActivity.EXTRA_SUPPRESS_PERMISSION_READINESS, true);
+        Intent settings = new Intent(context, GlobalSettingsActivity.class);
+        for (Mode mode : new Mode[]{Mode.SUB_ONLY, Mode.DOM_ONLY, Mode.BOTH}) {
+            assertTrue(context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
+                    .putString(DeviceRolePreferences.KEY_MODE, mode.name()).commit());
+            if (mode == Mode.DOM_ONLY) ControllerWorkspaceTestFixture.selectDom();
+            else ControllerPinManager.enterSubMode();
+            for (Intent screen : new Intent[]{overview, settings}) {
+                try (ActivityScenario<Activity> page = ActivityScenario.launch(screen)) {
+                    page.onActivity(activity -> {
+                        assertEquals(mode, DeviceRolePreferences.get(activity));
+                        View gear = activity.findViewById(R.id.primary_header_settings);
+                        assertTrue(gear.isShown());
+                        assertTrue(gear.isEnabled() && gear.hasOnClickListeners());
+                        assertEquals(View.GONE, activity.findViewById(R.id.header_role_badge).getVisibility());
+                        TextView control = activity.findViewById(R.id.button_edit_lock);
+                        if (mode == Mode.BOTH) {
+                            assertTrue(control.isShown());
+                            assertTrue(control.isEnabled() && control.hasOnClickListeners());
+                            assertEquals(activity.getString(R.string.role_sub), control.getText().toString());
+                            assertEquals(activity.getString(R.string.role_enter_dom), control.getContentDescription());
+                        } else {
+                            assertEquals(View.GONE, control.getVisibility());
+                        }
+                    });
+                }
+            }
+        }
+    }
+
     @SdkSuppress(minSdkVersion = 29)
     private void inspect(Mode mode, boolean dom, String name) throws Exception {
         context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
                 .putString(DeviceRolePreferences.KEY_MODE, mode.name()).commit();
-        if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+        if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
         int reference;
         try (ActivityScenario<GlobalSettingsActivity> page = ActivityScenario.launch(GlobalSettingsActivity.class)) {
             reference = inspectPage(page, name+"-settings", R.drawable.ic_tab_settings, R.string.global_settings_title, true);
@@ -193,8 +243,9 @@ public final class PrimaryPageHeaderAndroidTest {
             assertTrue(record.toString(),actual>0);assertEquals(View.VISIBLE,symbol.getVisibility());assertTrue(record.toString(),painted);
             assertEquals(a.getString(title),label.getText().toString());textFits(label);textFits(a.findViewById(R.id.primary_header_brand));
             TextView control=PrimaryHeader.editLockButton(a.findViewById(android.R.id.content));
+            TextView badge=a.findViewById(R.id.header_role_badge);
             if(control.getVisibility()==View.VISIBLE)textFits(control);
-            else textFits(a.findViewById(R.id.header_role_badge));
+            else if(badge.getVisibility()==View.VISIBLE)textFits(badge);
         });
         return gap.get();
     }

@@ -6,4 +6,5 @@
     <string name="color_blue">Blue</string>
     <string name="gradient_start">Gradient start</string>
     <string name="gradient_end">Gradient end</string>
+    <string name="color_opacity">Opacity</string>
 </resources>

@@ -10,14 +10,61 @@ import android.text.Editable;
 import android.text.Selection;
 import android.view.View;
 import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.ExtractedText;
+import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputConnectionWrapper;
+import android.view.inputmethod.SurroundingText;
 import androidx.test.core.app.ActivityScenario;
+import androidx.test.filters.SdkSuppress;
 import com.subhub.app.help.HelpActivity;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
 
 public final class GagSuggestionContextAndroidTest {
+    @SdkSuppress(minSdkVersion = 31)
+    @Test public void supersededVirtualSeparatorProbeDoesNotReadFallbackEditorText() {
+        try (ActivityScenario<HelpActivity> host = ActivityScenario.launch(HelpActivity.class)) {
+            host.onActivity(activity -> {
+                AtomicBoolean current = new AtomicBoolean(true);
+                AtomicInteger surroundingReads = new AtomicInteger();
+                AtomicInteger fallbackReads = new AtomicInteger();
+                InputConnection input = new InputConnectionWrapper(new BaseInputConnection(new View(activity), true), false) {
+                    @Override public SurroundingText getSurroundingText(int before, int after, int flags) {
+                        surroundingReads.incrementAndGet();
+                        current.set(false);
+                        return null;
+                    }
+
+                    @Override public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
+                        fallbackReads.incrementAndGet();
+                        ExtractedText text = new ExtractedText();
+                        text.text = "hello";
+                        text.startOffset = 0;
+                        text.selectionStart = 5;
+                        text.selectionEnd = 5;
+                        return text;
+                    }
+                };
+                GagSuggestionSpace space = new GagSuggestionSpace(input,
+                        new GagDeleteSuggestion.Snapshot(5, "hello", ""), 0);
+
+                assertFalse(space.matchesVirtualSeparator(input, current::get));
+                assertEquals(1, surroundingReads.get());
+                assertEquals(0, fallbackReads.get());
+                assertFalse(space.matchesVirtualSeparator(input, current::get));
+                assertEquals(1, surroundingReads.get());
+
+                // Explicit suggestion acceptance still checks the editor using the original fallback.
+                assertTrue(space.matchesVirtualSeparator(input));
+                assertEquals(2, surroundingReads.get());
+                assertEquals(1, fallbackReads.get());
+            });
+        }
+    }
+
     @Test public void explicitSelectionAppendsAtTheVerifiedCursorAndRechecksTheWholeContext() {
         try (ActivityScenario<HelpActivity> host = ActivityScenario.launch(HelpActivity.class)) {
             host.onActivity(activity -> {

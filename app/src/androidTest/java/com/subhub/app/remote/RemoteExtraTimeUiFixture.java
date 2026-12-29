@@ -15,6 +15,7 @@ import com.subhub.app.people.People;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.penance.PenanceManager;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderProvider;
 import com.subhub.app.security.SubFeaturePolicy;
@@ -51,7 +52,6 @@ public final class RemoteExtraTimeUiFixture implements AutoCloseable {
     private final String prefix = "extra-time-ui-" + UUID.randomUUID();
     private final Map<String, Map<String, ?>> preferences = new LinkedHashMap<>();
     private final Map<Field, Object> peopleHooks = new LinkedHashMap<>();
-    private final Map<Field, Object> controllerState = new LinkedHashMap<>();
     private final Map<RemoteStore, String> databases = new LinkedHashMap<>();
     private final Map<RemoteStore, LinkingWitness> witnesses = new LinkedHashMap<>();
     private final List<String> secretPreferences = new ArrayList<>();
@@ -61,6 +61,9 @@ public final class RemoteExtraTimeUiFixture implements AutoCloseable {
     private RemoteFeature original, dom, sub, selected;
     private RemoteStore registeredOriginal;
     private RemoteActivityRecorder.Sink originalRecorder;
+    private KeyholderProvider originalPairedAuthorization;
+    private boolean originalDomWorkspace;
+    private boolean ownsProcessHooks;
     private Field singleton;
     private String domIdentity, subIdentity, generation;
     private Map<String, String> originalAcknowledgements;
@@ -103,15 +106,16 @@ public final class RemoteExtraTimeUiFixture implements AutoCloseable {
             if (Modifier.isStatic(field.getModifiers()) && !Modifier.isFinal(field.getModifiers())) {
                 field.setAccessible(true); peopleHooks.put(field, field.get(null));
             }
-        for (String name : new String[]{"domModeActive", "application", "localWorkspace", "workspaceRevision"}) {
-            Field field = ControllerPinManager.class.getDeclaredField(name); field.setAccessible(true);
-            controllerState.put(field, field.get(null));
-        }
         Field recorder = RemoteActivityRecorder.class.getDeclaredField("installed"); recorder.setAccessible(true);
         originalRecorder = (RemoteActivityRecorder.Sink) recorder.get(null);
         registeredOriginal = registeredAuthority();
         assertSame(original.store, registeredOriginal);
         originalAcknowledgements = acknowledgements(original.store);
+        synchronized (RuntimeSessionIdentity.LOCK) {
+            originalDomWorkspace = DeviceRolePreferences.isDomWorkspace(context);
+            if (ControllerPinManager.isSessionUnlocked()) originalPairedAuthorization = People.keyholder();
+        }
+        ownsProcessHooks = true;
         People.installKeyholder(new KeyholderProvider() {
             public State state() { return State.NONE; }
             public String assignedDomName() { return ""; }
@@ -125,7 +129,7 @@ public final class RemoteExtraTimeUiFixture implements AutoCloseable {
         assertTrue(context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
                 .putString(DeviceRolePreferences.KEY_MODE, DeviceRolePreferences.Mode.BOTH.name()).commit());
         ControllerPinManager.initialize(context);
-        assertTrue("Synthetic controller setup must be acknowledged", ControllerPinManager.setPin(context, PIN));
+        assertTrue("Synthetic controller setup must be acknowledged", ControllerWorkspaceTestFixture.setPin(context, PIN));
         chooseInstalledApps();
         seedSettings();
         domIdentity = RemoteProtocol.sha256((prefix + ":dom").getBytes(StandardCharsets.UTF_8));
@@ -343,7 +347,7 @@ public final class RemoteExtraTimeUiFixture implements AutoCloseable {
             @Override public Context getApplicationContext() { return this; }
             @Override public java.io.File getCacheDir() { return iconCacheRoot; }
         };
-        RemoteAppIconIntegration icons = new RemoteAppIconIntegration(iconContext, dom.store, Runnable::run, () -> { });
+        RemoteAppIconIntegration icons = new RemoteAppIconIntegration(iconContext, dom.store, Runnable::run, ignored -> { });
         Field integration = RemoteFeature.class.getDeclaredField("appIcons"); integration.setAccessible(true);
         integration.set(dom, icons); assertSame(icons, dom.appIcons);
         dom.appIcons.refresh();
@@ -423,8 +427,13 @@ public final class RemoteExtraTimeUiFixture implements AutoCloseable {
             }
         });
         clean(failures, () -> {
-            RemoteActivityRecorder.install(originalRecorder);
-            for (Map.Entry<Field, Object> entry : peopleHooks.entrySet()) entry.getKey().set(null, entry.getValue());
+            if (ownsProcessHooks) {
+                RemoteActivityRecorder.install(originalRecorder);
+                synchronized (RuntimeSessionIdentity.LOCK) {
+                    ControllerPinManager.lockNow();
+                    for (Map.Entry<Field, Object> entry : peopleHooks.entrySet()) entry.getKey().set(null, entry.getValue());
+                }
+            }
         });
         Set<RemoteStore> closedStores = new java.util.HashSet<>();
         for (RemoteFeature feature : owned) clean(failures, () -> {
@@ -475,12 +484,17 @@ public final class RemoteExtraTimeUiFixture implements AutoCloseable {
                 SharedPreferenceTestRestore.restore(context.getSharedPreferences(entry.getKey(), 0), entry.getValue()));
         clean(failures, () -> InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> { }));
         clean(failures, () -> {
-            synchronized (RuntimeSessionIdentity.LOCK) {
-                for (Map.Entry<Field, Object> entry : controllerState.entrySet()) entry.getKey().set(null, entry.getValue());
+            if (ownsProcessHooks) synchronized (RuntimeSessionIdentity.LOCK) {
+                if (originalPairedAuthorization != null) {
+                    assertSame(originalPairedAuthorization, People.keyholder());
+                    ControllerPinManager.enterPairedAuthorization(originalPairedAuthorization);
+                }
+                assertEquals(originalDomWorkspace, DeviceRolePreferences.isDomWorkspace(context));
+                assertEquals(originalPairedAuthorization != null, ControllerPinManager.isSessionUnlocked());
             }
             for (Map.Entry<String, Map<String, ?>> entry : preferences.entrySet())
                 assertEquals(entry.getKey(), entry.getValue(), context.getSharedPreferences(entry.getKey(), 0).getAll());
-            if (original != null) {
+            if (originalAcknowledgements != null) {
                 assertSame(original, RemoteFeature.get(context)); assertSame(original.store, registeredAuthority());
                 assertEquals(originalAcknowledgements, acknowledgements(original.store));
                 Field sessions = RemoteFeature.class.getDeclaredField("sessions"); sessions.setAccessible(true);

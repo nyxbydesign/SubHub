@@ -2,7 +2,6 @@ package com.subhub.app.runtime;
 
 import static org.junit.Assert.*;
 import com.subhub.app.stats.OwnerObservation;
-import java.security.SecureRandom;
 import java.util.*;
 import org.junit.Test;
 
@@ -20,24 +19,21 @@ public final class InternalSessionClockTest {
         return new InternalSessionClock.Rules(revision, enabled, enabled, enabled, 500, 15, "EUR");
     }
     private static InternalSessionClock.State begin(long mode) {
-        return InternalSessionClock.begin(null, OWNER, at(1_000_000, 100),
-                new InternalSessionClock.Selection(mode, HOUR, 2 * HOUR, true), new SecureRandom());
+        InternalSessionClock.State permanent = InternalSessionClock.begin(null, OWNER, at(1_000_000, 100));
+        if (mode == InternalSessionClock.PERMANENT) return permanent;
+        Map<String, Object> legacy = new TreeMap<>(InternalSessionClock.encode(permanent));
+        legacy.put("duration_mode", mode);
+        legacy.put("selected_duration", mode);
+        return InternalSessionClock.decode(legacy);
     }
-    @Test public void oneRandomDrawAndStrictRoundTripNeverResume() {
-        final int[] draws = {0};
-        SecureRandom random = new SecureRandom() {
-            private static final long serialVersionUID = 1;
-            @Override public long nextLong() { draws[0]++; return 8; }
-        };
-        InternalSessionClock.State state = InternalSessionClock.begin(null, OWNER, at(1000, 5),
-                new InternalSessionClock.Selection(-2, HOUR, 2 * HOUR, true), random);
-        assertEquals(1, draws[0]); assertEquals(HOUR + 4, state.selectedDuration);
+    @Test public void newClockIsPermanentAndDecodedLiveRecordCannotResume() {
+        InternalSessionClock.State state = begin(InternalSessionClock.PERMANENT);
+        assertEquals(-1L, state.selectedDuration);
         InternalSessionClock.State restored = InternalSessionClock.decode(InternalSessionClock.encode(state));
         assertEquals(InternalSessionClock.encode(state), InternalSessionClock.encode(restored));
         assertEquals(InternalSessionClock.Status.RECOVERY_REQUIRED, InternalSessionClock.observe(restored).status);
         assertFalse(InternalSessionClock.observe(restored).protectionEligible);
-        assertThrows(IllegalStateException.class, () -> InternalSessionClock.begin(restored, owner(), at(2000, 50), state.selection, random));
-        assertEquals(1, draws[0]);
+        assertThrows(IllegalStateException.class, () -> InternalSessionClock.begin(restored, owner(), at(2000, 50)));
     }
     @Test public void backwardWallAndTimezoneChangesCannotExtendDuration() {
         InternalSessionClock.State s = begin(HOUR);
@@ -97,7 +93,7 @@ public final class InternalSessionClockTest {
         InternalSessionClock.State recovered = InternalSessionClock.recover(live, OWNER.session, new OwnerObservation(100, "UTC"));
         assertEquals(InternalSessionClock.Phase.RECOVERED, recovered.phase); assertFalse(InternalSessionClock.observe(recovered).protectionEligible);
         assertThrows(SecurityException.class, () -> InternalSessionClock.recover(live, UUID.randomUUID().toString(), new OwnerObservation(100, "UTC")));
-        InternalSessionClock.State next = InternalSessionClock.begin(recovered, owner(), at(2000, 200), live.selection, new SecureRandom());
+        InternalSessionClock.State next = InternalSessionClock.begin(recovered, owner(), at(2000, 200));
         assertFalse(live.session.equals(next.session));
     }
     @Test public void strictSchemaRejectsTypeRangeReceiptAndOverflowCorruption() {

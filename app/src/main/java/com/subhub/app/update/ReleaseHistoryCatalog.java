@@ -70,7 +70,11 @@ public final class ReleaseHistoryCatalog {
     }
 
     static boolean isInstalled(ReleaseHistoryItem item, String installedVersion) {
-        return item.tag.equals("v" + installedVersion);
+        return item.tag.equals(installedTag(installedVersion));
+    }
+
+    private static String installedTag(String versionName) {
+        return "v" + SemanticVersion.canonicalInstalledName(versionName);
     }
 
     static List<ReleaseHistoryItem> forDisplay(List<ReleaseHistoryItem> sortedHistory, boolean devUpdates,
@@ -85,7 +89,7 @@ public final class ReleaseHistoryCatalog {
         }
         if (installed == null && isPrerelease(installedVersion)) {
             // The installed development build may predate the feed or have no cached notes.
-            installed = new ReleaseHistoryItem(installedVersion, "v" + installedVersion,
+            installed = new ReleaseHistoryItem(installedVersion, installedTag(installedVersion),
                     "", "", "", true);
         }
         if (installed != null) {
@@ -100,7 +104,7 @@ public final class ReleaseHistoryCatalog {
 
     private static boolean isPrerelease(String versionName) {
         try {
-            return SemanticVersion.parse(versionName).isPrerelease();
+            return SemanticVersion.parseInstalled(versionName).isPrerelease();
         } catch (IllegalArgumentException ignored) {
             return false;
         }

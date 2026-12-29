@@ -9,6 +9,7 @@ import android.database.sqlite.SQLiteDatabase;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.people.People;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderProvider;
 import com.subhub.app.settings.SettingsRepository;
@@ -111,7 +112,7 @@ abstract class FormalRelationshipFixture {
         RemoteStore owned=FormalRelationshipCoordinator.createOwnedFixture(context);database=owned.getDatabaseName();handles.add(owned);names.add(database);store=owned;
         beforeOpen();store=open(database);store.migrateFormalRelationships();
         People.installKeyholder(new RemoteKeyholder(context,store,new RemoteSecrets(context,"owned-secrets","subhub.test.formal."+prefix)));
-        assertTrue(ControllerPinManager.setPin(context,"624871"));assertTrue(ControllerPinManager.verify(context,"624871"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context,"624871"));assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,"624871"));
     }
     void beforeOpen() throws Exception { }
     RemoteStore open(String name){if(!names.contains(name))names.add(name);RemoteStore result=new RemoteStore(context,name);handles.add(result);return result;}
@@ -123,7 +124,7 @@ abstract class FormalRelationshipFixture {
     @After public void restoreFormalFixture() throws Exception {
         try {
             if(originalProvider!=null)People.installKeyholder(originalProvider);
-            if(originalMode)ControllerPinManager.enterDomMode();else ControllerPinManager.enterSubMode();
+            if(originalMode)ControllerWorkspaceTestFixture.selectDom();else ControllerPinManager.enterSubMode();
             if(applicationField!=null)applicationField.set(null,originalApplication);
         } finally {
             for(RemoteStore handle:handles)handle.close();

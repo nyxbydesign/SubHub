@@ -20,7 +20,6 @@ import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonRepository;
 import com.subhub.app.people.PersonSnapshot;
 import com.subhub.app.people.PersonUi;
-import com.subhub.app.security.ControllerPinGate;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderProvider;
@@ -144,7 +143,7 @@ public final class RelationshipPanel extends LinearLayout implements DefaultLife
         try {
             return currentContext() != null && localActions.getAsBoolean()
                     && DeviceRolePreferences.supportsDom(activity) && DeviceRolePreferences.supportsSub(activity)
-                    && ControllerPinManager.hasCredentials(activity) && ControllerPinManager.isDomModeActive()
+                    && ControllerPinManager.isLocalDomWorkspaceUnlocked()
                     && People.keyholder().state() == KeyholderProvider.State.NONE
                     && People.isLocalConfigurationAllowed();
         } catch (RuntimeException unavailable) { return false; }
@@ -181,7 +180,7 @@ public final class RelationshipPanel extends LinearLayout implements DefaultLife
             long reviewEpoch = model.reviewEpoch();
             action(R.string.relationships_link, "relationship_confirm", () -> {
                 if (!mayLink() || model.review() != review || model.busy()) return;
-                ControllerPinGate.reauthenticateLocalDom(activity, () -> model.confirm(review, reviewEpoch));
+                model.confirm(review, reviewEpoch);
             }, model.canConfirm());
             action(android.R.string.cancel, "relationship_cancel", () -> model.cancel(saved), !model.busy());
             return;
@@ -270,9 +269,14 @@ public final class RelationshipPanel extends LinearLayout implements DefaultLife
             participantName(snapshot, edge.domParticipantRef, RelationshipUi.Role.DOM, "relationship_unlink_dom:" + edge.relationshipId);
             participantName(snapshot, edge.subParticipantRef, RelationshipUi.Role.SUB, "relationship_unlink_sub:" + edge.relationshipId);
             long expectedEpoch = model.reviewEpoch();
-            action("Unlink", local.size() == 1 ? "relationship_unlink" : "relationship_unlink:" + edge.relationshipId + ":" + edge.generation, () -> {
+            action(R.string.relationships_unlink, local.size() == 1 ? "relationship_unlink" : "relationship_unlink:" + edge.relationshipId + ":" + edge.generation, () -> {
                 if (!model.canUnlink(edge)) return;
-                ControllerPinGate.reauthenticateLocalDom(activity, () -> model.unlink(edge, expectedEpoch));
+                new androidx.appcompat.app.AlertDialog.Builder(activity)
+                        .setMessage(R.string.relationships_unlink_confirm)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(R.string.relationships_unlink, (dialog, which) -> {
+                            if (model.canUnlink(edge)) model.unlink(edge, expectedEpoch);
+                        }).show();
             }, model.canUnlink(edge));
         }
         if (model.unlinkUnavailable()) text(R.string.relationships_unavailable, "relationship_unlink_status");

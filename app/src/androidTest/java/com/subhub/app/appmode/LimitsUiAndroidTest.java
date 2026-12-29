@@ -9,6 +9,7 @@ import android.graphics.Canvas;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.TextView;
 
@@ -18,6 +19,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.R;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.FeatureModuleManager;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
@@ -53,12 +55,13 @@ public final class LimitsUiAndroidTest {
             SharedPreferences preferences = context.getSharedPreferences(name, 0);
             original.put(preferences, new LinkedHashMap<>(preferences.getAll()));
         }
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         OnboardingState.complete(context);
         new FeatureModuleManager(context).save(true, true, true);
         apps = new AppModeManager(context);
         apps.setArmed(false);
-        apps.saveIncludedPackages(Set.of(FIRST, SECOND));
+        apps.setTimeLimitsAllAppsEnabled(false);
+        apps.saveTimeLimitSelectedPackages(Set.of(FIRST, SECOND));
         timers = new AppTimerManager(context);
         timers.clearUsageForTesting();
         timers.saveSettings(true, 30, true, 45);
@@ -95,10 +98,30 @@ public final class LimitsUiAndroidTest {
                                         .getText()
                                         .toString());
                         assertTrue(a.findViewById(R.id.limits_manage_apps).isClickable());
+                        assertAppIconSpan(a, FIRST);
+                        assertAppIconSpan(a, SECOND);
                         readable(a.findViewById(android.R.id.content));
                         capture(a, "limits-validation.png");
                     });
         }
+    }
+
+    private static void assertAppIconSpan(AppModeActivity activity, String packageName) {
+        View icon = activity.findViewById(R.id.per_app_allowances_list)
+                .findViewWithTag("app_icon:" + packageName);
+        assertNotNull(icon);
+        ViewGroup row = (ViewGroup) icon.getParent();
+        ViewGroup labels = (ViewGroup) row.getChildAt(1);
+        View title = labels.getChildAt(0);
+        View progress = labels.getChildAt(labels.getChildCount() - 1);
+        assertTrue(progress instanceof android.widget.ProgressBar);
+        assertEquals(View.VISIBLE, progress.getVisibility());
+        assertEquals(icon.getHeight(), icon.getWidth());
+        assertEquals(progress.getBottom() - title.getTop(), icon.getHeight());
+        assertTrue("App icon is vertically centered in the usage row",
+                Math.abs(icon.getTop() + icon.getBottom() - row.getHeight()) <= 1);
+        assertEquals(android.widget.ImageView.ScaleType.FIT_CENTER,
+                ((android.widget.ImageView) icon).getScaleType());
     }
 
     @Test
@@ -166,7 +189,7 @@ public final class LimitsUiAndroidTest {
                     a -> {
                         field(a, FIRST).requestFocus();
                         field(a, FIRST).setText("25");
-                        apps.saveIncludedPackages(Set.of(FIRST));
+                        apps.saveTimeLimitSelectedPackages(Set.of(FIRST));
                     });
             settle();
             scenario.onActivity(
@@ -182,7 +205,7 @@ public final class LimitsUiAndroidTest {
                     timers.snapshots(Set.of(FIRST), System.currentTimeMillis())
                             .get("")
                             .totalUsedMillis);
-            apps.saveIncludedPackages(Set.of(FIRST, SECOND));
+            apps.saveTimeLimitSelectedPackages(Set.of(FIRST, SECOND));
             settle();
             scenario.onActivity(a -> assertEquals("40", field(a, SECOND).getText().toString()));
         }
@@ -229,11 +252,12 @@ public final class LimitsUiAndroidTest {
                 });
                 assertTrue("Both metadata workers are held", started.await(5, java.util.concurrent.TimeUnit.SECONDS));
                 scenario.onActivity(a -> {
-                    apps.saveIncludedPackages(requested);
+                    apps.saveTimeLimitSelectedPackages(requested);
                     timers.saveAllowances(requested, Map.of(FIRST, 15, third, 33));
                     invoke(a, "renderPerAppAllowances", new Class<?>[0]);
                     assertTrue(com.subhub.app.util.AsyncUiScope.forPage(a).isPending("limits-apps"));
                     assertEquals("33", field(a, third).getText().toString());
+                    assertFalse(field(a, third).getContentDescription().toString().contains(third));
                     assertTrue(field(a, FIRST).isEnabled());
                     field(a, FIRST).requestFocus(); field(a, FIRST).setText("25");
                     field(a, third).requestFocus(); // Blur must save before package metadata arrives.
@@ -259,6 +283,12 @@ public final class LimitsUiAndroidTest {
                     assertEquals(33, timers.allowanceMinutes(third));
                 });
             } finally { release.countDown(); }
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED);
+            scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED);
+            awaitMetadata(scenario);
+            scenario.onActivity(a -> assertNull(field(a, third)));
+            assertEquals(requested, apps.getTimeLimitPackages());
+            assertEquals(33, timers.allowanceMinutes(third));
         }
     }
 
@@ -316,7 +346,7 @@ public final class LimitsUiAndroidTest {
     }
 
     private void showScope(AppModeActivity activity, Set<String> packages) {
-        apps.saveIncludedPackages(packages);
+        apps.saveTimeLimitSelectedPackages(packages);
         invoke(activity, "renderPerAppAllowances", new Class<?>[0]);
     }
 

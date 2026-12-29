@@ -52,9 +52,15 @@ final class RemoteSessionControlPeer {
                 requireCurrent(peer);
                 pending = store.pendingSessionControls(peer.identity, peer.generation,
                         RemoteSessionRuntime.Direction.OUTGOING, MAX_COMMANDS);
-                for (RemoteSessionRuntime.Record record : pending) {
-                    store.protectSessionControlOffer(peer.identity, peer.generation, record.request.id);
-                    store.checkSessionControlClock(peer.identity, peer.generation, record.direction, record.request.id, clock);
+                for (java.util.Iterator<RemoteSessionRuntime.Record> it = pending.iterator(); it.hasNext();) {
+                    RemoteSessionRuntime.Record record = it.next();
+                    if (record.request.isTimedStart()) {
+                        store.retireTimedSessionOffer(peer.identity, peer.generation, record.request.id, clock);
+                        it.remove();
+                    } else {
+                        store.protectSessionControlOffer(peer.identity, peer.generation, record.request.id);
+                        store.checkSessionControlClock(peer.identity, peer.generation, record.direction, record.request.id, clock);
+                    }
                 }
                 acknowledgments = store.pendingSessionControlAcks(peer.identity, peer.generation);
                 db.setTransactionSuccessful();
@@ -145,7 +151,8 @@ final class RemoteSessionControlPeer {
         JSONArray results = new JSONArray();
         for (RemoteSessionCommands.Request request : requests) {
             remaining(deadline); require(connection, peer);
-            if(!startsReady && request.action==RemoteSessionCommands.Action.START && !queryIds.contains(request.id)) {
+            if (!startsReady && request.action == RemoteSessionCommands.Action.START
+                    && !request.isTimedStart() && !queryIds.contains(request.id)) {
                 RemoteSessionClock.Sample now=RemoteSessionClock.observe(context);
                 synchronized(store) {
                     requireCurrent(peer);

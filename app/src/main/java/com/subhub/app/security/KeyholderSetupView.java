@@ -6,7 +6,6 @@ import android.os.Handler;
 import android.os.Looper;
 import android.view.View;
 import android.widget.LinearLayout;
-import android.widget.TextView;
 import com.subhub.app.R;
 import com.subhub.app.people.ConnectionUi;
 import com.subhub.app.people.People;
@@ -14,7 +13,7 @@ import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonUi;
 import com.subhub.app.util.AsyncUiScope;
 
-/** Onboarding and Settings share the same durable local or remote keyholder presentation. */
+/** Displays pairing options or the current remote keyholder. */
 public final class KeyholderSetupView extends LinearLayout {
     private final Activity activity;
     private final Context application;
@@ -54,9 +53,8 @@ public final class KeyholderSetupView extends LinearLayout {
         if (!sameContext) renderUnavailable();
         observedProvider = provider; observedRole = role; observedDomWorkspace = domWorkspace;
         long request = ++epoch;
-        Context app = application;
         // These observations can decrypt through KeyStore/Binder; workers retain no Activity or View.
-        work.load(statusJob, () -> readStatus(app, provider), status -> {
+        work.load(statusJob, () -> readStatus(provider), status -> {
             if (!current(request, provider, role, domWorkspace)) { refresh(); return; }
             render(status, role);
         }, failure -> {
@@ -72,70 +70,35 @@ public final class KeyholderSetupView extends LinearLayout {
                 && DeviceRolePreferences.isDomWorkspace(application) == domWorkspace;
     }
 
-    private static Status readStatus(Context app, KeyholderProvider provider) {
+    private static Status readStatus(KeyholderProvider provider) {
         KeyholderProvider.State state = java.util.Objects.requireNonNull(provider.state());
         String dom = state == KeyholderProvider.State.NONE ? "" : provider.assignedDomName();
-        boolean pin = ControllerPinManager.isConfigured(app);
-        boolean legacyCode = state == KeyholderProvider.State.NONE && new ControllerAuthenticator(app).isPaired();
-        return new Status(state, dom == null ? "" : dom, pin, legacyCode);
+        return new Status(state, dom == null ? "" : dom);
     }
 
     private void renderUnavailable() {
-        render(new Status(KeyholderProvider.State.UNAVAILABLE, "", false, false), DeviceRolePreferences.get(application));
+        render(new Status(KeyholderProvider.State.UNAVAILABLE, ""), DeviceRolePreferences.get(application));
     }
 
     private void render(Status status, DeviceRolePreferences.Mode role) {
         KeyholderProvider.State state = status.state;
         String dom = status.dom;
-        boolean pin = status.pin, legacyCode = status.legacyCode;
-        boolean ownDomPin = role == DeviceRolePreferences.Mode.BOTH && ControllerPinManager.isDomWorkspaceUnlocked()
-                && ControllerPinManager.canUnlockLocalDomWorkspace(application);
-        String signature = role + ":" + ownDomPin + ":" + state + ":" + dom + ":" + pin + ":" + legacyCode;
+        String signature = role + ":" + state + ":" + dom;
         if (signature.equals(renderedState)) return;
         renderedState = signature;
         removeAllViews();
         if (state != KeyholderProvider.State.NONE) {
-            if (ownDomPin) {
-                LinearLayout workspace = PersonUi.card(this);
-                workspace.setId(R.id.keyholder_dom_workspace_status);
-                PersonUi.text(workspace, activity.getString(R.string.keyholder_dom_workspace), true);
-                PersonUi.text(workspace, activity.getString(R.string.keyholder_status_pin), false);
-                PersonUi.text(workspace, activity.getString(R.string.keyholder_dom_workspace_help), false);
-            }
             remote(state, dom);
             return;
         }
 
-        LinearLayout local = PersonUi.card(this);
-        PersonUi.text(local, activity.getString(R.string.keyholder_local_control), true);
-        PersonUi.text(local, activity.getString(pin ? R.string.keyholder_status_pin
-                : legacyCode ? R.string.keyholder_status_auth : R.string.keyholder_local_help), false);
-        TextView configure = PersonUi.action(local,
-                pin ? R.string.keyholder_pin_change : R.string.controller_pin_set,
-                () -> ControllerPinGate.setupLocalPin(activity, this::refresh), !pin);
-        configure.setId(R.id.keyholder_pin_change_button);
-        local.setId(R.id.keyholder_setup_local);
-        if (pin) PersonUi.action(local, R.string.keyholder_remove_pin, () -> {
-            if (!localAvailable()) return;
-            ControllerPinGate.unlock(activity, () -> {
-                if (localAvailable() && ControllerPinManager.removePin(activity)) refresh();
-            }, false);
-        }, false).setId(R.id.keyholder_remove_pin);
-
-        if (legacyCode) PersonUi.action(local, R.string.authenticator_remove, () -> {
-            if (!localAvailable()) return;
-            ControllerPinGate.authenticate(activity, () -> {
-                if (localAvailable() && new ControllerAuthenticator(activity).remove()) refresh();
-            }, false);
-        }, false).setId(R.id.keyholder_remove_authenticator);
-
         if (role == DeviceRolePreferences.Mode.DOM_ONLY) {
+            LinearLayout local = PersonUi.card(this);
+            local.setId(R.id.keyholder_setup_local);
             PersonUi.action(local, R.string.role_add_sub, () -> {
-                if (!localAvailable()) return;
-                ControllerPinGate.unlock(activity, () -> {
-                    ConnectionUi ui = People.connectionUi();
-                    if (ui != null && DeviceRolePreferences.supportsDom(activity)) ui.openPairing(activity, true);
-                }, false);
+                if (!localAvailable() || !DeviceRolePreferences.isDomWorkspace(activity)) return;
+                ConnectionUi ui = People.connectionUi();
+                if (ui != null && DeviceRolePreferences.supportsDom(activity)) ui.openPairing(activity, true);
             }, false).setId(R.id.keyholder_add_sub);
             return;
         }
@@ -215,9 +178,8 @@ public final class KeyholderSetupView extends LinearLayout {
     private static final class Status {
         final KeyholderProvider.State state;
         final String dom;
-        final boolean pin, legacyCode;
-        Status(KeyholderProvider.State state, String dom, boolean pin, boolean legacyCode) {
-            this.state = state; this.dom = dom; this.pin = pin; this.legacyCode = legacyCode;
+        Status(KeyholderProvider.State state, String dom) {
+            this.state = state; this.dom = dom;
         }
     }
 }

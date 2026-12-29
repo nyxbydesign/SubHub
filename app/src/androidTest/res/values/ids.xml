@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item type="id" name="synthetic_chat_root" />
+    <item type="id" name="synthetic_text_row" />
+    <item type="id" name="synthetic_media_row" />
+    <item type="id" name="synthetic_whole_image" />
+    <item type="id" name="synthetic_avatar" />
+    <item type="id" name="synthetic_text_body" />
+    <item type="id" name="synthetic_emoji" />
+    <item type="id" name="synthetic_reply" />
+    <item type="id" name="synthetic_clip" />
+    <item type="id" name="synthetic_unknown_row" />
+</resources>

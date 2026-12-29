@@ -262,7 +262,7 @@ public final class DeviceStartResultRegistryAndroidTest {
             });
         }
         void onMain(Runnable work) { InstrumentationRegistry.getInstrumentation().runOnMainSync(work); }
-        void begin() { onMain(() -> assertTrue(model.begin(gateway, new AppRuntimeGateway.DeviceStartSpec(CaptureMethod.SCREEN_RECORDING, 0, 0, false)))); }
+        void begin() { onMain(() -> assertTrue(model.begin(gateway, AppRuntimeGateway.DeviceStartSpec.permanentService(CaptureMethod.SCREEN_RECORDING)))); }
         void start() { begin(); await(() -> model.pendingRoute() != null && codes.containsKey(model.pendingRoute())); }
         Attempt last() { return attempts.get(attempts.size() - 1); }
         DeviceStartViewModel.PromptRoute route() {

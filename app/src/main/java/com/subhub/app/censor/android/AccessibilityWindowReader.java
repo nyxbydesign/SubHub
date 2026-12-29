@@ -49,6 +49,15 @@ public final class AccessibilityWindowReader implements AutoCloseable {
         Read(Window window, AccessibilityNodeInfo root) { this.window = window; this.root = root; }
     }
 
+    /** One acquisition's descriptor and owned root; the caller must release the returned tree. */
+    static final class OpenedWindow {
+        final Window window;
+        final NativeTextReader.Tree tree;
+        private OpenedWindow(Window window, NativeTextReader.Tree tree) {
+            this.window = window; this.tree = tree;
+        }
+    }
+
     private final AccessibilityService service;
     private final AtomicBoolean cleanupFailed = new AtomicBoolean();
     private final Runnable acquired;
@@ -133,6 +142,26 @@ public final class AccessibilityWindowReader implements AutoCloseable {
             try { finishCleanup(original, recycleWindows(windows)); }
             finally { endRead(); }
         }
+    }
+
+    /** Transfers one read's root with its descriptor, without a discarded discovery root. */
+    OpenedWindow observeAndOpen(String packageName, int windowId, long contentGeneration) {
+        if (!beginRead()) return null;
+        try {
+            Read read = read(packageName, windowId, null);
+            if (read == null) return null;
+            boolean transferred = false;
+            Throwable original = null;
+            try {
+                if (isClosed()) return null;
+                NativeTextReader.Tree tree = new NativeTextReader.Tree(read.root,
+                        read.window.displayWidth, read.window.displayHeight, contentGeneration);
+                OpenedWindow opened = new OpenedWindow(read.window, tree);
+                transferred = true;
+                return opened;
+            } catch (RuntimeException | Error failure) { original = failure; throw failure; }
+            finally { if (!transferred) releaseRoot(read.root, original); }
+        } finally { endRead(); }
     }
 
     /** Transfers only the actual returned root. NativeTextReader owns it through read/confirmation cleanup. */

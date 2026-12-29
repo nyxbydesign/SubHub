@@ -37,7 +37,7 @@ public final class HistoryBackfillAndroidTest {
         scope = new DomScopeObserverFixture(context);
         context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME, 0).edit()
                 .putString(DeviceRolePreferences.KEY_MODE, "BOTH").commit();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         DailyStatsStore.awaitWrites();
         singleton = DailyStatsStore.class.getDeclaredField("instance"); singleton.setAccessible(true);
         previous = (DailyStatsStore) singleton.get(null);

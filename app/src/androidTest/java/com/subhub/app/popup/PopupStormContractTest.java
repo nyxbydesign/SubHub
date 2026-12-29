@@ -25,6 +25,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.subhub.app.R;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 
 import org.junit.After;
 import org.junit.Before;
@@ -34,7 +35,7 @@ import org.junit.runner.RunWith;
 @RunWith(AndroidJUnit4.class)
 public final class PopupStormContractTest {
     @Test public void intensitySliderPersistsAllFourPresetsFromKeyboardInput() {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         android.content.Context context = androidx.test.core.app.ApplicationProvider.getApplicationContext();
         IntensityPresets.GENTLE.apply(context);
         try (ActivityScenario<PopupStormActivity> scenario = ActivityScenario.launch(PopupStormActivity.class)) {
@@ -58,7 +59,7 @@ public final class PopupStormContractTest {
 
     @Before public void setUp() {
         context = ApplicationProvider.getApplicationContext();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         preferences = PopupStormSettings.preferences(context);
         preferences.edit().clear().commit();
         PopupStormManager.get().stop();
@@ -185,7 +186,7 @@ public final class PopupStormContractTest {
     }
 
     @Test public void advancedChoicesAndCaptionKeepReadableGeometryAndLabels() {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<PopupStormActivity> scenario =
                      ActivityScenario.launch(PopupStormActivity.class)) {
             androidx.test.espresso.Espresso.onView(androidx.test.espresso.matcher.ViewMatchers.withId(R.id.button_advanced_details))

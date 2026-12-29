@@ -45,7 +45,7 @@ def api(endpoint: str):
 def pages(endpoint: str, *, key: str | None = None, **query):
     for page in range(1, 101):
         payload = api(endpoint + "?" + urlencode(dict(query, per_page=PAGE_SIZE, page=page)))
-        if key is not None and payload["total_count"] >= 1000:
+        if key is not None and query and payload["total_count"] >= 1000:
             raise ValueError("Workflow history exceeds GitHub's bounded search window")
         rows = payload[key] if key else payload
         yield from rows
@@ -83,6 +83,21 @@ def trusted_run(run: dict, workflow_id: int, repository_id: int) -> bool:
             and (run.get("head_repository") or {}).get("id") == repository_id)
 
 
+def cycle_history(endpoint: str, workflow_id: int, repository_id: int, first: int, current: int):
+    remaining = set(range(first, current))
+    if not remaining:
+        return
+    # Date-filtered searches can omit still-queued runs. Read the workflow listing
+    # directly and stop once every prior slot has a trusted run.
+    for run in pages(endpoint, key="workflow_runs"):
+        number = run.get("run_number")
+        if number in remaining and trusted_run(run, workflow_id, repository_id):
+            yield run
+            remaining.remove(number)
+            if not remaining:
+                return
+
+
 def cycle_sequence(current: dict, stable_run: dict, published_at: str, runs) -> int:
     """Rank dev pushes in this cycle. Retries and private builds do not create slots."""
     run_number = current["run_number"]
@@ -93,10 +108,12 @@ def cycle_sequence(current: dict, stable_run: dict, published_at: str, runs) -> 
         run["run_number"]: run for run in runs
         if anchor < run["run_number"] <= run_number
     }
+    # GitHub's date search can omit the exact upper endpoint. The direct run lookup
+    # already authenticated the current record; all earlier sequence slots still need proof.
+    if after.setdefault(run_number, current)["id"] != current["id"]:
+        raise ValueError("Current run does not match its Release workflow history")
     if set(after) != set(range(anchor + 1, run_number + 1)):
         raise ValueError("Incomplete Release workflow history for this dev cycle")
-    if after[run_number]["id"] != current["id"]:
-        raise ValueError("Current run does not match its Release workflow history")
     published = timestamp(published_at)
     sequence = sum(
         run["event"] == "push" and run["head_branch"] == "dev"
@@ -105,6 +122,23 @@ def cycle_sequence(current: dict, stable_run: dict, published_at: str, runs) -> 
     )
     if timestamp(current["created_at"]) < published or sequence == 0:
         raise ValueError("Dev run does not follow its stable release")
+    return sequence
+
+
+def skip_legacy_tags(sequence: int, source_name: str, published_at: str, releases) -> int:
+    """Map the cycle rank to a suffix, reserving immutable tags from before the anchor."""
+    anchor = timestamp(published_at)
+    tag_pattern = re.compile(rf"v{re.escape(source_name)}-dev\.([1-9]\d*)")
+    reserved = set()
+    for release in releases:
+        tag = tag_pattern.fullmatch(release.get("tag_name", ""))
+        if (tag and release.get("draft") is False and release.get("prerelease") is True
+                and release.get("immutable") is True and timestamp(release["published_at"]) < anchor):
+            reserved.add(int(tag[1]))
+    for suffix in sorted(reserved):
+        if suffix > sequence:
+            break
+        sequence += 1
     return sequence
 
 
@@ -154,7 +188,8 @@ def resolve(repository: str, run_id: int, run_number: int) -> int:
             or current.get("head_sha") != git("rev-parse", "HEAD")):
         raise ValueError("Run does not identify the checked-out dev push")
 
-    stable = stable_at(pages(prefix + "/releases"), current["created_at"])
+    releases = list(pages(prefix + "/releases"))
+    stable = stable_at(releases, current["created_at"])
     tag = stable["tag_name"]
     stable_commit = git("rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}")
     if not SHA.fullmatch(stable_commit):
@@ -167,7 +202,8 @@ def resolve(repository: str, run_id: int, run_number: int) -> int:
     bucket, stable_sequence = divmod(manifest["versionCode"], CI_CODE_STRIDE)
     if bucket != stable_code or not 0 < stable_sequence < run_number:
         raise ValueError("Stable release is outside the shared Android version sequence")
-    verify_install_order(read_version(), run_number, manifest["versionCode"])
+    source = read_version()
+    verify_install_order(source, run_number, manifest["versionCode"])
 
     endpoint = prefix + "/actions/workflows/release.yml/runs"
     stable_runs = [
@@ -182,10 +218,10 @@ def resolve(repository: str, run_id: int, run_number: int) -> int:
     stable_run = stable_runs[0]
     if timestamp(stable_run["created_at"]) > timestamp(stable["published_at"]):
         raise ValueError("Stable release predates its Release workflow run")
-    runs = (run for run in pages(endpoint, key="workflow_runs",
-                                created=f"{stable_run['created_at']}..{current['created_at']}")
-            if trusted_run(run, workflow_id, repository_id))
-    return cycle_sequence(current, stable_run, stable["published_at"], runs)
+    first = max(LEGACY_LAST_RUN, stable_run["run_number"]) + 1
+    runs = cycle_history(endpoint, workflow_id, repository_id, first, run_number)
+    sequence = cycle_sequence(current, stable_run, stable["published_at"], runs)
+    return skip_legacy_tags(sequence, source[1], stable["published_at"], releases)
 
 
 def main() -> None:

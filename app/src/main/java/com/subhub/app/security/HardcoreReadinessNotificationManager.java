@@ -26,6 +26,10 @@ public final class HardcoreReadinessNotificationManager {
         Context app = context.getApplicationContext();
         NotificationManager notifications = app.getSystemService(NotificationManager.class);
         if (notifications == null) return;
+        if (!DeviceRolePreferences.supportsSub(app)) {
+            notifications.cancel(NOTIFICATION_ID);
+            return;
+        }
         HardcoreModeManager hardcore = new HardcoreModeManager(app);
         if (!hardcore.isRequested() || hardcore.isGuardReady()) {
             notifications.cancel(NOTIFICATION_ID);

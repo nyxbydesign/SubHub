@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="app/src/main/res/drawable-nodpi/ic_launcher_foreground.png" alt="SubHub app icon" width="96" />
+  <img src="app/src/main/res/drawable-nodpi/ic_launcher_foreground.png" alt="SubHub app icon" width="96"/>
 </p>
 <h1 align="center">SubHub</h1>
 <p align="center">Set a shared Contract, run sessions, and review tasks from separate Dom and Sub workspaces on Android.</p>
@@ -18,7 +18,7 @@
 ## Start with a pair
 
 1. Install SubHub on **Android 8.0 or newer**. Choose the `-universal.apk` file if you’re unsure which APK to use. Each release includes SHA-256 checksums.
-2. Choose **Dom**, **Sub**, or **Both**. Both gives you separate workspaces on one device. Set a controller PIN to unlock Dom.
+2. Choose **Dom**, **Sub**, or **Both**. Choosing Both gives you separate workspaces on one device and asks you to set a PIN for switching from Sub to Dom.
 3. On Dom, open **Subs → Add Sub**. On Sub, choose **Pair with Dom** during setup or under **Settings → Keyholder**. Compare fingerprints on both devices and approve the pair. [Pairing and recovery](docs/remote-pairing.md)
 4. Open the selected Sub’s **Contract** on Dom to configure the rules. Review the applied Contract on Sub and grant the Android access needed by the features you use.
 
@@ -27,14 +27,15 @@
 Choose the included apps, set individual or shared daily allowances, and configure the next session. Sub shows the applied rules, current allowances, and session status. On linked devices, check that a change was applied before relying on it.
 
 <p align="center">
-  <a href="docs/screenshots/walkthrough/sub-contract.webp"><img src="docs/screenshots/walkthrough/sub-contract.webp" alt="Sub Contract with six app allowances and a hidden service duration" width="32%" /></a>
+  <a href="docs/screenshots/walkthrough/sub-contract.webp"><img src="docs/screenshots/walkthrough/sub-contract.webp" alt="Sub Contract with two distinct daily app allowances" width="32%" /></a>
   <a href="docs/screenshots/walkthrough/dom-censor.webp"><img src="docs/screenshots/walkthrough/dom-censor.webp" alt="Paired Censor editor with separate appearance, capture, and filter controls" width="32%" /></a>
   <a href="docs/screenshots/walkthrough/dom-wallet.webp"><img src="docs/screenshots/walkthrough/dom-wallet.webp" alt="Dom Wallet controls for spending caps and paid pause" width="32%" /></a>
 </p>
 
 - **Censor** detects explicit images and text on the device and draws a configurable overlay. Choose detection rules, capture settings, and how the overlay looks.
 - **Atmosphere** opens from Contract. Whispers, Popup Storm, and Gagging share one page. Whispers opens first, and the open panel shows its controls directly. The Sub’s consent determines which features the Dom can edit.
-- **Wallet** handles optional Tributes and spending caps. The Wallet records assessed Tributes separately from completed PayPal payments. Saved-wallet auto-pay requires separate consent on Sub. [Wallet and Tributes](docs/paypal-penance.md) · [PayPal setup](docs/paypal-setup.md)
+- **SubHub Keyboard** settings are in global Settings. Preview changes to suggestions, English and German dictionaries and layouts, clipboard shortcuts, key sizing, and colors. Preferences apply only on the current phone and do not change a paired Gag contract. Turn Clipboard history off to stop the keyboard from collecting recent clips; Android's own clipboard and prior pins are not cleared.
+- **Wallet** handles optional Tributes and spending caps. The Wallet records assessed Tributes separately from completed PayPal payments. Auto-Pay during permanent sessions requires separate local consent. [Wallet and Tributes](docs/paypal-penance.md) · [PayPal setup](docs/paypal-setup.md)
 
 ## Tasks, Journal, and progress
 
@@ -54,7 +55,7 @@ Detection runs on-device. Paired devices exchange supported data over encrypted 
 
 The Sub can manage feature participation from their own Profile. Optional **Hardcore Mode** makes protection harder to remove and still honors those feature choices. Android controls access to Accessibility, screen capture, overlays, notifications, and Device Admin.
 
-The optional **Blackmail** feature requires Hardcore Mode, separate Sub approval, and the relevant Android permissions. Live screen sharing asks for Android consent each time. The Sub can revoke future access. [Sharing permissions and limits](docs/remote-pairing.md#blackmail)
+The optional **Device Access** feature requires Hardcore Mode, separate Sub approval, and the relevant Android permissions. Live screen sharing asks for Android consent each time. The Sub can revoke future access. [Sharing permissions and limits](docs/remote-pairing.md#device-access)
 
 ## Updates and development
 

@@ -14,6 +14,16 @@ import java.util.List;
 
 /** Neutral OS and exact-selection shell; each pipeline is a fresh resource owner. */
 public final class ScreenshotAccessibilityService extends AccessibilityService {
+    /** Read-only, text-free native image admission facts for explicit diagnostics. */
+    public static java.util.Map<String, Object> nativeImageSizeDiagnostics() {
+        return AccessibilityLegacyPipeline.nativeImageSizeDiagnostics();
+    }
+
+    /** Actual post-inference boundary for deterministic debug qualification, disabled in release. */
+    public static void setNativeImageQualityOutputHookForTest(
+            java.util.function.Consumer<java.util.Map<String, Object>> hook) {
+        AccessibilityLegacyPipeline.setNativeImageQualityOutputHookForTest(hook);
+    }
     private static final String TAG = "ScreenshotA11y";
     private volatile AccessibilityLegacyPipeline pipeline;
     private AccessibilityLegacyPipeline parkedLegacy;
@@ -64,6 +74,7 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
     }
 
     private void connectLegacy() {
+        if (!com.subhub.app.commitment.CommitmentManager.retireLegacyTimedSession(this)) return;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             Log.w(TAG, "Accessibility screenshot capture requires Android 11 or newer");
             disableSelf();
@@ -204,9 +215,13 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
         return DeviceAccessibilityAttachment.prepare(request);
     }
 
+    boolean isLaunchBlockConnectionActive() { return managedOsConnected; }
+
     @Override
     public boolean onUnbind(android.content.Intent intent) {
         managedOsConnected = false;
+        AccessibilityLegacyPipeline p = pipeline;
+        if (p != null) p.detachLaunchBlocks();
         AccessibilityServiceConnection exact = managedConnection;
         try { if (exact != null) exact.disconnect(); }
         catch (RuntimeException failure) { Log.e(TAG, "Managed Accessibility disconnect failed", failure); }
@@ -413,6 +428,12 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
 
     static boolean isTextRelevantContentChange(int changeTypes) { return AccessibilityLegacyPipeline.isTextRelevantContentChange(changeTypes); }
     @Override protected void dump(java.io.FileDescriptor fd, java.io.PrintWriter writer, String[] args) {
+        if (args != null && args.length == 1 && "native-image-size".equals(args[0])) {
+            AccessibilityLegacyPipeline p = pipeline;
+            if (p == null) writer.println("SUBHUB_NATIVE_IMAGE_SIZE {\"schema\":1,\"active\":false}");
+            else p.dumpNativeImageSize(writer);
+            return;
+        }
         if (args != null && args.length == 1 && "render-layout".equals(args[0])) {
             AccessibilityLegacyPipeline p = pipeline;
             if (p == null) writer.println("SUBHUB_RENDER_LAYOUT {\"schemaVersion\":1,\"active\":false}");
@@ -447,6 +468,8 @@ public final class ScreenshotAccessibilityService extends AccessibilityService {
     }
     @Override public void onDestroy() {
         managedOsConnected = false;
+        AccessibilityLegacyPipeline current = pipeline;
+        if (current != null) current.detachLaunchBlocks();
         try {
             if (managedShell) { AccessibilityServiceConnection exact = managedConnection; if (exact != null) exact.disconnect(); }
             else { AccessibilityLegacyPipeline p = pipeline; if (p != null) p.destroyLegacy(); }

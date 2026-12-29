@@ -31,11 +31,14 @@ import androidx.test.runner.lifecycle.Stage;
 import com.subhub.app.MainActivity;
 import com.subhub.app.R;
 import com.subhub.app.appmode.AppModeManager;
+import com.subhub.app.commitment.ServiceElapsedView;
 import com.subhub.app.appmode.AppTimerManager;
-import com.subhub.app.commitment.ServiceCountdownView;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.DeviceRolePreferences;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.GlobalSettingsActivity;
+import com.subhub.app.settings.SettingsActivity;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.stats.StatsActivity;
 import java.io.File;
@@ -92,8 +95,8 @@ public final class RoleExperienceAndroidTest {
         People.installRemoteRepository(null);
         People.installRemoteAuthority(() -> false);
         People.installConnectionUi(null);
-        assertTrue(ControllerPinManager.setPin(context, "2468"));
-        assertTrue(ControllerPinManager.verify(context, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
         assertTrue(new SettingsRepository(context).preferences().edit()
                 .putString(com.subhub.app.security.DeviceRolePreferences.KEY_MODE,
                         com.subhub.app.security.DeviceRolePreferences.Mode.BOTH.name()).commit());
@@ -149,8 +152,8 @@ public final class RoleExperienceAndroidTest {
                     context.getString(R.string.achievements_title))));
             ProfileStatsActivityAndroidTest.captureNativeProfile(home, "sub-achievements", "achievement_preview");
             onMain(() -> {
-                assertVisibleTabs(home, R.id.nav_home, R.id.nav_tasks, R.id.nav_contract, R.id.nav_stats);
-                assertFalse(home.findViewById(R.id.commitment_start_panel).isShown());
+                assertVisibleTabs(home, R.id.nav_home, R.id.nav_contract, R.id.nav_tasks, R.id.nav_points, R.id.nav_stats);
+                assertNotNull(home.findViewById(R.id.button_protection));
                 assertFalse(home.findViewById(R.id.sub_dashboard).isShown());
                 assertTrue(home.findViewById(R.id.button_protection).isShown());
                 assertTrue(home.findViewById(R.id.button_edit_lock).isShown());
@@ -158,18 +161,21 @@ public final class RoleExperienceAndroidTest {
             });
             tap(home, R.id.nav_contract);
             ContractActivity contract = resumed(ContractActivity.class);
-            await(() -> hasTag(contract, "person_contract_scope"));
+            await(() -> hasTag(contract, "person_contract_features"));
             capture(contract, "sub-contract");
-            tapTag(contract, "contract_section:apps");
+            tapTag(contract, "contract_section:censor");
             await(() -> {
                 AtomicReference<Boolean> visible = new AtomicReference<>(false);
                 onMain(() -> visible.set(contract.findViewById(android.R.id.content)
-                        .findViewWithTag("contract_app_icon:com.android.chrome").isShown()));
+                        .findViewWithTag("contract_censor_app_scope").isShown()));
                 return visible.get();
             });
             capture(contract, "sub-contract-apps");
             onMain(() -> {
-                assertContractIcons(contract);
+                TextView scope = contract.findViewById(android.R.id.content)
+                        .findViewWithTag("contract_censor_app_scope");
+                assertTrue(scope.getText().toString().contains("Chrome, "));
+                assertFalse(scope.isClickable());
                 assertFalse(hasInput(contract.findViewById(R.id.role_page_body)));
                 assertTrue(contract.findViewById(R.id.nav_contract).isSelected());
                 assertFits(contract.getWindow().getDecorView());
@@ -196,14 +202,14 @@ public final class RoleExperienceAndroidTest {
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
-    public void domNavigatesThroughPeopleAndConfiguresDurationThere() throws Exception {
-        ControllerPinManager.enterDomMode();
+    public void domNavigatesThroughPeopleAndConfiguresContractThere() throws Exception {
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
             await(() -> visibleChildCount(MainActivity.class, R.id.home_dom_overview) >= 2);
             MainActivity home = resumed(MainActivity.class);
             capture(home, "dom-overview");
             onMain(() -> {
-                assertVisibleTabs(home, R.id.nav_home, R.id.nav_people, R.id.nav_tasks, R.id.nav_stats);
+                assertVisibleTabs(home, R.id.nav_home, R.id.nav_people, R.id.nav_tasks, R.id.nav_points, R.id.nav_stats);
                 assertFalse(home.findViewById(R.id.home_service_widget).isShown());
                 assertTrue(home.findViewById(R.id.button_edit_lock).isShown());
                 assertFits(home.getWindow().getDecorView());
@@ -220,38 +226,29 @@ public final class RoleExperienceAndroidTest {
                 assertNotNull(person.findViewById(R.id.role_page_body).findViewWithTag("person_tab:contracts"));
                 assertNotNull(person.findViewById(R.id.role_page_body).findViewWithTag("person_tab:stats"));
                 assertNotNull(person.findViewById(R.id.role_page_body).findViewWithTag("person_tab:connection"));
-                assertNotNull(person.findViewById(R.id.commitment_timer_1h));
-                assertTrue(person.findViewById(R.id.commitment_timer_1h).isEnabled());
-                assertNotNull(person.findViewById(R.id.role_page_body).findViewWithTag("person_duration:local"));
+                assertNotNull(person.findViewById(R.id.person_session_action));
+                assertNull(person.findViewById(R.id.role_page_body).findViewWithTag("person_duration:local"));
             });
-            tap(person, R.id.commitment_timer_1h);
-            assertEquals(3_600_000L, context.getSharedPreferences("subhub_service_duration_ui", 0).getLong("duration", 0));
             tapTag(person, "person_tab:contracts");
-            await(() -> hasTag(person, "person_apps"));
+            await(() -> hasTag(person, "person_section:censor"));
             assertChildHasNoSession(person);
-            onMain(() -> assertContractIcons(person));
+            assertFalse(hasTag(person, "person_contract_scope"));
             capture(person, "dom-person-contracts");
-            tapTag(person, "person_apps");
-            LocalAppsActivity apps = resumed(LocalAppsActivity.class);
+            tapTag(person, "person_section:censor");
+            SettingsActivity apps = resumed(SettingsActivity.class);
+            tapTag(apps, "censor_apps_settings");
             await(() -> appPickerLoaded(apps));
             capture(apps, "dom-apps-viewport");
             onMain(() -> {
                 View list = apps.findViewById(R.id.app_list);
-                View nav = apps.findViewById(R.id.bottom_navigation);
-                int[] listAt = new int[2], navAt = new int[2];
-                list.getLocationOnScreen(listAt); nav.getLocationOnScreen(navAt);
-                assertTrue("App list fills the unused viewport", list.getHeight() > apps.getResources().getDisplayMetrics().heightPixels * .45f);
-                assertTrue("List stays above navigation", listAt[1] + list.getHeight() <= navAt[1]);
-                assertTrue("No large unused region above navigation", navAt[1] - listAt[1] - list.getHeight() < PersonUi.dp(apps, 40));
+                assertTrue("Censor apps opens in its bounded dropdown", list.getHeight() <= PersonUi.dp(apps, 336));
                 assertEquals(PersonId.LOCAL, PersonRoutes.requireId(apps.getIntent()));
-                assertEquals(ProfileNames.get(context, false),
-                        ((TextView) apps.findViewById(R.id.person_editor_target)).getText().toString());
                 assertFits(apps.getWindow().getDecorView());
             });
             assertEquals(Set.of("com.android.chrome", "com.android.vending"), new AppModeManager(context).getIncludedPackages());
-            tap(apps, R.id.button_back);
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
             resumed(PersonActivity.class);
-            await(() -> hasTag(person, "person_apps"));
+            await(() -> hasTag(person, "person_section:censor"));
             assertChildHasNoSession(person);
             tap(person, R.id.button_back);
             await(() -> hasTag(person, "person_session:local"));
@@ -260,17 +257,6 @@ public final class RoleExperienceAndroidTest {
             assertChildHasNoSession(person);
             instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
             await(() -> hasTag(person, "person_session:local"));
-            AtomicReference<View> stale = new AtomicReference<>();
-            onMain(() -> stale.set(person.findViewById(R.id.commitment_timer_24h)));
-            tap(person, R.id.nav_home);
-            MainActivity returnedHome = resumed(MainActivity.class);
-            tap(returnedHome, R.id.button_edit_lock);
-            assertFalse(ControllerPinManager.isDomModeActive());
-            onMain(() -> {
-                // Even an already-delivered stale listener must no longer persist a choice.
-                stale.get().performClick();
-            });
-            assertEquals(3_600_000L, context.getSharedPreferences("subhub_service_duration_ui", 0).getLong("duration", 0));
         }
     }
 
@@ -296,7 +282,7 @@ public final class RoleExperienceAndroidTest {
                 return remote(id);
             }
         });
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         Map<String, ?> before = new LinkedHashMap<>(new SettingsRepository(context).preferences().getAll());
         try (ActivityScenario<PersonActivity> scenario = ActivityScenario.launch(new Intent(context, PersonActivity.class)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, remoteId.value()))) {
@@ -309,9 +295,8 @@ public final class RoleExperienceAndroidTest {
             onMain(() -> {
                 assertNull(person.getWindow().getDecorView().findViewWithTag("person_duration:" + remoteId.value()));
                 assertNull(person.getWindow().getDecorView().findViewWithTag("person_duration"));
-                View apps = person.getWindow().getDecorView().findViewWithTag("person_apps");
-                assertNotNull(apps);
-                assertFalse(apps.isClickable());
+                assertNull(person.getWindow().getDecorView().findViewWithTag("person_contract_scope"));
+                assertFalse(person.getWindow().getDecorView().findViewWithTag("person_section:censor").isClickable());
                 PersonRoutes.editSection(person, remoteId, "censor");
                 PersonRoutes.editSection(person, remoteId, "apps");
                 PersonRoutes.editSection(person, remoteId, "duration");
@@ -324,7 +309,7 @@ public final class RoleExperienceAndroidTest {
     @Test @SdkSuppress(minSdkVersion = 29)
     public void pairedAuthorityDeniesOrdinaryLocalConfigurationEvenInDom() throws Exception {
         People.installRemoteAuthority(() -> true);
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         assertFalse(ControllerPinManager.canEditConfiguration());
         assertFalse(new LocalPersonRepository(context).load(PersonId.LOCAL).can(PersonSnapshot.Capability.EDIT_CONTRACT));
         try (ActivityScenario<PersonActivity> scenario = ActivityScenario.launch(new Intent(context, PersonActivity.class)
@@ -332,62 +317,39 @@ public final class RoleExperienceAndroidTest {
             PersonActivity person = resumed(PersonActivity.class);
             await(() -> hasTag(person, "person_session:local"));
             tapTag(person, "person_tab:contracts");
-            await(() -> hasTag(person, "person_contract_scope"));
+            await(() -> hasTag(person, "person_contract_features"));
             assertChildHasNoSession(person);
             onMain(() -> {
                 assertNull(person.getWindow().getDecorView().findViewWithTag("person_duration:local"));
                 assertNull(person.getWindow().getDecorView().findViewWithTag("person_duration"));
-                View apps = person.getWindow().getDecorView().findViewWithTag("person_apps");
-                assertNotNull(apps);
-                assertFalse(apps.isClickable());
+                assertNull(person.getWindow().getDecorView().findViewWithTag("person_contract_scope"));
+                assertFalse(person.getWindow().getDecorView().findViewWithTag("person_section:censor").isClickable());
             });
         }
         assertEditorRejected(LocalAppsActivity.class, PersonId.LOCAL.value());
-        assertEditorRejected(ServiceDurationActivity.class, PersonId.LOCAL.value());
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
-    public void durationRecreationUsesStoredConfigurationInBothDirections() {
-        ControllerPinManager.enterDomMode();
-        for (boolean savedWidget : new boolean[] {false, true}) {
-            try (ActivityScenario<ServiceDurationActivity> scenario = ActivityScenario.launch(new Intent(context, ServiceDurationActivity.class)
-                    .putExtra(PersonRoutes.EXTRA_PERSON_ID, PersonId.LOCAL.value()))) {
-                ServiceDurationActivity person = resumed(ServiceDurationActivity.class);
-                await(() -> hasTag(person, "person_duration:local"));
-                onMain(() -> ((android.widget.CompoundButton) person.findViewById(R.id.service_duration_hide)).setChecked(savedWidget));
-                assertTrue(context.getSharedPreferences("subhub_service_duration_ui", 0).edit()
-                        .putBoolean("hidden", !savedWidget).commit());
-                scenario.recreate();
-                ServiceDurationActivity recreated = resumed(ServiceDurationActivity.class);
-                await(() -> hasTag(recreated, "person_duration:local"));
-                onMain(() -> assertEquals(!savedWidget,
-                        ((android.widget.CompoundButton) recreated.findViewById(R.id.service_duration_hide)).isChecked()));
-                assertEquals(!savedWidget, context.getSharedPreferences("subhub_service_duration_ui", 0).getBoolean("hidden", savedWidget));
-            }
-        }
-    }
-
-    @Test @SdkSuppress(minSdkVersion = 29)
-    public void countdownCanvasTextFitsItsActualNativeInterior() throws Exception {
+    public void elapsedCanvasTextFitsItsActualNativeInterior() throws Exception {
         ControllerPinManager.enterSubMode();
         try (ActivityScenario<ContractActivity> scenario = ActivityScenario.launch(ContractActivity.class)) {
             ContractActivity activity = resumed(ContractActivity.class);
-            await(() -> hasTag(activity, "person_contract_scope"));
-            AtomicReference<ServiceCountdownView> witness = new AtomicReference<>();
+            await(() -> hasTag(activity, "person_contract_features"));
+            AtomicReference<ServiceElapsedView> witness = new AtomicReference<>();
             onMain(() -> {
                 LinearLayout body = activity.findViewById(R.id.role_page_body);
                 body.removeAllViews();
-                ServiceCountdownView view = new ServiceCountdownView(activity, null);
-                view.setCountdown(2_592_000_000L, 2_592_000_000L, false, false);
+                ServiceElapsedView view = new ServiceElapsedView(activity, null);
+                view.setServed(2_592_000_000L, false);
                 body.addView(view, new LinearLayout.LayoutParams(-1, PersonUi.dp(activity, 180)));
                 witness.set(view);
             });
-            capture(activity, "countdown-canvas");
+            capture(activity, "elapsed-canvas");
             onMain(() -> {
                 try {
-                    java.lang.reflect.Field paint = ServiceCountdownView.class.getDeclaredField("text");
-                    java.lang.reflect.Field center = ServiceCountdownView.class.getDeclaredField("center");
-                    java.lang.reflect.Field label = ServiceCountdownView.class.getDeclaredField("label");
+                    java.lang.reflect.Field paint = ServiceElapsedView.class.getDeclaredField("text");
+                    java.lang.reflect.Field center = ServiceElapsedView.class.getDeclaredField("center");
+                    java.lang.reflect.Field label = ServiceElapsedView.class.getDeclaredField("label");
                     paint.setAccessible(true); center.setAccessible(true); label.setAccessible(true);
                     Paint actual = (Paint) paint.get(witness.get());
                     RectF region = (RectF) center.get(witness.get());
@@ -404,10 +366,10 @@ public final class RoleExperienceAndroidTest {
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
-    public void profileStartsSelectedLocalSessionWithoutAnotherMenu() throws Exception {
+    public void profileStartsPermanentLocalSessionWithoutAnotherMenu() throws Exception {
         keepAccessibilityServices = true;
         automation();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         assertFalse(LocalSessionControls.isActive(context));
         new com.subhub.app.settings.FeatureModuleManager(context).setCensorEnabled(false);
         assertTrue(context.getSharedPreferences("subhub_service_duration_ui", 0).edit()
@@ -425,17 +387,22 @@ public final class RoleExperienceAndroidTest {
             PersonActivity profile = resumed(PersonActivity.class);
             await(() -> hasTag(profile, "person_session:local"));
             tap(profile, R.id.person_session_action);
-            await(() -> com.subhub.app.commitment.CommitmentManager.isActive(context));
-            assertEquals(3_600_000L, com.subhub.app.commitment.CommitmentManager.originalDurationMillis(context));
+            await(() -> LocalSessionControls.isActive(context));
+            assertFalse(com.subhub.app.commitment.CommitmentManager.isActive(context));
             assertTrue(new AppModeManager(context).isArmed());
             assertTrue(ControllerPinManager.isDomModeActive());
+            await(() -> {
+                TextView timeServed = profile.findViewById(android.R.id.content).findViewWithTag("person_time_served");
+                return timeServed != null && timeServed.isShown()
+                        && timeServed.getText().toString().startsWith(context.getString(R.string.commitment_time_served, ""));
+            });
             LocalSessionControls.end(context, PersonId.LOCAL);
         }
     }
     @Test @SdkSuppress(minSdkVersion = 29)
     public void domReachesAndEndsLocalSessionThroughPersonControls() throws Exception {
-        ControllerPinManager.enterDomMode();
-        assertTrue(com.subhub.app.commitment.CommitmentManager.start(context, 3_600_000L));
+        ControllerWorkspaceTestFixture.selectDom();
+        new AppModeManager(context).startPermanentService();
         try (ActivityScenario<PersonActivity> scenario = ActivityScenario.launch(new Intent(context, PersonActivity.class)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, PersonId.LOCAL.value()))) {
             PersonActivity person = resumed(PersonActivity.class);
@@ -446,7 +413,7 @@ public final class RoleExperienceAndroidTest {
                         ((TextView) person.findViewById(R.id.person_session_action)).getText().toString());
             });
             tap(person, R.id.person_session_action);
-            assertFalse(com.subhub.app.commitment.CommitmentManager.isActive(context));
+            await(() -> !LocalSessionControls.isActive(context));
             assertFalse(new AppModeManager(context).isArmed());
             await(() -> hasTag(person, "person_session:local"));
             capture(person, "dom-local-session-ended");
@@ -455,7 +422,7 @@ public final class RoleExperienceAndroidTest {
 
     @Test @SdkSuppress(minSdkVersion = 29)
     public void localProfileSurvivesRecreationAndEndsUntimedProtection() throws Exception {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         com.subhub.app.appmode.ProtectionSessionManager.markMediaProjectionStarted(context);
         new AppModeManager(context).setArmed(true);
         Intent target = new Intent(context, PersonActivity.class)
@@ -475,31 +442,36 @@ public final class RoleExperienceAndroidTest {
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
-    public void subHasNoEndSessionControlAndCannotInvokeTheLocalAction() throws Exception {
-        ControllerPinManager.enterDomMode();
-        assertTrue(com.subhub.app.commitment.CommitmentManager.start(context, 3_600_000L));
+    public void subCanEndSessionOnlyWhenHardcoreIsOff() throws Exception {
+        ControllerWorkspaceTestFixture.selectDom();
+        assertTrue(new AppModeManager(context).startPermanentService());
+        var hardcore = new com.subhub.app.security.HardcoreModeManager(context);
+        hardcore.beginActivation();
         ControllerPinManager.enterSubMode();
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
             MainActivity session = resumed(MainActivity.class);
             await(() -> session.findViewById(R.id.button_protection).getVisibility() == View.GONE);
-            onMain(() -> {
-                assertFalse(session.findViewById(R.id.button_protection).isShown());
-                session.findViewById(R.id.button_protection).performClick();
-            });
+            onMain(() -> assertFalse(session.findViewById(R.id.sub_session_end).isShown()));
             assertFalse(LocalSessionControls.end(context, PersonId.LOCAL));
-            assertTrue(com.subhub.app.commitment.CommitmentManager.isActive(context));
+            assertFalse(LocalSessionControls.endAsSub(context).get(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(LocalSessionControls.isActive(context));
+            hardcore.cancelPendingActivation();
+            await(() -> session.findViewById(R.id.sub_session_end).isShown());
+            tap(session, R.id.sub_session_end);
+            await(() -> !LocalSessionControls.isActive(context)
+                    && session.findViewById(R.id.sub_session_end).getVisibility() == View.GONE);
+            assertFalse(new AppModeManager(context).isArmed());
             assertFalse(ControllerPinManager.isDomModeActive());
-            capture(session, "sub-active-session-read-only");
-        }
+        } finally { hardcore.cancelPendingActivation(); }
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
     public void domCanEndPaidPauseWithoutItsExpiryRearmingTheSession() throws Exception {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         new com.subhub.app.penance.PenanceManager(context).configure(true, 100, 500, 2000, 0);
         com.subhub.app.penance.PaidPauseManager pause = new com.subhub.app.penance.PaidPauseManager(context);
         pause.configure(true, 500, 15);
-        assertTrue(com.subhub.app.commitment.CommitmentManager.start(context, 3_600_000L));
+        new AppModeManager(context).startPermanentService();
         assertTrue(pause.activate());
         assertTrue(pause.isActive());
         Intent target = new Intent(context, PersonActivity.class)
@@ -509,7 +481,7 @@ public final class RoleExperienceAndroidTest {
             await(() -> hasTag(session, "person_session:local"));
             onMain(() -> assertTrue(session.findViewById(R.id.person_session_action).isEnabled()));
             tap(session, R.id.person_session_action);
-            assertFalse(com.subhub.app.commitment.CommitmentManager.isActive(context));
+            await(() -> !LocalSessionControls.isActive(context));
             assertFalse(context.getSharedPreferences("subhub_penance", 0).contains("paid_pause_active_until"));
             new com.subhub.app.penance.PaidPauseManager(context).finish();
             assertFalse(new AppModeManager(context).isArmed());
@@ -517,8 +489,33 @@ public final class RoleExperienceAndroidTest {
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
+    public void fixedRoleHomeAndSettingsHideTheWorkspaceSwitch() {
+        SharedPreferences settings = new SettingsRepository(context).preferences();
+        for (DeviceRolePreferences.Mode role : new DeviceRolePreferences.Mode[]{
+                DeviceRolePreferences.Mode.SUB_ONLY, DeviceRolePreferences.Mode.DOM_ONLY}) {
+            assertTrue(settings.edit().putString(DeviceRolePreferences.KEY_MODE, role.name()).commit());
+            try (ActivityScenario<MainActivity> home = ActivityScenario.launch(home())) {
+                home.onActivity(activity -> {
+                    assertEquals(View.GONE, activity.findViewById(R.id.button_edit_lock).getVisibility());
+                    assertEquals(View.GONE, activity.findViewById(R.id.header_role_badge).getVisibility());
+                });
+            }
+            try (ActivityScenario<GlobalSettingsActivity> page = ActivityScenario.launch(GlobalSettingsActivity.class)) {
+                page.onActivity(activity -> {
+                    assertEquals(View.GONE, activity.findViewById(R.id.button_edit_lock).getVisibility());
+                    assertEquals(View.GONE, activity.findViewById(R.id.header_role_badge).getVisibility());
+                    assertEquals(role == DeviceRolePreferences.Mode.SUB_ONLY,
+                            activity.findViewById(R.id.android_access_card).isShown());
+                    assertEquals(role == DeviceRolePreferences.Mode.SUB_ONLY,
+                            activity.findViewById(android.R.id.content).findViewWithTag("settings_usage_access").isShown());
+                });
+            }
+        }
+    }
+
+    @Test @SdkSuppress(minSdkVersion = 29)
     public void remoteSessionIntentCannotOperateOnThisDevice() {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         Map<String, ?> before = new LinkedHashMap<>(new SettingsRepository(context).preferences().getAll());
         Intent target = home().putExtra(MainActivity.EXTRA_LOCAL_SESSION, true)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, "peer:synthetic-alex");
@@ -541,7 +538,7 @@ public final class RoleExperienceAndroidTest {
             public void openPairing(Activity activity, boolean dom) { asDom.set(dom); }
             public void openConnection(Activity activity, PersonId id) { }
         });
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<PeopleActivity> scenario = ActivityScenario.launch(PeopleActivity.class)) {
             PeopleActivity people = resumed(PeopleActivity.class);
             await(() -> hasTag(people, "person:" + alex.value()) && hasTag(people, "person:" + sam.value()));
@@ -585,8 +582,8 @@ public final class RoleExperienceAndroidTest {
                     com.subhub.app.security.AuthenticatorActivity.class)));
             com.subhub.app.security.AuthenticatorActivity keyholder = resumed(com.subhub.app.security.AuthenticatorActivity.class);
             onMain(() -> {
-                assertNull(keyholder.findViewById(R.id.keyholder_pin_change_button));
-                assertNull(keyholder.findViewById(R.id.keyholder_remove_pin));
+                assertNoViewWithResourceId(keyholder, "keyholder_pin_change_button");
+                assertNoViewWithResourceId(keyholder, "keyholder_remove_pin");
                 assertNull(keyholder.findViewById(R.id.keyholder_pair_device));
                 assertNoViewWithResourceId(keyholder, "authenticator_pairing_qr");
                 assertEquals("Synthetic Dom", ((TextView) keyholder.findViewById(R.id.keyholder_assigned_dom)).getText().toString());
@@ -604,7 +601,7 @@ public final class RoleExperienceAndroidTest {
             People.installKeyholder(com.subhub.app.security.KeyholderPresentationAndroidTest.provider(
                     com.subhub.app.security.KeyholderProvider.State.NONE, ""));
             People.installRemoteAuthority(() -> false);
-            ControllerPinManager.enterDomMode();
+            ControllerWorkspaceTestFixture.selectDom();
             scenario.recreate();
             GlobalSettingsActivity domSettings = resumed(GlobalSettingsActivity.class);
             onMain(() -> {
@@ -614,7 +611,7 @@ public final class RoleExperienceAndroidTest {
             tap(domSettings, R.id.settings_connections_security);
             com.subhub.app.security.AuthenticatorActivity local = resumed(com.subhub.app.security.AuthenticatorActivity.class);
             onMain(() -> {
-                assertNotNull(local.findViewById(R.id.keyholder_pin_change_button));
+                assertNoViewWithResourceId(local, "keyholder_pin_change_button");
                 assertNotNull(local.findViewById(R.id.keyholder_pair_device));
                 assertNoViewWithResourceId(local, "authenticator_pairing_qr");
                 assertHeaderTextClearsControls(local);
@@ -636,7 +633,7 @@ public final class RoleExperienceAndroidTest {
             public void editSection(Activity activity, PersonId id, String section) { assertEquals(peer, id); actions.add(section); }
             public void openStats(Activity activity, PersonId id) { assertEquals(peer, id); actions.add("stats"); }
         });
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         Map<String, ?> before = new LinkedHashMap<>(new SettingsRepository(context).preferences().getAll());
         try (ActivityScenario<PersonActivity> scenario = ActivityScenario.launch(new Intent(context, PersonActivity.class)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, peer.value()))) {
@@ -646,7 +643,6 @@ public final class RoleExperienceAndroidTest {
             tapTag(profile, "person_tab:contracts");
             await(() -> hasTag(profile, "person_section:censor"));
             assertChildHasNoSession(profile);
-            tapTag(profile, "person_apps");
             tapTag(profile, "person_section:censor");
             onMain(() -> assertNull(profile.findViewById(R.id.role_page_body).findViewWithTag("person_saved_contracts")));
             tap(profile, R.id.button_back);
@@ -655,7 +651,7 @@ public final class RoleExperienceAndroidTest {
             await(() -> actions.contains("stats"));
             assertTrue(hasTag(profile, "person_tab:stats"));
             assertFalse(hasTag(profile, "person_full_stats"));
-            assertEquals(List.of("apps", "censor", "stats"), actions);
+            assertEquals(List.of("censor", "stats"), actions);
         }
         assertEquals(before, new SettingsRepository(context).preferences().getAll());
     }
@@ -680,7 +676,7 @@ public final class RoleExperienceAndroidTest {
             public void openConnection(Activity activity, PersonId id) { }
             public void openStats(Activity activity, PersonId id) { opened.set(id); }
         });
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<PersonActivity> scenario = ActivityScenario.launch(new Intent(context, PersonActivity.class)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, peer.value()))) {
             PersonActivity profile = resumed(PersonActivity.class);
@@ -691,7 +687,7 @@ public final class RoleExperienceAndroidTest {
             assertFalse(bodyContains(profile, context.getString(R.string.role_stat_service_time)));
             assertFalse(bodyContains(profile, context.getString(R.string.role_stat_sessions)));
             assertFalse(bodyContains(profile, context.getString(R.string.role_stat_tribute)));
-            assertFalse(bodyContains(profile, context.getString(R.string.role_app_time)));
+            assertFalse(bodyContains(profile, context.getString(R.string.role_app_time_daily)));
             assertTrue(hasTag(profile, "person_tab:contracts"));
         }
     }
@@ -713,8 +709,8 @@ public final class RoleExperienceAndroidTest {
                 commands.add(expectedSessionIdentity);
             }
         });
-        ControllerPinManager.enterDomMode();
-        assertTrue(com.subhub.app.commitment.CommitmentManager.start(context, 3_600_000L));
+        ControllerWorkspaceTestFixture.selectDom();
+        new AppModeManager(context).startPermanentService();
         try (ActivityScenario<PersonActivity> scenario = ActivityScenario.launch(new Intent(context, PersonActivity.class)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, peer.value()))) {
             PersonActivity profile = resumed(PersonActivity.class);
@@ -723,13 +719,13 @@ public final class RoleExperienceAndroidTest {
             assertTrue(bodyContains(profile, context.getString(R.string.role_connection_paired)));
             tap(profile, R.id.person_session_action);
             assertEquals(List.of("session-generation-1"), commands);
-            assertTrue(com.subhub.app.commitment.CommitmentManager.isActive(context));
+            assertTrue(LocalSessionControls.isActive(context));
             AtomicReference<View> stale = new AtomicReference<>();
             onMain(() -> stale.set(profile.findViewById(R.id.person_session_action)));
             ControllerPinManager.enterSubMode();
             onMain(() -> stale.get().performClick());
             assertEquals(List.of("session-generation-1"), commands);
-            assertTrue(com.subhub.app.commitment.CommitmentManager.isActive(context));
+            assertTrue(LocalSessionControls.isActive(context));
         }
     }
 
@@ -748,7 +744,7 @@ public final class RoleExperienceAndroidTest {
                 fail("An ineligible snapshot must not expose End session");
             }
         });
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         for (PersonSnapshot value : List.of(
                 remoteSession(peer, PersonSnapshot.Freshness.UNKNOWN, true, true, "generation"),
                 remoteSession(peer, PersonSnapshot.Freshness.STALE, true, true, "generation"),
@@ -786,7 +782,7 @@ public final class RoleExperienceAndroidTest {
             public void openPairing(Activity activity) { }
             public void openConnection(Activity activity, PersonId id) { }
         });
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<PersonActivity> page = ActivityScenario.launch(new Intent(context, PersonActivity.class)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, peer.value()))) {
             PersonActivity profile = resumed(PersonActivity.class);
@@ -823,14 +819,14 @@ public final class RoleExperienceAndroidTest {
             public List<PersonId> people() { return List.of(peer); }
             public PersonSnapshot load(PersonId id) { return snapshot; }
         });
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<PersonActivity> scenario = ActivityScenario.launch(new Intent(context, PersonActivity.class)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, peer.value()))) {
             PersonActivity profile = resumed(PersonActivity.class);
             await(() -> hasTag(profile, "person_tab:contracts"));
             tapTag(profile, "person_tab:contracts");
-            await(() -> hasTag(profile, "person_contract_scope"));
-            assertFalse(bodyContains(profile, context.getString(R.string.role_app_time)));
+            await(() -> hasTag(profile, "person_contract_features"));
+            assertFalse(bodyContains(profile, context.getString(R.string.role_app_time_daily)));
             onMain(() -> {
                 LinearLayout fixture = PersonUi.column(profile);
                 PersonUi.allowances(fixture, snapshot);
@@ -855,7 +851,7 @@ public final class RoleExperienceAndroidTest {
             public void editSection(Activity activity, PersonId id, String section) { fail("Home must not dispatch hidden quick editors"); }
         });
         Map<String, ?> before = new LinkedHashMap<>(new SettingsRepository(context).preferences().getAll());
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<MainActivity> scenario = ActivityScenario.launch(home())) {
             MainActivity home = resumed(MainActivity.class);
             await(() -> hasTag(home, "home_choose_favorite"));
@@ -907,46 +903,57 @@ public final class RoleExperienceAndroidTest {
             onMain(() -> assertTrue(recreated.findViewById(R.id.role_page_body)
                     .findViewWithTag("contract_details:limits").isShown()));
             assertFalse(ControllerPinManager.isDomModeActive());
+            Map<String, Integer> expected = Map.of("com.android.chrome", 20, "com.android.vending", 10);
+            List<String> appLines = new ArrayList<>();
+            android.content.pm.PackageManager packages = context.getPackageManager();
+            for (Map.Entry<String, Integer> app : expected.entrySet()) {
+                String label = packages.getApplicationLabel(packages.getApplicationInfo(app.getKey(), 0)).toString();
+                appLines.add(context.getString(R.string.arrangement_app_allowance, label, app.getValue()));
+            }
+            androidx.test.espresso.Espresso.onView(androidx.test.espresso.matcher.ViewMatchers.withTagValue(
+                    org.hamcrest.Matchers.is("contract_details:limits")))
+                    .perform(com.subhub.app.NativeUiActions.revealAboveNavigation());
+            onMain(() -> {
+                ViewGroup detail = recreated.findViewById(R.id.role_page_body).findViewWithTag("contract_details:limits");
+                TextView individual = (TextView) detail.getChildAt(1);
+                List<String> lines = java.util.Arrays.asList(individual.getText().toString().split("\n"));
+                assertEquals(new LinkedHashSet<>(appLines), new LinkedHashSet<>(lines.subList(2, lines.size())));
+            });
             capture(recreated, "sub-contract-expanded-limits");
         }
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
-    public void contractScopePrecedesFeaturesAndTargetIdentityDoesNotDependOnGeneration() throws Exception {
+    public void contractShowsFeaturesWithoutAnAppsCardAndTargetIdentityDoesNotDependOnGeneration() throws Exception {
         PersonId first = new PersonId("remote_" + String.join("", Collections.nCopies(64, "a")) + "_first-generation");
         PersonId renamedGeneration = new PersonId("remote_" + String.join("", Collections.nCopies(64, "a")) + "_next-generation");
         PersonId second = new PersonId("remote_" + String.join("", Collections.nCopies(64, "b")) + "_first-generation");
         String firstLabel = ProfileViews.targetDiscriminator(context, first, "Pixel 8");
         assertEquals(firstLabel, ProfileViews.targetDiscriminator(context, renamedGeneration, "Pixel 8"));
         assertNotEquals(firstLabel, ProfileViews.targetDiscriminator(context, second, "Pixel 8"));
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<PersonActivity> page = ActivityScenario.launch(new Intent(context, PersonActivity.class)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, PersonId.LOCAL.value()))) {
             PersonActivity profile = resumed(PersonActivity.class);
             await(() -> hasTag(profile, "person_tab:contracts"));
             tapTag(profile, "person_tab:contracts");
-            await(() -> hasTag(profile, "person_contract_scope"));
+            await(() -> hasTag(profile, "person_contract_features"));
             onMain(() -> {
                 ViewGroup body = profile.findViewById(R.id.role_page_body);
-                View scope = body.findViewWithTag("person_contract_scope");
                 View features = body.findViewWithTag("person_contract_features");
-                assertNotNull(features);
-                assertTrue(body.indexOfChild(scope) < body.indexOfChild(features));
-                assertNotNull(scope.findViewWithTag("person_apps"));
-                assertNull(scope.findViewWithTag("person_duration"));
-                assertTrue(contains(scope, "Chrome"));
-                assertTrue(contains(scope, context.getPackageManager().getApplicationLabel(
-                        context.getPackageManager().getInstalledApplications(0).stream()
-                                .filter(info -> "com.android.vending".equals(info.packageName)).findFirst().get()).toString()));
+                assertNotNull(features.findViewWithTag("person_section:censor"));
+                assertNull(body.findViewWithTag("person_contract_scope"));
+                assertNull(body.findViewWithTag("person_apps"));
+                assertNull(body.findViewWithTag("person_duration"));
                 assertFalse(contains(body, context.getString(R.string.role_active_contract)));
-                assertFalse(contains(body, context.getString(R.string.role_app_time)));
+                assertNull(body.findViewById(R.id.profile_stats_allowances));
             });
         }
     }
 
     @Test @SdkSuppress(minSdkVersion = 29)
     public void profileChildrenRestoreTheirSectionAndBackReturnsToStatus() throws Exception {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<PersonActivity> scenario = ActivityScenario.launch(new Intent(context, PersonActivity.class)
                 .putExtra(PersonRoutes.EXTRA_PERSON_ID, PersonId.LOCAL.value()))) {
             for (String section : List.of("contracts", "connection")) {
@@ -968,7 +975,7 @@ public final class RoleExperienceAndroidTest {
 
     @Test @SdkSuppress(minSdkVersion = 29)
     public void appsRecreationKeepsTheSavedScopeAndStaleChoicesCannotWrite() throws Exception {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         AppModeManager assignments = new AppModeManager(context);
         Set<String> selected = Set.of("com.android.chrome", "com.android.vending");
         try (ActivityScenario<LocalAppsActivity> scenario = ActivityScenario.launch(new Intent(context, LocalAppsActivity.class)
@@ -1002,14 +1009,13 @@ public final class RoleExperienceAndroidTest {
     public void localContractEditorsRejectMissingRemoteAndSubTargets() {
         Map<String, ?> settings = new LinkedHashMap<>(new SettingsRepository(context).preferences().getAll());
         Map<String, ?> duration = new LinkedHashMap<>(context.getSharedPreferences("subhub_service_duration_ui", 0).getAll());
-        ControllerPinManager.enterDomMode();
-        for (Class<? extends Activity> type : List.of(LocalAppsActivity.class, ServiceDurationActivity.class)) {
+        ControllerWorkspaceTestFixture.selectDom();
+        for (Class<? extends Activity> type : List.of(LocalAppsActivity.class)) {
             assertEditorRejected(type, null);
             assertEditorRejected(type, "peer:synthetic-alex");
         }
         ControllerPinManager.enterSubMode();
         assertEditorRejected(LocalAppsActivity.class, PersonId.LOCAL.value());
-        assertEditorRejected(ServiceDurationActivity.class, PersonId.LOCAL.value());
         assertEquals(settings, new SettingsRepository(context).preferences().getAll());
         assertEquals(duration, context.getSharedPreferences("subhub_service_duration_ui", 0).getAll());
     }
@@ -1036,28 +1042,17 @@ public final class RoleExperienceAndroidTest {
         AtomicReference<Boolean> ready = new AtomicReference<>(false);
         onMain(() -> {
             View view = activity.getWindow().getDecorView().findViewWithTag("achievement_preview");
-            if (!(view instanceof ViewGroup)) return;
-            ViewGroup preview = (ViewGroup) view;
-            if (preview.getChildCount() < 3 || !(preview.getChildAt(2) instanceof ViewGroup)) return;
-            ready.set(((ViewGroup) preview.getChildAt(2)).getChildCount() == 3);
+            if (view == null) return;
+            ready.set(view.findViewWithTag("home_card_header") != null
+                    && view.findViewWithTag("achievement_next") != null);
         });
         return ready.get();
     }
     private boolean childReady(PersonActivity activity, String section) {
-        if ("contracts".equals(section)) return hasTag(activity, "person_apps");
+        if ("contracts".equals(section)) return hasTag(activity, "person_contract_features");
         return bodyContains(activity, context.getString(R.string.role_device));
     }
 
-    private static void assertContractIcons(Activity activity) {
-        View root = activity.findViewById(android.R.id.content);
-        for (String name : List.of("com.android.chrome", "com.android.vending")) {
-            android.widget.ImageView icon = root.findViewWithTag("contract_app_icon:" + name);
-            assertNotNull("Selected contract app has its own icon row", icon);
-            assertNotNull(icon.getDrawable());
-            assertEquals(PersonUi.dp(activity, 32), icon.getLayoutParams().width);
-            assertEquals(View.IMPORTANT_FOR_ACCESSIBILITY_NO, icon.getImportantForAccessibility());
-        }
-    }
 
     private void assertChildHasNoSession(PersonActivity activity) {
         onMain(() -> {

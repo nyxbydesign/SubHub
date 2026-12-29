@@ -8,7 +8,6 @@ public interface ConnectionUi {
     void openPairing(Activity activity);
     void openConnection(Activity activity, PersonId personId);
     default void openPairing(Activity activity, boolean asDom) { openPairing(activity); }
-    default void bindSessionDuration(Activity activity, LinearLayout parent, PersonSnapshot person) {}
     /** Return true when this provider composes the complete session action row. */
     default boolean bindSessionControls(Activity activity, LinearLayout parent, PersonSnapshot person) { return false; }
     default void openStats(Activity activity, PersonId personId) {}

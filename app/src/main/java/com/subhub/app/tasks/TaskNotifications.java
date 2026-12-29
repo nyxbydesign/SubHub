@@ -16,6 +16,19 @@ import static com.subhub.app.notifications.NotificationPreferences.*;
 /** Notices consume only committed, relationship-scoped task effects. */
 final class TaskNotifications {
     private TaskNotifications() { }
+
+    static String schedule(Context context, TaskDefinition task, java.time.LocalDate date) {
+        java.time.format.DateTimeFormatter format = java.time.format.DateTimeFormatter
+                .ofLocalizedDateTime(java.time.format.FormatStyle.SHORT)
+                .withLocale(context.getResources().getConfiguration().getLocales().get(0)).withZone(task.zone);
+        String title = NotificationText.clean(task.title);
+        String start = format.format(task.start(date));
+        String text = task.hasDeadline()
+                ? context.getString(R.string.notification_task_schedule, title, start, format.format(task.end(date)))
+                : context.getString(R.string.notification_task_schedule_no_deadline, title, start);
+        return text + " · " + task.zone.getId();
+    }
+
     static int title(TaskStore.Effect effect) {
         if (effect.kind.equals("sub_started")) return R.string.notification_task_started;
         return switch (effect.action.kind) {
@@ -38,12 +51,9 @@ final class TaskNotifications {
             TaskDefinition task = effect.action.definition;
             if (task == null) task = engine.occurrence(effect.action.taskId, effect.action.date, effect.action.at).task;
             java.time.LocalDate date = effect.action.date == null ? task.firstStart.toLocalDate() : effect.action.date;
-            java.util.Locale locale = context.getResources().getConfiguration().getLocales().get(0);
-            java.time.format.DateTimeFormatter format = java.time.format.DateTimeFormatter.ofLocalizedDateTime(java.time.format.FormatStyle.SHORT).withLocale(locale).withZone(task.zone);
-            String schedule = context.getString(R.string.notification_task_schedule, NotificationText.clean(task.title),
-                    format.format(task.start(date)), format.format(task.end(date))) + " · " + task.zone.getId();
-            if (effect.action.kind == TaskAction.Kind.CANCEL_SERIES)
-                schedule = context.getString(R.string.notification_task_series_cancelled, NotificationText.clean(task.title));
+            String schedule = effect.action.kind == TaskAction.Kind.CANCEL_SERIES
+                    ? context.getString(R.string.notification_task_series_cancelled, NotificationText.clean(task.title))
+                    : schedule(context, task, date);
             Intent open = new Intent(context, TasksActivity.class).putExtra(PersonRoutes.EXTRA_PERSON_ID, PersonId.LOCAL.value())
                     .setData(new Uri.Builder().scheme("subhub").authority("task-notice").appendPath(target.scope).appendPath(effect.id).build());
             PendingIntent destination = PendingIntent.getActivity(context, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);

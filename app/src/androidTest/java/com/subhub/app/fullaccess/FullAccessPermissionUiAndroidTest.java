@@ -2,6 +2,7 @@ package com.subhub.app.fullaccess;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -9,6 +10,8 @@ import static org.junit.Assert.fail;
 import android.Manifest;
 import android.content.Context;
 import android.os.SystemClock;
+import android.view.View;
+import android.widget.CompoundButton;
 import com.subhub.app.people.ProfileEditorActivity;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -38,18 +41,24 @@ public final class FullAccessPermissionUiAndroidTest {
         assertFalse(FullAccessGrant.isLocallyEnabled(context));
     }
 
-    @Test public void openingSubSetupWithoutHardcoreHidesBlackmailAndShowsNoPermissionPrompt() {
+    @Test public void openingSubSetupWithoutHardcoreShowsBlockedDeviceAccessWithoutChangingConsent() {
         int sms = context.checkSelfPermission(Manifest.permission.READ_SMS);
         int contacts = context.checkSelfPermission(Manifest.permission.READ_CONTACTS);
         try (ActivityScenario<ProfileEditorActivity> scenario = ActivityScenario.launch(ProfileEditorActivity.class)) {
             awaitSetup(scenario);
             scenario.onActivity(activity -> {
                 assertTrue(activity.hasWindowFocus());
-                assertNull(activity.findViewById(android.R.id.content).findViewWithTag("sub_feature:blackmail"));
+                CompoundButton toggle = activity.findViewById(android.R.id.content).findViewWithTag("sub_feature:blackmail");
+                assertNotNull(toggle);
+                assertTrue(((View) toggle.getParent()).getAlpha() < 1f);
+                assertFalse(toggle.isChecked());
+                toggle.performClick();
+                assertFalse(toggle.isChecked());
                 assertNull(activity.findViewById(android.R.id.content).findViewWithTag("full_access_toggle"));
                 assertNull(activity.findViewById(android.R.id.content).findViewWithTag("full_access_guide"));
                 assertNull(activity.findViewById(android.R.id.content).findViewWithTag("full_access_permission:sms_access"));
             });
+            assertFalse(FullAccessGrant.isLocallyEnabled(context));
             assertEquals(sms, context.checkSelfPermission(Manifest.permission.READ_SMS));
             assertEquals(contacts, context.checkSelfPermission(Manifest.permission.READ_CONTACTS));
         }

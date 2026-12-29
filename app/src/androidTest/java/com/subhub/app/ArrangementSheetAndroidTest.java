@@ -1,5 +1,7 @@
 package com.subhub.app;
 
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
+
 import static org.junit.Assert.*;
 
 import android.graphics.Bitmap;
@@ -22,7 +24,7 @@ public final class ArrangementSheetAndroidTest {
 
     @Test public void walletBackReturnsToOverviewAndArtworkCanBeReviewed() {
         boolean originalDom = com.subhub.app.security.ControllerPinManager.isDomModeActive();
-        com.subhub.app.security.ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<com.subhub.app.penance.PenanceActivity> scenario =
                 ActivityScenario.launch(com.subhub.app.penance.PenanceActivity.class)) {
             scenario.onActivity(activity -> {

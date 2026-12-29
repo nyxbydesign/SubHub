@@ -22,6 +22,12 @@ public final class ContractAppList {
 
     static int count(PersonSnapshot.Section section) { return rows(section).size(); }
 
+    static String commaSeparatedLabels(PersonSnapshot.Section section) {
+        java.util.List<String> labels = new java.util.ArrayList<>();
+        for (PersonSnapshot.App app : rows(section)) if (!app.label.isBlank()) labels.add(app.label);
+        return String.join(", ", labels);
+    }
+
     private static java.util.List<PersonSnapshot.App> rows(PersonSnapshot.Section section) {
         java.util.List<PersonSnapshot.App> apps = section.apps;
         if (apps.isEmpty()) {

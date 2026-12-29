@@ -2,6 +2,7 @@ package com.subhub.app.capture.export;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import com.subhub.app.overlay.CensorPhrases;
 import com.subhub.app.settings.SettingsRepository;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -25,8 +26,11 @@ public final class ExportSettings {
     }
     public static void reset(Context context) {
         SharedPreferences.Editor target = context.getSharedPreferences(STORE, Context.MODE_PRIVATE).edit().clear();
-        for (Map.Entry<String, ?> entry : new SettingsRepository(context).preferences().getAll().entrySet())
+        SettingsRepository live = new SettingsRepository(context);
+        for (Map.Entry<String, ?> entry : live.preferences().getAll().entrySet())
             if (allowed(entry.getKey())) put(target, entry.getKey(), entry.getValue());
+        target.putBoolean(SettingsRepository.KEY_SHOW_TEXT,
+                !CensorPhrases.build(live.phraseCategories(), live.customPhrases()).isEmpty());
         if (!target.putBoolean("initialized", true).commit()) throw new IllegalStateException("Could not save export settings");
     }
     public static boolean allowed(String key) { return KEYS.contains(key) || SettingsRepository.palettePreferenceKeys().contains(key); }

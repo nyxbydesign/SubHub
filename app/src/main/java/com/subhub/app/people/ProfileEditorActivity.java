@@ -10,6 +10,7 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import com.subhub.app.R;
 import com.subhub.app.util.AsyncUiScope;
 import com.subhub.app.util.PreferencePage;
+import com.subhub.app.util.SubHubNavigation;
 
 /** Profile edits remain a local draft until Save; the picker grants only the selected image. */
 public final class ProfileEditorActivity extends PreferencePage {
@@ -81,9 +82,9 @@ public final class ProfileEditorActivity extends PreferencePage {
             avatar = ""; renderAvatar(); buttons();
         }, false);
         remove.setTag("profile_avatar_remove");
-        TextView nameLabel = fieldLabel(form, getString(dom ? R.string.profile_dom_name : R.string.profile_sub_name));
+        TextView nameLabel = fieldLabel(form, getString(R.string.profile_names_title));
         nameLabel.setTag("profile_name_label");
-        name = input(form, dom ? R.string.profile_dom_name : R.string.profile_sub_name,
+        name = input(form, R.string.profile_names_title,
                 android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_WORDS);
         name.setTag(dom ? "profile_name:dom" : "profile_name:sub");
         linkDraftLabel(nameLabel, name);
@@ -133,6 +134,7 @@ public final class ProfileEditorActivity extends PreferencePage {
         save = PersonUi.action(formActions, R.string.profile_save, this::save, true); save.setTag("profile_save");
         PersonUi.action(formActions, android.R.string.cancel, this::finish, false).setTag("profile_cancel");
         renderAvatar(); buttons();
+        if (!internal) SubHubNavigation.attachSecondary(this, (View) page.getParent(), SubHubNavigation.Screen.SECONDARY);
         com.subhub.app.util.InputFocusPolicy.openActivityForReading(this);
     }
 

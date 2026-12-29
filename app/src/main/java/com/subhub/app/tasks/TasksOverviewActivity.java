@@ -1,5 +1,6 @@
 package com.subhub.app.tasks;
 
+import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
 import android.widget.LinearLayout;
@@ -21,6 +22,7 @@ public final class TasksOverviewActivity extends RolePage {
     private final java.util.Map<PersonId, LinearLayout> cards = new java.util.LinkedHashMap<>();
     private final java.util.Map<PersonId, List<Object>> signatures = new java.util.HashMap<>();
     private TaskStore.Observation taskObservation, internalObservation;
+    private AutoCloseable rosterObservation;
     private final android.os.Handler clock = new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -31,6 +33,7 @@ public final class TasksOverviewActivity extends RolePage {
 
     @Override protected void onResume() {
         taskObservation = TaskRuntime.get(this).store.observe(this::refresh);
+        rosterObservation = com.subhub.app.remote.RemoteUi.observePresence(this::refresh);
         super.onResume();
         clock.postDelayed(tick, 30_000);
     }
@@ -44,11 +47,18 @@ public final class TasksOverviewActivity extends RolePage {
         return ControllerPinManager.isDomWorkspaceUnlocked() && DeviceRolePreferences.supportsDom(this);
     }
 
+    /** Reuse Overview's roster to route immediately. TasksActivity verifies it before showing task data. */
+    public static Intent singleSubIntent(Activity activity, RelationshipPresentation.Access access,
+            PersonId person, String internalGeneration, long controllerRevision) {
+        return DummySubPreview.ID.equals(person)
+                ? TasksMainTarget.demoIntent(activity, internalGeneration, controllerRevision)
+                : TasksMainTarget.intent(activity, person, controllerRevision, edge(access, person));
+    }
+
     @Override protected void refresh() {
         long epoch = ++rosterEpoch;
         data.cancel("tasks-overview-open");
         if (!allowed()) { body.removeAllViews(); return; }
-        loading();
         android.content.Context app = getApplicationContext();
         PersonRepository people = People.repository(app);
         java.util.Locale locale = getResources().getConfiguration().getLocales().get(0);
@@ -57,13 +67,14 @@ public final class TasksOverviewActivity extends RolePage {
             RelationshipPresentation.Access access = RelationshipPanel.readAccess(app);
             InternalRoster.Rows targets = InternalRoster.append(app, RelationshipPanel.roster(app, people, access, locale), true);
             List<Summary> result = new ArrayList<>();
+            boolean selectDirectly = targets.size() == 1;
             for (PersonSnapshot person : targets) {
                 if (!ControllerPinManager.isDomWorkspaceUnlocked() || !DeviceRolePreferences.supportsDom(app)
                         || domRevision != ControllerPinManager.domWorkspaceRevision()
                         || !access.current(RelationshipUi::provider))
                     throw new IllegalStateException("Tasks context changed");
                 Summary summary = new Summary(person, edge(access, person.id));
-                try {
+                if (!selectDirectly) try {
                     TaskRepository tasks = new TaskRepository(app, person.id);
                     summary.supported = tasks.supported();
                     summary.allowed = tasks.allowed();
@@ -75,6 +86,8 @@ public final class TasksOverviewActivity extends RolePage {
                 } catch (Exception unavailable) { summary.failed = true; }
                 result.add(summary);
             }
+            // A direct route is checked again by the destination before it can disclose task data.
+            if (selectDirectly) return new Roster(access, result, epoch, domRevision, targets.generation);
             // Counts may outlive an unlink/relink under the same provider. Reobserve after all Store work.
             RelationshipPresentation.Access fresh = RelationshipPanel.readAccess(app);
             if (fresh.provider != access.provider || fresh.legacy != access.legacy)
@@ -100,6 +113,16 @@ public final class TasksOverviewActivity extends RolePage {
         }, loaded -> {
             if (!current(loaded)) return;
             displayedRoster = loaded;
+            if (loaded.summaries.size() == 1) {
+                Summary only = loaded.summaries.get(0);
+                Intent direct = singleSubIntent(this, loaded.access, only.person.id,
+                        loaded.internalGeneration, loaded.domRevision);
+                if (direct == null) { refresh(); return; }
+                startActivity(direct);
+                finish();
+                overridePendingTransition(0, 0);
+                return;
+            }
             if (internalObservation != null) { internalObservation.close(); internalObservation = null; }
             if (!loaded.internalGeneration.isEmpty())
                 internalObservation = new TaskRepository(app, DummySubPreview.ID).observe(this::refresh);
@@ -163,7 +186,7 @@ public final class TasksOverviewActivity extends RolePage {
     }
 
     private boolean current(Roster loaded) {
-        if (loaded.epoch != rosterEpoch) return false;
+        if (loaded.epoch != rosterEpoch || isFinishing()) return false;
         if (!allowed()) { body.removeAllViews(); return false; }
         if (loaded.domRevision != ControllerPinManager.domWorkspaceRevision()
                 || !loaded.access.current(RelationshipUi::provider)
@@ -234,6 +257,10 @@ public final class TasksOverviewActivity extends RolePage {
 
     @Override protected void onPause() {
         if (taskObservation != null) { taskObservation.close(); taskObservation = null; }
+        if (rosterObservation != null) {
+            try { rosterObservation.close(); } catch (Exception ignored) { }
+            rosterObservation = null;
+        }
         if (internalObservation != null) { internalObservation.close(); internalObservation = null; }
         clock.removeCallbacks(tick);
         ++rosterEpoch;

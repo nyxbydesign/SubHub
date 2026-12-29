@@ -11,6 +11,16 @@ import java.util.List;
 public final class TextDetectionCoordinateMapper {
     private TextDetectionCoordinateMapper() {}
 
+    public record CaptureBasis(int width, int height) { }
+
+    /** Until the first capture provides both dimensions, native text stays in screen space. */
+    public static CaptureBasis captureOrScreen(int captureWidth, int captureHeight, int screenWidth, int screenHeight) {
+        return hasCaptureBasis(captureWidth, captureHeight)
+                ? new CaptureBasis(captureWidth, captureHeight) : new CaptureBasis(screenWidth, screenHeight);
+    }
+
+    public static boolean hasCaptureBasis(int width, int height) { return width > 1 && height > 1; }
+
     public static List<Detection> screenToCapture(
             List<Detection> source,
             int screenWidth,

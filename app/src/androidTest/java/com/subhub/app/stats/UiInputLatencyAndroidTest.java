@@ -19,6 +19,7 @@ import com.subhub.app.MainActivity;
 import com.subhub.app.R;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.*;
 
 import org.json.*;
@@ -49,7 +50,7 @@ public class UiInputLatencyAndroidTest {
         Context context = instrument.getTargetContext();
         Application app = (Application) context.getApplicationContext();
         OnboardingState.complete(context);
-        ControllerPinManager.setPin(context, "2468");
+        ControllerWorkspaceTestFixture.setPin(context, "2468");
         new FeatureModuleManager(context).save(true, true, true, false);
         Application.ActivityLifecycleCallbacks observer =
                 new Application.ActivityLifecycleCallbacks() {

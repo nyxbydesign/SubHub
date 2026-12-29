@@ -4,10 +4,12 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.LocaleList;
 import android.os.SystemClock;
 import android.text.InputFilter;
 import android.text.InputType;
@@ -25,8 +27,10 @@ import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import com.subhub.app.R;
+import com.subhub.app.util.LocaleHelper;
+import java.util.Locale;
 
-/** Edits a history entry in isolation from the receiving app. */
+/** Adds or edits clipboard text in isolation from the receiving app. */
 public final class GagClipboardEditActivity extends Activity {
     private static Edit pending;
     private Edit editing;
@@ -41,7 +45,7 @@ public final class GagClipboardEditActivity extends Activity {
         Edit(GagClipboard clipboard, GagClipboard.Entry entry) {
             this.clipboard = clipboard;
             this.entry = entry;
-            draft = entry.text();
+            draft = entry == null ? "" : entry.text();
         }
     }
 
@@ -58,10 +62,24 @@ public final class GagClipboardEditActivity extends Activity {
         }
     }
 
+    @Override protected void attachBaseContext(Context base) {
+        if (Build.VERSION.SDK_INT < 33) {
+            String language = LocaleHelper.getLanguage(base);
+            if (!"system".equals(language)) {
+                // Framework activities on these releases do not receive AppCompat's locale override.
+                Configuration override = new Configuration();
+                override.setLocales(new LocaleList(Locale.forLanguageTag(language)));
+                base = base.createConfigurationContext(override);
+            }
+        }
+        super.attachBaseContext(base);
+    }
+
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         editing = pending;
-        if (editing == null || !editing.clipboard.contains(editing.entry, SystemClock.elapsedRealtime())) {
+        if (editing == null || (editing.entry != null
+                && !editing.clipboard.contains(editing.entry, SystemClock.elapsedRealtime()))) {
             finish();
             return;
         }
@@ -83,7 +101,7 @@ public final class GagClipboardEditActivity extends Activity {
         scroll.addView(content, new ScrollView.LayoutParams(-1, -2));
 
         TextView title = new TextView(this);
-        title.setText(R.string.gag_clipboard_edit);
+        title.setText(editing.entry == null ? R.string.gag_clipboard_add_text : R.string.gag_clipboard_edit);
         title.setTextAppearance(R.style.TextAppearance_SubHub_Section);
         ViewCompat.setAccessibilityHeading(title, true);
         content.addView(title, new LinearLayout.LayoutParams(-1, -2));
@@ -157,11 +175,14 @@ public final class GagClipboardEditActivity extends Activity {
         String text = input.getText().toString();
         if (!GagClipboard.validText(text)) {
             input.setError(getString(R.string.gag_clipboard_text_required));
-        } else if (editing.clipboard.edit(editing.entry, text, System.currentTimeMillis(), SystemClock.elapsedRealtime())) {
-            finish();
-        } else {
-            input.setError(getString(R.string.gag_clipboard_change_failed));
+            return;
         }
+        long wallNow = System.currentTimeMillis();
+        long elapsedNow = SystemClock.elapsedRealtime();
+        boolean saved = editing.entry == null ? editing.clipboard.addText(text, wallNow, elapsedNow)
+                : editing.clipboard.edit(editing.entry, text, wallNow, elapsedNow);
+        if (saved) finish();
+        else input.setError(getString(R.string.gag_clipboard_change_failed));
     }
 
     @Override protected void onStop() {

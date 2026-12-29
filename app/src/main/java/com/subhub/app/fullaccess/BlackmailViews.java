@@ -17,6 +17,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.appcompat.widget.AppCompatButton;
+import androidx.core.view.OneShotPreDrawListener;
 import androidx.core.view.ViewCompat;
 import com.subhub.app.R;
 import com.subhub.app.people.PersonUi;
@@ -57,60 +58,17 @@ final class BlackmailViews {
         return card;
     }
 
-    static LinearLayout entryRow(LinearLayout parent) {
-        Context context = parent.getContext();
-        LinearLayout row = new LinearLayout(context);
-        row.setBaselineAligned(false);
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
-        size.bottomMargin = dp(context, 10);
-        parent.addView(row, size);
-        return row;
-    }
-
-    static void entry(LinearLayout parent, int label, int resource, String scope, Runnable open) {
-        Context context = parent.getContext();
-        LinearLayout tile = PersonUi.column(context);
-        tile.setTag("blackmail_entry:" + scope);
-        tile.setMinimumHeight(dp(context, 106));
-        int padding = dp(context, 12);
-        tile.setPaddingRelative(padding, padding, padding, padding);
-        tile.setBackgroundResource(R.drawable.bg_card);
-        tile.setForeground(ripple(context, null));
-        tile.setFocusable(true);
-        ViewCompat.setScreenReaderFocusable(tile, true);
-        tile.setOnClickListener(view -> open.run());
-
-        FrameLayout badge = new FrameLayout(context);
-        int badgeColor = switch (scope) {
-            case "contacts", "files" -> R.color.blackmail_entry_iris;
-            case "notifications", "screen" -> R.color.blackmail_entry_rose;
-            default -> R.color.blackmail_entry_violet;
-        };
-        badge.setBackground(shape(context, badgeColor, 14));
-        badge.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
-        ImageView glyph = icon(context, resource, R.color.text_primary);
-        glyph.setTag("blackmail_entry_icon");
-        glyph.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        glyph.setPadding(0, 0, 0, 0);
-        badge.addView(glyph, new FrameLayout.LayoutParams(dp(context, 22), dp(context, 22), Gravity.CENTER));
-        FrameLayout icons = new FrameLayout(context);
-        icons.addView(badge, new FrameLayout.LayoutParams(dp(context, 44), dp(context, 44), Gravity.START));
-        ImageView arrow = icon(context, R.drawable.ic_overview_chevron, R.color.accent_text);
-        icons.addView(arrow, new FrameLayout.LayoutParams(dp(context, 18), dp(context, 18),
-                Gravity.END | Gravity.CENTER_VERTICAL));
-        tile.addView(icons, new LinearLayout.LayoutParams(-1, dp(context, 44)));
-
-        TextView title = text(context, context.getText(label), R.dimen.ui_text_section, R.color.text_primary, true);
-        LinearLayout.LayoutParams titleSize = new LinearLayout.LayoutParams(-1, -2);
-        titleSize.topMargin = dp(context, 6);
-        tile.addView(title, titleSize);
-        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -1, 1);
-        if (parent.getChildCount() > 0) size.setMarginStart(dp(context, 10));
-        parent.addView(tile, size);
-    }
-
     static LinearLayout row(LinearLayout parent, CharSequence title, CharSequence detail, int icon,
             boolean initials, Bitmap photo, Runnable open) {
+        return row(parent, title, detail, icon, initials, photo, open, false);
+    }
+
+    static LinearLayout contact(LinearLayout parent, String title, String detail, Bitmap photo) {
+        return row(parent, title, detail, 0, true, photo, null, true);
+    }
+
+    private static LinearLayout row(LinearLayout parent, CharSequence title, CharSequence detail,
+            int icon, boolean initials, Bitmap photo, Runnable open, boolean expandDetails) {
         Context context = parent.getContext();
         LinearLayout row = horizontal(context);
         row.setMinimumHeight(dp(context, 48));
@@ -124,23 +82,59 @@ final class BlackmailViews {
             description.setMaxLines(2);
             description.setEllipsize(TextUtils.TruncateAt.END);
             copy.addView(description, new LinearLayout.LayoutParams(-1, -2));
+            if (expandDetails) {
+                description.setTag("blackmail_contact_details");
+                OneShotPreDrawListener.add(description, () -> addDetailDisclosure(row, description));
+            }
         }
         row.addView(copy, new LinearLayout.LayoutParams(0, -2, 1));
         if (open != null) {
-            ImageView chevron = icon(context, R.drawable.ic_overview_chevron, R.color.accent_text);
-            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(context, 16), dp(context, 16));
-            size.setMarginStart(dp(context, 8));
-            row.addView(chevron, size);
-            row.setOnClickListener(view -> open.run());
-            row.setFocusable(true);
-            row.setForeground(ripple(context, null));
-            ViewCompat.setScreenReaderFocusable(row, true);
+            addChevron(row);
+            clickable(row, open);
         }
         parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
         return row;
     }
 
+    private static void addDetailDisclosure(LinearLayout row, TextView details) {
+        android.text.Layout layout = details.getLayout();
+        if (layout == null || layout.getLineCount() == 0
+                || layout.getEllipsisCount(layout.getLineCount() - 1) == 0) return;
+        ImageView chevron = addChevron(row);
+        chevron.setRotation(90);
+        chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        ViewCompat.setStateDescription(row, row.getContext().getString(R.string.section_collapsed));
+        clickable(row, () -> {
+            boolean expanded = details.getMaxLines() == 2;
+            details.setMaxLines(expanded ? Integer.MAX_VALUE : 2);
+            details.setEllipsize(expanded ? null : TextUtils.TruncateAt.END);
+            chevron.setRotation(expanded ? -90 : 90);
+            ViewCompat.setStateDescription(row, row.getContext().getString(
+                    expanded ? R.string.section_expanded : R.string.section_collapsed));
+        });
+    }
+
+    private static ImageView addChevron(LinearLayout row) {
+        Context context = row.getContext();
+        ImageView chevron = icon(context, R.drawable.ic_overview_chevron, R.color.accent_text);
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(dp(context, 16), dp(context, 16));
+        size.setMarginStart(dp(context, 8));
+        row.addView(chevron, size);
+        return chevron;
+    }
+
+    private static void clickable(LinearLayout row, Runnable open) {
+        row.setOnClickListener(view -> open.run());
+        row.setFocusable(true);
+        row.setForeground(ripple(row.getContext(), null));
+        ViewCompat.setScreenReaderFocusable(row, true);
+    }
+
     static void notification(LinearLayout parent, JSONObject item, boolean showApp, String localPackage) {
+        notification(parent, item, showApp, localPackage, "");
+    }
+
+    static void notification(LinearLayout parent, JSONObject item, boolean showApp, String localPackage, String appIcon) {
         Context context = parent.getContext();
         String app = notificationText(item, "title");
         String title = notificationText(item, "notificationTitle");
@@ -154,7 +148,7 @@ final class BlackmailViews {
         ViewCompat.setScreenReaderFocusable(row, true);
         parent.addView(row, new LinearLayout.LayoutParams(-1, -2));
         Object notificationIcon = item.opt("notificationIcon");
-        addNotificationIcon(row, notificationIcon instanceof String encoded ? encoded : "", localPackage);
+        addNotificationIcon(row, appIcon, notificationIcon instanceof String encoded ? encoded : "", localPackage);
         LinearLayout details = PersonUi.column(context);
         row.addView(details, new LinearLayout.LayoutParams(0, -2, 1));
         if (showApp && !app.isEmpty())
@@ -173,7 +167,7 @@ final class BlackmailViews {
                     R.dimen.ui_text_caption, R.color.text_secondary, false);
     }
 
-    private static void addNotificationIcon(LinearLayout row, String encoded, String localPackage) {
+    private static void addNotificationIcon(LinearLayout row, String appIcon, String encoded, String localPackage) {
         Context context = row.getContext();
         FrameLayout badge = new FrameLayout(context);
         badge.setBackground(shape(context, R.color.control_checked_surface, 11));
@@ -187,7 +181,8 @@ final class BlackmailViews {
         icon.setTag("blackmail_notification_icon");
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         badge.addView(icon, new FrameLayout.LayoutParams(dp(context, 22), dp(context, 22), Gravity.CENTER));
-        Bitmap bitmap = decodeNotificationIcon(encoded);
+        Bitmap bitmap = decodeNotificationIcon(appIcon);
+        if (bitmap == null) bitmap = decodeNotificationIcon(encoded);
         if (bitmap != null) {
             icon.setImageTintList(null);
             icon.setImageBitmap(bitmap);
@@ -196,7 +191,7 @@ final class BlackmailViews {
         }
     }
 
-    private static Bitmap decodeNotificationIcon(String encoded) {
+    static Bitmap decodeNotificationIcon(String encoded) {
         if (encoded.isEmpty() || encoded.length() > 2048) return null;
         try {
             byte[] png = Base64.decode(encoded, Base64.NO_WRAP);
@@ -230,7 +225,7 @@ final class BlackmailViews {
         parent.addView(line, new LinearLayout.LayoutParams(-1, dp(parent.getContext(), 1)));
     }
 
-    static void action(LinearLayout parent, int label, Runnable click, boolean emphasized) {
+    static AppCompatButton action(LinearLayout parent, int label, Runnable click, boolean emphasized) {
         Context context = parent.getContext();
         AppCompatButton button = new AppCompatButton(context);
         button.setText(label);
@@ -247,6 +242,7 @@ final class BlackmailViews {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
         params.topMargin = dp(context, 4);
         parent.addView(button, params);
+        return button;
     }
 
     static void fileDownload(LinearLayout row, CharSequence label, Runnable click) {
@@ -340,13 +336,20 @@ final class BlackmailViews {
         } catch (IllegalArgumentException invalid) { return null; }
     }
 
+    private static final int LEADING_EDGE_DP = 36;
+    private static final int LEADING_GAP_DP = 10;
+
+    static int rowTextInset(Context context) {
+        return dp(context, LEADING_EDGE_DP) + dp(context, LEADING_GAP_DP);
+    }
+
     private static void leading(LinearLayout row, Context context, int icon, CharSequence title, Bitmap photo) {
         FrameLayout chip = new FrameLayout(context);
         chip.setBackground(shape(context, R.color.control_checked_surface, 22));
         chip.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         chip.setClipToOutline(true);
-        LinearLayout.LayoutParams dimensions = new LinearLayout.LayoutParams(dp(context, 36), dp(context, 36));
-        dimensions.setMarginEnd(dp(context, 10));
+        LinearLayout.LayoutParams dimensions = new LinearLayout.LayoutParams(dp(context, LEADING_EDGE_DP), dp(context, LEADING_EDGE_DP));
+        dimensions.setMarginEnd(dp(context, LEADING_GAP_DP));
         row.addView(chip, dimensions);
         if (photo != null) {
             ImageView image = new ImageView(context);

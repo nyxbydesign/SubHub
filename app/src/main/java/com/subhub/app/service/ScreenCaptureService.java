@@ -118,7 +118,7 @@ public final class ScreenCaptureService extends Service {
                 if (destroyed) return;
                 if (DiagnosticsRepository.PREF_OVERLAY.equals(key)) {
                     refreshDiagnosticsOverlay();
-                } else reloadSettings();
+                } else refreshSettings(key);
             });
     private ScheduledExecutorService executor;
     private ExecutorService inferenceExecutor;
@@ -203,7 +203,8 @@ public final class ScreenCaptureService extends Service {
         observedScreenGeneration = screenGeneration;
         String observed = usable ? ScreenshotAccessibilityService.observedCensorForeground() : "";
         syncPopupParticipation(observed);
-        boolean eligible = !observed.isEmpty() && observed.equals(ForegroundAppState.snapshot().packageName)
+        boolean eligible = settings != null && settings.isMediaCensorEnabled()
+                && !observed.isEmpty() && observed.equals(ForegroundAppState.snapshot().packageName)
                 && new AppModeManager(this).shouldCensorForeground(observed);
         if (projectionRevoked || !isInstanceRunning() || !usable) {
             suspendCensorPipeline();
@@ -360,6 +361,17 @@ public final class ScreenCaptureService extends Service {
             if (owner == null || service == null || service.destroyed || !owner.equals(service.captureOwner)) return null;
             try { return owner.components.equals(components(context)) ? new StopTarget(owner) : null; }
             catch (IllegalArgumentException | ClassCastException corrupt) { return null; }
+        }
+    }
+
+    /** A recorded upgrade may look up only its original component identities. */
+    @Nullable public static StopTarget observedStopTarget(String statistics, String pact, String pause) {
+        synchronized (RuntimeSessionIdentity.LOCK) {
+            CaptureRunOwnership.Token owner = ownership.current();
+            ScreenCaptureService service = liveInstance;
+            if (owner == null || service == null || service.destroyed || !owner.equals(service.captureOwner)) return null;
+            return owner.components.equals(new CaptureRunOwnership.Components(statistics, pact, pause))
+                    ? new StopTarget(owner) : null;
         }
     }
 
@@ -540,7 +552,7 @@ public final class ScreenCaptureService extends Service {
         else {
             DeviceProjectionAttachment exact = managedAttachment;
             managedPreferences = new ManagedPreferences(key -> exact.postMain(() -> {
-                if (DiagnosticsRepository.PREF_OVERLAY.equals(key)) refreshDiagnosticsOverlay(); else reloadSettings();
+                if (DiagnosticsRepository.PREF_OVERLAY.equals(key)) refreshDiagnosticsOverlay(); else refreshSettings(key);
                 reconcileManagedRenderer(exact);
             }, () -> {}));
             managedPreferencesAttempted = true;
@@ -610,6 +622,10 @@ public final class ScreenCaptureService extends Service {
         }
         try (var admitted = com.subhub.app.runtime.AppRuntimeGateway.tryBeginLegacyWork(this)) {
             if (admitted == null) {
+                stopSelfResult(startId);
+                return START_NOT_STICKY;
+            }
+            if (!CommitmentManager.retireLegacyTimedSession(this)) {
                 stopSelfResult(startId);
                 return START_NOT_STICKY;
             }
@@ -739,6 +755,13 @@ public final class ScreenCaptureService extends Service {
                 });
             } catch (Exception error) { failDetectorTransition(error, DetectionEngine.resourceCleanupFailed(error)); }
         }
+    }
+
+    private void refreshSettings(String key) {
+        if (com.subhub.app.points.PointsFeaturePauses.REFRESH_KEY.equals(key)
+                || com.subhub.app.points.PointsFeaturePauses.CENSOR_REFRESH_KEY.equals(key)) {
+            reconcileCensorScreen();
+        } else reloadSettings();
     }
 
     private void reloadSettings() {
@@ -1050,7 +1073,8 @@ public final class ScreenCaptureService extends Service {
     public IBinder onBind(Intent intent) { return null; }
 
     private boolean censorConfigured() {
-        return !projectionRevoked && censorScreen != null && censorScreen.eligible() && settings != null && new AppModeManager(this)
+        return !projectionRevoked && censorScreen != null && censorScreen.eligible() && settings != null
+                && settings.isMediaCensorEnabled() && new AppModeManager(this)
                         .shouldCensorForeground(ForegroundAppState.snapshot().packageName);
     }
 
@@ -1158,9 +1182,7 @@ public final class ScreenCaptureService extends Service {
             try { if (!original.components.permitsCleanupOf(components(this))) return; }
             catch (IllegalArgumentException | ClassCastException corrupt) { return; }
             RuntimeSessionIdentity.Observed current = RuntimeSessionIdentity.observe(this, clock);
-            boolean pactRearm = current.pact && !current.paused;
-            if (pactRearm) new AppModeManager(this).setArmed(true);
-            notify = pactRearm || hardcore && new AppModeManager(this).isArmed() && !current.paused;
+            notify = hardcore && new AppModeManager(this).isArmed() && !current.paused;
             notificationScope = RuntimeSessionIdentity.componentObservation(this);
         }
         if (!notificationScope.isCurrent()) return;

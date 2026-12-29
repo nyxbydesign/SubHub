@@ -9,7 +9,7 @@
     android:layout_gravity="bottom"
     android:background="@drawable/bg_bottom_pill"
     android:elevation="12dp"
-    android:columnCount="4"
+    android:columnCount="5"
     android:orientation="horizontal"
     android:paddingStart="11dp"
     android:paddingEnd="11dp"
@@ -53,6 +53,13 @@
             android:contentDescription="@null" android:src="@drawable/ic_nav_tasks" />
         <TextView android:id="@+id/nav_tasks_label" style="@style/Widget.SubHub.BottomTabLabel"
             android:text="@string/tasks_title" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/nav_points" style="@style/Widget.SubHub.BottomTab"
+        android:contentDescription="@string/points_title" android:visibility="gone">
+        <ImageView android:id="@+id/nav_points_icon" style="@style/Widget.SubHub.BottomTabIcon"
+            android:contentDescription="@null" android:src="@drawable/ic_nav_points" />
+        <TextView android:id="@+id/nav_points_label" style="@style/Widget.SubHub.BottomTabLabel"
+            android:text="@string/points_title" />
     </LinearLayout>
     <LinearLayout android:id="@+id/nav_activity" style="@style/Widget.SubHub.BottomTab"
         android:contentDescription="@string/dom_activity_title" android:visibility="gone">

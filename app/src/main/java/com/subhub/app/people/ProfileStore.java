@@ -10,6 +10,13 @@ import com.subhub.app.security.DeviceRolePreferences;
 public final class ProfileStore {
     private ProfileStore() { }
 
+    public static synchronized boolean removeLocalDom(Context context) {
+        if (!DeviceRolePreferences.isLocalDomCleanupAuthorized(context)) return false;
+        SharedPreferences preferences = context.getSharedPreferences(ProfileNames.STORE, 0);
+        return preferences.edit().remove("dom").remove("dom_about").remove("dom_avatar")
+                .remove("dom_gender").remove("dom_age").commit();
+    }
+
     public static boolean mayEdit(Context context, boolean dom) {
         return dom ? DeviceRolePreferences.supportsDom(context)
                 && DeviceRolePreferences.isDomWorkspace(context) && (ControllerPinManager.isDomWorkspaceUnlocked()
@@ -53,7 +60,7 @@ public final class ProfileStore {
         return save(context, dom, name, about, avatar, previous.gender, previous.age);
     }
 
-    public static boolean save(Context context, boolean dom, String name, String about, String avatar, String gender, int age) {
+    public static synchronized boolean save(Context context, boolean dom, String name, String about, String avatar, String gender, int age) {
         if (!mayEdit(context, dom)) return false;
         ProfileData value = new ProfileData(name, about, avatar, gender, age);
         ProfileImages.requireValid(value.avatar);

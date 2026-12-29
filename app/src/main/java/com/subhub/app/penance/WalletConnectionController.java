@@ -290,8 +290,12 @@ public final class WalletConnectionController implements AutoCloseable {
         updatingAutoPay = false;
         String autoPayError = autoPay.lastError();
         boolean autoPayPaused = "PAUSED".equals(autoPay.status()) && !autoPayError.isEmpty();
-        binding.paypalAutoPayStatus.setVisibility(autoPayPaused ? View.VISIBLE : View.GONE);
-        if (autoPayPaused) {
+        boolean needsConsent = autoPay.requiresPermanentConsent();
+        binding.paypalAutoPayStatus.setVisibility(needsConsent || autoPayPaused ? View.VISIBLE : View.GONE);
+        if (needsConsent) {
+            UiIdentity.setTextIfChanged(binding.paypalAutoPayStatus,
+                    getString(R.string.paypal_auto_pay_review_permanent));
+        } else if (autoPayPaused) {
             UiIdentity.setTextIfChanged(binding.paypalAutoPayStatus,
                     getString(R.string.paypal_auto_pay_paused_status, autoPayError));
         }
@@ -546,6 +550,7 @@ public final class WalletConnectionController implements AutoCloseable {
             showMessage(R.string.paypal_auto_pay_link_first, Snackbar.LENGTH_SHORT);
             return;
         }
+        long reviewedControllerRevision = ControllerPinManager.domWorkspaceRevision();
         com.subhub.app.util.ThemedDialogs.builder(activity)
                 .setTitle(R.string.paypal_auto_pay_allow_title)
                 .setMessage(R.string.paypal_auto_pay_allow_body)
@@ -565,7 +570,11 @@ public final class WalletConnectionController implements AutoCloseable {
                 .setPositiveButton(
                         R.string.paypal_auto_pay_allow,
                         (dialog, which) -> {
-                            if (!autoPay.enable()) {
+                            if (!editingAllowed()) {
+                                refreshPayPalSandboxState();
+                                return;
+                            }
+                            if (!autoPay.enable(reviewedControllerRevision)) {
                                 showMessage(
                                         R.string.paypal_auto_pay_link_first,
                                         Snackbar.LENGTH_SHORT);

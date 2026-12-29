@@ -8,7 +8,7 @@ import com.subhub.app.BuildConfig;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.appmode.RuntimeSessionIdentity;
 import com.subhub.app.commitment.CommitmentManager;
-import com.subhub.app.commitment.PactDuration;
+import com.subhub.app.commitment.PermanentServiceClock;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.stats.StatsRepository;
 import java.time.ZoneId;
@@ -113,12 +113,9 @@ public final class RemoteSessionNative implements AutoCloseable {
     }
 
     static PreparedStart prepare(RemoteSessionCommands.Request request, RemoteSessionClock.Sample now) throws JSONException {
-        if (request.action != RemoteSessionCommands.Action.START) throw new IllegalArgumentException("Start preparation required");
-        long chosen = request.service.duration == -2
-                ? PactDuration.choose(request.service.minimum, request.service.maximum, new java.security.SecureRandom())
-                : request.service.duration;
-        return new PreparedStart(request, UUID.randomUUID().toString(), chosen == -1 ? "" : UUID.randomUUID().toString(),
-                chosen, now, ZoneId.systemDefault().getId(), PROCESS);
+        if (request.action != RemoteSessionCommands.Action.START || request.isTimedStart())
+            throw new IllegalArgumentException("Permanent Start required");
+        return new PreparedStart(request, UUID.randomUUID().toString(), "", -1, now, ZoneId.systemDefault().getId(), PROCESS);
     }
 
     static final class PreparedStop {
@@ -374,15 +371,20 @@ public final class RemoteSessionNative implements AutoCloseable {
     }
 
     Marker marker() throws JSONException {
-        String value = main.getString(MAIN_KEY, "");
+        return marker(main);
+    }
+    private static Marker marker(SharedPreferences values) throws JSONException {
+        String value = values.getString(MAIN_KEY, "");
         if (value.isEmpty()) return null;
         if (value.length() > 8192) throw new SecurityException("Native marker too large");
         return Marker.parse(new JSONObject(value));
     }
+
     private boolean flushMain() { return main.edit().putString("remote_native_main_fence", UUID.randomUUID().toString()).commit(); }
 
     /** Caller has already persisted this preparation and validated peer, consent, configuration and readiness. */
     boolean commitPreparedStart(PreparedStart prepared, RemoteSessionClock.Sample now) throws JSONException {
+        if (prepared.request.isTimedStart() || !CommitmentManager.retireLegacyTimedSession(context)) return false;
         synchronized (RuntimeSessionIdentity.LOCK) {
             Marker existing = marker();
             if (existing != null && existing.prepared.request.id.equals(prepared.request.id)
@@ -404,7 +406,6 @@ public final class RemoteSessionNative implements AutoCloseable {
             SharedPreferences.Editor edit = main.edit().putBoolean(AppModeManager.KEY_ARMED, true)
                     .putString(StatsRepository.NATIVE_OWNER_KEY, prepared.statistics.identity)
                     .putString(MAIN_KEY, RemoteProtocol.canonical(new Marker(prepared, false, false, null, 0).json()));
-            CommitmentManager.appendNativeStart(edit, prepared);
             boolean saved = edit.commit(); RuntimeSessionIdentity.changed();
             return saved && reconcileLocked();
         }
@@ -439,7 +440,80 @@ public final class RemoteSessionNative implements AutoCloseable {
             catch (JSONException | RuntimeException invalid) { return false; }
         }
     }
-    public static boolean beforeLocalStart(Context context) { return reconcile(context); }
+    /** Current remote permanent clock only. Closed or unqualified receipts return -1. */
+    public static long currentPermanentElapsedMillis(Context context, RemoteSessionClock.Sample now) {
+        synchronized (RuntimeSessionIdentity.LOCK) {
+            try {
+                RemoteSessionNative owner = get(context);
+                Marker marker = owner.marker();
+                if (marker == null || marker.ended || !marker.statisticsReady || marker.prepared.request.isTimedStart()
+                        || CommitmentManager.hasRetiringTimedSession(context)
+                        || !owner.main.getBoolean(AppModeManager.KEY_ARMED, false)
+                        || !owner.main.getString(AppModeManager.KEY_MANAGED_DEVICE_SESSION, "").isEmpty())
+                    return -1L;
+                PreparedStart start = marker.prepared;
+                if (!start.statistics.identity.equals(owner.main.getString(StatsRepository.NATIVE_OWNER_KEY, ""))
+                        || !PermanentServiceClock.matchesStatistics(context, start.statistics.identity, start.statistics.startedAt))
+                    return -1L;
+                return PermanentServiceClock.elapsedMillis(
+                        new RemoteSessionClock.Sample(start.statistics.startedAt, start.startedElapsed, start.boot), now);
+            } catch (JSONException | RuntimeException unavailable) {
+                return -1L;
+            }
+        }
+    }
+
+    /** A partner-started reward is available only to the same pairing that owns the session. */
+    public static boolean ownsPermanentSession(Context context, String statistics, RemoteStore.Peer peer) {
+        if (!Thread.holdsLock(RuntimeSessionIdentity.LOCK)) throw new IllegalStateException("Runtime transaction required");
+        try {
+            Marker marker = get(context).marker();
+            if (marker == null || marker.ended || !marker.prepared.statistics.identity.equals(statistics)
+                    || currentPermanentElapsedMillis(context, RemoteSessionClock.local()) < 0L) return false;
+            return peer == null || marker.prepared.request.sender.equals(peer.identity)
+                    && marker.prepared.request.generation.equals(peer.generation);
+        } catch (JSONException | RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    public static boolean matchesPermanentOwner(Context context, String statistics, long startedAt) {
+        if (!Thread.holdsLock(RuntimeSessionIdentity.LOCK)) throw new IllegalStateException("Runtime transaction required");
+        try {
+            RemoteSessionNative owner = get(context);
+            Marker marker = owner.marker();
+            return marker != null && !marker.ended && !marker.prepared.request.isTimedStart()
+                    && marker.prepared.statistics.startedAt == startedAt
+                    && marker.prepared.statistics.identity.equals(statistics)
+                    && statistics.equals(owner.main.getString(StatsRepository.NATIVE_OWNER_KEY, ""));
+        } catch (JSONException | RuntimeException invalid) { return false; }
+    }
+
+    /** Retire only the legacy finite native owner whose persisted pact, clock and statistics match. */
+    public static boolean appendTimedUpgradeEnd(Context context, SharedPreferences.Editor edit, String pact,
+            long startedAt, long endsAt, String statistics, long endedAt, RemoteSessionClock.Sample now) {
+        if (!Thread.holdsLock(RuntimeSessionIdentity.LOCK)) throw new IllegalStateException("Runtime transaction required");
+        try {
+            RemoteSessionNative owner = get(context);
+            Marker marker = owner.marker();
+            if (marker == null || marker.ended)
+                return owner.main.getString(StatsRepository.NATIVE_OWNER_KEY, "").isEmpty()
+                        || marker != null && marker.prepared.pactIdentity.equals(pact)
+                        && marker.prepared.statistics.identity.equals(owner.main.getString(StatsRepository.NATIVE_OWNER_KEY, ""));
+            PreparedStart start = marker.prepared;
+            if (!start.request.isTimedStart() || !start.pactIdentity.equals(pact) || start.endsAt != endsAt
+                    || start.statistics.startedAt != startedAt || !statistics.isEmpty() && !start.statistics.identity.equals(statistics)
+                    || !start.statistics.identity.equals(owner.main.getString(StatsRepository.NATIVE_OWNER_KEY, ""))) return false;
+            long duration = Math.max(0, endedAt - start.statistics.startedAt) / 1000;
+            RemoteSessionClock.Sample end = new RemoteSessionClock.Sample(endedAt, now.elapsed, now.boot);
+            edit.putString(MAIN_KEY, RemoteProtocol.canonical(new Marker(start, true, false, end, duration).json()));
+            return true;
+        } catch (JSONException | RuntimeException invalid) { return false; }
+    }
+
+    public static boolean beforeLocalStart(Context context) {
+        return CommitmentManager.retireLegacyTimedSession(context) && reconcile(context);
+    }
     public static boolean handlesStatisticsEnd(Context context) {
         synchronized (RuntimeSessionIdentity.LOCK) {
             try {

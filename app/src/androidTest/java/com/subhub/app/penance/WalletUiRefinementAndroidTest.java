@@ -17,6 +17,7 @@ import com.subhub.app.R;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.FeatureModuleManager;
 
 import org.junit.*;
@@ -33,8 +34,8 @@ public class WalletUiRefinementAndroidTest {
         assumeTrue(android.os.Build.MODEL.contains("sdk_gphone"));
         context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         OnboardingState.complete(context);
-        ControllerPinManager.setPin(context, "2468");
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.setPin(context, "2468");
+        ControllerWorkspaceTestFixture.selectDom();
         new FeatureModuleManager(context).save(true, true, true, false);
         new AppModeManager(context).save(true, Set.of("com.android.chrome"));
         context.getSharedPreferences(PenanceManager.PREFS_NAME, 0).edit().clear().commit();
@@ -145,6 +146,35 @@ public class WalletUiRefinementAndroidTest {
                         assertTrue(a.findViewById(R.id.wallet_overview).isShown());
                         assertFalse(a.findViewById(R.id.button_back).isShown());
                     });
+        }
+    }
+
+    @Test
+    public void onlyLocalControllerCanVerifyAnAmbiguousAutomaticCheckout() {
+        long now = System.currentTimeMillis();
+        PenanceManager.Settlement settlement = wallet.beginSettlement(now);
+        assertNotNull(settlement);
+        assertTrue(context.getSharedPreferences(PenanceManager.PREFS_NAME, 0).edit()
+                .putString("active_checkout_mode", PenanceManager.CheckoutMode.HARDCORE_AUTO.name())
+                .putString("active_paypal_boundary", "fixture").commit());
+        assertTrue(wallet.hasAmbiguousAutomaticCheckout());
+
+        Intent staleCancel = new Intent(Intent.ACTION_VIEW,
+                android.net.Uri.parse("subhubapp://paypal/checkout/cancel"), context, PenanceActivity.class);
+        try (ActivityScenario<PenanceActivity> scenario = ActivityScenario.launch(staleCancel)) {
+            scenario.onActivity(activity -> {
+                Button verify = activity.findViewById(R.id.button_confirm_payment);
+                assertTrue(verify.isShown());
+                assertEquals(activity.getString(R.string.paypal_recovery_verify), verify.getText().toString());
+                assertFalse(activity.findViewById(R.id.button_resume_checkout).isShown());
+                assertFalse(activity.findViewById(R.id.button_cancel_checkout).isShown());
+                assertEquals(settlement.getId(), wallet.getActiveSettlementId());
+                assertEquals(settlement.getAmountCents(), wallet.snapshot(now).getCheckoutCents());
+            });
+            ControllerPinManager.enterSubMode();
+            scenario.recreate();
+            scenario.onActivity(activity ->
+                    assertFalse(activity.findViewById(R.id.button_confirm_payment).isShown()));
         }
     }
 

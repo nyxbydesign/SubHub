@@ -32,8 +32,8 @@ import com.subhub.app.people.PersonId;
 import com.subhub.app.people.PersonRoutes;
 import com.subhub.app.people.People;
 import com.subhub.app.remote.RemoteFeature;
-import com.subhub.app.security.ControllerAuthenticator;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.KeyholderProvider;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
@@ -83,13 +83,12 @@ public final class TributeSettingsRestoreAndroidTest {
         }
         assertTrue("Do not override unavailable authority", feature.recoveryReady());
         assertEquals("Do not override a remote keyholder", KeyholderProvider.State.NONE, People.keyholder().state());
-        assertFalse("Do not replace paired credentials", new ControllerAuthenticator(context).isPaired());
         // Prepare the owned local credential instead of assuming runner setup.
         if (!ControllerPinManager.isConfigured(context))
-            assertTrue("Owned local PIN setup must be acknowledged", ControllerPinManager.setPin(context, "2468"));
-        assertTrue("Do not overwrite an unknown configured PIN", ControllerPinManager.verify(context, "2468"));
-        assertTrue("Use the declared controller-fixture runner", ControllerPinManager.hasCredentials(context));
-        ControllerPinManager.enterDomMode();
+            assertTrue("Owned local PIN setup must be acknowledged", ControllerWorkspaceTestFixture.setPin(context, "2468"));
+        assertTrue("Do not overwrite an unknown configured PIN", ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
+        assertTrue("Use the declared controller-fixture runner", ControllerPinManager.isConfigured(context));
+        ControllerWorkspaceTestFixture.selectDom();
         InstrumentationRegistry.getInstrumentation().getUiAutomation();
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
     }
@@ -105,7 +104,7 @@ public final class TributeSettingsRestoreAndroidTest {
                 try {
                     if (originalSettings != null) SharedPreferenceTestRestore.restore(settings, originalSettings);
                 } finally {
-                    if (originalDom) ControllerPinManager.enterDomMode();
+                    if (originalDom) ControllerWorkspaceTestFixture.selectDom();
                     else ControllerPinManager.enterSubMode();
                 }
             }

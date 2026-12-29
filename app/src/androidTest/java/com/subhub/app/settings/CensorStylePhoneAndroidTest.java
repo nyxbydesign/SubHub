@@ -16,6 +16,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.R;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.util.Map;
@@ -35,14 +36,14 @@ public final class CensorStylePhoneAndroidTest {
         preferences = new SettingsRepository(context).preferences();
         original = new java.util.LinkedHashMap<>(preferences.getAll());
         wasDom = ControllerPinManager.isDomModeActive();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         preferences.edit().putBoolean(FeatureModuleManager.KEY_CENSOR_ENABLED, true)
                 .putString(SettingsRepository.KEY_CENSOR_TYPE, "box")
                 .putBoolean(SettingsRepository.KEY_REVERSE_MODE, false).commit();
     }
     @After public void restore() {
         SharedPreferenceTestRestore.restore(preferences, original);
-        if (wasDom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+        if (wasDom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
     }
 
     @Test public void imageManagementOnlyAppearsForAnApplicableImageStyleAndSurvivesReopen() {

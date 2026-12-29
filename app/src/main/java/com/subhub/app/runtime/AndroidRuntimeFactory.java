@@ -564,15 +564,17 @@ final class AndroidRuntimeFactory implements RuntimeCaptureHost.Gateway, Interna
                     ||state.persisted.phase==RuntimeOwnerStore.Phase.STOPPING);
     }
     CompletableFuture<Boolean> endLocalDevice(RuntimeSessionIdentity.ComponentObservation expected,
-            long controllerRevision) {
+            long controllerRevision, boolean asSub) {
         Objects.requireNonNull(expected);
         return submitDevice(() -> {
             final DeviceAssembly exact;
             final CompletableFuture<Boolean> end = new CompletableFuture<>();
             synchronized (RuntimeSessionIdentity.LOCK) {
                 Binding selected = current;
+                boolean allowed = asSub ? com.subhub.app.security.ProtectionStopPolicy.allowsSubSessionEnd(physical)
+                        : ControllerPinManager.isDomModeActive();
                 if (selected == null || selected.device == null
-                        || !ControllerPinManager.isDomModeActive()
+                        || !allowed
                         || controllerRevision != ControllerPinManager.domWorkspaceRevision())
                     return CompletableFuture.completedFuture(false);
                 exact = selected.device;
@@ -735,6 +737,40 @@ final class AndroidRuntimeFactory implements RuntimeCaptureHost.Gateway, Interna
             selected.runtime.requestStop();
             if (selected.runtime.lifecycleNeedsAttention())
                 completion.completeExceptionally(new IllegalStateException("Demo End needs reconciliation"));
+            return completion;
+        }).thenCompose(answer -> answer);
+    }
+
+    CompletableFuture<Boolean> retireDemoForLocalDomRemoval(InternalSubData expected) {
+        return submitDevice(() -> {
+            if (data != expected || visibility != null || temporaryDemoBackend == null
+                    || !com.subhub.app.security.DeviceRolePreferences.isLocalDomRemovalPending(physical))
+                return CompletableFuture.completedFuture(false);
+            InternalSubRecord profile = data.acknowledged();
+            RuntimeTarget target = RuntimeTarget.internal(profile.targetId);
+            authority.beginAvailability(target);
+            ActiveRuntimeCoordinator.Observation observed = coordinator.observe();
+            if (!observed.startupReconciled || observed.quarantined || observed.persisted == null)
+                return CompletableFuture.completedFuture(false);
+            RuntimeLease.Identity owner = observed.persisted.owner;
+            if (owner == null) {
+                // The normal temporary teardown restores the legacy DEVICE owner on main.
+                retireDemoWhenIdle = true;
+                return CompletableFuture.completedFuture(false);
+            }
+            Binding selected = current;
+            if (!target.equals(owner.target) || !profile.generation.equals(owner.profileGeneration)
+                    || selected == null || selected.internal == null || !owner.equals(selected.lease.identity))
+                return CompletableFuture.completedFuture(false);
+            CompletableFuture<Boolean> completion = selected.internalEnd;
+            if (completion == null) {
+                completion = new CompletableFuture<>();
+                selected.internalEnd = completion;
+                retireDemoWhenIdle = true;
+                selected.runtime.requestStop();
+                if (selected.runtime.lifecycleNeedsAttention())
+                    completion.completeExceptionally(new IllegalStateException("Demo retirement needs reconciliation"));
+            }
             return completion;
         }).thenCompose(answer -> answer);
     }
@@ -1143,7 +1179,15 @@ final class AndroidRuntimeFactory implements RuntimeCaptureHost.Gateway, Interna
         if(binding.device!=null&&result==ActiveRuntimeCoordinator.Result.NOT_READY)
             binding.device.activationMayHaveCommitted=previouslyPossible;
         if(result==ActiveRuntimeCoordinator.Result.OK) {
-            if(binding.device!=null)binding.device.activeAcknowledged=true;
+            if (binding.device != null && !binding.device.activeAcknowledged) {
+                DeviceAssembly device = binding.device;
+                device.activeAcknowledged = true;
+                if (device.statistics != null) {
+                    com.subhub.app.commitment.PermanentServiceClock.recordStart(physical,
+                            device.runtime.identity().session, device.statistics.statisticsIdentity());
+                    com.subhub.app.penance.HardcoreAutoPayManager.schedule(physical);
+                }
+            }
             for(RuntimeCaptureHost.Selection selection:selections.values()) {
                 if(selection.request.execution()==expected)
                     deliver(binding,()->selection.attachment.activationAcknowledged(),false);

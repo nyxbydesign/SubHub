@@ -3,7 +3,6 @@ package com.subhub.app.people;
 import static org.junit.Assert.*;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
-import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withTagValue;
 import static org.hamcrest.Matchers.is;
 
@@ -11,9 +10,12 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewTreeObserver;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import androidx.lifecycle.Lifecycle;
@@ -30,8 +32,10 @@ import com.subhub.app.activity.ActivitySources;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.commitment.CommitmentManager;
+import com.subhub.app.journal.JournalRuntime;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
@@ -68,7 +72,8 @@ public final class ProfileStatsActivityAndroidTest {
 
     @Before public void prepare() throws Exception {
         for (String name : List.of(SettingsRepository.PREFERENCES_NAME, "subhub_service_duration_ui",
-                "subhub_onboarding", "subhub_app_timer_usage", "subhub_penance", StatsRepository.PREFS_NAME)) {
+                "subhub_onboarding", "subhub_app_timer_usage", "subhub_penance", StatsRepository.PREFS_NAME,
+                ProfileNames.STORE)) {
             original.put(name, new LinkedHashMap<>(context.getSharedPreferences(name, 0).getAll()));
         }
         new SettingsRepository(context).preferences().edit()
@@ -77,7 +82,7 @@ public final class ProfileStatsActivityAndroidTest {
         CommitmentManager.emergencyRelease(context);
         new StatsRepository(context).endSession();
         OnboardingState.complete(context);
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         prior = ActivitySources.repository();
         ActivitySources.install(source);
         Set<String> apps = Set.of("com.android.chrome", "com.android.settings");
@@ -98,27 +103,6 @@ public final class ProfileStatsActivityAndroidTest {
         if (prior != null) ActivitySources.install(prior);
         for (Map.Entry<String, Map<String, ?>> saved : original.entrySet()) {
             SharedPreferenceTestRestore.restore(context.getSharedPreferences(saved.getKey(), 0), saved.getValue());
-        }
-    }
-
-    @Test public void inlineDurationChangesFutureSelectionWithoutChangingTheActiveSession() throws Exception {
-        assertTrue(CommitmentManager.start(context, 3_600_000L));
-        long started = CommitmentManager.startedAtMillis(context);
-        try (ActivityScenario<PersonActivity> page = ActivityScenario.launch(profile(PersonId.LOCAL))) {
-            PersonActivity activity = resumed(PersonActivity.class);
-            await(() -> tag(activity, "person_duration:local") != null && tag(activity, "person_current_countdown") != null);
-            assertNotNull(activity.findViewById(R.id.person_session_action));
-            onView(withId(R.id.commitment_timer_24h)).perform(com.subhub.app.NativeUiActions.revealAboveNavigation(), click());
-            assertEquals(86_400_000L, context.getSharedPreferences("subhub_service_duration_ui", 0).getLong("duration", 0));
-            assertEquals(3_600_000L, CommitmentManager.originalDurationMillis(context));
-            assertEquals(started, CommitmentManager.startedAtMillis(context));
-            assertTrue(CommitmentManager.isActive(context));
-            AtomicReference<View> stale = new AtomicReference<>();
-            page.onActivity(value -> stale.set(value.findViewById(R.id.commitment_timer_1h)));
-            ControllerPinManager.enterSubMode();
-            onMain(() -> stale.get().performClick());
-            assertEquals(86_400_000L, context.getSharedPreferences("subhub_service_duration_ui", 0).getLong("duration", 0));
-            assertEquals(started, CommitmentManager.startedAtMillis(context));
         }
     }
 
@@ -183,6 +167,7 @@ public final class ProfileStatsActivityAndroidTest {
             await(() -> onMainValue(() -> nestedAppTimeReady(activity, true)));
             captureLocal(activity, "session-app-time-active", activity.findViewById(R.id.profile_stats_allowances),
                     () -> assertNestedAppTime(activity, true));
+            onMain(() -> assertCompactAppTimeRow(activity));
             scenario.recreate();
             ProfileActivity recreated = resumed(ProfileActivity.class);
             await(() -> onMainValue(() -> nestedAppTimeReady(recreated, true)));
@@ -208,6 +193,110 @@ public final class ProfileStatsActivityAndroidTest {
     private void clearObservedSession(SharedPreferences stats) {
         assertTrue(stats.edit().remove("active_session_start_ms").remove("active_session_identity").commit());
         new StatsRepository(context).load();
+    }
+
+    @Test public void recreatingProfileWaitsForTheProfileCardBeforeRestoringScroll() throws Exception {
+        ControllerPinManager.enterSubMode();
+        // Extra Time allowance reads need the same authority lock as the held Journal read.
+        new AppTimerManager(context).saveSettings(false, 30, false, 120);
+        Bitmap fixture = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888);
+        try {
+            fixture.eraseColor(0xff3456a5);
+            assertTrue(ProfileStore.save(context, false, "Profile fixture", "", ProfileImages.encode(fixture), "", 0));
+        } finally { fixture.recycle(); }
+        try (ActivityScenario<ProfileActivity> scenario = ActivityScenario.launch(ProfileActivity.class)) {
+            ProfileActivity initial = resumed(ProfileActivity.class);
+            await(() -> profileAndStatisticsLaidOut(initial));
+            AtomicInteger expected = new AtomicInteger();
+            scenario.onActivity(activity -> {
+                android.widget.ScrollView scroll = profileScroll(activity, null);
+                scroll.scrollTo(0, Integer.MAX_VALUE);
+                scroll.scrollTo(0, Math.max(0, scroll.getScrollY() - PersonUi.dp(activity, 12)));
+                expected.set(scroll.getScrollY());
+                assertTrue("Fixture has enough content to scroll", expected.get() > 0);
+            });
+
+            // Hold the Journal read used by the profile card, leaving statistics free to render.
+            JournalRuntime journal = JournalRuntime.get(context);
+            CountDownLatch locked = new CountDownLatch(1);
+            CountDownLatch release = new CountDownLatch(1);
+            AtomicReference<List<Boolean>> firstPaint = new AtomicReference<>();
+            Thread heldRead = new Thread(() -> {
+                synchronized (journal.entries) {
+                    locked.countDown();
+                    try { release.await(15, TimeUnit.SECONDS); }
+                    catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+                }
+            }, "profile-test-journal-read");
+            heldRead.start();
+            try {
+                assertTrue("Journal read gate acquired", locked.await(5, TimeUnit.SECONDS));
+                scenario.recreate();
+                ProfileActivity waiting = resumed(ProfileActivity.class);
+                AtomicReference<String> lastLayout = new AtomicReference<>("no observed layout");
+                try {
+                    await(() -> onMainValue(() -> {
+                        android.widget.ScrollView scroll = profileScroll(waiting, null);
+                        boolean hasCard = waiting.getWindow().getDecorView().findViewWithTag("self_profile:sub") != null;
+                        boolean hasStatistics = statisticsPopulated(waiting);
+                        boolean laidOut = scroll.isLaidOut() && !scroll.isLayoutRequested();
+                        int viewport = scroll.getHeight() - scroll.getPaddingTop() - scroll.getPaddingBottom();
+                        int range = Math.max(0, scroll.getChildAt(0).getHeight() - viewport);
+                        lastLayout.set("profile=" + hasCard + ", statistics=" + hasStatistics + ", laidOut=" + laidOut
+                                + ", range=" + range + ", current=" + scroll.getScrollY() + ", saved=" + expected.get());
+                        return !hasCard && hasStatistics && laidOut && range < expected.get();
+                    }));
+                } catch (AssertionError unavailable) {
+                    throw new AssertionError("Expected a laid-out shorter Profile page while Journal is held: "
+                            + lastLayout.get(), unavailable);
+                }
+                onMain(() -> {
+                    assertFalse("Prepared statistics stay hidden while Journal is pending",
+                            waiting.findViewById(R.id.stats_totals_details).isShown());
+                    View root = waiting.getWindow().getDecorView();
+                    root.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+                        @Override public boolean onPreDraw() {
+                            View card = root.findViewWithTag("self_profile:sub");
+                            if (card == null || !card.isShown()) return true;
+                            root.getViewTreeObserver().removeOnPreDrawListener(this);
+                            ViewGroup avatar = root.findViewWithTag("self_profile_avatar");
+                            TextView journal = root.findViewWithTag("profile_journal_preview");
+                            View daily = waiting.findViewById(R.id.daily_range_30);
+                            firstPaint.set(List.of(
+                                    avatar != null && ((ImageView) avatar.getChildAt(1)).getDrawable() != null,
+                                    journal != null && !journal.getText().toString().equals(
+                                            waiting.getString(R.string.profile_journal_loading)),
+                                    waiting.findViewById(R.id.stats_totals_details).isShown() && statisticsPopulated(waiting),
+                                    daily != null && daily.isShown()));
+                            return true;
+                        }
+                    });
+                });
+            } finally {
+                release.countDown();
+                heldRead.join(5_000);
+            }
+            ProfileActivity recreated = resumed(ProfileActivity.class);
+            await(() -> profileAndStatisticsLaidOut(recreated));
+            await(() -> firstPaint.get() != null);
+            assertEquals("First visible Profile paint contains avatar, Journal, totals and daily activity",
+                    List.of(true, true, true, true), firstPaint.get());
+            scenario.onActivity(activity -> assertEquals("Saved offset applied to the full Profile layout",
+                    expected.get(), profileScroll(activity, null).getScrollY()));
+        }
+    }
+
+    private static boolean profileAndStatisticsLaidOut(ProfileActivity activity) {
+        return onMainValue(() -> {
+            View card = activity.getWindow().getDecorView().findViewWithTag("self_profile:sub");
+            android.widget.ScrollView scroll = profileScroll(activity, null);
+            return card != null && card.isLaidOut() && !scroll.isLayoutRequested() && statisticsPopulated(activity);
+        });
+    }
+
+    private static boolean statisticsPopulated(ProfileActivity activity) {
+        return text(activity.findViewById(R.id.stats_totals_details))
+                .contains(activity.getString(R.string.statistics_current_streak));
     }
 
     private static boolean nestedAppTimeReady(Activity activity, boolean active) {
@@ -242,26 +331,86 @@ public final class ProfileStatsActivityAndroidTest {
         assertEquals(active ? View.VISIBLE : View.GONE, details.getVisibility());
         assertEquals(active ? View.VISIBLE : View.GONE, card.getChildAt(1).getVisibility());
         assertTrue(text(appTime).contains(activity.getString(R.string.role_app_time_daily)));
-        assertNotNull(appTime.findViewWithTag("allowance_progress:com.android.chrome"));
-        assertNotNull(appTime.findViewWithTag("allowance_progress:com.android.settings"));
+        assertAllowanceRow(appTime, "com.android.chrome", 10, 20);
+        assertAllowanceRow(appTime, "com.android.settings", 9, 45);
         assertLocalTextFits(appTime);
         ViewGroup parent = (ViewGroup) card.getParent();
         assertTrue("Session and app time precede lifetime totals", parent.indexOfChild(card)
                 < parent.indexOfChild(activity.findViewById(R.id.stats_lifetime_summary)));
     }
 
-    @Test public void aDomOnlyModeChangeRejectsTheAlreadyDeliveredDurationListener() throws Exception {
-        assertTrue(context.getSharedPreferences("subhub_service_duration_ui", 0).edit().putLong("duration", 86_400_000L).commit());
-        try (ActivityScenario<PersonActivity> page = ActivityScenario.launch(profile(PersonId.LOCAL))) {
-            PersonActivity profile = resumed(PersonActivity.class);
-            await(() -> tag(profile, "person_duration:local") != null);
-            AtomicReference<View> stale = new AtomicReference<>();
-            page.onActivity(activity -> stale.set(activity.findViewById(R.id.commitment_timer_1h)));
-            assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.DOM_ONLY));
-            assertTrue(ControllerPinManager.isDomModeActive());
-            onMain(() -> stale.get().performClick());
-            assertEquals(86_400_000L, context.getSharedPreferences("subhub_service_duration_ui", 0).getLong("duration", 0));
-        }
+    private static void assertAllowanceRow(LinearLayout appTime, String packageName, int used, int budget) {
+        View icon = appTime.findViewWithTag("allowance_app_icon:" + packageName);
+        View progress = appTime.findViewWithTag("allowance_progress:" + packageName);
+        assertNotNull(icon);
+        assertNotNull(progress);
+        LinearLayout row = (LinearLayout) icon.getParent();
+        LinearLayout details = (LinearLayout) progress.getParent();
+        assertSame(appTime, row.getParent());
+        assertSame(row, details.getParent());
+        LinearLayout nameAndTime = (LinearLayout) details.getChildAt(0);
+        assertMeterSpan(icon, nameAndTime, progress);
+        assertInlineAppTime(nameAndTime, appTime.getContext().getString(R.string.role_allowance_usage, used, budget));
+    }
+
+    private static void assertCompactAppTimeRow(Activity activity) {
+        android.content.res.Configuration config = new android.content.res.Configuration(
+                activity.getResources().getConfiguration());
+        config.fontScale = 1.5f;
+        Context compact = activity.createConfigurationContext(config);
+        LinearLayout section = PersonUi.column(compact);
+        String longName = "A deliberately long installed application label";
+        String usage = compact.getString(R.string.role_allowance_usage, 10, 120);
+        PersonSnapshot.Allowance allowance = new PersonSnapshot.Allowance("fixture.compact", longName, 600_000L, 120);
+        android.widget.ImageView icon = OverviewUi.appTimeRow(section, allowance, usage, false);
+        android.widget.ImageView homeIcon = OverviewUi.appTimeRow(section, allowance, usage, true);
+        icon.setImageResource(R.drawable.ic_settings_apps);
+        homeIcon.setImageResource(R.drawable.ic_settings_apps);
+        section.measure(View.MeasureSpec.makeMeasureSpec(PersonUi.dp(compact, 256), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        section.layout(0, 0, section.getMeasuredWidth(), section.getMeasuredHeight());
+        View progress = section.findViewWithTag("allowance_progress:fixture.compact");
+        LinearLayout details = (LinearLayout) progress.getParent();
+        LinearLayout nameAndTime = (LinearLayout) details.getChildAt(0);
+        assertMeterSpan(icon, nameAndTime, progress);
+        com.subhub.app.NativeUiActions.assertCenteredDrawableAtSize(homeIcon,
+                PersonUi.dp(compact, 32) + progress.getHeight() - PersonUi.dp(compact, 2));
+        assertInlineAppTime(nameAndTime, usage);
+        LinearLayout copy = (LinearLayout) nameAndTime.getChildAt(0);
+        TextView label = (TextView) copy.getChildAt(0);
+        assertEquals(longName, label.getText().toString());
+        assertTrue("Compact app names can ellipsize without clipping the usage",
+                label.getLayout().getEllipsisCount(0) > 0);
+    }
+
+    private static void assertMeterSpan(View icon, View nameAndTime, View progress) {
+        assertTrue("The usage meter follows the name and time", progress.getTop() >= nameAndTime.getBottom());
+        assertEquals(nameAndTime.getLeft(), progress.getLeft());
+        assertEquals(nameAndTime.getRight(), progress.getRight());
+        assertEquals(icon.getHeight(), icon.getWidth());
+        assertEquals(progress.getBottom() - nameAndTime.getTop(), icon.getHeight());
+        assertTrue("App icon is vertically centered in the usage row",
+                Math.abs(icon.getTop() + icon.getBottom() - ((View) icon.getParent()).getHeight()) <= 1);
+        assertEquals(android.widget.ImageView.ScaleType.FIT_CENTER,
+                ((android.widget.ImageView) icon).getScaleType());
+        com.subhub.app.NativeUiActions.assertCenteredDrawableAtSize((android.widget.ImageView) icon,
+                PersonUi.dp(icon.getContext(), 32) + progress.getHeight() - PersonUi.dp(icon.getContext(), 2));
+    }
+
+    private static void assertInlineAppTime(LinearLayout row, String expectedUsage) {
+        TextView usage = row.findViewWithTag("overview_row_value");
+        assertNotNull(usage);
+        LinearLayout copy = (LinearLayout) usage.getParent();
+        TextView label = (TextView) copy.getChildAt(0);
+        assertEquals(LinearLayout.HORIZONTAL, copy.getOrientation());
+        assertEquals(expectedUsage, usage.getText().toString());
+        assertEquals(1, label.getLineCount());
+        assertEquals(1, usage.getLineCount());
+        assertTrue("Name and time share one line", label.getTop() < usage.getBottom()
+                && usage.getTop() < label.getBottom());
+        assertTrue("Time occupies the trailing edge of the row", copy.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
+                ? usage.getLeft() == 0 && usage.getRight() <= label.getLeft()
+                : usage.getRight() == copy.getWidth() && label.getRight() <= usage.getLeft());
     }
 
     @Test public void oldStatsSectionRedirectsOnceAndRecreationReturnsToProfile() throws Exception {
@@ -273,34 +422,35 @@ public final class ProfileStatsActivityAndroidTest {
             await(() -> tag(profile, "person_tab:stats") != null);
             page.recreate();
             PersonActivity recreated = resumed(PersonActivity.class);
-            await(() -> tag(recreated, "person_duration:local") != null);
+            await(() -> tag(recreated, "person_session:local") != null);
             assertNotNull(tag(recreated, "person_tab:stats"));
         }
     }
 
-    @Test public void remoteDurationAndStatsStayBoundToTheSelectedPerson() throws Exception {
+    @Test public void remoteSessionAndStatsStayBoundToTheSelectedPerson() throws Exception {
         PersonId peer = new PersonId("peer:profile-duration-fixture");
         PersonSnapshot snapshot = remote(peer);
         People.installRemoteRepository(new PersonRepository() {
             public List<PersonId> people() { return List.of(peer); }
             public PersonSnapshot load(PersonId id) { assertEquals(peer, id); return snapshot; }
         });
-        AtomicReference<PersonId> duration = new AtomicReference<>(), stats = new AtomicReference<>();
+        AtomicReference<PersonId> session = new AtomicReference<>(), stats = new AtomicReference<>();
         People.installConnectionUi(new ConnectionUi() {
             public void openPairing(Activity activity) { }
             public void openConnection(Activity activity, PersonId id) { }
-            public void bindSessionDuration(Activity activity, LinearLayout parent, PersonSnapshot selected) {
-                duration.set(selected.id);
-                PersonUi.text(parent, "Selected remote duration", false).setTag("remote_duration_fixture");
+            public boolean bindSessionControls(Activity activity, LinearLayout parent, PersonSnapshot selected) {
+                session.set(selected.id);
+                PersonUi.text(parent, "Remote session", false).setTag("remote_session_fixture");
+                return true;
             }
             public void openStats(Activity activity, PersonId id) { stats.set(id); }
         });
         Map<String, ?> before = new LinkedHashMap<>(context.getSharedPreferences("subhub_service_duration_ui", 0).getAll());
         try (ActivityScenario<PersonActivity> page = ActivityScenario.launch(profile(peer))) {
             PersonActivity profile = resumed(PersonActivity.class);
-            await(() -> tag(profile, "remote_duration_fixture") != null);
-            assertEquals(peer, duration.get());
-            onMain(() -> assertNull(profile.findViewById(R.id.commitment_timer_1h)));
+            await(() -> tag(profile, "remote_session_fixture") != null);
+            assertEquals(peer, session.get());
+            onMain(() -> assertNull(tag(profile, "person_duration:" + peer.value())));
             onView(withTagValue(is("person_tab:stats"))).perform(com.subhub.app.NativeUiActions.revealAboveNavigation(), click());
             assertEquals(peer, stats.get());
             assertNull(tag(profile, "person_full_stats"));
@@ -316,9 +466,20 @@ public final class ProfileStatsActivityAndroidTest {
             await(() -> tag(profile, "activity_preview_entry:local:first") != null);
             onMain(() -> {
                 LinearLayout body = profile.findViewById(R.id.role_page_body);
-                assertTrue(body.indexOfChild(tag(profile, "person_destinations"))
-                        < body.indexOfChild(tag(profile, "activity_preview:local")));
-                assertNotNull(tag(profile, "activity_preview_view_all:local"));
+                View destinations = tag(profile, "person_destinations");
+                View preview = tag(profile, "activity_preview:local");
+                assertNotNull(destinations);
+                assertNotNull(preview);
+                int destinationsPanel = body.indexOfChild((View) destinations.getParent());
+                int activityPanel = body.indexOfChild((View) preview.getParent());
+                assertTrue("The destinations panel belongs to the Profile body", destinationsPanel >= 0);
+                assertTrue("Recent Activity is below destinations", activityPanel > destinationsPanel);
+                View header = preview.findViewWithTag("home_card_header");
+                assertTrue(header instanceof OverviewUi.HomeHeader);
+                assertNotNull(header.findViewWithTag("home_card_underline"));
+                View viewAll = header.findViewWithTag("activity_preview_view_all:local");
+                assertNotNull(viewAll);
+                assertSame(tag(profile, "activity_preview_view_all:local"), viewAll);
             });
             ActivityEntry second = event(PersonId.LOCAL, "second", 2);
             source.entries = List.of(first, second);
@@ -364,8 +525,8 @@ public final class ProfileStatsActivityAndroidTest {
             View viewAll = tag(profile, "activity_preview_view_all:local");
             assertNotNull(preview);
             assertNotNull(viewAll);
-            assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.SUB_ONLY));
-            assertTrue(ControllerPinManager.isDomModeActive());
+            ControllerWorkspaceTestFixture.seedSubOnly(context);
+            assertFalse(DeviceRolePreferences.supportsDom(context));
             source.release.countDown();
             await(() -> onMainValue(() -> preview.getVisibility() == View.GONE));
             onMain(viewAll::performClick);
@@ -377,7 +538,7 @@ public final class ProfileStatsActivityAndroidTest {
             InstrumentationRegistry.getInstrumentation().waitForIdleSync();
             assertEquals(reads, source.reads.get());
             assertEquals(0, source.marked.get());
-            assertTrue(ControllerPinManager.isDomModeActive());
+            assertFalse(DeviceRolePreferences.supportsDom(context));
         }
     }
 
@@ -405,6 +566,8 @@ public final class ProfileStatsActivityAndroidTest {
 
     @Test public void switchingToSubOnlyRejectsAnInFlightRemoteProfileWithoutClearingLocalAuthentication() throws Exception {
         PersonId peer = new PersonId("peer:pending-profile-fixture");
+        String pinHash = new SettingsRepository(context).preferences().getString("controller_pin_hash", null);
+        assertNotNull(pinHash);
         CountDownLatch started = new CountDownLatch(1), release = new CountDownLatch(1);
         AtomicInteger loads = new AtomicInteger();
         People.installRemoteRepository(new PersonRepository() {
@@ -423,11 +586,12 @@ public final class ProfileStatsActivityAndroidTest {
         });
         try (ActivityScenario<PersonActivity> page = ActivityScenario.launch(profile(peer))) {
             assertTrue(started.await(5, TimeUnit.SECONDS));
-            assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.SUB_ONLY));
-            assertTrue(ControllerPinManager.isDomModeActive());
+            ControllerWorkspaceTestFixture.seedSubOnly(context);
+            assertFalse(ControllerPinManager.isDomWorkspaceUnlocked());
             release.countDown();
             await(() -> page.getState() == Lifecycle.State.DESTROYED);
-            assertTrue(ControllerPinManager.isDomModeActive());
+            assertFalse(DeviceRolePreferences.supportsDom(context));
+            assertEquals(pinHash, new SettingsRepository(context).preferences().getString("controller_pin_hash", null));
             assertEquals(1, loads.get());
             assertEquals(0, source.reads.get());
         } finally {
@@ -436,7 +600,7 @@ public final class ProfileStatsActivityAndroidTest {
     }
 
     @Test @androidx.test.filters.SdkSuppress(minSdkVersion = 29)
-    public void localProfileInlineDurationAndFlatStatsFitActualRequestedFontAndViewport() throws Exception {
+    public void localProfileSessionAndFlatStatsFitActualRequestedFontAndViewport() throws Exception {
         long start = System.currentTimeMillis() - 600000;
         assertTrue(context.getSharedPreferences(StatsRepository.PREFS_NAME, 0).edit()
                 .putString("session_history", "2," + start + ",90,4,120000,1,2,123,4,5,0")
@@ -445,7 +609,7 @@ public final class ProfileStatsActivityAndroidTest {
         source.entries = List.of(event(PersonId.LOCAL, "visual-local", 1));
         try (ActivityScenario<PersonActivity> page = ActivityScenario.launch(profile(PersonId.LOCAL))) {
             PersonActivity profile = resumed(PersonActivity.class);
-            await(() -> tag(profile, "person_duration:local") != null
+            await(() -> tag(profile, "person_session:local") != null
                     && tag(profile, "activity_preview_entry:local:visual-local") != null);
             captureLocal(profile, "profile-top", null, () -> {
                 assertEquals(PersonId.LOCAL, PersonRoutes.requireId(profile.getIntent()));
@@ -453,25 +617,12 @@ public final class ProfileStatsActivityAndroidTest {
                 assertLocalTextFits(profile.findViewById(R.id.role_page_body));
                 assertLocalTextFits(profile.findViewById(R.id.primary_header_title));
             });
-            View duration = tag(profile, "person_duration:local");
-            captureLocal(profile, "profile-inline-duration", duration, () -> {
-                assertTrue(duration instanceof com.subhub.app.commitment.ServiceDurationView);
-                assertLocalTextFits(duration);
-                int[] choices = {R.id.commitment_timer_1h, R.id.commitment_timer_24h,
-                        R.id.commitment_timer_7d, R.id.commitment_timer_30d,
-                        R.id.commitment_timer_permanent, R.id.service_duration_random};
-                for (int index = 0; index < choices.length; index++) {
-                    View choice = profile.findViewById(choices[index]);
-                    assertTrue("Inline duration remains editable", choice.isEnabled());
-                    assertTrue("Native touch height", choice.getHeight() >= PersonUi.dp(profile, 48));
-                    assertFullyVisibleAboveNavigation(profile, choice);
-                    if (index % 2 == 1) {
-                        android.graphics.Rect first = screenBounds(profile.findViewById(choices[index - 1]));
-                        android.graphics.Rect second = screenBounds(choice);
-                        assertTrue("Duration choices do not overlap", first.right <= second.left);
-                    }
-                }
-                assertFullyVisibleAboveNavigation(profile, profile.findViewById(R.id.service_duration_hide));
+            View session = tag(profile, "person_session:local");
+            captureLocal(profile, "profile-session", session, () -> {
+                assertNull(tag(profile, "person_duration:local"));
+                assertLocalTextFits(session);
+                assertTrue("Native touch height", session.getHeight() >= PersonUi.dp(profile, 48));
+                assertFullyVisibleAboveNavigation(profile, session);
             });
             onView(withTagValue(is("person_tab:stats")))
                     .perform(com.subhub.app.NativeUiActions.revealAboveNavigation(), click());
@@ -502,6 +653,8 @@ public final class ProfileStatsActivityAndroidTest {
                     assertNull(stats.findViewById(R.id.stats_totals_toggle));
                     assertEquals(View.VISIBLE, stats.findViewById(R.id.stats_totals_details).getVisibility());
                     assertLocalTextFits(stats.findViewById(R.id.stats_lifetime_summary));
+                    com.subhub.app.SummaryCounterLayoutWitness.assertResponsive(
+                            (LinearLayout) tag(stats, "stats_lifetime_counters"), 3);
                 });
                 captureLocal(stats, "stats-daily", stats.findViewById(R.id.daily_statistics_panel),
                         () -> assertLocalTextFits(stats.findViewById(R.id.daily_statistics_panel)));

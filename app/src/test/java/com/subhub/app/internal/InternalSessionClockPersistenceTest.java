@@ -5,7 +5,6 @@ import com.subhub.app.runtime.*;
 import com.subhub.app.stats.OwnerObservation;
 import android.content.SharedPreferences;
 import java.util.*;
-import java.security.SecureRandom;
 import org.junit.Test;
 
 /** Actual typed transaction/ACK semantics with a deliberately failing memory backend. */
@@ -56,8 +55,7 @@ public final class InternalSessionClockPersistenceTest {
         InternalRuntimePreferences reopened = new InternalRuntimePreferences(f.disk, Runnable::run, () -> {});
         InternalSessionClock.State orphan = InternalSessionClock.decode(reopened.preferences(InternalSessionClock.NAMESPACE).getAll());
         assertTrue(orphan.requiresRecovery()); assertFalse(InternalSessionClock.observe(orphan).protectionEligible);
-        assertThrows(IllegalStateException.class, () -> InternalSessionClock.begin(orphan, f.owner, f.sample,
-                new InternalSessionClock.Selection(3_600_000, 3_600_000, 3_600_000, false), new SecureRandom()));
+        assertThrows(IllegalStateException.class, () -> InternalSessionClock.begin(orphan, f.owner, f.sample));
         assertEquals(1, f.disk.value.revision);
     }
     private static final class Memory implements InternalRuntimePreferences.Backend {
@@ -78,8 +76,7 @@ public final class InternalSessionClockPersistenceTest {
         final RuntimeLease.Identity owner = new RuntimeLease.Identity(RuntimeTarget.internal(InternalStorageScope.TARGET_ID), RuntimeOrigin.LOCAL_UI,
                 "generation", UUID.randomUUID().toString(), UUID.randomUUID().toString(), UUID.randomUUID().toString(), 0);
         final InternalSessionClock.Sample sample = new InternalSessionClock.Sample(new OwnerObservation(1000, "UTC"), 100);
-        void begin() { save(InternalSessionClock.begin(null, owner, sample,
-                new InternalSessionClock.Selection(3_600_000, 3_600_000, 3_600_000, false), new SecureRandom())); }
+        void begin() { save(InternalSessionClock.begin(null, owner, sample)); }
         InternalSessionClock.State read() { return InternalSessionClock.decode(preferences.preferences(InternalSessionClock.NAMESPACE).getAll()); }
         InternalSessionClock.State pause() { return InternalSessionClock.pause(read(), owner, sample,
                 new InternalSessionClock.Rules(0, true, true, true, 500, 15, "EUR"), 0, UUID.randomUUID().toString()); }

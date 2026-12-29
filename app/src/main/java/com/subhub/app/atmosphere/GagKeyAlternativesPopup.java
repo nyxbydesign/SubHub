@@ -6,6 +6,7 @@ import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
@@ -16,31 +17,35 @@ import android.widget.PopupWindow;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
+import java.util.function.IntSupplier;
 
 /** A held key commits an alternate when the finger slides onto it and releases. */
 final class GagKeyAlternativesPopup {
     private static final int PANEL_COLOR = 0xff363638;
     private static final int PANEL_BORDER = 0xff515156;
-    private static final int HIGHLIGHT = 0xff5e97f6;
     private final View keyboard;
+    private final IntSupplier accent;
     private final ArrayList<Button> buttons = new ArrayList<>();
     private PopupWindow popup;
     private View heldKey;
     private Button highlighted;
+    private boolean hapticChoices;
 
-    GagKeyAlternativesPopup(View keyboard) {
+    GagKeyAlternativesPopup(View keyboard, IntSupplier accent) {
         this.keyboard = keyboard;
+        this.accent = accent;
     }
 
     boolean show(View key, List<String> choices, Consumer<String> select) {
-        return show(key, choices, select, 44, 20);
+        return show(key, choices, select, 44, 20, true);
     }
 
     boolean showActions(View card, List<String> actions, Consumer<String> select) {
-        return show(card, actions, select, 112, 16);
+        return show(card, actions, select, 112, 16, false);
     }
 
-    private boolean show(View key, List<String> choices, Consumer<String> select, int cellDp, int textSize) {
+    private boolean show(View key, List<String> choices, Consumer<String> select, int cellDp, int textSize,
+            boolean hapticChoices) {
         dismiss();
         Rect window = new Rect();
         key.getWindowVisibleDisplayFrame(window);
@@ -92,31 +97,32 @@ final class GagKeyAlternativesPopup {
         panel.setOutsideTouchable(true);
         panel.setAnimationStyle(0);
         panel.setElevation(dp(6));
-        int[] keyOnScreen = new int[2];
-        key.getLocationOnScreen(keyOnScreen);
-        int left = Math.max(window.left, Math.min(keyOnScreen[0] + (key.getWidth() - width) / 2,
-                window.right - width));
-        int top = Math.max(window.top, Math.min(keyOnScreen[1] - height - dp(4), window.bottom - height));
-        if (android.os.Build.VERSION.SDK_INT >= 29) {
-            panel.setIsLaidOutInScreen(true);
-        } else {
-            int[] keyInWindow = new int[2];
-            key.getLocationInWindow(keyInWindow);
-            left += keyInWindow[0] - keyOnScreen[0];
-            top += keyInWindow[1] - keyOnScreen[1];
-        }
+        var offset = above(key, window, width, height, dp(4));
         heldKey = key;
+        this.hapticChoices = hapticChoices;
         popup = panel;
         panel.setOnDismissListener(() -> {
             if (popup == panel) clear();
         });
         try {
-            panel.showAtLocation(keyboard, Gravity.TOP | Gravity.LEFT, left, top);
-        } catch (WindowManager.BadTokenException detached) {
+            panel.showAsDropDown(key, offset.x(), offset.y(), Gravity.LEFT);
+        } catch (WindowManager.BadTokenException | IllegalArgumentException detached) {
             dismiss();
             return false;
         }
         return true;
+    }
+
+    record Offset(int x, int y) { }
+
+    /** PopupWindow translates offsets from the anchor's left and bottom into the IME window. */
+    static Offset above(View anchor, Rect visible, int width, int height, int gap) {
+        int[] position = new int[2];
+        anchor.getLocationOnScreen(position);
+        int left = Math.max(visible.left, Math.min(position[0] + (anchor.getWidth() - width) / 2,
+                visible.right - width));
+        int top = Math.max(visible.top, Math.min(position[1] - height - gap, visible.bottom - height));
+        return new Offset(left - position[0], top - position[1] - anchor.getHeight());
     }
 
     private void styleOption(Button button) {
@@ -124,13 +130,18 @@ final class GagKeyAlternativesPopup {
         int[] pressed = {android.R.attr.state_pressed};
         int[] ordinary = {};
         StateListDrawable backgrounds = new StateListDrawable();
-        backgrounds.addState(selected, surface(HIGHLIGHT, dp(10)));
-        backgrounds.addState(pressed, surface(HIGHLIGHT, dp(10)));
+        int highlight = accent.getAsInt();
+        backgrounds.addState(selected, surface(highlight, dp(10)));
+        backgrounds.addState(pressed, surface(highlight, dp(10)));
         backgrounds.addState(ordinary, surface(Color.TRANSPARENT, dp(10)));
         button.setBackground(backgrounds);
         button.setBackgroundTintList(null);
+        int composite = androidx.core.graphics.ColorUtils.compositeColors(highlight, PANEL_COLOR);
+        int contrast = androidx.core.graphics.ColorUtils.calculateContrast(Color.BLACK, composite)
+                >= androidx.core.graphics.ColorUtils.calculateContrast(Color.WHITE, composite)
+                ? Color.BLACK : Color.WHITE;
         button.setTextColor(new ColorStateList(new int[][]{selected, pressed, ordinary},
-                new int[]{0xff101923, 0xff101923, 0xfff6f6f6}));
+                new int[]{contrast, contrast, 0xfff6f6f6}));
     }
 
     private static GradientDrawable surface(int color, int radius) {
@@ -152,6 +163,7 @@ final class GagKeyAlternativesPopup {
         popup = null;
         heldKey = null;
         highlighted = null;
+        hapticChoices = false;
         buttons.clear();
     }
 
@@ -160,7 +172,10 @@ final class GagKeyAlternativesPopup {
         if (active == highlighted) return;
         if (highlighted != null) highlighted.setSelected(false);
         highlighted = active;
-        if (active != null) active.setSelected(true);
+        if (active != null) {
+            active.setSelected(true);
+            if (hapticChoices) key.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        }
     }
 
     void release(View key, MotionEvent event, int pointer) {

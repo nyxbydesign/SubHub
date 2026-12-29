@@ -13,6 +13,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4;
 import com.subhub.app.MainActivity;
 import com.subhub.app.R;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.FeatureModuleManager;
 
 import org.junit.Test;
@@ -51,7 +52,7 @@ public final class AtmosphereContractTest {
     }
 
     @Test public void atmosphereHubIsEditableOnlyInDomSpace() {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<AtmosphereActivity> scenario =
                      ActivityScenario.launch(AtmosphereActivity.class)) {
             scenario.onActivity(activity -> {

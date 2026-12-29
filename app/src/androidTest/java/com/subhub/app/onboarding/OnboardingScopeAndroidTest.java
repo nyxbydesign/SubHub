@@ -1,5 +1,6 @@
 package com.subhub.app.onboarding;
 
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.Espresso.pressBack;
 import static androidx.test.espresso.action.ViewActions.click;
@@ -43,7 +44,7 @@ public final class OnboardingScopeAndroidTest {
         settings().edit().remove("controller_pin_salt").remove("controller_pin_hash")
                 .remove("controller_keyholder_optional").remove("has_seen_onboarding")
                 .putString(DeviceRolePreferences.KEY_MODE, Mode.BOTH.name()).commit();
-        new SettingsRepository(context).saveAppearance(CensorAppearance.Type.GLITCH, 71, false, false);
+        new SettingsRepository(context).saveAppearance(CensorAppearance.Type.GLITCH, 71, false);
         new PenanceManager(context).configure(true, Map.of(PenanceInfraction.NEW_DETECTION, 125),
                 700, 2500, 17, 10, 1, 31);
         ControllerPinManager.enterSubMode();
@@ -70,7 +71,7 @@ public final class OnboardingScopeAndroidTest {
     }
 
     @Test public void replayingMovedSettingsCannotChangeLocalRulesOrStyle() {
-        OnboardingState.complete(context); assertTrue(ControllerPinManager.setPin(context, "2468"));
+        OnboardingState.complete(context); assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
         ControllerPinManager.enterSubMode();
         Map<String, ?> settings = new LinkedHashMap<>(settings().getAll()), rules = wallet();
         Map<String, ?> draft = new LinkedHashMap<>(context.getSharedPreferences("subhub_onboarding", 0).getAll());
@@ -82,12 +83,12 @@ public final class OnboardingScopeAndroidTest {
         }
         assertEquals(settings, settings().getAll()); assertEquals(rules, wallet());
         assertEquals(draft, context.getSharedPreferences("subhub_onboarding", 0).getAll());
-        assertFalse(ControllerPinManager.isDomModeActive()); assertTrue(ControllerPinManager.verify(context, "2468"));
+        assertFalse(ControllerPinManager.isDomModeActive()); assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context, "2468"));
     }
 
     @Test public void dev205StablePageDraftsResumeWithoutUsingTheirOldNumericStep() {
-        Object[][] cases = {{Mode.SUB_ONLY, "sub_appearance", "sub_apps"},
-                {Mode.SUB_ONLY, "sub_wallet", "sub_apps"}, {Mode.BOTH, "sub_wallet", "sub_apps"},
+        Object[][] cases = {{Mode.SUB_ONLY, "sub_appearance", "sub_allowed_features"},
+                {Mode.SUB_ONLY, "sub_wallet", "sub_allowed_features"}, {Mode.BOTH, "sub_wallet", "sub_allowed_features"},
                 {Mode.DOM_ONLY, "dom_hardcore", "dom_create_task"},
                 {Mode.BOTH, "dom_add_sub", "dom_wallet"}, {Mode.BOTH, "dom_contracts", "dom_contracts"}};
         for (Object[] item : cases) {
@@ -112,8 +113,8 @@ public final class OnboardingScopeAndroidTest {
                     .putString("draft_wallet_rules", "{incomplete old editor draft").commit();
             Map<String, ?> rules = wallet();
             try (ActivityScenario<OnboardingActivity> page = ActivityScenario.launch(OnboardingActivity.class)) {
-                assertEquals("sub_apps", OnboardingTestSupport.pageId(page)); page.recreate();
-                onView(withId(R.id.tour_skip)).perform(click());
+                assertEquals("sub_allowed_features", OnboardingTestSupport.pageId(page)); page.recreate();
+                OnboardingTestSupport.skipRemainingSetup(page);
             }
             assertEquals(CensorAppearance.Type.GLITCH, new SettingsRepository(context).loadAppearance().getType());
             assertEquals(rules, wallet()); assertTrue(OnboardingState.completed(context));
@@ -159,11 +160,25 @@ public final class OnboardingScopeAndroidTest {
         }
     }
 
-    @Test public void legacyAppDraftStillResumesOnApps() {
-        context.getSharedPreferences("subhub_onboarding", 0).edit().putBoolean("in_progress", true)
-                .putInt("draft_step", 1).commit();
-        try (ActivityScenario<OnboardingActivity> page = ActivityScenario.launch(OnboardingActivity.class)) {
-            assertEquals("sub_apps", OnboardingTestSupport.pageId(page));
+    @Test public void removedAppDraftResumesAtFeatureConsentAndBackSkipsThePicker() {
+        for (Mode mode : List.of(Mode.SUB_ONLY, Mode.BOTH)) {
+            settings().edit().putString(DeviceRolePreferences.KEY_MODE, mode.name()).commit();
+            for (int version : new int[]{2, 4}) {
+                seed(mode, "sub_apps", version);
+                context.getSharedPreferences("subhub_onboarding", 0).edit().putInt("draft_step", 3).commit();
+                try (ActivityScenario<OnboardingActivity> page = ActivityScenario.launch(OnboardingActivity.class)) {
+                    assertEquals("sub_allowed_features", OnboardingTestSupport.pageId(page));
+                    onView(withId(R.id.app_list)).check(doesNotExist());
+                    page.recreate();
+                    assertEquals("sub_allowed_features", OnboardingTestSupport.pageId(page));
+                    pressBack();
+                    assertEquals("sub_tasks", OnboardingTestSupport.pageId(page));
+                    onView(withId(R.id.tour_next)).perform(click());
+                    assertEquals("sub_allowed_features", OnboardingTestSupport.pageId(page));
+                    onView(withId(R.id.tour_next)).perform(click());
+                    assertEquals("sub_hardcore", OnboardingTestSupport.pageId(page));
+                }
+            }
         }
     }
     private void seed(Mode role, String page, int version) {

@@ -1,11 +1,15 @@
 package com.subhub.app;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import android.app.Activity;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.view.View;
 import android.view.ViewParent;
+import android.widget.ImageView;
 import android.widget.ScrollView;
 import androidx.test.espresso.UiController;
 import androidx.test.espresso.ViewAction;
@@ -21,6 +25,17 @@ public final class NativeUiActions {
         int id = activity.getResources().getIdentifier(name, "id", activity.getPackageName());
         if (id != 0) assertNull("Unexpected view with resource ID " + name, activity.findViewById(id));
     }
+
+    public static void assertCenteredDrawableAtSize(ImageView icon, int side) {
+        assertNotNull(icon.getDrawable());
+        RectF actual = new RectF(icon.getDrawable().getBounds());
+        icon.getImageMatrix().mapRect(actual);
+        actual.offset(icon.getPaddingLeft(), icon.getPaddingTop());
+        assertEquals(side, Math.max(actual.width(), actual.height()), 1f);
+        assertEquals(icon.getWidth() / 2f, actual.centerX(), 1f);
+        assertEquals(icon.getHeight() / 2f, actual.centerY(), 1f);
+    }
+
     public static ViewAction revealAboveNavigation() {
         return new ViewAction() {
             @Override public Matcher<View> getConstraints() {

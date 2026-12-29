@@ -13,6 +13,7 @@ import com.subhub.app.people.LocalSessionControls;
 import com.subhub.app.relationships.RelationshipUi;
 import com.subhub.app.security.ControllerAuthenticator;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderProvider;
 import com.subhub.app.security.Totp;
@@ -63,7 +64,7 @@ public final class SwitchDomAuthorityAndroidTest {
             public ControllerAuthenticator.Result verifyCode(String value){return ControllerAuthenticator.Result.UNAVAILABLE;}
         });
         assertTrue(main().edit().putString(DeviceRolePreferences.KEY_MODE,"BOTH").commit());
-        assertTrue(ControllerPinManager.setPin(context,PIN));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context,PIN));
         store=FormalRelationshipCoordinator.createOwnedFixture(context);
         try(SQLiteDatabase legacy=SQLiteDatabase.openDatabase(store.resolvedDatabaseFile().getPath(),null,SQLiteDatabase.OPEN_READWRITE)){
             createLegacySchema(legacy);
@@ -90,7 +91,7 @@ public final class SwitchDomAuthorityAndroidTest {
     private RemoteStore.Peer incoming(){return store.peer(INCOMING,incomingGeneration);}
     private void localWorkspace(){
         People.installKeyholder(unavailable());ControllerPinManager.enterSubMode();
-        assertFalse(ControllerPinManager.verify(context,PIN));
+        assertFalse(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,PIN));
         assertTrue(ControllerPinManager.verifyLocalDomWorkspace(context,PIN));
         assertTrue(ControllerPinManager.isLocalDomWorkspaceUnlocked());assertFalse(ControllerPinManager.isSessionUnlocked());
     }
@@ -166,7 +167,7 @@ public final class SwitchDomAuthorityAndroidTest {
             try {
                 ControllerPinManager.enterSubMode();
                 if(originalProvider!=null)People.installKeyholder(originalProvider);
-                if(originalFullSession)ControllerPinManager.enterDomMode();
+                if(originalFullSession)ControllerWorkspaceTestFixture.selectDom();
                 if(application!=null)application.set(null,originalApplication);
             } finally {
                 if(store!=null){store.close();FormalRelationshipCoordinator.releaseOwnedFixture(store);assertTrue(target.deleteDatabase(store.getDatabaseName()));}

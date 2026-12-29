@@ -7,11 +7,13 @@ import android.os.Bundle;
 import androidx.test.runner.AndroidJUnitRunner;
 
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
+import com.subhub.app.security.DeviceRolePreferences;
+import com.subhub.app.security.KeyholderProvider;
+import com.subhub.app.people.People;
 
 /** Keeps UI tests focused on their screen contracts while PIN behavior is tested separately. */
 public final class SubHubTestRunner extends AndroidJUnitRunner {
-    private static final String TEST_PIN = "2468";
-
     @Override public void onStart() {
         Application application = (Application) getTargetContext().getApplicationContext();
         application.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
@@ -32,12 +34,12 @@ public final class SubHubTestRunner extends AndroidJUnitRunner {
 
     private static void authorize(android.content.Context context) {
         if ("false".equals(androidx.test.platform.app.InstrumentationRegistry.getArguments().getString("controller_fixture"))) return;
-        if (!ControllerPinManager.hasCredentials(context) && !ControllerPinManager.allowsUnkeyedAccess(context)) {
-            boolean intendedDom = ControllerPinManager.isDomModeActive();
-            if (!ControllerPinManager.setPin(context, TEST_PIN)) {
+        if (DeviceRolePreferences.get(context) == DeviceRolePreferences.Mode.BOTH
+                && !ControllerPinManager.isConfigured(context)
+                && People.keyholder().state() == KeyholderProvider.State.NONE) {
+            if (!ControllerPinManager.enableBoth(context, ControllerWorkspaceTestFixture.PIN)) {
                 throw new IllegalStateException("Controller PIN test fixture could not be prepared");
             }
-            if (!intendedDom) ControllerPinManager.enterSubMode();
         }
     }
 }

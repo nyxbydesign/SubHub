@@ -16,6 +16,7 @@ import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.FeatureModuleManager;
 import com.subhub.app.settings.SettingsRepository;
 import com.subhub.app.settings.SharedPreferenceTestRestore;
@@ -42,7 +43,7 @@ public class HomeAssignmentsAndroidTest {
             }
         }
         OnboardingState.complete(context);
-        ControllerPinManager.setPin(context, "2468");
+        ControllerWorkspaceTestFixture.setPin(context, "2468");
         ControllerPinManager.enterSubMode();
         context.getSharedPreferences("subhub_privacy", 0).edit().putBoolean("app_lock", false).commit();
         new FeatureModuleManager(context).save(true, true, true, true);

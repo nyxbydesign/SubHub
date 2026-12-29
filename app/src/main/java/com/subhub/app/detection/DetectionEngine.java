@@ -45,6 +45,7 @@ public final class DetectionEngine implements AutoCloseable {
     private static final String TAG = "DetectionEngine";
     private static final String PROVIDER_CONFIG_REVISION = "ep-v3";
     private static final float INV_255 = 1f / 255f;
+    private static final int MAX_LEGACY_FAST_REUSE_EDGE = 512;
     private static final AtomicLong NATIVE_RUN_SEQUENCE = new AtomicLong();
     private static final ExecutorService REALTIME_PREPROCESS_EXECUTOR =
             Executors.newFixedThreadPool(3, runnable -> preprocessThread(
@@ -90,6 +91,10 @@ public final class DetectionEngine implements AutoCloseable {
     private boolean strictResourceCleanup;
     private volatile long lastCancellationMs;
     private final AtomicReference<InferenceRun> activeInference = new AtomicReference<>();
+    private final LegacyFastInputReuse legacyFastInput = new LegacyFastInputReuse();
+    private long legacyFastNativeRuns;
+    private long legacyFastReuses;
+    private boolean lastRunReused;
 
     /** Opens once at the legacy initialization point; explicit caches never consult Context. */
     private interface ProviderCacheOpener { DetectorProviderCache open(Context applicationContext); }
@@ -308,6 +313,31 @@ public final class DetectionEngine implements AutoCloseable {
                 frame, sourceWidth, sourceHeight, size, size, cancellationProbe, false);
     }
 
+    public record LegacyFastScope(long captureEpoch, long documentEpoch, int windowId) {}
+
+    /** Only the live legacy FAST producer may opt in to exact CPU model-input reuse. */
+    public synchronized List<Detection> detectLegacyFast(Bitmap frame, int sourceWidth, int sourceHeight,
+            int[] inputShape, LegacyFastScope scope, BooleanSupplier scopeCurrent) throws OrtException {
+        java.util.Objects.requireNonNull(scope);
+        java.util.Objects.requireNonNull(scopeCurrent);
+        int size = config.getInferenceResolution();
+        if (inputShape != null && (!"CPU".equals(activeProvider) || inputShape.length != 2
+                || inputShape[0] <= 0 || inputShape[1] <= 0)) {
+            throw new IllegalArgumentException("Invalid rectangular CPU input");
+        }
+        int width = inputShape == null ? size : inputShape[0];
+        int height = inputShape == null ? size : inputShape[1];
+        return detectInternal(frame, sourceWidth, sourceHeight, width, height, null,
+                inputShape != null, null, scope, scopeCurrent);
+    }
+
+    /** Invalidates this cache without waiting for any in-flight native inference. */
+    public void invalidateLegacyFastInput() { legacyFastInput.clear(); }
+
+    public synchronized long legacyFastNativeRuns() { return legacyFastNativeRuns; }
+    public synchronized long legacyFastReuses() { return legacyFastReuses; }
+    public synchronized boolean wasLastRunReused() { return lastRunReused; }
+
     public interface RunCancellation { boolean cancel(); }
 
     public static final class ResourceCleanupFailure extends RuntimeException {
@@ -422,10 +452,33 @@ public final class DetectionEngine implements AutoCloseable {
     private List<Detection> detectInternal(Bitmap frame, int sourceWidth, int sourceHeight,
             int inputWidth, int inputHeight, BooleanSupplier cancellationProbe, boolean rectangularInput,
             Consumer<RunCancellation> cancellationBinding) throws OrtException {
+        return detectInternal(frame, sourceWidth, sourceHeight, inputWidth, inputHeight,
+                cancellationProbe, rectangularInput, cancellationBinding, null, null);
+    }
+
+    private List<Detection> detectInternal(Bitmap frame, int sourceWidth, int sourceHeight,
+            int inputWidth, int inputHeight, BooleanSupplier cancellationProbe, boolean rectangularInput,
+            Consumer<RunCancellation> cancellationBinding, LegacyFastScope legacyScope,
+            BooleanSupplier scopeCurrent) throws OrtException {
         lastRunComplete = false;
         lastRunCancelled = false;
+        lastRunReused = false;
         if (session == null || frame == null || frame.getWidth() <= 0 || frame.getHeight() <= 0) {
+            if (legacyScope != null) legacyFastInput.clear();
             return Collections.emptyList();
+        }
+        long reuseGeneration = legacyScope == null ? -1L : legacyFastInput.generation();
+        LegacyFastInputReuse.Key reuseKey = null;
+        if (legacyScope != null) {
+            if (latencyPriority && executionBudget == null && "CPU".equals(activeProvider)
+                    && legacyScope.windowId() >= 0 && sourceWidth > 0 && sourceHeight > 0
+                    && inputWidth <= MAX_LEGACY_FAST_REUSE_EDGE && inputHeight <= MAX_LEGACY_FAST_REUSE_EDGE
+                    && scopeCurrent.getAsBoolean()) {
+                reuseKey = new LegacyFastInputReuse.Key(legacyScope, session, config, activeModel,
+                        activeProvider, sourceWidth, sourceHeight, inputWidth, inputHeight);
+            } else {
+                legacyFastInput.clear();
+            }
         }
         sourceWidth = Math.max(1, sourceWidth);
         sourceHeight = Math.max(1, sourceHeight);
@@ -440,9 +493,10 @@ public final class DetectionEngine implements AutoCloseable {
             if (shouldCancel(inferenceRun, cancellationProbe)) {
                 return recordCancelledRun(started);
             }
-            performanceHints.begin(latencyPriority
+            long hintInterval = latencyPriority
                     ? config.getDetectionIntervalMs()
-                    : Math.max(200L, config.getDetectionIntervalMs()));
+                    : Math.max(200L, config.getDetectionIntervalMs());
+            if (reuseKey == null) performanceHints.begin(hintInterval);
             ensureBuffers(inputWidth, inputHeight);
             float scale = Math.min(
                     (float) inputWidth / sourceWidth,
@@ -466,6 +520,23 @@ public final class DetectionEngine implements AutoCloseable {
                 letterbox.getPixels(pixels, 0, inputWidth, 0, 0, inputWidth, inputHeight);
             }
 
+            if (reuseKey != null) {
+                List<Detection> reused = legacyFastInput.lookup(reuseGeneration, reuseKey, pixels);
+                if (reused != null && scopeCurrent.getAsBoolean()
+                        && reuseGeneration == legacyFastInput.generation()) {
+                    lastPreprocessMs = nanosToMillis(SystemClock.elapsedRealtimeNanos() - started);
+                    lastRuntimeMs = 0L;
+                    lastPostprocessMs = 0L;
+                    lastInferenceMs = lastPreprocessMs;
+                    lastRunComplete = true;
+                    lastRunReused = true;
+                    legacyFastReuses++;
+                    return reused;
+                }
+                if (reused != null) legacyFastInput.clear();
+                performanceHints.begin(hintInterval);
+            }
+
             int plane = inputWidth * inputHeight;
             populateInputValues(plane);
             directInput.clear();
@@ -482,6 +553,7 @@ public final class DetectionEngine implements AutoCloseable {
             boolean nativeCompleted = false;
             OrtSession.Result nativeResult;
             if (inferenceRun != null) inferenceRun.enterNativeRun();
+            if (legacyScope != null) legacyFastNativeRuns++;
             Log.i(TAG, "INFERENCE_NATIVE_BEGIN lane=" + lane
                     + " runId=" + nativeRunId
                     + " provider=" + activeProvider
@@ -508,6 +580,8 @@ public final class DetectionEngine implements AutoCloseable {
                         + " durationMs=" + nanosToMillis(nativeEnded - runtimeStarted)
                         + " uptimeNanos=" + nativeEnded);
             }
+            List<Detection> detections;
+            boolean retain;
             try (OutputLease lease = new OutputLease(nativeResult, cancellationBinding != null)) {
                 OrtSession.Result result = lease.result;
                 long runtimeFinished = SystemClock.elapsedRealtimeNanos();
@@ -531,11 +605,14 @@ public final class DetectionEngine implements AutoCloseable {
                     return Collections.emptyList();
                 }
                 FloatBuffer outputBuffer = output.getFloatBuffer();
-                if (cancellationBinding != null && !TensorInspection.complete(outputBuffer, shape[1], shape[2])) {
+                boolean inspect = cancellationBinding != null || reuseKey != null;
+                boolean complete = inspect && TensorInspection.complete(outputBuffer, shape[1], shape[2]);
+                if (cancellationBinding != null && !complete) {
                     Log.e(TAG, "Controlled inference returned an incomplete or nonfinite tensor");
                     return Collections.emptyList();
                 }
-                List<Detection> detections = rectangularInput
+                retain = reuseKey != null && complete;
+                detections = rectangularInput
                         ? postProcessor.decode(
                                 outputBuffer,
                                 (int) shape[1],
@@ -567,8 +644,11 @@ public final class DetectionEngine implements AutoCloseable {
                 lastInferenceMs = nanosToMillis(finished - started);
                 lastRunComplete = true;
                 performanceHints.report(finished - started);
-                return detections;
             }
+            if (retain && scopeCurrent.getAsBoolean()) {
+                legacyFastInput.remember(reuseGeneration, reuseKey, pixels, detections);
+            }
+            return detections;
         } finally {
             if (inferenceRun != null) {
                 activeInference.compareAndSet(inferenceRun, null);
@@ -617,6 +697,7 @@ public final class DetectionEngine implements AutoCloseable {
             executionBudget.requireSameSession(config, value);
         }
         boolean resize = value.getInferenceResolution() != config.getInferenceResolution();
+        legacyFastInput.clear();
         config = value;
         if (resize) allocateBuffers(value.getInferenceResolution());
     }
@@ -869,6 +950,7 @@ public final class DetectionEngine implements AutoCloseable {
     }
 
     private void closeSession() {
+        legacyFastInput.clear();
         closeInputTensor();
         OrtSession retired = session;
         session = null;

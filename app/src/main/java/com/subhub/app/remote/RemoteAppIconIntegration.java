@@ -19,11 +19,12 @@ final class RemoteAppIconIntegration implements RemoteAppIcons.Provider, AppIcon
     private final Context context;
     private final RemoteStore store;
     private final Executor cancelWorker;
-    private final Runnable synchronize;
+    private final java.util.function.Consumer<RemoteAppIcon> requestSync;
     private final Object initialization = new Object();
     private final CopyOnWriteArrayList<Runnable> listeners = new CopyOnWriteArrayList<>();
     private final Map<String, RemoteAppIcon> demand = new LinkedHashMap<>();
     private final Map<String, Long> lastAttempt = new HashMap<>();
+    private final Set<String> settled = new HashSet<>();
     private Set<RemoteAppIcon> references = Collections.emptySet();
     private volatile AppIconCache cache;
     private volatile AppIconExchange exchange;
@@ -36,9 +37,10 @@ final class RemoteAppIconIntegration implements RemoteAppIcons.Provider, AppIcon
         if(key==null||com.subhub.app.security.DeviceRolePreferences.KEY_MODE.equals(key))viewerChanged();
     };
 
-    RemoteAppIconIntegration(Context context, RemoteStore store, Executor cancelWorker, Runnable synchronize) {
+    RemoteAppIconIntegration(Context context, RemoteStore store, Executor cancelWorker,
+            java.util.function.Consumer<RemoteAppIcon> requestSync) {
         this.context=context.getApplicationContext();this.store=store;
-        this.cancelWorker=cancelWorker;this.synchronize=synchronize;
+        this.cancelWorker=cancelWorker;this.requestSync=requestSync;
     }
 
     private void initialize() throws IOException {
@@ -98,6 +100,7 @@ final class RemoteAppIconIntegration implements RemoteAppIcons.Provider, AppIcon
         synchronized (demand) {
             demand.values().removeIf(icon->!references.contains(icon));
             lastAttempt.keySet().retainAll(demand.keySet());
+            settled.retainAll(demand.keySet());
         }
         target.publishReferences(complete);
     }
@@ -113,9 +116,9 @@ final class RemoteAppIconIntegration implements RemoteAppIcons.Provider, AppIcon
         catch(java.util.concurrent.RejectedExecutionException stopped){/* Published authority already refuses every delivery. */}
     }
 
-    void exchange(PeerTransport.Connection connection,RemoteStore.Peer peer,long deadline) throws Exception {
+    boolean exchange(PeerTransport.Connection connection,RemoteStore.Peer peer,long deadline) throws Exception {
         refresh();
-        exchange.exchange(connection,peer,deadline);
+        return exchange.exchange(connection,peer,deadline,true);
     }
 
     /** Prepare the first icon-bearing projection on its existing worker. */
@@ -137,9 +140,14 @@ final class RemoteAppIconIntegration implements RemoteAppIcons.Provider, AppIcon
             String key=peer+"\n"+generation+"\n"+name;
             requested=!demand.containsKey(key);
             demand.remove(key);demand.put(key,bare);
-            while(demand.size()>256){String oldest=demand.keySet().iterator().next();demand.remove(oldest);lastAttempt.remove(oldest);}
+            while (demand.size() > 256) {
+                String oldest = demand.keySet().iterator().next();
+                demand.remove(oldest);
+                lastAttempt.remove(oldest);
+                settled.remove(oldest);
+            }
         }
-        if (requested) synchronize.run();
+        if (requested) requestSync.accept(bare);
         return currentIdentity(bare);
     }
 
@@ -183,14 +191,18 @@ final class RemoteAppIconIntegration implements RemoteAppIcons.Provider, AppIcon
         if(!viewerAllowed())return Collections.emptyList();
         List<RemoteAppIcon> requested;
         synchronized(demand){
-            requested=new ArrayList<>(demand.values());Collections.reverse(requested);
-            // Stable sort retains recent display priority for equally unattempted records. Completed and
-            // unavailable images rotate alike, so neither a fixed page order nor missing apps starve others.
-            requested.sort(Comparator.comparingLong(icon->lastAttempt.getOrDefault(demandKey(icon),0L)));
+            requested = new ArrayList<>();
+            for (RemoteAppIcon icon : demand.values())
+                if (samePeer(peer, icon) && references.contains(icon)) requested.add(icon);
+            Collections.reverse(requested);
+            // Drain new and interrupted requests before spending time refreshing settled icons.
+            if (requested.stream().anyMatch(icon -> !settled.contains(demandKey(icon))))
+                requested.removeIf(icon -> settled.contains(demandKey(icon)));
+            requested.sort(Comparator.comparingLong(icon -> lastAttempt.getOrDefault(demandKey(icon), 0L)));
         }
         List<String> result=new ArrayList<>();
         for(RemoteAppIcon icon:requested) {
-            if(icon.peer.equals(peer.identity)&&icon.generation.equals(peer.generation)&&mirrored(peer,icon.packageName)) {
+            if (mirrored(peer, icon.packageName)) {
                 result.add(icon.packageName);if(result.size()==AppIconExchange.MAX_REQUESTS)break;
             }
         }
@@ -199,6 +211,31 @@ final class RemoteAppIconIntegration implements RemoteAppIcons.Provider, AppIcon
         }
         return result;
     }
+
+    @Override public boolean settled(RemoteStore.Peer peer, String packageName) {
+        if (peer.localRole != RemoteProtocol.Role.DOM || !viewerAllowed()) return false;
+        String key = peer.identity + "\n" + peer.generation + "\n" + packageName;
+        synchronized (demand) {
+            RemoteAppIcon icon = demand.get(key);
+            return icon != null && references.contains(icon) && settled.add(key);
+        }
+    }
+
+    boolean pendingDemand(RemoteStore.Peer peer) {
+        if (peer.localRole != RemoteProtocol.Role.DOM || !viewerAllowed()) return false;
+        synchronized (demand) {
+            for (var entry : demand.entrySet()) {
+                RemoteAppIcon icon = entry.getValue();
+                if (samePeer(peer, icon) && references.contains(icon)
+                        && !settled.contains(entry.getKey())) return true;
+            }
+        }
+        return false;
+    }
+    private static boolean samePeer(RemoteStore.Peer peer, RemoteAppIcon icon) {
+        return peer.identity.equals(icon.peer) && peer.generation.equals(icon.generation);
+    }
+
     private static String demandKey(RemoteAppIcon icon){return icon.peer+"\n"+icon.generation+"\n"+icon.packageName;}
 
     private Set<String> packages(RemoteStore.Peer peer,boolean published) throws Exception {

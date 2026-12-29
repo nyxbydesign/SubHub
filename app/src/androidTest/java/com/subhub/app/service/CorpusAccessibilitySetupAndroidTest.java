@@ -83,6 +83,7 @@ public final class CorpusAccessibilitySetupAndroidTest {
                 .putFloat(SettingsRepository.KEY_CENSOR_SIZE_PADDING, .14f)
                 .putInt(SettingsRepository.KEY_CENSOR_INTENSITY, 50)
                 .putBoolean(SettingsRepository.KEY_SHOW_TEXT, false)
+                .putStringSet(SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES, Collections.emptySet())
                 .putBoolean(SettingsRepository.KEY_SHOW_BORDER, false)
                 .putBoolean(SettingsRepository.KEY_ANIMATE_BORDER, false)
                 .putBoolean(SettingsRepository.KEY_REVERSE_MODE, false)

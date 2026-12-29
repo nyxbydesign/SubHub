@@ -39,6 +39,12 @@ public final class ProtectionSessionManager {
         } finally { permit.close(); }
     }
 
+    /** Uses the same persisted projection stop field in the checked upgrade transaction. */
+    public static void appendRetiredProjectionStop(SharedPreferences.Editor edit) {
+        if (!Thread.holdsLock(RuntimeSessionIdentity.LOCK)) throw new IllegalStateException("Runtime transaction required");
+        edit.putBoolean(KEY_MEDIA_PROJECTION_DESIRED, false);
+    }
+
     /** Backend-owned durable intent only. This never supplies/reuses a MediaProjection grant. */
     public static ManagedProjection prepareManaged(Context context, com.subhub.app.runtime.RuntimeLease.Identity owner) {
         if (owner == null || owner.target.kind != com.subhub.app.runtime.RuntimeTarget.Kind.DEVICE)

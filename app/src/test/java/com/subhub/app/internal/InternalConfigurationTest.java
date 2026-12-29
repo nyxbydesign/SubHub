@@ -1,6 +1,7 @@
 package com.subhub.app.internal;
 
 import android.content.SharedPreferences;
+import com.subhub.app.appmode.AppFeatureScopes;
 import com.subhub.app.configuration.ConfigurationSchema;
 import com.subhub.app.people.PersonId;
 import com.subhub.app.remote.GagContractFields;
@@ -184,6 +185,26 @@ public final class InternalConfigurationTest {
         assertThrows(IllegalArgumentException.class, () -> draft.preferences(InternalConfigurationStore.DURATION_PREFERENCES)
                 .edit().putLong("minimum", 9_000_000L).apply());
         assertEquals(3_600_000L, draft.preferences(InternalConfigurationStore.DURATION_PREFERENCES).getLong("minimum", 0));
+    }
+
+    @Test public void scopedEditorRetainsLegacyRecordsAndPersistsDifferentFeatureSelections() {
+        Fixture f = new Fixture();
+        InternalConfigurationStore.EditorDraft draft = f.config.edit(f.config.read());
+        SharedPreferences prefs = draft.preferences(SettingsRepository.PREFERENCES_NAME);
+        assertFalse(prefs.contains(AppFeatureScopes.CENSOR_PACKAGES));
+        assertThrows(IllegalArgumentException.class,
+                () -> prefs.edit().putStringSet(AppFeatureScopes.CENSOR_PACKAGES, Set.of("example.reader")).commit());
+        assertFalse(prefs.contains(AppFeatureScopes.CENSOR_PACKAGES));
+        assertTrue(prefs.edit().putStringSet(AppFeatureScopes.LEGACY_PACKAGES, Set.of("example.legacy"))
+                .putStringSet(AppFeatureScopes.CENSOR_PACKAGES, Set.of("example.reader"))
+                .putBoolean(AppFeatureScopes.CENSOR_ALL_APPS, false)
+                .putStringSet(AppFeatureScopes.TIME_LIMIT_PACKAGES, Set.of())
+                .putBoolean(AppFeatureScopes.TIME_LIMIT_ALL_APPS, false).commit());
+        InternalSubRecord saved = f.config.flush(draft);
+        SharedPreferences reread = f.config.snapshotPreferences(saved, SettingsRepository.PREFERENCES_NAME);
+        assertEquals(Set.of("example.reader"), AppFeatureScopes.censor(reread).selected());
+        assertEquals(Set.of(), AppFeatureScopes.timeLimits(reread).selected());
+        assertEquals(Set.of("example.legacy"), reread.getStringSet(AppFeatureScopes.LEGACY_PACKAGES, Set.of()));
     }
 
     @Test public void perAppAllowancesUseNormalKeysAndRetainExcludedApps() {

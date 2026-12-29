@@ -21,6 +21,7 @@ import com.subhub.app.onboarding.OnboardingState;
 import com.subhub.app.relationships.RelationshipPanel;
 import com.subhub.app.relationships.RelationshipUi;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.security.KeyholderProvider;
@@ -89,7 +90,7 @@ public final class DomOverviewRefreshAndroidTest {
         assertTrue(context.getSharedPreferences("subhub_relationship_presentation", 0).edit().clear().commit());
         assertTrue(context.getSharedPreferences(FavoriteSubStore.PREFERENCES_NAME, 0).edit().clear().commit());
         InstrumentationRegistry.getInstrumentation().runOnMainSync(() -> {
-            assertTrue(ControllerPinManager.setPin(context, "5729"));
+            assertTrue(ControllerWorkspaceTestFixture.setPin(context, "5729"));
             assertTrue(DeviceRolePreferences.set(context, DeviceRolePreferences.Mode.BOTH));
             OnboardingState.complete(context);
             ControllerPinManager.enterSubMode();

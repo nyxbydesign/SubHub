@@ -11,12 +11,12 @@ public final class GlobalNoticeState {
     public GlobalNoticeState(Context context) { this.context=context.getApplicationContext(); prefs=context.getSharedPreferences("subhub_home",0); }
     public Kind next(String permissions) {
         if(!permissions.isEmpty() && !permissions.equals(prefs.getString("dismissed_permission_state",""))) return Kind.PERMISSIONS;
-        if(!com.subhub.app.security.ControllerPinManager.hasCredentials(context)
-                && localSetupAvailable()
+        if(com.subhub.app.security.DeviceRolePreferences.supportsSub(context)
+                && pairingAvailable()
                 && !prefs.getBoolean("keyholder_intro_dismissed",false)) return Kind.KEYHOLDER;
         return Kind.NONE;
     }
-    private boolean localSetupAvailable() {
+    private boolean pairingAvailable() {
         try { return com.subhub.app.people.People.keyholder().state()
                 == com.subhub.app.security.KeyholderProvider.State.NONE; }
         catch (RuntimeException unavailable) { return false; }

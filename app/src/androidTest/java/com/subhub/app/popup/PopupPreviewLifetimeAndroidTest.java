@@ -22,6 +22,7 @@ import com.subhub.app.NativeUiActions;
 import com.subhub.app.appmode.AppModeManager;
 import com.subhub.app.R;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 
 import org.junit.After;
 import org.junit.Before;
@@ -128,14 +129,14 @@ public final class PopupPreviewLifetimeAndroidTest {
     @Before public void setUp() throws Exception {
         context = ApplicationProvider.getApplicationContext();
         if (!ControllerPinManager.isConfigured(context)) {
-            assertTrue(ControllerPinManager.setPin(context, "2468"));
+            assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
         }
         preferences = PopupStormSettings.preferences(context);
         original = preferences.getAll();
         originallyArmed = new AppModeManager(context).isArmed();
         originallyDom = ControllerPinManager.isDomModeActive();
         new AppModeManager(context).setArmed(false);
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         PopupStormManager.get().stop();
         if (!Settings.canDrawOverlays(context)) {
             String current = shell("appops get " + context.getPackageName()
@@ -175,7 +176,7 @@ public final class PopupPreviewLifetimeAndroidTest {
         if (overlayChanged) shell("appops set " + context.getPackageName()
                 + " SYSTEM_ALERT_WINDOW " + overlayMode);
         if (context != null) new AppModeManager(context).setArmed(originallyArmed);
-        if (originallyDom) ControllerPinManager.enterDomMode();
+        if (originallyDom) ControllerWorkspaceTestFixture.selectDom();
         else ControllerPinManager.enterSubMode();
     }
 

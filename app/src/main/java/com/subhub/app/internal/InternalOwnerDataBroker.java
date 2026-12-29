@@ -69,6 +69,11 @@ public final class InternalOwnerDataBroker {
             return value;
         }
     }
+
+    /** The caller already has an acknowledged closeAfterDrain result. */
+    public static void detachClosed(InternalSubData host) {
+        synchronized (OPEN) { OPEN.remove(host); }
+    }
     private InternalOwnerDataBroker(Context physical, InternalSubData host,
             OwnerDataProvisioning.Decision decision, Predicate<InternalSubRecord> taskPolicy) {
         this.host = host; this.physical = physical; this.taskPolicy = taskPolicy;
@@ -148,8 +153,8 @@ public final class InternalOwnerDataBroker {
     }
     public <T> CompletableFuture<T> submitEditor(String generation, long controllerRevision, Function<EditorAccess, T> command) {
         Objects.requireNonNull(command);
-        return broker.submitEditor(generation, controllerRevision, ignored -> {
-            EditorAccess access = new EditorAccess(generation, controllerRevision);
+        return broker.submitEditor(generation, controllerRevision, handle -> {
+            EditorAccess access = new EditorAccess(generation, controllerRevision, handle);
             editorCommand.set(access);
             try { return command.apply(access); }
             finally { editorCommand.remove(); }
@@ -373,7 +378,18 @@ public final class InternalOwnerDataBroker {
     public final class EditorAccess {
         private final String generation;
         private final long controller;
-        private EditorAccess(String generation, long controller) { this.generation = generation; this.controller = controller; }
+        private final Handle handle;
+        private EditorAccess(String generation, long controller, Handle handle) {
+            this.generation = generation; this.controller = controller; this.handle = handle;
+        }
+        public void waivePointsTaskFailure(String scopedOccurrence) {
+            requireCurrent();
+            handle.observeAck(() -> {
+                OwnerPenanceLedger.waiveTaskFailure(handle.statistics, scopedOccurrence);
+                return null;
+            });
+            requireCurrent();
+        }
         public InternalSubRecord record() { requireCurrent(); return host.acknowledged(); }
         public InternalStorageScope storage() { requireCurrent(); return host.storage; }
         public void requireCurrent() {
@@ -440,9 +456,9 @@ public final class InternalOwnerDataBroker {
         private volatile RuntimeExecution<RuntimeConfiguration> clockRuntime;
         /** Same acknowledged statistics session and exact in-process execution, never a persisted lease. */
         public InternalSessionClock.State initializeSessionClock(RuntimeExecution<RuntimeConfiguration> execution,
-                InternalSessionClock.Sample startedAt, java.security.SecureRandom random) {
+                InternalSessionClock.Sample startedAt) {
             queue.requireWrite(OwnedResourceRegistry.Effect.STARTUP);
-            Objects.requireNonNull(execution); Objects.requireNonNull(startedAt); Objects.requireNonNull(random);
+            Objects.requireNonNull(execution); Objects.requireNonNull(startedAt);
             if (!identity().equals(execution.identity()) || clockRuntime != null)
                 throw new SecurityException("Clock execution is different or already bound");
             // The serial writer already holds this owner's STARTUP permit. Clock data must not
@@ -455,11 +471,8 @@ public final class InternalOwnerDataBroker {
                 acknowledgedSessionStamp();
                 RuntimeConfiguration configuration = execution.configuration();
                 if (!identity().equals(configuration.owner)) throw new SecurityException("Different clock configuration owner");
-                InternalSessionClock.Selection selection = new InternalSessionClock.Selection(
-                        configuration.duration.getLong("duration", -1), configuration.duration.getLong("minimum", 3_600_000),
-                        configuration.duration.getLong("maximum", 86_400_000), configuration.duration.getBoolean("hidden", false));
                 return handle.atomic(() -> {
-                    InternalSessionClock.State clock = InternalSessionClock.begin(readClock(handle), identity(), startedAt, selection, random);
+                    InternalSessionClock.State clock = InternalSessionClock.begin(readClock(handle), identity(), startedAt);
                     writeClock(handle, clock); return clock;
                 });
             });

@@ -25,6 +25,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.BuildConfig;
 import com.subhub.app.R;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.util.StateToggle;
 import java.io.BufferedReader;
 import java.io.File;
@@ -78,7 +79,7 @@ public final class DevUpdatesAndroidTest {
             com.subhub.app.settings.SharedPreferenceTestRestore.restore(preferences, originalPreferences);
         } finally {
             if (ControllerPinManager.isDomModeActive() != originalDom) {
-                if (originalDom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+                if (originalDom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             }
         }
         assertEquals(originalPreferences, preferences.getAll());
@@ -491,6 +492,9 @@ public final class DevUpdatesAndroidTest {
             assertTrue(state.devUpdates());
             scenario.recreate();
             scenario.onActivity(activity -> {
+                assertTrue(activity.findViewById(R.id.primary_header_settings).isShown());
+                assertTrue(activity.findViewById(R.id.primary_header_settings).isSelected());
+                assertTrue(activity.findViewById(R.id.bottom_navigation).isShown());
                 assertTrue(((CompoundButton) activity.findViewById(R.id.dev_updates)).isChecked());
                 assertTrue(((CompoundButton) activity.findViewById(R.id.automatic_checks)).isChecked());
                 assertEquals(activity.getString(R.string.update_dev_help),
@@ -567,6 +571,36 @@ public final class DevUpdatesAndroidTest {
                 one.join(5000); two.join(5000);
                 assertFalse(one.isAlive()); assertFalse(two.isAlive());
             }
+        }
+    }
+
+    @Test public void queuedVisibleCheckReusesFreshResultWithoutDeferringPeriodicOrExplicitChecks() throws Exception {
+        state.setAutomaticChecks(true);
+        try (FeedServer server = new FeedServer()) {
+            GitHubReleaseRepository repository = new GitHubReleaseRepository(context,
+                    server.root + "/feed", server.root + "/latest");
+            assertEquals("v0.6.4", repository.checkAutomatically(false).candidate.manifest.tag);
+            long checkedAt = state.lastCheck();
+            assertEquals("v0.6.4", repository.checkAutomatically(true).candidate.manifest.tag);
+            assertEquals("Fresh reuse did not fetch or advance the check time", 1, server.feedRequests.get());
+            assertEquals(checkedAt, state.lastCheck());
+
+            assertEquals("v0.6.4", repository.checkAutomatically(false).candidate.manifest.tag);
+            assertEquals("A fresh visible result must never defer the periodic job", 2, server.feedRequests.get());
+            assertEquals("v0.6.4", repository.check().candidate.manifest.tag);
+            assertEquals("Explicit checks do not use the automatic freshness window", 3, server.feedRequests.get());
+
+            state.setLastCheck(System.currentTimeMillis() - UpdateScheduler.FOREGROUND_INTERVAL_MILLIS - 1000L);
+            assertEquals("v0.6.4", repository.checkAutomatically(true).candidate.manifest.tag);
+            assertEquals(4, server.feedRequests.get());
+            state.setDevUpdates(true);
+            assertEquals("v0.6.4-dev.123", repository.checkAutomatically(true).candidate.manifest.tag);
+            assertEquals("Channel changes require a fresh lookup", 5, server.feedRequests.get());
+
+            state.setAutomaticChecks(false);
+            assertNull(repository.checkAutomatically(false).candidate);
+            assertNull(repository.checkAutomatically(true).candidate);
+            assertEquals("Opt-out prevents either automatic source from fetching", 5, server.feedRequests.get());
         }
     }
 

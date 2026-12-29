@@ -2,6 +2,7 @@ package com.subhub.app.settings;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import com.subhub.app.overlay.CensorPhrases;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -11,6 +12,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /** Saved looks are shared by editors, while applying one affects only the explicit target store. */
@@ -100,22 +102,31 @@ public final class CensorLookStore {
 
     public static void apply(CensorLook look, SharedPreferences destination) {
         SharedPreferences.Editor editor = destination.edit();
+        boolean builtIn = look.id().startsWith("builtin:");
+        SettingsRepository current = SettingsRepository.forPreferences(destination);
+        Set<String> categories = builtIn ? current.phraseCategories() : CensorPhrases.DEFAULT_ENABLED;
+        Set<String> custom = builtIn ? current.customPhrases() : Collections.emptySet();
         // Built-ins change their recipe only. Personal phrases and other styles' palettes survive.
         // Named snapshots deliberately restore the exact appearance captured by their owner.
-        if (!look.id().startsWith("builtin:"))
+        if (!builtIn)
             for (String key : CensorLook.keys()) editor.remove(key);
         for (Map.Entry<String, Object> entry : look.values().entrySet()) {
+            String key = entry.getKey();
+            if (SettingsRepository.KEY_SHOW_TEXT.equals(key)) continue;
             Object value = entry.getValue();
-            if (value instanceof String) editor.putString(entry.getKey(), (String) value);
-            else if (value instanceof Boolean) editor.putBoolean(entry.getKey(), (Boolean) value);
-            else if (value instanceof Integer) editor.putInt(entry.getKey(), (Integer) value);
-            else if (value instanceof Float) editor.putFloat(entry.getKey(), (Float) value);
-            else if (value instanceof java.util.Set<?>) {
-                java.util.Set<String> set = new LinkedHashSet<>();
-                for (Object item : (java.util.Set<?>) value) set.add((String) item);
-                editor.putStringSet(entry.getKey(), set);
+            if (value instanceof String) editor.putString(key, (String) value);
+            else if (value instanceof Boolean) editor.putBoolean(key, (Boolean) value);
+            else if (value instanceof Integer) editor.putInt(key, (Integer) value);
+            else if (value instanceof Float) editor.putFloat(key, (Float) value);
+            else if (value instanceof Set<?>) {
+                Set<String> set = new LinkedHashSet<>();
+                for (Object item : (Set<?>) value) set.add((String) item);
+                editor.putStringSet(key, set);
+                if (SettingsRepository.KEY_ENABLED_PHRASE_CATEGORIES.equals(key)) categories = set;
+                if (SettingsRepository.KEY_CUSTOM_PHRASES.equals(key)) custom = set;
             }
         }
+        editor.putBoolean(SettingsRepository.KEY_SHOW_TEXT, !CensorPhrases.build(categories, custom).isEmpty());
         if (!editor.commit()) throw new IllegalStateException("Preset could not be applied");
     }
 }

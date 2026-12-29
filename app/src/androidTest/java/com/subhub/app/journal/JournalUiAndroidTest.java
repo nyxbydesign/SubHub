@@ -34,6 +34,7 @@ import com.subhub.app.people.PersonRoutes;
 import com.subhub.app.people.ProfileActivity;
 import com.subhub.app.people.ProfileStore;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.security.DeviceRolePreferences;
 import com.subhub.app.security.KeyholderPresentationAndroidTest;
 import com.subhub.app.settings.SettingsRepository;
@@ -65,7 +66,7 @@ public final class JournalUiAndroidTest {
         profiles = new java.util.LinkedHashMap<>(context.getSharedPreferences("subhub_profile_names", 0).getAll());
         new SettingsRepository(context).preferences().edit().putString(DeviceRolePreferences.KEY_MODE,
                 DeviceRolePreferences.Mode.BOTH.name()).commit();
-        assertTrue(ControllerPinManager.setPin(context, "2468"));
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context, "2468"));
         ControllerPinManager.enterSubMode(); OnboardingState.complete(context);
         runtime = JournalRuntime.get(context);
         if (fixtureLedger().isFile()) {
@@ -230,9 +231,9 @@ public final class JournalUiAndroidTest {
         long now = System.currentTimeMillis();
         JournalEntry entry = new JournalEntry(id, now, now, "Explicitly shared fixture", null, List.of(file));
         runtime.save(false, entry, false, false); runtime.releaseDraft(false, draft);
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         PersonId target = new PersonId("journal_local_sub"); assertNull(runtime.entry(true, target, id));
-        ControllerPinManager.enterSubMode(); runtime.save(false, entry, true, true); ControllerPinManager.enterDomMode();
+        ControllerPinManager.enterSubMode(); runtime.save(false, entry, true, true); ControllerWorkspaceTestFixture.selectDom();
         Uri uri = JournalProvider.uri(context, true, target, id, file);
         try (ActivityScenario<JournalActivity> scenario = launch(true, target)) {
             await(scenario, a -> tagged(a, "journal_entry:" + id) != null); tap("journal_entry:" + id);
@@ -242,7 +243,7 @@ public final class JournalUiAndroidTest {
             ControllerPinManager.enterSubMode();
             try { context.getContentResolver().openInputStream(uri); fail("Role change must deny an existing URI"); }
             catch (java.io.FileNotFoundException expected) { }
-            runtime.save(false, entry, false, false); ControllerPinManager.enterDomMode();
+            runtime.save(false, entry, false, false); ControllerWorkspaceTestFixture.selectDom();
             assertNull(runtime.entry(true, target, id));
             try { context.getContentResolver().openInputStream(uri); fail("Withdrawal must deny an existing URI"); }
             catch (java.io.FileNotFoundException expected) { }
@@ -352,9 +353,9 @@ public final class JournalUiAndroidTest {
     @Test @SdkSuppress(minSdkVersion = 29)
     public void bothOwnedProfilesPlaceJournalBelowAboutAndCapturePopulatedEditor() throws Exception {
         assertTrue(ProfileStore.save(context, false, "Journal Sub", "An About me paragraph.", ""));
-        ControllerPinManager.enterDomMode(); assertTrue(ProfileStore.save(context, true, "Journal Dom", "Dom About me paragraph.", ""));
+        ControllerWorkspaceTestFixture.selectDom(); assertTrue(ProfileStore.save(context, true, "Journal Dom", "Dom About me paragraph.", ""));
         for (boolean dom : new boolean[]{false, true}) {
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             try (ActivityScenario<ProfileActivity> scenario = ActivityScenario.launch(ProfileActivity.class)) {
                 await(scenario, a -> tagged(a, "profile_journal") != null);
                 scenario.onActivity(a -> { Rect about = rect(tagged(a, "self_profile_about")), journal = rect(tagged(a, "profile_journal"));
@@ -400,7 +401,7 @@ public final class JournalUiAndroidTest {
         assertTrue(ProfileStore.save(context, false, "Alexandra Morgan", about, "", "Non-binary", 32));
         String privateId = seed(false, "Private preview for its own Sub workspace", null, List.of(), false);
         String subDefaultTitle = runtime.entry(false, PersonId.LOCAL, privateId).displayTitle();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         assertTrue(ProfileStore.save(context, true, "Rowan Avery", "Clear plans, patient support, and honest reflection.", "", "Woman", 34));
         String domPrivateId = seed(true, "Private preview for its own Dom workspace", null, List.of(), false);
         String domDefaultTitle = runtime.entry(true, PersonId.LOCAL, domPrivateId).displayTitle();
@@ -435,7 +436,7 @@ public final class JournalUiAndroidTest {
             onView(tag("profile_age")).perform(revealAboveNavigation(), click(), closeSoftKeyboard());
             capture(editor, "polished-profile-editor-invalid-age"); assertEquals(32, ProfileStore.load(context, false).age);
         }
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<ProfileActivity> scenario = ActivityScenario.launch(ProfileActivity.class)) {
             await(scenario, a -> tagged(a, "profile_journal_preview") != null && ((TextView) tagged(a, "profile_journal_preview")).getText().toString().equals(domDefaultTitle));
             scenario.onActivity(a -> assertTrue(tagged(a, "profile_preview:dom") instanceof com.subhub.app.people.ProfilePreview));
@@ -485,7 +486,7 @@ public final class JournalUiAndroidTest {
         assertTrue(missing.getCanonicalFile().toPath().startsWith(new File(context.getFilesDir(), "profile-journal").getCanonicalFile().toPath()));
         java.nio.file.Files.copy(missing.toPath(), new File(context.getCacheDir(), "journal-polish-pending-" + id).toPath());
         assertTrue(missing.delete());
-        ControllerPinManager.enterDomMode(); PersonId target = new PersonId("journal_local_sub");
+        ControllerWorkspaceTestFixture.selectDom(); PersonId target = new PersonId("journal_local_sub");
         try (ActivityScenario<JournalActivity> scenario = launch(true, target)) {
             await(scenario, a -> tagged(a, "journal_entry:" + id) != null); capture(scenario, "journal-shared-list"); tap("journal_entry:" + id);
             await(scenario, a -> tagged(a, "journal_detail") != null);
@@ -500,7 +501,7 @@ public final class JournalUiAndroidTest {
             // Restore this fixture's own missing bytes before its private save validates media.
             java.nio.file.Files.copy(new File(context.getCacheDir(), "journal-polish-pending-" + id).toPath(), missing.toPath());
             assertEquals(pending.hash, com.subhub.app.remote.RemoteAssets.digest(missing));
-            runtime.save(false, entry, false, false); ControllerPinManager.enterDomMode();
+            runtime.save(false, entry, false, false); ControllerWorkspaceTestFixture.selectDom();
             await(scenario, a -> tagged(a, "journal_unavailable") != null); capture(scenario, "journal-withdrawn");
             scenario.onActivity(a -> assertNull(tagged(a, "journal_text_body")));
         }
@@ -553,7 +554,7 @@ public final class JournalUiAndroidTest {
     @Test
     @SuppressWarnings("unchecked")
     public void queuedRefreshCannotKeepPrivateRowsOrPlaybackAfterControllerLock() throws Exception {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         String id = seed(true, "Private queued-read fixture", null, List.of(), false);
         File sound = new File(context.getCacheDir(), "journal-held-read-" + UUID.randomUUID() + ".wav");
         // Actual silent PCM playback verifies decoder teardown without microphone permission.
@@ -642,7 +643,7 @@ public final class JournalUiAndroidTest {
     private void deleteCreated() throws Exception {
         for (String id : new ArrayList<>(created.keySet())) {
             boolean dom = created.get(id);
-            if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode();
+            if (dom) ControllerWorkspaceTestFixture.selectDom(); else ControllerPinManager.enterSubMode();
             runtime.delete(dom, id);
             java.nio.file.Files.deleteIfExists(new File(context.getCacheDir(), "journal-polish-pending-" + id).toPath());
             created.remove(id); writeLedger();

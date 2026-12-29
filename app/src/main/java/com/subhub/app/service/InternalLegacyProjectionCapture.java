@@ -497,7 +497,8 @@ public final class InternalLegacyProjectionCapture implements InternalRuntimeSes
             this.configuration = configuration;
             SettingsRepository settings = SettingsRepository.forPreferences(configuration.main);
             detector = settings.loadDetectorConfig(); sourceFrame = settings.loadAppearance().requiresSourceFrame();
-            enabled = configuration.main.getBoolean(FeatureModuleManager.KEY_CENSOR_ENABLED, true);
+            enabled = configuration.main.getBoolean(FeatureModuleManager.KEY_CENSOR_ENABLED, true)
+                    && !detector.getEnabledCategories().isEmpty();
         }
     }
     private static final class NativeFacts {

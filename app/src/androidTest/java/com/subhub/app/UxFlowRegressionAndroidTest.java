@@ -5,6 +5,11 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static androidx.test.espresso.Espresso.onView;
+import static androidx.test.espresso.action.ViewActions.click;
+import static androidx.test.espresso.matcher.ViewMatchers.withId;
+import static androidx.test.espresso.matcher.ViewMatchers.withTagValue;
+import static org.hamcrest.Matchers.is;
 
 import android.app.Activity;
 import android.app.Instrumentation;
@@ -27,7 +32,9 @@ import com.subhub.app.appmode.AppTimerManager;
 import com.subhub.app.penance.PenanceActivity;
 import com.subhub.app.penance.PenanceInfraction;
 import com.subhub.app.penance.PenanceManager;
+import com.subhub.app.people.LocalAppsActivity;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.FeatureModuleManager;
 import com.subhub.app.settings.GlobalSettingsActivity;
 import com.subhub.app.settings.SettingsRepository;
@@ -59,7 +66,7 @@ public final class UxFlowRegressionAndroidTest {
             original.put(prefs, new LinkedHashMap<>(prefs.getAll()));
         }
         context.getSharedPreferences(SettingsRepository.PREFERENCES_NAME,0).edit().putString(com.subhub.app.security.DeviceRolePreferences.KEY_MODE,"BOTH").commit();
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         new FeatureModuleManager(context).save(true, true, true);
         new AppModeManager(context).setArmed(false);
     }
@@ -82,7 +89,7 @@ public final class UxFlowRegressionAndroidTest {
             }
             editor.commit();
         }
-        if (originalDom) ControllerPinManager.enterDomMode();
+        if (originalDom) ControllerWorkspaceTestFixture.selectDom();
         else ControllerPinManager.enterSubMode();
     }
 
@@ -102,12 +109,8 @@ public final class UxFlowRegressionAndroidTest {
 
     @Test public void unassignedLimitsCannotLookEnabledAndOfferChooseApps() {
         AppModeManager apps = new AppModeManager(context);
-        apps.save(false, Collections.emptySet());
-        apps.saveIncludedPackages(
-                com.subhub.app.appmode.LegacyAppSelection.merge(
-                        false,
-                        Collections.emptySet(), Collections.emptySet(), Collections.emptySet(),
-                        java.util.Set.of()));
+        apps.setTimeLimitsAllAppsEnabled(false);
+        apps.saveTimeLimitSelectedPackages(Set.of());
         AppTimerManager timers = new AppTimerManager(context);
         timers.saveSettings(false, 30, false, 120);
         try (ActivityScenario<AppModeActivity> scenario = ActivityScenario.launch(AppModeActivity.class)) {
@@ -127,29 +130,83 @@ public final class UxFlowRegressionAndroidTest {
         }
     }
 
-    @Test public void includedAppsDestinationExpandsWithoutChangingScope() {
+    @Test public void censorAndTimeLimitsOpenIndependentAppSelectors() {
         AppModeManager apps = new AppModeManager(context);
-        apps.save(false, Collections.emptySet());
-        apps.saveIncludedPackages(
-                com.subhub.app.appmode.LegacyAppSelection.merge(
-                        false,
-                        Collections.emptySet(), Collections.emptySet(), Collections.emptySet(),
-                        java.util.Set.of()));
+        Set<String> censor = Set.of("com.android.chrome", "com.example.subhub.uninstalled");
+        apps.setCensorAllAppsEnabled(false);
+        apps.saveCensorSelectedPackages(censor);
+        apps.setTimeLimitsAllAppsEnabled(false);
+        apps.saveTimeLimitSelectedPackages(Set.of());
+        try (ActivityScenario<AppModeActivity> scenario = ActivityScenario.launch(AppModeActivity.class)) {
+            assertTimeLimitsSelector();
+        }
+        try (ActivityScenario<com.subhub.app.settings.SettingsActivity> scenario =
+                     ActivityScenario.launch(com.subhub.app.settings.SettingsActivity.class)) {
+            assertCensorAppsExpanded(scenario, false);
+            tapCensorApps();
+            assertCensorAppsExpanded(scenario, true);
+            scenario.recreate();
+            assertCensorAppsExpanded(scenario, true);
+            tapCensorApps();
+            assertCensorAppsExpanded(scenario, false);
+        }
+        assertEquals(censor, apps.getCensorSelectedPackages());
+        assertTrue(apps.getTimeLimitSelectedPackages().isEmpty());
+        assertFalse(apps.isArmed());
+    }
+
+    private static void tapCensorApps() {
+        onView(withTagValue(is("censor_apps_settings")))
+                .perform(NativeUiActions.revealAboveNavigation(), click());
+    }
+
+    private static void assertCensorAppsExpanded(
+            ActivityScenario<com.subhub.app.settings.SettingsActivity> scenario, boolean expanded) {
+        long deadline = android.os.SystemClock.uptimeMillis() + 5000;
+        java.util.concurrent.atomic.AtomicBoolean metadataPending = new java.util.concurrent.atomic.AtomicBoolean(true);
+        while (metadataPending.get() && android.os.SystemClock.uptimeMillis() < deadline) {
+            scenario.onActivity(activity -> metadataPending.set(
+                    com.subhub.app.util.AsyncUiScope.forPage(activity).isPending("included-app-selector")));
+            if (metadataPending.get()) android.os.SystemClock.sleep(20);
+        }
+        scenario.onActivity(activity -> {
+            View panel = activity.findViewById(R.id.person_apps_panel);
+            assertEquals(expanded, panel.isShown());
+            View header = activity.findViewById(android.R.id.content).findViewWithTag("censor_apps_settings");
+            TextView selected = header.findViewWithTag("overview_row_value");
+            assertEquals(activity.getResources().getQuantityString(R.plurals.apps_selected_count, 1, 1),
+                    selected.getText().toString());
+            android.widget.ListView apps = panel.findViewById(R.id.app_list);
+            assertNotNull(apps.getAdapter());
+            for (int index = 0; index < apps.getAdapter().getCount(); index++) {
+                com.subhub.app.settings.InstalledAppCatalog.Entry entry =
+                        (com.subhub.app.settings.InstalledAppCatalog.Entry) apps.getAdapter().getItem(index);
+                assertFalse(entry.packageName.equals("com.example.subhub.uninstalled"));
+            }
+            assertEquals(activity.getString(expanded ? R.string.section_expanded : R.string.section_collapsed),
+                    androidx.core.view.ViewCompat.getStateDescription(header).toString());
+        });
+    }
+
+    private void assertTimeLimitsSelector() {
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
         Instrumentation.ActivityMonitor monitor = instrumentation.addMonitor(
-                GlobalSettingsActivity.class.getName(), null, false);
+                LocalAppsActivity.class.getName(), null, false);
         Activity destination = null;
-        try (ActivityScenario<AppModeActivity> scenario = ActivityScenario.launch(AppModeActivity.class)) {
-            scenario.onActivity(activity -> activity.findViewById(R.id.per_app_allowances_list)
-                    .findViewById(R.id.limits_manage_apps).performClick());
-            destination = monitor.waitForActivityWithTimeout(3000);
+        try {
+            onView(withId(R.id.limits_manage_apps)).perform(NativeUiActions.revealAboveNavigation(), click());
+            destination = monitor.waitForActivityWithTimeout(5000);
             assertNotNull(destination);
             instrumentation.waitForIdleSync();
             Activity opened = destination;
             instrumentation.runOnMainSync(() -> {
                 assertEquals(View.VISIBLE, opened.findViewById(R.id.app_list_content).getVisibility());
-                        assertTrue(apps.getIncludedPackages().isEmpty());
-                assertFalse(apps.isArmed());
+                assertTrue(opened.getIntent().getBooleanExtra(LocalAppsActivity.EXTRA_TIME_LIMITS, false));
+                TextView title = opened.findViewById(R.id.primary_header_title);
+                assertEquals(opened.getString(R.string.limits_apps_title), title.getText().toString());
+                TextView selected = opened.findViewById(R.id.selected_count);
+                assertEquals(opened.getResources().getQuantityString(R.plurals.apps_selected_count, 0, 0),
+                        selected.getText().toString());
             });
         } finally {
             if (destination != null) {
@@ -163,10 +220,8 @@ public final class UxFlowRegressionAndroidTest {
     @Test public void perAppAllowanceIsLabelledWithItsApp() {
         AppModeManager apps = new AppModeManager(context);
         Set<String> selected = Collections.singleton(context.getPackageName());
-        apps.save(false, selected);
-        apps.saveIncludedPackages(
-                com.subhub.app.appmode.LegacyAppSelection.merge(
-                        false, selected, selected, Collections.emptySet(), java.util.Set.of()));
+        apps.setTimeLimitsAllAppsEnabled(false);
+        apps.saveTimeLimitSelectedPackages(selected);
         try (ActivityScenario<AppModeActivity> scenario = ActivityScenario.launch(AppModeActivity.class)) {
             scenario.onActivity(activity -> {
                 ViewGroup list = activity.findViewById(R.id.per_app_allowances_list);

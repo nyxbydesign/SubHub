@@ -19,8 +19,6 @@
     <string name="extra_time_app_used">%1$d min used in this app</string>
     <string name="extra_time_bonus_today">+%1$d min extra today</string>
     <string name="extra_time_remaining">%1$d min remaining</string>
-    <string name="extra_time_reached">Limit reached</string>
-    <string name="extra_time_total_reached">Combined daily limit reached</string>
     <string name="extra_time_pending">Request pending</string>
     <string name="extra_time_awaiting">Waiting for your Dom. Your current limit still applies.</string>
     <string name="extra_time_approved">+%1$d min approved</string>
@@ -28,8 +26,8 @@
     <string name="extra_time_expired">Request expired</string>
     <string name="extra_time_requested_at">Requested %1$s</string>
     <string name="extra_time_at_request">When requested</string>
-    <string name="extra_time_request_tribute">Submitting this request triggers %1$s tribute, whether it is approved or declined.</string>
-    <string name="extra_time_no_tribute">No tribute is due for this request.</string>
+    <string name="extra_time_request_tribute">%1$s tribute on request</string>
+    <string name="extra_time_no_tribute">No tribute</string>
     <string name="extra_time_tribute_receipt">Request tribute: %1$s</string>
     <string name="extra_time_minutes">Additional minutes</string>
     <string name="extra_time_minutes_hint">Minutes</string>

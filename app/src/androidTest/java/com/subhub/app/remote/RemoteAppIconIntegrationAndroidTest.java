@@ -8,6 +8,7 @@ import android.graphics.Color;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.people.PersonSnapshot;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.util.RemoteAppIcon;
 import com.subhub.app.util.RemoteAppIcons;
 import java.io.*;
@@ -25,6 +26,7 @@ import org.junit.Test;
 public final class RemoteAppIconIntegrationAndroidTest extends LinkingFixture {
     static final String PACKAGE="com.example.recorded";
     private RemoteAppIconIntegration icons;
+    private final List<RemoteAppIcon> wakes = new CopyOnWriteArrayList<>();
     private RemoteStore.Peer peer;
     private File cacheRoot;
     private String generation;
@@ -73,7 +75,7 @@ public final class RemoteAppIconIntegrationAndroidTest extends LinkingFixture {
             @Override public Context getApplicationContext(){return this;}
             @Override public File getCacheDir(){return cacheRoot;}
         };
-        icons=new RemoteAppIconIntegration(owned,store,iconWorker,()->{});
+        icons=new RemoteAppIconIntegration(owned,store,iconWorker,wakes::add);
         store.onRevoked(icons::revoked);
         catalog(1,false);icons.refresh();
         installed=installIconProvider(icons);
@@ -232,7 +234,7 @@ public final class RemoteAppIconIntegrationAndroidTest extends LinkingFixture {
             @Override public Context getApplicationContext() { return this; }
             @Override public File getCacheDir() { return cacheRoot; }
         };
-        icons = new RemoteAppIconIntegration(owned, store, iconWorker, () -> { });
+        icons = new RemoteAppIconIntegration(owned, store, iconWorker, ignored -> { });
         store.onRevoked(icons::revoked);
         icons.refresh();
         installed = installIconProvider(icons);
@@ -278,19 +280,22 @@ public final class RemoteAppIconIntegrationAndroidTest extends LinkingFixture {
             page.onActivity(activity->{int before=notices.get();ControllerPinManager.enterSubMode();assertEquals(before,notices.get());assertFalse(icons.currentAuthority().permits(complete));});
             awaitImage(view,false);assertNull(callbackFailure.get());assertNull(icons.load(complete));assertNull(icons.identity(SUB,generation,PACKAGE).descriptor);
             assertZeroProtectedReadsWhileViewerAbsent();
-            assertTrue(ControllerPinManager.verify(context,"624871"));icons.refresh();receivePng(png());
+            assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,"624871"));icons.refresh();receivePng(png());
             RemoteAppIcon restored=icons.identity(SUB,generation,PACKAGE);
             page.onActivity(activity->RemoteUi.bindAppIcon(view.get(),restored,com.subhub.app.R.drawable.ic_settings_apps));
             awaitImage(view,true);
             page.onActivity(activity->{
                 int before=notices.get();
-                assertTrue(com.subhub.app.security.DeviceRolePreferences.set(context,com.subhub.app.security.DeviceRolePreferences.Mode.SUB_ONLY));
+                ControllerWorkspaceTestFixture.seedSubOnly(context);
                 assertEquals(before,notices.get());
-                assertTrue(ControllerPinManager.isDomModeActive());assertFalse(icons.currentAuthority().permits(restored));
+                assertFalse(com.subhub.app.security.DeviceRolePreferences.supportsDom(context));
+                assertFalse(icons.currentAuthority().permits(restored));
             });
             awaitImage(view,false);assertNull(callbackFailure.get());assertNull(icons.load(restored));assertZeroProtectedReadsWhileViewerAbsent();
         }
-        context.getSharedPreferences(com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME,0).edit().putString(com.subhub.app.security.DeviceRolePreferences.KEY_MODE,"BOTH").commit();
+        assertTrue(context.getSharedPreferences(com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME,0)
+                .edit().putString(com.subhub.app.security.DeviceRolePreferences.KEY_MODE,"BOTH").commit());
+        assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,"624871"));
         catalog(2,true);icons.refresh();
         assertFalse(icons.currentAuthority().permits(complete));assertFalse(icons.mirrored(peer,PACKAGE));assertNull(icons.load(complete));
         assertTrue(icons.wanted(peer).isEmpty());assertNull(icons.identity(SUB,generation,PACKAGE).descriptor);
@@ -332,7 +337,7 @@ public final class RemoteAppIconIntegrationAndroidTest extends LinkingFixture {
                 @Override public File getCacheDir(){return new File(cacheRoot,"guard-cache");}
                 @Override public android.content.SharedPreferences getSharedPreferences(String name,int mode){assertNotEquals(android.os.Looper.getMainLooper(),android.os.Looper.myLooper());return super.getSharedPreferences(name,mode);}
             };
-            try(RemoteAppIconIntegration guarded=new RemoteAppIconIntegration(noUiIo,store,iconWorker,()->{})){
+            try(RemoteAppIconIntegration guarded=new RemoteAppIconIntegration(noUiIo,store,iconWorker,ignored->{})){
                 guarded.refresh();assertEquals(0,reads.get());
                 InstrumentationRegistry.getInstrumentation().runOnMainSync(()->assertFalse(guarded.currentAuthority().permits(new RemoteAppIcon(SUB,generation,PACKAGE,null))));
                 assertEquals(0,reads.get());
@@ -356,7 +361,16 @@ public final class RemoteAppIconIntegrationAndroidTest extends LinkingFixture {
             store.receive(SUB,new RemoteProtocol.Batch(generation,RemoteProtocol.Stream.APP_CATALOG,sequence-1,sequence,
                     Collections.singletonList(new RemoteProtocol.Change(sequence,name,body.toString(),false,System.currentTimeMillis()))));
         }
-        icons.refresh();for(String name:names)icons.identity(SUB,generation,name);
+        icons.refresh();
+        wakes.clear();
+        for (String name : names) icons.identity(SUB, generation, name);
+        icons.identity(SUB, generation, names.get(names.size() - 1));
+        assertEquals(12, wakes.size());
+        for (RemoteAppIcon requested : wakes) {
+            assertEquals(SUB, requested.peer);
+            assertEquals(generation, requested.generation);
+            assertTrue(names.contains(requested.packageName));
+        }
         List<String> first=new ArrayList<>(names);Collections.reverse(first);first=new ArrayList<>(first.subList(0,8));
         byte[] image=png();List<JSONObject> replies=new ArrayList<>();
         for(int i=0;i<first.size();i++){
@@ -368,20 +382,46 @@ public final class RemoteAppIconIntegrationAndroidTest extends LinkingFixture {
             }else replies.add(iconFrame("icon_unavailable").put("package",name));
         }
         replies.add(iconFrame("icons_complete"));ByteArrayOutputStream output=new ByteArrayOutputStream();
-        icons.exchange(connection(SUB,frames(replies.toArray(new JSONObject[0])),output),peer,System.nanoTime()+TimeUnit.SECONDS.toNanos(20));
+        assertTrue(icons.exchange(connection(SUB,iconFrames(replies.toArray(new JSONObject[0])),output),
+                peer,System.nanoTime()+TimeUnit.SECONDS.toNanos(20)));
         JSONObject requested=RemoteProtocol.read(new ByteArrayInputStream(output.toByteArray()));
         assertEquals(8,requested.getJSONArray("packages").length());
         for(int i=0;i<8;i++)assertEquals(first.get(i),requested.getJSONArray("packages").getString(i));
         assertNotNull(icons.identity(SUB,generation,first.get(0)).descriptor);assertNull(icons.identity(SUB,generation,first.get(1)).descriptor);
-        List<String> second=icons.wanted(peer);assertEquals(8,second.size());Set<String> covered=new HashSet<>(first);covered.addAll(second);assertEquals(new HashSet<>(names),covered);
+        assertTrue("The four unattempted authorized icons should request another pass", icons.pendingDemand(peer));
+        List<String> second=icons.wanted(peer);assertEquals(4,second.size());Set<String> covered=new HashSet<>(first);covered.addAll(second);assertEquals(new HashSet<>(names),covered);
+        assertTrue("Sending a request does not settle it if the connection ends early", icons.pendingDemand(peer));
+        for (String name : second) {
+            assertTrue(icons.settled(peer, name));
+            assertFalse(icons.settled(peer, name));
+        }
+        assertFalse("Settled icons need no urgent repeat", icons.pendingDemand(peer));
         RemoteAppIcon removed=icons.identity(SUB,generation,first.get(0));
         store.receive(SUB,new RemoteProtocol.Batch(generation,RemoteProtocol.Stream.APP_CATALOG,13,14,
                 Collections.singletonList(new RemoteProtocol.Change(14,removed.packageName,"{}",true,System.currentTimeMillis()))));
         icons.refresh();assertFalse(icons.currentAuthority().permits(removed));assertNull(icons.load(removed));assertFalse(icons.wanted(peer).contains(removed.packageName));
+        assertFalse("A withdrawn reference cannot report progress", icons.settled(peer, removed.packageName));
         for(int i=0;i<300;i++)icons.identity(SUB,generation,"com.example.unrecorded"+i);
         Field demand=RemoteAppIconIntegration.class.getDeclaredField("demand"),attempts=RemoteAppIconIntegration.class.getDeclaredField("lastAttempt");demand.setAccessible(true);attempts.setAccessible(true);
         Map<?,?> pending=(Map<?,?>)demand.get(icons),history=(Map<?,?>)attempts.get(icons);
         assertEquals(256,pending.size());assertTrue(pending.keySet().containsAll(history.keySet()));assertTrue(icons.wanted(peer).isEmpty());
+        assertFalse("Unauthorized requests cannot keep a bulk worker busy", icons.pendingDemand(peer));
+        assertFalse(icons.exchange(connection(SUB,iconFrames(iconFrame("icons_complete")),new ByteArrayOutputStream()),
+                peer,System.nanoTime()+TimeUnit.SECONDS.toNanos(20)));
+    }
+
+    private static byte[] iconFrames(JSONObject... frames) throws Exception {
+        ByteArrayOutputStream wire = new ByteArrayOutputStream();
+        for (JSONObject frame : frames) {
+            if ("icon_chunk".equals(frame.optString("type"))) {
+                byte[] payload = Base64.getDecoder().decode((String) frame.remove("data"));
+                RemoteProtocol.write(wire, frame.put("bytes", payload.length));
+                wire.write(payload);
+            } else {
+                RemoteProtocol.write(wire, frame);
+            }
+        }
+        return wire.toByteArray();
     }
 
     private void catalog(long sequence,boolean deleted)throws Exception{
@@ -394,7 +434,7 @@ public final class RemoteAppIconIntegrationAndroidTest extends LinkingFixture {
         JSONObject offer=described("icon_offer",bytes),chunk=described("icon_chunk",bytes).put("offset",0).put("data",Base64.getEncoder().encodeToString(bytes));
         JSONObject end=described("icon_end",bytes).put("offset",bytes.length);
         ByteArrayOutputStream output=new ByteArrayOutputStream();
-        icons.exchange(connection(SUB,frames(offer,chunk,end,iconFrame("icons_complete")),output),peer,System.nanoTime()+TimeUnit.SECONDS.toNanos(20));
+        icons.exchange(connection(SUB,iconFrames(offer,chunk,end,iconFrame("icons_complete")),output),peer,System.nanoTime()+TimeUnit.SECONDS.toNanos(20));
         ByteArrayInputStream sent=new ByteArrayInputStream(output.toByteArray());
         JSONObject wanted=RemoteProtocol.read(sent);assertEquals("icon_wants",wanted.getString("type"));assertEquals(PACKAGE,wanted.getJSONArray("packages").getString(0));
         assertEquals("icon_resume",RemoteProtocol.read(sent).getString("type"));

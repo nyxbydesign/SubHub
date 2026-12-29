@@ -25,6 +25,7 @@ public final class FullAccessChannel implements AutoCloseable {
     static final String RESPONSE = "full_access_response";
     static final int VERSION = 1;
     static final int DETAIL_VERSION = 1;
+    static final String DASHBOARD = "dashboard";
     static final int CHUNK_BYTES = 32 * 1024;
     private static final long MAX_BYTES = 32L * 1024 * 1024 * 1024;
     private static final long MAX_TRANSFER_NANOS = TimeUnit.MINUTES.toNanos(15);
@@ -57,6 +58,52 @@ public final class FullAccessChannel implements AutoCloseable {
     public boolean isOpen() { return !closed.get(); }
     public boolean supportsLazyContactPhotos() { return opened.optBoolean("lazyContactPhotos"); }
     public boolean supportsLazyAppUsage() { return opened.optBoolean("lazyAppUsage"); }
+    public boolean supportsDashboard() {
+        return "device_status".equals(scope) && Boolean.TRUE.equals(opened.opt(DASHBOARD));
+    }
+
+    public boolean supportsLaunchBlocks() {
+        return "apps".equals(scope) && Boolean.TRUE.equals(opened.opt(
+                com.subhub.app.fullaccess.LaunchBlocks.CAPABILITY));
+    }
+
+    /** The paired app-list channel uses an explicit, receiver-negotiated mutation capability. */
+    public String launchBlockState(String packageName, Boolean block) throws IOException {
+        io.lock();
+        try {
+            requireCurrent();
+            if (!supportsLaunchBlocks() || !"ready".equals(opened.optString("status")))
+                return "unavailable";
+            String op = block == null ? "launch_block_status" : block ? "launch_block" : "launch_unblock";
+            return exchange(op, packageName, "").optString("status", "unavailable");
+        } finally { io.unlock(); }
+    }
+
+    boolean suppliesNotificationPreviewKeys() {
+        return "notifications".equals(scope) &&
+                Boolean.TRUE.equals(opened.opt(NotificationPreviewInbox.CAPABILITY));
+    }
+
+    byte[] notificationPreviewKey(String eventId) throws IOException {
+        io.lock();
+        try {
+            requireCurrent();
+            if (!suppliesNotificationPreviewKeys() || !"ready".equals(opened.optString("status"))
+                    || eventId == null || !eventId.matches("[0-9a-f]{32}")) return null;
+            JSONObject response = exchange(NotificationPreviewInbox.REQUEST_KEY, eventId, "");
+            if (!"ok".equals(response.optString("status"))) return null;
+            byte[] key = java.util.Base64.getDecoder().decode(text(response, "key"));
+            if (key.length == 32) return key;
+            java.util.Arrays.fill(key, (byte) 0);
+            return null;
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        } finally { io.unlock(); }
+    }
+
+    String authenticatedIdentity() {
+        return connection == null ? "" : connection.authenticatedPeerIdentity();
+    }
 
     public boolean supportsScreenVideo() {
         return "screen".equals(scope) && Boolean.TRUE.equals(opened.opt(FullAccessVideo.CAPABILITY));
@@ -119,6 +166,7 @@ public final class FullAccessChannel implements AutoCloseable {
             if (!"ready".equals(opened.optString("status"))) return opened;
             String operation = text(request, "op");
             String node = text(request, "node");
+            if (DASHBOARD.equals(operation) && !supportsDashboard()) return deniedDetails();
             if (!queryOp(scope, operation, node)) throw new IOException("Invalid view operation");
             if (isDetail(operation) && opened.optInt("detailVersion") != DETAIL_VERSION)
                 return deniedDetails();
@@ -127,6 +175,7 @@ public final class FullAccessChannel implements AutoCloseable {
     }
 
     static boolean queryOp(String scope, String operation, String node) {
+        if (DASHBOARD.equals(operation)) return "device_status".equals(scope) && node.isEmpty();
         if ("files".equals(scope)) return "list".equals(operation);
         if ("screen".equals(scope)) return "frame".equals(operation) && node.isEmpty();
         return FullAccessDataSources.supportsRead(scope, operation, node);
@@ -245,8 +294,11 @@ public final class FullAccessChannel implements AutoCloseable {
         private final PeerTransport.Connection connection;
         private final DataOutputStream wire;
         private final BooleanSupplier current;
-        private final byte[] chunk = new byte[CHUNK_BYTES];
+        private static final int HEADER_BYTES = Integer.BYTES;
+        private final byte[] batch = new byte[2 * (HEADER_BYTES + CHUNK_BYTES)];
+        private final java.nio.ByteBuffer headers = java.nio.ByteBuffer.wrap(batch);
         private final long deadline = System.nanoTime() + MAX_TRANSFER_NANOS;
+        private int packed;
         private int used;
         private long total;
 
@@ -257,17 +309,17 @@ public final class FullAccessChannel implements AutoCloseable {
         }
 
         @Override public void write(int value) throws IOException {
-            if (used == chunk.length) flush();
-            chunk[used++] = (byte) value;
+            if (used == CHUNK_BYTES) packChunk();
+            batch[packed + HEADER_BYTES + used++] = (byte) value;
         }
 
         @Override public void write(byte[] data, int offset, int length) throws IOException {
             if (offset < 0 || length < 0 || offset > data.length - length)
                 throw new IndexOutOfBoundsException();
             while (length > 0) {
-                if (used == chunk.length) flush();
-                int amount = Math.min(chunk.length - used, length);
-                System.arraycopy(data, offset, chunk, used, amount);
+                if (used == CHUNK_BYTES) packChunk();
+                int amount = Math.min(CHUNK_BYTES - used, length);
+                System.arraycopy(data, offset, batch, packed + HEADER_BYTES + used, amount);
                 used += amount;
                 offset += amount;
                 length -= amount;
@@ -275,14 +327,25 @@ public final class FullAccessChannel implements AutoCloseable {
         }
 
         @Override public void flush() throws IOException {
-            if (used == 0) return;
-            check();
+            if (used > 0) packChunk();
+            flushBatch();
+        }
+
+        private void packChunk() throws IOException {
             if (total > MAX_BYTES - used) throw new IOException("File too large");
-            wire.writeInt(used);
-            wire.write(chunk, 0, used);
-            wire.flush();
+            headers.putInt(packed, used);
+            packed += HEADER_BYTES + used;
             total += used;
             used = 0;
+            if (batch.length - packed < HEADER_BYTES + CHUNK_BYTES) flushBatch();
+        }
+
+        private void flushBatch() throws IOException {
+            if (packed == 0) return;
+            check();
+            wire.write(batch, 0, packed);
+            wire.flush();
+            packed = 0;
         }
 
         void complete() throws IOException {

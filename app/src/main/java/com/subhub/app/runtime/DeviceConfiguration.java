@@ -40,9 +40,6 @@ final class DeviceConfiguration {
     boolean sameStartPlan(DeviceConfiguration newer) {
         return newer != null && sdkInt == newer.sdkInt
                 && specification.capture == newer.specification.capture
-                && specification.minimum == newer.specification.minimum
-                && specification.maximum == newer.specification.maximum
-                && specification.hidden == newer.specification.hidden
                 && censorEnabled == newer.censorEnabled && limitsEnabled == newer.limitsEnabled
                 && whispersEnabled == newer.whispersEnabled && popupsEnabled == newer.popupsEnabled
                 && walletEnabled == newer.walletEnabled;

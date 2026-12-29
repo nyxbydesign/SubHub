@@ -8,16 +8,27 @@ import com.subhub.app.people.PersonId;
 import com.subhub.app.remote.IrohPeerTransport;
 import com.subhub.app.remote.PairingInvite;
 import com.subhub.app.remote.PeerTransport;
+import com.subhub.app.remote.PeerSyncLane;
 import com.subhub.app.remote.RemoteAssets;
 import com.subhub.app.remote.RemotePersonRepository;
 import com.subhub.app.remote.RemoteProtocol;
 import com.subhub.app.remote.RemoteSession;
 import com.subhub.app.remote.RemoteStore;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.RandomAccessFile;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.file.Files;
 import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Random;
@@ -72,13 +83,14 @@ public class JournalPeerAndroidTest {
         return new JournalEntry(UUID.randomUUID().toString().replace("-", ""), 100, 101, text, null,
                 attachment == null ? List.of() : List.of(attachment));
     }
-    private JournalAttachment media(long length) throws Exception {
+    private JournalAttachment media(long length) throws Exception { return media(length, dr, dp); }
+    private JournalAttachment media(long length, JournalRuntime sender, RemoteStore.Peer peer) throws Exception {
         File source = new File(root, "source.bin"); Random random = new Random(42);
         try (FileOutputStream output = new FileOutputStream(source)) {
             byte[] buffer = new byte[8192]; long left = length;
             while (left > 0) { random.nextBytes(buffer); int count = (int) Math.min(left, buffer.length); output.write(buffer, 0, count); left -= count; }
         }
-        String hash = RemoteAssets.digest(source); RemoteAssets assets = dr.ownAssets(dp); assets.reserve(hash, length);
+        String hash = RemoteAssets.digest(source); RemoteAssets assets = sender.ownAssets(peer); assets.reserve(hash, length);
         try (RandomAccessFile input = new RandomAccessFile(source, "r")) {
             long offset = 0;
             while (offset < length) { byte[] buffer = new byte[(int) Math.min(RemoteAssets.CHUNK_BYTES, length - offset)];
@@ -90,6 +102,10 @@ public class JournalPeerAndroidTest {
         return hooks(runtime, supported, true, false);
     }
     private RemoteSession.Hooks hooks(JournalRuntime runtime, boolean supported, boolean titles, boolean strictLegacy) throws Exception {
+        return hooks(runtime, supported, titles, strictLegacy, true);
+    }
+    private RemoteSession.Hooks hooks(JournalRuntime runtime, boolean supported, boolean titles, boolean strictLegacy,
+            boolean reportContinuation) throws Exception {
         RemoteAssets empty = new RemoteAssets(new File(root, runtime == dr ? "empty-dom" : "empty-sub"));
         return new RemoteSession.Hooks() {
             public int profileVersion() { return 1; }
@@ -104,10 +120,14 @@ public class JournalPeerAndroidTest {
                 runtime.requireActive(peer);
                 runtime.entries.republishTitles(peer.localRole == RemoteProtocol.Role.DOM, JournalRuntime.scope(peer));
             }
-            public void journal(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception {
+            public boolean journal(PeerTransport.Connection connection, RemoteStore.Peer peer, long deadline) throws Exception {
                 calls.incrementAndGet();
-                if (strictLegacy) legacySubJournal(connection, peer);
-                else JournalPeer.exchange(runtime, connection, peer, deadline);
+                if (!strictLegacy) {
+                    boolean continuation = JournalPeer.exchange(runtime, connection, peer, deadline);
+                    return reportContinuation && continuation;
+                }
+                legacySubJournal(connection, peer);
+                return false;
             }
             public void prepare(RemoteStore.Peer peer) { }
             public void received(RemoteStore.Peer peer, RemoteProtocol.Stream stream) { }
@@ -116,22 +136,76 @@ public class JournalPeerAndroidTest {
             public void complete(RemoteStore.Peer peer) { completions.incrementAndGet(); }
         };
     }
-    private void session(boolean supported) throws Exception {
-        session(supported, true, false);
+    private boolean[] session(boolean supported) throws Exception {
+        return session(supported, true, false);
     }
-    private void session(boolean supported, boolean titles, boolean strictLegacy) throws Exception {
+    private boolean[] session(boolean supported, boolean titles, boolean strictLegacy) throws Exception {
         RemoteSession.Hooks dh = hooks(dr, true), sh = hooks(sr, supported, titles, strictLegacy);
-        Future<?> receiver = serving.submit(() -> {
+        Future<Boolean> receiver = serving.submit(() -> {
             try (PeerTransport.Connection connection = st.accept(10_000)) {
                 JSONObject hello = RemoteProtocol.read(connection.input());
                 assertEquals(dt.localIdentity(), connection.authenticatedPeerIdentity());
-                new RemoteSession(sub, st, sh).incoming(connection, hello, System.nanoTime() + TimeUnit.SECONDS.toNanos(30));
+                return new RemoteSession(sub, st, sh).incoming(connection, hello, System.nanoTime() + TimeUnit.SECONDS.toNanos(30));
             } catch (Exception failure) { throw new RuntimeException(failure); }
         });
         try (PeerTransport.Connection connection = dt.connect(st.localIdentity(), st.inviteRoute(), 10_000)) {
-            new RemoteSession(dom, dt, dh).outgoing(connection, dp, System.nanoTime() + TimeUnit.SECONDS.toNanos(30));
+            boolean outbound = new RemoteSession(dom, dt, dh).outgoing(connection, dp, System.nanoTime() + TimeUnit.SECONDS.toNanos(30));
+            return new boolean[]{outbound, receiver.get(35, TimeUnit.SECONDS)};
         }
-        receiver.get(35, TimeUnit.SECONDS);
+    }
+
+    private boolean sendingWithLegacyReceiver(boolean domSends) throws Exception {
+        PeerTransport source = domSends ? dt : st, destination = domSends ? st : dt;
+        RemoteStore sourceStore = domSends ? dom : sub, destinationStore = domSends ? sub : dom;
+        RemoteStore.Peer sender = domSends ? dp : sp;
+        RemoteSession.Hooks sourceHooks = hooks(domSends ? dr : sr, true);
+        RemoteSession.Hooks destinationHooks = hooks(domSends ? sr : dr, true, false, false, false);
+        // Use loopback TCP for this receipt regression. The Iroh test below covers encrypted media transport.
+        try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+             Socket client = new Socket(InetAddress.getLoopbackAddress(), listener.getLocalPort());
+             Socket server = listener.accept()) {
+            PeerTransport.Connection send = socket(client, destination.localIdentity());
+            PeerTransport.Connection receive = socket(server, source.localIdentity());
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+            Future<Boolean> remote = serving.submit(() -> new RemoteSession(destinationStore, destination, destinationHooks)
+                    .incoming(receive, RemoteProtocol.read(receive.input()), deadline));
+            boolean continuation = new RemoteSession(sourceStore, source, sourceHooks).outgoing(send, sender, deadline);
+            assertFalse("The legacy receiver cannot request continuation", remote.get(35, TimeUnit.SECONDS));
+            return continuation;
+        }
+    }
+
+    private static PeerTransport.Connection socket(Socket socket, String remoteIdentity) {
+        return socket(socket, remoteIdentity, null, () -> {});
+    }
+
+    private static PeerTransport.Connection socket(Socket socket, String remoteIdentity, List<String> frames, Runnable afterStatus) {
+        return new PeerTransport.Connection() {
+            public String authenticatedPeerIdentity() { return remoteIdentity; }
+            public InputStream input() throws IOException { return socket.getInputStream(); }
+            public OutputStream output() throws IOException {
+                OutputStream wire = socket.getOutputStream();
+                if (frames == null) return wire;
+                return new ByteArrayOutputStream() {
+                    @Override public void flush() throws IOException {
+                        byte[] bytes = toByteArray();
+                        reset();
+                        JSONObject frame = RemoteProtocol.read(new ByteArrayInputStream(bytes));
+                        String type = frame.optString("type");
+                        frames.add(type + (frame.has("outgoing") || frame.has("rows") ? ":compact" : ""));
+                        if ("journal_status".equals(type)) afterStatus.run();
+                        wire.write(bytes);
+                        wire.flush();
+                    }
+                };
+            }
+            public void setReadTimeoutMillis(long timeout) {
+                try { socket.setSoTimeout((int) timeout); }
+                catch (IOException failure) { throw new IllegalStateException(failure); }
+            }
+            public boolean isDirect() { return true; }
+            public void close() throws IOException { socket.close(); }
+        };
     }
 
     private JSONObject legacyFrame(String type, RemoteStore.Peer peer) throws Exception {
@@ -205,11 +279,196 @@ public class JournalPeerAndroidTest {
         assertEquals("1", dom.metadata(dp.identity, generation, "journal_version", ""));
         assertEquals(0, sub.mirror(sp.identity, generation, RemoteProtocol.Stream.EVENTS).size());
     }
+    @Test public void journalContinuesAnIncomingLegacyPageAndStopsAtTheDurableHead() throws Exception {
+        for (int i = 0; i < JournalStore.SYNC_PAGE + 1; i++)
+            sr.entries.save(false, entry("Shared Sub entry " + i, null), Set.of(JournalRuntime.scope(sp)));
+
+        assertArrayEquals(new boolean[]{true, false}, session(true, false, true));
+        assertEquals(JournalStore.SYNC_PAGE, dr.entries.shared(JournalRuntime.scope(dp), 0).size());
+        assertArrayEquals(new boolean[]{false, false}, session(true, false, true));
+        assertEquals(JournalStore.SYNC_PAGE + 1, dr.entries.shared(JournalRuntime.scope(dp), 0).size());
+        assertArrayEquals(new boolean[]{false, false}, session(true, false, true));
+    }
+
+    @Test public void senderContinuesMediaOnlyBacklogForALegacyReceiverInEitherDirection() throws Exception {
+        for (boolean domSends : new boolean[]{true, false}) {
+            JournalRuntime source = domSends ? dr : sr, destination = domSends ? sr : dr;
+            RemoteStore.Peer sender = domSends ? dp : sp, receiver = domSends ? sp : dp;
+            String sourceScope = JournalRuntime.scope(sender), destinationScope = JournalRuntime.scope(receiver);
+            long pageBytes = 64L * RemoteAssets.CHUNK_BYTES;
+            JournalAttachment file = media(pageBytes + 123, source, sender);
+            JournalEntry entry = entry("Already acknowledged metadata", file);
+            source.entries.save(domSends, entry, Set.of(sourceScope));
+            long after = destination.entries.received(destinationScope);
+            long head = destination.entries.receive(destinationScope, source.entries.outgoing(sourceScope, after));
+            assertTrue(head > after);
+
+            assertTrue(sendingWithLegacyReceiver(domSends));
+            RemoteAssets assets = destination.assets(receiver);
+            assertFalse(assets.isComplete(file.hash));
+            assertEquals(pageBytes, assets.offset(file.hash));
+            assertEquals(head, destination.entries.received(destinationScope));
+
+            assertFalse(sendingWithLegacyReceiver(domSends));
+            assertTrue(assets.isComplete(file.hash));
+            assertEquals(file.hash, RemoteAssets.digest(assets.finish(file.hash)));
+            assertEquals(head, destination.entries.received(destinationScope));
+        }
+    }
+
+    @Test public void senderContinuesAfterAFullCompletedLegacyAssetPage() throws Exception {
+        String sourceScope = JournalRuntime.scope(dp), destinationScope = JournalRuntime.scope(sp);
+        int requestLimit = 16;
+        List<JournalAttachment> files = new ArrayList<>();
+        for (int i = 0; i <= requestLimit; i++) {
+            JournalAttachment file = media(32L + i);
+            files.add(file);
+            dr.entries.save(true, entry("Shared attachment " + i, file), Set.of(sourceScope));
+        }
+        long first = sr.entries.receive(destinationScope, dr.entries.outgoing(sourceScope, 0));
+        long head = sr.entries.receive(destinationScope, dr.entries.outgoing(sourceScope, first));
+        assertEquals(requestLimit + 1, head);
+        assertFalse(dr.entries.hasOutgoingAfter(sourceScope, head));
+
+        RemoteAssets received = sr.assets(sp);
+        assertTrue(sendingWithLegacyReceiver(true));
+        int completed = 0;
+        for (JournalAttachment file : files) if (received.isComplete(file.hash)) completed++;
+        assertEquals(requestLimit, completed);
+        assertFalse(sendingWithLegacyReceiver(true));
+        for (JournalAttachment file : files) assertTrue(received.isComplete(file.hash));
+        assertEquals(head, sr.entries.received(destinationScope));
+        assertFalse(sendingWithLegacyReceiver(true));
+    }
+
+    @Test public void splitJournalResumesMediaAndPrunesWithdrawnAttachmentOnAnEmptyPass() throws Exception {
+        JournalAttachment file = media(8L * RemoteAssets.CHUNK_BYTES + 123);
+        JournalEntry entry = entry("Shared file", file);
+        dr.entries.save(true, entry, Set.of(JournalRuntime.scope(dp)));
+        journalLane(PeerSyncLane.INTERACTIVE);
+        assertEquals(entry.id, sr.entries.shared(JournalRuntime.scope(sp), 0).get(0).id);
+        assertFalse(sr.assets(sp).isComplete(file.hash));
+        assertArrayEquals(new boolean[]{true, true}, journalLane(PeerSyncLane.BULK));
+        assertEquals(8L * RemoteAssets.CHUNK_BYTES, sr.assets(sp).offset(file.hash));
+        assertArrayEquals(new boolean[]{false, false}, journalLane(PeerSyncLane.BULK));
+        assertEquals(file.hash, RemoteAssets.digest(sr.assets(sp).finish(file.hash)));
+        dr.entries.save(true, entry, Set.of());
+        journalLane(PeerSyncLane.INTERACTIVE);
+        assertTrue(sr.entries.shared(JournalRuntime.scope(sp), 0).isEmpty());
+        assertArrayEquals(new boolean[]{false, false}, journalLane(PeerSyncLane.BULK));
+        assertFalse(sr.assets(sp).isComplete(file.hash));
+        assertArrayEquals(new boolean[]{false, false}, journalLane(PeerSyncLane.INTERACTIVE));
+    }
+
+    private boolean[] journalLane(PeerSyncLane lane) throws Exception {
+        return journalLane(lane, false, null, () -> {});
+    }
+
+    private boolean[] journalLane(PeerSyncLane lane, boolean syncBlocks, List<String> frames, Runnable afterDomStatus) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+                Socket domSocket = new Socket(InetAddress.getLoopbackAddress(), server.getLocalPort());
+                Socket subSocket = server.accept()) {
+            Future<Boolean> remote = serving.submit(() -> JournalPeer.exchange(sr,
+                    socket(subSocket, dt.localIdentity(), frames, () -> {}), sp, deadline, lane, () -> {}, syncBlocks));
+            boolean outbound = JournalPeer.exchange(dr, socket(domSocket, st.localIdentity(), frames, afterDomStatus),
+                    dp, deadline, lane, () -> {}, syncBlocks);
+            return new boolean[]{outbound, remote.get(18, TimeUnit.SECONDS)};
+        }
+    }
+
+    @Test public void compactJournalPagesKeepLateCoalescedWritesAndWithdrawalsAcrossReconnect() throws Exception {
+        List<String> frames = Collections.synchronizedList(new ArrayList<>());
+        String source = JournalRuntime.scope(dp), destination = JournalRuntime.scope(sp);
+        JournalEntry original = entry("Shared body", null);
+        assertArrayEquals(new boolean[]{true, false}, journalLane(PeerSyncLane.INTERACTIVE, true, frames, () -> {
+            try {
+                dr.entries.save(true, original, Set.of(source));
+                dr.entries.save(true, new JournalEntry(original.id, original.created, original.updated + 1,
+                        "Latest body", null, List.of()), Set.of(source));
+            } catch (org.json.JSONException invalid) { throw new AssertionError(invalid); }
+        }));
+        assertEquals(List.of("journal_status:compact", "journal_status:compact"), frames);
+        assertEquals(0, sr.entries.received(destination));
+
+        frames.clear();
+        assertArrayEquals(new boolean[]{false, false}, journalLane(PeerSyncLane.INTERACTIVE, true, frames, () -> {}));
+        assertEquals(List.of("journal_status:compact", "journal_status:compact", "journal_changes:compact", "journal_receipt"), frames);
+        assertEquals(2, sr.entries.received(destination));
+        assertEquals("Latest body", sr.entries.entry(false, destination, original.id).text);
+
+        dr.entries.save(true, original, Set.of());
+        for (int i = 0; i < JournalStore.SYNC_PAGE; i++)
+            dr.entries.save(true, entry("Shared journal entry " + i, null), Set.of(source));
+        assertArrayEquals(new boolean[]{true, true}, journalLane(PeerSyncLane.INTERACTIVE, true, null, () -> {}));
+        assertNull(sr.entries.entry(false, destination, original.id));
+        sr.entries.close();
+        sr = new JournalRuntime(context, sub, sj, new File(root, "sub"));
+        assertArrayEquals(new boolean[]{false, false}, journalLane(PeerSyncLane.INTERACTIVE, true, null, () -> {}));
+        assertEquals(3L + JournalStore.SYNC_PAGE, sr.entries.received(destination));
+        assertEquals(JournalStore.SYNC_PAGE, sr.entries.shared(destination, 0).size());
+        assertNull(sr.entries.entry(false, destination, original.id));
+
+        frames.clear();
+        assertArrayEquals(new boolean[]{false, false}, journalLane(PeerSyncLane.INTERACTIVE, true, frames, () -> {}));
+        assertEquals(List.of("journal_status:compact", "journal_status:compact"), frames);
+        frames.clear();
+        assertArrayEquals(new boolean[]{false, false}, journalLane(PeerSyncLane.INTERACTIVE, false, frames, () -> {}));
+        assertEquals(List.of("journal_status", "journal_status", "journal_changes", "journal_changes"), frames);
+    }
+
+    @Test public void journalSequenceIndexUpgradesExistingScopesWithoutChangingReceiptsOrWithdrawals() throws Exception {
+        String source = JournalRuntime.scope(dp), destination = JournalRuntime.scope(sp);
+        String otherScope = "b".repeat(64) + "_unrelated";
+        JournalEntry withdrawn = entry("Originally shared", null), incoming = entry("Shared by the Sub", null);
+        dr.entries.save(true, withdrawn, Set.of(source));
+        assertEquals(1, sr.entries.receive(destination, dr.entries.outgoing(source, 0)));
+        sr.entries.save(false, incoming, Set.of(destination));
+        var receivedPage = sr.entries.outgoing(destination, 0);
+        assertEquals(1, dr.entries.receive(source, receivedPage));
+        dr.entries.save(true, withdrawn, Set.of());
+        dr.entries.save(true, entry("Other generation", null), Set.of(otherScope));
+
+        var fresh = dr.entries.getWritableDatabase();
+        assertEquals(2, fresh.getVersion());
+        assertTrue(usesOutgoingIndex(fresh, "SELECT MAX(seq) FROM outgoing WHERE scope=?", source));
+        fresh.execSQL("DROP INDEX journal_outgoing_scope_seq");
+        fresh.setVersion(1);
+        assertFalse(usesOutgoingIndex(fresh, "SELECT MAX(seq) FROM outgoing WHERE scope=?", source));
+        dr.entries.close();
+        dr = new JournalRuntime(context, dom, dj, new File(root, "dom"));
+
+        var upgraded = dr.entries.getReadableDatabase();
+        assertEquals(2, upgraded.getVersion());
+        assertTrue(usesOutgoingIndex(upgraded, "SELECT MAX(seq) FROM outgoing WHERE scope=?", source));
+        assertTrue(usesOutgoingIndex(upgraded, "SELECT 1 FROM outgoing WHERE scope=? AND seq>? LIMIT 1", source, "2"));
+        assertEquals(2, dr.entries.outgoingThrough(source));
+        assertEquals(3, dr.entries.outgoingThrough(otherScope));
+        assertTrue(dr.entries.hasOutgoingAfter(source, 1));
+        assertFalse(dr.entries.hasOutgoingAfter(source, 2));
+        assertThrows(SecurityException.class, () -> dr.entries.outgoing(source, 2));
+        assertEquals(1, dr.entries.received(source));
+        assertEquals(1, dr.entries.receive(source, receivedPage));
+        assertEquals(incoming.id, dr.entries.entry(true, source, incoming.id).id);
+        assertEquals(2, sr.entries.receive(destination, dr.entries.outgoing(source, 1)));
+        assertNull(sr.entries.entry(false, destination, withdrawn.id));
+    }
+
+    private static boolean usesOutgoingIndex(android.database.sqlite.SQLiteDatabase db, String select, String... args) {
+        try (var plan = db.rawQuery("EXPLAIN QUERY PLAN " + select, args)) {
+            while (plan.moveToNext())
+                if (plan.getString(3).contains("COVERING INDEX journal_outgoing_scope_seq")) return true;
+        }
+        return false;
+    }
+
     @Test public void mediaResumesAcrossBoundedSessionsAndWithdrawalRemovesRemoteReferenceAndBytes() throws Exception {
         JournalAttachment file = media(64L * RemoteAssets.CHUNK_BYTES + 123);
         JournalEntry entry = entry("Shared file", file); dr.entries.save(true, entry, Set.of(JournalRuntime.scope(dp)));
-        session(true); assertFalse(sr.assets(sp).isComplete(file.hash)); assertEquals(64L * RemoteAssets.CHUNK_BYTES, sr.assets(sp).offset(file.hash));
-        session(true); assertTrue(sr.assets(sp).isComplete(file.hash)); assertEquals(file.hash, RemoteAssets.digest(sr.assets(sp).finish(file.hash)));
+        assertArrayEquals(new boolean[]{true, true}, session(true));
+        assertFalse(sr.assets(sp).isComplete(file.hash)); assertEquals(64L * RemoteAssets.CHUNK_BYTES, sr.assets(sp).offset(file.hash));
+        assertArrayEquals(new boolean[]{false, false}, session(true));
+        assertTrue(sr.assets(sp).isComplete(file.hash)); assertEquals(file.hash, RemoteAssets.digest(sr.assets(sp).finish(file.hash)));
         dr.entries.save(true, entry, Set.of()); session(true);
         assertTrue(sr.entries.shared(JournalRuntime.scope(sp), 0).isEmpty());
         assertFalse(new File(root, "sub/" + JournalRuntime.scope(sp) + "/" + file.hash + ".blob").exists());

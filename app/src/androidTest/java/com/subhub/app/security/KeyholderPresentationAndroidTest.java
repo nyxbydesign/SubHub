@@ -3,7 +3,6 @@ package com.subhub.app.security;
 import static com.subhub.app.NativeUiActions.assertNoViewWithResourceId;
 import android.content.Context;
 import android.graphics.Bitmap;
-import android.graphics.Canvas;
 import android.view.WindowManager;
 import androidx.test.core.app.ActivityScenario;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
@@ -13,9 +12,6 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import java.io.File;
 import java.io.FileOutputStream;
-import static androidx.test.espresso.Espresso.onView;
-import static androidx.test.espresso.action.ViewActions.*;
-import static androidx.test.espresso.matcher.ViewMatchers.*;
 import static org.junit.Assert.*;
 
 @RunWith(AndroidJUnit4.class)
@@ -23,7 +19,6 @@ public class KeyholderPresentationAndroidTest {
     @org.junit.Rule public final IntegrationFixture integration = new IntegrationFixture();
     @org.junit.Rule public final com.subhub.app.UiAutomationStateRule automationState = new com.subhub.app.UiAutomationStateRule();
     @Test public void androidScreenshotContainsTheKeyholderHeader() {
-        ControllerPinManager.enterDomMode();
         try (ActivityScenario<AuthenticatorActivity> scenario=ActivityScenario.launch(AuthenticatorActivity.class)) {
             InstrumentationRegistry.getInstrumentation().waitForIdleSync();
             android.os.SystemClock.sleep(200);
@@ -47,23 +42,15 @@ public class KeyholderPresentationAndroidTest {
                 } catch(Exception error) { throw new AssertionError(error); }
                 assertTrue("Android screenshot must contain the visible header text: "+bounds+" count="+visibleTextPixels,visibleTextPixels>20);
             } finally { screenshot.recycle(); }
-        } finally { ControllerPinManager.enterSubMode(); }
+        }
     }
-    @Test public void localAndRemoteChoicesShareOneSetupAndSurviveRecreation() throws Exception {
+    @Test public void unpairedSubOffersPairingAcrossRecreation() throws Exception {
         try (ActivityScenario<AuthenticatorActivity> scenario = ActivityScenario.launch(AuthenticatorActivity.class)) {
-            awaitRendered(scenario, KeyholderPresentationAndroidTest::localRendered);
-            scenario.onActivity(a -> {
-                assertNotNull(a.findViewById(R.id.keyholder_setup_local));
-                assertNotNull(a.findViewById(R.id.keyholder_pair_device));
-                assertNoViewWithResourceId(a, "authenticator_pairing_qr");
-                assertEquals(0, a.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE);
-            });
+            awaitRendered(scenario, KeyholderPresentationAndroidTest::pairingRendered);
+            scenario.onActivity(KeyholderPresentationAndroidTest::assertPairingOnly);
             scenario.recreate();
-            awaitRendered(scenario, KeyholderPresentationAndroidTest::localRendered);
-            scenario.onActivity(a -> {
-                assertTrue(a.findViewById(R.id.keyholder_pin_change_button).isShown());
-                assertTrue(a.findViewById(R.id.keyholder_pair_device).isShown());
-            });
+            awaitRendered(scenario, KeyholderPresentationAndroidTest::pairingRendered);
+            scenario.onActivity(KeyholderPresentationAndroidTest::assertPairingOnly);
         }
     }
 
@@ -81,14 +68,26 @@ public class KeyholderPresentationAndroidTest {
         }
     }
 
-    private static boolean localRendered(AuthenticatorActivity activity) {
-        android.view.View local = activity.findViewById(R.id.keyholder_setup_local);
-        android.view.View pin = activity.findViewById(R.id.keyholder_pin_change_button);
+    public static boolean pairingRendered(AuthenticatorActivity activity) {
         android.view.View pairing = activity.findViewById(R.id.keyholder_pair_device);
-        return local != null && local.isShown() && pin != null && pin.isShown() && pairing != null && pairing.isShown();
+        return pairing != null && pairing.isShown();
     }
 
-    private static boolean remoteRendered(AuthenticatorActivity activity, KeyholderProvider.State state) {
+    public static void assertPairingOnly(AuthenticatorActivity activity) {
+        assertTrue(pairingRendered(activity));
+        assertNull(activity.findViewById(R.id.keyholder_setup_local));
+        assertNoLegacySetup(activity);
+        assertEquals(0, activity.getWindow().getAttributes().flags & WindowManager.LayoutParams.FLAG_SECURE);
+    }
+
+    static void assertNoLegacySetup(AuthenticatorActivity activity) {
+        assertNoViewWithResourceId(activity, "keyholder_pin_change_button");
+        assertNoViewWithResourceId(activity, "keyholder_remove_pin");
+        assertNoViewWithResourceId(activity, "keyholder_remove_authenticator");
+        assertNoViewWithResourceId(activity, "authenticator_pairing_qr");
+    }
+
+    static boolean remoteRendered(AuthenticatorActivity activity, KeyholderProvider.State state) {
         android.widget.TextView name = activity.findViewById(R.id.keyholder_assigned_dom);
         android.widget.TextView status = activity.findViewById(R.id.keyholder_setup_status);
         int expected = state == KeyholderProvider.State.READY ? R.string.role_connection_paired
@@ -97,7 +96,7 @@ public class KeyholderPresentationAndroidTest {
                 && status != null && status.isShown() && activity.getString(expected).contentEquals(status.getText());
     }
 
-    private static void awaitRendered(ActivityScenario<AuthenticatorActivity> scenario,
+    public static void awaitRendered(ActivityScenario<AuthenticatorActivity> scenario,
             java.util.function.Predicate<AuthenticatorActivity> expected) throws InterruptedException {
         java.util.concurrent.CountDownLatch rendered = new java.util.concurrent.CountDownLatch(1);
         java.util.concurrent.atomic.AtomicReference<Runnable> remove = new java.util.concurrent.atomic.AtomicReference<>(() -> {});
@@ -126,11 +125,8 @@ public class KeyholderPresentationAndroidTest {
                 : state == KeyholderProvider.State.PENDING ? R.string.keyholder_pairing_in_progress : R.string.keyholder_unavailable;
         assertEquals(activity.getString(expected), ((android.widget.TextView) activity.findViewById(R.id.keyholder_setup_status)).getText().toString());
         assertNull(activity.findViewById(R.id.keyholder_setup_local));
-        assertNull(activity.findViewById(R.id.keyholder_pin_change_button));
-        assertNull(activity.findViewById(R.id.keyholder_remove_pin));
-        assertNull(activity.findViewById(R.id.keyholder_remove_authenticator));
         assertNull(activity.findViewById(R.id.keyholder_pair_device));
-        assertNoViewWithResourceId(activity, "authenticator_pairing_qr");
+        assertNoLegacySetup(activity);
         assertFalse(activity.findViewById(R.id.button_edit_lock).isShown());
         assertTrue(activity.findViewById(R.id.settings_connection).isShown());
     }
@@ -147,9 +143,9 @@ public class KeyholderPresentationAndroidTest {
     public static final class IntegrationFixture extends org.junit.rules.ExternalResource {
         private final java.util.Map<java.lang.reflect.Field, Object> hooks = new java.util.LinkedHashMap<>();
         private final java.util.Map<String, java.util.Map<String, ?>> prefs = new java.util.LinkedHashMap<>();
-        private boolean dom;
+        private boolean pairedAuthorization;
         @Override protected void before() throws Throwable {
-            dom = ControllerPinManager.isDomModeActive();
+            pairedAuthorization = ControllerPinManager.isSessionUnlocked();
             for (java.lang.reflect.Field field : com.subhub.app.people.People.class.getDeclaredFields()) {
                 if (java.lang.reflect.Modifier.isStatic(field.getModifiers()) && !java.lang.reflect.Modifier.isFinal(field.getModifiers())) {
                     field.setAccessible(true); hooks.put(field, field.get(null));
@@ -174,7 +170,10 @@ public class KeyholderPresentationAndroidTest {
                 try {
                     for (java.util.Map.Entry<java.lang.reflect.Field, Object> entry : hooks.entrySet()) entry.getKey().set(null, entry.getValue());
                 } catch (IllegalAccessException error) { throw new AssertionError(error); }
-                finally { if (dom) ControllerPinManager.enterDomMode(); else ControllerPinManager.enterSubMode(); }
+                finally {
+                    if (pairedAuthorization) ControllerPinManager.enterPairedAuthorization(com.subhub.app.people.People.keyholder());
+                    else ControllerPinManager.lockNow();
+                }
             }
         }
     }

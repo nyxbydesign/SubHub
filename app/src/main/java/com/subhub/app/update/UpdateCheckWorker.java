@@ -13,9 +13,9 @@ public final class UpdateCheckWorker extends Worker {
     }
 
     @NonNull @Override public Result doWork() {
-        if (!new UpdateStateStore(getApplicationContext()).automaticChecks()) return Result.success();
         GitHubReleaseRepository.Result result =
-                new GitHubReleaseRepository(getApplicationContext()).check();
+                new GitHubReleaseRepository(getApplicationContext())
+                        .checkAutomatically(getTags().contains(UpdateScheduler.VISIBLE_CHECK_TAG));
         if (result.succeeded()) {
             if (result.candidate != null) new UpdateDownloadCoordinator(getApplicationContext())
                     .prepare(result.candidate, true);

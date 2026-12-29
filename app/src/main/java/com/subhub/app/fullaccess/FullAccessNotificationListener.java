@@ -1,6 +1,7 @@
 package com.subhub.app.fullaccess;
 
 import android.app.Notification;
+import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.drawable.Drawable;
@@ -20,6 +21,7 @@ import java.security.NoSuchAlgorithmException;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.PriorityQueue;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -58,6 +60,8 @@ public final class FullAccessNotificationListener extends NotificationListenerSe
 
     static final Preview EMPTY = new Preview("", "");
     private static volatile FullAccessNotificationListener connected;
+    // Only the writer touches this transient dedupe map. Raw notification keys never leave Android.
+    private final LinkedHashMap<String,Long> sentSignals = new LinkedHashMap<>();
     private final ThreadPoolExecutor writes = new ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(RETAINED_LIMIT), new ThreadPoolExecutor.DiscardPolicy());
 
@@ -72,11 +76,41 @@ public final class FullAccessNotificationListener extends NotificationListenerSe
     }
 
     @Override public void onListenerDisconnected() {
-        if (connected == this) connected = null;
+        if (connected == this) {
+            connected = null;
+            com.subhub.app.remote.RemoteFeature.clearNotificationPreviewKeys();
+        }
     }
 
+    static boolean connectedForForwarding() { return connected != null; }
+
     @Override public void onNotificationPosted(StatusBarNotification notification) {
-        capture(notification, FullAccessDataSources.notificationChoice(this), DemoFullAccess.notificationChoice(this));
+        Choice paired = FullAccessDataSources.notificationChoice(this);
+        capture(notification, paired, DemoFullAccess.notificationChoice(this));
+        // Forward fresh events from the notification text scope, not active/snoozed history.
+        if (connected != this || paired == null || !eligible(notification)) return;
+        Notification source = notification.getNotification();
+        Preview livePreview = livePreview(source, paired, notification.getPostTime(), System.currentTimeMillis());
+        if (livePreview.empty()) return;
+        var liveText = com.subhub.app.remote.NotificationPreviewPolicy.select(livePreview.title(), livePreview.text());
+        String key = keyDigest(notification.getKey());
+        if (key == null) return;
+        long postedAt = notification.getPostTime();
+        writes.execute(() -> {
+            if (connected != this) return;
+            long now = System.currentTimeMillis();
+            sentSignals.values().removeIf(at -> at > now || now - at >= 60_000);
+            if (sentSignals.containsKey(key)) return;
+            if (sentSignals.size() >= RETAINED_LIMIT)
+                sentSignals.remove(sentSignals.keySet().iterator().next());
+            sentSignals.put(key, postedAt);
+            try {
+                com.subhub.app.remote.RemoteFeature.get(this).sendPairedNotificationSignal(
+                        paired.epoch(), postedAt, liveText.title(), liveText.detail());
+            } catch (RuntimeException unavailable) {
+                // Transport must not prevent existing on-demand notification capture.
+            }
+        });
     }
 
     @Override public void onDestroy() {
@@ -138,6 +172,7 @@ public final class FullAccessNotificationListener extends NotificationListenerSe
         boolean capturePaired = paired != null && postedAt >= paired.since();
         boolean captureDemo = demo != null && postedAt >= demo.since();
         if (!capturePaired && !captureDemo) return;
+        boolean demoBackground = captureDemo && com.subhub.app.remote.BackgroundSyncPreferences.enabled(this);
         String key = keyDigest(item.getKey());
         if (key == null) return;
         Notification source = item.getNotification();
@@ -160,12 +195,21 @@ public final class FullAccessNotificationListener extends NotificationListenerSe
             if (capturePaired)
                 FullAccessDataSources.recordNotification(this, paired, key, pkg, type, postedAt, pairedPreview, pairedDetails, raster);
             if (captureDemo)
-                DemoFullAccess.recordNotification(this, demo, key, pkg, type, postedAt, demoPreview, demoDetails, raster);
+                DemoFullAccess.recordNotification(this, demo, key, pkg, type, postedAt, demoPreview, demoDetails, raster,
+                        demoBackground);
         });
     }
 
     private static boolean protectedNotification(Notification source) {
         return source.visibility == Notification.VISIBILITY_SECRET || (source.flags & Notification.FLAG_LOCAL_ONLY) != 0;
+    }
+
+    static Preview livePreview(Notification source, Choice choice, long postedAt, long now) {
+        if (source == null || choice == null || !choice.allowsText(postedAt) || postedAt < choice.since()
+                || postedAt > now || now - postedAt >= 60_000
+                || (source.flags & Notification.FLAG_GROUP_SUMMARY) != 0
+                || (source.publicVersion != null && protectedNotification(source.publicVersion))) return EMPTY;
+        return preview(source, Math.max(choice.since(), choice.textSince()), now);
     }
 
     static Preview preview(Notification source, long since, long now) {
@@ -287,8 +331,15 @@ public final class FullAccessNotificationListener extends NotificationListenerSe
                 // The posting package may have been replaced or removed.
             }
         }
+        return appIcon(this, pkg);
+    }
+
+    static String appIcon(Context context, String pkg) {
         try {
-            return raster(getPackageManager().getApplicationIcon(pkg));
+            var manager = context.getPackageManager();
+            var info = manager.getApplicationInfo(pkg, 0);
+            if (info.icon == 0) return "";
+            return raster(manager.getApplicationIcon(info));
         } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException unavailable) {
             return "";
         }
@@ -296,16 +347,24 @@ public final class FullAccessNotificationListener extends NotificationListenerSe
 
     private static String raster(Drawable drawable) {
         if (drawable == null) return "";
-        Bitmap bitmap = Bitmap.createBitmap(ICON_EDGE, ICON_EDGE, Bitmap.Config.ARGB_8888);
+        android.graphics.Rect original = new android.graphics.Rect(drawable.getBounds());
         try {
-            drawable.setBounds(0, 0, ICON_EDGE, ICON_EDGE);
-            drawable.draw(new Canvas(bitmap));
-            ByteArrayOutputStream data = new ByteArrayOutputStream();
-            if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, data)) return "";
-            String encoded = Base64.encodeToString(data.toByteArray(), Base64.NO_WRAP);
-            return encoded.length() <= ICON_ENCODED_LIMIT ? encoded : "";
+            for (int edge : new int[]{ICON_EDGE, 20, 16}) {
+                Bitmap bitmap = Bitmap.createBitmap(edge, edge, Bitmap.Config.ARGB_8888);
+                try {
+                    drawable.setBounds(0, 0, edge, edge);
+                    drawable.draw(new Canvas(bitmap));
+                    ByteArrayOutputStream data = new ByteArrayOutputStream();
+                    if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, data)) return "";
+                    String encoded = Base64.encodeToString(data.toByteArray(), Base64.NO_WRAP);
+                    if (encoded.length() <= ICON_ENCODED_LIMIT) return encoded;
+                } finally {
+                    bitmap.recycle();
+                }
+            }
+            return "";
         } finally {
-            bitmap.recycle();
+            drawable.setBounds(original);
         }
     }
 

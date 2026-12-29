@@ -27,10 +27,13 @@ final class RemoteSectionTransfer {
     }
 
     static final class EncodedOffer {
-        final JSONObject frame;
+        final JSONObject frame, full;
         final byte[] encoded, fullEncoded;
-        EncodedOffer(JSONObject frame,byte[] encoded,byte[] fullEncoded) {
-            this.frame=frame;this.encoded=encoded;this.fullEncoded=fullEncoded;
+        EncodedOffer(JSONObject frame, byte[] encoded, JSONObject full, byte[] fullEncoded) {
+            this.frame = frame;
+            this.encoded = encoded;
+            this.full = full;
+            this.fullEncoded = fullEncoded;
         }
     }
 
@@ -41,7 +44,7 @@ final class RemoteSectionTransfer {
     static EncodedOffer encodeOffer(RemoteProtocol.Batch batch, JSONObject basis) throws Exception {
         JSONObject full=batch.json();
         byte[] fullEncoded=encode(full);
-        EncodedOffer unchanged=new EncodedOffer(full,fullEncoded,fullEncoded);
+        EncodedOffer unchanged=new EncodedOffer(full, fullEncoded, full, fullEncoded);
         if (!supported(batch.stream) || basis==null) return unchanged;
         JSONObject known=sections(basis), reduced=new JSONObject(RemoteProtocol.canonical(full));
         if(known==null) return unchanged;
@@ -68,7 +71,7 @@ final class RemoteSectionTransfer {
         // Hash references can cost more than small compressed sections. Use actual wire bytes.
         if(bytes(reduced)>RemoteProtocol.MAX_FRAME_BYTES)return unchanged;
         byte[] encoded=encode(reduced);
-        return encoded.length<fullEncoded.length?new EncodedOffer(reduced,encoded,fullEncoded):unchanged;
+        return encoded.length < fullEncoded.length ? new EncodedOffer(reduced, encoded, full, fullEncoded) : unchanged;
     }
 
     static RemoteProtocol.Batch restore(JSONObject frame,String generation,RemoteProtocol.Role writer,JSONObject basis)

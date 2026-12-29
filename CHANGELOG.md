@@ -3,6 +3,342 @@
 User-facing changes from every tagged SubHub release.
 
 <details open>
+<summary><strong>SubHub 0.9.0</strong></summary>
+
+## What’s new in SubHub 0.9.0
+
+### New
+
+- **Learn Gag next-word suggestions from typing** — Gag learns repeated word pairs on-device and promotes their continuations in the suggestion strip.
+- **Make Gagging emoji easier to browse and reuse** — Browse emoji with a compact category strip, tap multiple emoji without closing the picker, and return directly to letters with ABC.
+- **Browse Gagging emoji in one continuous grid** — Move the category strip above the emoji grid and keep its selection in step with vertical scrolling.
+- **Keep Gag clipboard suggestions visible and expand item controls** — Keep eligible clipboard suggestions at the trailing edge while words scroll.
+- **Show the emoji hint and brighten Gagging wallpaper** — Make the comma hold action discoverable and show more of the supplied wallpaper through the key caps.
+- **Add search and delete to the Gag emoji picker** — Find emoji by name, browse monochrome categories, and use the bottom-right Delete without leaving the picker.
+- **Add password digits and widen the emoji return key** — Type digits directly in protected text fields and tap the usual emoji opener position to return to letters.
+- **Add swipe haptics to Gag key alternatives** — Gag gives a light tick when your finger enters a long-press key option.
+- **Redesign the Device Access dashboard** — Device Access opens to a compact device status and stacked section cards with an explicit screen-preview request.
+- **Rename Blackmail to Device Access** — The profile control, permission prompts, and current sharing guide now use the name Device Access.
+- **Preview shared data on the Device Access dashboard** — Show up to three authorized entries for Messages, Notifications, Contacts, Apps, and Files on the Device Access overview, with a refresh action and a status for each source.
+- **Show local device status in Device Access**
+- **Show opted-in status on paired device cards** — See battery, charging and screen state on paired device cards, plus the current app label when Android Usage Access can confirm it.
+- **Add local SubHub Keyboard settings** — Replace keyboard setup with a live preview and local controls for offline languages, suggestions, clipboard, key geometry and colors.
+- **Polish SubHub Keyboard settings for phones** — Use SubHub-themed tabs and color wheels, clarify sizing sliders with actual units and precise input, and move Keyboard settings under App.
+- **Add paired app controls and refresh Device Access usage** — Expand App rows for contract controls, make contact numbers copyable, and apply the keyboard accent to hold menus.
+- **Add revocable paired launch blocking** — Block or unblock eligible games and media apps from the paired Device Access list without changing Android app installation or time allowances.
+- **Add protected notification previews and expand Device Access controls** — Preview eligible public notifications in the unlocked Device Access viewer, block eligible ordinary apps, and capitalize highlighted keyboard text with Shift or Caps Lock.
+- **Share notification text without category filters** — Show notification titles and text from any app or category in the unlocked paired viewer after renewing Device Access on the sharing phone, without changing Android protection or credential exclusions.
+- **Remove timed session controls and badges** — Home and local profiles keep Time served for active permanent sessions.
+- **Make service sessions permanent** — End legacy timed sessions in place while preserving exact session history, pending recovery and paid pauses.
+- **Add per-Sub Points and reward shops** — Earn, adjust and redeem Points through per-Sub shops with Dom approval and shared session pauses.
+- **Add Points notifications and speed up task rewards** — Notify the Sub of point credits and deductions and the Dom of new purchase requests.
+- **Add an optional final profile step to setup** — Dom, Sub, and Both setup finish with an inline editor for the local profile.
+- **Separate Censor apps from Time Limits in the contract UI** — Show Censor app scope and independent Time Limits controls, retire the general app-coverage setup lesson, and keep historical Tribute charges after removing the app-opening rule from its editor.
+- **Separate Censor and Time Limits from contract coverage** — Active contracts participate across apps, with independent Censor and Time Limits scopes that retain existing selections and allowances on upgrade.
+- **Sync separate Censor and Time Limits app scopes** — Paired contracts now carry separate Censor and Time Limits selections, and the watched-app-opening tribute is disabled in active documents without changing historical receipts.
+- **Group Tasks and open a dedicated History page** — Show Active, Pending and Scheduled in their own cards and replace the History toggle with a card that previews up to three recent outcomes.
+- **Add a Points inventory and spend counter** — Subs buy items into Inventory, use them with optional Dom approval, and see spent points while Doms can return completed custom uses in History.
+- **Preview up to five rewards in the Points Shop card** — The Sub Points page shows the first five Shop items in one card and opens the full catalog from its header.
+- **Show peer queues and transfer state in Diagnostics** — Show local queue counts and live update and bulk-transfer state for the authorized workspace, including waiting reasons, transfer bytes and successful exchange times.
+- **Show peer queues and transfer state in Diagnostics** — Show per-peer queues, retry timing and progress in the active workspace.
+- **Add release candidate version labels** — Give an explicitly selected development build a release candidate name while preserving signed update compatibility and Android install ordering.
+- **Add custom Points Shop icons and drag ordering** — Let Doms choose a 420-pixel icon and drag rewards into the order the Sub sees.
+- **Let Doms edit open tasks** — Edit the title, instructions, or attachment for an open task and its future occurrences.
+- **Add optional task refusal costs and Points debt** — Doms can set a Points cost for refusing a task.
+- **Show Censor phrases from their selection** — Remove the live Show censor phrase toggle.
+- **Add separate Sub and Dom role toggles** — Use the same Sub and Dom tiles in Settings and Setup.
+- **Show each peer queue in Diagnostics** — Show each sync queue with known backlog, progress, retry state and last attempt.
+- **Separate media transfers from history sync** — Move binary transfers to independent media workers with priority for changed Shop previews and visible downloads.
+- **Add expiring custom Points effects** — Buy or request custom effects that expire automatically per copy.
+- **Revise task schedules and support automatic approval** — Doms can update upcoming task terms and opt tasks into automatic approval of eligible in-app submissions while retaining dated occurrences and existing rewards.
+- **Make recurring routines central to Tasks** — Tasks groups recurring routines and one-time work in the Dom workspace and gives the Sub a dated view, using the existing SubHub card theme.
+- **Refine the Tasks day view and schedule editors** — Tasks shows the overall stats first, daily completion in the week selector, and Done tasks with inline Points in their original sections.
+- **Allow tasks without a deadline** — Leave Due blank to keep a one-time or recurring occurrence open until it is handled.
+- **Show Points icons and concise effect durations** — Points uses saved custom images in Inventory and Activity, shows compact time badges on effect icons, and allows setting effect durations in minutes, hours, or days.
+- **Allow reward-free late task submissions** — Timed tasks can accept late submissions with a Late badge, no Points reward, and the original deadline failure tribute, while Tasks authoring keeps its navigation and draft.
+
+### Fixed
+
+- **Keep profile projections steady while loading** — Prepare the Sub profile and retained Demo observations on workspace entry, and show Blackmail status with the resolved profile.
+- **Keep Gagging suggestions steady and key popups anchored** — Keep one suggestion strip while typing, anchor key previews and hold popups consistently, and offer new clipboard content alongside regular suggestions.
+- **Restore retained clipboard offers in empty editors** — An empty editor can offer its newest eligible retained clip.
+- **Show task submission status only once** — Keep review status on the Submission card when a task has a submission.
+- **Allow screenshots throughout the Gag keyboard** — Allow captures of the Gag keyboard with clipboard suggestions and Clipboard history visible.
+- **Continue peer sync while a backlog is draining** — Drain paired Task, Journal, Activity and attachment backlogs across bounded exchanges instead of waiting for the idle interval after every page.
+- **Continue outgoing Journal media for older peers** — Resume a partially delivered Journal attachment promptly after a completed exchange, including when an older recipient cannot schedule continuation itself.
+- **Deliver Extra Time updates before sync history** — Exchange Extra Time requests and decisions ahead of historical records and feature attachments when both peers support the order and the Sub configuration is ready.
+- **Align Gag portrait keys with the reference layout** — Raise the portrait rows four dp so their touch slots line up with the measured keyboard positions.
+- **Make Gag clipboard suggestions fill a scrollable slot** — Clipboard previews now use a full suggestion slot, and dragging the row reveals the remaining word suggestion without pasting.
+- **Refresh Gag suggestions after clipboard paste** — Gag refreshes next-word suggestions immediately after a text paste from either the suggestion strip or clipboard panel.
+- **Anchor Gag typing previews to their keys** — Character previews stay over the active key during rapid typing and render in the keyboard window.
+- **Continue after a full peer attachment page** — Peer sync keeps probing when an older receiver fills and completes an attachment request page, so the last Journal or Task attachment arrives without waiting for the next background sync.
+- **Restore Profile scroll after content arrives** — Profile returns to its saved scroll position after the profile card and initial statistics are laid out.
+- **Preserve the app language in the Gag clipboard editor** — The Gag clipboard popup follows the selected app language on Android 8 through 12L.
+- **Keep Gag suggestions usable beside committed text** — Typing after a correction preserves the separator before the new word, and deleting an emoji grapheme exposes suggestions for the newly adjacent word.
+- **Confirm Backspace across longer emoji clusters** — Gag recognizes deletion of family emoji and other compound characters within a bounded Backspace context before refreshing suggestions.
+- **Let Blackmail contacts reveal all shared details** — Long contact previews expand inline to show the available phone numbers and email addresses.
+- **Preserve Demo Full Access consent and screen requests** — Allow explicit notification review after a late Android grant, require acknowledged Demo consent writes, and keep outstanding screen consent tied to its authorized route across recreation.
+- **Explain automatic task attachment sync** — Tell users a task attachment will appear automatically when peer sync is still delivering it.
+- **Place ABC beneath the emoji grid** — Keep the category strip at the top, show familiar Unicode symbols for the browsing categories and keep ABC fixed at the bottom while scrolling.
+- **Restore the right Gag clipboard bubble** — Restore the dedicated right clipboard bubble so all three word suggestions stay visible and text or image previews paste on tap.
+- **Keep the latest Gag clipboard item in the right preview** — Keep the latest clipboard item in the right keyboard slot through typing and pasting, and leave the slot blank when history is empty.
+- **Keep Censor image and text checks accurate** — Inspect artwork inside large text views and keep tracking, statistics and penance active on text-only captures.
+- **Check the full extent of artwork inside text** — Measure all unexplained ink in a large text view together, including disconnected marks.
+- **Show Wallet Bound first in Tribute Payments** — Put Wallet Bound before the payment milestones in Tribute Payments.
+- **Count Permanent service toward Seven Days Protected** — Credit elapsed Permanent service when an accepted start and its active session identity are recorded, and keep the longest qualifying interval after it ends.
+- **Skip occupied legacy dev release numbers** — Development releases skip numbers already reserved by immutable prereleases from before the current stable cycle.
+- **Accept clean GitHub merges in release notes**
+- **Hide empty rows in Device Access Contacts** — Keep contacts with a name, details or a photo, without changing any contact records.
+- **Remove the extra Device Access status toggle** — Remove the separate device-status action and confirmation without changing the existing Device Access wording or granting any new remote permissions.
+- **Authorize paired status from the main Device Access toggle** — Device Access now authorizes and revokes paired status with its existing confirmation and toggle.
+- **Recover interrupted Device Access permissions** — Enable the installed-app list before Android permission prompts and let the sharing phone finish missing system permissions without resetting Device Access.
+- **Reuse Android permissions already granted for Device Access** — Resume a current, confirmed Device Access grant on the sharing phone without asking again for existing Android permissions.
+- **Preserve existing SMS exports during setup recovery** — Do not replace an already configured source if it is saved while local permission recovery runs.
+- **Preserve clipboard preview styling** — Keep clipboard cards on their existing independent palette while applying appearance preferences to typing keys and the toolbar.
+- **Keep keyboard sliders compatible with Android 8** — Set minimum control height through the backward-compatible View API.
+- **Clarify keyboard artwork offset help** — Describe the zero position in plain language without ambiguous percent formatting in translated copy.
+- **Keep Device Access app actions limited to time limits** — Remove the contract inclusion toggle from Device Access because it does not enable or disable Android applications.
+- **Enable app controls on the internal test sub** — Expand app rows in the test sub and edit its isolated allowances when per-app limits are enabled.
+- **Fix app controls and repeated notification rows** — Allow all internal test app rows to simulate launch blocking and broaden paired blocking to ordinary installed apps regardless of their launcher or requested permissions.
+- **Restore Device Access row and dialog spacing** — Align expanded controls and status text with the app title and give the optional limit explanation breathing room above the minutes field.
+- **Tighten text spacing on Home, Settings and Tasks** — Reduce the visual gap below the Your Dom heading without shrinking its contract action target, pull Settings descriptions closer to their switch labels, and remove redundant padding above Task totals.
+- **Place Settings captions beside their switches** — Use an inline label and caption stack with each switch on the end side while keeping its native accessible state and tap target.
+- **Fix app icon reader compilation** — Keep the bounded app icon helper inside the notification listener and import its Context type.
+- **Align main card spacing and render Device Access in place**
+- **Use the keyboard accent for emoji categories and actions** — Use the #A1E5A8FF Android ARGB default for the keyboard and apply the configured action color to the selected emoji category.
+- **Default the keyboard to English QWERTY** — Fresh keyboard settings and resets use English QWERTY and the English dictionary.
+- **Share the Journal header across large Home cards** — Use the Journal title, accent divider, and trailing secondary style for Your Dom, Session, App Time, Achievements, Favorite Sub, Activity and Recent Additions on Home.
+- **Label both profile name fields Name** — Use the existing Name label on both Edit Profile forms.
+- **Align Home action headers with Journal** — Keep the full tap area without adding extra header height on Your Dom, App Time and other larger Home cards.
+- **Keep approved Demo notification history running in background** — Preserve local-only Demo history when Background Sync is enabled without carrying viewer unlock past relock.
+- **Remove duplicate extra time line from Home** — Keep the approved receipt and remaining balance; continue including bonus minutes in the shown allowance.
+- **Remove redundant remaining-minutes line from Home App Time** — Keep the approval receipt, usage meter and exhausted status while removing the duplicate remaining-minutes line in expanded Home App Time.
+- **Count up time served in the Service block** — Show elapsed time instead of a countdown for timed and permanent Service sessions, and remove the hide-countdown toggle and censor animation.
+- **Keep peer-started time served on its monotonic clock** — Use the active peer session’s verified clock origin and ignore retired owners or closed sessions when drawing time served.
+- **Update permanent session help and Android fixtures** — Use current permanent-session Help and remove the old duration copy.
+- **Clarify authorization for automatic Tribute** — Dom onboarding explains that editing Wallet rules does not authorize payments.
+- **Release automatic Tribute before payment submission** — Return rows to manual checkout when an automatic payment definitely never reached submission.
+- **Show verification for pending automatic Tribute** — The local controller can check an ambiguous automatic checkout using its PayPal Order ID.
+- **Reconcile a completed automatic Tribute receipt** — Allow a controller to credit an existing completed PayPal receipt against its original account and checkout.
+- **Hold Auto-Pay while session pauses recover** — Wait for durable session pause recovery before allowing new automatic payment claims or dispatches.
+- **Support Demo Points and combine the Session overview** — Use Points in Demo Sub, open either tab directly for a sole Demo Sub, and see the Dom and session together on Overview.
+- **Expand Points feature pause rewards** — Offer Tributes, Whispers, Popup Storm, and Gag word matching as Points pause targets alongside Censor and Limits.
+- **Open single-Sub Tasks directly and simplify dashboard headers** — Open Tasks for an only Sub directly from Overview, use the shared Session header, and remove redundant text from Favorite Sub and single-Sub Points.
+- **Simplify fixed-role controls and add Sub session End** — Allow the Sub to end a session with Hardcore off.
+- **Let Subs cancel pending Points purchases and reduce stalls** — Subs can cancel pending purchases and see balance changes in Recent activity.
+- **Replace Points history rows when paging** — Switching history pages replaces the current rows, keeping the display bounded when browsing older activity.
+- **Skip the contract-app picker in Sub onboarding** — Sub setup and the Sub portion of Both setup go from Tasks to Allowed features.
+- **Keep Device Access visible on the Sub profile** — Show Device Access as dimmed and off while Hardcore Mode is unavailable, and explain how to enable it on tap.
+- **Align app time values on the Profile row** — Show used and allowed minutes to the right of each app name on Profile, with the usage bar below.
+- **Put duration first on the Paid Pause button** — The Overview shows quotes such as Pause 24 hours for 100€, with currency-specific symbols and exact fractional prices.
+- **Let the publishing Sub request history transfers** — Avoid opening an idle background connection from the Dom when no media or history is queued.
+- **Retry the edited peer without resetting other Subs** — A Contract, Tasks, or Points edit retries its targeted peer immediately.
+- **Separate endpoint recovery from per-Sub retry** — A local listener rebind keeps each Sub eligible as soon as the endpoint comes back.
+- **Put the Extra Time quote inside the request button** — Remove the redundant limit caption and show the request tribute as compact secondary text on the native button.
+- **Remove retired app-open inputs from Tribute editor binding** — Keep the Tribute editor working after the app-opening rule is removed.
+- **Let app time icons span their name, time and progress meter** — Align the app icon with the full usage row on Overview, Profile and the Time Limits editor.
+- **Save Demo app limits with the complete time scope** — Device Access can now add an app to a Demo's Time Limits and save its daily minutes when the Demo was created before separate app scopes.
+- **Center app icons in usage rows** — Center the large square icon in the available app usage row and center its drawable within the icon column.
+- **Nest app scope inside Censor contract details** — Show the selected Censor apps inside the Censor section and make Home and profile app icons slightly smaller while keeping them centered.
+- **Use an inline dropdown for Censor apps** — Censor settings shows app selection in a dropdown that fits about six rows and scrolls through the full list.
+- **Keep text censoring active when media is off** — Separate Media and Text in the Censor filter settings so turning off media leaves enabled text filtering active in App Mode.
+- **Distinguish media and text in the Censor contract** — Group media and text configuration under separate headings and show media as off while retaining the active text filter summary.
+- **Load older Demo Subs from the Points tab** — Points opens the existing Demo Sub from the main tab after an update or controller reauthentication, using the same ledger as the Demo profile.
+- **Keep Whispers inside the usable screen** — Whispers wrap full phrases and stay within the usable screen, including near the bottom and side edges.
+- **Show Censor app scope as a plain contract entry** — Use regular detail typography for Media and Text, then show the selected apps as a comma-separated entry below a divider and above the remaining Censor details.
+- **Match Profile app icons to Home** — Keep Home and Profile Time Limits app icons the same visual size while centering them inside the existing rows, including at larger text scales.
+- **Use secondary text for the Extra Time tribute** — Show the tribute note in the app's secondary text color under the request action.
+- **Move the Journal shortcut into its header** — Open journal now sits in the header, with the entry’s sharing status directly below the title.
+- **Remove the Dom name from Sub task pages** — Remove the name below the header on the Sub's Tasks list and task details.
+- **Put Task completion options on one row** — Align Allow refusal and Failure tribute in one row and remove the static explanation below the options.
+- **Group Points requests and recent activity into cards** — Show Pending requests and Recent activity as two cards that each contain their own heading and content.
+- **Share the centered Tasks and Points summary card** — Use identical card styling and typography for Tasks counts and Points balances, with evenly spaced fields and centered numbers above their captions.
+- **Match Whisper measurement to platform wrapping** — Whispers use the same platform wrapping settings when measuring and displaying a phrase.
+- **Reuse the existing Tasks History empty message** — Keep one Android resource for the History empty view so the grouped Tasks screen builds.
+- **Clear grouped Task rows when authority changes** — Clear the current task row cache at the same authority boundary so grouped Tasks build and discard stale rows.
+- **Align the Home Journal action and sharing status** — Open journal uses the standard header color and the sharing status sits below the entry title.
+- **Return to Tasks after a confirmed save** — Return to the Tasks list when the exact authorized task has already been saved and follow-up work fails.
+- **Preserve the grouped Points request card identity** — Keep each pending request and its actions in a separate unstyled group inside the single Pending requests card.
+- **Center All time metrics on profiles** — The All time card centers each value above its label on both profiles and stacks fields when wider content needs room.
+- **Swap the Scheduled and Completed Task counters** — The Tasks summary shows Scheduled first and Completed last.
+- **Move the Inventory opener into the shared header** — The Points preview opens Inventory from the standard card header and shows up to two item rows.
+- **Refine Contract and Profile cards** — Contract keeps the app picker under Censor, and Profile shows inline All time metrics and the Overview achievements card with its trophy icon.
+- **Recover dev releases from incomplete Actions indexes** — Development releases use the verified current workflow run and can locate exact-source CI when the Actions search index is delayed.
+- **Read complete dev release history** — Development release numbering includes pending runs by reading the trusted workflow listing directly.
+- **Match the Tasks History header to Overview** — Tasks History uses the shared Overview card header for consistent vertical spacing, with the whole card still opening the full history.
+- **Show governing Dom details on the first Overview draw** — The Session card reads the active governing Dom profile independently of the applied Contract and renders the name, details, and saved avatar together.
+- **Enable Tasks History when the list is ready** — The History header and card become tappable once Tasks finishes loading, including after switching roles.
+- **Share card headers across Profile, Points, and Contract** — Profile statistics and Activity, Points, and Contract cards use the Overview header spacing and divider while retaining their existing icons and actions.
+- **Use the shared header for Subs Activity** — The Activity card on the Dom Subs tab uses the Overview header and divider while keeping Show all activity in its own row.
+- **Match the Points History icon to Activity**
+- **Keep Demo Sub available after canceled reads** — A canceled refresh after a Demo item approval can no longer make the saved Demo profile unavailable.
+- **Finish opening Demo Sub after the initiating page closes** — The background opener retains the exact future shared by callers after the initiating screen stops waiting.
+- **Clarify the Tasks and Points history actions** — Tasks shows View History in its shared header.
+- **Put View activity in the Points and Subs card headers** — Both Activity cards use the same header action.
+- **Require the PIN only for switching from Sub to Dom in Both** — Dom-only and Sub-only setup skip PIN creation.
+- **Recover Both workspace PIN setup safely** — Paired Both devices without a PIN can enroll using a fresh assigned keyholder code.
+- **Refresh protection authority without locking out screens** — Diagnostics and Export recover when a pending authority check succeeds, and recent local authority observations refresh off the main thread.
+- **Keep paired PIN retries responsive** — Return the invalid-code result promptly while the existing tamper reporter runs in the background.
+- **Keep Points history durable and show returned rewards** — Preserve Points balances after an uncertain write, keep full task titles readable, and show returned rewards accurately on Dom home.
+- **Preserve purchased app time after the shared limit** — Keep purchased minutes for the selected app available after the existing shared allowance is spent.
+- **Preserve purchased app time after the shared limit** — Keep purchased minutes for the selected app available after the existing shared allowance is spent Track the selected app's usage past the shared limit in the existing daily usage edit.
+- **Resume missing Task attachments after metadata sync** — Recover Task media whose metadata was already acknowledged, refresh an open viewer as data arrives, and hide Cancel for already reviewed requests.
+- **Resume missing Task attachments after metadata sync** — Recover Task media whose metadata was already acknowledged, refresh an open viewer as data arrives, and hide Cancel for already reviewed requests.
+- **Preserve screen-space text before the first capture** — Use the real viewport until both capture dimensions are available so native text retains its caption geometry during Censor startup.
+- **Generate release candidate notes from the dev push** — Include RCs in development changelog generation and reserve stable history for its own release baseline.
+- **Keep Task media moving and reduce repeat peer traffic** — Show incomplete Task downloads and retained byte progress, recover the visible attachment, and send Task media ahead of history on a single bounded compatible connection.
+- **Require consecutive release candidates until stable ships** — Block ordinary dev releases while a candidate series is open, catch the wrong tag before dev merges, and recheck published history before signing and publication.
+- **Allow dev release preflight without a push predecessor** — First or rewritten dev pushes can pass release preflight when the prior commit is unavailable.
+- **Keep Points Shop preview transfer compatible with Android 26** — Collect requested previews using APIs available on supported Android versions while preserving their order and the immutable result.
+- **Sync Points Shop order-only changes** — Save the new shop order when the item details and balance are the same.
+- **Sync Points Shop previews before bulk history** — Transfer a page of changed shop previews first when both paired devices support the order.
+- **Clarify Points Shop previews and purchase balances** — Show the custom description in shop previews when present.
+- **Preserve earlier outcomes in recurring task history** — Keep original verdicts, dates and submission details visible when a recurring series closes.
+- **Hide Show all when Time Limits already fits** — Keep Extra Time actions visible on short lists and retain expansion when more app rows can be shown.
+- **Refine Settings, Buy buttons, and Overview controls** — Use shared Settings cards without the Notifications role captions, put Points balance and shortfall inside Buy, reveal Extra Time via Show all, and hide the inactive role badge beside Settings on single-role devices.
+- **Count completed occurrences across all Task History** — Count each approved or forgiven occurrence once from its settled history outcome in the selected ledger, including occurrences in a closed recurring series.
+- **Hide unavailable app names in Limits and Censor** — Refresh the installed-app presentation when packages change and omit unresolved package names from rows and summaries while retaining scope and allowance settings.
+- **Restore Gag suggestions in ordinary web editors** — Show suggestions and clipboard for ordinary web editors that allow them, and keep predictive context reads off the keyboard main thread so a slow editor does not stall typing.
+- **Stop stale Gag prediction reads after editor changes** — Skip fallback editor reads when another keystroke or editor change has superseded a pending keyboard suggestion.
+- **Keep task schedule edits compatible with Android 26** — Calculate the next local date using the Android 26-compatible time conversion already used by Tasks.
+- **Keep task deadlines and overdue work accurate** — Calculate the first scheduled weekday deadline in the task time zone and keep overdue one-time work available for the Dom to cancel until the Sub reports the outcome.
+- **Reconcile cancellation of a rescheduled one-time task** — A Dom cancellation still closes the same one-time occurrence when an offline Sub recorded work before its schedule moved.
+- **Use shared bubble headers in Tasks** — Tasks uses the same section headers as Overview and Settings while keeping the approved task order and card sizes.
+- **Group task categories and separate Points shop effects** — Tasks groups recurring and one-time entries in solid bubbles ordered by start time, retains settled outcomes, and keeps overall stats at the bottom.
+- **Keep Settings and navigation on SubHub subpages** — Ordinary subpages use the shared Settings cog and role-aware tabs, and fixed-role screens hide redundant role badges.
+- **Keep Gag responsive during peer sync** — Gag handles keystrokes without waiting for peer transactions and refreshes applied rules off the keyboard loop while honoring current pairing, role, and participation.
+- **Keep late Tasks on their scheduled day** — Show inline Late and status badges, keep Sub routines on their assigned date, and close late submission at midnight in the task time zone.
+- **Clarify Tasks navigation and reward status** — Group week controls below the date, keep task windows visible until a submission update, match Done and Approved to the other purple pills, mute unavailable rewards, and count Denied and Expired history under Failed.
+- **Keep routine previews on the displayed revision** — Keep the current task title, weekdays, time and Points together after a future routine edit, while the edit action still opens the future schedule.
+- **Keep Gag letters moving when composing text is cleared** — Keep optional prediction reads out of the typing path when the editor clears composing text, and use initial editor data when opening the keyboard on Android 11 and later.
+- **Use fresh input data only once when opening Gag** — Keep reopening the keyboard from restarting sentence learning on an old empty snapshot and restore Accessibility settings after the key-delivery test.
+
+### Faster & smoother
+
+- **Skip visual inference for small images in text views** — Censor can skip visual inference on supported Android windows when native image bounds are below the minimum and captured pixels match the reported layout.
+- **Batch Censor image tree reads** — Fetch current Accessibility descendants in batches so small chat layouts can be checked within the existing read budget.
+- **Show the Profile page in one first paint** — The Profile avatar, Journal, feature controls and statistics appear together, with one retained history read supplying the first Sub chart and totals.
+- **Reuse Device Access previews and the installed app catalog** — Device Access paints the dashboard previews together on supported peers, reuses them when returning from a detail page, and shows the same launchable apps as App Limits.
+- **Paint the Overview previews together** — The Dom Overview shows Journal, activity and achievements together on its first populated frame.
+- **Keep Points history steady during unchanged sync** — An unchanged Points sync keeps the visible history page and its controls in place.
+- **Prioritize paired updates independently of media sync** — Contract edits, session commands, Tasks, and Points sync ahead of statistics and resumable images, with per-Sub retry isolation and a required current sync protocol.
+- **Trim sync handshakes and checkpoint bulk transfers** — A new paired sync revision removes empty acknowledgments, sends fewer media receipts, and gives each history stream a turn before starting large transfers.
+- **Coalesce Device Access file writes** — Device Access downloads send two bounded records per write, reducing flushes during a continuous download.
+- **Isolate Device Access screen-share workers** — Device Access screen shares use dedicated connection workers and a separate viewer worker for decoding.
+- **Drain first-sync icons across background passes** — First-sync app icons drain in bounded background passes.
+- **Wake the affected Sub for new app icons** — New app-icon demand wakes only the affected Sub.
+- **Redraw Points immediately and shorten the initial load** — Tapping the active Points tab resets and redraws it from the current authorized view while it refreshes.
+- **Compress large peer history batches** — Reduce the bytes sent for large history and catalog batches with stronger gzip on the bulk lane.
+- **Keep Task media inspection outside sync authority locks** — Check retained attachment files without holding the shared authority locks, then confirm the pairing and Tasks consent before requesting media.
+- **Reuse identical Censor FAST inputs** — Avoid repeating CPU inference on unchanged captured content while preserving fresh captures and tracking.
+- **Wait for peer arrivals without polling** — Keep the idle peer responder available without repeated timeout wakes while retaining bounded connection setup.
+- **Skip unchanged app catalog publications** — Avoid per-app SQLite writes when the shared app catalog has not changed.
+- **Avoid redundant update checks at startup** — Keep automatic background release checks on schedule and reuse a recent result when a queued foreground check overlaps.
+- **Park the Accessibility heartbeat while the screen is off** — Suspend foreground accounting and protection maintenance while Android reports a locked or off screen, then resume on fresh screen eligibility.
+- **Reuse the current Tasks projection during deadline sweeps** — Drain notifications and failure effects from the existing authority-locked task projection to avoid repeated history decoding.
+- **Share Censor screenshot readback for raster and FAST** — Reuse one frame-local sRGB bitmap between the image-size raster witness and CPU FAST preparation.
+- **Skip unchanged paired history publications** — Compare durable daily and historical usage rows in bounded batches so settled history avoids redundant write transactions.
+- **Isolate Gag keyboard recommendation work** — Move next-word ranking off the keyboard UI thread and keep dictionary loading independent of recommendations.
+- **Cancel timeouts after peer exchanges finish** — Remove completed peer timeout callbacks from the scheduler while retaining the original deadlines for live exchanges and stream ownership changes.
+- **Skip equal peer metadata writes** — Leave settled peer metadata rows untouched when the value is identical, preserving presentation invalidation and durable acknowledgement behavior.
+- **Prioritize updates and reduce peer sync traffic** — Peer sync delivers Extra Time before task and points pages on upgraded pairs.
+
+### Documentation
+
+- **Show two synthetic daily allowances in Limits screenshots** — Show the paired Dom editor and read-only Sub Contract with separate 20-minute Chrome and 10-minute Google Play Store daily allowances.
+
+### Build & release
+
+- **Label ProfileWarmup compiler diagnostics** — Register the new profile warmup source in the production diagnostic inventory so CI reports a fixed source label.
+- **Register Gagging emoji usage diagnostics** — Allow the sanitizer to name the emoji usage source without publishing compiler messages.
+- **Register Censor image size diagnostic labels** — Allow only fixed compiler diagnostic labels for the new Censor source and unit tests.
+- **Register paired device status diagnostics**
+- **Register contact visibility test diagnostics**
+- **Register keyboard diagnostic source labels** — Add only the five new keyboard source paths to the fixed diagnostic allowlist.
+- **Register app limit and Settings row diagnostics** — Keep canonical test and production source diagnostics on the bounded allowlist.
+- **Label Points diagnostics in Android CI** — Add the fixed diagnostic labels needed to verify the Points and session-pause sources in Android CI.
+- **Register app scope tests in the native source inventory** — Recognize both new app-scope regression methods while preserving the existing runnable native selector lists.
+- **Label the two new UI sources in sanitized diagnostics** — Add fixed labels for the shared summary counter and Whisper overlay layout to the existing Java source inventory.
+- **Classify Peer Sync Diagnostics compiler failures** — Register the Diagnostics source path with a fixed compiler failure label so Android CI can report failures without exposing compiler messages.
+- **Reuse merge CI and gate stable releases on an RC** — Automatically sign the dev merge using its tested Git tree and require a matching previously published RC before stable signing.
+- **Stage the dev-push preflight fix for SubHub 0.9 RC3** — Select SubHub 0.9 RC3 for the release preflight fix while the published 0.9 RC series is open.
+- **Stage the Points Shop sync repair for SubHub 0.9 RC4** — Select the next development release candidate in the active SubHub 0.9 prerelease series.
+- **Stage SubHub 0.9 RC5 for review** — Select the next development release candidate in the active SubHub 0.9 prerelease series.
+- **Compile the task history display** — Import the history display map type and distinguish the rendered view from the source occurrence.
+- **Stage SubHub 0.9 RC6** — Select the next development release candidate in the active SubHub 0.9 prerelease series.
+- **Register recurring Tasks regression fixtures** — Track the new recurring Tasks instrumented fixtures while preserving the existing device-pass and Demo suite selections.
+- **Register deadline task test diagnostics** — Allow the deadline regression test to report its fixed source label in sanitized Android CI failures.
+- **Track the late-submission native regression** — Record the Late badge regression in the Android source inventory while keeping the CI device subsets focused.
+- **Scope Android builds and require a 48-hour RC** — Require the latest published release candidate to be at least 48 hours old before stable publication and omit Android builds and prereleases for documentation and tooling changes.
+
+### Quality
+
+- **Register Extra Time phase ordering in native suites** — Schedule the two reviewed Extra Time ordering cases in the strict native suites and update the exact selector counts and receipt fixtures.
+- **Exercise the Gag clipboard row with platform Copy** — Verify drag, paste, and dismissal using the editor clipboard action and preserve normal suggestions while the offer is visible.
+- **Preserve Gag native settings and failed screenshots** — Gag UI fixtures restore both Accessibility settings and retain each failed preview capture under an exclusive run path.
+- **Restore native fixture isolation and verify Limits captures** — Keep device Accessibility and relationship review state intact while exercising app flows, and make the two documentation Limits captures verify two distinct installed-app allowances.
+- **Observe the visible older Android clipboard button** — The locale fixture reads the real popup configuration and rendered button so its result includes the raw label and window bounds.
+- **Isolate the Profile scroll regression from allowance reads** — The Profile scroll test can now hold its Journal read while initial statistics finish loading.
+- **Use Android-compatible writes in the attachment fixture** — Write the synthetic corrupt reservation as explicit UTF-8 bytes using Files.write.
+- **Pace Android window discovery in the image fixture** — Give Android time to publish the fixture window between attempts while preserving the eight-second test deadline.
+- **Use a monochrome glyph in the Censor fixture** — Keep the text-only test deterministic and exercise newly covered artwork before the existing fallback cases.
+- **Verify comma artwork on a fresh IME frame** — Bind the comma hint and wallpaper assertions to a committed Gag input-method frame using an opaque marker on the actual keyboard window.
+- **Account for compositor rounding at the Gag marker edge** — Require the exact opaque interior of the committed IME marker while allowing a single RGB level of rounding on its outermost pixels.
+- **Match the Gag artwork marker by its interior pattern** — Use two exact invocation-specific colors and aligned interior seams to identify the committed keyboard frame without sampling the composited outer boundary.
+- **Count actionable password digit buttons** — Verify the password toolbar against tappable digit buttons and keep the same checks for the entered value, protected controls, and ordinary suggestions.
+- **Cover clean and modified GitHub merges in release notes**
+- **Register Device Access source diagnostics** — Add only fixed, privacy-safe labels for the three new Java sources so canonical verification can report sanitized diagnostics.
+- **Align native inventories with permanent sessions** — Track legacy duration decoding by its current test name and assert the exact remaining Dummy Preview selectors after retiring the timed controls.
+- **Verify the dimmed Device Access profile row** — Exercise the informational action without changing consent, and keep the paired-profile allowance assertions read-only.
+- **Verify setup profile focus and toolbar Back independently** — Observe the keyboard on entry, tap, and recreation.
+- **Keep the service peer listening through a follow-up sync** — The foreground-service test can now acknowledge a follow-up edit before verifying that sync workers are idle and unpairing the test peer.
+- **Register split-sync regression coverage** — Register the new per-Sub scheduling case in the native suite and allowlist the two new Java diagnostic paths.
+- **Distinguish usage from Time Limits in profile fixtures** — Keep absence checks tied to the usage panel and heading so a valid Time Limits settings row on Contract does not trip them.
+- **Import ViewGroup for the Time Limits geometry check** — Restore the Android test compile for the native app-icon geometry assertion.
+- **Exercise Activity through the current Accessibility delegate** — Use the existing detached Accessibility pipeline fixture to deliver native callbacks through the current service shell.
+- **Align native Contract and Tribute fixtures with current screens** — Check selected Censor apps and Time Limits separately, keep disabled Contract sections visible, and verify spending fields under their own Wallet editor.
+- **Enable an Atmosphere effect for the Contract expansion fixture** — Use a consented synthetic Popup Storm so the row can expand and retain the existing layout, restoration, and shared Journal assertions.
+- **Cover independent feature scope edits in the dirty mask** — Verify that Censor and Time Limits app selections trigger autosave while shared legacy settings, catalog caches, and private session state remain excluded.
+- **Reconcile focused Censor and Demo native checks** — Track the new Censor dropdown and Demo Points test methods in their exact source inventories while preserving the approved runnable suites and PR subset selection.
+- **Authenticate the owned Demo registry fixture** — Prepare the test PIN through the controller API and restore exact typed settings and original role after the registry checks.
+- **Resolve Contract scope from the Android view root** — Use the Activity content view for the tag lookup so the native Contract assertion compiles.
+- **Observe populated Points cards after reauthentication** — Assert grouped request and activity contents on the same resumed Points render that exposes both cards, retaining the tab authority and profile credit checks.
+- **Assert the single-role Tasks header and retain save diagnostics** — Expect the read-only Sub badge when workspace switching is unavailable and retain the failing author route state after a durable save.
+- **Verify the Profile Activity card in its layout panel**
+- **Register the Demo approval recovery check**
+- **Observe verifier completion in the paired PIN test** — The paired PIN regression measures dialog updates after each verifier result so a slow PIN derivation cannot consume the UI assertion window.
+- **Wait for Settings focus after PIN dialogs** — The paired setup test checks that each credential dialog has closed and Settings owns window focus before the next tap.
+- **Reveal Both above Settings navigation before tapping** — The paired recovery check reveals the complete role control over floating navigation before tapping it.
+- **Settle the keyboard before cancelling PIN recovery** — The paired recovery check closes the keyboard before tapping the exact Cancel button and observing Settings window focus.
+- **Verify the canonical job stays unconditional with RC preflight** — Check the job-level condition and the Gradle verification step separately from the dev-only RC preflight.
+- **Share the Points negotiation fixture hook** — Use one configurable Points version for the shop preview and task refusal capability checks so both run in the RC3 instrumentation APK.
+- **Register task edit and refusal regressions** — Include the two focused selectors in the reviewed native source inventory without increasing the default suite workloads.
+- **Observe the focused Dom deletion confirmation** — Wait for the exact modal after PIN verification, then check data erasure and Sub preservation after Settings regains focus.
+- **Assert the actual Time Limits preview order** — Use stable package tags after the production allowance sort to verify the three-row preview and its fourth row.
+- **Compile the Settings card assertion** — Distinguish the Hardcore card view from the existing manager in the native Settings test.
+- **Verify responsive task counters and live header icons** — Check all task counters in either supported layout and verify the actual header drawable against its expected resource at the current bounds.
+- **Isolate single-device role control verification** — Verify Settings availability and role controls in Sub-only, Dom-only, and dual-mode shell headers independently from the existing icon comparison.
+- **Qualify composed frames in the Tasks preview** — Verify that Tasks preview captures show the selected day and completed scroll position.
+- **Wait for decoded Points custom icons** — Check custom image pixels after decoding in each Points view, including rows rebuilt by navigation.
+- **Restore Accessibility after the Gag latency check** — Restore the exact guest Accessibility configuration after the held-lock typing test, including an inactive remembered service.
+
+### Maintenance
+
+- **Testing**
+- **Merge local device card status** — Integrate tested pull request #258 into dev.
+- **Merge paired device card status** — Integrate Android CI-qualified pull request #259 into dev.
+- **Integrate paired-device status into Contacts candidate**
+- **Merge empty contact row fix** — Integrate Android CI-qualified pull request #260 into dev.
+- **Merge main Device Access status grant** — Integrate Android CI-qualified pull request #262 into dev.
+- **Merge Device Access permission recovery** — Integrate Android CI-qualified pull request #263 into dev.
+- **Merge SubHub Keyboard settings** — Integrate Android CI-qualified keyboard customization from PR #264 into dev.
+- **Merge keyboard settings polish** — Promote the qualified compact Keyboard settings design and color-wheel controls to development.
+- **Merge Device Access actions and keyboard accent** — Promote qualified paired app controls, number copying, refreshed usage, and keyboard accent hover to development.
+- **Merge Device Access limit-only correction** — Promote the qualified Device Access correction without a contract inclusion toggle.
+
+</details>
+
+<details>
 <summary><strong>SubHub 0.8.0</strong></summary>
 
 ## What’s new in SubHub 0.8.0
@@ -368,6 +704,58 @@ User-facing changes from every tagged SubHub release.
 
 ### New
 
+- **Establish private APK modification workflow**
+- **Add compiling source reconstruction foundation**
+- **Reconstruct detector and tracking core**
+- **Add consent-first capture and overlay pipeline**
+- **Add live censor settings and styles**
+- **Rebuild the hardened safe browser**
+- **Restore local protection statistics**
+- **Restore detector performance presets**
+- **Restore advanced censor effects**
+- **Add export and accessibility capture**
+- **Restore advanced browser workflow**
+- **Add profiles and hardened packs**
+- **Add local runtime diagnostics**
+- **Restore statistics and achievements**
+- **Restore safely constrained popup storm**
+- **Add gothic help and locale shell**
+- **Add consent-first commitment pact**
+- **Add consent-first penance ledger**
+- **Add PayPal settlement service**
+- **Add battery-aware app recognition mode**
+- **Restore visual parity and working app limits**
+- **Rebrand app as SubHub with adaptive navigation**
+- **Polish SubHub controls and capture stability**
+- **Complete controller-gated SubHub surfaces**
+- **Complete detection and interface reliability pass**
+- **Add modular capture and wallet settings**
+- **Add Dom and Sub presentation modes**
+- **Add consensual Hardcore Mode and Sub checkout**
+- **Finish SubHub control and payment pass**
+- **Add timed pacts and guarded hardcore payments**
+- **Complete SubHub home and paid pause pass**
+- **Add local smut model and Ultra OCR**
+- **Rebuild text censoring around exact OCR lines**
+- **Finish wallet authorization and copy pass**
+- **Polish the SubHub control experience** — Refresh the visual system, add live censor previews, make App Mode the new-install default, gate tribute events behind active service, and add rate-limited Hardcore tamper tributes.
+- **Add illustrated SubHub achievement collection** — Expand the catalog from 42 to 56 state-backed milestones covering App Mode, limits, pacts, Hardcore, text filtering, packs, Wallet, PayPal vaulting, and paid pauses.
+- **Give every achievement unique tiered artwork**
+- **Polish protection settings and milestones**
+- **Polish core control surfaces and payment flow** — Refresh Home, achievements, and censor-style controls with stronger hierarchy, truthful per-app limit summaries, larger milestone artwork, and a confined animated border renderer.
+- **Rework Help and Wallet configuration** — Move Help & Safety to a dedicated Home card available in Dom and Sub views, place PayPal second-last in Settings, and expand the in-app guide to the current feature model.
+- **Add signed GitHub release updates** — Discover stable and preview SubHub releases every six hours and expose a Help-linked maintenance screen in both Dom and Sub modes.
+- **Add on-device subliminal messaging** — Add an independent Subliminal module with Dom-only configuration, per-app assignment, safe touch-through Accessibility overlays, phrase packs, profile persistence, Sub-mode status, aggregate statistics, and four tiered achievements.
+- **Rebuild the Home dashboard** — Replace the stacked Home cards with a responsive command, arrangement, and progress hierarchy.
+- **Rebuild the Home command deck** — Home now uses a cohesive dark command deck with compact single-line arrangement cards and calmer service controls.
+- **Add browsable release and arrangement details** — Make every tagged changelog available as compact expandable update cards and let Home arrangement cards reveal their full active selections without exposing edit controls.
+- **Give SubHub a new launcher identity** — Replace the fragile horned shield with an approved demonic-heart lock mark that remains legible inside Android's adaptive safe zone.
+- **Add premium motion and frosted plum surfaces** — Give tab changes, back navigation, and dialogs restrained directional motion while layering translucent plum surfaces and supported Android 12 blur for a calmer premium finish.
+- **Add dated achievement detail cards** — Make every visible achievement tappable for a larger badge, description, progress, and unlock-date view, persist future unlock timestamps, and backfill existing unlocks to the 2026-08-27 update date.
+- **Clarify Home arrangement and progress summaries** — Home now uses exact Dom labels, reports image/text state and enabled tribute-rule counts, shows SubHub's app icon with SUB SPACE or DOM SPACE, and puts the statistics button below session metrics.
+- **Add portable SubHub Studio arrangements** — Introduce the always-available Studio surface and bounded .subhubpack format with drafts, previews, embedded art, role-aware sharing, reviewed section merges, reversible backups, optional locks, and legacy .bbpack import.
+- **Complete app-wide service progress** — Expand Home and Statistics beyond censor counts with durable feature-aware service history and retuned achievements; preserve timed service state across process and Accessibility interruptions; let Dom Space release timed service…
+- **Add Atmosphere and trusted arrangement updates** — Brings Whispers and Popup Storm into one discoverable Atmosphere hub, and lets Sub Space apply an active Studio pack update only when its pack, creator-device, name, and author identity still match.
 - **Reframe Atmosphere and arrangement navigation** — Give Atmosphere a Dom-only navigation destination, keep its Sub view as a compact read-only Home card, and move arrangement creation and profiles behind the shared Settings surface.
 - **Add shareable Censor Lab captures** — Let users pair Android's native screen recorder with an opt-in, bounded SubHub telemetry session, visible synchronization markers, optional recording attachment, and one shareable diagnostics ZIP.
 - **Record Censor Lab captures in app** — Censor Lab now requests Android screen-capture consent, records video and sanitized telemetry as one bounded session, and builds a ready-to-share ZIP without a file picker.
@@ -550,6 +938,36 @@ User-facing changes from every tagged SubHub release.
 
 ### Fixed
 
+- **Audit every decoded DEX tree**
+- **Validate API 35 runtime behavior**
+- **Restore persistent automatic censoring**
+- **Ignore transient system windows in app mode**
+- **Improve native text detection and alignment**
+- **Track censors during continuous scrolling**
+- **Simplify settings navigation controls**
+- **Enforce Hardcore protection boundary**
+- **Charge censor taps at live overlay bounds**
+- **Clean adaptive launcher icon**
+- **Align text censors and conceal guarded controls**
+- **Put Hardcore first and normalize Censor header**
+- **Align text bars and stabilize video linger**
+- **Anchor censor overlays to the full display**
+- **Stop censoring outside assigned apps**
+- **Enforce censor scope from live app windows**
+- **Detect censor taps and verify PayPal credentials**
+- **Fall back to standard PayPal checkout**
+- **Clarify German PayPal vault eligibility**
+- **Finalize PayPal wallet after browser fallback**
+- **Preserve protection state when enabling Hardcore** — Treat Device Admin as a capability grant instead of implicitly arming App Mode.
+- **Complete protected interactions and update handoff** — Start service-duration locks only after the selected capture path is available, and clear stale timed state when protection is no longer engaged.
+- **Stop app limits with protection** — Gate both daily-limit usage accounting and foreground eviction on SubHub's armed protection state.
+- **State active filters on the Home card** — Label the compact Beta Filter summary explicitly as Image filter on/off and Text filter on/off.
+- **Reuse Dom labels in arrangement details** — Render censor style, border, detection, text-filter, and phrase values from the same string resources used by Dom settings so the Sub-space summary cannot drift into alternate names.
+- **Capitalize arrangement option labels** — Use consistent Title Case for body-area, text-filter, capture, phrase, and arrangement labels in both Dom settings and the Home detail sheets.
+- **Refine arrangement labels** — Replace the remaining Ass and Anus category copy with Butt / Cheeks and Anal, and render ordinary censor, detection, and text-filter values in Title Case instead of arbitrary all-caps text.
+- **Guard Clear Storage in Hardcore mode** — Resolve the real Android application window while the accessibility concealment overlay is present, so navigating from App info to Storage cannot make the guard inspect its own overlay and clear itself.
+- **Restore the full Hardcore guard** — Require both Accessibility and Device Admin before Hardcore protection is considered ready, surface persistent repair guidance after revocation or updates, and keep the Clear Storage target blocked while leaving Clear Cache usable.
+- **Simplify Home progress summary** — Present one focused current-service row and a compact two-row lifetime summary so Home stays useful without duplicating the detailed Statistics page.
 - **Keep Popup Storm tied to active protection** — Treat Accessibility recognition—not a merely connected Accessibility service—as the protection runtime that may launch Popup Storm.
 - **Keep Settings aligned with active space** — Rebind the Settings navbar whenever the activity resumes so a Dom/Sub transition cannot leave stale destinations or selection state.
 - **Unify primary headers and raise achievement goals** — Render every primary destination through one shared header contract so geometry, typography, icon sizing, and top inset cannot drift between tabs.
@@ -776,6 +1194,15 @@ User-facing changes from every tagged SubHub release.
 
 ### Faster & smoother
 
+- **Precompute and bound live censor rendering**
+- **Keep accessibility censors aligned while scrolling**
+- **Decouple Ultra capture from inference**
+- **Accelerate Ultra detection pipeline**
+- **Move censors with accessibility scroll events**
+- **Keep Ultra inference active while scrolling**
+- **Run text detection concurrently**
+- **Cut APK size with ABI splits and compact assets**
+- **Keep Ultra's hot path bounded** — Expired censor tracks now leave the tracker instead of accumulating for an entire protection session, while low-confidence model candidates are rejected before class metadata work and small per-frame collection allocations are reduced.
 - **Render censor tracks at display cadence** — Gate borderline detections until a second consistent observation while preserving immediate coverage for high-confidence hits.
 - **Anchor text and interpolate scroll motion** — Represent detector observations with source, geometry-quality, and semantic-anchor metadata.
 - **Decouple capture and eliminate hot-path churn** — Run MediaProjection capture independently from inference through a latest-only broker, pool ordinary capture bitmaps, decode ONNX output from its contiguous tensor buffer, and write model input directly into reusable native storage.
@@ -839,6 +1266,9 @@ User-facing changes from every tagged SubHub release.
 
 ### Improved
 
+- **Refine home sessions and detection behavior**
+- **Add GNU GPL v3 license** — Added the GNU General Public License version 3 to the project.
+- **Unify SubHub around a purple accent system** — Replaces the remaining hot-pink default chrome with a consistent violet palette across buttons, tabs, switches, selection tiles, quality icons, borders, and Whisper artwork.
 - **Simplify Home to compact configured feature counts** — Home shows a slimmer header and count-only arrangement cards independent of service activity, while retaining detail taps, payment actions, and feature visibility.
 - **Compact app assignments into independent module rows** — Replace tall app cards with compact named rows and aligned Censor, Limit and Subliminal checkboxes, retaining large accessible targets and saved assignments.
 - **Share one included-app list and retain daily allowances** — Every enabled service feature uses one include/exclude list, while Limits keeps distinct app allowances and shows the stricter remaining daily budget.
@@ -877,6 +1307,14 @@ User-facing changes from every tagged SubHub release.
 
 ### Documentation
 
+- **Explain patched APK signing constraints**
+- **Define full feature parity scope**
+- **Record renderer and responsive QA**
+- **Clarify Android geometry test placement**
+- **Give SubHub a polished visual README** — Replace the reconstruction-led presentation with a product-first story, paired device screenshots, scene-aware copy, and compact build details.
+- **Refresh the SubHub product guide** — Replace the dense README with a concise visual product page, document saved-wallet auto-pay boundaries, update the 58-badge catalog, and remove every Safe Browser reference and stale capture.
+- **Explain PayPal Wallet setup** — Add a current setup guide for Sandbox and Live REST apps, merchant eligibility, Save payment methods and Vault capabilities, payer-wallet authorization, and Germany-safe handling of PayPal's combined PayPal and Venmo label.
+- **Clarify cumulative release-note generation** — Document the distinction between the single-release changelog output and the cumulative history output so local release preparation cannot replace older changelog entries.
 - **Document the SubHub instrumentation runner** — Record the custom ADB runner so device tests preserve each test's intended Dom or Sub state instead of silently resetting it.
 - **Define the Google Images censor release gate** — Make the Emiru Google Images test a mandatory physical-Pixel acceptance gate for Accessibility/App Mode.
 - **Record Pixel motion evidence and remaining alignment gaps** — Preserve frozen Pass32 and Pass33 artifact identities, scoped telemetry, cumulative video measurements, and user verdicts.
@@ -985,6 +1423,14 @@ User-facing changes from every tagged SubHub release.
 
 ### Build & release
 
+- **Enforce monetization-free APK builds**
+- **Automate signed Android releases** — Centralize Android version metadata, build universal and per-ABI artifacts, validate signing inputs, and publish verified APKs with checksums.
+- **Make the Gradle wrapper executable** — GitHub's Linux runners could not start gradlew from a fresh checkout.
+- **Generate meaningful release changelogs** — GitHub releases and the in-app updater now show categorized user-visible changes before separate APK guidance.
+- **Add release-run recovery** — Allow an existing immutable tag to be rebuilt through a manual workflow dispatch when GitHub leaves the original tag event stuck before job creation.
+- **Bundle SubHub 0.5.5 release history** — Embed the complete collapsible 0.5.5 changelog in both repository Markdown and the in-app release history.
+- **Stage immutable releases before publication** — Upload verified release assets one at a time to a reusable draft, compare the complete remote asset set with local build outputs, and only then publish the immutable release.
+- **Publish SubHub 0.5.6** — Roll the complete tested 0.5.5 feature set forward after GitHub's immutable-release policy permanently consumed the unpublished v0.5.5 tag.
 - **Add private signed-build artifacts** — Allow manually dispatched release-variant builds to use the established Actions signing key and upload a short-lived private artifact without creating or publishing a GitHub Release.
 - **Sign fingerprinted immediate-quality experiment artifacts** — Allow the existing artifact-only signing workflow to build a default-off or enabled immediate-quality candidate, verify the generated flag and bundle exact source provenance.
 - **Add compact private Pixel artifacts for development testing** — Upload an additional ARM64-only private bundle with source provenance and its own checksum, avoiding a full multi-ABI download for each Pixel validation pass.
@@ -1025,6 +1471,8 @@ User-facing changes from every tagged SubHub release.
 
 ### Quality
 
+- **Expand end-to-end Android coverage**
+- **Publish the complete SubHub screen map** — Expands the device screenshot suite to cover both spaces and every major settings, Wallet, Studio, Atmosphere, diagnostics, update, achievement, and service-lock surface.
 - **Add deterministic Pixel scroll replay** — Record the canonical Emiru Google Images gesture sequence and add an opt-in ADB replay tool so motion passes can use the same slow scrolls, flings, reversals, and jitter inputs.
 - **Match settings navigation structure** — Keep the UI contract aligned with Help and Diagnostics living in Settings instead of Home.
 - **Bound video diagnostics and disclose alignment blind spots** — Label the legacy video analyzer as relative-motion evidence rather than absolute target alignment, and allow explicitly bounded sampling so expensive diagnostics cannot silently consume an entire recording.
@@ -1115,6 +1563,7 @@ User-facing changes from every tagged SubHub release.
 
 ### Maintenance
 
+- **Ignore local Jolli integration state**
 - **Merge committed censor pipeline updates into UX branch** — Keep UX updates based on all committed censor-pipeline-v2 work while preserving the isolated export foundation.
 - **Sync committed PayPal billing updates into UX branch** — Keep ux-updates current with the committed censor pipeline branch while retaining the gallery and controller work.
 - **Remove redundant Wallet and Help helper text** — Wallet and Help omit four unwanted helper notices, and an absent update summary no longer leaves an empty row.

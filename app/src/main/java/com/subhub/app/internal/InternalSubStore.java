@@ -1,5 +1,7 @@
 package com.subhub.app.internal;
 
+import java.nio.channels.ClosedByInterruptException;
+import java.nio.channels.FileLockInterruptionException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -25,8 +27,18 @@ public final class InternalSubStore {
         private static final long serialVersionUID = 1L;
         public final Outcome outcome;
         PersistenceException(Outcome outcome) {
-            super("Internal Sub persistence was not acknowledged: " + outcome); this.outcome = outcome;
+            this(outcome, null);
         }
+        PersistenceException(Outcome outcome, Throwable cause) {
+            super("Internal Sub persistence was not acknowledged: " + outcome, cause);
+            this.outcome = outcome;
+        }
+    }
+
+    /** A canceled caller did not establish the durable profile or damage it. */
+    public static final class ReadInterruptedException extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
+        ReadInterruptedException(Throwable cause) { super("Internal Sub read interrupted", cause); }
     }
 
     private final Backend backend;
@@ -51,7 +63,11 @@ public final class InternalSubStore {
             InternalSubRecord record = Objects.requireNonNull(backend.read());
             validator.validate(record); return record;
         }
-        catch (Exception failed) { uncertain = true; throw new PersistenceException(Outcome.UNCERTAIN); }
+        catch (ClosedByInterruptException | FileLockInterruptionException | InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new ReadInterruptedException(interrupted);
+        }
+        catch (Exception failed) { uncertain = true; throw new PersistenceException(Outcome.UNCERTAIN, failed); }
     }
     public synchronized void addListener(Listener listener) { listeners.add(Objects.requireNonNull(listener)); }
     public synchronized void removeListener(Listener listener) { listeners.remove(listener); }

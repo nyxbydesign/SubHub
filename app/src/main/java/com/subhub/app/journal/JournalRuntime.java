@@ -24,7 +24,6 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -39,6 +38,7 @@ public final class JournalRuntime {
     private final File root;
     private final Map<String, Set<String>> drafts = new HashMap<>();
     private final Map<String, JournalAttachment> draftReferences = new HashMap<>();
+    private volatile long ownPreviewRevision;
     private Runnable changed = () -> { };
 
     public static synchronized JournalRuntime get(Context context) {
@@ -58,13 +58,20 @@ public final class JournalRuntime {
 
     public static String scope(RemoteStore.Peer peer) { return JournalStore.scope(peer.identity + "_" + peer.generation); }
     private static String own(boolean dom) { return dom ? "own-dom" : "own-sub"; }
+    public synchronized void removeLocalDomScopes(Set<String> scopes) {
+        if (!DeviceRolePreferences.isLocalDomCleanupAuthorized(context))
+            throw new SecurityException("Local Dom removal is not admitted");
+        entries.removeLocalDomScopes(scopes);
+        drafts.keySet().removeIf(key -> key.startsWith(own(true) + ":"));
+        draftReferences.keySet().removeIf(key -> key.startsWith(own(true) + ":"));
+    }
     public static boolean localShared(PersonId id) {
         return "journal_local_dom".equals(id.value()) || "journal_local_sub".equals(id.value());
     }
     private void requireLocalShared(boolean dom, PersonId id) {
         if (!id.value().equals(dom ? "journal_local_sub" : "journal_local_dom")
-                || !DeviceRolePreferences.supportsDom(context) || !DeviceRolePreferences.supportsSub(context)
-                || !ControllerPinManager.isConfigured(context)) throw new SecurityException("Local journal unavailable");
+                || DeviceRolePreferences.get(context) != DeviceRolePreferences.Mode.BOTH)
+            throw new SecurityException("Local journal unavailable");
     }
 
     public RemoteStore.Peer peer(PersonId id, boolean dom) {
@@ -118,6 +125,21 @@ public final class JournalRuntime {
         }
     }
 
+    record OwnPreview(JournalEntry entry, boolean shared, long revision) {}
+
+    OwnPreview ownPreview(boolean dom) throws Exception {
+        synchronized (authority) {
+            requireScreen(dom);
+            JournalEntry entry = entries.latest(dom, null, false);
+            return new OwnPreview(entry, entry != null && !entries.audience(dom, entry.id).isEmpty(), ownPreviewRevision);
+        }
+    }
+
+    boolean current(OwnPreview preview, boolean dom) {
+        requireScreen(dom);
+        return preview.revision() == ownPreviewRevision;
+    }
+
     public JournalEntry entry(boolean dom, PersonId target, String id) throws Exception {
         synchronized (authority) {
             requireScreen(dom);
@@ -151,8 +173,7 @@ public final class JournalRuntime {
         synchronized (authority) {
             requireScreen(dom);
             Set<String> active = new LinkedHashSet<>();
-            if (DeviceRolePreferences.supportsDom(context) && DeviceRolePreferences.supportsSub(context)
-                    && ControllerPinManager.isConfigured(context)) active.add(dom ? "local-sub" : "local-dom");
+            if (DeviceRolePreferences.get(context) == DeviceRolePreferences.Mode.BOTH) active.add(dom ? "local-sub" : "local-dom");
             for (RemoteStore.Peer peer : authority.peers(false))
                 if (peer.state == RemoteStore.State.ACTIVE && peer.localRole == (dom ? RemoteProtocol.Role.DOM : RemoteProtocol.Role.SUB))
                     active.add(scope(peer));
@@ -165,6 +186,7 @@ public final class JournalRuntime {
                 if (!assets.isComplete(item.hash) || assets.length(item.hash) != item.length)
                     throw new IOException("Journal attachment unavailable");
             entries.save(dom, entry, selected);
+            ownPreviewRevision++;
             networkChanged = previous.stream().anyMatch(value -> !value.startsWith("local-"))
                     || selected.stream().anyMatch(value -> !value.startsWith("local-"));
         }
@@ -175,7 +197,9 @@ public final class JournalRuntime {
         boolean networkChanged;
         synchronized (authority) {
             requireScreen(dom); networkChanged = entries.audience(dom, id).stream().anyMatch(value -> !value.startsWith("local-"));
-            entries.delete(dom, id); prune(own(dom), entries.media(dom, null));
+            entries.delete(dom, id);
+            ownPreviewRevision++;
+            prune(own(dom), entries.media(dom, null));
         }
         if (networkChanged) changed.run();
     }
@@ -301,22 +325,6 @@ public final class JournalRuntime {
     }
 
     public void pruneRemote(RemoteStore.Peer peer) throws Exception { prune(scope(peer), entries.media(false, scope(peer))); }
-
-    public Map<String, JournalAttachment> published(RemoteStore.Peer peer) throws Exception {
-        requireActive(peer);
-        Map<String, JournalAttachment> result = new LinkedHashMap<>();
-        boolean dom = peer.localRole == RemoteProtocol.Role.DOM;
-        for (int offset = 0; offset < JournalStore.MAX_ENTRIES; offset += JournalStore.PAGE_SIZE) {
-            List<JournalEntry> page = entries.own(dom, offset);
-            for (int i = 0; i < Math.min(page.size(), JournalStore.PAGE_SIZE); i++) {
-                JournalEntry entry = page.get(i);
-                if (entries.audience(dom, entry.id).contains(scope(peer)))
-                    for (JournalAttachment attachment : entry.media()) result.put(attachment.hash, attachment);
-            }
-            if (page.size() <= JournalStore.PAGE_SIZE) break;
-        }
-        return result;
-    }
 
     public RemoteAssets ownAssets(RemoteStore.Peer peer) throws Exception {
         requireActive(peer); return assets(own(peer.localRole == RemoteProtocol.Role.DOM));

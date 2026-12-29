@@ -1,6 +1,7 @@
 package com.subhub.app.update;
 
 import com.subhub.app.util.PrimaryHeader;
+import com.subhub.app.util.SubHubNavigation;
 
 import android.app.DownloadManager;
 import android.content.Intent;
@@ -80,6 +81,7 @@ public final class UpdatesActivity extends AppCompatActivity {
         binding = ActivityUpdatesBinding.inflate(getLayoutInflater());
         setContentView(binding.getRoot());
         PrimaryHeader.bindSecondary(binding.getRoot(), R.string.update_title, false);
+        SubHubNavigation.attachSecondary(this, binding.getRoot(), SubHubNavigation.Screen.SETTINGS);
         HistoryModel model = new ViewModelProvider(this).get(HistoryModel.class);
         if (model.pager == null) {
             model.state = new UpdateStateStore(this);
@@ -137,6 +139,7 @@ public final class UpdatesActivity extends AppCompatActivity {
 
     @Override protected void onResume() {
         super.onResume();
+        SubHubNavigation.bind(this, findViewById(android.R.id.content), SubHubNavigation.Screen.SETTINGS);
         resumed = true;
         render();
         main.removeCallbacks(poll);

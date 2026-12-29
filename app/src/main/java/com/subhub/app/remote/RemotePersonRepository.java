@@ -13,10 +13,12 @@ public final class RemotePersonRepository implements PersonRepository {
     public static PersonId id(RemoteStore.Peer peer){return new PersonId("remote_"+peer.identity+"_"+peer.generation);}
     public RemoteStore.Peer peer(PersonId id) {
         String raw=id.value();if(!raw.startsWith("remote_") || raw.length()<73 || raw.charAt(71)!='_')throw new IllegalArgumentException("Invalid peer selection");
-        RemoteStore.Peer peer=store.peer(raw.substring(7,71),raw.substring(72));if(peer==null || !id(peer).equals(id))throw new IllegalArgumentException("Peer unavailable");return peer;
+        RemoteStore.Peer peer=store.peer(raw.substring(7,71),raw.substring(72));if(peer==null || !id(peer).equals(id)
+                || peer.localRole==RemoteProtocol.Role.DOM && store.localDomRemoved(peer))throw new IllegalArgumentException("Peer unavailable");return peer;
     }
     @Override public List<PersonId> people() {
-        List<PersonId> result=new ArrayList<>();for(RemoteStore.Peer peer:store.peers(true))if(peer.localRole==RemoteProtocol.Role.DOM)result.add(id(peer));return result;
+        List<PersonId> result=new ArrayList<>();for(RemoteStore.Peer peer:store.peers(true))
+            if(peer.localRole==RemoteProtocol.Role.DOM && !store.localDomRemoved(peer))result.add(id(peer));return result;
     }
     @Override public PersonSnapshot load(PersonId id) throws Exception {
         return load(id, Read.FULL);
@@ -77,6 +79,19 @@ public final class RemotePersonRepository implements PersonRepository {
                 && Boolean.TRUE.equals(runtime.opt("hardcoreEnabled"))
                 && Boolean.TRUE.equals(runtime.opt("blackmailEnabled"));
     }
+
+    /** A current negative observation invalidates a foreground Device Access snapshot. */
+    public boolean hasObservedFullAccessRevocation(PersonId id) {
+        return store.authorityObservation(() -> {
+            RemoteStore.Peer peer = peer(id);
+            if (peer.state != RemoteStore.State.ACTIVE || peer.localRole != RemoteProtocol.Role.DOM) return true;
+            JSONObject runtime = store.mirrored(peer.identity, peer.generation, RemoteProtocol.Stream.RUNTIME, "current");
+            return RemoteTelemetry.validRuntime(runtime)
+                    && freshness(peer, RemoteProtocol.Stream.RUNTIME, true, 90_000) == PersonSnapshot.Freshness.CURRENT
+                    && (Boolean.FALSE.equals(runtime.opt("hardcoreEnabled"))
+                        || Boolean.FALSE.equals(runtime.opt("blackmailEnabled")));
+        });
+    }
     static PersonSnapshot.Connection connection(RemoteStore.State state,PeerPresence.Observation presence,
             long contact,String error) {
         if(state==RemoteStore.State.REVOKED)return PersonSnapshot.Connection.REVOKED;
@@ -134,17 +149,15 @@ public final class RemotePersonRepository implements PersonRepository {
                 RemoteProfiles.allowances(runtime), runtimeFreshness);
         result.add(new PersonSnapshot.Section("atmosphere", context.getString(R.string.atmosphere_title),
                 atmosphere.summary, atmosphere.details));
-        JSONObject appDoc=configuration.getJSONObject("apps"),service=configuration.getJSONObject("service");
-        List<String> names=new ArrayList<>();List<PersonSnapshot.App> appRows=new ArrayList<>();for(String id:RemoteConfiguration.selected(configuration)){
-            JSONObject app=store.mirrored(peer.identity,peer.generation,RemoteProtocol.Stream.APP_CATALOG,id);String label=app==null?id:app.optString("label",id);names.add(label);appRows.add(new PersonSnapshot.App(id,label,feature.appIcons.identity(peer.identity,peer.generation,id)));
+        var censor = AppScopeContractFields.censor(configuration);
+        List<String> names=new ArrayList<>();List<PersonSnapshot.App> appRows=new ArrayList<>();for(String id:censor.selected()){
+            JSONObject app=store.mirrored(peer.identity,peer.generation,RemoteProtocol.Stream.APP_CATALOG,id);
+            String label=app==null?null:com.subhub.app.settings.InstalledAppCatalog.displayLabel(id,app.optString("label"));
+            if(label==null)continue;
+            names.add(label);appRows.add(new PersonSnapshot.App(id,label,feature.appIcons.identity(peer.identity,peer.generation,id)));
         }
-        String appSummary=appDoc.getBoolean("all")?context.getString(R.string.remote_all_apps):context.getString(R.string.remote_app_count,names.size());
+        String appSummary=censor.all()?context.getString(R.string.remote_all_apps):context.getString(R.string.remote_app_count,names.size());
         result.add(new PersonSnapshot.Section("apps",context.getString(R.string.remote_apps),appSummary,String.join("\n",names),appRows));
-        long duration=service.getLong("duration");String rendered;
-        if(duration==-1)rendered=context.getString(R.string.role_permanent_duration);
-        else if(duration==-2)rendered=(service.getLong("minimum")/60_000)+"–"+(service.getLong("maximum")/60_000)+" "+context.getString(R.string.remote_minutes);
-        else rendered=(duration/60_000)+" "+context.getString(R.string.remote_minutes);
-        result.add(new PersonSnapshot.Section("duration",context.getString(R.string.remote_duration),rendered,""));
         return result;
     }
     private List<PersonSnapshot.Allowance> allowances(RemoteStore.Peer peer,JSONObject configuration) throws Exception {
@@ -158,10 +171,17 @@ public final class RemotePersonRepository implements PersonRepository {
                 && RemoteProtocol.integer(today,"schema")==1 && today.optJSONObject("millis")!=null;}
         catch(JSONException|IllegalArgumentException|java.time.DateTimeException invalid){currentUsage=false;}
         JSONObject usage=!currentUsage?new JSONObject():today.getJSONObject("millis"),apps=configuration.getJSONObject("apps"),budgets=apps.getJSONObject("allowances");
-        List<PersonSnapshot.Allowance> result=new ArrayList<>();Set<String> packages=RemoteConfiguration.selected(configuration);
-        if(apps.getBoolean("all"))for(RemoteProtocol.Change row:store.mirror(peer.identity,peer.generation,RemoteProtocol.Stream.APP_CATALOG))if(!row.deleted)packages.add(row.key);
+        var timeLimits = AppScopeContractFields.timeLimits(configuration);
+        List<PersonSnapshot.Allowance> result = new ArrayList<>();
+        Set<String> packages = new LinkedHashSet<>();
+        if (timeLimits.all()) {
+            for (RemoteProtocol.Change row : store.mirror(peer.identity, peer.generation, RemoteProtocol.Stream.APP_CATALOG))
+                if (!row.deleted) packages.add(row.key);
+        } else packages.addAll(timeLimits.selected());
         if(limits.optBoolean("app_timer_per_app_enabled"))for(String name:packages) {
             JSONObject entry=store.mirrored(peer.identity,peer.generation,RemoteProtocol.Stream.APP_CATALOG,name);
+            String label=entry==null?null:com.subhub.app.settings.InstalledAppCatalog.displayLabel(name,entry.optString("label"));
+            if(label==null)continue;
             int daily=budgets.optInt(name,limits.optInt("app_timer_per_app_minutes",30));
             long effective=daily*60_000L;
             // Optional source-device observation; never infer applied credit from our approval journal.
@@ -171,7 +191,7 @@ public final class RemotePersonRepository implements PersonRepository {
                 effective=com.subhub.app.appmode.AppTimeOrder.confirmedBudget(effective,
                         Math.multiplyExact(RemoteProtocol.integer(observed,"daily"),60_000L),RemoteProtocol.integer(observed,"millis"));
             } catch(JSONException|ArithmeticException invalid) { /* Legacy or malformed observation retains its configured budget. */ }
-            result.add(new PersonSnapshot.Allowance(name,entry==null?name:entry.optString("label",name),usage.has(name)?knownUsage(usage,name):-1,
+            result.add(new PersonSnapshot.Allowance(name,label,usage.has(name)?knownUsage(usage,name):-1,
                     daily,feature.appIcons.identity(peer.identity,peer.generation,name),effective));
         }
         if(limits.optBoolean("app_timer_total_enabled"))result.add(new PersonSnapshot.Allowance("",context.getString(R.string.role_shared_allowance),knownUsage(usage,""),limits.optInt("app_timer_total_minutes",120)));

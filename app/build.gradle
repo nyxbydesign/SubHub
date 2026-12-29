@@ -9,8 +9,22 @@ rootProject.file('version.properties').withInputStream { releaseVersion.load(it)
 def ciRunNumber = project.findProperty('ciRunNumber')
 def devBuild = project.findProperty('devBuild') == 'true'
 def devSequence = project.findProperty('devSequence')
+def ciReleaseCandidate = project.findProperty('ciReleaseCandidate')?.toString()
 def appVersionCode = releaseVersion.getProperty('VERSION_CODE').toInteger()
 def appVersionName = releaseVersion.getProperty('VERSION_NAME')
+if (ciReleaseCandidate != null) {
+    def candidate = ciReleaseCandidate =~ /(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?-rc[1-9][0-9]*/
+    def validCandidate = candidate.matches() && (1..3).every { index ->
+        def part = candidate.group(index)
+        part == null || part.isLong()
+    }
+    if (!devBuild || ciRunNumber == null || !validCandidate
+            || project.findProperty('immediateQualityExperiment') == 'true'
+            || project.findProperty('replacementLabCandidate') == 'true'
+            || ciReleaseCandidate != releaseVersion.getProperty('RELEASE_CANDIDATE')) {
+        throw new GradleException('Release candidate identity requires the configured development CI release')
+    }
+}
 if (ciRunNumber != null) {
     def sequence = ciRunNumber.toString().toLong()
     def expanded = appVersionCode.toLong() * 100000L + sequence
@@ -24,7 +38,7 @@ if (ciRunNumber != null) {
         if (cycle == null || cycle < 1L || cycle > sequence) {
             throw new GradleException('Development release identity requires a valid devSequence')
         }
-        appVersionName += '-dev.' + cycle
+        appVersionName = ciReleaseCandidate == null ? appVersionName + '-dev.' + cycle : ciReleaseCandidate
     }
 } else if (devBuild) {
     throw new GradleException('Development release identity requires ciRunNumber')
@@ -67,6 +81,8 @@ android {
         buildConfigField 'boolean', 'IMMEDIATE_QUALITY_EXPERIMENT',
                 (project.findProperty('immediateQualityExperiment') == 'true' ? 'true' : 'false')
         buildConfigField 'boolean', 'REPLACEMENT_LAB_CANDIDATE', replacementLabCandidate
+        buildConfigField 'boolean', 'BUNDLED_RELEASE_CANDIDATE',
+                (ciReleaseCandidate != null ? 'true' : 'false')
 
         testInstrumentationRunner 'com.subhub.app.SubHubTestRunner'
     }

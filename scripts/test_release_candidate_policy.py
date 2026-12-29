@@ -41,12 +41,51 @@ class ReleaseCandidatePolicyTest(unittest.TestCase):
         self.assertEqual(['- dev'], [line.strip() for line in branches.splitlines() if line.strip()])
         self.assertIn("DEV_BUILD: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}", source)
         self.assertNotIn('branches-ignore:', trigger)
+        self.assertIn('      - "!v*-rc*"', trigger)
         self.assertIn('--ref-type "$GITHUB_REF_TYPE"', source)
         self.assertIn('--ref-name "$GITHUB_REF_NAME"', source)
+
+    def test_workflow_requires_prior_rc_for_stable_before_restoring_keys(self):
+        source = (Path(__file__).resolve().parents[1] / '.github/workflows/release.yml').read_text(encoding='utf-8')
+        guard = '      - name: Require a published release candidate before stable signing\n'
+        qualification = '      - name: Require canonical CI for release content\n'
+        signing = '      - name: Restore release signing key\n'
+        self.assertLess(source.index(guard), source.index(qualification))
+        self.assertLess(source.index(qualification), source.index(signing))
+        stable = source.split(guard, 1)[1].split(qualification, 1)[0]
+        self.assertIn("if: env.PUBLISH_RELEASE == 'true' && env.DEV_BUILD != 'true'", stable)
+        self.assertIn('scripts/require_published_rc.py --repository "$GITHUB_REPOSITORY"', stable)
+        self.assertIn('--run-id "$GITHUB_RUN_ID" --stable-tag "$RELEASE_TAG"', stable)
+        ci = source.split(qualification, 1)[1].split('      - name:', 1)[0]
+        self.assertIn('if [[ "$DEV_BUILD" == "true" ]]; then\n'
+                      '            wait_args+=(--wait-for-dev-ci --allow-same-tree-pr-ci)\n'
+                      '          fi', ci)
 
     def test_manual_private_flags_are_allowed(self):
         for immediate, replacement in itertools.product((False, True), repeat=2):
             policy.validate('workflow_dispatch', False, immediate, replacement)
+
+    def test_active_rc_gate_checks_dev_pr_and_public_release_boundaries(self):
+        root = Path(__file__).resolve().parents[1]
+        ci = (root / '.github/workflows/android-ci.yml').read_text(encoding='utf-8')
+        release = (root / '.github/workflows/release.yml').read_text(encoding='utf-8')
+        guard = 'scripts/require_active_rc.py --repository "$GITHUB_REPOSITORY" --tag '
+        preview = ci.split('      - name: Check the release tag for a dev merge\n', 1)[1].split('      - name:', 1)[0]
+        self.assertIn("if: steps.scope.outputs.change_scope == 'android' && github.event_name == 'pull_request' && github.base_ref == 'dev'", preview)
+        self.assertIn('BASE_REVISION: ${{ github.event.pull_request.base.sha }}', preview)
+        self.assertIn('scripts/require_active_rc.py --repository "$GITHUB_REPOSITORY"', preview)
+        self.assertIn('--resolve-dev-candidate --previous-revision "$BASE_REVISION"', preview)
+        self.assertIn('--resolve-dev-candidate --previous-revision "$PUSH_BEFORE"', release)
+        self.assertIn('--resolved-release-candidate "$RESOLVED_RC"', release)
+        self.assertLess(release.index('      - name: Resolve publication identity'), release.index(guard))
+        self.assertLess(release.index(guard), release.index('      - name: Restore release signing key'))
+        signing = release.split('      - name: Enforce the active release candidate series\n', 1)[1].split('      - name:', 1)[0]
+        self.assertIn("if: env.PUBLISH_RELEASE == 'true'", signing)
+        self.assertIn(guard + '"$RELEASE_TAG"', signing)
+        final = release.split(guard + '"$RELEASE_TAG"', 2)[2].split('gh release edit "${RELEASE_TAG}" --draft=false', 1)[0]
+        self.assertIn('if [[ "$DEV_BUILD" != "true" ]]; then', final)
+        self.assertIn('scripts/require_published_rc.py --repository "$GITHUB_REPOSITORY"', final)
+        self.assertIn('--run-id "$GITHUB_RUN_ID" --stable-tag "$RELEASE_TAG"', final)
 
     def test_every_public_experimental_combination_is_rejected(self):
         for event in ('push', 'workflow_dispatch'):
@@ -114,25 +153,33 @@ class ReleaseCandidatePolicyTest(unittest.TestCase):
         version = textwrap.dedent('          if [[ "$DEV_BUILD" == "true" ]]; then\n' + version)
         build = source.split('          build_args=(', 1)[1].split('          if [[ "$PUBLISH_RELEASE" == "true" ]]; then', 1)[0]
         build = textwrap.dedent('          build_args=(' + build)
-        for dev, publish, replacement, expected_ci in (
-                (True, True, False, True), (False, True, False, True),
-                (False, False, True, True), (False, False, False, False)):
-            with self.subTest(dev=dev, publish=publish, replacement=replacement):
+        for dev, publish, replacement, release_candidate, expected_ci in (
+                (True, True, False, '', True), (True, True, False, '0.9-rc1', True),
+                (False, True, False, '', True), (False, False, True, '', True),
+                (False, False, False, '', False)):
+            with self.subTest(dev=dev, publish=publish, replacement=replacement, rc=release_candidate):
                 environment = dict(os.environ, DEV_BUILD=str(dev).lower(), PUBLISH_RELEASE=str(publish).lower(),
                     REPLACEMENT_LAB_CANDIDATE=str(replacement).lower(), CI_RUN_NUMBER='128', DEV_SEQUENCE='2',
-                    RELEASE_TAG='v0.6.5', GITHUB_OUTPUT='unused', IMMEDIATE_QUALITY_EXPERIMENT='false')
+                    RELEASE_TAG='v0.6.5', GITHUB_OUTPUT='unused', IMMEDIATE_QUALITY_EXPERIMENT='false',
+                    RESOLVED_RC=release_candidate, RELEASE_CANDIDATE=release_candidate)
                 code = 'set -euo pipefail\npython3() { printf "%s\\n" "$*"; }\ngit() { return 0; }\n' + version
                 actual = subprocess.run([str(bash), '--noprofile', '--norc', '-c', code], env=environment, capture_output=True, text=True)
                 self.assertEqual(actual.returncode, 0, actual.stderr)
                 self.assertEqual('--ci-run-number 128' in actual.stdout, expected_ci)
                 self.assertEqual('--dev-build' in actual.stdout, dev)
                 self.assertEqual('--dev-sequence 2' in actual.stdout, dev)
+                self.assertEqual('--resolved-release-candidate' in actual.stdout, dev)
+                if dev and release_candidate:
+                    self.assertIn('--resolved-release-candidate ' + release_candidate, actual.stdout)
                 actual = subprocess.run([str(bash), '--noprofile', '--norc', '-c',
-                    'set -euo pipefail\n' + build + '\nprintf "%s\\n" "${build_args[@]}"'],
+                    'set -euo pipefail\n' + build + '\nprintf "%s\\n" "${build_args[@]}" "$bundled_candidate"'],
                     env=environment, capture_output=True, text=True)
                 self.assertEqual(actual.returncode, 0, actual.stderr)
                 self.assertEqual('-PciRunNumber=128' in actual.stdout.splitlines(), expected_ci)
                 self.assertEqual('-PdevSequence=2' in actual.stdout.splitlines(), dev)
+                self.assertEqual('-PciReleaseCandidate=0.9-rc1' in actual.stdout.splitlines(),
+                                 bool(release_candidate))
+                self.assertEqual(actual.stdout.splitlines()[-1], str(bool(release_candidate)).lower())
 
 
 if __name__ == '__main__':

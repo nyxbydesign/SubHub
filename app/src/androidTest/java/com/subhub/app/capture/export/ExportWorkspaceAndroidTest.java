@@ -22,6 +22,7 @@ import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.R;
 import com.subhub.app.capture.ExportActivity;
 import com.subhub.app.security.ControllerPinManager;
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import com.subhub.app.settings.SettingsRepository;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -33,7 +34,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class ExportWorkspaceAndroidTest {
     private final Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
     @Test public void mixedSelectionPreviewAndBackgroundExportUseIndependentSettings() throws Exception {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         SettingsRepository live = new SettingsRepository(context);
         String originalStyle = live.preferences().getString(SettingsRepository.KEY_CENSOR_TYPE, "box");
         ExportSettings.reset(context);
@@ -181,7 +182,7 @@ public class ExportWorkspaceAndroidTest {
 
     @Test
     public void emptySelectionHasClearPickerAndNoUnavailablePreviewControls() throws Exception {
-        ControllerPinManager.enterDomMode();
+        ControllerWorkspaceTestFixture.selectDom();
         try (ActivityScenario<ExportActivity> scenario =
                 ActivityScenario.launch(ExportActivity.class)) {
             scenario.onActivity(

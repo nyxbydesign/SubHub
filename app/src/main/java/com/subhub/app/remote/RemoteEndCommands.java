@@ -83,7 +83,11 @@ public final class RemoteEndCommands {
     private void save(RemoteStore.Peer peer,String id,JSONObject state){store.putMetadata(peer.identity,peer.generation,PREFIX+id,RemoteProtocol.canonical(state));}
     private void publish(RemoteStore.Peer peer,String id,JSONObject state,long now)throws JSONException {
         JSONObject result=new JSONObject().put("schema",1).put("id",id).put("sessionIdentity",state.getJSONObject("request").getString("sessionIdentity")).put("state",state.getString("state"));
-        store.publish(peer.identity,peer.generation,RemoteProtocol.Stream.RUNTIME,PREFIX+id,result,false,now);
+        String key = PREFIX + id;
+        JSONObject published = store.publishedObject(peer.identity, peer.generation, RemoteProtocol.Stream.RUNTIME, key);
+        // An unchanged result remains available for retries with its original sequence and timestamp.
+        if (published != null && RemoteProtocol.canonical(published).equals(RemoteProtocol.canonical(result))) return;
+        store.publish(peer.identity,peer.generation,RemoteProtocol.Stream.RUNTIME,key,result,false,now);
     }
     private RemoteStore.Peer requireRole(RemoteStore.Peer old,RemoteProtocol.Role role){
         RemoteStore.Peer peer=store.peer(old.identity,old.generation);if(peer==null || peer.state!=RemoteStore.State.ACTIVE || peer.localRole!=role)throw new SecurityException("Pairing is not authorized");return peer;

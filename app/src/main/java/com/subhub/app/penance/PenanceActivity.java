@@ -8,11 +8,15 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.Editable;
+import android.text.InputType;
 import android.text.TextWatcher;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.widget.CompoundButton;
 import android.widget.EditText;
+import android.widget.LinearLayout;
+import androidx.appcompat.app.AlertDialog;
+import androidx.lifecycle.Lifecycle;
 import androidx.annotation.StringRes;
 import androidx.appcompat.app.AppCompatActivity;
 
@@ -24,8 +28,10 @@ import com.subhub.app.security.ControllerEditMode;
 import com.subhub.app.security.ControllerPinGate;
 import com.subhub.app.security.ControllerPinManager;
 import com.subhub.app.util.ForegroundSnackbar;
+import com.subhub.app.util.InputBounds;
 import com.subhub.app.util.PrimaryHeader;
 import com.subhub.app.util.SubHubNavigation;
+import com.subhub.app.util.ThemedDialogs;
 import com.subhub.app.util.UiIdentity;
 
 import java.math.BigDecimal;
@@ -92,8 +98,6 @@ public final class PenanceActivity extends AppCompatActivity {
                         binding.ruleDwellEnabled, binding.ruleDwellAmount, binding.dwellSeconds),
                 new RuleFields(PenanceInfraction.CENSORED_TAP,
                         binding.ruleTapEnabled, binding.ruleTapAmount, null),
-                new RuleFields(PenanceInfraction.WATCHED_APP_OPEN,
-                        binding.ruleAppOpenEnabled, binding.ruleAppOpenAmount, null),
                 new RuleFields(PenanceInfraction.EXTRA_TIME_REQUEST,
                         binding.ruleExtraTimeRequestEnabled, binding.ruleExtraTimeRequestAmount, null),
                 taskFailureRule,
@@ -184,7 +188,16 @@ public final class PenanceActivity extends AppCompatActivity {
     @Override protected void onResume() {
         super.onResume();
         if (binding == null || isFinishing()) return;
-        if (FeatureEditorSession.remote(this)) { if (!FeatureEditorSession.canView(this, "wallet")) finish(); return; }
+        if (FeatureEditorSession.remote(this)) {
+            if (!FeatureEditorSession.canView(this, "wallet")) {
+                finish();
+                return;
+            }
+            SubHubNavigation.bind(this, binding.getRoot(), SubHubNavigation.Screen.MONEY);
+            FeatureEditorSession.decorate(this);
+            return;
+        }
+        if (manager != null) manager.recoverUnsubmittedAutomaticCheckout();
         applyEditState();
         connection.onResume();
         showConnectionIfRequested();
@@ -355,11 +368,9 @@ public final class PenanceActivity extends AppCompatActivity {
     }
 
     private void toggleEditSession() {
-        if (ControllerPinManager.isDomModeActive()) {
-            // Flush the last edit before leaving the role that is allowed to save it.
-            commitRules(true);
-            FeatureEditorSession.leaveEditor(this);
-        } else ControllerPinGate.unlock(this, this::applyEditState, false);
+        if (FeatureEditorSession.remote(this) || !ControllerEditMode.canSwitchWorkspace(this)) return;
+        if (ControllerPinManager.isDomModeActive()) commitRules(true);
+        ControllerEditMode.switchWorkspace(this);
     }
 
     private void applyEditState() {
@@ -367,7 +378,7 @@ public final class PenanceActivity extends AppCompatActivity {
         boolean editing = FeatureEditorSession.canEdit(this, "wallet");
         ControllerEditMode.renderButton(this, PrimaryHeader.editLockButton(binding.getRoot()));
         PrimaryHeader.editLockButton(binding.getRoot())
-                .setVisibility(editing ? View.VISIBLE : View.GONE);
+                .setVisibility(editing && ControllerEditMode.canSwitchWorkspace(this) ? View.VISIBLE : View.GONE);
         PrimaryHeader.subtitle(binding.getRoot()).setText(com.subhub.app.people.ProfileNames.get(this, false));
         PrimaryHeader.subtitle(binding.getRoot()).setVisibility(
                 ControllerPinManager.isDomModeActive() ? View.VISIBLE : View.GONE);
@@ -377,7 +388,6 @@ public final class PenanceActivity extends AppCompatActivity {
                 binding.ruleDetectionAmount, binding.detectionBatch, binding.ruleDwellEnabled,
                 binding.ruleDwellAmount, binding.dwellSeconds,
                 binding.ruleTapEnabled, binding.ruleTapAmount,
-                binding.ruleAppOpenEnabled, binding.ruleAppOpenAmount,
                 binding.ruleExtraTimeRequestEnabled, binding.ruleExtraTimeRequestAmount, binding.dailyCap,
                 binding.ruleTamperEnabled, binding.ruleTamperAmount,
                 binding.tamperCooldownMinutes,
@@ -468,7 +478,7 @@ public final class PenanceActivity extends AppCompatActivity {
             scheduleRulesSave();
         });
         EditText[] inputs = {binding.ruleTaskFailureAmount, binding.ruleDetectionAmount, binding.detectionBatch,
-                binding.ruleDwellAmount, binding.ruleTapAmount, binding.ruleAppOpenAmount,
+                binding.ruleDwellAmount, binding.ruleTapAmount,
                 binding.ruleExtraTimeRequestAmount,
                 binding.ruleTamperAmount, binding.tamperCooldownMinutes,
                 binding.dailyCap, binding.weeklyCap, binding.mercyMinutes,
@@ -702,6 +712,7 @@ public final class PenanceActivity extends AppCompatActivity {
     }
 
     private void openApprovalUrl() {
+        if (isAutomaticCheckout()) return;
         String approvalUrl = manager.getActiveApprovalUrl();
         if (!validExternalUrl(approvalUrl)) {
             showMessage(R.string.penance_payment_pending);
@@ -711,8 +722,8 @@ public final class PenanceActivity extends AppCompatActivity {
     }
 
     private void confirmPayment() {
-        if (manager.getActiveCheckoutMode() == PenanceManager.CheckoutMode.HARDCORE_AUTO) {
-            showMessage(R.string.paypal_auto_payment_processing);
+        if (isAutomaticCheckout()) {
+            reviewAutomaticPayment();
             return;
         }
         String settlementId = manager.getActiveSettlementId();
@@ -735,8 +746,79 @@ public final class PenanceActivity extends AppCompatActivity {
         render();
     }
 
+    private boolean isAutomaticCheckout() {
+        return manager.getActiveCheckoutMode() == PenanceManager.CheckoutMode.HARDCORE_AUTO;
+    }
+
+    private boolean canVerifyAutomaticPayment() {
+        return binding != null && !isFinishing() && !isDestroyed() && expandedWalletSection.isEmpty()
+                && getLifecycle().getCurrentState().isAtLeast(Lifecycle.State.STARTED)
+                && !FeatureEditorSession.remote(this) && FeatureEditorSession.canEdit(this, "wallet");
+    }
+
+    private void reviewAutomaticPayment() {
+        if (checkoutBusy || !canVerifyAutomaticPayment()) return;
+        ControllerPinGate.require(this, () -> {
+            PenanceManager.AutomaticReceiptReview review = manager.reviewAutomaticReceipt();
+            if (review == null) {
+                showMessage(R.string.paypal_recovery_original_connection);
+                return;
+            }
+            long controllerRevision = ControllerPinManager.domWorkspaceRevision();
+            if (review.savedOrderId().isEmpty()) showAutomaticOrderIdDialog(review, controllerRevision);
+            else verifyAutomaticPayment(review, controllerRevision, review.savedOrderId());
+        }, false);
+    }
+
+    private void showAutomaticOrderIdDialog(PenanceManager.AutomaticReceiptReview review,
+            long controllerRevision) {
+        LinearLayout form = ThemedDialogs.formPanel(this);
+        EditText orderId = (EditText) getLayoutInflater().inflate(R.layout.view_preference_input, form, false);
+        orderId.setHint(R.string.paypal_recovery_order_id);
+        orderId.setSingleLine();
+        orderId.setSaveEnabled(false);
+        UiIdentity.inputType(orderId, InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        InputBounds.limit(orderId, 72);
+        form.addView(orderId);
+        AlertDialog dialog = ThemedDialogs.builder(this)
+                .setTitle(R.string.paypal_recovery_verify)
+                .setMessage(R.string.paypal_recovery_order_help)
+                .setView(form)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.paypal_recovery_verify, null)
+                .create();
+        dialog.setOnShowListener(ignored -> {
+            ThemedDialogs.styleForm(dialog);
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(view -> {
+                String entered = orderId.getText().toString().trim();
+                if (!entered.matches("[A-Za-z0-9]{1,36}")) {
+                    orderId.setError(getText(R.string.paypal_recovery_order_invalid));
+                    return;
+                }
+                dialog.dismiss();
+                verifyAutomaticPayment(review, controllerRevision, entered);
+            });
+        });
+        dialog.show();
+    }
+
+    private void verifyAutomaticPayment(PenanceManager.AutomaticReceiptReview review,
+            long controllerRevision, String orderId) {
+        if (checkoutBusy || !canVerifyAutomaticPayment()
+                || controllerRevision != ControllerPinManager.domWorkspaceRevision()) return;
+        checkoutBusy = true;
+        render();
+        paypalClient.lookupCompletedAutomaticReceipt(paypalCredentials.load(), review, orderId, result -> {
+            checkoutBusy = false;
+            if (!canVerifyAutomaticPayment() || controllerRevision != ControllerPinManager.domWorkspaceRevision()) return;
+            boolean recorded = result.isSuccess() && manager.applyAutomaticReceipt(review, result.value());
+            showMessage(recorded ? R.string.penance_payment_complete : R.string.paypal_recovery_unverified);
+            render();
+        });
+    }
+
     private void capturePayPalPayment() {
-        if (checkoutBusy) return;
+        if (checkoutBusy || isAutomaticCheckout()) return;
         String settlementId = manager.getActiveSettlementId();
         String orderId = manager.getActiveOrderId();
         PenanceSnapshot snapshot = manager.snapshot(System.currentTimeMillis());
@@ -799,6 +881,7 @@ public final class PenanceActivity extends AppCompatActivity {
     }
 
     private void cancelCheckout() {
+        if (isAutomaticCheckout()) return;
         String settlementId = manager.getActiveSettlementId();
         manager.cancelSettlement(settlementId);
         showMessage(R.string.penance_cancelled);
@@ -841,8 +924,8 @@ public final class PenanceActivity extends AppCompatActivity {
         UiIdentity.setTextIfChanged(binding.checkoutAmount, ruleSettings.money(snapshot.getCheckoutCents()));
         UiIdentity.setTextIfChanged(binding.paidAmount, ruleSettings.money(snapshot.getPaidCents()));
         boolean checkout = snapshot.getCheckoutCents() > 0;
-        boolean automaticCheckout = checkout && manager.getActiveCheckoutMode()
-                == PenanceManager.CheckoutMode.HARDCORE_AUTO;
+        boolean automaticCheckout = checkout && isAutomaticCheckout();
+        boolean verificationNeeded = automaticCheckout && manager.hasAmbiguousAutomaticCheckout();
         boolean paypalReady = paypalCredentials.hasCredentials();
         boolean linkReady = validExternalUrl(manager.getPayPalLink());
         boolean paymentAvailable = paypalReady || linkReady;
@@ -868,14 +951,17 @@ public final class PenanceActivity extends AppCompatActivity {
         binding.buttonCancelCheckout.setVisibility(
                 checkout && !automaticCheckout ? View.VISIBLE : View.GONE);
         binding.buttonConfirmPayment.setVisibility(
-                checkout && !automaticCheckout ? View.VISIBLE : View.GONE);
+                checkout && (!automaticCheckout || verificationNeeded && canVerifyAutomaticPayment())
+                        ? View.VISIBLE : View.GONE);
         boolean sandboxOrder = checkout && paypalReady
                 && !manager.getActiveOrderId().isEmpty()
                 && !manager.getActiveOrderId().equals(manager.getActiveSettlementId());
-        UiIdentity.setTextIfChanged(binding.buttonConfirmPayment, getText(sandboxOrder
+        UiIdentity.setTextIfChanged(binding.buttonConfirmPayment, getText(verificationNeeded
+                ? R.string.paypal_recovery_verify : sandboxOrder
                 ? R.string.penance_confirm_paid : R.string.penance_confirm_link_paid));
         binding.buttonConfirmPayment.setEnabled(!checkoutBusy);
         CharSequence status = checkoutBusy ? getText(R.string.penance_checking)
+                : verificationNeeded ? getText(R.string.paypal_recovery_pending)
                 : automaticCheckout ? getText(R.string.paypal_auto_payment_processing)
                 : checkout ? getText(R.string.penance_payment_pending) : "";
         UiIdentity.setTextIfChanged(binding.paymentStatus, status);

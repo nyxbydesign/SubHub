@@ -47,8 +47,9 @@ public final class AchievementGroupOrderTest {
         assertFalse(groups.containsKey("app_mode"));
         assertFalse(groups.containsKey("limits"));
         assertFalse(groups.containsKey("wallet_setup"));
-        assertTrue(groups.containsKey("wallet_payments"));
-        assertEquals(List.of("paypal_vault"), ids(groups.get("wallet")));
+        assertFalse(groups.containsKey("wallet"));
+        assertEquals(List.of("paypal_vault", "wallet_paid_10", "wallet_paid_100",
+                "wallet_paid_500", "wallet_paid_1000"), ids(groups.get("wallet_payments")));
         for (AchievementManager.Achievement achievement : catalog) {
             assertTrue(groups.get(AchievementsActivity.displayCategory(achievement))
                     .contains(achievement));

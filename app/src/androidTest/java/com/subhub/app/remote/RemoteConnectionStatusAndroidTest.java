@@ -1,5 +1,6 @@
 package com.subhub.app.remote;
 
+import com.subhub.app.security.ControllerWorkspaceTestFixture;
 import static org.junit.Assert.*;
 import android.content.*;
 import android.view.*;
@@ -25,7 +26,7 @@ public final class RemoteConnectionStatusAndroidTest {
         for(String n:new String[]{com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME,"subhub_controller_auth"})preferences.put(n,new HashMap<>(context.getSharedPreferences(n,0).getAll()));
         originalDom=ControllerPinManager.isDomModeActive();originalProvider=People.keyholder();People.installKeyholder(new KeyholderProvider(){public State state(){return State.NONE;}public String assignedDomName(){return "";}public ControllerAuthenticator.Result verifyCode(String value){return ControllerAuthenticator.Result.UNAVAILABLE;}});
         context.getSharedPreferences(com.subhub.app.settings.SettingsRepository.PREFERENCES_NAME,0).edit().putString(DeviceRolePreferences.KEY_MODE,"BOTH").commit();
-        assertTrue(ControllerPinManager.setPin(context,"2468"));assertTrue(ControllerPinManager.verify(context,"2468"));ControllerPinManager.enterDomMode();
+        assertTrue(ControllerWorkspaceTestFixture.setPin(context,"2468"));assertTrue(ControllerWorkspaceTestFixture.verifyUnpairedWorkspace(context,"2468"));ControllerWorkspaceTestFixture.selectDom();
         store=FormalRelationshipCoordinator.createOwnedFixture(context);feature=new RemoteFeature(context,store);
         Field foreground=RemoteFeature.class.getDeclaredField("foreground");foreground.setAccessible(true);foreground.set(feature,true);
         Field endpoint=RemoteFeature.class.getDeclaredField("endpoint");endpoint.setAccessible(true);endpoint.set(feature,new PeerTransport(){
@@ -39,7 +40,7 @@ public final class RemoteConnectionStatusAndroidTest {
         try{if(feature!=null)feature.shutdownForTest();}finally{
             if(singleton!=null)synchronized(RemoteFeature.class){assertSame(feature,singleton.get(null));singleton.set(null,previous);}if(store!=null){FormalRelationshipCoordinator.releaseOwnedFixture(store);context.deleteDatabase(store.getDatabaseName());}
             for(Map.Entry<String,Map<String,?>> pref:preferences.entrySet()){SharedPreferences.Editor e=context.getSharedPreferences(pref.getKey(),0).edit().clear();for(Map.Entry<String,?> v:pref.getValue().entrySet()){Object x=v.getValue();if(x instanceof String)e.putString(v.getKey(),(String)x);else if(x instanceof Boolean)e.putBoolean(v.getKey(),(Boolean)x);else if(x instanceof Integer)e.putInt(v.getKey(),(Integer)x);else if(x instanceof Long)e.putLong(v.getKey(),(Long)x);else if(x instanceof Float)e.putFloat(v.getKey(),(Float)x);else if(x instanceof Set)e.putStringSet(v.getKey(),new HashSet<>((Set<String>)x));}assertTrue(e.commit());}
-            ControllerPinManager.enterSubMode();if(originalProvider!=null)People.installKeyholder(originalProvider);if(originalDom)ControllerPinManager.enterDomMode();
+            ControllerPinManager.enterSubMode();if(originalProvider!=null)People.installKeyholder(originalProvider);if(originalDom)ControllerWorkspaceTestFixture.selectDom();
         }
     }
     @Test public void legacySubConnectionShowsNewerContractContactWithoutClaimingCompletedSync() throws Exception {

@@ -116,17 +116,38 @@ public final class GitHubReleaseRepository {
     private static String lastSource;
     private static long lastRevision;
 
+    private enum CheckTrigger { MANUAL, PERIODIC, VISIBLE }
+
     public Result check() {
+        return check(CheckTrigger.MANUAL);
+    }
+
+    Result checkAutomatically(boolean visible) {
+        return check(visible ? CheckTrigger.VISIBLE : CheckTrigger.PERIODIC);
+    }
+
+    private Result check(CheckTrigger trigger) {
         long observed = completedChecks;
         long revision = state.channelRevision();
         synchronized (CHECK_LOCK) {
-            if (observed != completedChecks && revision == state.channelRevision()
-                    && releasesUrl.equals(lastSource) && revision == lastRevision && lastResult != null) {
-                if (!lastResult.succeeded()) return lastResult;
-                UpdateCandidate current = state.candidate();
-                return Result.success(UpdateStateStore.sameCandidate(lastResult.candidate, current) ? current : null);
+            long runningRevision;
+            synchronized (UpdateStateStore.class) {
+                if (trigger != CheckTrigger.MANUAL && !state.automaticChecks()) return Result.success(null);
+                runningRevision = state.channelRevision();
+                // A periodic or manual check can finish after the visible job was enqueued.
+                // Recheck freshness at admission only for that one-shot. The periodic worker
+                // must still check when due, even if a visible check ran shortly before it.
+                if (trigger == CheckTrigger.VISIBLE && !UpdateScheduler.checkDue(
+                        System.currentTimeMillis(), state.lastCheck(), state.devUpdates())) {
+                    return Result.success(currentAvailableCandidate());
+                }
+                if (observed != completedChecks && revision == runningRevision
+                        && releasesUrl.equals(lastSource) && revision == lastRevision && lastResult != null) {
+                    if (!lastResult.succeeded()) return lastResult;
+                    UpdateCandidate current = state.candidate();
+                    return Result.success(UpdateStateStore.sameCandidate(lastResult.candidate, current) ? current : null);
+                }
             }
-            long runningRevision = state.channelRevision();
             Result result = checkRelease();
             lastResult = result;
             lastSource = releasesUrl;
@@ -134,6 +155,11 @@ public final class GitHubReleaseRepository {
             completedChecks++;
             return result;
         }
+    }
+
+    private UpdateCandidate currentAvailableCandidate() {
+        UpdateCandidate cached = state.candidate();
+        return cached != null && cached.manifest.versionCode > BuildConfig.VERSION_CODE ? cached : null;
     }
 
     private Result checkRelease() {
@@ -151,9 +177,7 @@ public final class GitHubReleaseRepository {
                 synchronized (UpdateStateStore.class) {
                     if (revision != state.channelRevision()) return Result.success(null);
                     state.setLastCheck(System.currentTimeMillis());
-                    UpdateCandidate cached = state.candidate();
-                    return Result.success(cached != null && cached.manifest.versionCode > BuildConfig.VERSION_CODE
-                            ? cached : null);
+                    return Result.success(currentAvailableCandidate());
                 }
             }
             if (response.code == 403 && "0".equals(response.rateRemaining)) {

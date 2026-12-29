@@ -3,6 +3,10 @@
     <string name="tasks_title">Tasks</string>
     <string name="tasks_create">Create task</string>
     <string name="tasks_new">New task</string>
+    <string name="tasks_edit">Edit task</string>
+    <string name="tasks_save_changes">Save changes</string>
+    <string name="tasks_edit_changed">Task changed. Reopen it to edit.</string>
+    <string name="tasks_edit_recurring">Today and earlier submissions keep their original schedule and reward.</string>
     <string name="tasks_task_title">Title</string>
     <string name="tasks_body">Instructions</string>
     <string name="tasks_start">Start (yyyy-MM-dd HH:mm)</string>
@@ -12,7 +16,6 @@
     <string name="tasks_repeat_help">Leave all days unselected for a single task.</string>
     <string name="tasks_allow_refusal">Allow refusal</string>
     <string name="tasks_failure_tribute">Failure tribute</string>
-    <string name="tasks_failure_help">Requires the enabled Task failure rule in Tributes. Uses its amount and existing caps, armed state and wallet consent. Does not schedule automatic payment.</string>
     <string name="tasks_completion_notification">Task completion requested</string>
     <string name="tasks_review_notification">Open Tasks to review</string>
     <string name="tasks_attachment">Open attachment · %1$s</string>
@@ -26,13 +29,13 @@
     <string name="tasks_media_title">Task attachment</string>
     <string name="tasks_media_unavailable">This attachment is unavailable or cannot be played.</string>
     <string name="tasks_cancel">Cancel</string>
-    <string name="tasks_show_history">Show history</string>
     <string name="tasks_empty">No tasks.</string>
     <string name="tasks_empty_group">No tasks in this section.</string>
     <string name="tasks_active">Active</string>
     <string name="tasks_scheduled">Scheduled</string>
     <string name="tasks_pending">Pending review</string>
     <string name="tasks_history">History</string>
+    <string name="tasks_view_history">View history</string>
     <string name="tasks_denied">Denied</string>
     <string name="tasks_timed_out">Expired</string>
     <string name="tasks_skipped">Skipped</string>
@@ -54,6 +57,17 @@
     <string name="tasks_deny">Deny</string>
     <string name="tasks_refuse_once">Refuse this occurrence</string>
     <string name="tasks_refuse_series">Refuse entire series</string>
+    <string name="tasks_refusal_cost">Refusal cost in points (optional)</string>
+    <string name="tasks_refusal_cost_error">Enter a whole number from 0 to %1$,d.</string>
+    <string name="tasks_refusal_cost_unavailable">Update both devices to set a refusal cost.</string>
+    <string name="tasks_refusal_cost_summary">Refusal cost · %1$s</string>
+    <string name="tasks_refuse_paid_message">Your balance can go below zero.</string>
+    <string name="tasks_refuse_paid_series_message">Only this occurrence is charged. Your balance can go below zero.</string>
+    <string name="tasks_refuse_for">Refuse for %1$s</string>
+    <plurals name="tasks_refusal_amount">
+        <item quantity="one">%1$,d point</item>
+        <item quantity="other">%1$,d points</item>
+    </plurals>
     <string name="tasks_allowed">Allow Tasks on this device</string>
     <string name="tasks_disabled">Tasks are disabled for this profile.</string>
     <string name="tasks_update_devices">Update both paired devices to use Tasks.</string>
@@ -69,4 +83,11 @@
     <string name="tasks_duration_error">Enter a duration from 1 to 43200 minutes.</string>
     <string name="tasks_proof_error">Add completion text or an attachment.</string>
     <string-array name="tasks_weekdays"><item>Mon</item><item>Tue</item><item>Wed</item><item>Thu</item><item>Fri</item><item>Sat</item><item>Sun</item></string-array>
+    <string name="tasks_points_reward">Points reward (optional)</string>
+    <string name="tasks_points_reward_error">Enter a whole number of 0 or more.</string>
+    <string name="tasks_forgiven">Forgiven</string>
+    <plurals name="tasks_points_reward_amount">
+        <item quantity="one">%d point on approval</item>
+        <item quantity="other">%d points on approval</item>
+    </plurals>
 </resources>

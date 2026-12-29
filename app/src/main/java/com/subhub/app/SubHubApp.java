@@ -34,6 +34,8 @@ public final class SubHubApp extends Application {
         registerActivityLifecycleCallbacks(new ActivityLifecycleCallbacks() {
             private final java.util.Set<Activity> opened = java.util.Collections.newSetFromMap(
                     new java.util.IdentityHashMap<>());
+            private final com.subhub.app.people.ProfileWarmup profileWarmup =
+                    new com.subhub.app.people.ProfileWarmup(SubHubApp.this);
             @Override
             public void onActivityPreCreated(@NonNull Activity activity, @Nullable Bundle state) {
                 WindowCompat.setDecorFitsSystemWindows(activity.getWindow(), false);
@@ -59,6 +61,7 @@ public final class SubHubApp extends Application {
 
             @Override public void onActivityStarted(@NonNull Activity activity) { }
             @Override public void onActivityResumed(@NonNull Activity activity) {
+                profileWarmup.onWorkspaceOpen();
                 if (opened.add(activity)) {
                     // View-state restoration can focus a saved EditText after onCreate.
                     activity.getWindow().getDecorView().post(() ->
@@ -74,11 +77,16 @@ public final class SubHubApp extends Application {
         LocaleHelper.applySaved(this);
         com.subhub.app.configuration.LegacyPackMigration.recoverAndMigrate(this);
         com.subhub.app.remote.RemoteUi.install(this);
+        com.subhub.app.points.PointsFeaturePauses.restore(this);
+        com.subhub.app.appmode.SessionPauses.restore(this);
         com.subhub.app.tasks.TaskRuntime.get(this).install(this);
         com.subhub.app.tasks.InternalTaskRuntime.install(this);
+        if (com.subhub.app.security.DeviceRolePreferences.isLocalDomRemovalPending(this)) {
+            com.subhub.app.security.DeviceRolePreferences.resumeLocalDomRemoval(this, saved -> { });
+        }
         new UpdateStateStore(this).cleanupInstalled(BuildConfig.VERSION_CODE);
         UpdateScheduler.install(this);
-        UpdateScheduler.synchronize(this);
+        UpdateScheduler.restoreBackgroundSchedule(this);
         HardcoreReadinessNotificationManager.refresh(this);
     }
 }

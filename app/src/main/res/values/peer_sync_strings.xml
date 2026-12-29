@@ -3,4 +3,5 @@
     <string name="peer_sync_channel">Device connection</string>
     <string name="peer_sync_notification_title">Device connection</string>
     <string name="peer_sync_notification_body">Background updates enabled</string>
+    <string name="remote_sync_update_required">Update both devices to sync</string>
 </resources>

@@ -85,6 +85,48 @@ public final class FullAccessExchangeAndroidTest {
         }
     }
 
+    @Test public void appBlockStatusAndMutationsUseTheAuthenticatedAppsChannel() throws Exception {
+        Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        ExecutorService server = Executors.newSingleThreadExecutor();
+        AtomicBoolean blocked = new AtomicBoolean();
+        try (PeerTransport dom = IrohPeerTransport.open(context, seed(), new String[0], 10_000);
+                PeerTransport sub = IrohPeerTransport.open(context, seed(), new String[0], 10_000)) {
+            Future<?> served = server.submit(() -> {
+                try (PeerTransport.Connection connection = sub.accept(10_000)) {
+                    assertEquals(dom.localIdentity(), connection.authenticatedPeerIdentity());
+                    FullAccessExchange.serve(context, connection, "apps", () -> true, () -> false,
+                            false, false, source -> { }, (app, next) -> {
+                                if (!"com.example.game".equals(app)) return "unavailable";
+                                if (next != null) blocked.set(next);
+                                return blocked.get() ? "blocked" : "unblocked";
+                            });
+                } catch (IOException closedByViewer) {
+                    // The fixture intentionally closes the authenticated channel.
+                } catch (Exception invalid) {
+                    throw new AssertionError(invalid);
+                }
+            });
+            try (PeerTransport.Connection connection = dom.connect(sub.localIdentity(), sub.inviteRoute(), 10_000)) {
+                assertEquals(sub.localIdentity(), connection.authenticatedPeerIdentity());
+                connection.setReadTimeoutMillis(8_000);
+                JSONObject opened = RemoteProtocol.read(connection.input());
+                FullAccessChannel.require(opened, FullAccessChannel.OPENED);
+                try (FullAccessChannel viewer = new FullAccessChannel(connection, "apps", opened, () -> true, () -> { })) {
+                    assertEquals("unblocked", viewer.launchBlockState("com.example.game", null));
+                    assertEquals("blocked", viewer.launchBlockState("com.example.game", true));
+                    assertEquals("unavailable", viewer.launchBlockState("com.example.other", true));
+                    assertEquals("blocked", viewer.launchBlockState("com.example.game", null));
+                    assertEquals("unblocked", viewer.launchBlockState("com.example.game", false));
+                }
+            }
+            served.get(10, TimeUnit.SECONDS);
+            assertFalse(blocked.get());
+        } finally {
+            server.shutdownNow();
+            server.awaitTermination(5, TimeUnit.SECONDS);
+        }
+    }
+
     private void openScreen(boolean granted, boolean videoRequested, String expectedStatus) throws Exception {
         Context context = InstrumentationRegistry.getInstrumentation().getTargetContext();
         ExecutorService server = Executors.newSingleThreadExecutor();
