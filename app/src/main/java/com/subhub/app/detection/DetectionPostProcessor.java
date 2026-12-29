@@ -287,13 +287,9 @@ public final class DetectionPostProcessor {
         int height = Math.max(1, (int) (modelHeight * frameScaleY * sizeMultiplier));
         width = Math.max(width, (int) (height * 0.6f));
         height = Math.max(height, (int) (width * 0.6f));
-        int x = Math.max(0, (int) (centerX * frameScaleX) - width / 2);
-        int y = Math.max(0, (int) (centerY * frameScaleY) - height / 2);
-        return new BBox(
-                x,
-                y,
-                Math.min(width, Math.max(0, frameWidth - x)),
-                Math.min(height, Math.max(0, frameHeight - y)));
+        long x = (long) (int) (centerX * frameScaleX) - width / 2;
+        long y = (long) (int) (centerY * frameScaleY) - height / 2;
+        return BBox.intersectFrame(x, y, width, height, frameWidth, frameHeight);
     }
 
     private static boolean expandedClass(String className) {

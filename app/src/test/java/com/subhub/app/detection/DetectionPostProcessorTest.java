@@ -184,6 +184,45 @@ public final class DetectionPostProcessorTest {
         assertEquals(1, buffer.position());
     }
 
+    @Test
+    public void clipsOriginalEdgesWithoutMovingTheOppositeSide() {
+        // A 56 px model box expands to 60 px. Only 40 px lie in the sampled frame.
+        assertEquals(new BBox(0, 130, 40, 60), faceAt(10, 160));
+        assertEquals(new BBox(280, 130, 40, 60), faceAt(310, 160));
+        assertEquals(new BBox(130, 0, 60, 40), faceAt(160, 10));
+        assertEquals(new BBox(130, 280, 60, 40), faceAt(160, 310));
+        assertEquals(new BBox(0, 0, 40, 40), faceAt(10, 10));
+        assertEquals(new BBox(130, 130, 60, 60), faceAt(160, 160));
+    }
+
+    @Test
+    public void offscreenCandidatesCannotCoverPixelsOrSuppressAVisibleNeighbor() {
+        for (int coordinate : new int[]{-32, 352}) {
+            assertEquals(0, faces(new int[][]{{coordinate, 160}}).size());
+            assertEquals(0, faces(new int[][]{{160, coordinate}}).size());
+        }
+        var detections = faces(new int[][]{{10, 160}, {52, 160}});
+        assertEquals(2, detections.size());
+        assertEquals(new BBox(0, 130, 40, 60), detections.get(0).getBox());
+        assertEquals(new BBox(22, 130, 60, 60), detections.get(1).getBox());
+    }
+
+    private static BBox faceAt(int x, int y) {
+        return faces(new int[][]{{x, y}}).get(0).getBox();
+    }
+
+    private static List<Detection> faces(int[][] centers) {
+        float[][] output = outputWithCandidates(centers.length);
+        for (int i = 0; i < centers.length; i++) {
+            output[0][i] = centers[i][0];
+            output[1][i] = centers[i][1];
+            output[2][i] = output[3][i] = 56;
+            output[5][i] = .9f - .1f * i;
+        }
+        return new DetectionPostProcessor().decode(output, 320, 320, 320,
+                DetectorConfig.builder().enabledCategories(Set.of("face")).build());
+    }
+
     private static float[][] outputWithCandidates(int count) {
         float[][] output = new float[DetectionPostProcessor.OUTPUT_FEATURES][count];
         return output;

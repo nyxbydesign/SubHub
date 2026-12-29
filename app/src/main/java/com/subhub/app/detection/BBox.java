@@ -27,11 +27,16 @@ public final class BBox {
     public long getArea() { return (long) width * height; }
 
     BBox shiftedIntersection(long dx, long dy, int width, int height) {
-        int left = (int) Math.max(0L, Math.min(width, (long) getX() + dx));
-        int top = (int) Math.max(0L, Math.min(height, (long) getY() + dy));
-        int right = (int) Math.max(0L, Math.min(width, (long) getRight() + dx));
-        int bottom = (int) Math.max(0L, Math.min(height, (long) getBottom() + dy));
-        return new BBox(left, top, Math.max(0, right - left), Math.max(0, bottom - top));
+        return intersectFrame((long) x + dx, (long) y + dy, this.width, this.height, width, height);
+    }
+
+    /** Clip both edges of the original rectangle, without translating it into view. */
+    static BBox intersectFrame(long x, long y, int width, int height, int frameWidth, int frameHeight) {
+        int left = (int) Math.max(0L, Math.min(frameWidth, x));
+        int top = (int) Math.max(0L, Math.min(frameHeight, y));
+        int right = (int) Math.max(0L, Math.min(frameWidth, x + width));
+        int bottom = (int) Math.max(0L, Math.min(frameHeight, y + height));
+        return new BBox(left, top, right - left, bottom - top);
     }
 
     public BBox padded(float ratio, int frameWidth, int frameHeight) {

@@ -16,6 +16,7 @@ import androidx.test.filters.SdkSuppress;
 import androidx.test.platform.app.InstrumentationRegistry;
 import com.subhub.app.detection.BBox;
 import com.subhub.app.detection.Detection;
+import com.subhub.app.detection.DetectionPostProcessor;
 import com.subhub.app.detection.DetectorConfig;
 import com.subhub.app.detection.ObjectTracker;
 import com.subhub.app.detection.TrackedObject;
@@ -351,6 +352,47 @@ public final class CensorTapGeometryAndroidTest {
 
     private static Detection faceAt(int y) {
         return region(new BBox(110, y, 80, 80), "face", null);
+    }
+
+    @Test public void decodedEdgeRestoresObservedPixelsAndHitsOnReversal() {
+        checkDecodedEdge(false, 12, true);
+    }
+
+    @Test public void decodedEdgeNeverExtendsItsHitAreaPastTheObservation() {
+        checkDecodedEdge(false, 52, false);
+    }
+
+    @Test public void decodedEdgeLeavesItsNeighborVisibleAndTappable() {
+        checkDecodedEdge(true, 72, true);
+    }
+
+    private static void checkDecodedEdge(boolean neighbor, int y, boolean expected) {
+        InstrumentationRegistry.getInstrumentation().getUiAutomation();
+        withView(0f, view -> {
+            var config = DetectorConfig.builder().enabledCategories(java.util.Set.of("face"))
+                    .motionPrediction(false).build();
+            int count = neighbor ? 2 : 1;
+            var output = java.nio.FloatBuffer.allocate(DetectionPostProcessor.OUTPUT_FEATURES * count);
+            for (int i = 0; i < count; i++) {
+                output.put(i, 150);
+                output.put(count + i, i == 0 ? 10 : 52);
+                output.put(2 * count + i, 56);
+                output.put(3 * count + i, 56);
+                output.put(5 * count + i, .9f - .1f * i);
+            }
+            var observations = new DetectionPostProcessor().decode(output,
+                    DetectionPostProcessor.OUTPUT_FEATURES, count, WIDTH, HEIGHT, WIDTH, HEIGHT, config);
+            var shifted = new java.util.ArrayList<Detection>();
+            for (var hit : observations) {
+                shifted.add(hit.project(hit.getBox(), 0, -25, WIDTH, HEIGHT));
+            }
+            var tracks = new ObjectTracker(config).update(shifted);
+            var masks = VisualTrackArbitrator.arbitrate(tracks).tracks();
+            view.offsetContent(0, -25, false);
+            view.setWorldTracksAndCache(masks, List.of(), WIDTH, HEIGHT, null,
+                    0, 25, 0, 0, WIDTH, HEIGHT, null);
+        }, new Rect(143, y - 4, 157, y + 4), expected,
+                view -> view.offsetContent(0, 25, false), true, expected);
     }
 
     @Test public void identicalEdgeStripsRevealTheLargerObservationOnReversal() {
