@@ -4065,6 +4065,7 @@ final class AccessibilityLegacyPipeline {
         if (!changed) return false;
         // A freshly identified surface must earn its own committed observations. Seeding it with
         // tracks from the previous surface is precisely how nested lists inherit stale boxes.
+        retireDisplayedCache("world-surface-change");
         invalidateCurrentScene("world-surface-change");
         CensorLabLog.i(TAG, "WORLD_CACHE_INVALIDATE reason=surface-change removed="
                 + removed + " documentEpoch=" + document);
@@ -4093,6 +4094,7 @@ final class AccessibilityLegacyPipeline {
                 document = advanceVisualDocument();
             }
         }
+        retireDisplayedCache("world-surface-low-confidence");
         invalidateCurrentScene("world-surface-low-confidence");
         qualityWake.cancel();
         qualityBackfillRunner.resetPolicyState();
@@ -5910,6 +5912,7 @@ final class AccessibilityLegacyPipeline {
             int contentTypes = event.getContentChangeTypes();
             if ((contentTypes & AccessibilityEvent.CONTENT_CHANGE_TYPE_CONTENT_INVALID) != 0) {
                 invalidateWorldCache("content-invalid");
+                retireDisplayedCache("content-invalid");
             }
             if (!isTextRelevantContentChange(contentTypes)) return;
             long contentChangedAt = SystemClock.uptimeMillis();
@@ -6044,12 +6047,16 @@ final class AccessibilityLegacyPipeline {
         if (recognitionActive) requestTextRefresh();
     }
 
-    // The window event runs on main. Retire the displayed copy before a new document can
-    // publish, without clearing live tracks, text, or the retained effect frame.
+    // These document transitions run on main. An empty cache may never trigger another
+    // viewport query, so withdraw its displayed copy and any pending detail restore together.
+    private void retireDisplayedCache(String reason) {
+        clearLateQualityPresentation(reason, false);
+        if (overlay != null) overlay.clearWorldCache();
+    }
+
     void invalidateProvisionalDocument() {
         invalidateWorldCache("provisional-window-state-change");
-        clearLateQualityPresentation("provisional-window-state-change", false);
-        if (overlay != null) overlay.clearWorldCache();
+        retireDisplayedCache("provisional-window-state-change");
         qualityConcurrencyGovernor.resetForDocument();
         resetTextEvidence();
         // Keep displayed text until the next scan, bounded by the ordinary stale-text expiry.

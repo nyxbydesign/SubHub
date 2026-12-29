@@ -1767,6 +1767,91 @@ public final class SceneMotionIntegrationAndroidTest {
         assertEquals(1, released.get());
     }
 
+    @Test public void retiredScrollSurfaceWithdrawsOnlyCachedPixelsBeforeTheNextCapture() throws Exception {
+        withReentryViewport((service, shift, cache, overlay, view) -> {
+            int w = view.getWidth(), h = view.getHeight(), x = w / 2, y = h / 4;
+            var tracker = new ObjectTracker(DetectorConfig.builder().motionPrediction(false).build());
+            var person = new Detection("FACE_FEMALE", "face", .99f,
+                    new BBox(x - 40, 3 * y - 40, 80, 80), true, false);
+            tracker.update(List.of(person));
+            var live = tracker.update(List.of(person));
+            var entry = new ContentSpaceRegionCache.Observation(7, "FACE_FEMALE", "face", 1f,
+                    new BBox(x - 40, y - 40, 80, 80), true, false, 2, 0, false);
+            var feed = scrollOwner("feed");
+            var other = scrollOwner("other");
+            Method accept = AccessibilityLegacyPipeline.class.getDeclaredMethod("acceptScrollSurface",
+                    String.class, feed.getClass(), long.class);
+            Method disable = AccessibilityLegacyPipeline.class.getDeclaredMethod(
+                    "disableWorldCacheForUnstableSurface", feed.getClass(), String.class);
+            Method handle = AccessibilityLegacyPipeline.class.getDeclaredMethod(
+                    "handleAccessibilityEvent", AccessibilityEvent.class);
+            accept.setAccessible(true);
+            disable.setAccessible(true);
+            handle.setAccessible(true);
+            AccessibilityPipelineFixture.set(service, "foregroundPackage", "fixture");
+            var document = (AtomicLong) field(service, "visualDocumentEpoch");
+            var image = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
+            try {
+                for (String change : List.of("replacement", "unstable", "invalid")) {
+                    long now = SystemClock.uptimeMillis();
+                    accept.invoke(service, "feed", feed, now);
+                    long current = document.get();
+                    cache.observeCommittedScene(current, "feed", now, 0, 0, w, h, w, h, false, List.of(entry));
+                    var base = cache.queryNearAsScreenDetections(current, "feed", now, 0, 0, w, h, w, h);
+                    assertEquals(1, base.size());
+                    overlay.updateWorldWithCache(live, base, w, h, null, 0, 0, 0, 0, w, h);
+                    cache.markDisplayed(base);
+                    // The same list and a delayed rejection of another list must keep both masks.
+                    assertFalse((boolean) accept.invoke(service, "feed", feed, now));
+                    disable.invoke(service, null, "other");
+                    assertEquals(current, document.get());
+                    image.eraseColor(0);
+                    view.draw(new android.graphics.Canvas(image));
+                    assertReentryPixel(view, image, x, y, true);
+                    assertReentryPixel(view, image, x, 3 * y, true);
+                    if (change.equals("replacement")) {
+                        assertTrue((boolean) accept.invoke(service, "other", other, now));
+                    } else if (change.equals("unstable")) {
+                        disable.invoke(service, null, "feed");
+                    } else {
+                        var event = AccessibilityEvent.obtain(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
+                        try {
+                            event.setPackageName("fixture");
+                            event.setContentChangeTypes(AccessibilityEvent.CONTENT_CHANGE_TYPE_CONTENT_INVALID);
+                            handle.invoke(service, event);
+                        } finally {
+                            event.recycle();
+                        }
+                    }
+                    assertEquals(current + 1, document.get());
+                    assertEquals(0, cache.size());
+                    image.eraseColor(0);
+                    view.draw(new android.graphics.Canvas(image));
+                    assertReentryPixel(view, image, x, 3 * y, true);
+                    assertReentryPixel(view, image, x, y, false);
+                }
+            } catch (AssertionError failure) {
+                try { saveReentryPixels(view.getContext(), image, "surface-retirement-failure"); }
+                catch (Exception problem) { failure.addSuppressed(problem); }
+                throw failure;
+            } finally {
+                image.recycle();
+            }
+        });
+    }
+
+    private static AccessibilitySurfaceIdentityResolver.Identity scrollOwner(String id) {
+        return new AccessibilitySurfaceIdentityResolver().resolveForNode(7, "fixture",
+                new AccessibilitySurfaceIdentityResolver.Node() {
+                    public boolean isScrollable() { return true; }
+                    public String uniqueId() { return id; }
+                    public String viewId() { return null; }
+                    public String className() { return "android.widget.ScrollView"; }
+                    public AccessibilitySurfaceIdentityResolver.Node parent() { return null; }
+                    public void close() {}
+                });
+    }
+
     @Test public void shortReversalRestoresConfirmedDetailWithoutAnotherDetection() throws Exception {
         withReentryViewport((service, shift, cache, overlay, view) -> {
             int w = view.getWidth(), h = view.getHeight(), x = w / 2, y = h / 8;
