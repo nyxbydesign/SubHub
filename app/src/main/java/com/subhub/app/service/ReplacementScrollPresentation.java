@@ -27,11 +27,6 @@ public final class ReplacementScrollPresentation {
         final Map<Long, Position> baselines = new LinkedHashMap<>();
         Origin(long epoch, long geometry, long at) { this.epoch = epoch; this.geometry = geometry; this.at = at; }
     }
-    private static final class Producer {
-        final long owner;
-        ScrollMotionLedger.Sample last;
-        Producer(ScrollMotionLedger.Sample sample) { owner = sample.owner; last = sample; }
-    }
     private static final class Position {
         final long at;
         final float x, y;
@@ -79,7 +74,8 @@ public final class ReplacementScrollPresentation {
     }
 
     private final Map<Long, Origin> origins = new LinkedHashMap<>();
-    private final Map<Long, Producer> producers = new LinkedHashMap<>();
+    // Only receipts actually seen in this viewport can resume a reported interval.
+    private final Map<Long, ScrollMotionLedger.Sample> deliveries = new LinkedHashMap<>();
     private final Map<Long, Surface> surfaces = new LinkedHashMap<>();
     private long geometry = -1, generation = -1, revision;
     private int window = -1;
@@ -88,7 +84,7 @@ public final class ReplacementScrollPresentation {
 
     public synchronized void reset(long geometry, int window) {
         this.geometry = geometry; this.window = window; generation = -1; nativePackage = false;
-        origins.clear(); producers.clear(); surfaces.clear();
+        origins.clear(); deliveries.clear(); surfaces.clear();
         revision++;
     }
 
@@ -142,32 +138,33 @@ public final class ReplacementScrollPresentation {
                 || receipt.admission == ScrollMotionLedger.Admission.CLOSED) return false;
         if (receipt.admission == ScrollMotionLedger.Admission.GAP
                 || generation != -1 && generation != receipt.generation) {
-            origins.clear(); producers.clear(); surfaces.clear();
+            origins.clear(); deliveries.clear(); surfaces.clear();
             revision++;
         }
         generation = receipt.generation;
         if (receipt.admission == ScrollMotionLedger.Admission.GAP) return true;
-        if (receipt.admission == ScrollMotionLedger.Admission.DUPLICATE || sample.reportedViewport == null
+        if (receipt.admission == ScrollMotionLedger.Admission.DUPLICATE
                 || sample.owner <= 0 || sample.producer <= 0) return false;
-        Producer producer = producers.get(sample.producer);
-        if (producer != null && (producer.owner != sample.owner || sample.sourceAtMillis < producer.last.sourceAtMillis)) return false;
-        Long dx = delta(sample.x, producer == null ? null : producer.last.x);
-        Long dy = delta(sample.y, producer == null ? null : producer.last.y);
-        boolean absolute = producer != null
-                && (sample.x.absoluteKnown && producer.last.x.absoluteKnown
-                    || sample.y.absoluteKnown && producer.last.y.absoluteKnown);
-        if (producer == null) {
-            if (producers.size() >= MAXIMUM_PRODUCERS) return false;
-            producer = new Producer(sample); producers.put(sample.producer, producer);
-        } else producer.last = sample;
+        ScrollMotionLedger.Sample prior = deliveries.get(sample.producer);
+        if (prior != null && (prior.owner != sample.owner || sample.deliveryIdentity <= prior.deliveryIdentity
+                || sample.sourceAtMillis < prior.sourceAtMillis)) return false;
+        if (sample.reportedViewport == null) return retireSurface(sample.owner);
+        if (prior == null && deliveries.size() >= MAXIMUM_PRODUCERS) return false;
+        if (prior != null && prior != receipt.previous) return retireSurface(sample.owner);
+        // Absolute positions may resume after delta-only reports. Only the ledger
+        // knows that accumulated baseline. A fresh viewport can use explicit steps only.
+        boolean continuous = prior != null;
+        Long dx = continuous ? receipt.dx : explicit(sample.x);
+        Long dy = continuous ? receipt.dy : explicit(sample.y);
+        boolean absolute = continuous && (sample.x.absoluteKnown && prior.x.absoluteKnown
+                || sample.y.absoluteKnown && prior.y.absoluteKnown);
         int width = (int) Math.ceil(sample.reportedViewport.right - sample.reportedViewport.left);
         int height = (int) Math.ceil(sample.reportedViewport.bottom - sample.reportedViewport.top);
         if (width <= 0 || height <= 0 || dx != null && Math.abs((double) dx) > width * 2d
                 || dy != null && Math.abs((double) dy) > height * 2d) return false;
         Surface surface = surfaces.get(sample.owner);
         if (surface != null && !same(surface.bounds, sample.reportedViewport)) {
-            // A moved/resized provider is not the same image-to-surface bridge.
-            surfaces.remove(sample.owner); origins.clear(); revision++; return true;
+            return retireSurface(sample.owner);
         }
         if (surface == null) {
             if (surfaces.size() >= MAXIMUM_OWNERS) return false;
@@ -176,14 +173,13 @@ public final class ReplacementScrollPresentation {
             surfaces.put(sample.owner, surface);
         }
         if (!surface.history.isEmpty() && sample.sourceAtMillis < surface.history.getLast().at) {
-            surfaces.remove(sample.owner); origins.clear(); revision++; return true;
+            return retireSurface(sample.owner);
         }
+        deliveries.put(sample.producer, sample);
         if (dx == null && dy == null) {
-            if (!surface.history.isEmpty()) { surfaces.remove(sample.owner); origins.clear(); }
-            else {
-                surface.lastProducer = sample.producer;
-                surface.record(sample.sourceAtMillis, receipt.admittedAtMillis);
-            }
+            if (!surface.history.isEmpty()) return retireSurface(sample.owner);
+            surface.lastProducer = sample.producer;
+            surface.record(sample.sourceAtMillis, receipt.admittedAtMillis);
             revision++;
             return true;
         }
@@ -271,12 +267,15 @@ public final class ReplacementScrollPresentation {
         return false;
     }
     public synchronized long revision() { return revision; }
-    private static Long delta(ScrollMotionLedger.Coordinate next, ScrollMotionLedger.Coordinate previous) {
-        if (next.absoluteKnown && previous != null && previous.absoluteKnown) {
-            try { return Math.subtractExact(next.absolute, previous.absolute); }
-            catch (ArithmeticException overflow) { return null; }
-        }
-        return next.deltaKnown ? next.delta : null;
+    private boolean retireSurface(long owner) {
+        deliveries.values().removeIf(sample -> sample.owner == owner);
+        if (surfaces.remove(owner) == null) return false;
+        origins.clear();
+        revision++;
+        return true;
+    }
+    private static Long explicit(ScrollMotionLedger.Coordinate coordinate) {
+        return coordinate.deltaKnown ? coordinate.delta : null;
     }
     private static boolean contains(SceneEngine.Region outer, SceneEngine.Region inner) {
         return outer.left <= inner.left && outer.top <= inner.top && outer.right >= inner.right && outer.bottom >= inner.bottom;

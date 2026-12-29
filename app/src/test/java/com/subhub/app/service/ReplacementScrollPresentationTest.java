@@ -44,6 +44,76 @@ public final class ReplacementScrollPresentationTest {
         return pose == null ? BOX.top : pose.region.top;
     }
 
+    @Test public void deltaBetweenAbsolutePositionsPreservesBothImageOriginsAndTheReversal() {
+        captured(1, 50);
+        position(100, 100);
+        event(1, 10, 200, 200, ScrollMotionLedger.Coordinate.delta(0),
+                ScrollMotionLedger.Coordinate.delta(40), OWNER);
+        captured(2, 200);
+        position(300, 160);
+        assertEquals(540, top(1, 2000), .001);
+        assertEquals(580, top(2, 2000), .001);
+        event(1, 10, 400, 400, ScrollMotionLedger.Coordinate.delta(0),
+                ScrollMotionLedger.Coordinate.delta(-30), OWNER);
+        position(500, 90);
+        assertEquals(610, top(1, 2000), .001);
+        assertEquals(650, top(2, 2000), .001);
+    }
+
+    @Test public void missingAxisCannotBridgeAbsolutePositions() {
+        captured(1, 50);
+        position(100, 100);
+        event(1, 10, 200, 200, ScrollMotionLedger.Coordinate.delta(0),
+                ScrollMotionLedger.Coordinate.unknown(), OWNER);
+        position(300, 160);
+        assertEquals(600, top(1, 2000), .001);
+        position(400, 170);
+        assertEquals(590, top(1, 2000), .001);
+    }
+
+    @Test public void previousIntervalMustBelongToThisPresentation() {
+        position(100, 100);
+        presentation.reset(42, 7);
+        captured(1, 120);
+        position(200, 160);
+        assertEquals(600, top(1, 2000), .001);
+        position(300, 190);
+        assertEquals(570, top(1, 2000), .001);
+    }
+
+    @Test public void missingViewportBreaksThePresentationBridge() {
+        captured(1, 50);
+        position(100, 100);
+        position(200, 150);
+        event(1, 10, 300, 300, ScrollMotionLedger.Coordinate.absolute(0),
+                ScrollMotionLedger.Coordinate.absolute(180), null);
+        assertNull(presentation.pose(mask(1, BOX), 2000));
+        captured(2, 350);
+        position(400, 190);
+        assertEquals(600, top(2, 2000), .001);
+        position(500, 205);
+        assertEquals(585, top(2, 2000), .001);
+    }
+
+    @Test public void unpresentedIntervalCannotBeAddedToACurrentSurface() {
+        captured(1, 50);
+        position(100, 100);
+        position(200, 150);
+        ledger.observe(new ScrollMotionLedger.Sample(SCOPE, ++delivery, 10, 1, 300, 300, 301, 302,
+                ScrollMotionLedger.Coordinate.absolute(0), ScrollMotionLedger.Coordinate.absolute(180), OWNER), 303);
+        position(400, 190);
+        assertNull(presentation.pose(mask(1, BOX), 2000));
+    }
+
+    @Test public void repeatedReceiptCannotShiftTheSameOriginTwice() {
+        captured(1, 50);
+        position(100, 100);
+        var receipt = event(1, 10, 200, 200, ScrollMotionLedger.Coordinate.delta(0),
+                ScrollMotionLedger.Coordinate.delta(40), OWNER);
+        assertFalse(presentation.observe(receipt));
+        assertEquals(560, top(1, 2000), .001);
+    }
+
     @Test public void mixedOriginsSubtractTheirOwnSourceBaselineWithoutMutatingEvidence() {
         captured(1, 50); captured(2, 150); position(100, 0); position(200, 100);
         assertEquals(500, top(1, 2000), .001); assertEquals(550, top(2, 2000), .001);

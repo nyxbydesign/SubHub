@@ -129,13 +129,17 @@ public final class ScrollMotionLedger implements AutoCloseable {
 
     public static final class Receipt {
         public final Sample sample;
+        /** Same-producer interval decoded once. Null axes stay unknown, even when the other moved. */
+        public final Sample previous;
+        public final Long dx, dy;
         public final Admission admission;
         public final Refusal refusal;
         public final long admittedAtMillis, generation;
         public final int producerCount, intervalCount;
 
         private Receipt(Sample sample, Admission admission, Refusal refusal, long at, long generation,
-                int producers, int intervals) {
+                int producers, int intervals, Sample previous, Long dx, Long dy) {
+            this.previous = previous; this.dx = dx; this.dy = dy;
             this.sample = sample; this.admission = admission; this.refusal = refusal;
             admittedAtMillis = at; this.generation = generation;
             producerCount = producers; intervalCount = intervals;
@@ -343,8 +347,10 @@ public final class ScrollMotionLedger implements AutoCloseable {
                 && ScrollCompanionTiming.timely(sample.sourceAtMillis, sample.receivedAtMillis)) {
             companionCredit = new CompanionCredit(sample, dx, dy);
         }
-        return receipt(sample, dx == null || dy == null ? Admission.UNKNOWN : Admission.RECORDED,
-                dx == null || dy == null ? Refusal.UNKNOWN_AXIS : Refusal.NONE, admittedAtMillis);
+        boolean partial = dx == null || dy == null;
+        return new Receipt(sample, partial ? Admission.UNKNOWN : Admission.RECORDED,
+                partial ? Refusal.UNKNOWN_AXIS : Refusal.NONE, admittedAtMillis, generation,
+                producers.size(), intervalCount(), prior, dx, dy);
     }
 
     /** Missing observations invalidate earlier origins; resumed samples do not bridge that gap. */
@@ -408,7 +414,8 @@ public final class ScrollMotionLedger implements AutoCloseable {
         gap(); return receipt(sample, Admission.GAP, refusal, admittedAt);
     }
     private Receipt receipt(Sample sample, Admission admission, Refusal refusal, long at) {
-        return new Receipt(sample, admission, refusal, at, generation, producers.size(), intervalCount());
+        return new Receipt(sample, admission, refusal, at, generation, producers.size(), intervalCount(),
+                null, null, null);
     }
     private Continuation unknown(SceneEngine.Source source, long owner, long producer, Producer state, Refusal refusal) {
         AxisContinuation unknown = new AxisContinuation(false, 0, 0, 0);
